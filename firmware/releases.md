@@ -62,8 +62,9 @@ Every Desktop release carries the images built from its commit:
 
 - The Desktop packages hold the firmware pack, which updates devices and sets up dongles.
 - `Odyssey-<version>-swd.zip` holds a full factory image for ATS Lite1, legacy ATS Lite, and the marker board.
+- `Odyssey-<version>-symbols.zip` holds the ELF file of every image, in a folder per board.
 
-To debug a released unit, check out the Desktop tag and build the matching ELF files with `ODYSSEY_BUILD_VERSION=<desktop version> nix build --impure .#firmware-lite1-images`. The same commit always builds the same image.
+To decode logs or a crash address from a unit, use the ELF file from the release it runs. A different build's ELF gives wrong text and wrong lines. For example, find the source line of a crash address with `llvm-addr2line -e lite1/app-a.elf -f <address>`. A Nightly's files are deleted when the next Nightly replaces it.
 
 Do not delete the firmware releases published before Desktop 0.7.6. Desktop 0.7.5 and older download their firmware from them.
 

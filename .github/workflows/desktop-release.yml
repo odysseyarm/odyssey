@@ -123,7 +123,9 @@ jobs:
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       # The website's manufacturing page makes each unit's file from this ZIP, so Stable needs it too.
       # Keep the ZIP name and the names inside it in step with src/lib/unit-file.ts there.
-      - name: Build SWD images
+      # The symbols ZIP holds the ELF of every image in this release. Decoding logs and crash
+      # addresses from a unit needs the ELF its firmware came from.
+      - name: Build SWD images and symbols
         run: |
           set -euo pipefail
           mkdir swd
@@ -131,13 +133,24 @@ jobs:
             out=$(nix build --impure -L --no-link --print-out-paths ".#firmware-$board-images")
             test -s "$out/merged.hex"
             cp "$out/merged.hex" "swd/$board-merged.hex"
+            mkdir -p "symbols/$board"
+            cp "$out"/*.elf "symbols/$board/"
+          done
+          mkdir symbols/dongle
+          for crate in dongle-fw dongle-bootloader; do
+            out=$(nix build --impure -L --no-link --print-out-paths ".#firmware-$crate")
+            cp "$out/firmware/$crate/target/thumbv7em-none-eabihf/release/$crate" "symbols/dongle/$crate.elf"
           done
           zip -j "Odyssey-$VERSION-swd.zip" swd/*.hex
           unzip -t "Odyssey-$VERSION-swd.zip"
+          (cd symbols && zip -r "../Odyssey-$VERSION-symbols.zip" .)
+          unzip -t "Odyssey-$VERSION-symbols.zip"
       - uses: actions/upload-artifact@v6
         with:
           name: odyssey-desktop-swd
-          path: Odyssey-${{ env.VERSION }}-swd.zip
+          path: |
+            Odyssey-${{ env.VERSION }}-swd.zip
+            Odyssey-${{ env.VERSION }}-symbols.zip
           if-no-files-found: error
 
   windows-build:
@@ -495,7 +508,7 @@ jobs:
             python3 .github/scripts/desktop-release-notes.py "$VERSION" > changelog-notes.md
             printf 'Odyssey %s includes %s\n\n' "$VERSION" "$NOTES" > release-notes.md
           fi
-          printf '%s\n\n' 'The SWD ZIP holds full images for ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the one for your board. It replaces the bootloader and can wipe settings and bonds, so units that are already provisioned should update through Desktop instead.' >> release-notes.md
+          printf '%s\n\n' 'The SWD ZIP holds full images for ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the one for your board. It replaces the bootloader and can wipe settings and bonds, so units that are already provisioned should update through Desktop instead. The symbols ZIP is for developers.' >> release-notes.md
           cat >> release-notes.md <<'WINDOWS'
           ### Windows installers
 
@@ -517,6 +530,7 @@ jobs:
             "Odyssey-$VERSION-x86_64.AppImage"
             "odyssey-desktop-nixos-store-path.txt"
             "Odyssey-$VERSION-swd.zip"
+            "Odyssey-$VERSION-symbols.zip"
           )
           if [ "$RELEASE_TYPE" = nightly ]; then
             # A new release gets a fresh publish date, and creating the tag avoids the refusal to
