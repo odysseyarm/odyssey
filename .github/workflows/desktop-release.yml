@@ -121,8 +121,11 @@ jobs:
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build Nightly SWD images
-        if: needs.check-version.outputs.release_type == 'nightly'
+      # The website's manufacturing page makes each unit's file from this ZIP, so Stable needs it too.
+      # Keep the ZIP name and the names inside it in step with src/lib/unit-file.ts there.
+      # The symbols ZIP holds the ELF of every image in this release. Decoding logs and crash
+      # addresses from a unit needs the ELF its firmware came from.
+      - name: Build SWD images and symbols
         run: |
           set -euo pipefail
           mkdir swd
@@ -130,14 +133,24 @@ jobs:
             out=$(nix build --impure -L --no-link --print-out-paths ".#firmware-$board-images")
             test -s "$out/merged.hex"
             cp "$out/merged.hex" "swd/$board-merged.hex"
+            mkdir -p "symbols/$board"
+            cp "$out"/*.elf "symbols/$board/"
+          done
+          mkdir symbols/dongle
+          for crate in dongle-fw dongle-bootloader; do
+            out=$(nix build --impure -L --no-link --print-out-paths ".#firmware-$crate")
+            cp "$out/firmware/$crate/target/thumbv7em-none-eabihf/release/$crate" "symbols/dongle/$crate.elf"
           done
           zip -j "Odyssey-$VERSION-swd.zip" swd/*.hex
           unzip -t "Odyssey-$VERSION-swd.zip"
+          (cd symbols && zip -r "../Odyssey-$VERSION-symbols.zip" .)
+          unzip -t "Odyssey-$VERSION-symbols.zip"
       - uses: actions/upload-artifact@v6
-        if: needs.check-version.outputs.release_type == 'nightly'
         with:
           name: odyssey-desktop-swd
-          path: Odyssey-${{ env.VERSION }}-swd.zip
+          path: |
+            Odyssey-${{ env.VERSION }}-swd.zip
+            Odyssey-${{ env.VERSION }}-symbols.zip
           if-no-files-found: error
 
   windows-build:
@@ -466,6 +479,10 @@ jobs:
       RELEASE_TAG: ${{ needs.check-version.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v5
+        # The release notes compare changelogs with the last Stable tag.
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-msi
@@ -476,7 +493,6 @@ jobs:
         with:
           name: odyssey-desktop-nixos-store-path
       - uses: actions/download-artifact@v6
-        if: env.RELEASE_TYPE == 'nightly'
         with:
           name: odyssey-desktop-swd
       - name: Prepare release notes
@@ -486,13 +502,13 @@ jobs:
           NOTES: Windows installers, a Linux AppImage, and a NixOS prebuilt package.
         run: |
           if [ "$RELEASE_TYPE" = nightly ]; then
-            python3 .github/scripts/release-notes.py crates/odyssey-desktop/CHANGELOG.md Unreleased > changelog-notes.md
+            python3 .github/scripts/desktop-release-notes.py "$VERSION" --nightly > changelog-notes.md
             printf 'Nightly build %s includes %s\n\n' "$VERSION" "$NOTES" > release-notes.md
-            printf '%s\n\n' 'The SWD ZIP holds full images for ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the one for your board. It replaces the bootloader and can wipe settings and bonds, so units that are already provisioned should update through Desktop instead.' >> release-notes.md
           else
-            python3 .github/scripts/release-notes.py crates/odyssey-desktop/CHANGELOG.md "$VERSION" > changelog-notes.md
+            python3 .github/scripts/desktop-release-notes.py "$VERSION" > changelog-notes.md
             printf 'Odyssey %s includes %s\n\n' "$VERSION" "$NOTES" > release-notes.md
           fi
+          printf '%s\n\n' 'The SWD ZIP holds full images for ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the one for your board. It replaces the bootloader and can wipe settings and bonds, so units that are already provisioned should update through Desktop instead. The symbols ZIP is for developers.' >> release-notes.md
           cat >> release-notes.md <<'WINDOWS'
           ### Windows installers
 
@@ -513,9 +529,10 @@ jobs:
             "Odyssey-$VERSION-win-x64-full.msi"
             "Odyssey-$VERSION-x86_64.AppImage"
             "odyssey-desktop-nixos-store-path.txt"
+            "Odyssey-$VERSION-swd.zip"
+            "Odyssey-$VERSION-symbols.zip"
           )
           if [ "$RELEASE_TYPE" = nightly ]; then
-            assets+=("Odyssey-$VERSION-swd.zip")
             # A new release gets a fresh publish date, and creating the tag avoids the refusal to
             # move it past a workflow change. The draft holds the uploads, so the tag URL is
             # missing only between the delete and the publish.

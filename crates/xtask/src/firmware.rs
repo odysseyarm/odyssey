@@ -1,11 +1,11 @@
-//! `cargo xtask firmware`: builds, flashes, debugs and releases the firmware of the ATS Lite
+//! `cargo xtask firmware`: builds, flashes and debugs the firmware of the ATS Lite
 //! boards, the legacy VM and the marker control board, and provisions units over SWD.
 
 mod board;
 mod manifest;
 mod modern;
+mod pack;
 mod provision;
-mod release;
 mod rig;
 
 use std::collections::BTreeMap;
@@ -13,13 +13,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub(crate) use board::EVERY_BOOTLOADER;
 use board::{Board, Cores, Crate, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER_CONTROL_BOARD};
 use eros::Context as _;
 pub(crate) use manifest::write_local_pack;
-use release::Part;
 use sha2::{Digest as _, Sha256};
 
 use crate::cmd;
@@ -33,7 +31,6 @@ const LITE1_BOOT_STATE_PAGES: [&str; 2] = ["0xC9000", "0xF6000"];
 /// Guard pages between boot state and settings in `memory-*.kdl`, erased after a
 /// chip erase or recover, which have already cleared the boot state pages.
 const GUARD_PAGES: [&str; 2] = ["0xFC000", "0xFD000"];
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// First ATS Lite stage2 (both boards) of the integrity-header image format.
 const ATS_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::new(0, 0, 6);
@@ -49,8 +46,6 @@ pub(crate) fn with_ats_ota_bootloader_floor(
         requested
     }
 }
-
-const USER_AGENT: &str = "odyssey-firmware-pack";
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Cmd {
@@ -104,28 +99,8 @@ pub(crate) enum Task {
     BuildStage1,
     /// Build the bootloader (the DFU stage2 bootloader on nRF5340 boards).
     BuildBootloader,
-    /// Build bootloader release artifacts into dist-bootloader/ (marker: factory SWD only).
-    DistBootloader,
-    /// Publish the bootloader GitHub release, <device>-bootloader-v<semver> (marker: SWD only).
-    ///
-    /// Set `DRY_RUN=1` to run every check and stop before publishing.
-    ///
-    /// The release is created as a draft and published last, so a tag never exists
-    /// without its assets. The bootloader-release workflow skips a tag that already
-    /// has a release, so the two ways of publishing cannot overwrite each other.
-    ReleaseBootloader,
     /// Build the net core.
     BuildNet,
-    /// Build the net-core artifacts a net-core release publishes, into dist-netcore/.
-    DistNetcore,
-    /// Publish the net core as its own GitHub release, <device>-netcore-v<semver>.
-    ///
-    /// Set `DRY_RUN=1` to run every check and stop before publishing.
-    ///
-    /// The release is created as a draft and published last, so a tag never exists
-    /// without its assets. The netcore-release workflow skips a tag that already
-    /// has a release, so the two ways of publishing cannot overwrite each other.
-    ReleaseNetcore,
     /// Build the net-core bootloader.
     BuildNetcoreBootloader,
     /// Build the complete firmware into build/, with both app banks on dual-bank boards.
@@ -162,9 +137,6 @@ pub(crate) enum Task {
     Reset,
     /// Check all components.
     Check,
-    /// Assemble build/merged.hex for factory programming from this build's
-    /// application banks and the published stage2 bootloader and net core.
-    AssembleRelease,
     /// Write a firmware pack holding this checkout's build, to test an update
     /// through Odyssey Desktop. Point Desktop at OUT with `ODYSSEY_FIRMWARE_PACK_DIR`.
     LocalPack {
@@ -200,11 +172,7 @@ fn run_task(board: &Board, task: Task) -> eros::Result<()> {
         Task::BuildAppB => build_bank(board, Bank::B),
         Task::BuildStage1 => build(&board.dual_core()?.stage1),
         Task::BuildBootloader => build(&board.bootloader),
-        Task::DistBootloader => dist(board, Part::Bootloader),
-        Task::ReleaseBootloader => release::publish(board, Part::Bootloader),
         Task::BuildNet => build(&board.dual_core()?.net_core),
-        Task::DistNetcore => dist(board, Part::NetCore),
-        Task::ReleaseNetcore => release::publish(board, Part::NetCore),
         Task::BuildNetcoreBootloader => build(&board.dual_core()?.netcore_bootloader),
         Task::Build => build_full(board),
         Task::BuildDualBank => build_dual_bank(board),
@@ -239,7 +207,6 @@ fn run_task(board: &Board, task: Task) -> eros::Result<()> {
             cmd::run(cmd::at(board.dir, "probe-rs").args(["reset", "--chip", board.chip]))
         }
         Task::Check => check(board),
-        Task::AssembleRelease => release::assemble_release(board),
         Task::LocalPack { out, images } => {
             let images = if let Some(images) = images {
                 images
@@ -247,7 +214,7 @@ fn run_task(board: &Board, task: Task) -> eros::Result<()> {
                 build_full(board)?;
                 board.path(OUTPUT_DIR)
             };
-            release::local_pack(board, &out, &images)
+            pack::local_pack(board, &out, &images)
         }
     }
 }
@@ -295,20 +262,6 @@ fn build(krate: &Crate) -> eros::Result<()> {
         return require_prebuilt(&krate.elf());
     }
     cmd::run(cmd::at(krate.dir, "cargo").arg("build").args(krate.build))
-}
-
-/// Builds `krate` so that its image reports its plain package version, as a
-/// published bootloader or net core must.
-fn build_published(krate: &Crate) -> eros::Result<()> {
-    if prebuilt().is_some() {
-        return require_prebuilt(&krate.elf());
-    }
-    cmd::run(
-        cmd::at(krate.dir, "cargo")
-            .env("ODYSSEY_BUILD_VERSION", cmd::package_version(krate.dir)?)
-            .arg("build")
-            .args(krate.build),
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -744,53 +697,6 @@ fn objcopy(board: &Board, tool: &Path, format: &str, elf: &Path, out: &Path) -> 
     )
 }
 
-/// Builds one component and puts its ELF, bin and hex into its dist directory.
-fn dist(board: &Board, part: Part) -> eros::Result<()> {
-    let krate = part.krate(board)?;
-    build_published(krate)?;
-    let tool = cmd::llvm_objcopy()?;
-    let dist = board.path(part.dist_dir());
-    remove_dir(&dist)?;
-    create_dir(&dist)?;
-    let elf = krate.elf();
-    let stem = part.asset_stem(board);
-    copy(&elf, &dist.join(format!("{stem}.elf")))?;
-    objcopy(
-        board,
-        &tool,
-        "binary",
-        &elf,
-        &dist.join(format!("{stem}.bin")),
-    )?;
-    objcopy(
-        board,
-        &tool,
-        "ihex",
-        &elf,
-        &dist.join(format!("{stem}.hex")),
-    )?;
-    for (name, size) in listing(&dist)? {
-        println!("{size:>10} {name}");
-    }
-    Ok(())
-}
-
-/// Lists the file names and sizes in `dir`, sorted by name.
-fn listing(dir: &Path) -> eros::Result<Vec<(String, u64)>> {
-    let mut files = Vec::new();
-    let entries = fs::read_dir(dir).with_context(|| format!("could not list {}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.with_context(|| format!("could not list {}", dir.display()))?;
-        let size = entry
-            .metadata()
-            .with_context(|| format!("could not stat {}", entry.path().display()))?
-            .len();
-        files.push((entry.file_name().to_string_lossy().into_owned(), size));
-    }
-    files.sort();
-    Ok(files)
-}
-
 #[derive(Clone, Copy)]
 enum Erase {
     Sector,
@@ -988,24 +894,6 @@ fn remove_dir(dir: &Path) -> eros::Result<()> {
     }
 }
 
-/// Fetches `url`. An HTTP error status fails like `curl -f`.
-fn download(url: &str) -> eros::Result<Vec<u8>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(DOWNLOAD_TIMEOUT))
-        .build()
-        .into();
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .with_context(|| format!("could not download {url}"))?;
-    let data = response
-        .body_mut()
-        .read_to_vec()
-        .with_context(|| format!("could not read {url}"))?;
-    Ok(data)
-}
-
 /// What a manifest records for a file.
 struct FileDigest {
     sha256: String,
@@ -1094,11 +982,7 @@ mod tests {
             Task::BuildAppA,
             Task::BuildAppB,
             Task::BuildStage1,
-            Task::DistBootloader,
-            Task::ReleaseBootloader,
             Task::BuildNet,
-            Task::DistNetcore,
-            Task::ReleaseNetcore,
             Task::BuildNetcoreBootloader,
             Task::BuildDualBank,
             Task::FlashDualChiperase,
@@ -1108,7 +992,6 @@ mod tests {
             Task::AttachNet,
             Task::AttachBootloader,
             Task::AttachNetBootloader,
-            Task::AssembleRelease,
         ] {
             assert!(refusal(&LEGACY_VM, task).contains("legacy-vm is single-core"));
         }
