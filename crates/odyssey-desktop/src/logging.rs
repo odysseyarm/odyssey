@@ -40,6 +40,17 @@ pub(crate) fn init() {
         .with(fmt::layer().compact())
         .with(file.map(|file| fmt::layer().with_ansi(false).with_writer(file)))
         .init();
+    log_panics();
+}
+
+/// Writes panics to the log as well. The Windows app has no terminal, so a panic that ends
+/// only one task would otherwise leave no trace.
+fn log_panics() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        tracing::error!("{panic}");
+        print(panic);
+    }));
 }
 
 /// Makes `dir`, moves the last `latest.log` to `previous.log`, and opens a fresh

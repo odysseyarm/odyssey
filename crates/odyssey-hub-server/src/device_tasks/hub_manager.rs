@@ -89,14 +89,12 @@ pub(super) struct HubManager {
 }
 
 impl HubManager {
-    /// Runs the manager on its own task. The task ends when the hub disconnects. The caller
-    /// watches for that (see `UsbDeviceManager::on_hub_device`).
-    pub(super) fn spawn(init: HubManagerInit) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
-            tracing::info!("Hub manager task started for hub {}", init.serial);
-            let (manager, commands, shutdown) = Self::register(init).await;
-            manager.run(commands, shutdown).await;
-        })
+    /// Serves the dongle until it disconnects or `shutdown` fires. Runs on a task of its own,
+    /// whose end the caller watches for (see `UsbDeviceManager::on_hub_device`).
+    pub(super) async fn serve(init: HubManagerInit) {
+        tracing::info!("Hub manager task started for hub {}", init.serial);
+        let (manager, commands, shutdown) = Self::register(init).await;
+        manager.run(commands, shutdown).await;
     }
 
     /// Registers the dongle in the dongle list and opens its command channel.
@@ -410,29 +408,27 @@ impl HubManager {
 
 /// Lists a dongle the hub does not talk to, as `state` says, until `shutdown` fires or its
 /// sender drops. The dongle list gets a closed channel, so every command to it fails at once.
-pub(super) fn spawn_unserved_dongle(
+pub(super) async fn list_unserved_dongle(
     context: DeviceTaskContext,
     id: String,
     state: DongleState,
     shutdown: oneshot::Receiver<()>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let (commands, _) = mpsc::channel(1);
-        let info = DongleInfo {
-            id: id.clone(),
-            protocol_version: [0, 0, 0],
-            firmware_version: [0, 0, 0],
-            firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
-            connected_devices: Vec::new(),
-            bonded_devices: Vec::new(),
-            state,
-        };
-        context
-            .send_message(Message::DongleConnect(info, commands))
-            .await;
-        let _ = shutdown.await;
-        context.send_message(Message::DongleDisconnect(id)).await;
-    })
+) {
+    let (commands, _) = mpsc::channel(1);
+    let info = DongleInfo {
+        id: id.clone(),
+        protocol_version: [0, 0, 0],
+        firmware_version: [0, 0, 0],
+        firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
+        connected_devices: Vec::new(),
+        bonded_devices: Vec::new(),
+        state,
+    };
+    context
+        .send_message(Message::DongleConnect(info, commands))
+        .await;
+    let _ = shutdown.await;
+    context.send_message(Message::DongleDisconnect(id)).await;
 }
 
 fn pairing_failure(error: PairingError) -> String {
@@ -470,12 +466,12 @@ mod tests {
             screens_dir: None,
         };
         let (shutdown, shutdown_rx) = oneshot::channel();
-        let task = spawn_unserved_dongle(
+        let task = tokio::spawn(list_unserved_dongle(
             context,
             "serial".to_owned(),
             DongleState::UpdateRequired,
             shutdown_rx,
-        );
+        ));
 
         let message = tokio::time::timeout(WAIT, messages.recv())
             .await
