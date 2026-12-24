@@ -58,7 +58,8 @@ pub async fn run(ip: Ipv4Addr, screen: Screen, events: mpsc::Sender<Event>) -> R
             .map_err(|error| format!("Couldn't open a connection on {ip}: {error}"))?,
     };
     let address = listener.local_addr().map_err(|error| error.to_string())?;
-    let key = hex::encode(rand::random::<[u8; 16]>());
+    // Short enough to type, and far too many to try while the page is open.
+    let key = hex::encode(rand::random::<[u8; 6]>());
     let ready = Event::Ready {
         url: format!("http://{address}/{key}"),
     };

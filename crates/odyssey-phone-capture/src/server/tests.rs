@@ -84,7 +84,7 @@ async fn turns_away_everything_but_its_own_page() {
     let own = format!("Host: {}\r\n", phone.authority);
     // Without the key.
     assert_eq!(phone.get("/").await.0, 404);
-    assert_eq!(phone.get(&format!("/{}/", "0".repeat(32))).await.0, 404);
+    assert_eq!(phone.get(&format!("/{}/", "0".repeat(12))).await.0, 404);
     // Under another name, as after DNS rebinding, or from another page.
     let page = format!("GET {}", phone.path);
     assert_eq!(phone.send(&page, "Host: example.com\r\n", b"").await.0, 403);
