@@ -363,8 +363,7 @@ async fn markers_loop(
         runner.state.wf_markers.clear();
         runner.state.wf_reproj.clear();
 
-        let gravity_angle = -gravity_vec.z.atan2(-gravity_vec.x).to_degrees() + 90.0;
-        runner.state.push_aimpoint(gravity_angle);
+        runner.state.push_aimpoint();
 
         if runner.record_packets {
             let report = if legacy {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrayvec::ArrayVec;
 use eframe::egui::{self, Color32, Painter, Rect, Stroke};
-use nalgebra::{Isometry3, Point2, Rotation2, Scale2, Transform2, Translation2, Vector2, Vector3};
+use nalgebra::{Isometry3, Point2, Rotation2, Scale2, Transform2, Translation2, Vector2};
 use odyssey_protocol::SpotsReport;
 use parking_lot::Mutex;
 
@@ -39,9 +39,8 @@ struct CanvasState {
 impl CanvasState {
     fn snapshot(runner: &MotRunner) -> Self {
         let state = &runner.state;
-        let gravity = state.orientation.inverse_transform_vector(&Vector3::z());
         Self {
-            gravity_angle: f64::atan2(f64::from(-gravity.z), f64::from(-gravity.x)) + PI / 2.,
+            gravity_angle: state.cant().into(),
             screen_id: state.fv_state.screen_id,
             legacy_markers: state.legacy_markers,
             nf_markers2: state.nf_markers2.clone(),
