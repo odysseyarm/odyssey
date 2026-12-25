@@ -212,7 +212,9 @@ fn a_person_can_choose_when_another_light_looks_like_a_marker() {
     let right = [0, 1, 2, 3, 5, 6];
     assert!(capture.choose([0, 1, 2, 3, 5, 7]).is_none());
     assert!(capture.choose([0, 1, 2, 3, 5, 5]).is_none());
-    assert!(capture.progress().result.expect("still asks").choose);
+    let result = capture.progress().result.expect("still asks");
+    assert!(result.choose);
+    assert_eq!(result.problem.as_deref(), Some(WRONG_CHOICE));
     let solved = capture.choose(right).expect("these are the markers");
     for marker in &solved.fit.markers_m {
         let near = |m: &[f64; 2]| (marker.coords - Vector3::new(m[0], m[1], 0.0)).norm() < 0.002;
@@ -221,6 +223,20 @@ fn a_person_can_choose_when_another_light_looks_like_a_marker() {
     let result = capture.progress().result.expect("solved");
     assert_eq!((result.problem, result.choose), (None, false));
     assert_eq!(result.chosen, right);
+
+    // A photo that can't be used takes the result back, and the circles with it.
+    let picked = |capture: &Capture| {
+        capture
+            .progress()
+            .photos
+            .iter()
+            .map(|p| p.lights.len())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(picked(&capture), [6, 6, 6]);
+    capture.add(Place::Left, Bytes::from_static(b"not a photo"));
+    assert_eq!(capture.progress().result, None);
+    assert_eq!(picked(&capture), [0, 7, 7]);
 }
 
 #[test]
