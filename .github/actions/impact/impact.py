@@ -55,10 +55,23 @@ EVERYWHERE = (
     ".config/nextest.toml",
     "nix/common.nix",
     "nix/default.nix",
+    "nix/firmware-git-hashes.json",
     "nix/pkgs",
+    "nix/vendor.nix",
     ".github/actions/setup-nix",
     ".github/actions/impact",
 )
+
+# The Nix code behind the host and xtask builds, and behind the firmware builds. A rule needs
+# the files its Nix code imports too; test_impact.py follows the imports to check that.
+HOST_NIX = (
+    "nix/drowse.nix",
+    "nix/host-overrides.nix",
+    "nix/host.nix",
+    "nix/native.nix",
+    "nix/nextest.nix",
+)
+FIRMWARE_NIX = ("nix/firmware.nix", "nix/sysroot.nix")
 
 # Files the host and tracking builds read without a Cargo dependency on them:
 # the memory maps embedded by odyssey-hub-server, and helper tools.
@@ -219,26 +232,28 @@ def build_rules(
             closure(graph, members)
             + [
                 *HOST_DATA,
+                *HOST_NIX,
                 "Cargo.toml",
                 "Cargo.lock",
                 "clippy.toml",
-                "nix/host.nix",
                 f"{workflow}host-ci.yml",
             ]
         ),
         "protocols": Rule(
             closure(graph, ["crates/odyssey-protocol", "firmware/ble-sim"])
             + [
+                *HOST_NIX,
+                *FIRMWARE_NIX,
                 "firmware/better-ota",
                 "firmware/ota-channel",
                 "firmware/dongle-link",
                 "firmware/firmware-image",
                 "firmware/lite1-boot",
+                # The marker board's build script reads its memory map.
+                "firmware/memory",
                 "Cargo.toml",
                 "Cargo.lock",
                 "clippy.toml",
-                "nix/host.nix",
-                "nix/firmware.nix",
                 f"{workflow}host-ci.yml",
             ]
         ),
@@ -246,9 +261,9 @@ def build_rules(
             closure(graph, ["crates/odyssey-hub-server", "crates/odyssey-sim"])
             + [
                 *HOST_DATA,
+                *HOST_NIX,
                 "Cargo.toml",
                 "Cargo.lock",
-                "nix/host.nix",
                 f"{workflow}tracking-regression.yml",
             ]
         ),
@@ -257,10 +272,12 @@ def build_rules(
         "xtask": Rule(
             closure(graph, ["crates/xtask"])
             + [
+                # The suite also builds the legacy VM images, which come from FIRMWARE_NIX.
+                *HOST_NIX,
+                *FIRMWARE_NIX,
                 "firmware",
                 "crates/odyssey-autocalib",
                 "crates/odyssey-desktop/orbbec-sdk.json",
-                "nix/host.nix",
                 "clippy.toml",
                 f"{workflow}host-ci.yml",
             ],
