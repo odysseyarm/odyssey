@@ -74,6 +74,8 @@ struct Shell {
     link: Option<Link>,
     /// The window close waits on the leave prompt, or on the calibration still saving.
     close_requested: bool,
+    /// Another Odyssey is open and doesn't respond, so this one can only close.
+    already_open: bool,
     _appearance: Subscription,
     /// Width the context bar leaves the status strip, as the strip last measured it.
     strip_width: Rc<Cell<f32>>,
@@ -106,6 +108,7 @@ impl Shell {
             pending_page: None,
             link: None,
             close_requested: false,
+            already_open: false,
             strip_width: Rc::default(),
             _context: context,
             _appearance: window.observe_window_appearance(apply_appearance),
@@ -277,6 +280,40 @@ impl Shell {
         let manual = cx.new(|cx| ManualView::new(window, cx));
         self.calibration = Some(manual.into());
         cx.notify();
+    }
+
+    fn already_open_alert(p: &Palette) -> gpui::Div {
+        let detail = if cfg!(windows) {
+            "Quit it from its icon in the system tray, or end it in Task Manager. Then open Odyssey again."
+        } else {
+            "Quit it from its icon in the system tray, or force it to quit. Then open Odyssey again."
+        };
+        div()
+            .absolute()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.6))
+            .occlude()
+            .child(
+                ui::card(p)
+                    .w_full()
+                    .max_w(px(480.0))
+                    .m_6()
+                    .gap_4()
+                    .child(ui::card_title(
+                        p,
+                        "Odyssey is already open but isn't responding",
+                    ))
+                    .child(div().text_sm().child(detail))
+                    .child(
+                        div().flex().child(
+                            button("close-second-odyssey", "Close", ButtonKind::Primary, p)
+                                .on_click(|_, _, cx| cx.quit()),
+                        ),
+                    ),
+            )
     }
 
     fn leave_prompt(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -486,6 +523,7 @@ impl Render for Shell {
             )
             .child(self.corruption.clone())
             .children(leave_prompt)
+            .children(self.already_open.then(|| Self::already_open_alert(palette)))
     }
 }
 
@@ -629,6 +667,10 @@ fn open_main(cx: &mut App) -> Task<gpui::Result<Main>> {
 /// Closing keeps the app running in the tray. Windows hides the window; elsewhere the window
 /// closes, since GPUI cannot hide it and tiling compositors ignore minimize.
 fn should_close(window: &mut Window, cx: &mut App) -> bool {
+    if open_main_window(cx).is_some_and(|(_, shell)| shell.read(cx).already_open) {
+        cx.quit();
+        return true;
+    }
     #[cfg(windows)]
     {
         tray::hide_to_tray(window, cx);
@@ -781,6 +823,15 @@ fn start_server(
                     tracing::info!("Closing app due to another instance running");
                     cx.update(|cx| cx.quit());
                     return;
+                }
+                ShellMessage::Exit(ServerExit::AnotherInstanceStuck) => {
+                    cx.update(|cx| match open_main_window(cx) {
+                        Some((_, shell)) => shell.update(cx, |shell, cx| {
+                            shell.already_open = true;
+                            cx.notify();
+                        }),
+                        None => cx.quit(),
+                    });
                 }
                 ShellMessage::Exit(ServerExit::Stopped) => {}
             }
