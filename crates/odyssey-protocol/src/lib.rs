@@ -31,6 +31,7 @@ mod device_name;
 mod firmware_version;
 mod imu_batch;
 mod list;
+mod motion_clock;
 pub mod ota;
 mod product_id;
 #[cfg(kani)]
@@ -65,6 +66,7 @@ pub use device_name::DeviceName;
 pub use firmware_version::{FIRMWARE_VERSION_LEN, FirmwareVersion, ParseFirmwareVersionError};
 pub use imu_batch::{ImuBatch, ImuBatcher, ImuSample};
 pub use list::List;
+pub use motion_clock::MotionClock;
 pub use product_id::ProductId;
 pub use register::{Port, ReadRegisterResponse, Register, WriteRegister};
 pub use reports::{

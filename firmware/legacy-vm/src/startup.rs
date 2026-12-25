@@ -41,7 +41,7 @@ impl interrupt::typelevel::Handler<<peripherals::TIMER1 as embassy_nrf::timer::I
 {
     unsafe fn on_interrupt() {
         embassy_nrf::pac::TIMER1.events_compare(1).write_value(0);
-        legacy_common::fodtrigger::FOD_TICK_SIG.signal(());
+        legacy_common::fodtrigger::FOD_TICK_SIG.signal(embassy_time::Instant::now());
     }
 }
 

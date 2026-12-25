@@ -582,6 +582,7 @@ fn a_message_that_does_not_fit_leaves_the_transfer_untouched() {
     );
     assert_eq!(writer.len(), first_length);
     let wide = UnitMsg::MarkersReport(MarkersReport {
+        timestamp: u32::MAX,
         points: [nalgebra::Point2::new(1, 1); 16],
     });
     assert_eq!(writer.push(&wide), Err(WriteError::DoesNotFit));
@@ -607,6 +608,7 @@ const IMU_START: u32 = 1 << 31;
 /// Sixteen occupied slots with three-byte coordinates: 97 bytes, 98 with the length.
 fn markers() -> UnitMsg {
     UnitMsg::MarkersReport(MarkersReport {
+        timestamp: u32::MAX,
         points: [nalgebra::Point2::new(u16::MAX, u16::MAX); 16],
     })
 }
@@ -672,7 +674,7 @@ fn a_merge_that_outgrows_the_transfer_is_undone() {
 #[test]
 fn a_marker_does_not_take_imu_reports_from_its_next_transfer() {
     let (transfer, unsent, left) = pack([markers(), imu(0), imu(1)]);
-    assert_eq!(transfer.len(), 98);
+    assert_eq!(transfer.len(), 103);
     assert!(matches!(
         Reader::<UnitMsg>::new(Channel::Data, &transfer).next(),
         Some(Item::Message(UnitMsg::MarkersReport(_)))
@@ -860,8 +862,8 @@ fn hello_report_schema_extension_is_pinned() {
         512,
     );
     let expected: &[u8] = &[
-        1, 28, 196, 43, 219, 187, 34, 250, 18, 54, 11, 197, 214, 246, 199, 95, 201, 68, 40, 122,
-        174, 151, 188, 253, 66, 189, 237, 106, 220, 198,
+        1, 28, 177, 83, 44, 43, 48, 205, 52, 217, 11, 197, 214, 246, 199, 95, 201, 68, 40, 122,
+        174, 151, 188, 253, 66, 189, 62, 99, 163, 33,
     ];
     assert_eq!(&*hello.extensions.0, expected);
 }

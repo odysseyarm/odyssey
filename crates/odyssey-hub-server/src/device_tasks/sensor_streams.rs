@@ -26,9 +26,26 @@ const DISARMED_TIMER: Duration = Duration::from_secs(3600);
 pub(super) enum DeviceStreamEvent {
     LegacyCombinedMarkers(CombinedMarkersReport),
     Markers(MarkersReport),
-    Imu(ImuReport),
+    Imu(Motion),
     Impact(ImpactReport),
     Battery(BatteryReport),
+}
+
+/// The motion over one reporting interval.
+pub(crate) struct Motion {
+    /// The whole interval as one report, which is what clients get.
+    pub(crate) mean: ImuReport,
+    /// The same interval as the sensor measured it, for frames taken in the middle of it.
+    pub(crate) samples: Vec<ImuReport>,
+}
+
+impl From<ImuReport> for Motion {
+    fn from(mean: ImuReport) -> Self {
+        Self {
+            mean,
+            samples: vec![mean],
+        }
+    }
 }
 
 impl DeviceStreamEvent {
@@ -85,7 +102,7 @@ impl SensorStreams {
             events_device
                 .stream_motion()
                 .await
-                .map(|motion| motion.filter_map(async |motion| mean_motion(motion))),
+                .map(|motion| motion.filter_map(async |motion| received(motion))),
             DeviceStreamEvent::Imu,
         );
         push_stream(
@@ -131,17 +148,18 @@ impl SensorStreams {
     }
 }
 
-/// The mean motion over a reporting interval, which is what the filters take. `None` if the
-/// report covers no time.
-fn mean_motion(motion: MotionReport) -> Option<ImuReport> {
+/// `None` if the report covers no time.
+fn received(motion: MotionReport) -> Option<Motion> {
     match motion {
-        MotionReport::Mean(report) => Some(report),
-        MotionReport::Samples(batch) => mean_of_samples(&batch),
+        MotionReport::Mean(report) => Some(report.into()),
+        MotionReport::Samples(batch) => Some(Motion {
+            mean: mean_of_samples(&batch)?,
+            samples: batch.reports().collect(),
+        }),
     }
 }
 
-/// Sums the samples of `batch`. The filters run once per interval, not once per sample: in
-/// single precision, the noise that they add for one millisecond can round to nothing.
+/// Sums the samples of `batch`.
 pub(crate) fn mean_of_samples(batch: &ImuBatch) -> Option<ImuReport> {
     let mut interval = odyssey_cv::imu::Integrator::starting_at(batch.start());
     for sample in batch.reports() {
@@ -288,6 +306,6 @@ mod tests {
 
     #[test]
     fn a_batch_that_covers_no_time_is_dropped() {
-        assert!(mean_motion(MotionReport::Samples(ImuBatch::default())).is_none());
+        assert!(received(MotionReport::Samples(ImuBatch::default())).is_none());
     }
 }

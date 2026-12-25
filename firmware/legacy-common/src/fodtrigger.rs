@@ -2,7 +2,7 @@
 //! once per period through PPI and GPIOTE, and lowers them after the hold time.
 //!
 //! The board's handler for the timer's compare interrupt signals [`FOD_TICK_SIG`] once per
-//! period, which [`FodTrigger::wait_tick`] waits on.
+//! period, which [`FodTrigger::wait_frame`] waits on.
 
 use core::marker::PhantomData;
 
@@ -14,8 +14,10 @@ use embassy_nrf::ppi::{self, Ppi};
 use embassy_nrf::timer::{self, Instance, Timer};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
+use embassy_time::{Duration, Instant};
 
-pub static FOD_TICK_SIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Carries the time of the trigger.
+pub static FOD_TICK_SIG: Signal<CriticalSectionRawMutex, Instant> = Signal::new();
 
 #[expect(
     missing_debug_implementations,
@@ -27,6 +29,7 @@ pub struct FodTrigger<'d, T: Instance> {
     ppi_clr: Ppi<'d, 1, 2>,
     _nf_ch: OutputChannel<'d>,
     _wf_ch: OutputChannel<'d>,
+    period: Duration,
     running: bool,
     _t: PhantomData<T>,
 }
@@ -99,13 +102,18 @@ impl<'d, T: Instance> FodTrigger<'d, T> {
             ppi_clr,
             _nf_ch: nf_ch,
             _wf_ch: wf_ch,
+            period: Duration::from_micros(u64::from(period_us)),
             running: false,
             _t: PhantomData,
         }
     }
 
-    pub async fn wait_tick(&self) {
-        FOD_TICK_SIG.wait().await;
+    /// Waits until a frame can be read, and returns when its exposure started.
+    ///
+    /// A sensor starts its exposure within 200 ns of the trigger, and holds the frame ready at
+    /// the next trigger (PAJ7025R2 datasheet, figure 29).
+    pub async fn wait_frame(&self) -> Instant {
+        FOD_TICK_SIG.wait().await - self.period
     }
 
     pub fn start(&mut self) {

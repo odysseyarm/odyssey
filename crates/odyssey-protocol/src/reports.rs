@@ -18,6 +18,9 @@ use crate::v1::{AccelConfig, GyroConfig};
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkersReport {
+    /// The middle of the frame's exposure, in microseconds on the clock of
+    /// [`ImuReport::timestamp`].
+    pub timestamp: u32,
     #[postcard_type = "[[u16; 2]; 16]"]
     pub points: [Point2<u16>; 16],
 }
@@ -45,6 +48,8 @@ impl MarkersReport {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseMarkersReport {
+    /// As in [`MarkersReport::timestamp`].
+    pub timestamp: u32,
     /// Bitmask of occupied marker slots, with slots indexed from zero.
     pub mask: u16,
     /// Points from the occupied slots, in ascending order of their original slot index.
@@ -80,6 +85,7 @@ impl From<MarkersReport> for SparseMarkersReport {
         }
         let points: heapless::Vec<_, 16> = report.points.into_iter().filter(occupied).collect();
         Self {
+            timestamp: report.timestamp,
             mask,
             points: points.into(),
         }
@@ -99,7 +105,10 @@ impl TryFrom<SparseMarkersReport> for MarkersReport {
         for (slot, point) in occupied_slots.zip(sparse.points.iter()) {
             points[slot] = *point;
         }
-        Ok(Self { points })
+        Ok(Self {
+            timestamp: sparse.timestamp,
+            points,
+        })
     }
 }
 
@@ -221,6 +230,7 @@ mod tests {
     #[test]
     fn sparse_marker_conversion_preserves_slots_and_rejects_wrong_count() {
         let report = MarkersReport {
+            timestamp: u32::MAX,
             points: core::array::from_fn(|slot| {
                 if slot == 2 || slot == 14 {
                     Point2::new(100 + slot as u16, slot as u16)
@@ -235,6 +245,7 @@ mod tests {
         assert_eq!(MarkersReport::try_from(sparse), Ok(report));
         assert_eq!(
             MarkersReport::try_from(SparseMarkersReport {
+                timestamp: 0,
                 mask: 1,
                 points: List::default()
             }),
@@ -243,6 +254,7 @@ mod tests {
         let unmasked = heapless::Vec::from_slice(&[Point2::new(1, 2)]).expect("fits");
         assert_eq!(
             MarkersReport::try_from(SparseMarkersReport {
+                timestamp: 0,
                 mask: 0,
                 points: unmasked.into()
             }),
@@ -253,6 +265,7 @@ mod tests {
     #[test]
     fn a_full_marker_report_survives_the_sparse_form() {
         let report = MarkersReport {
+            timestamp: u32::MAX,
             points: core::array::from_fn(|slot| Point2::new(slot as u16 + 1, u16::MAX)),
         };
         let sparse = SparseMarkersReport::from(report);
@@ -266,6 +279,7 @@ mod tests {
         for occupied in 0..=16 {
             // The highest slots give the longest mask.
             let report = MarkersReport {
+                timestamp: u32::MAX,
                 points: core::array::from_fn(|slot| {
                     if slot >= 16 - occupied {
                         Point2::new(u16::MAX, u16::MAX)

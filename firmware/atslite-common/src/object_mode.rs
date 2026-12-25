@@ -32,7 +32,9 @@ use odyssey_protocol::v1::rpc::ERROR_KEY;
 use odyssey_protocol::v1::{
     Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
-use odyssey_protocol::{BatteryReport, List, Port, ReadRegisterResponse, SpotFeature, SpotsReport};
+use odyssey_protocol::{
+    BatteryReport, List, MotionClock, Port, ReadRegisterResponse, SpotFeature, SpotsReport,
+};
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
 use crate::device_control::{self, Origin};
@@ -415,9 +417,11 @@ where
         ctx.usb_configured,
     );
 
+    let motion_clock = MotionClock::default();
     let imu_task = imu_loop(
         &mut ctx.imu,
         &mut ctx.imu_int,
+        &motion_clock,
         REPORTS.sender(),
         &stream_infos,
     );
@@ -425,6 +429,7 @@ where
     let obj_task = obj_loop(
         ctx.pag,
         &mut ctx.pag_int,
+        &motion_clock,
         REPORTS.sender(),
         &stream_infos,
         image_requests.receiver(),
@@ -1114,6 +1119,7 @@ async fn write_usb(
 async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
     imu: &mut I,
     imu_int: &mut II,
+    motion_clock: &MotionClock,
     pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
 ) {
@@ -1137,6 +1143,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         let accel = Vector3::from(imu_data.accel);
         let gyro = Vector3::from(imu_data.gyro);
         let ts_micros = imu_data.timestamp_micros;
+        motion_clock.sampled(ts_micros, Instant::now().as_micros() as u32);
 
         let report_hz = crate::settings::with_settings(|s| s.general.imu_config.report_hz);
         if let Some(batch) = batcher.push(ts_micros, accel, gyro, report_hz)
@@ -1183,6 +1190,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
 async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     pag_int: &mut PI,
+    motion_clock: &MotionClock,
     pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
     image_requests: Receiver<'_, ImageRequest, 2>,
@@ -1225,6 +1233,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
             Either::First(request) => Some(request),
             Either::Second(_) => None,
         };
+        let ready_at = Instant::now().as_micros() as u32;
         if let Some(request) = request {
             if !request.belongs_to(usb_configured.generation()) || !usb_device::is_active() {
                 continue;
@@ -1358,7 +1367,10 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                 let mut spots = [NO_SPOT; 16];
                 let count = usize::from(count).min(spots.len());
                 // Entries past `count` still hold objects of earlier frames.
-                send_markers(pkt_snd, stream_infos, &objs[..count]);
+                let exposure_us = u32::from(exposure.setting().exposure) * 100;
+                let taken_at = ready_at.wrapping_sub(OBJECT_READY_DELAY_US + exposure_us / 2);
+                let timestamp = motion_clock.at(taken_at).unwrap_or(taken_at);
+                send_markers(pkt_snd, stream_infos, timestamp, &objs[..count]);
                 for (spot, obj) in spots.iter_mut().zip(&objs[..count]) {
                     *spot = Spot {
                         x: obj.x(),
@@ -1429,6 +1441,14 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
         }
     }
 }
+
+/// From the end of a frame's exposure to the interrupt that reports its objects, in microseconds.
+///
+/// TODO: Measure this on a Lite1. The datasheets only bound it, and this is the middle. It takes
+/// at least 2.7 ms, because the sensor hands its 320x240 bytes to the PAG7665QN over 4 bits at
+/// 56.5 MHz. It takes at most a frame interval, 5.6 ms at 180 fps, going by the PAG7665QN
+/// firmware datasheet, figure 20.
+const OBJECT_READY_DELAY_US: u32 = 4_100;
 
 /// How often the tracking loop logs its spot summary; every frame would flood RTT at 180 fps.
 const SPOT_SUMMARY_MS: u32 = 500;
@@ -1533,6 +1553,7 @@ async fn restore_image_settings<P: PagSensor>(
 fn send_markers<const N: usize>(
     reports: Sender<'_, UnitMsg, N>,
     streams: &StreamInfos,
+    timestamp: u32,
     objs: &[pag7665qn::types::Object],
 ) {
     if streams.marker.enabled() {
@@ -1540,7 +1561,7 @@ fn send_markers<const N: usize>(
         for (point, obj) in points.iter_mut().zip(objs) {
             *point = nalgebra::Point2::new(obj.x(), obj.y());
         }
-        let report = odyssey_protocol::MarkersReport { points };
+        let report = odyssey_protocol::MarkersReport { timestamp, points };
         let _ = reports.try_send(report.into());
     }
 }

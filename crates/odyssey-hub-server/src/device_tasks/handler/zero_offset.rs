@@ -221,7 +221,7 @@ impl DeviceHandler {
                 translation,
                 target,
                 &screen_calibrations,
-                &self.tracker.foveated,
+                self.tracker.timeline.now(),
             ),
         }
     }

@@ -36,7 +36,7 @@ use crate::odyssey_protocol::{self, BatteryReport, ReadRegisterResponse};
 use crate::platform::{
     Imu, ImuInterrupt, ImuReporter, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
 };
-use crate::settings::{PajsSettings, Settings};
+use crate::settings::{PajsSettings, Settings, paj_exposure_us};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
 
 mod transport;
@@ -130,14 +130,23 @@ pub async fn object_mode<'a, P: Platform>(
         &ctx.l2cap_channels,
         ctx.data_mode,
     );
+    let motion_clock = odyssey_protocol::MotionClock::default();
     let c = imu_loop::<P>(
         &mut ctx.imu,
         &mut ctx.imu_int,
+        &motion_clock,
         pkt_channel.sender(),
         &stream_infos,
         &impact_settings,
     );
-    let d = obj_loop(near, wide, ctx.fod, pkt_channel.sender(), &stream_infos);
+    let d = obj_loop(
+        near,
+        wide,
+        ctx.fod,
+        &motion_clock,
+        pkt_channel.sender(),
+        &stream_infos,
+    );
     let e = battery_loop(
         pkt_channel.sender(),
         &stream_infos,
@@ -505,6 +514,7 @@ async fn battery_loop(
 async fn imu_loop<P: Platform>(
     imu: &mut P::Imu,
     imu_int: &mut P::ImuInterrupt,
+    motion_clock: &odyssey_protocol::MotionClock,
     pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
     impact_settings: &ImpactSettings,
@@ -533,6 +543,7 @@ async fn imu_loop<P: Platform>(
         let acc = imu_data.accel;
         let gyr = imu_data.gyro;
         let ts_micros = imu_data.timestamp_micros;
+        motion_clock.sampled(ts_micros, embassy_time::Instant::now().as_micros() as u32);
 
         let acc_transformed = P::transform_accel(acc);
         let gyr_transformed = P::transform_gyro(gyr);
@@ -589,15 +600,26 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
     r2: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     mut trigger: FodTrigger<'_, T>,
+    motion_clock: &odyssey_protocol::MotionClock,
     pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
 ) -> Result<Infallible, Paj7025Error<DeviceError<Error, Infallible>>> {
     // TODO: starting the trigger freezes everything when used with the raw USB driver.
     trigger.start();
+    // The host can change the exposure, but stops the stream for that.
+    let mut near_exposure_us = None;
 
     loop {
         if stream_infos.marker.enabled() {
-            trigger.wait_tick().await;
+            let exposure_us = if let Some(exposure_us) = near_exposure_us {
+                exposure_us
+            } else {
+                let exposure_us = paj_exposure_us(&mut *r2.lock().await).await?;
+                near_exposure_us = Some(exposure_us);
+                exposure_us
+            };
+            let exposed_at = trigger.wait_frame().await.as_micros() as u32;
+            let taken_at = exposed_at.wrapping_add(exposure_us / 2);
 
             let mut objs = [[paj7025::types::ObjectFormat1::DEFAULT; 16]; 2];
 
@@ -610,6 +632,7 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
 
             let msg = UnitMsg::LegacyCombinedMarkersReport(
                 odyssey_protocol::legacy::CombinedMarkersReport {
+                    timestamp: motion_clock.at(taken_at).unwrap_or(taken_at),
                     nf_points: objs[0].map(|o| {
                         if o.cx().value() == 4095 && o.cy().value() == 4095 {
                             nalgebra::Point2::origin()
@@ -631,6 +654,7 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
                 defmt::warn!("Failed to send marker data due to full channel");
             }
         } else {
+            near_exposure_us = None;
             embassy_time::Timer::after_millis(50).await;
         }
     }

@@ -51,6 +51,6 @@ impl interrupt::typelevel::Handler<<peripherals::TIMER0 as embassy_nrf::timer::I
             let regs = pac::timer::Timer::from_ptr(pac::TIMER0.as_ptr());
             regs.events_compare(1).write(|w| *w = 0);
         }
-        legacy_common::fodtrigger::FOD_TICK_SIG.signal(());
+        legacy_common::fodtrigger::FOD_TICK_SIG.signal(embassy_time::Instant::now());
     }
 }

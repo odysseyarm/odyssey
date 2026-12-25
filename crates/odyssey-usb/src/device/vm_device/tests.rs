@@ -442,6 +442,7 @@ async fn sparse_marker_reports_arrive_as_dense_reports() {
     peer.ok(id).await;
     let mut markers = Box::pin(opening.await.unwrap().unwrap());
     let mut dense = MarkersReport {
+        timestamp: 0,
         points: [nalgebra::Point2::new(0, 0); 16],
     };
     dense.points[0] = nalgebra::Point2::new(10, 20);

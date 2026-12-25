@@ -140,6 +140,7 @@ impl World {
     /// rounded position.
     pub(crate) fn markers(
         &self,
+        timestamp: u32,
         pose: &ScenePose,
         camera: &CameraConfig,
         grid: [u32; 2],
@@ -148,7 +149,7 @@ impl World {
         for (slot, marker) in points.iter_mut().zip(self.targets(pose, camera, grid)) {
             *slot = Point2::new(marker.px[0].round() as u16, marker.px[1].round() as u16);
         }
-        MarkersReport { points }
+        MarkersReport { timestamp, points }
     }
 }
 
@@ -170,7 +171,7 @@ mod tests {
         let world = World::synthetic();
         let pose = world.aim_pose([0.5, 0.0]).unwrap();
         // Marker 3 sits at the top center of the screen, where the camera aims.
-        let report = world.markers(&pose, &camera(), GRID);
+        let report = world.markers(0, &pose, &camera(), GRID);
         assert!(report.points.contains(&Point2::new(320, 240)));
         assert_eq!(
             report
@@ -190,8 +191,8 @@ mod tests {
         let flat = World::synthetic();
         let pose = rotated.aim_pose([0.3, 0.55]).unwrap();
         assert_eq!(
-            rotated.markers(&pose, &camera(), GRID).points,
-            flat.markers(&flat.aim_pose([0.3, 0.55]).unwrap(), &camera(), GRID)
+            rotated.markers(0, &pose, &camera(), GRID).points,
+            flat.markers(0, &flat.aim_pose([0.3, 0.55]).unwrap(), &camera(), GRID)
                 .points
         );
     }

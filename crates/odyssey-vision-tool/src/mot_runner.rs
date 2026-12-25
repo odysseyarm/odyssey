@@ -136,7 +136,7 @@ async fn spots_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> 
 
 fn update_raycast(runner: &mut MotRunner) {
     let screen_calibrations = &runner.screen_calibrations;
-    let fv_state = &mut runner.state.fv_state;
+    let fv_state = &runner.state.fv_state;
     let offset = runner.state.fv_zero_offset;
     let (pose, aimpoint_and_d) =
         odyssey_cv::helpers::raycast_update(screen_calibrations, fv_state, Some(offset));
@@ -296,9 +296,13 @@ async fn markers_loop(
             .next()
             .await
             .context("markers stream ended")?;
-        let (legacy, nf_points, wf_points) = match report {
-            MarkerReport::Current(report) => (false, report.points, Default::default()),
-            MarkerReport::Legacy(report) => (true, report.nf_points, report.wf_points),
+        let (legacy, timestamp, nf_points, wf_points) = match report {
+            MarkerReport::Current(report) => {
+                (false, report.timestamp, report.points, Default::default())
+            }
+            MarkerReport::Legacy(report) => {
+                (true, report.timestamp, report.nf_points, report.wf_points)
+            }
         };
 
         let mut runner = runner.lock();
@@ -380,11 +384,15 @@ async fn markers_loop(
         if runner.record_packets {
             let report = if legacy {
                 UnitMsg::LegacyCombinedMarkersReport(CombinedMarkersReport {
+                    timestamp,
                     nf_points,
                     wf_points,
                 })
             } else {
-                UnitMsg::MarkersReport(MarkersReport { points: nf_points })
+                UnitMsg::MarkersReport(MarkersReport {
+                    timestamp,
+                    points: nf_points,
+                })
             };
             runner.push_recorded_packet(report)?;
         }

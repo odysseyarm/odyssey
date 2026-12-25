@@ -1160,11 +1160,14 @@ impl Unit {
                     }
                     self.report(&UnitMsg::SpotsReport(diagnostic), Stream::Spots, io);
                 }
-                frame.report()
+                frame.report(timestamp(io.now_ms))
             }
-            None => io
-                .world
-                .markers(&self.pose, &camera, self.sensor_model.report_grid()),
+            None => io.world.markers(
+                timestamp(io.now_ms),
+                &self.pose,
+                &camera,
+                self.sensor_model.report_grid(),
+            ),
         };
         self.report(&UnitMsg::from(report), Stream::Markers, io);
     }

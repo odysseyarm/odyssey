@@ -60,6 +60,7 @@ pub struct ImuEvent {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct TrackingEvent {
+    /// The time of the pose on the tracker's motion clock, in microseconds. It wraps.
     pub timestamp: u32,
     pub aimpoint: nalgebra::Vector2<f32>,
     /// The tracker, whatever its zero.

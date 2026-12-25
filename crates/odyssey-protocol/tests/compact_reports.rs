@@ -29,6 +29,7 @@ fn compact_sensor_payload_budgets_stay_within_ble_sdu() {
     assert_eq!(encoded_len(&imu), 29);
 
     let sparse = SparseMarkersReport {
+        timestamp: u32::MAX,
         mask: 0x8421,
         points: List(
             heapless::Vec::from_slice(&[
@@ -40,18 +41,20 @@ fn compact_sensor_payload_budgets_stay_within_ble_sdu() {
             .expect("four points fit"),
         ),
     };
-    assert_eq!(encoded_len(&sparse), 19);
+    assert_eq!(encoded_len(&sparse), 24);
 
     let dense = MarkersReport {
+        timestamp: u32::MAX,
         points: std::array::from_fn(|i| Point2::new(100 + i as u16, 200 + i as u16)),
     };
-    assert_eq!(encoded_len(&dense), 48);
+    assert_eq!(encoded_len(&dense), 53);
 
     let combined = CombinedMarkersReport {
+        timestamp: u32::MAX,
         nf_points: dense.points,
         wf_points: dense.points,
     };
-    assert_eq!(encoded_len(&combined), 96);
+    assert_eq!(encoded_len(&combined), 101);
 }
 
 /// A batch whose samples all hold one reading, `accel` in steps of 1/2048 g and `gyro` in steps
@@ -92,13 +95,15 @@ fn individual_sensor_frame_and_relay_outer_envelope_have_separate_budgets() {
         (UnitMsg::ImuReport(report(1_000_000)), 31, 41),
         (
             UnitMsg::MarkersReport(MarkersReport {
+                timestamp: u32::MAX,
                 points: std::array::from_fn(|i| Point2::new(100 + i as u16, 200 + i as u16)),
             }),
-            50,
-            60,
+            55,
+            65,
         ),
         (
             UnitMsg::SparseMarkersReport(SparseMarkersReport {
+                timestamp: u32::MAX,
                 mask: 0x8421,
                 points: List(
                     heapless::Vec::from_slice(&[
@@ -110,8 +115,8 @@ fn individual_sensor_frame_and_relay_outer_envelope_have_separate_budgets() {
                     .expect("four points fit"),
                 ),
             }),
-            21,
-            31,
+            26,
+            36,
         ),
     ];
     for (message, inner, outer) in messages {

@@ -24,6 +24,7 @@ fn trace() -> Trace {
                 elapsed_us: index * 10_000,
                 source_id: "unit".into(),
                 input: Input::Markers {
+                    timestamp: None,
                     points: [[0; 2]; 16],
                 },
                 truth: Some(Truth {
@@ -279,6 +280,7 @@ fn malformed_trace_and_nested_unknown_settings_are_rejected() {
             .contains("non-finite IMU")
     );
     trace.samples[0].input = Input::Markers {
+        timestamp: None,
         points: [[0; 2]; 16],
     };
     let mut json = serde_json::to_value(&trace).unwrap();
@@ -460,4 +462,51 @@ fn document_readers_enforce_size_limit() {
             .to_string()
             .contains("64 MiB")
     );
+}
+
+/// Delivers each frame two motion reports late, as over a bad radio link. `stamped` says whether the
+/// frames still tell when they were taken.
+fn with_late_frames(mut trace: Trace, stamped: bool) -> Trace {
+    let mut held = std::collections::VecDeque::new();
+    let mut samples = Vec::new();
+    for mut sample in trace.samples {
+        if let Input::Markers { timestamp, .. } = &mut sample.input {
+            if !stamped {
+                *timestamp = None;
+            }
+            held.push_back(sample);
+            continue;
+        }
+        let (elapsed_us, truth) = (sample.elapsed_us, sample.truth.clone());
+        samples.push(sample);
+        if held.len() == 2
+            && let Some(frame) = held.pop_front()
+        {
+            samples.push(Sample {
+                elapsed_us,
+                truth,
+                ..frame
+            });
+        }
+    }
+    trace.samples = samples;
+    trace
+}
+
+#[tokio::test]
+async fn late_frames_do_not_pull_the_aim_back() {
+    let trace = scenarios::builtin_scenarios()
+        .into_iter()
+        .find(|trace| trace.name == "smooth-motion")
+        .expect("built in");
+    let aim_error = async |trace: Trace| {
+        let report = replay(&trace).await.expect("valid trace");
+        report.metrics.aim_rmse.expect("has truth")
+    };
+    let late = aim_error(with_late_frames(trace.clone(), true)).await;
+    let unstamped = aim_error(with_late_frames(trace.clone(), false)).await;
+    let on_time = aim_error(trace).await;
+    println!("on time {on_time}, late {late}, without timestamps {unstamped}");
+    assert!(late < on_time * 1.4);
+    assert!(late < unstamped * 0.6);
 }

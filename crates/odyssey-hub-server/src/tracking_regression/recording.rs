@@ -60,6 +60,8 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
             .ok_or_else(|| Error::Invalid("recording timestamp overflow".into()))?;
         let inputs = match report {
             UnitMsg::ImuReport(report) => vec![imu(&report)],
+            // A frame in the middle of a batch sees its mean motion here. The live hub uses the
+            // samples.
             UnitMsg::ImuBatch(batch) => mean_of_samples(&batch).iter().map(imu).collect(),
             UnitMsg::MarkersReport(report) => vec![markers(&report)],
             UnitMsg::SparseMarkersReport(sparse) => vec![markers(
@@ -67,6 +69,7 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
                     .map_err(|error| Error::Invalid(error.to_string()))?,
             )],
             UnitMsg::LegacyCombinedMarkersReport(report) => vec![Input::Combined {
+                timestamp: Some(report.timestamp),
                 nf_points: report.nf_points.map(|point| [point.x, point.y]),
                 wf_points: report.wf_points.map(|point| [point.x, point.y]),
             }],
@@ -97,7 +100,7 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
             id: source_id,
             device_uuid: template.source.device_uuid,
             settings,
-            clock_basis: "recorder Unix milliseconds normalized to arrival elapsed_us; IMU timestamp is device microseconds; clocks unsynchronized".into(),
+            clock_basis: "recorder Unix milliseconds normalized to arrival elapsed_us; IMU and marker timestamps are device microseconds on one clock, unsynchronized with arrival".into(),
         }],
         screens: template.screens,
         samples,
@@ -118,6 +121,7 @@ fn imu(report: &odyssey_protocol::ImuReport) -> Input {
 
 fn markers(report: &MarkersReport) -> Input {
     Input::Markers {
+        timestamp: Some(report.timestamp),
         points: report.points.map(|point| [point.x, point.y]),
     }
 }
@@ -149,6 +153,7 @@ mod tests {
                 (
                     stamp,
                     UnitMsg::MarkersReport(MarkersReport {
+                        timestamp: 0,
                         points: [nalgebra::Point2::origin(); 16],
                     }),
                 )

@@ -63,12 +63,33 @@ The errors cancel when the hub sums the samples, so they do not add up to drift.
 Without that, a rate that sits between two steps would be off by the same amount
 in every sample.
 
-The hub sums the samples of a message into one mean before it updates the
-tracking filter. The filter therefore runs at the reporting rate, not at 1 kHz.
-Its single-precision covariance cannot hold the noise that one millisecond adds.
+The hub sums the samples between two camera frames before it updates the tracking
+filter. The filter therefore does not run at 1 kHz. Its single-precision
+covariance cannot hold the noise that one millisecond adds.
 
 An ATS VM sends one `ImuReport` per interval with the mean that its sensor
 measured, as floats.
+
+### Camera frames
+
+A marker report carries the middle of the frame's exposure, on the clock of the
+motion sensor. The hub corrects the pose at that time and then applies the
+motion since then again, so late frames do not pull the aim back. A frame from
+after the latest motion report waits for the next one.
+
+The cameras do not share the motion sensor's clock. The firmware notes when it
+reads each motion sample, and [`MotionClock`](../../crates/odyssey-protocol/src/motion_clock.rs)
+converts from the chip's clock.
+
+| Tracker | How the firmware knows the time of a frame |
+|---|---|
+| ATS VM, legacy ATS Lite | It triggers the exposure itself. |
+| ATS Lite1 | From the camera's interrupt, less half the exposure and the delay between the exposure and the interrupt. |
+
+The delay on ATS Lite1 has not been measured. The datasheets put it between 2.7 ms,
+the time that the camera needs to hand over an image, and one frame interval. The
+firmware uses 4.1 ms, the middle. The aim leads or trails a moving tracker by the
+difference to the real delay.
 
 The reporting rate is configurable, but a configured rate does not guarantee
 capacity. Queueing, serialization, retransmissions, and controller scheduling
@@ -79,7 +100,8 @@ hardware with all supported connections and competing traffic present.
 
 The software fixtures in the [compact report tests](../../crates/odyssey-protocol/tests/compact_reports.rs)
 check these encoded sizes. The single IMU report uses a timestamp of
-1,000,000 µs and a duration of 10,000 µs. The batches use the longest timestamp.
+1,000,000 µs and a duration of 10,000 µs. The batches and the marker reports use
+the longest timestamp.
 A value takes one byte near zero, two from 1/32 g or 4 °/s, and three from 4 g or
 512 °/s. The tests fix the marker coordinates and occupied slots. The unit column includes transfer framing, and the relay column also
 includes the dongle envelope.
@@ -90,8 +112,8 @@ includes the dongle envelope.
 | Ten IMU samples, slow motion under 1 g on each axis | 100 | 110 |
 | Ten IMU samples at the longest encoding | 191 | 203 |
 | Twelve IMU samples at the longest encoding | 227 | 239 |
-| Dense markers | 50 | 60 |
-| Four occupied sparse markers | 21 | 31 |
+| Dense markers | 55 | 65 |
+| Four occupied sparse markers | 26 | 36 |
 
 These sizes exclude USB and BLE link-layer overhead. Sensor transfers carry no
 RPC header. The control header (7 bytes on a request or reply, 6 on an event; see

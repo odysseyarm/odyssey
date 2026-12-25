@@ -8,6 +8,7 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Changed
 
 - ATS Lites send every sample of their motion sensor to the app, 1000 a second, instead of 100 averages a second. Trackers, dongles and marker boards need the firmware that comes with this version. Until you update one, Odyssey offers its update and nothing else.
+- The aim is steadier and trails less while you move a tracker, because Odyssey knows when each camera frame was taken. Every tracking event that apps get now carries the tracker's time. Before, those that followed a camera frame had the time 0.
 - A dongle works with one tracker and up to three accessories, so that everything the tracker sends fits. Pairing another tracker with a dongle replaces the one it has. To use several trackers at once, use a dongle for each.
 - Messages, such as warnings and errors, show as text with an icon instead of in a tinted box, so they no longer look like something to select. The **Experimental** labels lost their border for the same reason.
 - The sidebar has a new **Screens** page for calibrated screens, the trackers on them and their exposure. Setup is for choosing a display and tracker and checking your aim. Calibration history moved from Setup to Screens, and Setup still has a **Calibration history** button.
