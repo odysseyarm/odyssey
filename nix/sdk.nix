@@ -519,6 +519,22 @@ let
     '';
     installPhase = "true";
   };
+  # The C# package and its test app, built from the pinned packages. The app has no hub to
+  # connect to here, so it only shows that the native library loads and errors arrive.
+  dotnetClient = pkgs.runCommand "sdk-dotnet-client" { nativeBuildInputs = [ dotnetSdk ]; } ''
+    ${dotnetEnv}
+    cp -r --no-preserve=mode ${common.source}/sdk/odyssey-hub-client-uniffi/dotnet dotnet
+    cp -r --no-preserve=mode ${csBindings} dotnet/OdysseyHubClient/OdysseyHubClient/generated
+    mkdir -p target/x86_64-unknown-linux-gnu/release
+    cp ${dotnetRows.sdk-dotnet-native-x86_64-unknown-linux-gnu}/* target/x86_64-unknown-linux-gnu/release/
+    cd dotnet/OdysseyHubClient
+    dotnet restore OdysseyHubClient.Test --source ${nugetDeps} -p:NuGetAudit=false -p:UseAppHost=false
+    dotnet publish OdysseyHubClient.Test -o output --no-restore -p:UseAppHost=false
+    dotnet output/OdysseyArm.HubClient.Test.dll > output.log || true
+    cat output.log
+    grep -q "ConnectionFailure" output.log
+    touch $out
+  '';
   # nix run .#sdk-dotnet-pack -- [version] from the repository root, after the
   # natives are in sdk/odyssey-hub-client-uniffi/target/<triple>/release and the
   # bindings in OdysseyHubClient/generated: restores from the pinned packages
@@ -579,6 +595,7 @@ in
   }
   // lib.optionalAttrs (stdenv.hostPlatform.system == "x86_64-linux") {
     sdk-ffi-samples = ffiSamples;
+    sdk-dotnet-client = dotnetClient;
   };
 
   devShell = pkgs.mkShell {
