@@ -15,7 +15,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub(crate) use board::EVERY_BOOTLOADER;
-use board::{Board, Cores, Crate, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER_CONTROL_BOARD};
+use board::{
+    Board, Cores, Crate, DualCore, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER_CONTROL_BOARD,
+};
 use eros::Context as _;
 pub(crate) use manifest::write_local_pack;
 use sha2::{Digest as _, Sha256};
@@ -105,7 +107,7 @@ pub(crate) enum Task {
     BuildNetcoreBootloader,
     /// Build the complete firmware into build/, with both app banks on dual-bank boards.
     Build,
-    /// Build complete dual-bank firmware with both app banks and DFU binaries.
+    /// Same as build, but merges into build/merged-dual.hex.
     BuildDualBank,
     /// Flash the complete firmware.
     Flash,
@@ -115,9 +117,9 @@ pub(crate) enum Task {
     /// Recover and flash. Explicitly erases manufacturing records, bonds, and other
     /// reserved flash outside the pages present in the image.
     FlashRecover,
-    /// Flash dual-bank with chip erase, including manufacturing records.
+    /// Same as flash-chiperase, through build/merged-dual.hex.
     FlashDualChiperase,
-    /// Flash dual-bank with recover, including manufacturing records and bonds.
+    /// Same as flash-recover, through build/merged-dual.hex.
     FlashDualRecover,
     /// Flash the application only.
     FlashApp,
@@ -314,11 +316,11 @@ struct Image {
     formats: Formats,
 }
 
-/// The firmware set `build` (full) or `build-dual-bank` produces and flashes.
+/// The merged file that `build` (full) or `build-dual-bank` produces and flashes. On a
+/// dual-core board both hold every image, so each one boots after a chip erase or recover.
 #[derive(Clone, Copy)]
 enum Images {
     Full,
-    /// Without the net-core bootloader.
     DualBank,
 }
 
@@ -428,6 +430,15 @@ fn build_full(board: &Board) -> eros::Result<()> {
         ];
         return package(board, &images, Some(Images::Full.merged()));
     };
+    build_dual_core(board, dual, Images::Full.merged())
+}
+
+fn build_dual_bank(board: &Board) -> eros::Result<()> {
+    build_dual_core(board, board.dual_core()?, Images::DualBank.merged())
+}
+
+/// Builds every image of a dual-core board and merges them into `merged`.
+fn build_dual_core(board: &Board, dual: &DualCore, merged: &str) -> eros::Result<()> {
     if board.name == "lite1" {
         let netboot_bin = build_netcore_bootloader(board, &dual.netcore_bootloader)?;
         build_stage1(board, &dual.stage1, &netboot_bin)?;
@@ -471,60 +482,11 @@ fn build_full(board: &Board) -> eros::Result<()> {
             formats: Formats::HexAndBin,
         },
     ];
-    package(
-        board,
-        &images,
-        (board.name != "lite1").then_some(Images::Full.merged()),
-    )?;
+    package(board, &images, (board.name != "lite1").then_some(merged))?;
     if board.name == "lite1" {
-        modern::assemble_local_lite1(&board.path(OUTPUT_DIR))?;
+        modern::assemble_local_lite1(&board.path(OUTPUT_DIR), merged)?;
     }
     Ok(())
-}
-
-fn build_dual_bank(board: &Board) -> eros::Result<()> {
-    let dual = board.dual_core()?;
-    if board.name == "lite1" {
-        let netboot_bin = build_netcore_bootloader(board, &dual.netcore_bootloader)?;
-        build_stage1(board, &dual.stage1, &netboot_bin)?;
-    } else {
-        build(&dual.stage1)?;
-    }
-    build_bank(board, Bank::A)?;
-    build_bank(board, Bank::B)?;
-    build(&board.bootloader)?;
-    let images = [
-        Image {
-            name: "stage1-bootloader",
-            elf: dual.stage1.elf(),
-            formats: Formats::Hex,
-        },
-        Image {
-            name: "stage2-bootloader",
-            elf: board.bootloader.elf(),
-            formats: Formats::Hex,
-        },
-        Image {
-            name: "app-a",
-            elf: board.app.elf_in(Bank::A.target_dir()),
-            formats: Formats::HexAndBin,
-        },
-        Image {
-            name: "app-b",
-            elf: board.app.elf_in(Bank::B.target_dir()),
-            formats: Formats::HexAndBin,
-        },
-        Image {
-            name: "net-core",
-            elf: dual.net_core.elf(),
-            formats: Formats::HexAndBin,
-        },
-    ];
-    package(
-        board,
-        &images,
-        (board.name != "lite1").then_some(Images::DualBank.merged()),
-    )
 }
 
 /// Copies each image into build/, converts it, and merges the hex files in `images` order.

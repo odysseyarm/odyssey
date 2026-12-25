@@ -555,8 +555,7 @@ let
   };
 
   # `cargo xtask firmware <board> build` and `build-dual-bank`. Lite1 packaging checks the
-  # stage1 binding hash at the address its memory layout gives, and leaves the merged image
-  # to the signed release flow.
+  # stage1 binding hash at the address its memory layout gives.
   dualCoreImages =
     board: parts:
     let
@@ -596,8 +595,8 @@ let
             "netcore-bootloader.hex"
             "net-core.hex"
             "net-core.bin"
-          ]
-          ++ lib.optional (!lite1) "merged.hex";
+            "merged.hex"
+          ];
         }
       );
       "firmware-${board}-images-dual-bank" = xtaskRun (
@@ -622,10 +621,11 @@ let
             "app-a.bin"
             "app-b.hex"
             "app-b.bin"
+            "netcore-bootloader.hex"
             "net-core.hex"
             "net-core.bin"
-          ]
-          ++ lib.optional (!lite1) "merged-dual.hex";
+            "merged-dual.hex"
+          ];
         }
       );
     };

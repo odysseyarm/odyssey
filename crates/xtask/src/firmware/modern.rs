@@ -132,9 +132,9 @@ pub(crate) fn assemble_lite1(args: &AssembleLite1Args) -> eros::Result<()> {
         .with_context(|| format!("could not write {}", args.trace.display()))?;
     Ok(())
 }
-/// Writes `build/merged.hex` from this checkout's build, wrapping each `.bin` in
+/// Writes `build/<merged>` from this checkout's build, wrapping each `.bin` in
 /// an unsigned integrity-header container.
-pub(super) fn assemble_local_lite1(build_dir: &Path) -> eros::Result<()> {
+pub(super) fn assemble_local_lite1(build_dir: &Path, merged: &str) -> eros::Result<()> {
     let read = |name: &str| {
         fs::read(build_dir.join(name)).with_context(|| format!("could not read build/{name}"))
     };
@@ -156,14 +156,16 @@ pub(super) fn assemble_local_lite1(build_dir: &Path) -> eros::Result<()> {
             ("app-b", &app_b, Component::Lite1SecureApp),
             ("net-core", &net_core, Component::Lite1SecureNetCore),
         ],
+        merged,
     )
 }
 
 /// Writes `local-<key>.dfu` containers for the four Lite1 images and merges them
-/// with stage1 and the net-core bootloader into `merged.hex`.
+/// with stage1 and the net-core bootloader into `merged`.
 fn assemble_lite1_containers(
     build_dir: &Path,
     images: [(&str, &[u8], Component); 4],
+    merged: &str,
 ) -> eros::Result<()> {
     for (key, image, component) in images {
         let header = dfu_header(
@@ -186,8 +188,8 @@ fn assemble_lite1_containers(
         app_a: dfu("app-a"),
         app_b: dfu("app-b"),
         net_core: dfu("net-core"),
-        output: build_dir.join("merged.hex"),
-        trace: build_dir.join("merged.trace"),
+        output: build_dir.join(merged),
+        trace: build_dir.join(merged).with_extension("trace"),
     })
 }
 
