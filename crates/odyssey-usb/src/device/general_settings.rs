@@ -7,15 +7,10 @@
 use nalgebra::Isometry3;
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{ConfigId, ConfigValue};
-use odyssey_protocol::{AccelConfig, GyroConfig, ImuConfig};
+use odyssey_protocol::{AccelConfig, GyroConfig, ImuConfig, defaults};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 
 use crate::{Error, Result};
-
-/// Default impact threshold of a device that has none stored.
-const DEFAULT_IMPACT_THRESHOLD: u8 = 100;
-/// Default time, in milliseconds, impacts are suppressed after one registers.
-const DEFAULT_SUPPRESS_MS: u8 = 100;
 
 /// Pinhole parameters used until a device reports its calibration: a 500 px
 /// focal length, principal point at (320, 240), no distortion.
@@ -54,8 +49,8 @@ pub struct GeneralSettings {
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
-            impact_threshold: DEFAULT_IMPACT_THRESHOLD,
-            suppress_ms: DEFAULT_SUPPRESS_MS,
+            impact_threshold: defaults::IMPACT_THRESHOLD,
+            suppress_ms: defaults::SUPPRESS_MS,
             accel_config: AccelConfig::default(),
             imu_config: ImuConfig::default(),
             gyro_config: GyroConfig::default(),

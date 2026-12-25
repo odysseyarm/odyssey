@@ -217,6 +217,8 @@ impl Wizard {
                 .map_err(eros::ErrorUnion::from)
                 .and_then(|result| result);
             let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                cx.notify();
                 // Leaving or restarting the wizard must not be undone by a late save.
                 if this.session != session || this.stage != Stage::Review {
                     return;
@@ -229,7 +231,6 @@ impl Wizard {
                             this.ui_state.remember_display_kind(monitor.key, kind);
                         }
                         this.saved = written.screens;
-                        this.saving = false;
                         this.saved_to = Some(SavedInfo {
                             screen_id,
                             path: written.path,
@@ -240,10 +241,8 @@ impl Wizard {
                         this.set_stage(Stage::Saved, cx);
                     }
                     Err(e) => {
-                        this.saving = false;
                         tracing::error!("could not save the calibration: {e:?}");
                         this.save_error = Some(crate::error_message(&e));
-                        cx.notify();
                     }
                 }
             });
@@ -279,10 +278,11 @@ impl Wizard {
                 .map_err(eros::ErrorUnion::from)
                 .and_then(|result| result);
             let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                cx.notify();
                 if this.session != session || this.stage != Stage::Saved {
                     return;
                 }
-                this.saving = false;
                 match undone {
                     Ok(screens) => {
                         if let Some(displays) = displays {
@@ -297,7 +297,6 @@ impl Wizard {
                     Err(e) => {
                         tracing::error!("could not put back the calibration: {e:?}");
                         this.save_error = Some(crate::error_message(&e));
-                        cx.notify();
                     }
                 }
             });

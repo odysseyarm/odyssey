@@ -36,7 +36,7 @@ mod stage;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, Bounds, DisplayId, Entity, Pixels, Task};
+use gpui::{AnyWindowHandle, DisplayId, Entity, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::{Correction, Step};
@@ -48,7 +48,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::hand_measure::HandMeasure;
 use super::kind::{DisplayKind, Finding};
 use super::method::{Method, Network};
-use super::pattern_window::{PatternDisplay, PatternEvent};
+use super::pattern_window::{HostWindow, PatternDisplay, PatternEvent};
 use super::reference::Reference;
 use super::screens::SCREEN_COUNT;
 use super::settings::SizeField;
@@ -96,8 +96,7 @@ pub(crate) struct Wizard {
     worker: Rc<Worker>,
     /// The wizard's own window, where the pattern may land on top of it.
     host: AnyWindowHandle,
-    host_bounds: Bounds<Pixels>,
-    host_display: Option<DisplayId>,
+    host_window: HostWindow,
     /// The selected monitor, mirrored from `monitors` so getters need no `cx`.
     selected: Option<MonitorInfo>,
     /// The screen linked to the selected monitor, which Setup starts on.
@@ -159,6 +158,8 @@ pub(crate) struct Wizard {
     pub ir_exposure: u32,
     session: u64,
     pub restarting: bool,
+    /// Waits for the brightness slider to rest, then restarts the stream with it.
+    exposure_restart: Option<Task<()>>,
     pub preview: Option<PreviewFrame>,
     pub markers: Option<MarkerFrame>,
     pub progress: Option<Step>,

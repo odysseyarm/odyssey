@@ -123,18 +123,13 @@ cargo xtask firmware legacy-atslite build-bootloader
 
 ## Flashing
 
-Flash the bootloader to address 0x00002000:
+From the repository root, run:
 
 ```bash
-probe-rs download --chip nRF5340_xxAA --format Bin firmware/legacy-atslite-bootloader/target/thumbv8m.main-none-eabihf/release/legacy-atslite-bootloader 0x00002000
+cargo xtask firmware legacy-atslite flash
 ```
 
-Or use `cargo flash`:
-```bash
-cargo flash --release --chip nRF5340_xxAA
-```
-
-The first-stage bootloader must also be flashed, at 0x00000000.
+This builds and writes the whole firmware, with stage 1 at `0x00000000` and stage 2 at `0x00002000`. See [board flashing](../README.md#board-flashing) for what it erases and for the other flash commands.
 
 ## See also
 

@@ -5,6 +5,8 @@
 use gpui::PlatformDisplay;
 use sha2::{Digest as _, Sha256};
 
+use super::monitor_layout::DesktopRect;
+
 /// What identifies an attached display's monitor. Each part is `None` where the system gives
 /// none.
 #[derive(Debug, Default, PartialEq)]
@@ -15,6 +17,8 @@ pub(super) struct SystemNames {
     pub(super) identity: Option<String>,
     /// The Windows device path, which tells apart monitors that share an identity.
     pub(super) device_path: Option<String>,
+    /// Where the display is in physical pixels, on Windows.
+    pub(super) physical: Option<DesktopRect>,
 }
 
 pub(super) fn identify(display: &dyn PlatformDisplay) -> SystemNames {
@@ -58,6 +62,7 @@ mod os {
             os_name: Some(name),
             identity: edid_identity(sysfs_edid(&directory)),
             device_path: None,
+            physical: None,
         }
     }
 
@@ -97,14 +102,14 @@ mod os {
 #[cfg(windows)]
 #[expect(
     unsafe_code,
-    reason = "a Win32 call that names a monitor's display source"
+    reason = "a Win32 call that names and places a monitor's display source"
 )]
 mod os {
     use gpui::PlatformDisplay;
     use odyssey_autocalib::display::{monitor_paths, read_edid};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFOEXW};
 
-    use super::{SystemNames, edid_identity};
+    use super::{DesktopRect, SystemNames, edid_identity};
 
     pub(super) fn identify(display: &dyn PlatformDisplay) -> SystemNames {
         // GPUI's display id on Windows is the monitor handle.
@@ -115,6 +120,7 @@ mod os {
         if unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) } == 0 {
             return SystemNames::default();
         }
+        let area = info.monitorInfo.rcMonitor;
         let end = info
             .szDevice
             .iter()
@@ -130,6 +136,12 @@ mod os {
             identity: edid_identity(device_path.as_deref().and_then(read_edid)),
             device_path,
             os_name: Some(os_name),
+            physical: Some(DesktopRect {
+                x: area.left.into(),
+                y: area.top.into(),
+                width: (area.right - area.left).into(),
+                height: (area.bottom - area.top).into(),
+            }),
         }
     }
 }

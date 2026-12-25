@@ -4,6 +4,7 @@
 //! with `--sim`. [`scenario`] writes one tracker's run as a scenario file instead.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use odyssey_sim::surface::ScreenGeometry;
 use odyssey_sim::{Command, DONGLE_UUID, ScenarioStep, Snapshot, Target, UNIT_UUID, Uuid};
@@ -36,20 +37,19 @@ type Bound<'a> = Vec<(Uuid, &'a Device)>;
 #[derive(Debug, Default)]
 pub struct SimFeed {
     prepared: bool,
-    last_t_s: Option<f64>,
     in_range: HashMap<Uuid, bool>,
     /// The dongle each unit was paired with or last seen on.
     dongle_of: HashMap<Uuid, Uuid>,
 }
 
 impl SimFeed {
-    /// Returns the commands for the interval since the previous call, ending at `t_s`.
+    /// Returns the commands that bring the simulator to the stage at `t_s`.
     ///
     /// `snapshot` is the simulator's current state. The first call also makes the
     /// simulator's devices match the stage's and connects them. Trackers are
-    /// posed as at `cue`, or at `t_s` at once without one. Time must advance.
-    /// A rewind (loop or scrub) forgets press history so presses replay
-    /// instead of being skipped.
+    /// posed as at `cue`, or at `t_s` at once without one. `played` is what the
+    /// run went through since the previous call. Only presses in it are sent, so
+    /// a loop repeats them and a scrub, an edit or a new connection does not.
     ///
     /// # Errors
     ///
@@ -59,6 +59,7 @@ impl SimFeed {
         compiled: &Compiled,
         snapshot: &Snapshot,
         t_s: f64,
+        played: &[Range<f64>],
         cue: Option<Cue>,
     ) -> Result<Vec<Addressed>, StageError> {
         let (mut units, mut dongles): (Bound<'_>, Bound<'_>) = (Vec::new(), Vec::new());
@@ -76,11 +77,6 @@ impl SimFeed {
         if !std::mem::replace(&mut self.prepared, true) {
             self.prepare(&units, &dongles, &links, snapshot, &mut commands);
         }
-        let since = match self.last_t_s {
-            Some(last) if last <= t_s => last,
-            _ => f64::NEG_INFINITY,
-        };
-        self.last_t_s = Some(t_s);
         let posed_at = cue.map_or((t_s, None), |cue| (cue.t_s, Some(cue.at_ms)));
         let geometry = compiled.geometry()?;
         for (uuid, device) in &units {
@@ -102,7 +98,7 @@ impl SimFeed {
                 device,
                 target,
                 radio,
-                (since, t_s),
+                played,
                 posed_at,
                 &mut in_range,
                 &mut commands,
@@ -198,8 +194,8 @@ impl SimFeed {
     }
 }
 
-/// One tracker's commands for the interval `(since, t_s]`, posed as at stage
-/// time `posed_at.0` for simulator time `posed_at.1`. `radio` is the stage's
+/// One tracker's commands: its presses in the `played` stretches of the run, posed
+/// as at stage time `posed_at.0` for simulator time `posed_at.1`. `radio` is the stage's
 /// links and the dongle the tracker belongs to. Without a dongle it is the one
 /// that hears the tracker best.
 #[expect(
@@ -212,7 +208,7 @@ fn track(
     device: &Device,
     target: Target,
     radio: Option<(&[LinkReport], Option<&str>)>,
-    (since, t_s): (f64, f64),
+    played: &[Range<f64>],
     (pose_t_s, at_ms): (f64, Option<u64>),
     in_range: &mut Option<bool>,
     out: &mut Vec<Addressed>,
@@ -234,7 +230,7 @@ fn track(
         },
     ));
     for press in &tracker.presses {
-        if press.at_s > since && press.at_s <= t_s {
+        if played.iter().any(|stretch| stretch.contains(&press.at_s)) {
             out.push((
                 target,
                 match press.button {
@@ -286,7 +282,8 @@ pub fn scenario(
     }
     let device = compiled.stage().device(device_id)?;
     let geometry = compiled.geometry()?;
-    let duration_ms = (compiled.stage().duration_s * 1000.0) as u64;
+    let duration_s = compiled.stage().duration_s;
+    let duration_ms = (duration_s * 1000.0) as u64;
     let target = Target::default();
     let mut steps = Vec::new();
     if !compiled.stage().display.is_hub_screen() {
@@ -299,10 +296,15 @@ pub fn scenario(
         });
     }
     let mut commands = Vec::new();
-    let (mut in_range, mut since) = (None, f64::NEG_INFINITY);
-    let mut t_ms = 0;
-    while t_ms <= duration_ms {
+    let mut in_range = None;
+    let (mut last_ms, mut from_s) = (0, 0.0);
+    // The last step may be shorter, so that the scenario reaches the end of the run.
+    for t_ms in (0..duration_ms)
+        .step_by(interval_ms as usize)
+        .chain([duration_ms])
+    {
         let t_s = t_ms as f64 / 1000.0;
+        let until_s = if t_ms == duration_ms { duration_s } else { t_s }.next_up();
         let links = compiled.links(t_s)?;
         track(
             compiled,
@@ -310,24 +312,19 @@ pub fn scenario(
             device,
             target,
             Some((&links, None)),
-            (since, t_s),
+            &[from_s..until_s],
             (t_s, None),
             &mut in_range,
             &mut commands,
         )?;
-        since = t_s;
         for (index, (target, command)) in commands.drain(..).enumerate() {
             steps.push(ScenarioStep {
-                after_ms: if index == 0 && t_ms > 0 {
-                    interval_ms
-                } else {
-                    0
-                },
+                after_ms: if index == 0 { t_ms - last_ms } else { 0 },
                 target,
                 command,
             });
         }
-        t_ms += interval_ms;
+        (last_ms, from_s) = (t_ms, until_s);
     }
     Ok(steps)
 }
@@ -371,29 +368,29 @@ mod tests {
     }
 
     #[test]
-    fn each_press_is_sent_once_and_replayed_after_a_rewind() {
+    fn only_the_presses_the_run_played_are_sent() {
         let mut stage = bound_stage();
-        with_presses(
-            &mut stage,
-            vec![Press {
-                at_s: 1.0,
-                button: Button::Trigger,
-            }],
-        );
+        let presses = [0.0, 1.0, 20.0].map(|at_s| Press {
+            at_s,
+            button: Button::Trigger,
+        });
+        with_presses(&mut stage, presses.into());
         let compiled = stage.compile().unwrap();
         let mut feed = SimFeed::default();
-        let mut shots = |t_s| {
-            feed.step(&compiled, &fresh(), t_s, None)
+        let mut shots = |t_s, played: &[Range<f64>]| {
+            feed.step(&compiled, &fresh(), t_s, played, None)
                 .unwrap()
                 .iter()
                 .filter(|(_, command)| matches!(command, Command::Shot))
                 .count()
         };
-        assert_eq!(shots(0.5), 0);
-        assert_eq!(shots(1.5), 1);
-        assert_eq!(shots(2.0), 0);
-        assert_eq!(shots(0.0), 0);
-        assert_eq!(shots(1.2), 1);
+        // The first step after an edit, a scrub or a new connection.
+        assert_eq!(shots(10.0, &[]), 0);
+        assert_eq!(shots(0.5, &[0.0..0.5]), 1);
+        assert_eq!(shots(1.0, &[0.5..1.0]), 0);
+        assert_eq!(shots(1.5, &[1.0..1.5]), 1);
+        // A loop.
+        assert_eq!(shots(0.1, &[19.9..20.0_f64.next_up(), 0.0..0.1]), 2);
     }
 
     #[test]
@@ -412,7 +409,7 @@ mod tests {
         let mut events = Vec::new();
         for step in 0..=40 {
             for (target, command) in feed
-                .step(&compiled, &fresh(), f64::from(step) * 0.5, None)
+                .step(&compiled, &fresh(), f64::from(step) * 0.5, &[], None)
                 .unwrap()
             {
                 if let Command::BleRange { in_range } = command {
@@ -439,7 +436,7 @@ mod tests {
         });
         let mut feed = SimFeed::default();
         let setup: Vec<String> = feed
-            .step(&compiled, &snapshot, 0.0, None)
+            .step(&compiled, &snapshot, 0.0, &[], None)
             .unwrap()
             .iter()
             .filter(|(_, command)| {
@@ -468,7 +465,9 @@ mod tests {
             t_s: 0.2,
             at_ms: 1234,
         };
-        let later = feed.step(&compiled, &snapshot, 0.1, Some(cue)).unwrap();
+        let later = feed
+            .step(&compiled, &snapshot, 0.1, &[0.0..0.1], Some(cue))
+            .unwrap();
         assert!(later.iter().all(|(_, command)| matches!(
             command,
             Command::Pose {
@@ -485,7 +484,7 @@ mod tests {
         stage.devices[0].binding = Binding::HubSim;
         let compiled = stage.compile().unwrap();
         let commands = SimFeed::default()
-            .step(&compiled, &fresh(), 0.0, None)
+            .step(&compiled, &fresh(), 0.0, &[], None)
             .unwrap();
         assert!(matches!(
             commands[0],
@@ -497,26 +496,32 @@ mod tests {
 
     #[test]
     fn scenario_spans_the_run_and_keeps_each_press_once() {
-        let mut stage = Stage {
-            duration_s: 2.0,
-            ..Stage::default()
-        };
-        with_presses(
-            &mut stage,
-            vec![Press {
-                at_s: 0.95,
+        for duration_s in [2.0, 2.05] {
+            let mut stage = Stage {
+                duration_s,
+                ..Stage::default()
+            };
+            let presses = [0.0, 0.95, 1.0, duration_s, 3.0].map(|at_s| Press {
+                at_s,
                 button: Button::Trigger,
-            }],
-        );
-        let steps = scenario(&stage.compile().unwrap(), "tracker-1", 100).unwrap();
-        assert!(matches!(steps[0].command, Command::Screens { .. }));
-        assert_eq!(steps.iter().map(|step| step.after_ms).sum::<u64>(), 2000);
-        let shots = steps
-            .iter()
-            .filter(|step| matches!(step.command, Command::Shot))
-            .count();
-        assert_eq!(shots, 1);
-        scenario(&stage.compile().unwrap(), "tracker-1", 5)
+            });
+            with_presses(&mut stage, presses.into());
+            let steps = scenario(&stage.compile().unwrap(), "tracker-1", 100).unwrap();
+            assert!(matches!(steps[0].command, Command::Screens { .. }));
+            let mut at_ms = 0;
+            let mut shots = Vec::new();
+            for step in &steps {
+                at_ms += step.after_ms;
+                if matches!(step.command, Command::Shot) {
+                    shots.push(at_ms);
+                }
+            }
+            let end_ms = (duration_s * 1000.0) as u64;
+            assert_eq!(at_ms, end_ms);
+            // A press after the end of the run never happens.
+            assert_eq!(shots, [0, 1000, 1000, end_ms]);
+        }
+        scenario(&Stage::default().compile().unwrap(), "tracker-1", 5)
             .expect_err("a run shorter than its presses is refused");
     }
 }

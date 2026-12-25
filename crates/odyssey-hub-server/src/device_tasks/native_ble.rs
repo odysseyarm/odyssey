@@ -10,10 +10,12 @@ mod bluez {
     use std::time::Duration;
 
     use bluez_async::{
-        AddressType, BluetoothError, BluetoothEvent, BluetoothSession, DeviceEvent, DeviceInfo,
-        MacAddress,
+        AdapterInfo, AddressType, BluetoothError, BluetoothEvent, BluetoothSession, DeviceEvent,
+        DeviceInfo, MacAddress,
     };
     use futures::StreamExt as _;
+    use tokio::sync::Mutex;
+    use tokio::task::JoinHandle;
     use uuid::Uuid;
 
     const TRACKER_SERVICE: Uuid = Uuid::from_u128(odyssey_protocol::control::TRACKER_SERVICE_UUID);
@@ -83,11 +85,57 @@ mod bluez {
         }
     }
 
-    async fn session() -> eros::Result<BluetoothSession> {
-        let (_, session) = BluetoothSession::new()
+    /// A value that lives as long as a task, opened on first use and again after the task ended.
+    struct Shared<T>(Mutex<Option<(T, JoinHandle<()>)>>);
+
+    impl<T: Clone> Shared<T> {
+        const fn new() -> Self {
+            Self(Mutex::const_new(None))
+        }
+
+        async fn get(
+            &self,
+            open: impl Future<Output = eros::Result<(T, JoinHandle<()>)>>,
+        ) -> eros::Result<T> {
+            let mut shared = self.0.lock().await;
+            if let Some((value, task)) = &*shared
+                && !task.is_finished()
+            {
+                return Ok(value.clone());
+            }
+            let (value, task) = open.await?;
+            *shared = Some((value.clone(), task));
+            Ok(value)
+        }
+    }
+
+    /// The hub's one connection to `BlueZ`. bluez-async never closes a connection, not even when
+    /// its session is dropped, and the system bus allows each user only so many.
+    pub(crate) async fn session() -> eros::Result<BluetoothSession> {
+        static SESSION: Shared<BluetoothSession> = Shared::new();
+        SESSION
+            .get(async {
+                let (connection, session) = BluetoothSession::new()
+                    .await
+                    .map_err(|e| eros::error!("BlueZ is unavailable: {e}"))?;
+                let connection = tokio::spawn(async move {
+                    if let Err(e) = connection.await {
+                        tracing::warn!("Lost the connection to BlueZ: {e}");
+                    }
+                });
+                Ok((session, connection))
+            })
             .await
-            .map_err(|e| eros::error!("BlueZ is unavailable: {e}"))?;
-        Ok(session)
+    }
+
+    /// The adapter used when none was chosen: the first one that is on, or the first one if all
+    /// are off. `BlueZ` lists its adapters in no fixed order, so this goes by their names, hci0
+    /// first.
+    pub(crate) fn default_adapter(adapters: &[AdapterInfo]) -> Option<&AdapterInfo> {
+        adapters.iter().min_by_key(|adapter| {
+            let name = adapter.id.to_string();
+            (!adapter.powered, name.len(), name)
+        })
     }
 
     /// Pairs `device` with an explicit `BlueZ` `Pair` request, since btleplug exposes no
@@ -162,20 +210,20 @@ mod bluez {
         pair_device(&session, &device).await
     }
 
-    pub(crate) async fn adapter_address() -> Option<[u8; 6]> {
-        let session = session().await.ok()?;
-        let adapters = call(
+    pub(crate) async fn adapter_addresses() -> Vec<[u8; 6]> {
+        let Ok(session) = session().await else {
+            return Vec::new();
+        };
+        call(
             "BlueZ adapter list",
             BLUEZ_CALL_TIMEOUT,
             session.get_adapters(),
         )
         .await
-        .ok()?;
-        adapters
-            .iter()
-            .find(|adapter| adapter.powered)
-            .or(adapters.first())
-            .map(|adapter| unit_address(adapter.mac_address))
+        .unwrap_or_default()
+        .iter()
+        .map(|adapter| unit_address(adapter.mac_address))
+        .collect()
     }
 
     fn is_tracker(
@@ -241,6 +289,64 @@ mod bluez {
             assert_eq!(unit_address(mac), unit);
         }
 
+        fn adapter(name: &str, powered: bool) -> AdapterInfo {
+            AdapterInfo {
+                id: serde_json::from_value(serde_json::json!({
+                    "object_path": format!("/org/bluez/{name}")
+                }))
+                .expect("adapter path"),
+                mac_address: mac_address([0; 6]),
+                address_type: AddressType::Public,
+                name: String::new(),
+                alias: String::new(),
+                modalias: "usb:v1D6Bp0246d0540".parse().expect("modalias"),
+                powered,
+                discovering: false,
+            }
+        }
+
+        #[test]
+        fn the_default_adapter_does_not_depend_on_the_order_bluez_lists_them_in() {
+            let chosen = |adapters: &[AdapterInfo]| {
+                default_adapter(adapters).map(|adapter| adapter.id.to_string())
+            };
+            let mut adapters = [
+                adapter("hci10", true),
+                adapter("hci2", true),
+                adapter("hci1", false),
+            ];
+            for _ in 0..adapters.len() {
+                adapters.rotate_left(1);
+                assert_eq!(chosen(&adapters).as_deref(), Some("hci2"));
+            }
+            for adapter in &mut adapters {
+                adapter.powered = false;
+            }
+            assert_eq!(chosen(&adapters).as_deref(), Some("hci1"));
+            assert_eq!(chosen(&[]), None);
+        }
+
+        #[tokio::test]
+        async fn one_connection_is_shared_until_it_is_lost() {
+            let shared = Shared::new();
+            let open = |id: u8| async move { Ok((id, tokio::spawn(std::future::pending()))) };
+            shared
+                .get(async { Err(eros::error!("no system bus")) })
+                .await
+                .expect_err("nothing to share yet");
+            assert_eq!(shared.get(open(1)).await.expect("opens"), 1);
+            assert_eq!(shared.get(open(2)).await.expect("shares"), 1);
+            {
+                let held = shared.0.lock().await;
+                let (_, connection) = held.as_ref().expect("a connection is held");
+                connection.abort();
+                while !connection.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+            }
+            assert_eq!(shared.get(open(3)).await.expect("opens again"), 3);
+        }
+
         #[test]
         fn marker_advertisements_do_not_select_tracker_transport() {
             let marker = Uuid::from_bytes(odyssey_protocol::marker_control::SERVICE_UUID);
@@ -254,7 +360,7 @@ mod bluez {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use bluez::{BondedUnits, pair_device};
+pub(crate) use bluez::{BondedUnits, default_adapter, pair_device, session};
 
 /// Pairs the system Bluetooth adapter with the unit whose BLE address is `unit`. The unit
 /// must already be in pairing mode.
@@ -267,10 +373,10 @@ pub(crate) fn pair(unit: [u8; 6]) -> impl Future<Output = eros::Result<()>> + Se
     bluez::pair(unit)
 }
 
-/// Identity address of the system Bluetooth adapter, if there is one.
+/// Identity addresses of the system's Bluetooth adapters. Empty when `BlueZ` is unavailable.
 #[cfg(target_os = "linux")]
-pub(crate) fn adapter_address() -> impl Future<Output = Option<[u8; 6]>> + Send {
-    bluez::adapter_address()
+pub(crate) fn adapter_addresses() -> impl Future<Output = Vec<[u8; 6]>> + Send {
+    bluez::adapter_addresses()
 }
 
 /// Pairs the system Bluetooth adapter with the unit whose BLE address is `unit`.
@@ -282,8 +388,8 @@ pub(crate) async fn pair(_unit: [u8; 6]) -> eros::Result<()> {
     eros::bail!("Pairing through the system Bluetooth adapter is only supported on Linux")
 }
 
-/// Identity address of the system Bluetooth adapter. Always `None` off Linux.
+/// Identity addresses of the system's Bluetooth adapters. Always empty off Linux.
 #[cfg(not(target_os = "linux"))]
-pub(crate) async fn adapter_address() -> Option<[u8; 6]> {
-    None
+pub(crate) async fn adapter_addresses() -> Vec<[u8; 6]> {
+    Vec::new()
 }

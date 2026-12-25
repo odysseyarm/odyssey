@@ -77,6 +77,10 @@ The report includes the last startup phase reached on the current boot. It
 also shows the phase of a previous crash if its record survived the reset in
 RAM. Unplugging or losing power can clear that record.
 
+Trackers and marker boards add `[ready]` to that phase once they have started
+everything they need. A tracker whose motion sensor fails never shows it. The
+manufacturing page on the website uses `[ready]` to check new units.
+
 The [USB diagnostics protocol](../crates/odyssey-protocol/src/usb_diagnostics.rs)
 defines the descriptor format across products. Startup status works independently
 of detailed `defmt` logging. Dongles stream `defmt` over USB serial. ATS Lite
@@ -118,6 +122,8 @@ unify across applications.
 - `ota-channel` owns the HAL-independent OTA request/reply service. Chip libraries supply
   `better_ota::Slots`. Applications only start the task and wire its handle. VM's `Platform`
   declares no BLE OTA service.
+- `dongle-link` holds the dongle's rules for its Bluetooth links as plain state, with host tests.
+  `dongle-fw` owns the tasks, the radio, and the flash.
 - `legacy-vm` owns nRF52840 board wiring and BMI270 support, and `legacy-atslite` owns its
   nRF5340 board wiring and ICM support. Neither application implements shared protocol logic.
 
@@ -141,7 +147,7 @@ The other flash commands do more or less than `flash`:
 |---|---|
 | `flash-chiperase` | Erases the whole chip. |
 | `flash-recover` | Erases the whole chip, even when read-back protection is active, then flashes it. This erases settings, bonds, and the manufacturing record. |
-| `flash-app` | Writes only the application. |
+| `flash-app` | Writes only the application, to both banks on ATS Lite1 and legacy ATS Lite. |
 | `reset` | Resets the board through probe-rs. |
 
 The build still uses Nordic `mergehex` to package images, but not to flash.
@@ -496,7 +502,8 @@ simulated radio. The test enrolls the board and then checks that it refuses a
 stranger, survives a power cut, follows mode and demand writes, installs an
 update, and forgets a cleared bond. It runs once with a fixed dongle address and
 once with private addresses. A run covers about 200 simulated seconds and takes
-a few seconds.
+a few seconds. A second test connects one dongle to two boards at the same time,
+and a third finds a board by scanning while two trackers are off.
 
 The radio comes from [BSWorld](https://github.com/XiaoMi/bsworld) and BabbleSim.
 Follow the BSWorld README to set up a checkout and build BabbleSim, then run:

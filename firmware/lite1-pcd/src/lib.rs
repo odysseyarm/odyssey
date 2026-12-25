@@ -142,8 +142,15 @@ impl PcdStatus {
         self.magic.load(Ordering::Acquire) == PCD_STATUS_MAGIC
     }
 
-    /// Returns the status code, or `None` for a value outside [`PcdStatusCode`].
+    /// Returns the status code, or `None` for a status without [`PCD_STATUS_MAGIC`] or a value
+    /// outside [`PcdStatusCode`].
+    ///
+    /// The status word alone means nothing: [`clear`](Self::clear) leaves it behind, and the
+    /// running application receives Bluetooth traffic in the same RAM, which survives a reset.
     pub fn get_status(&self) -> Option<PcdStatusCode> {
+        if !self.is_valid() {
+            return None;
+        }
         let val = self.status.load(Ordering::Acquire);
         match val {
             0 => Some(PcdStatusCode::Idle),
@@ -259,6 +266,24 @@ mod tests {
         ] {
             assert!(!region(true, Some(code)).copy_pending(), "{code:?}");
         }
+    }
+
+    #[test]
+    fn a_status_without_its_magic_is_no_status() {
+        // An abandoned copy leaves its status word behind.
+        let abandoned = region(false, Some(PcdStatusCode::Updating));
+        assert_eq!(abandoned.status.get_status(), Some(PcdStatusCode::Updating));
+        abandoned.status.clear();
+        assert_eq!(abandoned.status.get_status(), None);
+
+        // So does Bluetooth traffic, which uses the same RAM once the application runs.
+        let traffic = region(false, None);
+        traffic.status.magic.store(0x0001_2002, Ordering::Release);
+        traffic
+            .status
+            .status
+            .store(PcdStatusCode::Updating as u32, Ordering::Release);
+        assert_eq!(traffic.status.get_status(), None);
     }
 
     #[test]

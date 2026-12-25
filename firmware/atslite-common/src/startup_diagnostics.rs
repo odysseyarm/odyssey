@@ -7,7 +7,9 @@ use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use embassy_usb::Builder;
 use embassy_usb::driver::Driver;
 use embassy_usb::types::StringIndex;
-use odyssey_protocol::usb_diagnostics::{PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX};
+use odyssey_protocol::usb_diagnostics::{
+    PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX, STARTUP_READY,
+};
 use static_cell::StaticCell;
 
 const PREVIOUS_LABEL: &str = ". Previous crash: ";
@@ -35,13 +37,22 @@ macro_rules! phases {
         }
 
         const _: () = {
+            let mut previous = 0;
             $(
+                if $label.len() > previous {
+                    previous = $label.len();
+                }
+            )+
+            $(
+                let ready = if $id == READY as u8 { STARTUP_READY.len() } else { 0 };
                 assert!($id != u8::MAX);
                 assert!($label.is_ascii());
                 assert!(
                     STARTUP_PREFIX.len()
                         + PREVIOUS_LABEL.len()
-                        + 2 * $label.len()
+                        + $label.len()
+                        + ready
+                        + previous
                         + RESET_LABEL.len()
                         + 8
                         <= TEXT_CAPACITY
@@ -67,6 +78,9 @@ phases! {
     SettingsUnreadable = 11 => "Settings flash unreadable",
     SettingsInconsistent = 12 => "Settings records inconsistent",
 }
+
+/// The phase of a unit that has started everything it needs to work.
+const READY: Phase = Phase::Tracking;
 
 impl Phase {
     /// Publishes the phase to USB, RTT, and the crash recorder.
@@ -106,7 +120,11 @@ impl embassy_usb::Handler for Descriptor {
         }
         self.text.clear();
         self.text.push_str(STARTUP_PREFIX).ok()?;
-        self.text.push_str(label(current())?).ok()?;
+        let phase = current();
+        self.text.push_str(label(phase)?).ok()?;
+        if phase == READY as u8 {
+            self.text.push_str(STARTUP_READY).ok()?;
+        }
         if let Some(phase) = label(PREVIOUS_CRASH.load(Ordering::Relaxed)) {
             self.text.push_str(PREVIOUS_LABEL).ok()?;
             self.text.push_str(phase).ok()?;

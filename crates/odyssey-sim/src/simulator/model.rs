@@ -1464,4 +1464,53 @@ mod tests {
         advance(&mut model, 20);
         assert!(reported().abs() < 1e-9);
     }
+
+    #[test]
+    fn aiming_stops_a_unit_that_was_turning() {
+        let mut model = model();
+        let turned = |yaw: f64, at_ms| Command::Pose {
+            position_m: [0.6, 0.3, -2.0],
+            orientation_xyzw: [0.0, (yaw / 2.0).sin(), 0.0, (yaw / 2.0).cos()],
+            at_ms: Some(at_ms),
+        };
+        let aim = Command::Aim { x: 0.5, y: 0.5 };
+        let state = |model: &Model| {
+            let mut snapshot = Snapshot::default();
+            model.publish(&mut snapshot);
+            snapshot.units[0].clone()
+        };
+        let run = |model: &mut Model, command| run(model, Target::default(), command);
+        let aimed = model.world.aim_pose([0.5, 0.5]).unwrap();
+        let motion = Command::Motion {
+            accel: [0.0, 0.0, 9.8],
+            gyro: [0.0, 0.0, 1.0],
+        };
+        for turn in [vec![motion], vec![turned(0.0, 0), turned(0.2, 200)]] {
+            for command in turn {
+                run(&mut model, command);
+            }
+            run(&mut model, Command::Advance { millis: 100 });
+            run(&mut model, aim.clone());
+            run(&mut model, Command::Advance { millis: 1000 });
+            let unit = state(&model);
+            assert_eq!(unit.gyro, [0.0; 3]);
+            assert_eq!(unit.orientation_xyzw, aimed.orientation_xyzw);
+        }
+
+        // An aim between two motion reports: the next one leaves out the turn before it.
+        let start = model.time_ms;
+        run(&mut model, turned(0.0, start));
+        run(&mut model, turned(0.2, start + 200));
+        run(&mut model, Command::Advance { millis: 105 });
+        assert!(state(&model).gyro[2] < -0.9);
+        run(&mut model, aim);
+        let hold = Command::Pose {
+            position_m: aimed.position_m,
+            orientation_xyzw: aimed.orientation_xyzw,
+            at_ms: None,
+        };
+        run(&mut model, hold);
+        run(&mut model, Command::Advance { millis: 5 });
+        assert_eq!(state(&model).gyro, [0.0; 3]);
+    }
 }

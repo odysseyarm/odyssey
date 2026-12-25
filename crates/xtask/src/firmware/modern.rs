@@ -43,13 +43,16 @@ pub(crate) struct AssembleLite1Args {
     trace: PathBuf,
 }
 
+fn lite1_memory() -> eros::Result<memory_spec::MemorySpec> {
+    let path = crate::cmd::root().join("firmware/memory/memory-lite1.kdl");
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
+    text.parse::<memory_spec::MemorySpec>()
+        .map_err(|error| eros::error!("invalid lite1 memory layout: {error}"))
+}
+
 pub(crate) fn assemble_lite1(args: &AssembleLite1Args) -> eros::Result<()> {
-    let memory_path = crate::cmd::root().join("firmware/memory/memory-lite1.kdl");
-    let memory_text = fs::read_to_string(&memory_path)
-        .with_context(|| format!("could not read {}", memory_path.display()))?;
-    let spec = memory_text
-        .parse::<memory_spec::MemorySpec>()
-        .map_err(|error| eros::error!("invalid lite1 memory layout: {error}"))?;
+    let spec = lite1_memory()?;
     let regions = spec.regions();
     let flash = regions
         .get("flash")
@@ -132,9 +135,9 @@ pub(crate) fn assemble_lite1(args: &AssembleLite1Args) -> eros::Result<()> {
         .with_context(|| format!("could not write {}", args.trace.display()))?;
     Ok(())
 }
-/// Writes `build/merged.hex` from this checkout's build, wrapping each `.bin` in
+/// Writes `build/<merged>` from this checkout's build, wrapping each `.bin` in
 /// an unsigned integrity-header container.
-pub(super) fn assemble_local_lite1(build_dir: &Path) -> eros::Result<()> {
+pub(super) fn assemble_local_lite1(build_dir: &Path, merged: &str) -> eros::Result<()> {
     let read = |name: &str| {
         fs::read(build_dir.join(name)).with_context(|| format!("could not read build/{name}"))
     };
@@ -156,26 +159,58 @@ pub(super) fn assemble_local_lite1(build_dir: &Path) -> eros::Result<()> {
             ("app-b", &app_b, Component::Lite1SecureApp),
             ("net-core", &net_core, Component::Lite1SecureNetCore),
         ],
+        merged,
     )
 }
 
+/// Writes `build/<output>` with only the two application banks of this checkout's build, each
+/// with the integrity header stage2 checks before it boots the bank.
+pub(super) fn assemble_local_apps(build_dir: &Path, output: &str) -> eros::Result<()> {
+    let read = |name: &str| {
+        fs::read(build_dir.join(name)).with_context(|| format!("could not read build/{name}"))
+    };
+    let bytes = app_banks(&read("app-a.bin")?, &read("app-b.bin")?)?;
+    fs::write(build_dir.join(output), write_hex(&bytes))
+        .with_context(|| format!("could not write build/{output}"))?;
+    Ok(())
+}
+
+fn app_banks(app_a: &[u8], app_b: &[u8]) -> eros::Result<BTreeMap<u32, u8>> {
+    let spec = lite1_memory()?;
+    let flash = &spec.regions()["flash"];
+    let component = Component::Lite1SecureApp;
+    let mut bytes = BTreeMap::new();
+    for (name, image) in [("app_bank_a", app_a), ("app_bank_b", app_b)] {
+        let bank = region(flash, name)?;
+        let container = container(component, image)?;
+        insert_unsigned(&mut bytes, bank, &container, component, bank.length())?;
+    }
+    Ok(bytes)
+}
+
+/// `image` behind its unsigned integrity header.
+fn container(component: Component, image: &[u8]) -> eros::Result<Vec<u8>> {
+    let header = dfu_header(
+        component,
+        u32::try_from(image.len()).context("image exceeds DFU size field")?,
+        &Sha256::digest(image).into(),
+    );
+    Ok([header.as_slice(), image].concat())
+}
+
 /// Writes `local-<key>.dfu` containers for the four Lite1 images and merges them
-/// with stage1 and the net-core bootloader into `merged.hex`.
+/// with stage1 and the net-core bootloader into `merged`.
 fn assemble_lite1_containers(
     build_dir: &Path,
     images: [(&str, &[u8], Component); 4],
+    merged: &str,
 ) -> eros::Result<()> {
     for (key, image, component) in images {
-        let header = dfu_header(
-            component,
-            u32::try_from(image.len()).context("image exceeds DFU size field")?,
-            &Sha256::digest(image).into(),
-        );
-        let mut container = Vec::with_capacity(DFU_HEADER_LEN + image.len());
-        container.extend_from_slice(&header);
-        container.extend_from_slice(image);
-        fs::write(build_dir.join(format!("local-{key}.dfu")), container)
-            .context("could not write unsigned image container")?;
+        fs::write(
+            build_dir.join(format!("local-{key}.dfu")),
+            container(component, image)?,
+        )
+        .context("could not write unsigned image container")?;
     }
     let dfu = |key: &str| build_dir.join(format!("local-{key}.dfu"));
     assemble_lite1(&AssembleLite1Args {
@@ -186,8 +221,8 @@ fn assemble_lite1_containers(
         app_a: dfu("app-a"),
         app_b: dfu("app-b"),
         net_core: dfu("net-core"),
-        output: build_dir.join("merged.hex"),
-        trace: build_dir.join("merged.trace"),
+        output: build_dir.join(merged),
+        trace: build_dir.join(merged).with_extension("trace"),
     })
 }
 
@@ -329,6 +364,36 @@ fn component_name(component: Component) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage2_accepts_both_banks_of_an_application_only_image() {
+        let spec = lite1_memory().unwrap();
+        let flash = &spec.regions()["flash"];
+        let banks = ["app_bank_a", "app_bank_b"].map(|name| region(flash, name).unwrap());
+        // Two vector table words (stack pointer, then a reset handler in the image) and code.
+        let images = banks.map(|bank| {
+            let reset = address(bank).unwrap() + SLOT_PREFIX as u32 + 8 + 1;
+            [
+                &0x2000_4000_u32.to_le_bytes()[..],
+                &reset.to_le_bytes(),
+                &[0xaa; 1000],
+            ]
+            .concat()
+        });
+        let [app_a, app_b] = &images;
+        let mut bytes = app_banks(app_a, app_b).unwrap();
+        for bank in banks {
+            let mut slot = vec![0xff; bank.length() as usize];
+            let start = address(bank).unwrap();
+            for (offset, byte) in slot.iter_mut().enumerate() {
+                if let Some(programmed) = bytes.remove(&(start + offset as u32)) {
+                    *byte = programmed;
+                }
+            }
+            lite1_boot::verify_slot(&slot, start, Component::Lite1SecureApp).unwrap();
+        }
+        assert!(bytes.is_empty(), "programs flash outside the banks");
+    }
 
     #[test]
     fn factory_slot_preserves_header_padding_and_payload() {

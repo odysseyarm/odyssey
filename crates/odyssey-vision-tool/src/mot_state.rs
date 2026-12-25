@@ -1,8 +1,10 @@
 //! The tracking results the views draw: each camera's marker points, the foveated aimpoint and
 //! pose, and a short aimpoint history that impacts are matched against.
 
+use std::f32::consts::FRAC_PI_2;
+
 use arrayvec::ArrayVec;
-use nalgebra::{Isometry3, Matrix3, Matrix3x1, Point2, Rotation3};
+use nalgebra::{Isometry3, Matrix3, Matrix3x1, Point2, Rotation3, Vector3};
 use odyssey_cv::foveated::FoveatedAimpointState;
 
 #[derive(Debug)]
@@ -66,14 +68,25 @@ impl Default for MotState {
 }
 
 impl MotState {
-    pub(crate) fn push_aimpoint(&mut self, cant: f32) {
-        self.fv_aimpoint_history[self.fv_aimpoint_history_index] =
-            (self.fv_aimpoint, cant, self.translation_mat);
+    /// How far the unit is rolled about its aiming axis, in radians. Zero is upright, at any
+    /// pitch.
+    pub(crate) fn cant(&self) -> f32 {
+        let gravity = self.orientation.inverse_transform_vector(&Vector3::z());
+        f32::atan2(-gravity.z, -gravity.x) + FRAC_PI_2
+    }
+
+    pub(crate) fn push_aimpoint(&mut self) {
+        self.fv_aimpoint_history[self.fv_aimpoint_history_index] = (
+            self.fv_aimpoint,
+            self.cant().to_degrees(),
+            self.translation_mat,
+        );
         self.fv_aimpoint_history_index =
             (self.fv_aimpoint_history_index + 1) % self.fv_aimpoint_history.len();
     }
 
-    /// Returns the newest aimpoint sample, the one an impact is matched with.
+    /// Returns the newest aimpoint sample, the one an impact is matched with: the aimpoint, the
+    /// cant in degrees and the position.
     ///
     /// The cursor marks the next write, so the newest sample is in the slot before it.
     pub(crate) fn latest_aimpoint(&self) -> (Point2<f32>, f32, Matrix3x1<f32>) {
@@ -109,15 +122,34 @@ mod tests {
             let value = sample as f32;
             state.fv_aimpoint = Point2::new(value, -value);
             state.translation_mat = Matrix3x1::new(value, value + 1.0, value + 2.0);
-            state.push_aimpoint(value + 3.0);
+            state.orientation = Rotation3::from_axis_angle(&Vector3::y_axis(), value / 100.0);
+            state.push_aimpoint();
             assert_eq!(
                 state.latest_aimpoint(),
                 (
                     Point2::new(value, -value),
-                    value + 3.0,
+                    state.cant().to_degrees(),
                     Matrix3x1::new(value, value + 1.0, value + 2.0),
                 )
             );
+        }
+    }
+
+    #[test]
+    fn impacts_record_the_roll_at_any_pitch() {
+        let mut state = MotState::default();
+        for pitch in [-30.0_f32, 0.0, 5.0] {
+            for roll in [-10.0_f32, 0.0, 10.0] {
+                state.orientation =
+                    Rotation3::from_axis_angle(&Vector3::x_axis(), pitch.to_radians())
+                        * Rotation3::from_axis_angle(&Vector3::y_axis(), roll.to_radians());
+                state.push_aimpoint();
+                let (_, cant, _) = state.latest_aimpoint();
+                assert!(
+                    (cant - roll).abs() < 0.01,
+                    "pitch {pitch}, roll {roll}: {cant}"
+                );
+            }
         }
     }
 }

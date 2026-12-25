@@ -217,6 +217,16 @@ mod sys {
     pub(super) struct Socket(AsyncFd<OwnedFd>);
 
     impl Socket {
+        /// A channel whose far end is the returned stream.
+        #[cfg(test)]
+        pub(super) fn pair() -> io::Result<(Self, std::os::unix::net::UnixStream)> {
+            let (ours, unit) = std::os::unix::net::UnixStream::pair()?;
+            ours.set_nonblocking(true)?;
+            // SAFETY: The private field owns the fd and never exposes mutable access to it.
+            let socket = unsafe { AsyncFd::register(ours.into()) }?;
+            Ok((Self(socket), unit))
+        }
+
         pub(super) async fn connect(address: [u8; 6], channel: Channel) -> io::Result<Self> {
             let fd = socket()?;
             bind(&fd, &SockAddrL2::new(0, BDADDR_ANY, BDADDR_LE_PUBLIC))?;
@@ -257,6 +267,16 @@ mod sys {
 pub(super) struct L2capLink {
     control: Socket,
     data: Socket,
+}
+
+#[cfg(test)]
+impl L2capLink {
+    /// A link without Bluetooth, and the unit's ends of its control and data channel.
+    pub(super) fn pair() -> io::Result<(Self, [std::os::unix::net::UnixStream; 2])> {
+        let (control, unit_control) = Socket::pair()?;
+        let (data, unit_data) = Socket::pair()?;
+        Ok((Self { control, data }, [unit_control, unit_data]))
+    }
 }
 
 /// Opens the control channel, then the data channel (the unit accepts them in that

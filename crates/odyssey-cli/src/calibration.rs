@@ -24,6 +24,8 @@ const ACCEL_ORIENTATIONS: [&str; 6] = [
     "Place the device with the right side facing up.",
 ];
 
+/// The sensor's bias and scale, in the format of [`odyssey_usb::vm::AccelConfig`]: a reading is
+/// corrected to `(reading - b) / s`.
 #[derive(Serialize, Deserialize)]
 struct AccelCalibration {
     b_x: f64,
@@ -32,6 +34,22 @@ struct AccelCalibration {
     s_x: f64,
     s_y: f64,
     s_z: f64,
+}
+
+impl AccelCalibration {
+    /// Converts the parameters of [`CostFn`], which corrects a reading to `s * reading + b`.
+    fn from_fit(param: &[f64]) -> Self {
+        let [b_x, b_y, b_z, s_x, s_y, s_z] =
+            [param[0], param[1], param[2], param[3], param[4], param[5]];
+        Self {
+            b_x: -b_x / s_x,
+            b_y: -b_y / s_y,
+            b_z: -b_z / s_z,
+            s_x: s_x.recip(),
+            s_y: s_y.recip(),
+            s_z: s_z.recip(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,41 +127,9 @@ fn save_calibration(output_path: &str, calibration: &impl Serialize) -> eros::Re
     Ok(std::fs::write(output_path, text).context("Unable to write file")?)
 }
 
-pub(crate) async fn cmd_accel_calib(
-    device: &mut VmDevice,
-    num_samples: usize,
-    gravity: f64,
-    output_path: &str,
-) -> eros::Result<()> {
-    let mut measurements = Vec::new();
-    let mut input = BufReader::new(tokio::io::stdin());
-    for orientation in &ACCEL_ORIENTATIONS {
-        println!("{orientation}");
-        println!("Press Enter when ready to start collecting samples for this orientation.");
-        wait_for_enter(&mut input).await?;
-
-        let mut samples = device
-            .stream_imu()
-            .await
-            .context("Failed to start IMU stream")?;
-        for _ in 0..num_samples {
-            let sample = samples.next().await.ok_or_else(|| {
-                eros::error!("Accel stream ended before all samples were collected")
-            })?;
-            if !sample.accel.iter().all(|value| value.is_finite()) {
-                eros::bail!("Accelerometer sample contains a non-finite value");
-            }
-            measurements.push(sample.accel.cast::<f64>());
-        }
-
-        println!("Collected samples for this orientation.");
-    }
-
-    println!(
-        "Running optimization with {} measurements...",
-        measurements.len()
-    );
-
+/// Finds the bias and scale under which every reading of the resting sensor has the magnitude
+/// of `gravity`.
+fn fit_accel(measurements: Vec<Vector3<f64>>, gravity: f64) -> eros::Result<AccelCalibration> {
     let cost_function = CostFn {
         measurements,
         gravity,
@@ -188,14 +174,45 @@ pub(crate) async fn cmd_accel_calib(
     println!("  Final cost: {}", state.get_cost());
     println!("  Iterations: {}", state.get_iter());
 
-    let calibration = AccelCalibration {
-        b_x: solution[0],
-        b_y: solution[1],
-        b_z: solution[2],
-        s_x: solution[3],
-        s_y: solution[4],
-        s_z: solution[5],
-    };
+    Ok(AccelCalibration::from_fit(solution))
+}
+
+pub(crate) async fn cmd_accel_calib(
+    device: &mut VmDevice,
+    num_samples: usize,
+    gravity: f64,
+    output_path: &str,
+) -> eros::Result<()> {
+    let mut measurements = Vec::new();
+    let mut input = BufReader::new(tokio::io::stdin());
+    for orientation in &ACCEL_ORIENTATIONS {
+        println!("{orientation}");
+        println!("Press Enter when ready to start collecting samples for this orientation.");
+        wait_for_enter(&mut input).await?;
+
+        let mut samples = device
+            .stream_imu()
+            .await
+            .context("Failed to start IMU stream")?;
+        for _ in 0..num_samples {
+            let sample = samples.next().await.ok_or_else(|| {
+                eros::error!("Accel stream ended before all samples were collected")
+            })?;
+            if !sample.accel.iter().all(|value| value.is_finite()) {
+                eros::bail!("Accelerometer sample contains a non-finite value");
+            }
+            measurements.push(sample.accel.cast::<f64>());
+        }
+
+        println!("Collected samples for this orientation.");
+    }
+
+    println!(
+        "Running optimization with {} measurements...",
+        measurements.len()
+    );
+
+    let calibration = fit_accel(measurements, gravity)?;
     save_calibration(output_path, &calibration)?;
     println!("Bias and scale saved to {output_path}");
 
@@ -350,6 +367,32 @@ mod tests {
         };
         let mut non_finite = futures::stream::iter([invalid]);
         collect_gyro_bias(&mut non_finite, 1).await.unwrap_err();
+    }
+
+    /// A sensor at rest in each orientation, with a known bias and scale.
+    #[test]
+    fn the_saved_file_corrects_the_readings_it_was_made_from() {
+        const GRAVITY: f64 = 9.80665;
+        let bias = Vector3::new(0.2, -0.1, 0.3);
+        let scale = Vector3::new(1.02, 0.98, 1.03);
+        let tilted = Vector3::new(0.6, 0.64, 0.48);
+        let reading = |up: Vector3<f64>| (up * GRAVITY).component_mul(&scale) + bias;
+        let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
+        let readings = axes.into_iter().flat_map(|up| [reading(up), reading(-up)]);
+
+        let calibration = fit_accel(readings.collect(), GRAVITY).unwrap();
+        let file = serde_json::to_string(&calibration).unwrap();
+        let config: odyssey_usb::vm::AccelConfig = serde_json::from_str(&file).unwrap();
+
+        let report = ImuReport {
+            accel: reading(tilted).cast(),
+            ..ImuReport::default()
+        };
+        let corrected = report.corrected_accel(&config.into());
+        assert!(
+            (corrected.cast::<f64>() - tilted * GRAVITY).norm() < 0.02,
+            "{corrected:?}"
+        );
     }
 
     #[test]

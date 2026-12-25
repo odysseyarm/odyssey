@@ -115,3 +115,24 @@ This file records user-visible changes in each release. The format follows [Keep
 - Trackers update only over USB. A tracker behind a dongle shows Plug in USB. When the tracker's firmware supports nRF DFU data objects, Desktop checks progress every eight packets and at the end of each object instead of waiting for every packet. Other trackers update in update mode.
 - A tracker whose marker reports this Desktop can't read is flagged as needing an update, even when its other reports still work.
 - On Linux, Desktop no longer logs a warning about a missing system font at startup.
+- Installing a newer Odyssey on Windows keeps offline mode on when it was turned on with `OFFLINE_MODE=1`. Before, the update turned it off. Pass `OFFLINE_MODE=0` to turn it off.
+- Automatic calibration reads the size that a monitor or TV reports. Before, it said "Couldn't read the display size" for every display.
+- On Windows, displays with different scaling no longer overlap in the display picker, and automatic calibration no longer asks you to move its window off a display that it isn't on.
+- The question whether to leave an automatic calibration keeps clicks and keys from the page behind it, and Escape cancels it. Before, Escape discarded the calibration and Enter could save it. If the calibration is being saved, Odyssey goes to the page you chose once that is done.
+- Changing the camera brightness right before you select **Next** in automatic calibration no longer restarts the camera in the middle of the next step.
+- In automatic calibration, Enter presses the button that you moved to with Tab instead of the main one.
+- An automatic calibration that has started stays with its display and screen number when a display is connected or turned off.
+- Automatic calibration gets the size right on screens wider than 4:1 or narrower than 1:2 when you type the diagonal, and accepts the width and height you type. Before, a 48:9 screen was saved about a third too tall.
+- Zero tracker no longer uses an old aim for a shot just after a tracker's clock starts over, about every 71 minutes.
+- **Recover dongle** works after a dongle update was interrupted. Before, it failed every time until you unplugged the dongle.
+- A tracker that points away from the screen no longer shows up as aiming at it. Before, games and Odyssey could briefly get a mirrored aim, often in the middle of the screen.
+- On Linux computers with two Bluetooth adapters, accessories no longer disconnect every few seconds. Odyssey uses the first adapter that is on, unless you choose one. A tracker's list of paired computers shows **This computer** for either adapter.
+- On Linux computers where the Bluetooth service isn't running, Odyssey no longer opens a new system bus connection every two seconds. After some minutes, that could keep your other programs from connecting to the system bus.
+- Pairing, resetting or updating a marker board no longer fails with "Accessory operation already in progress" while Odyssey checks its version.
+- A brief fault on the USB connection no longer disconnects a tracker or dongle.
+- After **Cancel**, you can pair again right away. With some dongles, pairing then did nothing for up to two minutes.
+- A tracker found at the very end of the pairing time no longer shows as timed out while it still pairs.
+- A tracker on a cable reconnects by itself when its USB connection fails. Before, it stayed listed but stopped aiming until you plugged it in again or restarted Odyssey.
+- A tracker or marker control board on USB that doesn't respond no longer keeps other trackers from showing up, and unplugged trackers leave the list right away.
+- Saving the zero of one tracker no longer changes the saved zeros of your other trackers. Before, it also saved zeros you had only tried, and deleted the saved zero of a tracker whose zero you had removed.
+- Saved zeros and shot delays are no longer lost when Odyssey or the computer stops while saving. If the file with them is damaged, saving now fails instead of replacing it.

@@ -61,7 +61,13 @@ pub(crate) async fn evaluate(
         });
     }
     let dir = export_dir()?;
-    let name = format!("staged-{device}");
+    // The page shows both variants at once, so each keeps its own files.
+    let shape = if tracker_knows_surface {
+        "knows-shape"
+    } else {
+        "ignores-shape"
+    };
+    let name = format!("staged-{device}-{shape}");
     let write = |suffix: &str, bytes: Vec<u8>| -> Result<String, ApiError> {
         let path = dir.join(format!("{name}-{suffix}.cbor"));
         std::fs::write(&path, bytes).map_err(|error| {
@@ -110,9 +116,14 @@ mod tests {
             tracker.pattern = Pattern::Hold { at: [0.3, 0.4] };
         }
         let compiled = stage.compile().unwrap();
-        let rmse = |evaluation: Evaluation| evaluation.metrics.aim_rmse.unwrap();
-        let aware = rmse(evaluate(&compiled, "tracker-1", 30.0, true).await.unwrap());
-        let unaware = rmse(evaluate(&compiled, "tracker-1", 30.0, false).await.unwrap());
+        let rmse = |evaluation: &Evaluation| evaluation.metrics.aim_rmse.unwrap();
+        let knows = evaluate(&compiled, "tracker-1", 30.0, true).await.unwrap();
+        let ignores = evaluate(&compiled, "tracker-1", 30.0, false).await.unwrap();
+        let (aware, unaware) = (rmse(&knows), rmse(&ignores));
         assert!(unaware > 2.0 * aware, "aware {aware}, unaware {unaware}");
+        // The first run's files still belong to it after the second.
+        assert_ne!(knows.rerun.trace_path, ignores.rerun.trace_path);
+        assert_ne!(knows.rerun.capture_path, ignores.rerun.capture_path);
+        assert_ne!(knows.rerun.command, ignores.rerun.command);
     }
 }

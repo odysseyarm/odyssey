@@ -13,15 +13,9 @@ impl Wizard {
     /// Whether a fullscreen picture on the selected monitor would cover (part
     /// of) the wizard's own window.
     pub(super) fn pattern_covers_host(&self, cx: &App) -> bool {
-        let Some(display) = self
-            .monitors
-            .read(cx)
-            .selected_display()
-            .and_then(|id| cx.find_display(id))
-        else {
-            return false;
-        };
-        pattern_window::covers_window(self.host_bounds, self.host_display, display.as_ref())
+        self.selected.as_ref().is_some_and(|display| {
+            cx.find_display(display.id).is_some() && self.host_window.covered_by(display)
+        })
     }
 
     pub(super) fn open_pattern(&mut self, mode: PatternMode, cx: &mut Context<Self>) -> bool {

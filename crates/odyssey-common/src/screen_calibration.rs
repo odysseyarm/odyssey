@@ -151,7 +151,10 @@ impl<F: Float + FromPrimitive + Scalar + RealField> ScreenCalibration<F> {
     /// With a surface: the nearest hit on it, inside `[0, 1]^2`. Without one, or
     /// when the ray misses it: the `z = 0` plane through `homography`, which may
     /// fall outside the unit square (off-screen aim). The distance is along the
-    /// ray in units of `direction`'s length, matching the planar path.
+    /// ray in units of `direction`'s length, matching the planar path. It is
+    /// negative when the ray points away from that plane, and the aim is then
+    /// behind `origin`. The tracker needs that aim to notice that it has turned
+    /// past this screen's edge; callers that show or score an aim must drop it.
     #[cfg(feature = "std")]
     pub fn aim_from_ray(
         &self,

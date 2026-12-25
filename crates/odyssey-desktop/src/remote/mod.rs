@@ -582,4 +582,15 @@ mod tests {
             digest("first")
         );
     }
+
+    #[cfg(feature = "ui-automation")]
+    #[gpui::test]
+    fn the_phone_hears_that_zero_opens(cx: &mut gpui::TestAppContext) {
+        crate::test_app::start(cx);
+        cx.update(|cx| {
+            assert!(matches!(perform("zero", None, cx), Reply::Done));
+            // The window is still opening, and a second request must not disturb it.
+            assert!(matches!(perform("zero", None, cx), Reply::Error(_)));
+        });
+    }
 }

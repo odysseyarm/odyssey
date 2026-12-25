@@ -1,8 +1,45 @@
 //! The picker's diagram geometry: which monitor starts selected, each tile's place and size, and
 //! how much text fits on a tile.
 
-use gpui::DisplayId;
+use gpui::{DisplayId, Window};
 use odyssey_hub_common::config::{MonitorKey, MonitorScreen};
+
+/// Where something is on the desktop, in the one unit that every display shares: physical pixels
+/// on Windows, where each display has its own scale, and logical pixels elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DesktopRect {
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) width: i64,
+    pub(crate) height: i64,
+}
+
+impl DesktopRect {
+    /// Where `window` is. The position is zero where the system doesn't tell it, as on Wayland.
+    pub(crate) fn of_window(window: &Window) -> Self {
+        let scale = if cfg!(windows) {
+            window.scale_factor()
+        } else {
+            1.0
+        };
+        let bounds = window.bounds();
+        let shared = |length: gpui::Pixels| (f32::from(length) * scale).round() as i64;
+        Self {
+            x: shared(bounds.origin.x),
+            y: shared(bounds.origin.y),
+            width: shared(bounds.size.width),
+            height: shared(bounds.size.height),
+        }
+    }
+
+    /// Whether the two share any area. Touching edges do not count.
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.x < other.x + other.width
+            && other.x < self.x + self.width
+            && self.y < other.y + other.height
+            && other.y < self.y + self.height
+    }
+}
 
 /// What the picker knows about one monitor.
 #[derive(Clone, Debug, PartialEq)]
@@ -10,6 +47,9 @@ pub(crate) struct MonitorInfo {
     /// Which attached display this is. It does not outlive the display's connection.
     pub(crate) id: DisplayId,
     pub(crate) key: MonitorKey,
+    /// Where the display is, when the key can't be compared between displays: on Windows its
+    /// position is divided by the display's own scale.
+    pub(crate) physical: Option<DesktopRect>,
     pub(crate) primary: bool,
     /// The operating system's name, which game engines report too.
     pub(crate) os_name: Option<String>,
@@ -20,6 +60,15 @@ pub(crate) struct MonitorInfo {
 }
 
 impl MonitorInfo {
+    pub(crate) fn area(&self) -> DesktopRect {
+        self.physical.unwrap_or(DesktopRect {
+            x: self.key.x.into(),
+            y: self.key.y.into(),
+            width: self.key.width.into(),
+            height: self.key.height.into(),
+        })
+    }
+
     /// The key's name, or "Display" when it has none. GPUI does not report display names, so
     /// a key's name is usually empty.
     pub(crate) fn display_name(&self) -> &str {
@@ -72,8 +121,7 @@ pub(super) struct Layout {
     pub(super) tiles: Vec<Tile>,
 }
 
-/// Scales the monitors' rectangles, in their keys' logical pixels, to fit `max_w` × `max_h`,
-/// preserving the arrangement.
+/// Scales the monitors' rectangles to fit `max_w` × `max_h`, preserving the arrangement.
 ///
 /// Positions may be negative (a monitor left of or above the primary), so the layout is
 /// relative to the bounding box's corner. The scale never exceeds 1 so a tiny virtual desktop is
@@ -88,12 +136,8 @@ pub(super) fn layout(monitors: &[MonitorInfo], max_w: f64, max_h: f64) -> Option
     let rects: Vec<(i64, i64, i64, i64)> = monitors
         .iter()
         .map(|m| {
-            (
-                i64::from(m.key.x),
-                i64::from(m.key.y),
-                i64::from(m.key.width.max(1)),
-                i64::from(m.key.height.max(1)),
-            )
+            let area = m.area();
+            (area.x, area.y, area.width.max(1), area.height.max(1))
         })
         .collect();
 
@@ -184,6 +228,7 @@ mod tests {
                 width,
                 height,
             },
+            physical: None,
             primary,
             os_name: None,
             identity: None,
@@ -290,6 +335,50 @@ mod tests {
                 h: 108.0
             }
         );
+    }
+
+    /// A Full HD monitor beside a 4K TV, which Windows shows at 300 %. Divided by its own scale,
+    /// the TV would lie at x = 640, on top of the monitor.
+    #[test]
+    fn displays_with_different_scales_lie_side_by_side() {
+        let mut monitors = [
+            monitor(None, 0, 0, 1920, 1080, true),
+            monitor(None, 640, 0, 1280, 720, false),
+        ];
+        let area = |x, width, height| DesktopRect {
+            x,
+            y: 0,
+            width,
+            height,
+        };
+        monitors[0].physical = Some(area(0, 1920, 1080));
+        monitors[1].physical = Some(area(1920, 3840, 2160));
+
+        let l = layout(&monitors, 576.0, 400.0).unwrap();
+
+        assert_close(l.tiles[0].x + l.tiles[0].w, l.tiles[1].x);
+        assert_close(l.tiles[1].w, 384.0);
+        let window = area(410, 1100, 760);
+        assert!(window.overlaps(&monitors[0].area()));
+        assert!(!window.overlaps(&monitors[1].area()));
+    }
+
+    #[test]
+    fn touching_edges_do_not_overlap() {
+        let rect = |x, y, width, height| DesktopRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert!(rect(100, 100, 900, 700).overlaps(&rect(0, 0, 2560, 1440)));
+        // A window across two monitors overlaps both.
+        let window = rect(2400, 200, 800, 600);
+        assert!(window.overlaps(&rect(0, 0, 2560, 1440)));
+        assert!(window.overlaps(&rect(2560, 0, 1920, 1080)));
+        // Monitors to the left or above are at negative coordinates.
+        assert!(!rect(100, 100, 900, 700).overlaps(&rect(-1920, 0, 1920, 1080)));
+        assert!(!rect(2560, 0, 900, 700).overlaps(&rect(0, 0, 2560, 1440)));
     }
 
     #[test]

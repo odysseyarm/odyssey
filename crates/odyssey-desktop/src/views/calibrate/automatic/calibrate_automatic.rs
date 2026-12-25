@@ -83,7 +83,12 @@ impl CalibrateAutomaticView {
         }
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// Whether Enter means the step's main button. A button with the focus has its own meaning.
+    pub(super) fn enter_is_free(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.is_focused(window) || self.position.read(cx).slider_focused(window, cx)
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             // Escape steps back, like the Back button on every step.
             "escape" => self.wizard.update(cx, |w, cx| match w.stage {
@@ -91,7 +96,7 @@ impl CalibrateAutomaticView {
                 Stage::Phone => w.leave_photos(cx),
                 _ => w.back_to_setup(cx),
             }),
-            "enter" if self.armed => self.press_primary(cx),
+            "enter" if self.armed && self.enter_is_free(window, cx) => self.press_primary(cx),
             _ => {}
         }
     }
@@ -167,7 +172,9 @@ impl Render for CalibrateAutomaticView {
             .id("calibrate-automatic")
             .test_support()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.on_key(event, window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()

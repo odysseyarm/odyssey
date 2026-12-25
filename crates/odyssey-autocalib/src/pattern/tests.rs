@@ -132,6 +132,22 @@ fn pattern_grid_matches_aspect() {
     assert!((p.dots()[16].v - p.dots()[0].v - 0.1).abs() < 1e-9);
     assert!(Pattern::new(1.6).grid().0 < 16);
     assert_eq!(Pattern::new(4.0 / 3.0).grid().1, 9);
+
+    // The grid stops growing with very wide and very tall screens, the frame does not.
+    for aspect in [9.0 / 21.0, 48.0 / 9.0] {
+        let p = Pattern::new(aspect);
+        assert_eq!(p.aspect(), aspect);
+        let right = p
+            .frame_rects()
+            .iter()
+            .fold(0.0, |right: f64, r| right.max(r.x + r.width));
+        assert!((right - aspect).abs() < 1e-9);
+        assert!(p.dots().iter().all(|d| d.u > 0.0 && d.u < 1.0));
+    }
+    assert_eq!(Pattern::new(48.0 / 9.0).grid(), Pattern::new(4.0).grid());
+    for unusable in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        assert_eq!(Pattern::new(unusable), Pattern::new(16.0 / 9.0));
+    }
 }
 
 #[test]

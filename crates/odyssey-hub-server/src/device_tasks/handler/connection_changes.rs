@@ -116,6 +116,7 @@ impl DeviceHandler {
             self.screen_groups
                 .restore(
                     Some(&events_device),
+                    self.held_exposure.is_some(),
                     &mut self.tracker,
                     &self.context.screen_groups,
                 )
@@ -225,6 +226,7 @@ impl DeviceHandler {
                             self.screen_groups
                                 .restore(
                                     Some(&control_device),
+                                    self.held_exposure.is_some(),
                                     &mut self.tracker,
                                     &self.context.screen_groups,
                                 )
@@ -235,7 +237,11 @@ impl DeviceHandler {
                 }
             }
         }
-        self.connections.control_device = Some(control_device);
+        let over_radio = self.control_over_radio();
+        let replaced = self.connections.control_device.replace(control_device);
+        if over_radio {
+            self.radio_control = replaced;
+        }
         self.device.control = true;
         self.device.dfu = if dfu {
             DfuMode::Application
@@ -283,7 +289,12 @@ impl DeviceHandler {
             SensorStreams::stopped()
         } else {
             self.screen_groups
-                .restore(Some(usb), &mut self.tracker, &self.context.screen_groups)
+                .restore(
+                    Some(usb),
+                    self.held_exposure.is_some(),
+                    &mut self.tracker,
+                    &self.context.screen_groups,
+                )
                 .await;
             SensorStreams::start(usb, uuid).await
         };
@@ -381,6 +392,10 @@ impl DeviceHandler {
     /// Ends the handler unless BLE events can carry on without the cable.
     pub(super) async fn on_remove_control_device(&mut self) -> ControlFlow<()> {
         let uuid = self.device.uuid;
+        if self.control_over_radio() {
+            info!("RemoveControlDevice - {uuid:02x?} lost its USB link before");
+            return ControlFlow::Continue(());
+        }
         info!("RemoveControlDevice - removing USB control for {uuid:02x?}");
 
         self.connections.control_device = None;
@@ -403,6 +418,8 @@ impl DeviceHandler {
         }
 
         self.device.transport = Transport::UsbMux;
+        self.connections.control_device = self.radio_control.take();
+        self.device.control = self.connections.control_device.is_some();
         if let Some(events) = &self.connections.events_device {
             adopt_components(&mut self.device, events.hello());
             if events.control_ready() {
@@ -435,6 +452,7 @@ impl DeviceHandler {
         }
         self.events_owner = None;
         self.hub_device = None;
+        self.radio_control = None;
         if let Some(mut standby) = self.standby.take() {
             info!(
                 "RemoveEventsDevice - dropping standby BLE link of {:02x?}",

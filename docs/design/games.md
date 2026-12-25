@@ -4,6 +4,7 @@ These rules cover the games and demos that people play with an Odyssey tracker.
 They extend the [style guide](./README.md) and [Writing](./writing.md), which
 still apply. The first game that follows them is
 [`games/playground`](../../games/playground/README.md).
+[Game assets](./game-assets.md) covers models, textures, clips, and sounds.
 
 Values marked "starting value" come from the first game and have not been tested
 with players at a real screen.
@@ -106,7 +107,8 @@ moves the ATS, so a player leans with the ATS to look around an object.
 - Offer a strength setting that goes down to off.
 - Hold the view still in a precision game too, so that the target does not drift.
 - Limit how far the view travels, so that the player never sees the edge of the
-  scene.
+  scene, and never loses a target or an attacker behind the edge of the screen. Check
+  the limit for a narrow and a wide window.
 - Move the view only while the aimpoint is on the screen or within half a screen of
   its edge. Tracking can continue for seconds after a player lowers the gun, and the
   point behind a lowered gun is not their eye. Hold the view still until they aim
@@ -122,6 +124,18 @@ moves the ATS, so a player leans with the ATS to look around an object.
 - Delay a zero that starts with a shot by 3 seconds (starting value), so that the player
   has time to aim at the center again.
 - Let the player hide every control, and keep one small button that brings them back.
+
+## Moving targets
+
+- When a real target would move while the shot is on its way, simulate that time, so that the
+  player has to lead the target. After a miss, show the lead that the shot needed and the lead
+  that the player gave.
+- Score a shot at the place where the target was when the trigger broke. The report of a shot
+  arrives later, and the target has moved since.
+- Show where a target will come from for 2 seconds (starting value) before it moves.
+- Keep a target in view for at least 0.9 seconds (starting value) on every screen size. Lay
+  out its path from the edges of the screen, not in meters.
+- Draw a short trail behind a small, fast target, so that the player sees its direction.
 
 ## Screens
 
@@ -186,6 +200,40 @@ game plays on one screen.
   left. A straight shot comes from below.
 - Keep orange for the first player and the next action. Do not give targets the
   exact accent color.
+
+## Dark scenes
+
+A dark scene shows off the gun light: the place a player aims at is the place they see.
+
+- Give each tracker its own gun light, and point it at the aimpoint. A beam 24° wide with a bright
+  center of 8° (starting value) lights about 2.5 m at a distance of 6 m.
+- Start the light beside the eye, 0.1 m to the right and 0.15 m down, so that every object throws a
+  shadow that the player can see. A light at the eye hides its own shadows.
+- Keep beams white. Player colors stay on crosshairs, tracers, and scores, because a colored beam
+  would change the colors of the scene.
+- Keep a trace of light everywhere, so that a player sees large shapes at the edge of the beam. A
+  brightness of 8 cd/m² (starting value) is about a third of the indoor range at night. Never let a
+  screen turn fully black. It looks like a fault.
+- Warn before anything attacks from the dark. Show eyes, a shadow, or a ripple, and play a sound.
+  The player needs time to turn the beam. Start with 1.5 seconds.
+- Let the player see where a threat comes from without sound too. Keep its mark on the screen, at
+  the edge on that side when the threat is outside.
+- Light menus and scores on their own. They never depend on a beam.
+- Do not flash the whole screen. Between two shots, a muzzle flash lights only what is near.
+- When several people play, let their beams overlap. Two beams on one target are a reason to
+  play together.
+
+## Movement through a place
+
+- Hold the scene still while the player shoots. The screen is a pane of glass, and a scene that
+  moves behind it works against ParaLXR.
+- Between fights, move the scene straight toward the player. Do not turn it or tilt it. With
+  reduced motion, fade to the next place.
+- Let the player choose a way by shooting a door or a sign. Give each way the size of a button.
+- Choose for the group after 30 seconds without a shot (starting value), so that a run that
+  everyone has left does not wait forever.
+- A run ends within 10 minutes (starting value), because the player stands and holds a gun.
+- Build random rooms from a seed, as in [Tests](#tests), so that a run can be repeated.
 
 ## Motion and sound
 

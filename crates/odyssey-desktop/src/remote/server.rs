@@ -3,7 +3,7 @@
 //! It accepts only private IPv4 peers and requests for its own host and origin, gives each paired
 //! device a token in a cookie, and forwards every request to the UI side as a `Request`.
 
-use std::io::Cursor;
+use std::io::{Cursor, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +28,8 @@ const MAX_BODY_BYTES: usize = 4 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pause after an error that isn't about one connection, so that a lasting one can't spin.
+const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const COOKIE_NAME: &str = "odyssey_remote";
 
 #[derive(Clone)]
@@ -78,8 +80,7 @@ pub(super) async fn run(
     loop {
         tokio::select! {
             () = tx.closed() => return Ok(()),
-            accepted = listener.accept() => {
-                let (stream, peer) = accepted.map_err(|err| format!("remote listener failed: {err}"))?;
+            (stream, peer) = accept(&listener) => {
                 if !matches!(peer.ip(), IpAddr::V4(ip) if ip.is_private())
                     || connections.len() >= 32
                 {
@@ -95,6 +96,28 @@ pub(super) async fn run(
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
     }
+}
+
+/// Waits for the next connection. A failed one doesn't stop the server: the error is about that
+/// connection alone, or about something that can pass, such as too many open files.
+async fn accept(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+    loop {
+        match listener.accept().await {
+            Ok(accepted) => return accepted,
+            Err(error) if concerns_one_connection(error.kind()) => {}
+            Err(error) => {
+                tracing::warn!("The remote control could not accept a connection: {error}");
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
+    }
+}
+
+fn concerns_one_connection(error: ErrorKind) -> bool {
+    matches!(
+        error,
+        ErrorKind::ConnectionRefused | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+    )
 }
 
 fn load_tls(ip: Ipv4Addr) -> Result<(Arc<ServerConfig>, String), String> {
@@ -290,4 +313,16 @@ fn is_token(token: &str) -> bool {
 
 fn plain(status: StatusCode, message: &str) -> Response {
     (status, message.to_owned()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_that_breaks_early_does_not_pause_the_server() {
+        assert!(concerns_one_connection(ErrorKind::ConnectionReset));
+        assert!(concerns_one_connection(ErrorKind::ConnectionAborted));
+        assert!(!concerns_one_connection(ErrorKind::Other));
+    }
 }

@@ -149,7 +149,7 @@ A `Response` goes back on the link its request arrived on. Everything the dongle
 - `SupportedEndpoints` lists the command keys the dongle implements. Link permissions still apply.
 - `ListDevices`, `SubscribeDevices`, and `UnsubscribeDevices` cover connected trackers (up to three). While the host is subscribed, a `DevicesChanged` follows every connect and disconnect.
 - `ListBonds`, `ClearBonds`, `AddBond`, and `UpdateBondName` manage bonds.
-- `StartPairing` and `CancelPairing` control pairing mode.
+- `StartPairing` and `CancelPairing` control pairing mode. The dongle connects to the first tracker it finds in pairing mode and retries it until the requested time is up. Each pairing sends one `PairingResult`: the new bond, `BondsFull` if all three bonds belong to other trackers, `Timeout`, or `Cancelled`. `ClearBonds` cancels a pairing too. A pairing that another `StartPairing` replaces sends none, and once a bond is being saved, `CancelPairing` comes too late and the bond is the result. Only a saved bond stays: after any other result the dongle forgets the tracker.
 - `Accessory(request)` is answered `Ok` once queued, or `Busy` when the queue is full. The result follows as an `AccessoryCompletion` that carries the request's own id.
 - `MarkerOta(request)` sends a marker control frame and reads its status, or queues a data write without response, or, when the frame is empty, waits for the next data notification. The host can queue up to four data writes before it collects receipts. The reply includes the negotiated frame limit. A larger frame returns `InvalidArgument`.
 
@@ -173,7 +173,7 @@ Accessory addresses use canonical most-significant-byte-first order, matching na
 
 ### Accessory lifecycle and security
 
-The existing background scanner owns controller scanning for tracker pairing and name caching. Accessory Scan only controls discovery reporting. The discovery cache holds 24 peers and records each one's BLE address kind. Name-only Mantis and DryFireMag advertisements are supported. GATT discovery verifies shared profile UUIDs before a connection counts as successful.
+The background scanner owns controller scanning for tracker pairing, accessories and name caching. It stops for each connect, because the controller does one at a time. Once connects have held the radio for more than 5 s, for example to a tracker that is off, the next one waits until the scan has run for 2 s. Accessories and the tracker being paired connect first and skip that wait, but only three times in a row. Accessory Scan only controls discovery reporting. The discovery cache holds 24 peers and records each one's BLE address kind. Name-only Mantis and DryFireMag advertisements are supported. GATT discovery verifies shared profile UUIDs before a connection counts as successful.
 
 Firmware **0.1.12+** forwards versioned marker service-data countdowns as
 `PairingWindow` events. Zero means closed, and valid open values are `1..=30`.
@@ -201,8 +201,8 @@ The dongle runs Embassy's trouble-host BLE stack on Nordic's SoftDevice Controll
 ### Connection flow
 
 1. The dongle enters pairing mode when the host requests it over the USB control endpoint.
-2. It scans for advertising peripherals and captures new devices.
-3. It saves bonds to flash storage.
+2. It scans for a tracker in pairing mode and connects to the first one it finds.
+3. It saves the bond to flash storage. The stored bonds are the list of trackers it connects to.
 4. On startup, it reconnects bonded trackers automatically. Accessories connect only when the host requests it.
 5. It opens L2CAP CoC channels for bidirectional data transfer.
 6. It routes packets between the USB bulk endpoints and the BLE L2CAP channels.

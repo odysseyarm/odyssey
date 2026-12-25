@@ -99,3 +99,4 @@ zip = { version = "8", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 expect-test = "1.5"
+lite1-boot = { path = "../../firmware/lite1-boot" }

@@ -3,7 +3,7 @@
 //! The executor's task pool and this table both hold `MAX_DEVICES` entries.
 //! [`BleManager`](super::BleManager) claims a slot before it spawns a task and
 //! the task releases it as its last action, so an address that still occupies
-//! a slot still has a live task, even after it left the scan targets.
+//! a slot still has a live task, even after the dongle stopped wanting it.
 
 use core::cell::RefCell;
 
