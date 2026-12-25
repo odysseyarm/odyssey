@@ -429,14 +429,14 @@ impl DeviceHandler {
         let result = async {
             let device = self.bond_management_link()?;
             let slots = call_with_timeout(CALL_TIMEOUT, "list_bonds", device.list_bonds()).await?;
-            let adapter = native_ble::adapter_address().await;
+            let adapters = native_ble::adapter_addresses().await;
             Ok::<_, String>(
                 slots
                     .into_iter()
                     .map(|slot| BondInfo {
                         bd_addr: slot.addr,
                         connected: slot.connected,
-                        this_computer: adapter == Some(slot.addr),
+                        this_computer: adapters.contains(&slot.addr),
                     })
                     .collect(),
             )

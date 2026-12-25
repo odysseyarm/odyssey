@@ -35,11 +35,13 @@ impl NativeManager {
         let adapters = io(self.manager.adapters()).await?;
         #[cfg(target_os = "linux")]
         let bluez = io(bluez().await?.get_adapters()).await?;
+        #[cfg(target_os = "linux")]
+        let default = native_ble::default_adapter(&bluez).map(|adapter| &adapter.id);
         let mut radios = Vec::new();
-        for (index, adapter) in adapters.into_iter().enumerate() {
+        for adapter in adapters {
             let description = io(adapter.adapter_info()).await?;
             #[cfg(target_os = "linux")]
-            let (radio, name, available) = {
+            let (radio, name, is_default, available) = {
                 let info = bluez
                     .iter()
                     .find(|info| {
@@ -51,15 +53,17 @@ impl NativeManager {
                         id: info.mac_address.to_string(),
                     },
                     format!("{} ({})", info.alias, info.mac_address),
+                    default == Some(&info.id),
                     info.powered,
                 )
             };
             #[cfg(not(target_os = "linux"))]
-            let (radio, name, available) = (AccessoryRadio::System, description, true);
+            let (radio, name, is_default, available) =
+                (AccessoryRadio::System, description, true, true);
             radios.push(RadioDescriptor {
                 radio,
                 name,
-                is_default: index == 0,
+                is_default,
                 available,
                 backend: RadioBackend::Native(adapter),
             });
