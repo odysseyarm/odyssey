@@ -21,8 +21,9 @@ use self::connection_state::ConnectionState;
 use crate::static_byte_buffer;
 
 /// Most tasks that wait on the USB state at the same time. Each pending
-/// `wait_until_*` call holds one receiver slot of the watch.
-const USB_STATE_WAITERS: usize = 4;
+/// `wait_until_*` call holds one receiver slot of the watch. During an ATS Lite1 image session
+/// these are the USB reader, the two bulk IN writers, the session and the PMIC current limit.
+const USB_STATE_WAITERS: usize = 5;
 
 type UsbActiveWatch = Watch<CriticalSectionRawMutex, ConnectionState, USB_STATE_WAITERS>;
 
