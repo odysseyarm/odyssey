@@ -77,6 +77,10 @@ The report includes the last startup phase reached on the current boot. It
 also shows the phase of a previous crash if its record survived the reset in
 RAM. Unplugging or losing power can clear that record.
 
+Trackers and marker boards add `[ready]` to that phase once they have started
+everything they need. A tracker whose motion sensor fails never shows it. The
+manufacturing page on the website uses `[ready]` to check new units.
+
 The [USB diagnostics protocol](../crates/odyssey-protocol/src/usb_diagnostics.rs)
 defines the descriptor format across products. Startup status works independently
 of detailed `defmt` logging. Dongles stream `defmt` over USB serial. ATS Lite

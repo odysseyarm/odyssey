@@ -47,13 +47,13 @@ use firmware_image::manufacturing::{Product, usb_serial_from_flash};
 use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_safe};
 #[cfg(feature = "dev-ble")]
 use marker_control_board::link::{
-    OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING, OTA_CONFIRM_REQUEST, OTA_CONFIRMED,
-    OTA_RESET_REQUEST, OTA_TRIAL,
+    ADVERTISED, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING, OTA_CONFIRM_REQUEST,
+    OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL,
 };
 #[cfg(feature = "dev-ble")]
 use nrf_sdc::{self as sdc, mpsl};
 use odyssey_protocol::usb_diagnostics::{
-    PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX,
+    PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX, STARTUP_READY, VERSION_INDEX,
 };
 #[cfg(feature = "dev-ble")]
 use static_cell::StaticCell;
@@ -85,19 +85,31 @@ impl embassy_usb::Handler for Diagnostics {
         }
         self.text.clear();
         self.text.push_str(STARTUP_PREFIX).ok()?;
+        let startup = STARTUP.load(Ordering::Relaxed);
+        #[cfg(feature = "dev-ble")]
+        let ready = startup == 3 && ADVERTISED.load(Ordering::Relaxed);
+        #[cfg(not(feature = "dev-ble"))]
+        let ready = startup == 2;
         self.text
-            .push_str(match STARTUP.load(Ordering::Relaxed) {
+            .push_str(match startup {
                 1 => "Marker output initialization failed",
                 #[cfg(feature = "dev-ble")]
                 2 => "Initializing Bluetooth controller",
+                #[cfg(feature = "dev-ble")]
+                3 if ready => "Bluetooth and output services started",
                 #[cfg(feature = "dev-ble")]
                 3 => "Starting Bluetooth and output services",
                 #[cfg(feature = "dev-ble")]
                 _ => "Initializing radio scheduler",
                 #[cfg(not(feature = "dev-ble"))]
-                _ => "Manual control (Bluetooth disabled)",
+                2 => "Manual control (Bluetooth disabled)",
+                #[cfg(not(feature = "dev-ble"))]
+                _ => "Starting manual control",
             })
             .ok()?;
+        if ready {
+            self.text.push_str(STARTUP_READY).ok()?;
+        }
         Some(self.text.as_str())
     }
 }
@@ -276,6 +288,7 @@ async fn main(spawner: Spawner) {
             let mut clicks = PowerButton::default();
             let mut on = false;
             let _ = markers.set_led(Led::manual(on).bits());
+            STARTUP.store(2, Ordering::Relaxed);
             loop {
                 let low = button.is_low();
                 Timer::after_millis(30).await;

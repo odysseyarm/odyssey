@@ -14,6 +14,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Units with an ICM-42688-P motion sensor (WHO_AM_I 0x47) now use it, as units with the -V (0xDB) already did.
 - A 304 ms press of the power button turns the tracker off, instead of 500 ms. Turning it on takes the same press with or without USB connected.
 - The tracker turns itself off when its battery stays below 3.1 V for 5 seconds without USB power. The light blinks red quickly first.
+- USB diagnostics show `[ready]` once the tracker has started everything it needs.
 
 ### Fixed
 
