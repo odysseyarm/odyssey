@@ -3,10 +3,12 @@
 use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, OnMonitor, WindowMode};
 
+use crate::dungeon::{Run, Site};
 use crate::players::{Hub, Shooter, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
+use crate::shotgun::{self, Clays, Load};
 use crate::sound::Sound;
 use crate::trace::{Frame, Supported};
 use crate::ui::{self, Focus, Popup, Press};
@@ -22,6 +24,11 @@ pub(crate) enum Screen {
     Settings,
     Playing,
     Range,
+    /// Asks which shells the shotgun game uses.
+    Loads,
+    Shotgun,
+    /// A run through the dungeon or the sewer.
+    Dungeon,
     Results,
     /// Asks before quitting, because a stray shot can hit the button.
     Quit,
@@ -33,6 +40,9 @@ pub(crate) enum Screen {
 pub(crate) enum Action {
     Open(Screen),
     Play(Mode),
+    Explore(Site),
+    Shotgun(Load),
+    Clays,
     Step(Setting, bool),
     /// Handled in `range`.
     Range(range::Command),
@@ -73,7 +83,9 @@ fn leave_with_escape(
     }
     match screen.get() {
         Screen::Title => {}
-        Screen::Range => next.set(Screen::Games),
+        Screen::Range | Screen::Dungeon | Screen::Loads | Screen::Shotgun => {
+            next.set(Screen::Games);
+        }
         _ => next.set(Screen::Title),
     }
 }
@@ -122,8 +134,31 @@ fn act(
                 let seed = time.elapsed().subsec_nanos();
                 let mut round = Round::new(seed, rules(&hub, &settings, *supported));
                 round.mode = mode;
+                clear_games(&mut commands);
                 commands.insert_resource(round);
                 next.set(Screen::Playing);
+            }
+            Action::Shotgun(load) => {
+                focus.0 = None;
+                let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
+                commands.insert_resource(shotgun::Round::new(load, seed));
+                next.set(Screen::Shotgun);
+            }
+            Action::Clays => {
+                focus.0 = None;
+                let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
+                commands.insert_resource(Clays::new(seed));
+                next.set(Screen::Shotgun);
+            }
+            Action::Explore(site) => {
+                focus.0 = None;
+                let players = hub.present(&settings).len();
+                let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
+                commands.insert_resource(Run::new(site, seed, players));
+                next.set(Screen::Dungeon);
             }
             Action::Step(setting, up) => {
                 if let Some(changed) = settings.stepped(setting, up) {
@@ -146,6 +181,14 @@ fn act(
             }
         }
     }
+}
+
+/// Removes the last game, whose results would show instead of the next one's.
+fn clear_games(commands: &mut Commands) {
+    commands.remove_resource::<Round>();
+    commands.remove_resource::<Run>();
+    commands.remove_resource::<shotgun::Round>();
+    commands.remove_resource::<Clays>();
 }
 
 fn rules(hub: &Hub, settings: &Settings, supported: Supported) -> Rules {
@@ -186,10 +229,6 @@ fn play(
         });
         events = round.seat(hub.present(&settings), aspect, hub.sight(share));
     }
-    events.extend(round.advance(time.delta_secs()));
-    if round.clock < 0.0 && round.clock.floor() > count {
-        sounds.write(Sound::Tick);
-    }
     for shot in shots.read() {
         if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
             continue;
@@ -198,7 +237,7 @@ fn play(
         let glass = glass_point(shot.aim, aspect);
         let (path, results) = round.shoot(shot.shooter, eye.position, glass);
         sounds.write(Sound::Shot);
-        scene::spawn_tracer(
+        scene::spawn_tracers(
             &mut commands,
             &kit,
             &mut materials,
@@ -208,7 +247,7 @@ fn play(
                 color,
                 range: None,
             },
-            &scene::above_water(&path),
+            &[scene::above_water(&path)],
         );
         for splash in &path.splashes {
             frame.splash(*splash, 0.5);
@@ -221,7 +260,10 @@ fn play(
                 }
                 Event::Marked { ring, .. } => {
                     commands.spawn(Popup::bundle(shot.aim, *ring, 0, color));
-                    commands.spawn(ui::mark(shot.aim, round.number(shot.shooter), color));
+                    commands.spawn((
+                        DespawnOnExit(Screen::Playing),
+                        ui::mark(shot.aim, round.number(shot.shooter), color),
+                    ));
                 }
                 Event::WrongPlate { by } => {
                     commands.spawn(Popup::note(shot.aim, "Not your plate".into(), color));
@@ -235,6 +277,12 @@ fn play(
             }
         }
         events.extend(results);
+    }
+    // After the shots, because nobody has seen a target that appears now, and `burst` cannot find
+    // a body that is still to be spawned.
+    events.extend(round.advance(time.delta_secs()));
+    if round.clock < 0.0 && round.clock.floor() > count {
+        sounds.write(Sound::Tick);
     }
     for event in events {
         match event {
@@ -289,5 +337,64 @@ fn apply_window_mode(
         && window.position == WindowPosition::Automatic
     {
         window.position = WindowPosition::Centered(monitor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bevy::ecs::system::RunSystemOnce as _;
+
+    use super::*;
+
+    #[test]
+    fn a_shot_where_a_target_is_about_to_appear_does_not_strand_its_body() {
+        let rules = Rules {
+            reflections: false,
+            leaning: false,
+        };
+        let mut round = Round::new(1, rules);
+        round.advance(4.0);
+        let step = Duration::from_millis(700);
+        let next = round.clone().advance(step.as_secs_f32());
+        let [Event::Appeared(target)] = next[..] else {
+            panic!("one target appears: {next:?}");
+        };
+
+        let mut world = World::new();
+        let window = Window::default();
+        let aspect = window.width() / window.height();
+        world.spawn(window);
+        let eye = Eye::default();
+        let line = target.center - eye.position;
+        let glass = eye.position + line * (eye.position.z / -line.z);
+        let mut shots = Messages::<Shot>::default();
+        shots.write(Shot {
+            shooter: Shooter::Mouse,
+            aim: screen_point(glass, aspect),
+            from: None,
+            ago: 0.0,
+        });
+        let mut time = Time::<()>::default();
+        time.advance_by(step);
+        world.insert_resource(time);
+        world.insert_resource(shots);
+        world.insert_resource(round);
+        world.insert_resource(eye);
+        world.insert_resource(Supported(false));
+        world.insert_resource(Settings::default());
+        world.init_resource::<Hub>();
+        world.init_resource::<Kit>();
+        world.init_resource::<Frame>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Messages<Sound>>();
+        world.init_resource::<NextState<Screen>>();
+        world.run_system_once(play).unwrap();
+
+        let score = &world.resource::<Round>().scores[0];
+        assert_eq!((score.shots, score.hits), (1, 0));
+        let bodies = world.query::<&TargetBody>().iter(&world).count();
+        assert_eq!(bodies, 1);
     }
 }

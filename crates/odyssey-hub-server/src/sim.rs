@@ -19,13 +19,17 @@ use odyssey_sim::{
     Command, ScenarioStep, SensorModel, SimulatorHandle, Snapshot, Target, is_simulated,
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite,
+    AsyncWriteExt as _, BufReader,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::ServerOptions;
 use crate::screen_watch::Calibrations;
 
-const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
+/// The scenario of the longest staged run, ten minutes in steps of 10 ms, is about 13 MB.
+const MAX_REQUEST_BYTES: u64 = 32 * 1024 * 1024;
 /// How often the simulator's screens are compared with the hub's calibrations.
 const SCREEN_POLL: Duration = Duration::from_millis(250);
 
@@ -516,22 +520,47 @@ pub(crate) async fn start(
     }))
 }
 
-async fn serve_connection(stream: LocalSocketStream, server: &Server) -> Result<(), ControlError> {
+/// Discards the rest of a line. Returns whether it ended before the connection did.
+async fn skip_line(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<bool> {
+    loop {
+        let buffer = reader.fill_buf().await?;
+        if buffer.is_empty() {
+            return Ok(false);
+        }
+        let end = buffer.iter().position(|byte| *byte == b'\n');
+        let used = end.map_or(buffer.len(), |end| end + 1);
+        reader.consume(used);
+        if end.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
+async fn serve_connection(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    server: &Server,
+) -> Result<(), ControlError> {
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         line.clear();
         (&mut reader)
             .take(MAX_REQUEST_BYTES)
-            .read_line(&mut line)
+            .read_until(b'\n', &mut line)
             .await?;
-        if !line.ends_with('\n') {
-            // The client closed, or sent more than a request may hold.
+        let response = if line.ends_with(b"\n") {
+            match serde_json::from_slice::<Request>(&line) {
+                Ok(request) => server.handle(request).await,
+                Err(error) => Response::Error(error.to_string()),
+            }
+        } else if (line.len() as u64) < MAX_REQUEST_BYTES || !skip_line(&mut reader).await? {
+            // The client closed.
             return Ok(());
-        }
-        let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => server.handle(request).await,
-            Err(error) => Response::Error(error.to_string()),
+        } else {
+            Response::Error(format!(
+                "a request can have at most {} MB",
+                MAX_REQUEST_BYTES / (1024 * 1024)
+            ))
         };
         let mut bytes = serde_json::to_vec(&response)?;
         bytes.push(b'\n');
@@ -541,6 +570,8 @@ async fn serve_connection(stream: LocalSocketStream, server: &Server) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use odyssey_sim::{ClockMode, Simulator};
+
     use super::*;
 
     #[test]
@@ -588,5 +619,53 @@ mod tests {
             unaddressed,
             Request::Execute(Addressed { target, .. }) if target == Target::default()
         ));
+    }
+
+    #[tokio::test]
+    async fn a_long_scenario_runs_and_a_request_that_is_too_long_is_answered() {
+        let simulator = Simulator::with_clock(ClockMode::Manual);
+        let server = Server {
+            simulator: simulator.handle(),
+            calibrations: Arc::new(ArcSwap::from_pointee(Calibrations::new())),
+            screens_replaced: AtomicBool::new(false),
+        };
+        let (client, stream) = tokio::io::duplex(64 * 1024);
+        let mut client = BufReader::new(client);
+        let requests = async {
+            let mut call = async |mut request: Vec<u8>| {
+                request.push(b'\n');
+                client.get_mut().write_all(&request).await.unwrap();
+                let mut line = String::new();
+                client.read_line(&mut line).await.unwrap();
+                serde_json::from_str::<Response>(&line).unwrap()
+            };
+            let step = ScenarioStep {
+                after_ms: 50,
+                target: Target::default(),
+                command: Command::Pose {
+                    position_m: [std::f64::consts::FRAC_1_PI, 0.3, -2.0],
+                    orientation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                    at_ms: None,
+                },
+            };
+            let run = serde_json::to_vec(&Request::Scenario(vec![step; 12_000])).unwrap();
+            assert!(run.len() > 1024 * 1024);
+            let Response::Snapshot(snapshot) = call(run).await else {
+                panic!("the scenario runs");
+            };
+            assert_eq!(snapshot.time_ms, 600_000);
+            let Response::Error(error) = call(vec![b' '; MAX_REQUEST_BYTES as usize + 1]).await
+            else {
+                panic!("the request is refused");
+            };
+            assert_eq!(error, "a request can have at most 32 MB");
+            // The connection still works.
+            let snapshot = serde_json::to_vec(&Request::Snapshot).unwrap();
+            assert!(matches!(call(snapshot).await, Response::Snapshot(_)));
+        };
+        tokio::select! {
+            () = requests => {}
+            ended = serve_connection(stream, &server) => panic!("closed: {ended:?}"),
+        }
     }
 }

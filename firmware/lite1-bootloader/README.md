@@ -125,18 +125,15 @@ cargo xtask firmware lite1 build-bootloader
 
 ## Flashing
 
-Flash the bootloader to address 0x00002000:
+From the repository root, run:
 
 ```bash
-probe-rs download --chip nRF5340_xxAA --format Bin firmware/lite1-bootloader/target/thumbv8m.main-none-eabihf/release/lite1-bootloader 0x00002000
+cargo xtask firmware lite1 flash
 ```
 
-Or use `cargo flash`:
-```bash
-cargo flash --release --chip nRF5340_xxAA
-```
+This builds and writes the whole firmware, with stage 1 at `0x00000000` and stage 2 at `0x00008000`. See [board flashing](../README.md#board-flashing) for what it erases and for the other flash commands.
 
-The first-stage bootloader must also be flashed, at 0x00000000.
+Don't write the linked file from `target/` on its own. It has no integrity header, and stage 1 doesn't start a stage 2 without one.
 
 ## See also
 

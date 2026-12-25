@@ -12,7 +12,11 @@ This file records user-visible changes in each release. The format follows [Keep
 - Units with an ICM-42688-P motion sensor (WHO_AM_I 0x47) now start, as units with the -V (0xDB) already did.
 - A 304 ms press of the power button turns the tracker off, instead of 500 ms. Turning it on takes the same press with or without USB connected.
 - The tracker turns itself off when its battery stays below 3.1 V for 5 seconds without USB power. The light blinks red quickly first.
+- USB diagnostics show `[ready]` once the tracker has started everything it needs.
+- After a shot, the tracker ignores more shots for 25 ms instead of 100 ms, so fast follow-up shots count. A tracker that already has saved settings keeps its own time until you change it or load the defaults.
 
 ### Fixed
 
 - Holding the power button too long while turning the tracker on no longer turns it straight back off.
+- The tracker charges at full speed again after its USB cable is unplugged and plugged back in. Before, it took at most 100 mA from an ordinary USB port until it was restarted.
+- A renamed tracker shows its new name the next time it advertises over Bluetooth, such as when you pair it. Before, it kept the old name until it restarted.

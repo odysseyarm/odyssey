@@ -134,14 +134,20 @@ impl DeviceHandler {
 
     pub(super) async fn on_save_zero(&mut self) {
         debug!("SaveZero requested for {:02x?}", self.device.uuid);
-        // Keep the guard through the write: concurrent saves must not persist an
-        // older snapshot after a newer one.
-        let offsets = self.context.device_offsets.lock().await;
-        #[cfg(feature = "sim")]
-        let offsets = persisted(&offsets);
-        let result = odyssey_hub_common::config::device_offsets_save_async(&offsets).await;
+        // Only this tracker's: the others may have a zero that nobody saved.
+        let zero = self
+            .context
+            .device_offsets
+            .lock()
+            .await
+            .get(&self.device.uuid)
+            .copied();
+        let result = save_offset(self.device.uuid, zero).await;
         if let Err(error) = &result {
-            warn!("Failed to save zero offsets: {error}");
+            warn!(
+                "Failed to save the zero of {:02x?}: {error}",
+                self.device.uuid
+            );
         }
         self.context.emit_device_event(
             &self.device,
@@ -234,34 +240,14 @@ impl DeviceHandler {
     }
 }
 
-/// The offsets that belong in the configuration file.
-#[cfg(feature = "sim")]
-fn persisted(
-    offsets: &std::collections::HashMap<[u8; 6], Isometry3<f32>>,
-) -> std::borrow::Cow<'_, std::collections::HashMap<[u8; 6], Isometry3<f32>>> {
-    if offsets.keys().all(|uuid| crate::sim::persists(*uuid)) {
-        return std::borrow::Cow::Borrowed(offsets);
+/// Writes the offset of one unit to the configuration.
+async fn save_offset(
+    uuid: [u8; 6],
+    offset: Option<Isometry3<f32>>,
+) -> Result<(), odyssey_hub_common::config::ConfigError> {
+    #[cfg(feature = "sim")]
+    if !crate::sim::persists(uuid) {
+        return Ok(());
     }
-    std::borrow::Cow::Owned(
-        offsets
-            .iter()
-            .filter(|(uuid, _)| crate::sim::persists(**uuid))
-            .map(|(uuid, offset)| (*uuid, *offset))
-            .collect(),
-    )
-}
-
-#[cfg(all(test, feature = "sim"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn simulated_offsets_are_not_written_to_the_users_configuration() {
-        let real = [0xd2, 0xa6, 0x07, 0xd5, 0xdc, 0xea];
-        let offsets = std::collections::HashMap::from([
-            (real, Isometry3::identity()),
-            (odyssey_sim::UNIT_UUID, Isometry3::identity()),
-        ]);
-        assert_eq!(persisted(&offsets).keys().collect::<Vec<_>>(), [&real]);
-    }
+    odyssey_hub_common::config::device_offset_save_async(uuid, offset).await
 }

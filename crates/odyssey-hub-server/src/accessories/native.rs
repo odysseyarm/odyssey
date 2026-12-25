@@ -11,41 +11,37 @@ use odyssey_hub_common::accessory::{AccessoryRadio, DiscoveredAccessory};
 use odyssey_protocol::marker_control;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+#[cfg(target_os = "linux")]
+use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
 
 use super::transport::{PairingWindows, cache_discovery, profile, unix_time_ms};
 use super::{RadioBackend, RadioDescriptor, RadioEvent, detected_type, io};
+#[cfg(target_os = "linux")]
+use crate::device_tasks::native_ble;
 
 pub(super) struct NativeManager {
     manager: Manager,
-    #[cfg(target_os = "linux")]
-    bluez: bluez_async::BluetoothSession,
 }
 
 impl NativeManager {
     pub(super) async fn new() -> Result<Self, String> {
-        let manager = io(Manager::new()).await?;
-        #[cfg(target_os = "linux")]
-        let bluez = bluez_async::BluetoothSession::new()
-            .await
-            .map_err(|e| e.to_string())?
-            .1;
         Ok(Self {
-            manager,
-            #[cfg(target_os = "linux")]
-            bluez,
+            manager: io(Manager::new()).await?,
         })
     }
 
     pub(super) async fn enumerate(&self) -> Result<Vec<RadioDescriptor>, String> {
         let adapters = io(self.manager.adapters()).await?;
         #[cfg(target_os = "linux")]
-        let bluez = io(self.bluez.get_adapters()).await?;
+        let bluez = io(bluez().await?.get_adapters()).await?;
+        #[cfg(target_os = "linux")]
+        let default = native_ble::default_adapter(&bluez).map(|adapter| &adapter.id);
         let mut radios = Vec::new();
-        for (index, adapter) in adapters.into_iter().enumerate() {
+        for adapter in adapters {
             let description = io(adapter.adapter_info()).await?;
             #[cfg(target_os = "linux")]
-            let (radio, name, available) = {
+            let (radio, name, is_default, available) = {
                 let info = bluez
                     .iter()
                     .find(|info| {
@@ -57,15 +53,17 @@ impl NativeManager {
                         id: info.mac_address.to_string(),
                     },
                     format!("{} ({})", info.alias, info.mac_address),
+                    default == Some(&info.id),
                     info.powered,
                 )
             };
             #[cfg(not(target_os = "linux"))]
-            let (radio, name, available) = (AccessoryRadio::System, description, true);
+            let (radio, name, is_default, available) =
+                (AccessoryRadio::System, description, true, true);
             radios.push(RadioDescriptor {
                 radio,
                 name,
-                is_default: index == 0,
+                is_default,
                 available,
                 backend: RadioBackend::Native(adapter),
             });
@@ -74,6 +72,11 @@ impl NativeManager {
         }
         Ok(radios)
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn bluez() -> Result<bluez_async::BluetoothSession, String> {
+    native_ble::session().await.map_err(|e| e.to_string())
 }
 
 pub(super) async fn discover(
@@ -194,9 +197,7 @@ fn advertised_pairing_window(service_data: &HashMap<Uuid, Vec<u8>>) -> Option<u8
 /// `BlueZ` never re-pairs on its own. Enrolling therefore starts from a device without a bond.
 #[cfg(target_os = "linux")]
 pub(super) async fn forget_bond(peripheral: &Peripheral) -> Result<(), String> {
-    let (_, session) = bluez_async::BluetoothSession::new()
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = bluez().await?;
     let path = peripheral.id().to_string();
     let present = || async {
         Ok::<_, String>(
@@ -215,18 +216,16 @@ pub(super) async fn forget_bond(peripheral: &Peripheral) -> Result<(), String> {
         .ok_or_else(|| format!("Unexpected BlueZ device path {path}"))?;
     let (resource, connection) =
         dbus_tokio::connection::new_system_sync().map_err(|e| e.to_string())?;
-    let resource = tokio::spawn(resource);
-    let removed =
-        dbus::nonblock::Proxy::new("org.bluez", adapter, Duration::from_secs(5), connection)
-            .method_call::<(), _, _, _>(
-                "org.bluez.Adapter1",
-                "RemoveDevice",
-                (dbus::Path::new(path.as_str())?,),
-            )
-            .await
-            .map_err(|e| e.to_string());
-    resource.abort();
-    removed?;
+    // Closes the connection when this ends, also when enrollment is canceled.
+    let _resource = AbortOnDropHandle::new(tokio::spawn(resource));
+    dbus::nonblock::Proxy::new("org.bluez", adapter, Duration::from_secs(5), connection)
+        .method_call::<(), _, _, _>(
+            "org.bluez.Adapter1",
+            "RemoveDevice",
+            (dbus::Path::new(path.as_str())?,),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
     // The marker advertises during enrollment, so scanning recreates the device object.
     tokio::time::timeout(Duration::from_secs(10), async {
         while present().await?.is_none() {
@@ -244,16 +243,14 @@ pub(super) async fn forget_bond(peripheral: &Peripheral) -> Result<(), String> {
 /// bonding API.
 #[cfg(target_os = "linux")]
 pub(super) async fn pair(peripheral: &Peripheral) -> Result<(), String> {
-    let (_, session) = bluez_async::BluetoothSession::new()
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = bluez().await?;
     let id = peripheral.id().to_string();
     let device = io(session.get_devices())
         .await?
         .into_iter()
         .find(|device| device.id.to_string() == id)
         .ok_or_else(|| format!("BlueZ device {id} unavailable"))?;
-    crate::device_tasks::native_ble::pair_device(&session, &device)
+    native_ble::pair_device(&session, &device)
         .await
         .map_err(|e| e.to_string())
 }

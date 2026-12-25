@@ -153,6 +153,12 @@ fn bundle(variant: Variant, prebuilt: Option<PathBuf>) -> eros::Result<()> {
         .map(|dir| prebuilt::packager(variant, &dir, &out_dir))
         .transpose()?;
     let stage = orbbec::prepare(variant, &orbbec::default_stage(), None, None)?;
+    // cargo-packager keeps what is there, such as the MSI of an earlier version.
+    let installers = cmd::root().join(DIR).join(&out_dir);
+    if installers.exists() {
+        fs::remove_dir_all(&installers)
+            .with_context(|| format!("clearing {}", installers.display()))?;
+    }
 
     let mut packager = if let Some(packager) = prebuilt {
         packager
@@ -179,15 +185,19 @@ fn bundle(variant: Variant, prebuilt: Option<PathBuf>) -> eros::Result<()> {
         .env("CARGO_PACKAGER_ODYSSEY_ORBBEC_STAGE", &stage);
     cmd::run(&mut packager)?;
 
-    let Some(msi) = first_msi(&cmd::root().join(DIR).join(out_dir))? else {
+    let Some(msi) = only_msi(&installers)? else {
         eros::bail!("cargo-packager produced no msi");
     };
     println!("{}", msi.display());
     Ok(())
 }
 
-/// Returns the alphabetically first `*.msi` in `dir`, or `None` when there is none or no `dir`.
-fn first_msi(dir: &Path) -> eros::Result<Option<PathBuf>> {
+/// Returns the `*.msi` in `dir`, or `None` when there is none or no `dir`.
+///
+/// # Errors
+///
+/// Returns an error if there is more than one, because nothing says which one is current.
+fn only_msi(dir: &Path) -> eros::Result<Option<PathBuf>> {
     if !dir.exists() {
         return Ok(None);
     }
@@ -201,8 +211,27 @@ fn first_msi(dir: &Path) -> eros::Result<Option<PathBuf>> {
             msis.push(path);
         }
     }
-    msis.sort();
-    Ok(msis.into_iter().next())
+    if msis.len() > 1 {
+        eros::bail!(
+            "{} holds {} msi files. Bundle again to replace them.",
+            dir.display(),
+            msis.len()
+        );
+    }
+    Ok(msis.pop())
+}
+
+/// Checks that cargo-packager built `msi` from `version`. It names the file
+/// `<program>_<version>_<arch>_<language>.msi`.
+fn check_version(msi: &Path, version: &str) -> eros::Result<()> {
+    let name = msi.file_name().unwrap_or_default().to_string_lossy();
+    if name.split('_').nth(1) != Some(version) {
+        eros::bail!(
+            "{} is not version {version}. Bundle it again, or pass its --version.",
+            msi.display()
+        );
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -232,7 +261,8 @@ fn release(version: Option<String>, token: Option<String>) -> eros::Result<()> {
     let dist = cmd::root().join(DIR).join("dist");
     let mut built = Vec::new();
     for variant in [Variant::Online, Variant::Full] {
-        if let Some(msi) = first_msi(&dist.join(variant.name()))? {
+        if let Some(msi) = only_msi(&dist.join(variant.name()))? {
+            check_version(&msi, &version)?;
             built.push((variant, msi));
         }
     }
@@ -306,5 +336,39 @@ fn asset_name(variant: Variant, version: &str) -> String {
     match variant {
         Variant::Online => format!("Odyssey-{version}-win-x64.msi"),
         Variant::Full => format!("Odyssey-{version}-win-x64-full.msi"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::{check_version, only_msi};
+
+    #[test]
+    fn an_installer_left_by_an_earlier_version_is_refused() {
+        let dir = std::env::temp_dir().join(format!("xtask-msi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(only_msi(&dir).unwrap(), None);
+
+        fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("odyssey-desktop_0.7.5_x64_en-US.msi");
+        fs::write(&old, b"old").unwrap();
+        fs::write(dir.join("output.wixpdb"), b"").unwrap();
+        assert_eq!(only_msi(&dir).unwrap(), Some(old));
+
+        fs::write(dir.join("odyssey-desktop_0.7.6_x64_en-US.msi"), b"new").unwrap();
+        let error = only_msi(&dir).unwrap_err();
+        assert!(format!("{error:?}").contains("2 msi files"), "{error:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_release_takes_only_installers_of_its_own_version() {
+        let msi = Path::new("dist/full/odyssey-desktop_0.7.5_x64_en-US.msi");
+        check_version(msi, "0.7.5").unwrap();
+        check_version(msi, "0.7.6").unwrap_err();
+        check_version(msi, "0.7").unwrap_err();
     }
 }

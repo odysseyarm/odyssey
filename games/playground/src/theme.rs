@@ -25,6 +25,7 @@ pub(crate) const ACCENT: Color = rgb(0xff_a44f);
 pub(crate) const ACCENT_STRONG: Color = rgb(0xff_b36b);
 pub(crate) const ON_ACCENT: Color = rgb(0x11_1111);
 pub(crate) const SUCCESS_INK: Color = rgb(0x4a_c26b);
+pub(crate) const DANGER_INK: Color = rgb(0xff_7b72);
 pub(crate) const WARNING_INK: Color = rgb(0xfb_bf24);
 
 /// The first player is orange. The rest take the data series colors.

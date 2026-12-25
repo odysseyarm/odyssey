@@ -48,6 +48,8 @@ pub(crate) struct ScreenCalibrationWatcher {
     applied: Fingerprints,
     /// A differing scan seen once. It loads when the next scan matches it.
     pending: Option<Fingerprints>,
+    /// Whether `pending` was loaded before and left a file unreadable.
+    retrying: bool,
 }
 
 impl ScreenCalibrationWatcher {
@@ -59,6 +61,7 @@ impl ScreenCalibrationWatcher {
             dir,
             applied,
             pending: None,
+            retrying: false,
         }
     }
 
@@ -92,7 +95,8 @@ impl ScreenCalibrationWatcher {
     }
 
     /// Scans once and applies a change that has held still since the previous
-    /// scan. Returns `None` when nothing was applied.
+    /// scan. Returns `None` when nothing was applied, and when another try at an
+    /// unreadable file changed nothing.
     ///
     /// The wait for a stable scan covers writers that truncate and then fill a
     /// file. A file that is still unreadable after that never replaces a good
@@ -102,16 +106,20 @@ impl ScreenCalibrationWatcher {
         let current = scan(&self.dir).await;
         if current == self.applied {
             self.pending = None;
+            self.retrying = false;
             return None;
         }
         if self.pending.as_ref() != Some(&current) {
             self.pending = Some(current);
+            self.retrying = false;
             return None;
         }
         self.pending = None;
 
-        let (kept_previous, has_unreadable) = load_into(&self.dir, target).await;
-        if has_unreadable {
+        let loaded = load_into(&self.dir, target).await;
+        let same_failure = self.retrying && loaded.has_unreadable && !loaded.changed;
+        self.retrying = loaded.has_unreadable;
+        if loaded.has_unreadable {
             // Read failures can clear without changing mtime/length/inode (for
             // example permissions, or completing a same-sized partial write).
             // Keep the stable scan pending so the next poll can try again.
@@ -119,21 +127,41 @@ impl ScreenCalibrationWatcher {
         } else {
             self.applied = current;
         }
-        Some(Reload { kept_previous })
+        (!same_failure).then_some(Reload {
+            kept_previous: loaded.kept_previous,
+        })
     }
 }
 
-/// Returns the screens that kept their previous calibration, and whether any file is unreadable.
-/// The caller holds [`CALIBRATION_WRITE_LOCK`].
-async fn load_into(dir: &Path, target: &ArcSwap<Calibrations>) -> (Vec<u8>, bool) {
+struct Loaded {
+    /// Screens that kept their previous calibration.
+    kept_previous: Vec<u8>,
+    has_unreadable: bool,
+    /// Whether a new list was published.
+    changed: bool,
+}
+
+/// Loads the files and publishes the calibrations if they differ from the active ones. The
+/// trackers take every new list for a new calibration, and drop what they learned about the old
+/// one. The caller holds [`CALIBRATION_WRITE_LOCK`].
+async fn load_into(dir: &Path, target: &ArcSwap<Calibrations>) -> Loaded {
     let loaded = screen_calibrations_from_dir_async(dir).await;
-    let (merged, kept_previous) = merge(&target.load(), &loaded);
-    let merged = Arc::new(merged);
-    // Comparing the screens takes a while the first time. Do it here, so no tracker waits for it.
-    let screens = Arc::clone(&merged);
-    let _ = tokio::task::spawn_blocking(move || calibrated_screens(&screens)).await;
-    target.store(merged);
-    (kept_previous, !loaded.corrupted_screens.is_empty())
+    let active = target.load_full();
+    let (merged, kept_previous) = merge(&active, &loaded);
+    let changed = merged != *active;
+    if changed {
+        let merged = Arc::new(merged);
+        // Comparing the screens takes a while the first time. Do it here, so no tracker waits
+        // for it.
+        let screens = Arc::clone(&merged);
+        let _ = tokio::task::spawn_blocking(move || calibrated_screens(&screens)).await;
+        target.store(merged);
+    }
+    Loaded {
+        kept_previous,
+        has_unreadable: !loaded.corrupted_screens.is_empty(),
+        changed,
+    }
 }
 
 fn log_reload(active: &Calibrations, reload: &Reload) {
@@ -396,6 +424,43 @@ mod tests {
             .expect("failed load is retried");
         assert_eq!(reload.kept_previous, Vec::<u8>::new());
         assert_eq!(scale_of(&target.load(), 0), Some(9.0));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_file_does_not_publish_the_same_calibrations_again() {
+        let dir = TempDir::new("corrupt-idle");
+        save(&dir.0, 0, 1.0);
+        save(&dir.0, 1, 5.0);
+        let (mut watcher, target) = start(&dir).await;
+        let before = target.load_full();
+
+        write_raw(&dir.0, 0, "not json");
+        let reload = settle(&mut watcher, &target).await;
+        assert_eq!(reload.kept_previous, vec![0]);
+        for _ in 0..3 {
+            assert_eq!(watcher.poll_once(&target).await, None, "reported again");
+        }
+        assert!(Arc::ptr_eq(&before, &target.load_full()));
+
+        save(&dir.0, 0, 2.0);
+        settle(&mut watcher, &target).await;
+        assert_eq!(scale_of(&target.load(), 0), Some(2.0));
+        assert_eq!(watcher.poll_once(&target).await, None, "idle scan reloaded");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_matches_the_active_calibration_is_not_published_again() {
+        let dir = TempDir::new("saved-by-hub");
+        let (mut watcher, target) = start(&dir).await;
+
+        // The hub stores the calibration it saves without waiting for the watcher.
+        let saved: Calibrations = [(2, cal(1.0 / 3.0))].into_iter().collect();
+        save(&dir.0, 2, 1.0 / 3.0);
+        target.store(Arc::new(saved));
+        let before = target.load_full();
+        settle(&mut watcher, &target).await;
+
+        assert!(Arc::ptr_eq(&before, &target.load_full()));
     }
 
     #[tokio::test]

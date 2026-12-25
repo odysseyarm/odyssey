@@ -1,10 +1,15 @@
 //! Odyssey Playground: small games in a ray-traced lagoon behind the glass of the player's
-//! screen, and a shooting range.
+//! screen, a dungeon, a sewer, a shooting range, and a shotgun field.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod beam;
+mod dice;
+mod dungeon;
+mod flashlight;
 mod game;
 mod hub;
+mod mips;
 mod optics;
 mod plates;
 mod players;
@@ -12,10 +17,12 @@ mod range;
 mod rules;
 mod scene;
 mod settings;
+mod shotgun;
 mod sound;
 mod theme;
 mod trace;
 mod ui;
+mod wav;
 mod window;
 
 use bevy::diagnostic::LogDiagnosticsPlugin;
@@ -75,6 +82,8 @@ fn main() -> AppExit {
         players::PlayersPlugin,
         game::GamePlugin,
         range::RangePlugin,
+        shotgun::ShotgunPlugin,
+        dungeon::DungeonPlugin,
         scene::ScenePlugin,
         ui::UiPlugin,
         sound::SoundPlugin,

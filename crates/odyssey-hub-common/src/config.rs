@@ -2,8 +2,9 @@
 //! calibrations, the accessory map, and Desktop UI state.
 //!
 //! Loaders fall back to defaults when a file is missing or corrupt, and report a corrupt file
-//! instead of failing. The UI state and aim calibration writers replace their files through a
-//! staged temporary file, so a failed write leaves the old contents in place.
+//! instead of failing. Writers replace their files through a staged temporary file, so a failed
+//! write leaves the old contents in place. Saving for one tracker changes only its entry, and
+//! never replaces a file that can't be read.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -516,31 +517,72 @@ pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16
     }
 }
 
-/// Saves the shot delay of every tracker, in milliseconds, replacing the saved map.
-///
-/// # Errors
-/// Returns an error if the config directory is unavailable, encoding fails,
-/// or writing the file fails.
-pub async fn device_shot_delays_save_async(
-    device_shot_delays: &HashMap<[u8; 6], u16>,
-) -> Result<(), ConfigError> {
-    let config_dir = config_root()?;
-    let path = config_dir.join("device_shot_delays.json");
-
-    let wrapped = HexKeyMapN(device_shot_delays.clone());
-    let contents = json5::to_string(&wrapped)?;
-    fs::write(&path, contents).await?;
-    Ok(())
-}
-
 /// Saves the shot delay of one tracker, in milliseconds, keeping the other saved delays.
 ///
 /// # Errors
-/// Returns an error if saving device shot delays fails.
+/// Returns an error if the config directory is unavailable, the saved delays can't be read, or
+/// writing the file fails.
 pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(), ConfigError> {
-    let mut map = device_shot_delays_async().await.into_value();
-    map.insert(uuid, delay);
-    device_shot_delays_save_async(&map).await
+    let path = config_root()?.join("device_shot_delays.json");
+    tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, Some(delay))).await??;
+    Ok(())
+}
+
+/// Held while a file with an entry per tracker is read, changed and replaced. The blocking worker
+/// holds it, so a cancelled caller can't let an older write land after a newer one.
+static TRACKER_FILE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_tracker_files() -> std::sync::MutexGuard<'static, ()> {
+    // A panicked writer leaves the files whole, since they are only ever replaced.
+    TRACKER_FILE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Sets or removes one tracker's entry in the file at `path`.
+fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
+    path: &Path,
+    uuid: [u8; 6],
+    value: Option<T>,
+) -> std::io::Result<()> {
+    let _guard = lock_tracker_files();
+    let (changed, _) = stage_tracker_entry(path, uuid, value)?;
+    changed.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Stages the file at `path` with one tracker's entry set or removed and the others as they were.
+/// Also returns what the file holds now, `None` without a file. The caller holds the write lock.
+///
+/// A file that can't be read is an error, because replacing it would lose every tracker's entry.
+fn stage_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
+    path: &Path,
+    uuid: [u8; 6],
+    value: Option<T>,
+) -> std::io::Result<(tempfile::NamedTempFile, Option<String>)> {
+    let previous = match std::fs::read_to_string(path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut entries = match &previous {
+        Some(contents) => json5::from_str::<HexKeyMapN<T, 6>>(contents).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Refusing to overwrite invalid settings at {}: {error}",
+                    path.display()
+                ),
+            )
+        })?,
+        None => HexKeyMapN(HashMap::new()),
+    };
+    match value {
+        Some(value) => entries.0.insert(uuid, value),
+        None => entries.0.remove(&uuid),
+    };
+    let changed = json5::to_string(&entries).map_err(std::io::Error::other)?;
+    Ok((stage_file(path, changed.as_bytes())?, previous))
 }
 
 /// Sight origin in tracker coordinates, in meters, when the mount has not been measured.
@@ -601,20 +643,17 @@ pub async fn device_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebr
     }
 }
 
-/// Saves the zero of every tracker, replacing the saved map.
+/// Saves the zero of one tracker, or removes its saved zero, keeping the zeros saved for others.
 ///
 /// # Errors
-/// Returns an error if the config directory is unavailable, encoding fails,
-/// or writing the file fails.
-pub async fn device_offsets_save_async(
-    device_offsets: &HashMap<[u8; 6], nalgebra::Isometry3<f32>>,
+/// Returns an error if the config directory is unavailable, the saved zeros can't be read, or
+/// writing the file fails.
+pub async fn device_offset_save_async(
+    uuid: [u8; 6],
+    zero: Option<nalgebra::Isometry3<f32>>,
 ) -> Result<(), ConfigError> {
-    let config_dir = config_root()?;
-    let path = config_dir.join("device_offsets.json");
-
-    let wrapped = HexKeyMapN(device_offsets.clone());
-    let contents = json5::to_string(&wrapped)?;
-    fs::write(&path, contents).await?;
+    let path = config_root()?.join("device_offsets.json");
+    tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, zero)).await??;
     Ok(())
 }
 
@@ -669,27 +708,15 @@ fn replace_calibration_pair(
             .map(|_| ())
             .map_err(|error| error.error);
     };
-    let old_offsets = match std::fs::read(offsets_path) {
-        Ok(contents) => Some(contents),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let mut saved = match &old_offsets {
-        Some(bytes) => json5::from_str::<HexKeyMapN<nalgebra::Isometry3<f32>, 6>>(
-            std::str::from_utf8(bytes).map_err(std::io::Error::other)?,
-        )
-        .map_err(std::io::Error::other)?,
-        None => HexKeyMapN(HashMap::new()),
-    };
-    saved.0.insert(uuid, zero);
-    let new_offsets = stage_file(offsets_path, &serde_json::to_vec(&saved)?)?;
+    let _guard = lock_tracker_files();
+    let (new_offsets, old_offsets) = stage_tracker_entry(offsets_path, uuid, Some(zero))?;
     let new_screen = stage_file(screen_path, screen)?;
     new_offsets
         .persist(offsets_path)
         .map_err(|error| error.error)?;
     if let Err(error) = new_screen.persist(screen_path) {
         let rollback = match old_offsets {
-            Some(contents) => stage_file(offsets_path, &contents)
+            Some(contents) => stage_file(offsets_path, contents.as_bytes())
                 .and_then(|file| file.persist(offsets_path).map(|_| ()).map_err(|e| e.error)),
             None => std::fs::remove_file(offsets_path),
         };
@@ -857,13 +884,15 @@ pub async fn accessory_map_save_async(
     map: &HashMap<[u8; 6], AccessoryInfo>,
 ) -> Result<(), ConfigError> {
     let path = accessory_map_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await?;
-    }
-
     let wrapped = HexKeyMapN(map.clone());
     let contents = json5::to_string(&wrapped)?;
-    fs::write(&path, contents).await?;
+    tokio::task::spawn_blocking(move || {
+        stage_file(&path, contents.as_bytes())?
+            .persist(&path)
+            .map(|_| ())
+            .map_err(|error| error.error)
+    })
+    .await??;
     Ok(())
 }
 
@@ -895,6 +924,55 @@ mod tests {
 
         assert_eq!(std::fs::read(&offsets_path).unwrap(), original_offsets);
         assert!(screen_path.is_dir());
+    }
+
+    #[test]
+    fn saving_for_one_tracker_keeps_the_others_and_refuses_an_invalid_file() {
+        let directory = tempfile::tempdir().unwrap();
+        // The folder is missing on the first start.
+        let path = directory
+            .path()
+            .join("odyssey")
+            .join("device_shot_delays.json");
+        let saved = || {
+            let contents = std::fs::read_to_string(&path).unwrap();
+            json5::from_str::<HexKeyMapN<u16, 6>>(&contents).unwrap().0
+        };
+
+        save_tracker_entry(&path, [1; 6], Some(5_u16)).unwrap();
+        save_tracker_entry(&path, [2; 6], Some(7_u16)).unwrap();
+        save_tracker_entry(&path, [1; 6], Some(9_u16)).unwrap();
+        assert_eq!(saved(), HashMap::from([([1; 6], 9), ([2; 6], 7)]));
+        save_tracker_entry::<u16>(&path, [1; 6], None).unwrap();
+        assert_eq!(saved(), HashMap::from([([2; 6], 7)]));
+
+        for invalid in ["", "{ '0x010101010101': 5"] {
+            std::fs::write(&path, invalid).unwrap();
+            save_tracker_entry(&path, [1; 6], Some(5_u16))
+                .expect_err("an invalid file must not be replaced");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        }
+    }
+
+    #[test]
+    fn saving_for_several_trackers_at_once_keeps_every_entry() {
+        const TRACKERS: u8 = 16;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("device_shot_delays.json");
+        let barrier = std::sync::Barrier::new(usize::from(TRACKERS));
+        std::thread::scope(|scope| {
+            for id in 0..TRACKERS {
+                let (path, barrier) = (&path, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    save_tracker_entry(path, [id; 6], Some(u16::from(id))).unwrap();
+                });
+            }
+        });
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let HexKeyMapN(saved) = json5::from_str::<HexKeyMapN<u16, 6>>(&contents).unwrap();
+        let expected = (0..TRACKERS).map(|id| ([id; 6], u16::from(id))).collect();
+        assert_eq!(saved, expected);
     }
 
     fn block_on<F: Future>(f: F) -> F::Output {

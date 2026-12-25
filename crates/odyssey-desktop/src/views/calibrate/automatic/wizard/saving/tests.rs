@@ -21,6 +21,7 @@ fn monitor() -> MonitorInfo {
             width: 1280,
             height: 720,
         },
+        physical: None,
         primary: true,
         os_name: None,
         identity: None,

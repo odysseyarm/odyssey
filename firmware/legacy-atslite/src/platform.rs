@@ -61,6 +61,10 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         atslite_common::settings::settings_wait_settled(timeout).await;
     }
 
+    fn set_ble_name(name: &str) {
+        atslite_common::ble::peripheral::set_device_name_initial(name);
+    }
+
     fn netcore_version() -> FirmwareVersion {
         crate::ble::netcore::netcore_version()
     }

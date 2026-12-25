@@ -1,8 +1,9 @@
 use futures::StreamExt as _;
 use interprocess::local_socket::tokio::prelude::LocalSocketStream;
+#[cfg(not(windows))]
 use interprocess::local_socket::traits::tokio::Stream as _;
 use interprocess::local_socket::{
-    GenericFilePath, GenericNamespaced, NameType as _, ToFsName as _, ToNsName as _,
+    GenericFilePath, GenericNamespaced, Name, NameType as _, ToFsName as _, ToNsName as _,
 };
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface as proto;
@@ -70,6 +71,31 @@ pub struct Bond {
     pub connected: bool,
     /// Whether the bonded host is the Bluetooth adapter of the computer running the hub.
     pub this_computer: bool,
+}
+
+#[cfg(not(windows))]
+async fn dial(name: Name<'static>) -> std::io::Result<LocalSocketStream> {
+    LocalSocketStream::connect(name).await
+}
+
+/// A hub that is frozen leaves its pipe busy, and connecting by `name` waits for a busy pipe
+/// forever. interprocess has a time limit only for connecting by path: it ignores the one in its
+/// local socket options on Windows.
+#[cfg(windows)]
+async fn dial(_name: Name<'static>) -> std::io::Result<LocalSocketStream> {
+    use interprocess::ConnectWaitMode;
+    use interprocess::os::windows::named_pipe::local_socket::tokio::Stream;
+    use interprocess::os::windows::named_pipe::pipe_mode::Bytes;
+    use interprocess::os::windows::named_pipe::tokio::DuplexPipeStream;
+
+    const ACCEPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    let pipe = DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
+        r"\\.\pipe\@odyhub.sock",
+        ConnectWaitMode::Timeout(ACCEPT_TIMEOUT),
+    )
+    .await?;
+    Ok(Stream::from(pipe).into())
 }
 
 fn invalid_reply(message: &'static str) -> RpcError {
@@ -142,7 +168,8 @@ impl Client {
     /// # Errors
     ///
     /// Returns [`ClientError::Io`] if the socket name is invalid on this platform, or
-    /// [`ClientError::Transport`] if no hub accepts the connection.
+    /// [`ClientError::Transport`] if no hub accepts the connection. On Windows, a hub that is
+    /// running but frozen counts as such after a few seconds.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn connect() -> Result<Self, ClientError> {
@@ -155,13 +182,7 @@ impl Client {
         // Connect eagerly rather than lazily: no RPC works without the socket. The
         // connector dials the local socket and ignores this URI.
         let channel = Endpoint::try_from("http://[::]:50051")?
-            .connect_with_connector(service_fn(move |_: Uri| {
-                let name = name.clone();
-                async move {
-                    let r = LocalSocketStream::connect(name).await?;
-                    std::io::Result::Ok(r)
-                }
-            }))
+            .connect_with_connector(service_fn(move |_: Uri| dial(name.clone())))
             .await?;
 
         Ok(Self {

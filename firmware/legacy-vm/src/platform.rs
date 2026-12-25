@@ -39,6 +39,8 @@ impl legacy_common::platform::Platform for VmPlatform {
         crate::utils::device_id()
     }
 
+    fn set_ble_name(_name: &str) {}
+
     async fn settings_wait_settled(timeout: embassy_time::Duration) {
         legacy_common::settings::settings_wait_settled(timeout).await;
     }

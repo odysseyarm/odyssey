@@ -34,6 +34,9 @@ struct Args {
     path: Option<String>,
 
     /// Output file for accelerometer bias and scale calculation
+    ///
+    /// Older builds saved files that correct in the wrong direction, and nothing in such a file
+    /// shows it. If you don't know which build made a file, calibrate again.
     #[arg(long, conflicts_with = "gyro")]
     accel: Option<String>,
 

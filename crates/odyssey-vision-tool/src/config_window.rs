@@ -12,8 +12,10 @@ use backon::{ConstantBuilder, Retryable as _};
 use eframe::egui;
 use eros::{Context as _, Result};
 use nusb::{DeviceId, DeviceInfo};
+use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
-use odyssey_protocol::{AccelConfig, GyroConfig, ImuConfig, Port};
+use odyssey_protocol::wire::CameraCalibrationParams;
+use odyssey_protocol::{AccelConfig, GyroConfig, ImuConfig, Port, defaults};
 use odyssey_usb::device::{
     GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
 };
@@ -59,6 +61,8 @@ pub struct ConfigWindow {
     operation: Option<Operation>,
     task: Option<tokio::task::JoinHandle<()>>,
     device: Option<VmDevice>,
+    /// The tracker that was connected last, also after it disconnected.
+    last_tracker: Option<[u8; 6]>,
     device_revision: u64,
     config_revision: u64,
     applied_imu_config: ImuConfig,
@@ -108,6 +112,7 @@ impl ConfigWindow {
             operation: None,
             task: None,
             device: None,
+            last_tracker: None,
             device_revision: 0,
             config_revision: 0,
             applied_imu_config: ImuConfig::default(),
@@ -316,7 +321,7 @@ impl ConfigWindow {
                 self.operation = None;
                 match result {
                     OperationResult::Connected { device, settings } => {
-                        self.install(*settings);
+                        self.install_tracker(*settings);
                         self.set_device(Some(device));
                         if let Some(control) = &self.image_control {
                             control.recovered();
@@ -387,6 +392,14 @@ impl ConfigWindow {
     fn set_device(&mut self, device: Option<VmDevice>) -> Option<VmDevice> {
         self.device_revision += 1;
         std::mem::replace(&mut self.device, device)
+    }
+
+    /// Installs the settings of a tracker that just connected.
+    fn install_tracker(&mut self, settings: LoadedSettings) {
+        let tracker = settings.general.device_uuid;
+        self.install(settings);
+        let same_as_before = self.last_tracker.replace(tracker) == Some(tracker);
+        self.runner.lock().on_tracker_connected(same_as_before);
     }
 
     fn install(&mut self, settings: LoadedSettings) {
@@ -599,10 +612,22 @@ impl ConfigWindow {
         }
         self.begin_operation(Operation::Refresh);
         let existing_muxes = self.muxes.clone();
+        let open_unit = self.open_usb_unit();
         let sender = Arc::clone(&self.sender);
         self.task = Some(self.runtime.spawn(async move {
-            sender.send(Event::Devices(scan_devices(existing_muxes).await));
+            sender.send(Event::Devices(
+                scan_devices(existing_muxes, open_unit).await,
+            ));
         }));
+    }
+
+    /// The unit that this window is connected to directly over USB.
+    fn open_usb_unit(&self) -> Option<DeviceId> {
+        self.device.as_ref()?;
+        match self.choices.get(self.selected?)?.key() {
+            DeviceKey::Usb(id) => Some(id),
+            _ => None,
+        }
     }
 
     fn select_device(&mut self, index: usize) {
@@ -1331,8 +1356,31 @@ struct GeneralSettingsForm {
     stereo_iso: nalgebra::Isometry3<f32>,
 }
 
+/// The near- and wide-field camera models that firmware starts with.
+fn default_cameras(
+    product: Option<ProductId>,
+) -> (RosOpenCvIntrinsics<f32>, RosOpenCvIntrinsics<f32>) {
+    let intrinsics = |camera: CameraCalibrationParams| {
+        MinimalCameraCalibrationParams {
+            camera_matrix: OpenCVMatrix3 {
+                data: camera.camera_matrix,
+            },
+            dist_coeffs: OpenCVMatrix5x1 {
+                data: camera.dist_coeffs,
+            },
+        }
+        .into()
+    };
+    let (nf, wf) = match product {
+        Some(ProductId::AtsPro) => (defaults::PAG7665_CAMERA, defaults::NO_CAMERA),
+        _ => (defaults::LEGACY_NF_CAMERA, defaults::LEGACY_WF_CAMERA),
+    };
+    (intrinsics(nf), intrinsics(wf))
+}
+
 impl Default for GeneralSettingsForm {
     fn default() -> Self {
+        let (nf_intrinsics, wf_intrinsics) = default_cameras(None);
         Self {
             device_uuid: [0; 6],
             device_pid: 0,
@@ -1341,8 +1389,8 @@ impl Default for GeneralSettingsForm {
             accel_config: AccelConfig::default(),
             imu_config: ImuConfig::default(),
             gyro_config: GyroConfig::default(),
-            nf_intrinsics: RosOpenCvIntrinsics::from_params(145., 0., 145., 45., 45.),
-            wf_intrinsics: RosOpenCvIntrinsics::from_params(34., 0., 34., 45., 45.),
+            nf_intrinsics,
+            wf_intrinsics,
             stereo_iso: nalgebra::Isometry3::identity(),
         }
     }
@@ -1532,27 +1580,12 @@ impl GeneralSettingsForm {
     }
 
     fn load_defaults(&mut self) {
-        self.impact_threshold = 5;
-        self.suppress_ms = 100;
+        self.impact_threshold = defaults::IMPACT_THRESHOLD.into();
+        self.suppress_ms = defaults::SUPPRESS_MS.into();
         self.accel_config = AccelConfig::default();
         self.imu_config = ImuConfig::default();
         self.gyro_config = GyroConfig::default();
-
-        if let Some(ProductId::AtsPro) = self.product() {
-            // PAG7665QN sensor defaults:
-            // 78° horizontal FOV, 62.7° vertical FOV, 320x240 resolution
-            // With 6 fractional bits: 20480x15360 max coordinate range
-            // fx = (20480/2) / tan(78°/2) ≈ 12645
-            // fy = (15360/2) / tan(62.7°/2) ≈ 12601
-            // cx = 20480/2 = 10240, cy = 15360/2 = 7680
-            self.nf_intrinsics =
-                RosOpenCvIntrinsics::from_params(12645., 0., 12601., 10240., 7680.);
-            self.wf_intrinsics = RosOpenCvIntrinsics::from_params(34., 0., 34., 45., 45.);
-        } else {
-            // Default NF/WF intrinsics for AtsVm, AtsLite, etc.
-            self.nf_intrinsics = RosOpenCvIntrinsics::from_params(145., 0., 145., 45., 45.);
-            self.wf_intrinsics = RosOpenCvIntrinsics::from_params(34., 0., 34., 45., 45.);
-        }
+        (self.nf_intrinsics, self.wf_intrinsics) = default_cameras(self.product());
         self.stereo_iso = nalgebra::Isometry3::identity();
     }
 }
@@ -1660,7 +1693,10 @@ struct ScannedDevices {
 
 /// Lists the connectable devices: vision modules on USB, and the vision
 /// modules behind every mux.
-async fn scan_devices(mut existing_muxes: Vec<ExistingMux>) -> Result<ScannedDevices> {
+async fn scan_devices(
+    mut existing_muxes: Vec<ExistingMux>,
+    open_unit: Option<DeviceId>,
+) -> Result<ScannedDevices> {
     let usb_devices: Vec<DeviceInfo> = nusb::list_devices()
         .await?
         .filter(|info| info.vendor_id() == VENDOR_ID)
@@ -1673,6 +1709,10 @@ async fn scan_devices(mut existing_muxes: Vec<ExistingMux>) -> Result<ScannedDev
 
     for info in usb_devices {
         match info.product_id() {
+            // Its interface is already claimed, so a probe would fail and drop it from the list.
+            0x520F..=0x5211 if open_unit == Some(info.id()) => {
+                vm_connections.push(VmConnectionInfo::DirectUsb(info));
+            }
             0x520F..=0x5211 => match VmDevice::probe_transport_mode(&info).await {
                 Ok(TransportMode::Usb) => {
                     vm_connections.push(VmConnectionInfo::DirectUsb(info));
@@ -1949,6 +1989,29 @@ mod tests {
     }
 
     #[test]
+    fn another_tracker_starts_without_the_last_ones_zero_and_realignment() {
+        let (mut window, _runtime) = window();
+        let connect = |window: &mut ConfigWindow, tracker: u8| {
+            let mut settings = settings(17, 200);
+            settings.general.device_uuid = [tracker; 6];
+            window.install_tracker(settings);
+            let runner = window.runner.lock();
+            (runner.state.fv_zero_offset, runner.wfnf_realign)
+        };
+        let zero = nalgebra::Isometry3::rotation(nalgebra::Vector3::new(0.1, 0.2, 0.0));
+        let none = nalgebra::Isometry3::identity();
+        connect(&mut window, 1);
+        for (tracker, kept) in [(1, zero), (2, none), (1, none)] {
+            let mut runner = window.runner.lock();
+            runner.state.fv_zero_offset = zero;
+            runner.wfnf_realign = false;
+            drop(runner);
+            // The stored settings replaced the realigned ones, also for the same tracker.
+            assert_eq!(connect(&mut window, tracker), (kept, true), "{tracker}");
+        }
+    }
+
+    #[test]
     fn save_failure_keeps_successfully_applied_runtime_settings() {
         let (mut window, _runtime) = window();
         window.operation = Some(Operation::Save);
@@ -2012,6 +2075,32 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn loaded_defaults_are_the_firmwares() {
+        let load = |product: ProductId| {
+            let mut form = GeneralSettingsForm {
+                device_pid: product as u16,
+                ..Default::default()
+            };
+            form.load_defaults();
+            form.config().unwrap()
+        };
+        let camera = |model: &RosOpenCvIntrinsics<f32>| {
+            CameraCalibrationParams::from(RosOpenCvIntrinsicsPod::from(model))
+        };
+
+        for product in [ProductId::AtsVm, ProductId::AtsLite] {
+            let config = load(product);
+            assert_eq!(camera(&config.camera_model_nf), defaults::LEGACY_NF_CAMERA);
+            assert_eq!(camera(&config.camera_model_wf), defaults::LEGACY_WF_CAMERA);
+            // A tracker at rest measures gravity and must not report impacts.
+            assert!(f32::from(config.impact_threshold) > 9.81);
+        }
+        let config = load(ProductId::AtsPro);
+        assert_eq!(camera(&config.camera_model_nf), defaults::PAG7665_CAMERA);
+        assert_eq!(config.impact_threshold, defaults::IMPACT_THRESHOLD);
     }
 
     #[test]

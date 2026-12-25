@@ -52,7 +52,8 @@ impl TrackingHistory {
     }
 
     /// Returns the stored event whose timestamp is nearest to `timestamp`, or `None` if the
-    /// history is empty.
+    /// history is empty. Timestamps are compared modulo 2³², because the device clock wraps
+    /// about every 71 minutes.
     ///
     /// If two events are equally near, returns the older one.
     ///
@@ -70,7 +71,9 @@ impl TrackingHistory {
             .take(len)
             .flatten();
         for event in events {
-            let diff = event.timestamp.abs_diff(timestamp);
+            // The device clock wraps, so the nearest event can be on the other side of zero.
+            let ahead = event.timestamp.wrapping_sub(timestamp);
+            let diff = ahead.min(ahead.wrapping_neg());
             if best.is_none() || diff < best_diff {
                 best_diff = diff;
                 best = Some(*event);
@@ -152,6 +155,20 @@ mod tests {
         let mut history = TrackingHistory::new(1);
         history.push(event_at(0));
         assert_eq!(history.get_closest(u32::MAX).map(|e| e.timestamp), Some(0));
+    }
+
+    #[test]
+    fn closest_is_the_newest_event_just_after_the_clock_wraps() {
+        let mut history = TrackingHistory::new(3);
+        for before in [2_000_000, 1_000_000, 10] {
+            history.push(event_at(u32::MAX - before));
+        }
+        let closest = history.get_closest(5).map(|e| e.timestamp);
+        assert_eq!(closest, Some(u32::MAX - 10));
+        history.push(event_at(300));
+        let closest = history.get_closest(u32::MAX - 5).map(|e| e.timestamp);
+        assert_eq!(closest, Some(u32::MAX - 10));
+        assert_eq!(history.get_closest(290).map(|e| e.timestamp), Some(300));
     }
 
     #[test]

@@ -248,6 +248,9 @@ impl DeviceHandler {
             },
         )
         .await;
+        if result.is_ok() {
+            self.screen_groups.settings_changed();
+        }
         let result = match result {
             // The tracker gets the kept pair back when it connects, so it has to match.
             Ok(()) if port == 0 && bank == 0 => self.keep_register(address, data).await,
@@ -369,7 +372,7 @@ impl DeviceHandler {
     }
 
     /// Reports the outcome of a pairing attempt as a `PairingResult` event once the unit
-    /// settles it.
+    /// settles it. An attempt that a newer one replaces reports nothing.
     ///
     /// Detached on purpose: it only waits for one answer from the unit and broadcasts it,
     /// and it ends on its own when the link drops.
@@ -380,6 +383,8 @@ impl DeviceHandler {
             let (success, paired_address, paired_name, error) =
                 match device.wait_pairing_event().await {
                     Ok(bonded) => (true, bonded.addr, bonded.name.to_string(), String::new()),
+                    // The newer attempt has a watcher of its own.
+                    Err(UsbError::PairingReplaced) => return,
                     Err(e) => (false, [0; 6], String::new(), e.to_string()),
                 };
             context.emit_device_event(
@@ -429,14 +434,14 @@ impl DeviceHandler {
         let result = async {
             let device = self.bond_management_link()?;
             let slots = call_with_timeout(CALL_TIMEOUT, "list_bonds", device.list_bonds()).await?;
-            let adapter = native_ble::adapter_address().await;
+            let adapters = native_ble::adapter_addresses().await;
             Ok::<_, String>(
                 slots
                     .into_iter()
                     .map(|slot| BondInfo {
                         bd_addr: slot.addr,
                         connected: slot.connected,
-                        this_computer: adapter == Some(slot.addr),
+                        this_computer: adapters.contains(&slot.addr),
                     })
                     .collect(),
             )

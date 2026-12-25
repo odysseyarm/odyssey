@@ -31,7 +31,7 @@ use grid::{Matcher, PointIndex, find_seed, refine};
 const MIN_ASPECT: f64 = 0.5;
 /// The largest aspect ratio the grid is laid out for.
 const MAX_ASPECT: f64 = 4.0;
-/// The aspect ratio used when the screen's is not a finite number.
+/// The aspect ratio used when the screen's is not a positive finite number.
 const DEFAULT_ASPECT: f64 = 16.0 / 9.0;
 /// The fewest dots per grid row and column, whatever the aspect ratio.
 const MIN_GRID_SIDE: usize = 4;
@@ -135,21 +135,23 @@ pub struct Pattern {
 impl Pattern {
     /// `aspect` is screen width divided by screen height.
     pub fn new(aspect: f64) -> Self {
-        let aspect = if aspect.is_finite() {
-            aspect.clamp(MIN_ASPECT, MAX_ASPECT)
+        let aspect = if aspect.is_finite() && aspect > 0.0 {
+            aspect
         } else {
             DEFAULT_ASPECT
         };
+        // Beyond these limits the grid keeps its columns and stretches with the screen.
+        let layout = aspect.clamp(MIN_ASPECT, MAX_ASPECT);
         // The epsilon keeps floor() from dropping a row to float error (0.8/0.1).
         let count = |extent: f64| {
             (((extent - 2.0 * GRID_MARGIN_H) / GRID_SPACING_H + 1e-9).floor() as usize + 1)
                 .max(MIN_GRID_SIDE)
         };
-        let cols = count(aspect);
+        let cols = count(layout);
         let rows = count(1.0);
 
         // The grid is centered, so the margin is the same on opposite sides.
-        let x0 = (aspect - (cols - 1) as f64 * GRID_SPACING_H) / 2.0;
+        let x0 = (layout - (cols - 1) as f64 * GRID_SPACING_H) / 2.0;
         let y0 = (1.0 - (rows - 1) as f64 * GRID_SPACING_H) / 2.0;
         let mut dots = Vec::with_capacity(cols * rows);
         for row in 0..rows {
@@ -157,7 +159,7 @@ impl Pattern {
                 let anchor =
                     row == 0 && (col == 0 || col == cols - 1) || row == rows - 1 && col == 0;
                 dots.push(Dot {
-                    u: (x0 + col as f64 * GRID_SPACING_H) / aspect,
+                    u: (x0 + col as f64 * GRID_SPACING_H) / layout,
                     v: y0 + row as f64 * GRID_SPACING_H,
                     radius_h: if anchor {
                         ANCHOR_RADIUS_H

@@ -348,12 +348,15 @@ impl Display {
         }
     }
 
+    /// The screen of a running hub that this display is, if it is one.
+    pub fn hub_screen(&self) -> Option<u8> {
+        self.imported.as_ref()?.hub_screen
+    }
+
     /// Whether the hub's simulated units should look at the hub's own screens
     /// instead of this display.
     pub fn is_hub_screen(&self) -> bool {
-        self.imported
-            .as_ref()
-            .is_some_and(|imported| imported.hub_screen.is_some())
+        self.hub_screen().is_some()
     }
 
     fn measured_calibration(&self) -> Result<ScreenCalibration<f32>, StageError> {

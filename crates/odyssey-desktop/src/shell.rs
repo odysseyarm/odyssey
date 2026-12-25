@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use futures::FutureExt as _;
 use futures::future::Shared;
+use gpui::base::FocusTrapElement as _;
 use gpui::component::scroll::ScrollbarMode;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, WindowOptions, div, img, px, size,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    WindowOptions, div, img, px, size,
 };
 use odyssey_hub_common::config::ConfigCorruptionEvent;
 use tokio::sync::{mpsc, watch};
@@ -68,8 +70,14 @@ struct Shell {
     view: AnyView,
     corruption: Entity<ConfigCorruptionModal>,
     wizard: Option<Entity<Wizard>>,
+    manual: Option<Entity<ManualView>>,
     calibration: Option<AnyView>,
+    /// The page to open once leaving the calibration is confirmed, while the prompt shows.
     pending_page: Option<Page>,
+    /// Keeps the keyboard in the leave prompt, away from the calibration behind it.
+    leave_focus: FocusHandle,
+    /// What had the keyboard before the leave prompt.
+    focus_before: Option<FocusHandle>,
     /// What the next page opens with.
     link: Option<Link>,
     /// The window close waits on the leave prompt, or on the calibration still saving.
@@ -104,8 +112,11 @@ impl Shell {
             view,
             corruption: cx.global::<CorruptionModal>().0.clone(),
             wizard: None,
+            manual: None,
             calibration: None,
             pending_page: None,
+            leave_focus: cx.focus_handle(),
+            focus_before: None,
             link: None,
             close_requested: false,
             already_open: false,
@@ -212,20 +223,68 @@ impl Shell {
 
     /// A calibration with unsaved progress has to be confirmed before it is discarded.
     fn needs_leave_prompt(&self, cx: &App) -> bool {
-        self.wizard.as_ref().is_some_and(|wizard| {
-            let wizard = wizard.read(cx);
-            wizard.saving || !matches!(wizard.stage, Stage::Setup | Stage::Saved)
-        })
+        self.saving_calibration(cx)
+            || self
+                .wizard
+                .as_ref()
+                .is_some_and(|wizard| !matches!(wizard.read(cx).stage, Stage::Setup | Stage::Saved))
+            || self
+                .manual
+                .as_ref()
+                .is_some_and(|manual| manual.read(cx).in_progress())
+    }
+
+    fn saving_calibration(&self, cx: &App) -> bool {
+        self.wizard
+            .as_ref()
+            .is_some_and(|wizard| wizard.read(cx).saving)
+            || self
+                .manual
+                .as_ref()
+                .is_some_and(|manual| manual.read(cx).saving())
+    }
+
+    /// Shows the leave prompt, which goes to `page` when it is confirmed.
+    fn ask_to_leave(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_page.is_none() {
+            self.focus_before = window.focused(cx);
+            window.focus(&self.leave_focus, cx);
+        }
+        self.pending_page = Some(page);
+        cx.notify();
+    }
+
+    /// Closes the leave prompt and goes on with the calibration.
+    fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_page = None;
+        self.close_requested = false;
+        if let Some(focus) = self.focus_before.take() {
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Leaves as asked before, once the calibration has nothing left to lose.
+    fn leave_when_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_leave_prompt(cx) {
+            return;
+        }
+        if std::mem::take(&mut self.close_requested) {
+            self.finish_calibration(cx);
+            window.remove_window();
+        } else if let Some(page) = self.pending_page {
+            self.navigate(page, window, cx);
+        }
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.needs_leave_prompt(cx) {
-            self.pending_page = Some(page);
-            cx.notify();
+            self.ask_to_leave(page, window, cx);
             return;
         }
         self.finish_calibration(cx);
         self.pending_page = None;
+        self.focus_before = None;
         if self.page == page {
             cx.notify();
             return;
@@ -239,6 +298,7 @@ impl Shell {
         if let Some(wizard) = self.wizard.take() {
             wizard.update(cx, Wizard::back_to_setup);
         }
+        self.manual = None;
         if self.calibration.take().is_some() {
             let workspace = cx.global::<WorkspaceHandle>().0.clone();
             workspace.update(cx, Workspace::refresh_calibrations);
@@ -256,11 +316,7 @@ impl Shell {
         }
         let wizard = cx.new(|cx| Wizard::new(args, window, cx));
         cx.observe_in(&wizard, window, |this, _, window, cx| {
-            if this.close_requested && !this.needs_leave_prompt(cx) {
-                this.close_requested = false;
-                this.finish_calibration(cx);
-                window.remove_window();
-            }
+            this.leave_when_done(window, cx);
             cx.notify();
         })
         .detach();
@@ -278,7 +334,13 @@ impl Shell {
         }
         self.wizard = None;
         let manual = cx.new(|cx| ManualView::new(window, cx));
-        self.calibration = Some(manual.into());
+        cx.observe_in(&manual, window, |this, _, window, cx| {
+            this.leave_when_done(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.calibration = Some(manual.clone().into());
+        self.manual = Some(manual);
         cx.notify();
     }
 
@@ -316,25 +378,77 @@ impl Shell {
             )
     }
 
-    fn leave_prompt(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let saving = self
-            .wizard
-            .as_ref()
-            .is_some_and(|wizard| wizard.read(cx).saving);
-        div().absolute().size_full().flex().items_center().justify_center().bg(gpui::black().opacity(0.6))
-            .child(ui::card(p).w_full().max_w(px(480.0)).m_6().gap_4()
-                .child(ui::card_title(p, if saving { "Saving calibration…" } else { "Leave calibration?" }))
-                .child(div().text_sm().child(if saving { "Wait while Odyssey saves your calibration." } else { "If you leave, Odyssey stops the camera and discards this calibration. Calibrations you already saved are kept." }))
-                .child(div().flex().flex_wrap().gap_3()
-                    .child(button("keep-calibrating", "Cancel", ButtonKind::Primary, p)
-                        .on_click(cx.listener(|this, _, _, cx| { this.pending_page = None; this.close_requested = false; cx.notify(); })))
-                    .child(button("leave-calibration", "Leave without saving", ButtonKind::Danger, p).disabled(saving)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let page = this.pending_page.take();
-                            this.finish_calibration(cx);
-                            if std::mem::take(&mut this.close_requested) { window.remove_window(); }
-                            else if let Some(page) = page { this.navigate(page, window, cx); }
-                        })))))
+    fn leave_prompt(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let saving = self.saving_calibration(cx);
+        let detail = if saving {
+            "Wait while Odyssey saves your calibration."
+        } else if self.wizard.is_some() {
+            "If you leave, Odyssey stops the camera and discards this calibration. Calibrations you already saved are kept."
+        } else {
+            "If you leave, Odyssey discards this calibration. Calibrations you already saved are kept."
+        };
+        div()
+            .absolute()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.6))
+            .occlude()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.stay(window, cx);
+                }
+            }))
+            .child(
+                ui::card(p)
+                    .w_full()
+                    .max_w(px(480.0))
+                    .m_6()
+                    .gap_4()
+                    .child(ui::card_title(
+                        p,
+                        if saving {
+                            "Saving calibration…"
+                        } else {
+                            "Leave calibration?"
+                        },
+                    ))
+                    .child(div().text_sm().child(detail))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(
+                                button("keep-calibrating", "Cancel", ButtonKind::Primary, p)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.stay(window, cx)),
+                                    ),
+                            )
+                            .child(
+                                button(
+                                    "leave-calibration",
+                                    "Leave without saving",
+                                    ButtonKind::Danger,
+                                    p,
+                                )
+                                .disabled(saving)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        let page = this.pending_page.take();
+                                        this.finish_calibration(cx);
+                                        if std::mem::take(&mut this.close_requested) {
+                                            window.remove_window();
+                                        } else if let Some(page) = page {
+                                            this.navigate(page, window, cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .focus_trap("leave-calibration-prompt", &self.leave_focus)
     }
 }
 
@@ -356,7 +470,11 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The wizard takes the keyboard when a step gets ready, also behind the prompt.
+        if self.pending_page.is_some() && !self.leave_focus.contains_focused(window, cx) {
+            window.focus(&self.leave_focus, cx);
+        }
         let palette = &theme::palette(cx);
         let hub = cx.global::<HubHandle>().0.read(cx);
         let look_alikes = hub
@@ -678,15 +796,13 @@ fn should_close(window: &mut Window, cx: &mut App) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = window;
         let Some((_, shell)) = open_main_window(cx) else {
             return true;
         };
         shell.update(cx, |shell, cx| {
             if shell.needs_leave_prompt(cx) {
-                shell.pending_page = Some(shell.page);
+                shell.ask_to_leave(shell.page, window, cx);
                 shell.close_requested = true;
-                cx.notify();
                 false
             } else {
                 shell.finish_calibration(cx);
@@ -850,36 +966,23 @@ fn show_corruptions(
 
 #[cfg(all(test, feature = "ui-automation", not(windows)))]
 mod tests {
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
 
-    use super::{CorruptionModal, MainWindow, Shell, should_close};
+    use super::*;
     use crate::cli::CalibrateArgs;
-    use crate::config_corruption::ConfigCorruptionModal;
-    use crate::hub::{Hub, HubHandle};
-    use crate::theme::{ActivePalette, Palette};
-    use crate::ui_state::UiStateWriter;
-    use crate::views::calibrate::automatic::wizard::Stage;
-    use crate::workspace::{Workspace, WorkspaceHandle};
 
-    #[gpui::test]
-    fn closing_during_calibration_waits_for_the_save_then_closes(cx: &mut TestAppContext) {
-        crate::runtime::start().expect("Tokio runtime starts");
-        cx.update(gpui::init);
+    /// The main window with `page` in it.
+    fn open_shell(
+        cx: &mut TestAppContext,
+        page: impl FnOnce(&mut Context<Shell>) -> AnyView,
+    ) -> (gpui::AnyWindowHandle, Entity<Shell>) {
+        crate::test_app::start(cx);
         cx.update(|cx| {
-            cx.set_global(ActivePalette(Palette::for_appearance(
-                gpui::WindowAppearance::Light,
-            )));
-            cx.set_global(UiStateWriter::start());
-            let (_, server_ready) = tokio::sync::watch::channel(false);
-            let hub = cx.new(|cx| Hub::new(server_ready, cx));
-            cx.set_global(HubHandle(hub));
-            let workspace = cx.new(Workspace::new);
-            cx.set_global(WorkspaceHandle(workspace));
             let corruption = cx.new(|_| ConfigCorruptionModal::new());
             cx.set_global(CorruptionModal(corruption));
         });
         let window = cx.add_window(|window, cx| {
-            let page = cx.new(|_| gpui::EmptyView).into();
+            let page = page(cx);
             Shell::around(page, window, cx)
         });
         let shell = window
@@ -891,21 +994,52 @@ mod tests {
                 opening: None,
             });
         });
-        cx.update_window(window.into(), |_, window, cx| {
-            shell.update(cx, |shell, cx| {
-                let args = CalibrateArgs {
-                    demo: true,
-                    ..CalibrateArgs::default()
-                };
-                shell.begin_calibration(Some(args), window, cx);
-            });
-            let wizard = shell.read(cx).wizard.clone().expect("calibration started");
-            wizard.update(cx, |wizard, cx| {
-                wizard.stop_startup_io();
-                wizard.stage = Stage::Review;
-                wizard.saving = true;
-                cx.notify();
-            });
+        (window.into(), shell)
+    }
+
+    fn empty_page(cx: &mut Context<Shell>) -> AnyView {
+        cx.new(|_| gpui::EmptyView).into()
+    }
+
+    /// Starts the automatic calibration and puts it in `stage`.
+    fn calibrate(
+        shell: &Entity<Shell>,
+        stage: Stage,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Wizard> {
+        shell.update(cx, |shell, cx| {
+            let args = CalibrateArgs {
+                demo: true,
+                ..CalibrateArgs::default()
+            };
+            shell.begin_calibration(Some(args), window, cx);
+        });
+        let wizard = shell.read(cx).wizard.clone().expect("calibration started");
+        wizard.update(cx, |wizard, cx| {
+            wizard.stop_startup_io();
+            wizard.stage = stage;
+            cx.notify();
+        });
+        wizard
+    }
+
+    fn set_saving(wizard: &Entity<Wizard>, saving: bool, cx: &mut App) {
+        wizard.update(cx, |wizard, cx| {
+            wizard.saving = saving;
+            if !saving {
+                wizard.stage = Stage::Saved;
+            }
+            cx.notify();
+        });
+    }
+
+    #[gpui::test]
+    fn closing_during_calibration_waits_for_the_save_then_closes(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx, empty_page);
+        cx.update_window(window, |_, window, cx| {
+            let wizard = calibrate(&shell, Stage::Review, window, cx);
+            set_saving(&wizard, true, cx);
             assert!(
                 !should_close(window, cx),
                 "a save in progress keeps the window"
@@ -915,17 +1049,105 @@ mod tests {
                 shell.read(cx).pending_page.is_some(),
                 "the leave prompt shows"
             );
-            wizard.update(cx, |wizard, cx| {
-                wizard.saving = false;
-                wizard.stage = Stage::Saved;
-                cx.notify();
-            });
+            set_saving(&wizard, false, cx);
         })
         .expect("test window open");
         cx.run_until_parked();
         assert!(
-            cx.update_window(window.into(), |_, _, _| ()).is_err(),
+            cx.update_window(window, |_, _, _| ()).is_err(),
             "the window closes once the save finishes"
         );
+    }
+
+    #[gpui::test]
+    fn leaving_during_a_save_goes_there_once_it_is_saved(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx, empty_page);
+        cx.update_window(window, |_, window, cx| {
+            let wizard = calibrate(&shell, Stage::Review, window, cx);
+            set_saving(&wizard, true, cx);
+            shell.update(cx, |shell, cx| shell.navigate(Page::Home, window, cx));
+            assert!(shell.read(cx).pending_page.is_some());
+            set_saving(&wizard, false, cx);
+        })
+        .expect("test window open");
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.pending_page.is_none(), "nothing is left to ask");
+            assert!(shell.calibration.is_none(), "the calibration is closed");
+        });
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_leave_prompt_and_keeps_the_calibration(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx, empty_page);
+        let wizard = cx
+            .update_window(window, |_, window, cx| {
+                calibrate(&shell, Stage::Review, window, cx)
+            })
+            .expect("test window open");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.navigate(Page::Home, window, cx));
+        })
+        .expect("test window open");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window, "escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.pending_page.is_none()));
+        assert_eq!(
+            wizard.read_with(cx, |wizard, _| wizard.stage),
+            Stage::Review
+        );
+    }
+
+    #[gpui::test]
+    fn leaving_a_manual_calibration_that_is_saving_asks_first(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx, empty_page);
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.begin_manual_calibration(window, cx));
+            let manual = shell.read(cx).manual.clone().expect("calibration started");
+            manual.update(cx, |manual, cx| manual.set_saving(true, cx));
+            shell.update(cx, |shell, cx| shell.navigate(Page::Home, window, cx));
+            assert!(shell.read(cx).pending_page.is_some());
+            assert!(shell.read(cx).calibration.is_some());
+            manual.update(cx, |manual, cx| manual.set_saving(false, cx));
+        })
+        .expect("test window open");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.calibration.is_none()));
+    }
+
+    /// Counts the clicks that reach the page.
+    struct Clicks(Rc<Cell<usize>>);
+
+    impl Render for Clicks {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = Rc::clone(&self.0);
+            div()
+                .id("clicks")
+                .size_full()
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+        }
+    }
+
+    #[gpui::test]
+    fn the_leave_prompt_keeps_clicks_from_the_page(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&clicks);
+        let (window, shell) = open_shell(cx, |cx| cx.new(|_| Clicks(counted)).into());
+        let mut cx = gpui::VisualTestContext::from_window(window, cx);
+        let size = cx.update(|window, _| window.viewport_size());
+        let below_the_prompt = gpui::point(size.width * 0.6, size.height - px(40.0));
+
+        cx.run_until_parked();
+        cx.simulate_click(below_the_prompt, gpui::Modifiers::default());
+        assert_eq!(clicks.get(), 1, "the page takes clicks");
+
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.ask_to_leave(Page::Home, window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_click(below_the_prompt, gpui::Modifiers::default());
+        assert_eq!(clicks.get(), 1, "the prompt covers the page");
     }
 }

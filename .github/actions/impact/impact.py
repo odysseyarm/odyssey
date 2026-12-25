@@ -55,10 +55,23 @@ EVERYWHERE = (
     ".config/nextest.toml",
     "nix/common.nix",
     "nix/default.nix",
+    "nix/firmware-git-hashes.json",
     "nix/pkgs",
+    "nix/vendor.nix",
     ".github/actions/setup-nix",
     ".github/actions/impact",
 )
+
+# The Nix code behind the host and xtask builds, and behind the firmware builds. A rule needs
+# the files its Nix code imports too; test_impact.py follows the imports to check that.
+HOST_NIX = (
+    "nix/drowse.nix",
+    "nix/host-overrides.nix",
+    "nix/host.nix",
+    "nix/native.nix",
+    "nix/nextest.nix",
+)
+FIRMWARE_NIX = ("nix/firmware.nix", "nix/sysroot.nix")
 
 # Files the host and tracking builds read without a Cargo dependency on them:
 # the memory maps embedded by odyssey-hub-server, and helper tools.
@@ -186,7 +199,6 @@ def build_rules(
     if not members:
         raise LookupError("the root workspace lists no members")
     workflow = ".github/workflows/"
-    sdk_skip = ("samples", "Cross.toml")
 
     def sdk(name: str) -> Rule:
         directory = f"sdk/{name}"
@@ -200,12 +212,16 @@ def build_rules(
                 "nix/xwin.nix",
                 ".github/actions/push-cache",
             ],
-            skip=tuple(f"{directory}/{entry}" for entry in sdk_skip),
+            skip=(f"{directory}/Cross.toml",),
         )
 
     ffi, uniffi = sdk("odyssey-hub-client-ffi"), sdk("odyssey-hub-client-uniffi")
     ffi.paths += [f"{workflow}ffi-build.yml", f"{workflow}ffi-ci.yml"]
-    uniffi.paths += [f"{workflow}uniffi-build.yml", f"{workflow}uniffi-ci.yml"]
+    uniffi.paths += [
+        f"{workflow}uniffi-build.yml",
+        f"{workflow}uniffi-ci.yml",
+        "docs/sdk/quickstart.md",
+    ]
 
     def cargo_file(path: str) -> bool:
         return posixpath.basename(path) in ("Cargo.toml", "Cargo.lock")
@@ -219,25 +235,28 @@ def build_rules(
             closure(graph, members)
             + [
                 *HOST_DATA,
+                *HOST_NIX,
                 "Cargo.toml",
                 "Cargo.lock",
                 "clippy.toml",
-                "nix/host.nix",
                 f"{workflow}host-ci.yml",
             ]
         ),
         "protocols": Rule(
             closure(graph, ["crates/odyssey-protocol", "firmware/ble-sim"])
             + [
+                *HOST_NIX,
+                *FIRMWARE_NIX,
                 "firmware/better-ota",
                 "firmware/ota-channel",
+                "firmware/dongle-link",
                 "firmware/firmware-image",
                 "firmware/lite1-boot",
+                # The marker board's build script reads its memory map.
+                "firmware/memory",
                 "Cargo.toml",
                 "Cargo.lock",
                 "clippy.toml",
-                "nix/host.nix",
-                "nix/firmware.nix",
                 f"{workflow}host-ci.yml",
             ]
         ),
@@ -245,9 +264,9 @@ def build_rules(
             closure(graph, ["crates/odyssey-hub-server", "crates/odyssey-sim"])
             + [
                 *HOST_DATA,
+                *HOST_NIX,
                 "Cargo.toml",
                 "Cargo.lock",
-                "nix/host.nix",
                 f"{workflow}tracking-regression.yml",
             ]
         ),
@@ -256,10 +275,12 @@ def build_rules(
         "xtask": Rule(
             closure(graph, ["crates/xtask"])
             + [
+                # The suite also builds the legacy VM images, which come from FIRMWARE_NIX.
+                *HOST_NIX,
+                *FIRMWARE_NIX,
                 "firmware",
                 "crates/odyssey-autocalib",
                 "crates/odyssey-desktop/orbbec-sdk.json",
-                "nix/host.nix",
                 "clippy.toml",
                 f"{workflow}host-ci.yml",
             ],
@@ -310,7 +331,8 @@ def affected(changed: list[str], rules: dict[str, Rule]) -> dict[str, str | None
     for suite, rule in rules.items():
         result[suite] = None
         for path in changed:
-            if prose(path):
+            # A rule that lists a document by name tests the programs in it.
+            if prose(path) and path not in rule.paths:
                 continue
             if any(inside(path, skipped) for skipped in rule.skip):
                 continue
