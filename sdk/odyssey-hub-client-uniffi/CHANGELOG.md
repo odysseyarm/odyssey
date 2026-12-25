@@ -9,6 +9,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 - `TrackingHistory.get_closest` (`GetClosest` in C#) returns the right tracking event when a device's clock wraps around to 0, about every 71 minutes. Before, a shot just after that could get an event from seconds earlier. For a shot from an accessory, start from the latest tracking event's timestamp, as the shots guide shows. The accessory's own `0xFFFFFFFF` no longer finds the newest event.
 - On Windows, `connect` (`Connect` in C#) fails after a few seconds when Odyssey Desktop is running but frozen. Before, it could wait forever.
+- In C#, you can dispose a `Client` more than once, and calls on a disposed client fail with `NotConnected`. Before, both threw `ObjectDisposedException`, and a subscription started after `Dispose` ended without an error.
 
 ## 0.4.2 - 2026-12-22
 

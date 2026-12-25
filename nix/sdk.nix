@@ -533,6 +533,9 @@ let
     dotnet output/OdysseyArm.HubClient.Test.dll > output.log || true
     cat output.log
     grep -q "ConnectionFailure" output.log
+
+    dotnet restore OdysseyHubClient.UnitTest --source ${nugetDeps} -p:NuGetAudit=false -p:UseAppHost=false
+    dotnet run --project OdysseyHubClient.UnitTest --no-restore -p:UseAppHost=false
     touch $out
   '';
   # nix run .#sdk-dotnet-pack -- [version] from the repository root, after the
