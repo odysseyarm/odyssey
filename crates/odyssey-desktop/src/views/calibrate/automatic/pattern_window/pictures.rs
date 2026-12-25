@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Bounds, Corners, FontWeight, IntoElement as _,
     ParentElement as _, PathBuilder, Pixels, Rgba, Styled as _, Transformation, WindowAppearance,
-    canvas, div, fill, point, px, radians, size, svg, white,
+    black, canvas, div, fill, point, px, radians, size, svg, white,
 };
 use odyssey_autocalib::pattern::Pattern;
 
@@ -96,7 +96,7 @@ pub(super) fn pattern_picture(pattern: Rc<Pattern>) -> AnyElement {
                 let extent = size(px(rect.width as f32 * sx), px(rect.height as f32 * h));
                 window.paint_quad(fill(Bounds::new(origin, extent), white));
             }
-            for dot in pattern.dots() {
+            for dot in pattern.dots().iter().filter(|dot| !dot.covered) {
                 let radius = dot.radius_h as f32 * h;
                 let center = bounds.origin + point(px(dot.u as f32 * w), px(dot.v as f32 * h));
                 let corner = point(center.x - px(radius), center.y - px(radius));
@@ -112,6 +112,69 @@ pub(super) fn pattern_picture(pattern: Rc<Pattern>) -> AnyElement {
     )
     .size_full()
     .into_any_element()
+}
+
+/// The dots with a QR code of `url` and one line under it, in the square the pattern leaves free.
+/// The square is white, because a code needs a light border around it.
+pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> AnyElement {
+    /// The line's share of the square, at the bottom.
+    const LINE_SHARE: f64 = 0.11;
+    let dots = pattern_picture(Rc::clone(pattern));
+    let Some(square) = pattern.code_rect() else {
+        return dots;
+    };
+    let code = match qrcodegen::QrCode::encode_text(url, qrcodegen::QrCodeEcc::Medium) {
+        Ok(code) => code,
+        Err(error) => {
+            tracing::error!("the address doesn't fit a QR code: {error}");
+            return dots;
+        }
+    };
+    // The square is given in screen heights.
+    let [left, top, side] = [square.x, square.y, square.height].map(|v| v * scale.height);
+    let modules = canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, (), window, _| {
+            let count = code.size();
+            // Four free modules on each side, as readers expect. Whole pixels keep them sharp.
+            let factor = window.scale_factor();
+            let module = f32::from(bounds.size.height) * factor / (count + 8) as f32;
+            let module = module.floor().max(1.0) / factor;
+            let across = f32::from(bounds.size.width) - module * count as f32;
+            let first = bounds.origin + point(px(across / 2.0), px(4.0 * module));
+            for y in 0..count {
+                for x in (0..count).filter(|&x| code.get_module(x, y)) {
+                    let at = first + point(px(module * x as f32), px(module * y as f32));
+                    window.paint_quad(fill(Bounds::new(at, size(px(module), px(module))), black()));
+                }
+            }
+        },
+    )
+    .w_full()
+    .h(scale.px_y(side * (1.0 - LINE_SHARE)));
+    div()
+        .size_full()
+        .child(dots)
+        .child(
+            div()
+                .absolute()
+                .left(scale.px_x(left))
+                .top(scale.px_y(top))
+                .w(scale.px_x(side))
+                .h(scale.px_y(side))
+                .bg(white())
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(modules)
+                .child(
+                    div()
+                        .text_size(scale.px_y(side * 0.055))
+                        .text_color(black())
+                        .child("Scan with your phone's camera"),
+                ),
+        )
+        .into_any_element()
 }
 
 pub(super) fn manual_aim_picture(
@@ -503,7 +566,7 @@ pub(super) fn card_picture(
         .rounded(scale.px_x(radius + CARD_FRAME));
     let inside = scale
         .rect(left, top, width_px, height_px)
-        .bg(gpui::black())
+        .bg(black())
         .rounded(scale.px_x(radius));
     div()
         .size_full()

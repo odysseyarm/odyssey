@@ -18,6 +18,7 @@ use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{HandMeasure, HandMeasureEvent};
 use crate::views::calibrate::automatic::kind::Finding;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::pattern_window::{HostWindow, PatternEvent};
 use crate::views::calibrate::automatic::screens::{
     SCREEN_COUNT, high_power_screens, read_saved_screens,
@@ -114,6 +115,10 @@ impl Wizard {
             corrections: vec![Vec::new(); SCREEN_COUNT],
             ui_state: UiState::default(),
             ui_state_writer: cx.global::<UiStateWriter>().clone(),
+            method_choice: demo.then_some(Method::DepthCamera),
+            networks: Vec::new(),
+            phone: None,
+            phone_result: None,
             cameras: CameraList::Searching,
             camera_choice: args.camera.clone(),
             size_text: args.diagonal_in.map_or_default(|d| d.to_string()),

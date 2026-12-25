@@ -13,7 +13,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::guide::Guide;
 use super::mode::{CARD_BIG_STEPS, PatternEvent, PatternLoss, PatternMode};
 use super::pictures::{
-    Scale, card_picture, countdown, manual_aim_picture, pattern_picture, ruler_picture,
+    Scale, card_picture, countdown, manual_aim_picture, pattern_picture, phone_picture,
+    ruler_picture,
 };
 use crate::theme;
 
@@ -113,6 +114,7 @@ impl Render for PatternView {
         let hint = theme::palette(cx).fg_faint;
         let picture = match self.mode {
             PatternMode::Pattern => pattern_picture(Rc::clone(&self.pattern)),
+            PatternMode::Phone { ref url } => phone_picture(scale, &self.pattern, url),
             PatternMode::ManualPlacement => self
                 .guide
                 .get_or_insert_with(|| Box::new(Guide::new()))

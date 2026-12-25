@@ -9,9 +9,10 @@ use gpui::{
     Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
 
+use super::method::Method;
 use super::quality::{Verdict, assess};
 use super::wizard::{Stage, Wizard};
-use super::{markers, measuring, position, problem, review, setup};
+use super::{markers, measuring, phone, position, problem, review, setup};
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button};
 use crate::components::wizard::{FrameSlot, stepper};
@@ -30,6 +31,7 @@ pub(crate) struct CalibrateAutomaticView {
     wizard: Entity<Wizard>,
     focus: FocusHandle,
     setup: Entity<setup::SetupStep>,
+    phone: Entity<phone::PhoneStep>,
     position: Entity<position::PositionStep>,
     markers: Entity<markers::MarkersStep>,
     opens: Opens,
@@ -48,6 +50,7 @@ impl CalibrateAutomaticView {
         Self {
             focus,
             setup: cx.new(|cx| setup::SetupStep::new(wizard.clone(), window, cx)),
+            phone: cx.new(|cx| phone::PhoneStep::new(wizard.clone(), window, cx)),
             position: cx.new(|cx| position::PositionStep::new(wizard.clone(), cx)),
             markers: cx.new(|cx| markers::MarkersStep::new(wizard.clone(), cx)),
             opens: Opens {
@@ -71,6 +74,7 @@ impl CalibrateAutomaticView {
         match state.stage {
             Stage::Position if state.same_monitor => state.preview.is_some(),
             Stage::Position => state.position_ready(),
+            Stage::Review if state.phone_result.is_some() => true,
             Stage::Review => state.finished.as_ref().is_some_and(|f| {
                 let verdict = assess(&f.outcome(state.use_measured).measures).verdict;
                 matches!(verdict, Verdict::Good | Verdict::Poor)
@@ -87,10 +91,10 @@ impl CalibrateAutomaticView {
     fn on_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             // Escape steps back, like the Back button on every step.
-            "escape" => self.wizard.update(cx, |w, cx| {
-                if w.stage != Stage::Saved {
-                    w.back_to_setup(cx);
-                }
+            "escape" => self.wizard.update(cx, |w, cx| match w.stage {
+                Stage::Saved => {}
+                Stage::Phone => w.leave_photos(cx),
+                _ => w.back_to_setup(cx),
             }),
             "enter" if self.armed && self.enter_is_free(window, cx) => self.press_primary(cx),
             _ => {}
@@ -104,6 +108,7 @@ impl CalibrateAutomaticView {
         self.wizard.update(cx, |w, cx| match w.stage {
             Stage::Position if w.same_monitor => w.start_countdown(cx),
             Stage::Position => w.measure_screen(cx),
+            Stage::Review if w.phone_result.is_some() => w.save(cx),
             Stage::Review => {
                 let verdict = w
                     .finished
@@ -124,20 +129,32 @@ impl Render for CalibrateAutomaticView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &palette(cx);
         let wizard = self.wizard.clone();
-        let (stage, step, demo, hidden) = {
+        let (stage, step, steps, demo, hidden) = {
             let state = wizard.read(cx);
-            (state.stage, state.step, state.demo, state.is_hidden())
+            let steps: &[&'static str] = match state.method() {
+                Method::Phone => &Stage::PHONE_STEPS,
+                Method::DepthCamera => &Stage::STEPS,
+            };
+            (
+                state.stage,
+                state.step,
+                steps,
+                state.demo,
+                state.is_hidden(),
+            )
         };
         // The pattern covers the wizard while it shows.
         if hidden {
             return div().into_any_element();
         }
 
-        let review_image = wizard
-            .read(cx)
-            .finished
-            .as_ref()
-            .map(|f| Arc::clone(&f.image));
+        let review_image = {
+            let state = wizard.read(cx);
+            let phone = state.phone_result.as_ref().and_then(|r| r.photo.as_ref());
+            phone
+                .map(|photo| Arc::clone(&photo.image))
+                .or_else(|| state.finished.as_ref().map(|f| Arc::clone(&f.image)))
+        };
         self.review_frame.show(review_image.as_ref(), window);
         if stage != self.shown_stage {
             self.shown_stage = stage;
@@ -174,7 +191,7 @@ impl Render for CalibrateAutomaticView {
                     .px_6()
                     .py_6()
                     .child(header(p, &wizard, demo))
-                    .child(stepper(p, &Stage::STEPS, step))
+                    .child(stepper(p, steps, step))
                     .child(stage_view),
             );
         scroll_area("calibrate-automatic-scroll", div().size_full(), area).into_any_element()
@@ -186,6 +203,7 @@ impl CalibrateAutomaticView {
         let wizard = &self.wizard;
         match stage {
             Stage::Setup => self.setup.clone().into_any_element(),
+            Stage::Phone => self.phone.clone().into_any_element(),
             Stage::Position => self.position.clone().into_any_element(),
             Stage::Measuring => measuring::measuring_step(
                 p,
@@ -206,10 +224,13 @@ impl CalibrateAutomaticView {
                 "Keep the camera still and leave the markers turned on.",
             )
             .into_any_element(),
-            Stage::Review => {
-                review::review_step(p, wizard, &self.opens.review, &self.opens.difference, cx)
-                    .into_any_element()
+            Stage::Review => match &wizard.read(cx).phone_result {
+                Some(result) => review::phone_review(p, wizard, result, &self.opens.review, cx),
+                None => {
+                    review::review_step(p, wizard, &self.opens.review, &self.opens.difference, cx)
+                }
             }
+            .into_any_element(),
             Stage::Saved => review::saved_step(p, wizard, &self.opens.saved, cx).into_any_element(),
             Stage::Problem => {
                 problem::problem_step(p, wizard, wizard.read(cx), &self.opens.problem, cx)

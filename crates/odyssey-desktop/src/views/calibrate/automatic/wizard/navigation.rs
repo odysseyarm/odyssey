@@ -8,6 +8,7 @@ use super::{Stage, Wizard};
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::views::calibrate::automatic::hand_measure::HandMeasure;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind};
 
@@ -22,7 +23,10 @@ impl Wizard {
             self.camera_poll = Some(Self::poll_cameras(cx));
         }
         if stage != Stage::Problem {
-            self.step = stage.step();
+            self.step = match self.method() {
+                Method::Phone => stage.phone_step(),
+                Method::DepthCamera => stage.step(),
+            };
         }
         self.sync_marker_light(cx);
         cx.notify();
@@ -36,7 +40,9 @@ impl Wizard {
         let wanted = !self.demo
             && match self.stage {
                 Stage::Measuring => self.progress == Some(Step::Solving),
-                Stage::Markers | Stage::MeasuringMarkers => true,
+                Stage::Phone | Stage::Markers | Stage::MeasuringMarkers => true,
+                // A photo can be taken again while the result is reviewed.
+                Stage::Review => self.phone.is_some(),
                 _ => false,
             };
         if !wanted {
@@ -81,6 +87,8 @@ impl Wizard {
         self.release_hardware(cx);
         // Ignore anything the stopped session still reports.
         self.session += 1;
+        self.phone = None;
+        self.phone_result = None;
         self.preview = None;
         self.markers = None;
         self.finished = None;

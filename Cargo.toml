@@ -166,6 +166,7 @@ odyssey-hub-client = { path = "crates/odyssey-hub-client" }
 odyssey-hub-common = { path = "crates/odyssey-hub-common" }
 odyssey-hub-server = { path = "crates/odyssey-hub-server" }
 odyssey-hub-server-interface = { path = "crates/odyssey-hub-server-interface" }
+odyssey-phone-capture = { path = "crates/odyssey-phone-capture" }
 odyssey-protocol = { path = "crates/odyssey-protocol" }
 odyssey-firmware-manifest = { path = "crates/odyssey-firmware-manifest" }
 odyssey-usb = { path = "crates/odyssey-usb" }

@@ -186,8 +186,11 @@ impl Wizard {
         if self.saving {
             return;
         }
-        let Some(finished) = self.finished.clone() else {
-            return;
+        let depth = self.finished.as_ref();
+        let calibration = match (&self.phone_result, depth) {
+            (Some(result), _) => result.calibration.clone(),
+            (None, Some(finished)) => finished.outcome(self.use_measured).calibration.clone(),
+            (None, None) => return,
         };
         let screen_id = self.screen_id();
         self.saving = true;
@@ -199,7 +202,7 @@ impl Wizard {
         let remember = key.clone().map(|key| (key, kind));
         let calibration = ScreenCalibration {
             marker_power: self.marker_power(),
-            ..finished.outcome(self.use_measured).calibration.clone()
+            ..calibration
         };
         let session = self.session;
         let write = runtime::spawn(write_calibration(
@@ -234,6 +237,7 @@ impl Wizard {
                             replaced: written.replaced,
                             remembered_before,
                         });
+                        this.end_phone(cx);
                         this.set_stage(Stage::Saved, cx);
                     }
                     Err(e) => {

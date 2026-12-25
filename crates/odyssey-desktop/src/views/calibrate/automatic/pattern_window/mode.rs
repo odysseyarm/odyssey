@@ -5,6 +5,10 @@
 pub(crate) enum PatternMode {
     /// The dot pattern, white on black.
     Pattern,
+    /// The dot pattern with a QR code of `url` in the middle.
+    Phone {
+        url: gpui::SharedString,
+    },
     /// A plain black screen.
     Black,
     /// Seconds left before the pattern appears, over black.
