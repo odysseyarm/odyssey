@@ -62,8 +62,9 @@ struct GyroCalibration {
     z: f64,
 }
 
-/// Sum of squared deviations of the scaled and biased accelerometer magnitude
-/// from gravity. Parameters are `[b_x, b_y, b_z, s_x, s_y, s_z]`.
+/// Mean of the squared deviations of the scaled and biased accelerometer magnitude from gravity.
+/// A sum would steepen with the number of measurements, until the line search fails.
+/// Parameters are `[b_x, b_y, b_z, s_x, s_y, s_z]`.
 struct CostFn {
     measurements: Vec<Vector3<f64>>,
     gravity: f64,
@@ -85,7 +86,7 @@ impl CostFunction for CostFn {
             cost += (ax * ax + ay * ay + az * az - self.gravity * self.gravity).powi(2);
         }
 
-        Ok(cost)
+        Ok(cost / self.measurements.len() as f64)
     }
 }
 
@@ -111,7 +112,8 @@ impl Gradient for CostFn {
             grad[5] += common_term * az * m.z;
         }
 
-        Ok(grad)
+        let count = self.measurements.len() as f64;
+        Ok(grad.into_iter().map(|sum| sum / count).collect())
     }
 }
 
@@ -315,6 +317,23 @@ mod tests {
         };
         let mut non_finite = futures::stream::iter([invalid]);
         collect_gyro_bias(&mut non_finite, 1).await.unwrap_err();
+    }
+
+    #[test]
+    fn more_samples_of_the_same_readings_do_not_change_the_fit() {
+        let readings = [Vector3::new(9.5, 0.2, -0.1), Vector3::new(0.3, -10.1, 0.4)];
+        let at = |repeats| CostFn {
+            measurements: readings.repeat(repeats),
+            gravity: 9.80665,
+        };
+        let param = vec![0.1, -0.2, 0.3, 1.01, 0.99, 1.02];
+        let (few, many) = (at(1), at(64));
+        let (cost, more) = (few.cost(&param).unwrap(), many.cost(&param).unwrap());
+        assert!((cost - more).abs() < 1e-9 * cost, "{cost} and {more}");
+        let gradients = few.gradient(&param).unwrap().into_iter();
+        for (few, many) in gradients.zip(many.gradient(&param).unwrap()) {
+            assert!((few - many).abs() < 1e-9 * few.abs(), "{few} and {many}");
+        }
     }
 
     /// A sensor at rest in each orientation, with a known bias and scale.

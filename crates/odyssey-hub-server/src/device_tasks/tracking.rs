@@ -677,6 +677,17 @@ impl DeviceTracker {
         true
     }
 
+    /// The direction of gravity at `timestamp`, in the sensor's frame.
+    fn gravity_at(&self, timestamp: u32) -> UnitVector3<f32> {
+        // The timeline can have coasted past the latest motion, which `orientation` belongs to.
+        let coasted_us = self.prev_imu_timestamp.map_or(0, |motion_end| {
+            self.timeline.timestamp().wrapping_sub(motion_end)
+        });
+        let turn = Rotation3::from_scaled_axis(self.previous_gyro * (coasted_us as f32 * 1e-6));
+        let now = gravity_in_sensor_frame(&(self.orientation * turn));
+        self.timeline.gravity_at(timestamp, now)
+    }
+
     async fn on_imu(&mut self, device: &Device, motion: &Motion, context: &DeviceTaskContext) {
         if !self.predict_report(motion) {
             return;
@@ -741,7 +752,7 @@ impl DeviceTracker {
         );
         self.save_pending_correction(context);
         if frame.camera == Camera::Pag7665qn {
-            self.log_unmatched(device, &frame.near_points, context);
+            self.log_unmatched(device, timestamp, &frame.near_points, context);
             // Only a tracking filter yields enough matched points; otherwise the sender holds
             // back and the firmware's hint expires on its own.
             self.hints
@@ -754,6 +765,7 @@ impl DeviceTracker {
     fn log_unmatched(
         &mut self,
         device: &Device,
+        timestamp: u32,
         near_points: &[Point2<f32>],
         context: &DeviceTaskContext,
     ) {
@@ -770,7 +782,7 @@ impl DeviceTracker {
             .iter()
             .map(|marker| marker.position)
             .collect();
-        let gravity = gravity_in_sensor_frame(&self.orientation);
+        let gravity = self.gravity_at(timestamp);
         tracing::warn!(
             uuid = ?device.uuid,
             points = ?near_points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
@@ -835,9 +847,7 @@ impl DeviceTracker {
         if !self.aim_frames.is_closed() {
             self.publish_aim(near_points, &near_markers);
         }
-        let gravity = self
-            .timeline
-            .gravity_at(timestamp, gravity_in_sensor_frame(&self.orientation));
+        let gravity = self.gravity_at(timestamp);
         let Some(observed) = self.timeline.observe_markers(
             timestamp,
             &near_markers,
@@ -2198,6 +2208,32 @@ mod tests {
         assert_eq!(tracker.timeline.timestamp(), end + 20_000);
         assert!(tracker.advance_to(end + 900_000), "motion has stopped");
         assert_eq!(tracker.timeline.timestamp(), end + 20_000);
+    }
+
+    #[test]
+    fn gravity_turns_with_the_unit_through_motion_that_is_overdue() {
+        let mut tracker = lite1_tracker();
+        // Pitches up at 300 °/s.
+        let rate = Vector3::y() * 300_f32.to_radians();
+        let end = 10_000;
+        assert!(tracker.predict_report(&Motion::from(ImuReport {
+            timestamp: end,
+            duration_us: 10_000,
+            accel: Vector3::z(),
+            gyro: rate,
+        })));
+        let frame = end + 40_000;
+        assert!(tracker.advance_to(frame));
+        assert_eq!(tracker.timeline.timestamp(), frame);
+        for taken in [frame, end + 15_000, end, end - 5_000] {
+            let seconds = (f64::from(taken) - f64::from(end)) as f32 * 1e-6;
+            let turned = tracker.orientation * Rotation3::from_scaled_axis(rate * seconds);
+            let off = tracker
+                .gravity_at(taken)
+                .angle(&gravity_in_sensor_frame(&turned))
+                .to_degrees();
+            assert!(off < 0.1, "{off} degrees at {taken}");
+        }
     }
 
     #[test]

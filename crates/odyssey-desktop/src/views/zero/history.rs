@@ -14,8 +14,9 @@ use tokio::sync::{mpsc, watch};
 use super::ZeroView;
 use crate::runtime;
 
-/// Samples kept per device, about 2 seconds at 100 Hz.
-const TRACKING_HISTORY_CAP: usize = 200;
+/// Events kept per device: more than the longest shot delay, 1023 ms. A tracker makes one for each
+/// motion message, up to 1000 a second, and for each camera frame, 180 a second.
+const TRACKING_HISTORY_CAP: usize = 2048;
 
 /// Milliseconds to the microseconds of the device's timestamps.
 const MICROS_PER_MILLI: u32 = 1000;

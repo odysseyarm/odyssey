@@ -287,11 +287,13 @@ mod tests {
 
     #[test]
     fn clipped_readings_stay_recognizable_and_leave_no_error_behind() {
-        // The ICM-42688-P's largest counts, and the LSM6DSV320X's past its nominal ±2000 °/s.
+        // The largest counts of the ICM-42688-P and the BMI270, and the LSM6DSV320X's past its
+        // nominal ±2000 °/s.
         for (accel_g, gyro_dps) in [
             (524_287.0 / 32_768.0, 524_287.0 / 262.144),
             (-16.0, -2_000.0),
             (32_767.0 * 0.488e-3, 32_767.0 * 0.07),
+            (32_767.0 / 2_048.0, 32_767.0 / 16.384),
         ] {
             // Leaves a rounding error of every size behind before the clip.
             for before in 0..16 {

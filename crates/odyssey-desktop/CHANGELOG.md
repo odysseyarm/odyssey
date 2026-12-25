@@ -73,6 +73,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- Zero tracker uses the right aim for shot delays longer than about 0.7 seconds. Before, Odyssey didn't keep the aim for long enough and took one from too close to the shot.
 - With one screen above another, a tracker now switches between them when you aim from one to the other. Before, it stayed on the first one. When the two are close together, it also takes one for the other much less often.
 - **Set up dongle** no longer stops with "No unique factory DFU serial port was found on the selected USB port" on some Windows computers, depending on which USB port the dongle was plugged into.
 - A dongle that can't connect no longer keeps other trackers and dongles from showing up. This could happen right after **Set up dongle**, and Odyssey then found nothing more until you restarted it.

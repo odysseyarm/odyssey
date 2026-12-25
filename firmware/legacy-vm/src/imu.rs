@@ -37,6 +37,9 @@ const BUFFERED_SAMPLES: usize = 8;
 // Registers.
 const FIFO_LENGTH_0: u8 = 0x24;
 const FIFO_DATA: u8 = 0x26;
+const FEAT_PAGE: u8 = 0x2f;
+/// On feature page 0.
+const GYR_CAS: u8 = 0x3c;
 
 type SpiDevice = ExclusiveDevice<Spim<'static, Async>, Output<'static>, Delay>;
 type SpiError = DeviceError<spim::Error, Infallible>;
@@ -59,6 +62,8 @@ pub struct VmImu {
     unread: core::ops::Range<usize>,
     next: Option<fifo::Sample>,
     ts_micros: u32,
+    /// How much of the Z rate shows in the X rate, in 1/512. Bosch measured it for this chip.
+    cross_axis: i8,
 }
 
 #[expect(
@@ -70,7 +75,7 @@ pub struct VmImuInterrupt {
 }
 
 impl VmImu {
-    async fn read_registers(&mut self, first: u8, len: usize) -> Result<(), ReadError> {
+    async fn read_registers(&mut self, first: u8, len: usize) -> Result<(), SpiError> {
         // The sensor sends one dummy byte before the data.
         self.spi
             .transaction(&mut [
@@ -79,11 +84,17 @@ impl VmImu {
                 Operation::Read(&mut self.buffer[..len]),
             ])
             .await
-            .map_err(ReadError::Spi)
+    }
+
+    async fn read_cross_axis(&mut self) -> Result<(), SpiError> {
+        self.spi.write(&[FEAT_PAGE, 0]).await?;
+        self.read_registers(GYR_CAS, 2).await?;
+        self.cross_axis = fifo::cross_axis(self.buffer[0]);
+        Ok(())
     }
 
     /// Reads what the FIFO holds, as far as the buffer goes. The rest stays in the FIFO.
-    async fn read_fifo(&mut self) -> Result<(), ReadError> {
+    async fn read_fifo(&mut self) -> Result<(), SpiError> {
         self.unread = 0..0;
         self.read_registers(FIFO_LENGTH_0, 2).await?;
         let held = u16::from_le_bytes([self.buffer[0], self.buffer[1] & 0x3f]);
@@ -109,13 +120,13 @@ impl legacy_common::platform::Imu for VmImu {
 
     async fn read_data(&mut self) -> Result<legacy_common::platform::ImuData, Self::Error> {
         if self.next.is_none() {
-            self.read_fifo().await?;
+            self.read_fifo().await.map_err(ReadError::Spi)?;
             self.next = self.take_buffered();
         }
         if self.next.is_none() {
             // The pin had not gone back up yet after the last read. A sample comes within a period.
             Timer::after_micros(PERIOD_US.into()).await;
-            self.read_fifo().await?;
+            self.read_fifo().await.map_err(ReadError::Spi)?;
             self.next = self.take_buffered();
         }
         let sample = self.next.take().ok_or(ReadError::NoSample)?;
@@ -123,7 +134,7 @@ impl legacy_common::platform::Imu for VmImu {
         self.ts_micros = self.ts_micros.wrapping_add(sample.periods * PERIOD_US);
         Ok(legacy_common::platform::ImuData {
             accel: sample.accel.map(i32::from),
-            gyro: sample.gyro.map(i32::from),
+            gyro: sample.corrected_gyro(self.cross_axis),
             timestamp_micros: self.ts_micros,
         })
     }
@@ -253,15 +264,16 @@ where
     })
     .await?;
 
-    Ok((
-        VmImu {
-            // The driver cannot read the FIFO.
-            spi: imu.release(),
-            buffer: [0; BUFFERED_SAMPLES * fifo::SAMPLE_FRAME],
-            unread: 0..0,
-            next: None,
-            ts_micros: 0,
-        },
-        VmImuInterrupt { irq },
-    ))
+    let mut imu = VmImu {
+        // The driver cannot read the FIFO.
+        spi: imu.release(),
+        buffer: [0; BUFFERED_SAMPLES * fifo::SAMPLE_FRAME],
+        unread: 0..0,
+        next: None,
+        ts_micros: 0,
+        cross_axis: 0,
+    };
+    imu.read_cross_axis().await.map_err(Error::Comm)?;
+    defmt::info!("BMI270 cross-axis factor: {}/512", imu.cross_axis);
+    Ok((imu, VmImuInterrupt { irq }))
 }

@@ -439,7 +439,10 @@ pub(crate) async fn init_settings(
     );
 
     let tracker = h_bonds.load().slots.into_iter().flatten().next();
-    let tracker_name = h_device_names.load().entries.into_iter().flatten().next();
+    let tracker_name = tracker.and_then(|bond| {
+        let mut names = h_device_names.load().entries.into_iter().flatten();
+        names.find(|name| name.bd_addr == bond.bd_addr)
+    });
     info!("Loaded a tracker bond from flash: {}", tracker.is_some());
 
     let settings = Settings {

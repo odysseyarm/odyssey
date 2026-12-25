@@ -27,8 +27,9 @@ pub(crate) type Uuid = [u8; 6];
 
 /// An impact timestamp that means the shot came from an accessory, which has no device clock.
 const ACCESSORY_TIMESTAMP: u32 = u32::MAX;
-/// About two seconds of tracking.
-const HISTORY: usize = 256;
+/// More than the longest shot delay, 1023 ms. A tracker makes an event for each motion message, up
+/// to 1000 a second, and for each camera frame, 180 a second.
+const HISTORY: usize = 2048;
 const RETRY: Duration = Duration::from_secs(1);
 /// The SDK does not announce a new screen calibration, so ask for it.
 const SCREEN_POLL: Duration = Duration::from_secs(2);
