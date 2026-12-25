@@ -77,6 +77,10 @@ jobs:
         run: |
           out=$(nix build -L --no-link --print-out-paths .#sdk-ffi-${{ matrix.triplet }})
           echo "out=$out" >> "$GITHUB_OUTPUT"
+      # Builds them against the installed CMake package, the way install.md describes.
+      - name: Build samples
+        if: matrix.triplet == 'linux_x64'
+        run: nix build -L --no-link .#checks.x86_64-linux.sdk-ffi-samples
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:

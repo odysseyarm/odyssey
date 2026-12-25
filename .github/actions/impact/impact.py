@@ -199,7 +199,6 @@ def build_rules(
     if not members:
         raise LookupError("the root workspace lists no members")
     workflow = ".github/workflows/"
-    sdk_skip = ("samples", "Cross.toml")
 
     def sdk(name: str) -> Rule:
         directory = f"sdk/{name}"
@@ -213,7 +212,7 @@ def build_rules(
                 "nix/xwin.nix",
                 ".github/actions/push-cache",
             ],
-            skip=tuple(f"{directory}/{entry}" for entry in sdk_skip),
+            skip=(f"{directory}/Cross.toml",),
         )
 
     ffi, uniffi = sdk("odyssey-hub-client-ffi"), sdk("odyssey-hub-client-uniffi")

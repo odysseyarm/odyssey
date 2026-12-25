@@ -384,6 +384,44 @@ let
       command = "cargo nextest run --locked --offline --workspace --show-progress none --test-threads $NIX_BUILD_CORES";
     };
 
+  # The C and C++ samples, built against the installed CMake package and run without a hub.
+  # `bundle` is the release zip that ffi-build.yml assembles, for this platform only.
+  ffiSamples =
+    pkgs.runCommandCC "sdk-ffi-samples"
+      {
+        nativeBuildInputs = [
+          pkgs.cmake
+          pkgs.ninja
+          pkgs.pkg-config
+        ];
+        # What the static library links, see DeclareOhcTarget.cmake.
+        buildInputs = [
+          pkgs.dbus
+          pkgs.udev
+        ];
+      }
+      ''
+        sdk=${common.source}/${ffi.dir}
+        mkdir bundle
+        cp -r $sdk/{CMakeLists.txt,Config.cmake.in,VERSION,cmake} bundle/
+        cp -r ${ffiRows.sdk-ffi-linux_x64}/include bundle/include
+        cp -r ${ffiRows.sdk-ffi-linux_x64}/libs bundle/lib
+
+        for shared in ON OFF; do
+          cmake -G Ninja -S bundle -B "package-$shared" -DBUILD_SHARED_LIBS=$shared
+          cmake --install "package-$shared" --prefix "$PWD/installed-$shared"
+          for sample in c cpp; do
+            build="$sample-$shared"
+            cmake -G Ninja -S "$sdk/samples/$sample/odyssey-hub-client" -B "$build" \
+              -DCMAKE_PREFIX_PATH="$PWD/installed-$shared" -DBUILD_SHARED_LIBS=$shared
+            cmake --build "$build"
+            timeout 60 "$build/odyssey-hub-client" | tee "$build.log"
+            grep -qi "connect" "$build.log"
+          done
+        done
+        touch $out
+      '';
+
   # `pip install <wheel>; import ohc_uniffi` for the wheel this builder can run.
   wheelImport =
     name: wheel:
@@ -505,6 +543,9 @@ in
     sdk-ffi-tests = testCheck "sdk-ffi-tests" ffiHostArgs;
     sdk-uniffi-tests = testCheck "sdk-uniffi-tests" uniffiHostArgs;
     sdk-python-wheel-import = wheelImport "sdk-python-wheel-import" nativeWheel;
+  }
+  // lib.optionalAttrs (stdenv.hostPlatform.system == "x86_64-linux") {
+    sdk-ffi-samples = ffiSamples;
   };
 
   devShell = pkgs.mkShell {

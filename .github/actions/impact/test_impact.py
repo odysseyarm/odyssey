@@ -224,8 +224,8 @@ class SelectionTests(unittest.TestCase):
             select("sdk/odyssey-hub-client-uniffi/uniffi.toml"), {"uniffi"}
         )
 
-    def test_samples_are_not_built(self) -> None:
-        self.assertEqual(select("sdk/odyssey-hub-client-ffi/samples/a.c"), set())
+    def test_samples_run_the_suite_that_builds_them(self) -> None:
+        self.assertEqual(select("sdk/odyssey-hub-client-ffi/samples/a.c"), {"ffi"})
 
     def test_a_manifest_with_a_byte_order_mark_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
