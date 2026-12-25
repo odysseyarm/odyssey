@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Calibrate the screen</title>
 <style>
 /* The values are from docs/design/tokens.css. */
@@ -59,16 +59,17 @@ li {
 .light { fill: none; stroke: #ffa44f; }
 .button {
   display: block; width: 100%; min-height: 48px; padding: 12px 20px; text-align: center;
-  color: var(--on-accent); background: var(--accent); font-weight: 600;
+  color: var(--on-accent); background: var(--accent); font: inherit; font-weight: 600;
   border: 1px solid transparent; border-radius: 999px; cursor: pointer;
 }
+#start, #restart, #correct { margin-top: 24px; }
 .button.again { color: var(--fg); background: transparent; border-color: var(--line-strong); }
 input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
 input:focus-visible + .button { outline: 3px solid var(--accent-ink); outline-offset: 2px; }
 input:disabled + .button { opacity: 0.5; cursor: default; }
 .button:disabled { opacity: 0.5; cursor: default; }
 .message { font-weight: 500; }
-#link { margin-top: 12px; font-size: 0.95rem; }
+#link, #note { margin-top: 12px; }
 #code { color: var(--fg-strong); font: 600 1.45rem/1.7 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.04em; user-select: all; }
 #code span { display: inline-block; margin-right: 0.7em; }
 #chooser, #typed {
@@ -92,6 +93,14 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
 .good { color: var(--success-ink); }
 .warn { color: var(--warning-ink); }
 .bad { color: var(--danger-ink); }
+/* A phone held sideways has little height, so the directions go next to the picture. */
+@media (orientation: landscape) and (max-height: 560px) {
+  main { max-width: none; padding: 12px max(16px, env(safe-area-inset-right)) 48px max(16px, env(safe-area-inset-left)); }
+  #live { margin: 12px 0; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); align-items: center; }
+  .view { grid-row: span 2; max-height: calc(100vh - 48px); }
+  .guide { flex-direction: column; align-items: flex-start; }
+  #steps:not([hidden]) { grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+}
 </style>
 </head>
 <body>
@@ -99,6 +108,7 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
   <h1 id="title">Take three photos of the screen</h1>
   <p id="intro" class="muted"></p>
   <p id="link" class="message" role="status" hidden></p>
+  <p id="note" class="message warn" role="status" hidden></p>
   <section id="live" hidden>
     <div class="view"><video playsinline muted autoplay></video><svg></svg></div>
     <div class="guide">
@@ -651,7 +661,7 @@ async function startCamera() {
   } catch (error) {
     console.error(error);
     usePhotos(error.name === 'NotAllowedError'
-      ? 'The camera is blocked for this page. Allow it in the browser\'s settings and reload the page, or take the photos with the buttons below.'
+      ? "The camera is blocked for this page. Allow it in the browser's settings and reload the page, or take the photos with the buttons below."
       : "Couldn't open the live camera. Take the photos with the buttons below.");
   }
   setBusy(-1);
@@ -671,7 +681,7 @@ function usePhotos(why) {
   $('start').hidden = true;
   $('steps').hidden = false;
   show(last ?? { photos: [], result: null });
-  say($('result'), 'warn', why);
+  say($('note'), 'warn', why);
 }
 
 async function watch() {
