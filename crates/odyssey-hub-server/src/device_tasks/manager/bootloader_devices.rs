@@ -1,5 +1,7 @@
 //! USB DFU-only peripherals and bootloader recovery entries without hub protocol handlers.
 
+use std::collections::{HashMap, HashSet};
+
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use tracing::{info, warn};
@@ -151,24 +153,28 @@ impl UsbDeviceManager {
 
     /// Removes DFU-only entries whose USB device is no longer present.
     pub(super) async fn reconcile_dfu_disconnects(&mut self, present: &PresentUsbDevices) {
-        let missing_ids: Vec<String> = self
-            .dfu_devices
-            .keys()
-            .filter(|id| !present.dfu_ids.contains(*id))
-            .cloned()
-            .collect();
-        for id in missing_ids {
-            let Some(device) = self.dfu_devices.remove(&id) else {
-                continue;
-            };
-            tracing::info!(
-                "DFU device missing from scan, disconnecting: id={} uuid={:02x?}",
-                id,
+        for device in take_missing(&mut self.dfu_devices, &present.dfu_ids) {
+            info!(
+                "DFU device missing from scan, disconnecting: uuid={:02x?}",
                 device.uuid
             );
             self.context.send_message(Message::Disconnect(device)).await;
         }
     }
+}
+
+/// Takes out the entries whose USB device is gone and returns the units that left with them. One
+/// that restarted is already there with another USB id.
+fn take_missing(
+    listed: &mut HashMap<String, Device>,
+    present_ids: &HashSet<String>,
+) -> Vec<Device> {
+    let mut gone: Vec<Device> = listed
+        .extract_if(|id, _| !present_ids.contains(id))
+        .map(|(_, device)| device)
+        .collect();
+    gone.retain(|gone| !listed.values().any(|device| device.uuid == gone.uuid));
+    gone
 }
 
 /// An application-mode ATS Lite also exposes a class 0xFE interface, for the DFU *runtime*
@@ -180,4 +186,51 @@ fn is_in_bootloader(dev_info: &nusb::DeviceInfo) -> bool {
             && interface.subclass() == DFU_SUBCLASS
             && interface.protocol() == DFU_PROTOCOL_DFU_MODE
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_hub_common::device::DeviceAvailability;
+
+    use super::*;
+
+    fn listed(uuid: DeviceAddress) -> Device {
+        Device {
+            uuid,
+            transport: Transport::Usb,
+            control: false,
+            dfu: DfuMode::Application,
+            auto_transport: false,
+            firmware_identity: FirmwareVersion::default(),
+            firmware_version: [0, 1, 0],
+            events_transport: EventsTransport::Wired,
+            events_connected: false,
+            product_id: 0x5211,
+            name: Device::name_bytes(""),
+            netcore_known: false,
+            netcore_version: FirmwareVersion::default(),
+            bootloader_version: FirmwareVersion::default(),
+            gate: DeviceGate::UpdateRequired,
+            availability: DeviceAvailability::default(),
+        }
+    }
+
+    #[test]
+    fn a_unit_that_restarted_stays_listed_under_its_new_usb_id() {
+        const RESTARTED: DeviceAddress = [1; 6];
+        const UNPLUGGED: DeviceAddress = [2; 6];
+        let mut devices = HashMap::from([
+            ("old".to_owned(), listed(RESTARTED)),
+            ("new".to_owned(), listed(RESTARTED)),
+            ("other".to_owned(), listed(UNPLUGGED)),
+        ]);
+        let present = HashSet::from(["new".to_owned()]);
+        let gone = take_missing(&mut devices, &present);
+        assert_eq!(gone, [listed(UNPLUGGED)]);
+        assert!(devices.keys().eq(["new"]));
+        assert_eq!(
+            take_missing(&mut devices, &HashSet::new()),
+            [listed(RESTARTED)]
+        );
+    }
 }
