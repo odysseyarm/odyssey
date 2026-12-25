@@ -128,3 +128,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A brief fault on the USB connection no longer disconnects a tracker or dongle.
 - After **Cancel**, you can pair again right away. With some dongles, pairing then did nothing for up to two minutes.
 - A tracker found at the very end of the pairing time no longer shows as timed out while it still pairs.
+- A tracker on a cable reconnects by itself when its USB connection fails. Before, it stayed listed but stopped aiming until you plugged it in again or restarted Odyssey.
+- A tracker or marker control board on USB that doesn't respond no longer keeps other trackers from showing up, and unplugged trackers leave the list right away.
+- Saving the zero of one tracker no longer changes the saved zeros of your other trackers. Before, it also saved zeros you had only tried, and deleted the saved zero of a tracker whose zero you had removed.
+- Saved zeros and shot delays are no longer lost when Odyssey or the computer stops while saving. If the file with them is damaged, saving now fails instead of replacing it.
