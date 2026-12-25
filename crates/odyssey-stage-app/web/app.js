@@ -769,7 +769,9 @@ function uvXY(u, v) {
   const mix = (k) => (1 - b) * ((1 - a) * at(i, j, k) + a * at(i + 1, j, k)) + b * ((1 - a) * at(i, j + 1, k) + a * at(i + 1, j + 1, k));
   return [mix(0), mix(1)];
 }
-const liveTrackers = () => S.hub.devices.filter((d) => !d.simulated && d.tracking);
+const trackedDevices = () => realDevices().filter((d) => d.tracking);
+// A physical tracker that a staged one stands for is drawn as that one.
+const liveTrackers = () => trackedDevices().filter((d) => !cur().devices.some((v) => v.binding.type === 'real' && v.binding.uuid === d.uuid));
 
 /* ---------- top-down room view ---------- */
 function topBounds() {
@@ -782,7 +784,7 @@ function topBounds() {
   }
   for (const w of st.radio.walls) { xs.push(w.a[0], w.b[0]); zs.push(w.a[1], w.b[1]); }
   for (const l of st.lighting.sources) { xs.push(l.position_m[0]); zs.push(l.position_m[2]); }
-  for (const l of liveTrackers()) { xs.push(l.tracking.position_m[0]); zs.push(l.tracking.position_m[2]); }
+  for (const l of trackedDevices()) { xs.push(l.tracking.position_m[0]); zs.push(l.tracking.position_m[2]); }
   let x0 = Math.min(...xs) - 0.5, x1 = Math.max(...xs) + 0.5, z0 = Math.min(...zs) - 0.5, z1 = Math.max(...zs) + 0.6;
   if (x1 - x0 < 3) { const c = (x0 + x1) / 2; x0 = c - 1.5; x1 = c + 1.5; }
   if (z1 - z0 < 3) z0 = z1 - 3;
@@ -877,7 +879,9 @@ function buildTop() {
     T.devG.append(g); T.gl[dev.id] = o;
   });
 }
-const placed = (dev, fd) => (dev.kind === 'tracker' && dev.movement?.type !== 'still' && fd && S.dragId !== dev.id ? fd.position_m : dev.position_m);
+// A frame knows where a tracker is that walks, or that the hub measures.
+const moves = (dev) => dev.kind === 'tracker' && (dev.movement?.type !== 'still' || dev.binding.type === 'real');
+const placed = (dev, fd) => (moves(dev) && fd && S.dragId !== dev.id ? fd.position_m : dev.position_m);
 function paintTop(fr) {
   const V = T.V;
   if (!V) return;
@@ -1055,7 +1059,7 @@ function connect() {
   es.addEventListener('frame', (e) => { S.frameRaw = e.data; S.lastFrameAt = performance.now(); });
   es.addEventListener('hub', (e) => {
     S.hub = JSON.parse(e.data); S.hubDirty = true;
-    const sig = liveTrackers().map((d) => d.uuid).join();
+    const sig = trackedDevices().map((d) => d.uuid).join();
     if (sig !== T.liveSig) { T.liveSig = sig; markDirty(); }
   });
   es.addEventListener('press', (e) => {
