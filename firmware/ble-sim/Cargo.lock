@@ -1281,6 +1281,8 @@ dependencies = [
 name = "marker-link"
 version = "0.0.0"
 dependencies = [
+ "embassy-futures",
+ "embassy-time",
  "odyssey-protocol",
  "trouble-host",
 ]

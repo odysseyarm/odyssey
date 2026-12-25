@@ -86,3 +86,19 @@ async def test_marker_board_lifecycle(
         await marker.wait_log(rf"\[marker\] {step}")
     # The board re-encrypted with the dongle's identity, IRK included when it uses privacy.
     await marker.wait_log(rf"Encrypted using bond Identity .*irk: {peer_irk}")
+
+
+async def test_two_boards_are_secured_at_once(topo: BluetoothTopology) -> None:
+    for role in ("marker", "second-marker"):
+        _create_host(topo, role)
+    dongle = _create_host(topo, "dongle-two")
+    topo.set_channel_attenuation(default_db=45.0)
+
+    await topo.start()
+    for step in (
+        "both enrolled",
+        "both reconnected with bonds",
+        "second reconnected after the first was abandoned",
+        "PASS",
+    ):
+        await dongle.wait_log(rf"\[dongle\] {step}", timeout=30.0)

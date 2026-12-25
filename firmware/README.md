@@ -502,7 +502,7 @@ simulated radio. The test enrolls the board and then checks that it refuses a
 stranger, survives a power cut, follows mode and demand writes, installs an
 update, and forgets a cleared bond. It runs once with a fixed dongle address and
 once with private addresses. A run covers about 200 simulated seconds and takes
-a few seconds.
+a few seconds. A second test connects one dongle to two boards at the same time.
 
 The radio comes from [BSWorld](https://github.com/XiaoMi/bsworld) and BabbleSim.
 Follow the BSWorld README to set up a checkout and build BabbleSim, then run:

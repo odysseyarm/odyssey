@@ -511,7 +511,8 @@ async fn secure_marker(
         .get_accessory_bond(peer.address.addr.into_inner())
         .await
         .filter(|b| b.is_bonded && b.security_level > 0);
-    if let Some(bond) = marker_link::secure(conn, enroll, known.as_ref()).await? {
+    let timeout = Duration::from_secs(15);
+    if let Some(bond) = marker_link::secure(conn, enroll, known.as_ref(), timeout).await? {
         crate::storage::persist_accessory_bond(bond, slot, token)
             .await
             .map_err(|_| Error::BondStorage)?;
@@ -575,19 +576,15 @@ async fn accessory_session(
         let mut guard = conn.borrow_mut();
         let connection = guard.insert(connection);
         if peer.profile == Profile::MarkerControlBoard {
-            with_timeout(
-                Duration::from_secs(15),
-                secure_marker(
-                    connection,
-                    settings,
-                    peer,
-                    enroll,
-                    slot,
-                    (u64::from(epoch) << 32) | u64::from(connect_id),
-                ),
+            secure_marker(
+                connection,
+                settings,
+                peer,
+                enroll,
+                slot,
+                (u64::from(epoch) << 32) | u64::from(connect_id),
             )
-            .await
-            .map_err(|_| Error::Timeout)??;
+            .await?;
         } else {
             connection
                 .set_bondable(false)

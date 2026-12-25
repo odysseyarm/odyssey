@@ -31,6 +31,9 @@ use crate::storage::BondData;
 /// encryption is retried at this pace, never in a tight loop.
 const RETRY_BACKOFF: core::time::Duration = core::time::Duration::from_secs(5);
 
+/// How long a tracker may take to pair or encrypt, once it is its turn.
+const SECURITY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Owns one device for its whole lifetime.
 ///
 /// Connects, pairs or encrypts, opens the L2CAP channels, relays packets, and reconnects
@@ -196,94 +199,31 @@ impl Device {
         let has_bond = settings.get_bond(target).await.is_some();
         let _ = conn.set_bondable(true);
 
-        if !has_bond {
+        if has_bond {
+            info!("Using existing bond for {:02x}", target);
+        } else {
             info!("No bond found, initiating pairing for {:02x}", target);
-            if let Err(e) = conn.request_security() {
-                error!("Failed to request security: {:?}", defmt::Debug2Format(&e));
-                return;
-            }
-
-            let pairing_result = embassy_time::with_timeout(Duration::from_secs(10), async {
-                loop {
-                    match conn.next().await {
-                        trouble_host::prelude::ConnectionEvent::PairingComplete {
-                            security_level,
-                            bond,
-                        } => {
-                            info!("Pairing complete: {:?}", security_level);
-                            let Some(bond) = bond else {
-                                // The tracker was not in pairing mode any more.
-                                error!("{:02x} paired without a bond", target);
-                                return Err(());
-                            };
-                            self.secured(Some(marker_link::bond_entry(&bond))).await;
-                            return Ok(());
-                        }
-                        trouble_host::prelude::ConnectionEvent::PairingFailed(err) => {
-                            error!("Pairing failed: {:?}", err);
-                            return Err(());
-                        }
-                        trouble_host::prelude::ConnectionEvent::Disconnected { reason } => {
-                            error!("Disconnected during pairing: {:?}", reason);
-                            return Err(());
-                        }
-                        _ => {}
-                    }
-                }
-            })
-            .await;
-
-            match pairing_result {
-                Ok(Ok(())) => info!("Pairing successful"),
-                Ok(Err(())) | Err(_) => {
-                    error!("Pairing failed or timed out");
+        }
+        match marker_link::encrypt(conn, SECURITY_TIMEOUT).await {
+            Ok((security_level, bond)) => {
+                info!("Secured {:02x}: {:?}", target, security_level);
+                if bond.is_none() && !has_bond {
+                    // The tracker was not in pairing mode any more.
+                    error!("{:02x} paired without a bond", target);
                     return;
                 }
+                // A bonded peer may pair again and replace its LTK. That replacement is stored
+                // just like an initial bond.
+                self.secured(bond.as_ref().map(marker_link::bond_entry))
+                    .await;
             }
-        } else {
-            info!("Using existing bond for {:02x}", target);
-            if let Err(e) = conn.request_security() {
+            Err(e) => {
                 error!(
-                    "Failed to request security for bonded device: {:?}",
+                    "Securing {:02x} failed: {:?}",
+                    target,
                     defmt::Debug2Format(&e)
                 );
                 return;
-            }
-
-            let security_result = embassy_time::with_timeout(Duration::from_secs(10), async {
-                loop {
-                    match conn.next().await {
-                        trouble_host::prelude::ConnectionEvent::PairingComplete {
-                            security_level,
-                            bond,
-                        } => {
-                            info!("Encryption established: {:?}", security_level);
-                            // A bonded peer may pair again and replace its LTK. That
-                            // replacement is stored just like an initial bond.
-                            self.secured(bond.as_ref().map(marker_link::bond_entry))
-                                .await;
-                            return Ok(());
-                        }
-                        trouble_host::prelude::ConnectionEvent::PairingFailed(err) => {
-                            error!("Encryption failed: {:?}", err);
-                            return Err(());
-                        }
-                        trouble_host::prelude::ConnectionEvent::Disconnected { reason } => {
-                            error!("Disconnected during encryption: {:?}", reason);
-                            return Err(());
-                        }
-                        _ => {}
-                    }
-                }
-            })
-            .await;
-
-            match security_result {
-                Ok(Ok(())) => info!("Encryption successful"),
-                Ok(Err(())) | Err(_) => {
-                    error!("Encryption failed or timed out");
-                    return;
-                }
             }
         }
 
