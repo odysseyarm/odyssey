@@ -69,6 +69,15 @@ impl std::fmt::Debug for MotRunner {
 }
 
 impl MotRunner {
+    /// Runs once the settings of a tracker that connected are in use. They hold its stored camera
+    /// rotation, which has to be realigned again. The zero stays only for the same tracker.
+    pub(crate) fn on_tracker_connected(&mut self, same_as_before: bool) {
+        self.wfnf_realign = true;
+        if !same_as_before {
+            self.state.fv_zero_offset = Isometry3::identity();
+        }
+    }
+
     /// Appends `report` to the recording, stamped with the current time.
     fn push_recorded_packet(&self, report: UnitMsg) -> Result<()> {
         let timestamp = std::time::SystemTime::now()

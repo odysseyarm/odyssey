@@ -61,6 +61,8 @@ pub struct ConfigWindow {
     operation: Option<Operation>,
     task: Option<tokio::task::JoinHandle<()>>,
     device: Option<VmDevice>,
+    /// The tracker that was connected last, also after it disconnected.
+    last_tracker: Option<[u8; 6]>,
     device_revision: u64,
     config_revision: u64,
     applied_imu_config: ImuConfig,
@@ -110,6 +112,7 @@ impl ConfigWindow {
             operation: None,
             task: None,
             device: None,
+            last_tracker: None,
             device_revision: 0,
             config_revision: 0,
             applied_imu_config: ImuConfig::default(),
@@ -318,7 +321,7 @@ impl ConfigWindow {
                 self.operation = None;
                 match result {
                     OperationResult::Connected { device, settings } => {
-                        self.install(*settings);
+                        self.install_tracker(*settings);
                         self.set_device(Some(device));
                         if let Some(control) = &self.image_control {
                             control.recovered();
@@ -389,6 +392,14 @@ impl ConfigWindow {
     fn set_device(&mut self, device: Option<VmDevice>) -> Option<VmDevice> {
         self.device_revision += 1;
         std::mem::replace(&mut self.device, device)
+    }
+
+    /// Installs the settings of a tracker that just connected.
+    fn install_tracker(&mut self, settings: LoadedSettings) {
+        let tracker = settings.general.device_uuid;
+        self.install(settings);
+        let same_as_before = self.last_tracker.replace(tracker) == Some(tracker);
+        self.runner.lock().on_tracker_connected(same_as_before);
     }
 
     fn install(&mut self, settings: LoadedSettings) {
@@ -1975,6 +1986,29 @@ mod tests {
         assert_eq!(window.general.impact_threshold, 17);
         assert_eq!(window.applied_imu_config().report_hz, 200);
         assert_eq!(window.runner.lock().general_config.impact_threshold, 17);
+    }
+
+    #[test]
+    fn another_tracker_starts_without_the_last_ones_zero_and_realignment() {
+        let (mut window, _runtime) = window();
+        let connect = |window: &mut ConfigWindow, tracker: u8| {
+            let mut settings = settings(17, 200);
+            settings.general.device_uuid = [tracker; 6];
+            window.install_tracker(settings);
+            let runner = window.runner.lock();
+            (runner.state.fv_zero_offset, runner.wfnf_realign)
+        };
+        let zero = nalgebra::Isometry3::rotation(nalgebra::Vector3::new(0.1, 0.2, 0.0));
+        let none = nalgebra::Isometry3::identity();
+        connect(&mut window, 1);
+        for (tracker, kept) in [(1, zero), (2, none), (1, none)] {
+            let mut runner = window.runner.lock();
+            runner.state.fv_zero_offset = zero;
+            runner.wfnf_realign = false;
+            drop(runner);
+            // The stored settings replaced the realigned ones, also for the same tracker.
+            assert_eq!(connect(&mut window, tracker), (kept, true), "{tracker}");
+        }
     }
 
     #[test]
