@@ -159,7 +159,7 @@ struct UsbDeviceManager {
     logged_device_ids: Vec<nusb::DeviceId>,
     /// Bonded units reached through the system Bluetooth adapter.
     #[cfg(target_os = "linux")]
-    system_bluetooth: system_bluetooth::SystemBluetoothUnits,
+    system_bluetooth: system_bluetooth::SystemBluetooth,
     #[cfg(feature = "sim")]
     simulated: Option<SimulatedDevices>,
     /// False leaves the physical USB bus alone.
@@ -201,17 +201,21 @@ fn simulated_changed<T>(
 
 impl UsbDeviceManager {
     fn new(context: DeviceTaskContext) -> Self {
+        let device_handles = DeviceHandles::default();
         Self {
+            #[cfg(target_os = "linux")]
+            system_bluetooth: system_bluetooth::SystemBluetooth::spawn(
+                context.clone(),
+                Arc::clone(&device_handles),
+            ),
             context,
-            device_handles: Arc::new(Mutex::new(HashMap::new())),
+            device_handles,
             hubs: Vec::new(),
             probes: Probes::new(),
             direct_usb_id_to_uuid: HashMap::new(),
             last_uuid_by_pid: HashMap::new(),
             dfu_devices: HashMap::new(),
             logged_device_ids: Vec::new(),
-            #[cfg(target_os = "linux")]
-            system_bluetooth: system_bluetooth::SystemBluetoothUnits::default(),
             #[cfg(feature = "sim")]
             simulated: None,
             #[cfg(feature = "sim")]
@@ -360,7 +364,7 @@ impl UsbDeviceManager {
         // goes before Bluetooth.
         #[cfg(target_os = "linux")]
         if self.scans_hardware() && !found_new {
-            self.scan_system_bluetooth().await;
+            self.system_bluetooth.request_scan();
         }
         #[cfg(not(target_os = "linux"))]
         let _ = found_new;
@@ -872,6 +876,19 @@ mod tests {
         assert!(manager.probes.is_running(&usb_id(&hangs)));
         manager.scan(&[]).await;
         assert!(!manager.probes.is_running(&usb_id(&hangs)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn a_bluetooth_service_that_never_answers_does_not_hold_up_the_scan() {
+        let mut manager = UsbDeviceManager::new(context(mpsc::channel(1).0));
+        manager.system_bluetooth = system_bluetooth::SystemBluetooth::hanging();
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_secs(1), manager.scan(&[]))
+                .await
+                .expect("the scan doesn't wait for Bluetooth");
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]

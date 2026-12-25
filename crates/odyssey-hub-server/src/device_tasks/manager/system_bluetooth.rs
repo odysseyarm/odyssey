@@ -18,7 +18,6 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use super::UsbDeviceManager;
 use crate::device_tasks::connection::{
     Connection, Unserved, classify, firmware_identity, schema_gate, unserved_radio_device,
 };
@@ -41,9 +40,55 @@ const RELINK_BACKOFF: Duration = Duration::from_secs(10);
 /// Units listed without a handler, by BLE address. Shared with the link tasks that list them.
 type UnservedUnits = Arc<Mutex<HashMap<DeviceAddress, Device>>>;
 
-/// What the manager remembers between scans.
-#[derive(Default)]
-pub(super) struct SystemBluetoothUnits {
+/// Asks for scans of the system adapter, which run in a task of their own. `BlueZ` can take
+/// seconds to answer, and the USB scan must not wait for it.
+pub(super) struct SystemBluetooth {
+    /// Holds one request, so requests made during a scan lead to one more scan. The task ends
+    /// when this is dropped.
+    requests: mpsc::Sender<()>,
+}
+
+impl SystemBluetooth {
+    /// Nothing is asked of `BlueZ` before the first request.
+    pub(super) fn spawn(context: DeviceTaskContext, device_handles: DeviceHandles) -> Self {
+        let mut units = SystemBluetoothUnits {
+            context,
+            device_handles,
+            bonded: None,
+            links: HashMap::new(),
+            unserved: UnservedUnits::default(),
+        };
+        let (requests, mut requested) = mpsc::channel(1);
+        tokio::spawn(async move {
+            while requested.recv().await.is_some() {
+                units.scan().await;
+            }
+        });
+        Self { requests }
+    }
+
+    /// Its first scan never ends.
+    #[cfg(all(test, feature = "sim"))]
+    pub(super) fn hanging() -> Self {
+        let (requests, mut requested) = mpsc::channel(1);
+        tokio::spawn(async move {
+            requested.recv().await;
+            std::future::pending::<()>().await;
+        });
+        Self { requests }
+    }
+
+    /// Never waits.
+    pub(super) fn request_scan(&self) {
+        // When the channel is full, a scan is already due.
+        let _ = self.requests.try_send(());
+    }
+}
+
+/// What the task remembers between scans.
+struct SystemBluetoothUnits {
+    context: DeviceTaskContext,
+    device_handles: DeviceHandles,
     /// `None` until `BlueZ` answered, and again after it stopped answering.
     bonded: Option<BondedUnits>,
     /// One task per unit that has, or is opening, a link. A unit stays here through its
@@ -54,34 +99,33 @@ pub(super) struct SystemBluetoothUnits {
     unserved: UnservedUnits,
 }
 
-impl UsbDeviceManager {
+impl SystemBluetoothUnits {
     /// Opens a link to every bonded unit that is in reach and has no handler, and lets each
-    /// link's own task register it. Never waits for a link, so the USB scan stays prompt.
-    pub(super) async fn scan_system_bluetooth(&mut self) {
-        let state = &mut self.system_bluetooth;
-        state.links.retain(|_, task| !task.is_finished());
-        if state.bonded.is_none() {
+    /// link's own task register it. Never waits for a link, so one unit can't hold up another.
+    async fn scan(&mut self) {
+        self.links.retain(|_, task| !task.is_finished());
+        if self.bonded.is_none() {
             match BondedUnits::connect().await {
-                Ok(bonded) => state.bonded = Some(bonded),
+                Ok(bonded) => self.bonded = Some(bonded),
                 Err(e) => {
                     debug!("System Bluetooth unavailable: {e}");
                     return;
                 }
             }
         }
-        let Some(bonded) = state.bonded.as_mut() else {
+        let Some(bonded) = self.bonded.as_mut() else {
             return;
         };
         let in_reach = match bonded.in_reach().await {
             Ok(units) => units,
             Err(e) => {
                 debug!("Listing bonded Bluetooth units failed: {e}");
-                state.bonded = None;
+                self.bonded = None;
                 return;
             }
         };
         let departed: Vec<Device> = {
-            let mut unserved = state.unserved.lock();
+            let mut unserved = self.unserved.lock();
             let gone: Vec<DeviceAddress> = unserved
                 .keys()
                 .filter(|address| !in_reach.contains(address))
@@ -95,21 +139,21 @@ impl UsbDeviceManager {
             self.context.send_message(Message::Disconnect(device)).await;
         }
         for address in in_reach {
-            let listed = state.unserved.lock().contains_key(&address);
-            if state.links.contains_key(&address)
+            let listed = self.unserved.lock().contains_key(&address);
+            if self.links.contains_key(&address)
                 || listed
                 || handler_running(&self.device_handles, address).await
             {
                 continue;
             }
             info!("Bonded unit {address:02x?} is in reach of the system adapter");
-            state.links.insert(
+            self.links.insert(
                 address,
                 tokio::spawn(serve_unit(
                     address,
                     self.context.clone(),
                     Arc::clone(&self.device_handles),
-                    Arc::clone(&state.unserved),
+                    Arc::clone(&self.unserved),
                 )),
             );
         }
