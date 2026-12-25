@@ -184,6 +184,13 @@ impl Capture {
     fn solve(&mut self) -> Option<Solved> {
         self.outcome = None;
         self.together = None;
+        // An earlier result left only the picked lights.
+        for (report, good) in self.photos.iter_mut().flatten() {
+            if let Some(good) = good {
+                let lights = good.photo.lights.iter();
+                report.lights = lights.map(|l| [l.center.x, l.center.y]).collect();
+            }
+        }
         let photos = self.good()?.map(|good| good.photo.clone());
         if self.screen.whole_picture && is_cropped(&photos) {
             self.outcome = Some(Outcome::problem(CROPPED));
@@ -216,7 +223,16 @@ impl Capture {
         if markers.contains(&None) {
             return None;
         }
-        self.measure(markers.map(|marker| marker.expect("checked above")))
+        let markers = markers.map(|marker| marker.expect("checked above"));
+        let solved = self.measure(markers);
+        if solved.is_none() {
+            // One of the six may not be a marker, so leave the choice open.
+            self.outcome = Some(Outcome {
+                choose: true,
+                ..self.outcome(Some(WRONG_CHOICE.to_owned()), &markers)
+            });
+        }
+        solved
     }
 
     fn measure(&mut self, markers: [usize; MARKERS]) -> Option<Solved> {
@@ -359,6 +375,7 @@ fn decode(jpeg: &[u8]) -> Result<RgbImage, ImageError> {
 }
 
 const CHOOSE: &str = "Another light near the screen looks like a marker. Choose the six markers.";
+const WRONG_CHOICE: &str = "These six lights don't fit together. Check that each one is a marker. If they all are, take the photos again from closer.";
 const CROPPED: &str = "The TV cuts off the edges of the picture. In its picture settings, turn on Just Scan, Screen Fit or PC mode, then take all three photos again.";
 
 /// Whether the same side of the picture is cut off in enough of the photos.

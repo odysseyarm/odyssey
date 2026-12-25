@@ -23,6 +23,10 @@ impl Phone {
         let _ = stream.read_to_end(&mut answer).await;
         let answer = String::from_utf8_lossy(&answer).into_owned();
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        if head.starts_with("HTTP/1.1 200") {
+            // With `no-referrer`, some browsers send no usable origin with a photo.
+            assert!(head.contains("referrer-policy: same-origin"), "{head}");
+        }
         (head[9..12].parse().unwrap(), body.to_owned())
     }
 
