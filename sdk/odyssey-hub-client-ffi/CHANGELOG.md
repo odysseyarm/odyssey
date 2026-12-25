@@ -5,6 +5,10 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+### Fixed
+
+- `tracking_history_get_closest` returns the right tracking event when a device's clock wraps around to 0, about every 71 minutes. Before, a shot just after that could get an event from seconds earlier. For a shot from an accessory, start from the latest tracking event's timestamp, as the shots guide shows. The accessory's own `0xFFFFFFFF` no longer finds the newest event.
+
 ## 0.1.3 - 2026-12-22
 
 ### Added
