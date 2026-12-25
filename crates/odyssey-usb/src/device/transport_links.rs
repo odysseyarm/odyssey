@@ -10,7 +10,9 @@ use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
 use super::mux_transport::{UnitRoute, register_route, unregister_route};
 use super::transport::{INCOMING_CAPACITY, Incoming, LinkKind, OUTGOING_CAPACITY, Transport};
-use super::usb_bulk_io::{open_bulk_endpoints, spawn_reader, spawn_writer};
+use super::usb_bulk_io::{
+    BulkEndpoints, BulkIn, BulkOut, open_bulk_endpoints, spawn_reader, spawn_writer,
+};
 use crate::Result;
 
 impl Transport {
@@ -20,7 +22,11 @@ impl Transport {
     /// # Errors
     /// Returns the endpoint error when the interface lacks one of the bulk endpoints.
     pub(super) fn usb(iface: &Interface) -> Result<Self> {
-        let endpoints = open_bulk_endpoints(iface)?;
+        Ok(Self::bulk(open_bulk_endpoints(iface)?))
+    }
+
+    /// A unit on opened bulk endpoints. A fault that ends any of the three closes the link.
+    pub(super) fn bulk<I: BulkIn, O: BulkOut>(endpoints: BulkEndpoints<I, O>) -> Self {
         let (writer, writer_rx) = mpsc::channel(OUTGOING_CAPACITY);
         let (incoming_tx, incoming) = mpsc::channel(INCOMING_CAPACITY);
         let cancel = CancellationToken::new();
@@ -42,13 +48,13 @@ impl Transport {
             "usb",
             cancel.clone(),
         );
-        Ok(Self {
+        Self {
             writer,
             incoming,
             cancel,
             kind: LinkKind::Usb,
             limit: UNIT_USB_RX,
-        })
+        }
     }
 
     /// A unit over in-process channels of whole transfers.

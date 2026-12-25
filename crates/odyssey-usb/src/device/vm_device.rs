@@ -424,8 +424,12 @@ impl VmDevice {
         super::session::schema_mismatch(self.hello())
     }
 
-    /// Resolves once the link to the unit has closed: the unit disconnected or the
-    /// transport failed.
+    /// Resolves once the link to the unit has closed: the cable was pulled, a read or write
+    /// failed for good, or the Bluetooth or dongle link ended. Requests then fail with
+    /// [`Error::Closed`] and report streams end.
+    ///
+    /// The link through a dongle stays open when only the unit leaves the dongle. Watch
+    /// [`MuxDevice::receive_snapshot`] for that.
     pub async fn closed(&self) {
         self.core.link.cancelled().await;
     }

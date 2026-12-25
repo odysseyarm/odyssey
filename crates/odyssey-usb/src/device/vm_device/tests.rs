@@ -6,6 +6,8 @@ use odyssey_protocol::{Port, ReadRegisterResponse};
 use super::test_peer::{Peer, hello, link};
 use super::*;
 use crate::device::transport::encode;
+use crate::device::usb_bulk_io::BulkEndpoints;
+use crate::device::usb_bulk_io::test_bus::{FakeOut, fake_in};
 
 /// Plays `peer` through the hello of a fresh simulated link.
 async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
@@ -258,6 +260,58 @@ async fn pending_requests_fail_once_the_link_closes() {
     assert!(matches!(reading.await.unwrap(), Err(Error::Closed)));
     device.closed().await;
     assert!(matches!(device.read_uuid().await, Err(Error::Closed)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn any_failed_usb_endpoint_closes_the_link() {
+    use std::io::ErrorKind;
+
+    let gone = || (Vec::new(), Err(ErrorKind::ConnectionAborted));
+    let fault = || (Vec::new(), Err(ErrorKind::Other));
+    let cases = [
+        ("the device is gone", vec![gone()], vec![gone()], None),
+        (
+            "the control endpoint faults",
+            vec![fault(); 4],
+            vec![],
+            None,
+        ),
+        ("the data endpoint faults", vec![], vec![fault(); 4], None),
+        ("a write fails", vec![], vec![], Some(ErrorKind::Other)),
+    ];
+    for (case, control_faults, data_faults, write_fault) in cases {
+        let (control, control_in) = fake_in();
+        let (data, data_in) = fake_in();
+        let device = VmDevice::start(
+            Transport::bulk(BulkEndpoints {
+                control_in,
+                data_in,
+                out: FakeOut(write_fault),
+            }),
+            false,
+        );
+        let request = tokio::spawn({
+            let device = device.clone();
+            async move { device.read_uuid().await }
+        });
+        for fault in control_faults {
+            control.send(fault).unwrap();
+        }
+        for fault in data_faults {
+            data.send(fault).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(1), device.closed())
+            .await
+            .unwrap_or_else(|_open| panic!("the link stays open when {case}"));
+        assert!(
+            matches!(request.await.unwrap(), Err(Error::Closed)),
+            "{case}"
+        );
+        assert!(
+            matches!(device.read_uuid().await, Err(Error::Closed)),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
