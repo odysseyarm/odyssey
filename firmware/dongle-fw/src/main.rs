@@ -227,6 +227,7 @@ async fn main(mut spawner: Spawner) {
         .support_scan()
         .support_ext_scan()
         .support_central()
+        .support_dle_central()
         .support_ext_central()
         .support_phy_update_central()
         .support_le_2m_phy()

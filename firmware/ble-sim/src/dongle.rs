@@ -342,7 +342,7 @@ async fn connect<'s, C: Controller>(
     let config = ConnectConfig {
         connect_params: RequestedConnParams {
             min_connection_interval: Duration::from_millis(30),
-            max_connection_interval: Duration::from_millis(50),
+            max_connection_interval: Duration::from_millis(30),
             ..Default::default()
         },
         scan_config: ScanConfig {

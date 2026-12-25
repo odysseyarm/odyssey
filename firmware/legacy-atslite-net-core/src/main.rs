@@ -119,6 +119,11 @@ const L2CAP_TXQ: u8 = 6;
 /// Incoming L2CAP buffers per link.
 const L2CAP_RXQ: u8 = 6;
 
+/// The controller needed 11,864 bytes before long packets, measured on Lite1. The rest is room for
+/// what they add, which is not measured. A smaller buffer than required keeps BLE from starting. A
+/// larger one only logs the size that is required.
+const SDC_MEMORY_SIZE: usize = 16 * 1024;
+
 /// L2CAP packet size in bytes.
 const L2CAP_MTU: usize = 251;
 
@@ -131,6 +136,7 @@ fn build_sdc<'d, const N: usize>(
     sdc::Builder::new()?
         .support_adv()
         .support_peripheral()
+        .support_dle_peripheral()
         .support_phy_update_peripheral()
         .support_le_2m_phy()
         .peripheral_count(2)? // the old link may still be up while the next one connects
@@ -244,8 +250,8 @@ async fn main(spawner: Spawner) {
     static RNG_CELL: StaticCell<Rng<'_, Async>> = StaticCell::new();
     let rng = RNG_CELL.init(Rng::new(p.RNG, Irqs));
 
-    static SDC_MEM: StaticCell<sdc::Mem<11864>> = StaticCell::new();
-    let sdc_mem = SDC_MEM.init(sdc::Mem::<11864>::new());
+    static SDC_MEM: StaticCell<sdc::Mem<SDC_MEMORY_SIZE>> = StaticCell::new();
+    let sdc_mem = SDC_MEM.init(sdc::Mem::new());
     static SDC_CELL: StaticCell<sdc::SoftdeviceController<'_>> = StaticCell::new();
     let sdc = SDC_CELL.init(unwrap!(build_sdc(sdc_p, rng, mpsl, sdc_mem)));
 

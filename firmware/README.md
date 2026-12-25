@@ -91,9 +91,12 @@ application core stalls and stops answering USB requests. Those failures still
 need SWD debugging where probe access is available.
 
 The Lite1 and legacy ATS Lite network cores configure two peripheral links with
-six 251-byte TX buffers and six RX buffers per link. The controller requires
-11,864 bytes of static memory with this configuration, measured on Lite1.
-A smaller allocation returns `EINVAL` before BLE starts. USB startup can still complete.
+six 251-byte TX buffers and six RX buffers per link, and long packets (data
+length extension). The controller required 11,864 bytes of static memory with
+this configuration before long packets, measured on Lite1. The allocation is
+16 KiB, because the need with long packets is not measured. The controller logs
+it at startup. A smaller allocation than required returns `EINVAL` before BLE
+starts. USB startup can still complete.
 
 The shared ATS settings worker retries a failed write after garbage collection before
 it reports a completed flush.

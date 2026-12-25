@@ -50,6 +50,23 @@ pub(crate) fn update_device_name(addr: [u8; 6], name: Name) {
 // Wakes the central loop early, when a bond or the pairing changes what it connects to.
 pub(crate) static RESTART_CENTRAL: Signal<ThreadModeRawMutex, ()> = Signal::new();
 
+/// How often the dongle and its tracker talk, in microseconds.
+pub(crate) const TRACKER_INTERVAL: u64 = 7_500;
+
+/// How often the dongle and an accessory talk, in microseconds. A multiple of
+/// [`TRACKER_INTERVAL`], so their turns keep their distance instead of drifting into each other.
+pub(crate) const ACCESSORY_INTERVAL: u64 = 30_000;
+
+/// The time that each connection gets for certain when it is due, in microseconds.
+pub(crate) const TURN: u32 = 2_500;
+
+// The longest packet takes 1,064 us on the 2M PHY, and 150 us pass after each one. A turn has room
+// for one from each side.
+const _: () = assert!(TURN >= 2 * (1_064 + 150));
+// The tracker and two accessories fit in one interval of the tracker.
+const _: () = assert!(3 * TURN as u64 <= TRACKER_INTERVAL);
+const _: () = assert!(ACCESSORY_INTERVAL.is_multiple_of(TRACKER_INTERVAL));
+
 /// Shared by the background scan and every task that connects.
 pub(crate) static RADIO: Radio<ThreadModeRawMutex> = Radio::new();
 

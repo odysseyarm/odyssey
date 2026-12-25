@@ -19,7 +19,7 @@ use trouble_host::prelude::{
 
 use super::central::{
     ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues,
-    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA, RADIO,
+    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA, RADIO, TRACKER_INTERVAL,
 };
 use super::security::{BOND_COMMANDS, BondCommand};
 use super::task_slots::{self, TaskSlot};
@@ -30,6 +30,10 @@ use crate::storage::BondData;
 /// connect, whatever ended it. A device that keeps failing pairing or
 /// encryption is retried at this pace, never in a tight loop.
 const RETRY_BACKOFF: core::time::Duration = core::time::Duration::from_secs(5);
+
+/// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
+const LINK_PAYLOAD: u16 = 251;
+const LINK_PAYLOAD_MICROS: u16 = 2_120;
 
 /// How long a tracker may take to pair or encrypt, once it is its turn.
 const SECURITY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -157,8 +161,8 @@ impl Device {
 
         let config = ConnectConfig {
             connect_params: RequestedConnParams {
-                min_connection_interval: Duration::from_micros(7500),
-                max_connection_interval: Duration::from_micros(7500),
+                min_connection_interval: Duration::from_micros(TRACKER_INTERVAL),
+                max_connection_interval: Duration::from_micros(TRACKER_INTERVAL),
                 max_latency: 0,
                 min_event_length: Duration::from_micros(0),
                 max_event_length: Duration::from_micros(0),
@@ -245,21 +249,28 @@ impl Device {
             },
         }
 
+        // The tracker asks the same for its side. Without it, a link carries 27 bytes a packet.
+        if let Err(e) = conn
+            .update_data_length(stack, LINK_PAYLOAD, LINK_PAYLOAD_MICROS)
+            .await
+        {
+            warn!("Long packets refused: {:?}", defmt::Debug2Format(&e));
+        }
+
         // The largest SDU the relay forwards, so a unit's stack refuses a longer one instead of
         // the dongle dropping it.
         const L2CAP_SDU: u16 = MAX_RELAYED_TRANSFER as u16;
-        const L2CAP_MTU: u16 = 251;
 
         let l2cap_control_config = L2capChannelConfig {
             mtu: Some(L2CAP_SDU),
-            mps: Some(L2CAP_MTU - 4),
+            mps: Some(LINK_PAYLOAD - 4),
             flow_policy: CreditFlowPolicy::Every(4),
             initial_credits: Some(16),
         };
 
         let l2cap_data_config = L2capChannelConfig {
             mtu: Some(L2CAP_SDU),
-            mps: Some(L2CAP_MTU - 4),
+            mps: Some(LINK_PAYLOAD - 4),
             flow_policy: CreditFlowPolicy::Every(4),
             initial_credits: Some(16),
         };
@@ -458,6 +469,13 @@ async fn run_connection(
                 }
                 trouble_host::prelude::ConnectionEvent::PhyUpdated { tx_phy, rx_phy } => {
                     info!("PHY updated tx={:?} rx={:?}", tx_phy, rx_phy);
+                }
+                trouble_host::prelude::ConnectionEvent::DataLengthUpdated {
+                    max_tx_octets,
+                    max_rx_octets,
+                    ..
+                } => {
+                    info!("Packets of tx={} rx={} bytes", max_tx_octets, max_rx_octets);
                 }
                 trouble_host::prelude::ConnectionEvent::PairingComplete {
                     security_level,
