@@ -227,6 +227,10 @@ class SelectionTests(unittest.TestCase):
     def test_samples_run_the_suite_that_builds_them(self) -> None:
         self.assertEqual(select("sdk/odyssey-hub-client-ffi/samples/a.c"), {"ffi"})
 
+    def test_the_quickstart_runs_the_suite_that_runs_its_program(self) -> None:
+        self.assertEqual(select("docs/sdk/quickstart.md"), {"uniffi"})
+        self.assertEqual(select("docs/sdk/shots.md"), set())
+
     def test_a_manifest_with_a_byte_order_mark_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "Cargo.toml").write_bytes(b"\xef\xbb\xbf[workspace]\n")

@@ -217,7 +217,11 @@ def build_rules(
 
     ffi, uniffi = sdk("odyssey-hub-client-ffi"), sdk("odyssey-hub-client-uniffi")
     ffi.paths += [f"{workflow}ffi-build.yml", f"{workflow}ffi-ci.yml"]
-    uniffi.paths += [f"{workflow}uniffi-build.yml", f"{workflow}uniffi-ci.yml"]
+    uniffi.paths += [
+        f"{workflow}uniffi-build.yml",
+        f"{workflow}uniffi-ci.yml",
+        "docs/sdk/quickstart.md",
+    ]
 
     def cargo_file(path: str) -> bool:
         return posixpath.basename(path) in ("Cargo.toml", "Cargo.lock")
@@ -327,7 +331,8 @@ def affected(changed: list[str], rules: dict[str, Rule]) -> dict[str, str | None
     for suite, rule in rules.items():
         result[suite] = None
         for path in changed:
-            if prose(path):
+            # A rule that lists a document by name tests the programs in it.
+            if prose(path) and path not in rule.paths:
                 continue
             if any(inside(path, skipped) for skipped in rule.skip):
                 continue

@@ -445,18 +445,28 @@ let
         touch $out
       '';
 
-  # `pip install <wheel>; import ohc_uniffi` for the wheel this builder can run.
+  # Installs the wheel this builder can run, then type-checks and runs the Python sample and the
+  # quickstart program with it. mypy.ini has no ohc_uniffi types, so python-types can't.
   wheelImport =
     name: wheel:
     pkgs.runCommand name
       {
-        nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pip ])) ];
+        nativeBuildInputs = [
+          (pkgs.python3.withPackages (ps: [
+            ps.mypy
+            ps.pip
+          ]))
+        ];
         LD_LIBRARY_PATH = lib.optionalString stdenv.hostPlatform.isLinux "${stdenv.cc.cc.lib}/lib";
       }
       ''
         export HOME=$TMPDIR
         pip install --no-index --no-deps --target "$TMPDIR/site" ${wheel}/dist/*.whl
-        PYTHONPATH="$TMPDIR/site" python -c "import ohc_uniffi"
+        export PYTHONPATH="$TMPDIR/site"
+        python -c "import ohc_uniffi"
+        samples=${../sdk/odyssey-hub-client-uniffi/samples/py}
+        MYPYPATH="$TMPDIR/site" mypy --follow-imports=silent "$samples/odyhubclient/main.py"
+        python "$samples/test_samples.py" ${../docs/sdk/quickstart.md}
         touch $out
       '';
   nativeWheel =
