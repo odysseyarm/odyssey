@@ -33,6 +33,9 @@ pub(crate) enum DeviceCommands {
         addr: String,
     },
     /// Calibrate accelerometer
+    ///
+    /// Older builds saved files that correct in the wrong direction, and nothing in such a file
+    /// shows it. If you don't know which build made a file, calibrate again.
     AccelCalib {
         /// Number of samples per orientation
         #[arg(short, default_value_t = 400)]
