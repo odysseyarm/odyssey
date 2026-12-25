@@ -3,10 +3,12 @@
 use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, OnMonitor, WindowMode};
 
+use crate::dungeon::{Run, Site};
 use crate::players::{Hub, Shooter, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
+use crate::shotgun::{self, Clays, Load};
 use crate::sound::Sound;
 use crate::trace::{Frame, Supported};
 use crate::ui::{self, Focus, Popup, Press};
@@ -22,6 +24,11 @@ pub(crate) enum Screen {
     Settings,
     Playing,
     Range,
+    /// Asks which shells the shotgun game uses.
+    Loads,
+    Shotgun,
+    /// A run through the dungeon or the sewer.
+    Dungeon,
     Results,
     /// Asks before quitting, because a stray shot can hit the button.
     Quit,
@@ -33,6 +40,9 @@ pub(crate) enum Screen {
 pub(crate) enum Action {
     Open(Screen),
     Play(Mode),
+    Explore(Site),
+    Shotgun(Load),
+    Clays,
     Step(Setting, bool),
     /// Handled in `range`.
     Range(range::Command),
@@ -73,7 +83,9 @@ fn leave_with_escape(
     }
     match screen.get() {
         Screen::Title => {}
-        Screen::Range => next.set(Screen::Games),
+        Screen::Range | Screen::Dungeon | Screen::Loads | Screen::Shotgun => {
+            next.set(Screen::Games);
+        }
         _ => next.set(Screen::Title),
     }
 }
@@ -122,8 +134,31 @@ fn act(
                 let seed = time.elapsed().subsec_nanos();
                 let mut round = Round::new(seed, rules(&hub, &settings, *supported));
                 round.mode = mode;
+                clear_games(&mut commands);
                 commands.insert_resource(round);
                 next.set(Screen::Playing);
+            }
+            Action::Shotgun(load) => {
+                focus.0 = None;
+                let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
+                commands.insert_resource(shotgun::Round::new(load, seed));
+                next.set(Screen::Shotgun);
+            }
+            Action::Clays => {
+                focus.0 = None;
+                let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
+                commands.insert_resource(Clays::new(seed));
+                next.set(Screen::Shotgun);
+            }
+            Action::Explore(site) => {
+                focus.0 = None;
+                let players = hub.present(&settings).len();
+                let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
+                commands.insert_resource(Run::new(site, seed, players));
+                next.set(Screen::Dungeon);
             }
             Action::Step(setting, up) => {
                 if let Some(changed) = settings.stepped(setting, up) {
@@ -146,6 +181,14 @@ fn act(
             }
         }
     }
+}
+
+/// Removes the last game, whose results would show instead of the next one's.
+fn clear_games(commands: &mut Commands) {
+    commands.remove_resource::<Round>();
+    commands.remove_resource::<Run>();
+    commands.remove_resource::<shotgun::Round>();
+    commands.remove_resource::<Clays>();
 }
 
 fn rules(hub: &Hub, settings: &Settings, supported: Supported) -> Rules {
@@ -194,7 +237,7 @@ fn play(
         let glass = glass_point(shot.aim, aspect);
         let (path, results) = round.shoot(shot.shooter, eye.position, glass);
         sounds.write(Sound::Shot);
-        scene::spawn_tracer(
+        scene::spawn_tracers(
             &mut commands,
             &kit,
             &mut materials,
@@ -204,7 +247,7 @@ fn play(
                 color,
                 range: None,
             },
-            &scene::above_water(&path),
+            &[scene::above_water(&path)],
         );
         for splash in &path.splashes {
             frame.splash(*splash, 0.5);
@@ -217,7 +260,10 @@ fn play(
                 }
                 Event::Marked { ring, .. } => {
                     commands.spawn(Popup::bundle(shot.aim, *ring, 0, color));
-                    commands.spawn(ui::mark(shot.aim, round.number(shot.shooter), color));
+                    commands.spawn((
+                        DespawnOnExit(Screen::Playing),
+                        ui::mark(shot.aim, round.number(shot.shooter), color),
+                    ));
                 }
                 Event::WrongPlate { by } => {
                     commands.spawn(Popup::note(shot.aim, "Not your plate".into(), color));

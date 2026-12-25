@@ -12,8 +12,8 @@ use crate::plates::Sight;
 use crate::range::Range;
 use crate::rules::{DESIGN_EYE, Mode, Round};
 use crate::settings::Settings;
-use crate::window::{Eye, WIDTH, within_lagoon};
-use crate::{Arguments, theme};
+use crate::window::{Eye, WIDTH, within_lagoon, within_room};
+use crate::{Arguments, shotgun, theme};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.
 const AIM_TIMEOUT: f32 = 0.5;
@@ -112,6 +112,18 @@ pub(crate) struct Shot {
     pub(crate) aim: Vec2,
     /// Start of its tracer in world units, if the gun's position is known.
     pub(crate) from: Option<Vec3>,
+    /// Seconds from the trigger break until the report of it. A moving target has moved since.
+    pub(crate) ago: f32,
+}
+
+/// Longest delay between a shot and its report that is believed, in seconds.
+pub(crate) const LATEST: f32 = 0.3;
+
+/// Seconds between two times of a device clock, which counts microseconds and wraps.
+fn seconds_since(fired: u32, now: u32) -> f32 {
+    // The nearest tracking to a shot can be newer than the shot.
+    let micros = now.wrapping_sub(fired).cast_signed().max(0);
+    (micros as f32 / 1e6).min(LATEST)
 }
 
 #[derive(Debug, Clone)]
@@ -296,13 +308,18 @@ impl Hub {
         if !self.on_screen(aimed) {
             return None;
         }
+        let mut ago = 0.0;
         if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
             tracker.shots += 1;
+            // Some reports carry no time.
+            let latest = tracker.latest.filter(|now| now.timestamp != 0);
+            ago = latest.map_or(0.0, |now| seconds_since(aimed.timestamp, now.timestamp));
         }
         Some(Shot {
             shooter: Shooter::Tracker(uuid),
             aim: Vec2::new(aimed.aimpoint.x, aimed.aimpoint.y),
             from: self.glass.map(|glass| glass.tracer_start(aimed)),
+            ago,
         })
     }
 
@@ -477,6 +494,14 @@ pub(crate) fn aims(hub: &Hub, mouse: &Mouse, mouse_plays: bool) -> Vec<(Shooter,
     aims
 }
 
+/// The current aims of the people who play now.
+pub(crate) fn playing_aims(hub: &Hub, mouse: &Mouse, settings: &Settings) -> Vec<(Shooter, Vec2)> {
+    let mouse_plays = hub.mouse_plays(settings);
+    let mut aims = aims(hub, mouse, mouse_plays);
+    aims.retain(|(shooter, _)| *shooter != Shooter::Mouse || mouse_plays);
+    aims
+}
+
 pub(crate) struct PlayersPlugin;
 
 impl Plugin for PlayersPlugin {
@@ -595,6 +620,7 @@ fn read_mouse(
             shooter: Shooter::Mouse,
             aim,
             from: None,
+            ago: 0.0,
         });
     }
 }
@@ -607,20 +633,38 @@ fn move_eye(
     screen: Res<State<Screen>>,
     round: Option<Res<Round>>,
     range: Res<Range>,
+    window: Single<&Window>,
     mut eye: ResMut<Eye>,
 ) {
     let held = |key| f32::from(u8::from(keys.pressed(key)));
     let lean = held(KeyCode::KeyD) - held(KeyCode::KeyA);
     let steady = round.is_some_and(|round| round.mode == Mode::Steady);
     let ((wanted, slack), unit) = match *screen.get() {
-        Screen::Range => {
-            let glass = hub.glass.filter(|_| range.true_size);
+        Screen::Shotgun if hub.glass.zip(hub.standing()).is_none() => {
+            ((Some(shotgun::EYE), 0.0), RANGE_UNIT)
+        }
+        shown @ (Screen::Range | Screen::Shotgun) => {
+            let mut settings = settings.clone();
+            let mut true_size = range.true_size;
+            if shown == Screen::Shotgun {
+                // A target far away would leave a small screen when the player is not in front of
+                // its middle.
+                (true_size, settings.window_effect) = (true, 0);
+            }
+            let glass = hub.glass.filter(|_| true_size);
             let unit = glass.map_or(RANGE_UNIT, |glass| glass.size.x / WIDTH);
-            (hub.range_eye(&settings, range.true_size, lean), unit)
+            (hub.range_eye(&settings, true_size, lean), unit)
         }
         Screen::Playing if steady => ((Some(DESIGN_EYE), 0.0), 1.0),
-        _ => {
-            let eye = hub.eye(&settings, lean).map(within_lagoon);
+        shown => {
+            let aspect = window.width() / window.height().max(1.0);
+            let eye = hub.eye(&settings, lean).map(|eye| {
+                if shown == Screen::Dungeon {
+                    within_room(eye, aspect.max(0.1))
+                } else {
+                    within_lagoon(eye)
+                }
+            });
             ((eye, hub.slack(&settings)), 1.0)
         }
     };
@@ -760,6 +804,19 @@ mod tests {
         hub.track([2; 6], ours);
         assert!(hub.trackers[1].aim().is_some());
         assert_eq!(hub.present(&settings).len(), 2);
+    }
+
+    #[test]
+    fn the_age_of_a_shot_survives_a_clock_that_wraps() {
+        for (fired, now, want) in [
+            (100_000, 130_000, 0.03),
+            (u32::MAX - 9_999, 10_000, 0.02),
+            (130_000, 100_000, 0.0),
+            (0, 5_000_000, LATEST),
+        ] {
+            let ago = seconds_since(fired, now);
+            assert!((ago - want).abs() < 1e-4, "{fired} {now}: {ago}");
+        }
     }
 
     #[test]

@@ -13,9 +13,9 @@ use super::rules::{PAPER, Place};
 use crate::game::Screen;
 
 /// The lagoon stays loaded, so the ranges are drawn on a layer of their own.
-pub(super) const LAYER: usize = 1;
+pub(crate) const LAYER: usize = 1;
 /// The floor, below the center of the screen.
-pub(super) const FLOOR: f32 = -1.35;
+pub(crate) const FLOOR: f32 = -1.35;
 const NIGHT: f32 = 0.025;
 const SUN: Color = Color::srgb(1.0, 0.95, 0.87);
 const MOON: Color = Color::srgb(0.42, 0.58, 1.0);
@@ -55,11 +55,19 @@ pub(super) struct Plate(pub(super) usize);
 
 /// A light, with the brightness it has by day.
 #[derive(Component)]
-pub(super) struct Lit(f32);
+pub(crate) struct Lit(f32);
+
+/// The scene to build: a range with its targets, or the open field behind the outdoor one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Grounds {
+    Range(Place),
+    /// Flat far enough for long shots, with no targets and no berm.
+    Field,
+}
 
 /// Materials that change while the range is used.
 #[derive(Resource)]
-pub(super) struct Look {
+pub(crate) struct Look {
     pub(super) steel: Handle<StandardMaterial>,
     pub(super) enemy: Handle<StandardMaterial>,
     pub(super) friendly: Handle<StandardMaterial>,
@@ -97,6 +105,8 @@ pub(super) const fn steel_spots(place: Place) -> &'static [(f32, f32)] {
 }
 
 struct Builder<'a, 'w, 's> {
+    /// The screen the scene is left with.
+    screen: Screen,
     commands: &'a mut Commands<'w, 's>,
     meshes: &'a mut Assets<Mesh>,
     materials: &'a mut Assets<StandardMaterial>,
@@ -119,7 +129,7 @@ impl Builder<'_, '_, '_> {
         self.commands.spawn((
             Built,
             Solid,
-            DespawnOnExit(Screen::Range),
+            DespawnOnExit(self.screen),
             RenderLayers::layer(LAYER),
             Mesh3d(mesh),
             MeshMaterial3d(skin.clone()),
@@ -137,7 +147,7 @@ impl Builder<'_, '_, '_> {
         self.commands
             .spawn((
                 Built,
-                DespawnOnExit(Screen::Range),
+                DespawnOnExit(self.screen),
                 RenderLayers::layer(LAYER),
                 at,
                 Visibility::default(),
@@ -149,10 +159,10 @@ impl Builder<'_, '_, '_> {
         self.materials.add(material)
     }
 
-    fn photographed(&mut self, color: &[u8], normal: &[u8], tint: Color) -> StandardMaterial {
+    fn photographed(&mut self, [color, normal]: [Image; 2], tint: Color) -> StandardMaterial {
         StandardMaterial {
-            base_color_texture: Some(self.images.add(paint::photograph(color, true))),
-            normal_map_texture: Some(self.images.add(paint::photograph(normal, false))),
+            base_color_texture: Some(self.images.add(color)),
+            normal_map_texture: Some(self.images.add(normal)),
             ..matte(tint)
         }
     }
@@ -274,21 +284,28 @@ fn rolling(x: f32, z: f32) -> f32 {
 }
 
 /// Height of the outdoor ground. The range is flat, with a berm behind the targets and lower ones
-/// at the sides, and hills beyond.
-fn ground(x: f32, z: f32) -> f32 {
+/// at the sides, and hills beyond. The field has no berms, and its hills start farther away.
+fn ground(x: f32, z: f32, field: bool) -> f32 {
     let away = -z;
     let back = smooth(25.5, 31.0, away) * (1.0 - 0.8 * smooth(33.0, 46.0, away)) * 4.6;
     let side = smooth(17.0, 21.5, x.abs()) * (1.0 - 0.7 * smooth(23.0, 34.0, x.abs())) * 2.6;
-    let far = smooth(38.0, 190.0, x.hypot(z));
-    let hills = far * (15.0 + 13.0 * rolling(x, z));
-    let bumps = 0.02 * (x * 2.1).sin() * (z * 1.7).cos()
-        + 0.3 * smooth(17.0, 30.0, x.abs().max(away)) * rolling(x * 9.0, z * 9.0);
-    FLOOR + back.max(side) + hills + bumps
+    let berms = if field { 0.0 } else { back.max(side) };
+    let (near, far) = if field { (170.0, 320.0) } else { (38.0, 190.0) };
+    let hills = smooth(near, far, x.hypot(z)) * (15.0 + 13.0 * rolling(x, z));
+    // Higher bumps in the field would hide the clays that roll on it.
+    let rough = if field {
+        0.0
+    } else {
+        0.3 * smooth(17.0, 30.0, x.abs().max(away)) * rolling(x * 9.0, z * 9.0)
+    };
+    let bumps = 0.02 * (x * 2.1).sin() * (z * 1.7).cos() + rough;
+    FLOOR + berms + hills + bumps
 }
 
 /// A sheet that follows the ground, raised by `lift`. `at` maps a grid from -1 to 1 to a place on
 /// the ground, and `cover` gives a tint there.
 fn terrain(
+    field: bool,
     cells: u32,
     lift: impl Fn(Vec2) -> f32,
     at: impl Fn(Vec2) -> Vec2,
@@ -302,7 +319,7 @@ fn terrain(
         for column in 0..=cells {
             let grid = Vec2::new(column as f32, row as f32) / cells as f32 * 2.0 - 1.0;
             let spot = at(grid);
-            let height = |x: f32, z: f32| ground(spot.x + x, spot.y + z);
+            let height = |x: f32, z: f32| ground(spot.x + x, spot.y + z, field);
             positions.push([spot.x, height(0.0, 0.0) + lift(spot), spot.y]);
             let slope = Vec3::new(
                 height(-0.2, 0.0) - height(0.2, 0.0),
@@ -371,13 +388,13 @@ fn scatter(index: u32, lane: u32) -> f32 {
     (hash >> 8) as f32 / 16_777_216.0
 }
 
-pub(super) fn build(
-    place: Place,
+pub(crate) fn build(
+    grounds: Grounds,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
-) {
+) -> Look {
     let painted = |color: Color| StandardMaterial {
         metallic: 0.35,
         perceptual_roughness: 0.42,
@@ -397,31 +414,103 @@ pub(super) fn build(
         sky: None,
     };
     let mut builder = Builder {
+        screen: match grounds {
+            Grounds::Range(_) => Screen::Range,
+            Grounds::Field => Screen::Shotgun,
+        },
         block: meshes.add(Cuboid::from_length(1.0)),
         commands,
         meshes,
         materials,
         images,
     };
-    let sheet = StandardMaterial {
-        base_color_texture: Some(builder.images.add(paint::paper())),
-        ..matte(Color::WHITE)
-    };
-    let sheet = builder.skin(sheet);
-    match place {
-        Place::Outdoor => outdoor(&mut builder, &sheet, &mut look),
-        Place::Indoor => indoor(&mut builder, &sheet, &mut look),
+    match grounds {
+        Grounds::Field => outdoor(&mut builder, None, &mut look),
+        Grounds::Range(place) => {
+            let sheet = StandardMaterial {
+                base_color_texture: Some(builder.images.add(paint::paper())),
+                ..matte(Color::WHITE)
+            };
+            let sheet = builder.skin(sheet);
+            match place {
+                Place::Outdoor => outdoor(&mut builder, Some(&sheet), &mut look),
+                Place::Indoor => indoor(&mut builder, &sheet, &mut look),
+            }
+            builder.steel(place, &look);
+        }
     }
-    builder.steel(place, &look);
-    commands.insert_resource(look);
+    look
 }
 
-fn outdoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
-    let (sky, sun) = paint::sky(SUN_HEADING);
+/// The outdoor range, or without a `sheet` for its paper, the open field.
+fn outdoor(b: &mut Builder, sheet: Option<&Skin>, look: &mut Look) {
+    let field = sheet.is_none();
+    // Fine cells near the player, coarse ones in the distance.
+    let spread = |v: f32| v * 34.0 + v.powi(3) * 330.0;
+    // The worn lane in front of the player, and the face of the berm that catches bullets.
+    let worn = |spot: Vec2| {
+        let ragged = 1.1 * rolling(spot.x * 11.0, spot.y * 11.0);
+        let lane = 1.0 - smooth(3.2, 5.0, spot.x.abs() + ragged);
+        let away = -spot.y;
+        let face = smooth(24.6, 26.4, away + ragged) * (1.0 - smooth(29.6, 31.2, away + ragged));
+        let face = face * (1.0 - smooth(13.0, 16.5, spot.x.abs() + ragged));
+        let face = if field { 0.0 } else { face };
+        [1.0, 1.0, 1.0, lane.max(face).min(1.0)]
+    };
+    // One after another, these would hold up the game for half a second.
+    let ((sky, sun), grass, dirt, meadow, patch) = std::thread::scope(|scope| {
+        let meadow = scope.spawn(|| {
+            terrain(
+                field,
+                300,
+                |_| 0.0,
+                |grid| Vec2::new(spread(grid.x), spread(grid.y)),
+                |spot| {
+                    let shade = 0.86 + 0.16 * rolling(spot.x * 2.3, spot.y * 2.3);
+                    [shade, shade, shade * 0.94, 1.0]
+                },
+            )
+        });
+        let patch = scope.spawn(|| {
+            terrain(
+                field,
+                150,
+                // The coarse field cuts the corners of the berm, so the patch needs more room there.
+                |spot| {
+                    let berm = if field {
+                        0.0
+                    } else {
+                        smooth(23.5, 27.0, -spot.y)
+                    };
+                    0.012 + 0.3 * berm
+                },
+                |grid| Vec2::new(grid.x * 17.5, -13.5 + grid.y * 18.5),
+                worn,
+            )
+        });
+        let read = |jpeg: &'static [u8], color| scope.spawn(move || paint::photograph(jpeg, color));
+        let grass = [
+            read(include_bytes!("../../assets/grass.jpg"), true),
+            read(include_bytes!("../../assets/grass_normal.jpg"), false),
+        ];
+        let dirt = [
+            read(include_bytes!("../../assets/dirt.jpg"), true),
+            read(include_bytes!("../../assets/dirt_normal.jpg"), false),
+        ];
+        let done = |photo: std::thread::ScopedJoinHandle<Image>| {
+            photo
+                .join()
+                .expect("the photographs are built into the game")
+        };
+        let sky = paint::sky(SUN_HEADING);
+        let [meadow, patch] =
+            [meadow, patch].map(|mesh| mesh.join().expect("the ground is plain math"));
+        (sky, grass.map(done), dirt.map(done), meadow, patch)
+    });
     look.sky = Some(b.images.add(sky));
     b.commands.spawn((
         Built,
-        DespawnOnExit(Screen::Range),
+        DespawnOnExit(b.screen),
         RenderLayers::layer(LAYER),
         DirectionalLight {
             illuminance: 9_500.0,
@@ -439,51 +528,16 @@ fn outdoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
         Transform::from_translation(sun).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    let grass = b.photographed(
-        include_bytes!("../../assets/grass.jpg"),
-        include_bytes!("../../assets/grass_normal.jpg"),
-        Color::srgb(0.86, 0.95, 0.72),
-    );
+    let grass = b.photographed(grass, Color::srgb(0.86, 0.95, 0.72));
     let grass = b.skin(grass);
-    // Fine cells near the player, coarse ones in the distance.
-    let spread = |v: f32| v * 34.0 + v.powi(3) * 330.0;
-    let field = terrain(
-        300,
-        |_| 0.0,
-        |grid| Vec2::new(spread(grid.x), spread(grid.y)),
-        |spot| {
-            let shade = 0.86 + 0.16 * rolling(spot.x * 2.3, spot.y * 2.3);
-            [shade, shade, shade * 0.94, 1.0]
-        },
-    );
-    let field = b.meshes.add(field);
-    b.part(field, &grass, Transform::default());
+    let meadow = b.meshes.add(meadow);
+    b.part(meadow, &grass, Transform::default());
 
-    let dirt = b.photographed(
-        include_bytes!("../../assets/dirt.jpg"),
-        include_bytes!("../../assets/dirt_normal.jpg"),
-        Color::srgb(1.0, 0.93, 0.82),
-    );
+    let dirt = b.photographed(dirt, Color::srgb(1.0, 0.93, 0.82));
     let dirt = b.skin(StandardMaterial {
         alpha_mode: AlphaMode::Blend,
         ..dirt
     });
-    // The worn lane in front of the player, and the face of the berm that catches bullets.
-    let worn = |spot: Vec2| {
-        let ragged = 1.1 * rolling(spot.x * 11.0, spot.y * 11.0);
-        let lane = 1.0 - smooth(3.2, 5.0, spot.x.abs() + ragged);
-        let away = -spot.y;
-        let face = smooth(24.6, 26.4, away + ragged) * (1.0 - smooth(29.6, 31.2, away + ragged));
-        let face = face * (1.0 - smooth(13.0, 16.5, spot.x.abs() + ragged));
-        [1.0, 1.0, 1.0, lane.max(face).min(1.0)]
-    };
-    let patch = terrain(
-        150,
-        // The coarse field cuts the corners of the berm, so the patch needs more room there.
-        |spot| 0.012 + 0.3 * smooth(23.5, 27.0, -spot.y),
-        |grid| Vec2::new(grid.x * 17.5, -13.5 + grid.y * 18.5),
-        worn,
-    );
     let patch = b.meshes.add(patch);
     b.part(patch, &dirt, Transform::default())
         .insert(NotShadowCaster);
@@ -503,7 +557,7 @@ fn outdoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
             continue;
         }
         let size = 0.55 + 0.75 * scatter(index, 3);
-        let at = Transform::from_xyz(x, ground(x, z) - 0.01, z)
+        let at = Transform::from_xyz(x, ground(x, z, field) - 0.01, z)
             .with_rotation(Quat::from_rotation_y(scatter(index, 4) * 6.3))
             .with_scale(Vec3::new(size, size, size));
         b.part(blades_mesh.clone(), &blades, at)
@@ -522,10 +576,12 @@ fn outdoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
     let trunk = b.meshes.add(Cylinder::new(0.5, 1.0));
     for index in 0..230 {
         let heading = (scatter(index, 5) - 0.5) * 3.4;
-        let away = 44.0 + 120.0 * scatter(index, 6).powi(2);
+        // The field's trees stand behind its longest shot.
+        let nearest = if field { 180.0 } else { 44.0 };
+        let away = nearest + 120.0 * scatter(index, 6).powi(2);
         let (x, z) = (heading.sin() * away, -heading.cos() * away);
         let tall = 6.0 + 7.0 * scatter(index, 7);
-        let foot = Vec3::new(x, ground(x, z) - 0.3, z);
+        let foot = Vec3::new(x, ground(x, z, field) - 0.3, z);
         b.part(
             trunk.clone(),
             &bark,
@@ -556,7 +612,7 @@ fn outdoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
     for step in 1..=5_u8 {
         for side in [-1.0, 1.0] {
             let z = -f32::from(step) * 4.572;
-            let foot = Vec3::new(side * 6.2, ground(side * 6.2, z), z);
+            let foot = Vec3::new(side * 6.2, ground(side * 6.2, z, field), z);
             b.block(&timber, foot + Vec3::Y * 0.42, Vec3::new(0.1, 0.9, 0.1));
             for mark in 0..step {
                 let up = 0.78 - f32::from(mark) * 0.09;
@@ -564,6 +620,7 @@ fn outdoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
             }
         }
     }
+    let Some(sheet) = sheet else { return };
     for column in -4..=4_i8 {
         for row in 0..2_i8 {
             let stagger = f32::from(row) * 0.6;
@@ -813,7 +870,7 @@ fn indoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
 }
 
 /// Lights the range for day or night. At night only the flashlights are bright.
-pub(super) fn light(
+pub(crate) fn light(
     night: bool,
     place: Place,
     look: &Look,
@@ -877,7 +934,7 @@ mod tests {
     #[test]
     fn steel_targets_stand_on_flat_ground_in_front_of_the_backstop() {
         for (x, away) in steel_spots(Place::Outdoor) {
-            let height = ground(*x, -away) - FLOOR;
+            let height = ground(*x, -away, false) - FLOOR;
             assert!(height.abs() < 0.12, "({x}, {away}): {height}");
         }
         for (x, away) in steel_spots(Place::Indoor) {

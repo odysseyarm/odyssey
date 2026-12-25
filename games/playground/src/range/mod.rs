@@ -8,22 +8,22 @@ mod world;
 
 use std::collections::HashMap;
 
-use bevy::anti_alias::smaa::Smaa;
 use bevy::camera::visibility::RenderLayers;
-use bevy::light::{EnvironmentMapLight, NotShadowCaster, Skybox};
-use bevy::pbr::ScreenSpaceAmbientOcclusion;
+use bevy::light::NotShadowCaster;
 use bevy::picking::mesh_picking::ray_cast::{
     MeshRayCast, MeshRayCastSettings, RayCastVisibility, RayMeshHit,
 };
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
-pub(crate) use rules::{Command, Place, Range, Targets};
+pub(crate) use rules::{Command, INCH, Place, Range, Targets, YARD};
 use rules::{Mark, Steel, SteelRange, group, mark};
-use world::{Built, Hinge, LAYER, Lane, Lit, Look, Only, Plate, Sheet, Solid};
+use world::{Built, Hinge, Lane, Only, Plate, Sheet, Solid};
+pub(crate) use world::{FLOOR, Grounds, LAYER, Lit, Look, build as build_grounds, light};
 
+use crate::flashlight::{self, Flashlights};
 use crate::game::{Action, Screen};
 use crate::hub::{Link, Request, Uuid};
-use crate::players::{Hub, Mouse, Shooter, Shot, Tracker, aims};
+use crate::players::{Hub, Mouse, Shooter, Shot, Tracker, playing_aims};
 use crate::scene::{self, Kit};
 use crate::settings::{Setting, Settings};
 use crate::sound::Sound;
@@ -35,13 +35,6 @@ use crate::window::{Eye, glass_point};
 const FAR: f32 = 120.0;
 /// Seconds to aim at the center after choosing Zero.
 const ZERO_DELAY: f32 = 3.0;
-/// Position of a flashlight from the eye, in meters.
-const FLASHLIGHT_AT: Vec3 = Vec3::new(0.1, -0.15, -0.2);
-const FLASHLIGHT_LUMENS: f32 = 480_000.0;
-/// Up to here a flashlight has its normal brightness. Beyond, it grows with the distance, so that
-/// the backstop stays visible.
-const FLASHLIGHT_FULL: f32 = 3.0;
-
 /// The range that is built, and its light.
 #[derive(Resource, PartialEq, Clone, Copy)]
 struct Shown {
@@ -72,9 +65,6 @@ pub(crate) struct Zeroing(pub(crate) Option<(Uuid, f32)>);
 
 #[derive(Component)]
 struct Hole;
-
-#[derive(Component)]
-struct Flashlight(Shooter);
 
 pub(crate) struct RangePlugin;
 
@@ -111,11 +101,7 @@ fn enter(
     // The ray tracer knows only the lagoon.
     frame.wipe = 0.0;
     hits.0.clear();
-    commands.entity(*camera).insert((
-        RenderLayers::layer(LAYER),
-        ScreenSpaceAmbientOcclusion::default(),
-        Smaa::default(),
-    ));
+    scene::enter_room(&mut commands.entity(*camera), LAYER);
 }
 
 fn leave(
@@ -126,17 +112,7 @@ fn leave(
 ) {
     commands.remove_resource::<Shown>();
     commands.remove_resource::<Look>();
-    commands.entity(*camera).remove::<(
-        RenderLayers,
-        ScreenSpaceAmbientOcclusion,
-        bevy::core_pipeline::prepass::DepthPrepass,
-        bevy::core_pipeline::prepass::NormalPrepass,
-        Smaa,
-        Skybox,
-        GeneratedEnvironmentMapLight,
-        EnvironmentMapLight,
-        DistanceFog,
-    )>();
+    scene::leave_room(&mut commands.entity(*camera));
     *ambient = scene::ambient();
     zeroing.0 = None;
 }
@@ -184,6 +160,7 @@ fn keys(
             shooter,
             aim,
             from: None,
+            ago: 0.0,
         });
     }
 }
@@ -268,13 +245,14 @@ fn build(
     }
     let stands = world::steel_spots(range.place).len();
     *steel = SteelRange::new(time.elapsed().subsec_nanos(), stands);
-    world::build(
-        range.place,
+    let look = build_grounds(
+        Grounds::Range(range.place),
         &mut commands,
         &mut meshes,
         &mut materials,
         &mut images,
     );
+    commands.insert_resource(look);
     commands.remove_resource::<Shown>();
 }
 
@@ -295,7 +273,7 @@ fn relight(
     let Some(look) = look.filter(|_| shown.is_none_or(|shown| *shown != wanted)) else {
         return;
     };
-    world::light(
+    light(
         range.night,
         range.place,
         &look,
@@ -401,7 +379,7 @@ fn raise_steel(
 
 /// Casts a ray from the eye through `aim`. Returns the points on the glass and at the end of the
 /// ray, in meters, and the hit.
-fn look_at(
+pub(crate) fn look_at(
     rays: &mut MeshRayCast,
     eye: &Eye,
     aim: Vec2,
@@ -460,11 +438,7 @@ fn shoot(
         let solid = |entity: Entity| solids.get(entity).is_ok_and(|(plate, ..)| standing(plate));
         let (glass, end, hit) = look_at(&mut rays, &eye, shot.aim, aspect, &solid);
         let color = hub.color(shot.shooter);
-        // Short legs near the glass, where the tracer looks thick, and long ones far away.
-        let path: Vec<Vec3> = [0.0, 0.03, 0.08, 0.2, 0.45, 1.0]
-            .map(|part| glass.lerp(end, part))
-            .to_vec();
-        scene::spawn_tracer(
+        scene::spawn_tracers(
             &mut commands,
             &kit,
             &mut materials,
@@ -474,7 +448,7 @@ fn shoot(
                 color,
                 range: Some((eye.unit, LAYER)),
             },
-            &path,
+            &[scene::straight(glass, end)],
         );
         sounds.write(Sound::Shot);
         let Some((entity, hit)) = hit else { continue };
@@ -548,48 +522,31 @@ fn shine(
     settings: Res<Settings>,
     window: Single<&Window>,
     solids: Query<(), With<Solid>>,
-    mut lights: Query<(Entity, &Flashlight, &mut Transform, &mut SpotLight)>,
+    mut lights: Flashlights,
 ) {
     let mut lit = Vec::new();
     if range.night {
-        lit = aims(&hub, &mouse, hub.mouse_plays(&settings));
-        lit.retain(|(shooter, _)| *shooter != Shooter::Mouse || hub.mouse_plays(&settings));
+        lit = playing_aims(&hub, &mouse, &settings);
     }
     let aspect = window.width() / window.height().max(1.0);
-    let from = eye.in_scene() + FLASHLIGHT_AT;
-    let mut beam = |aim: Vec2| {
-        let solid = |entity: Entity| solids.contains(entity);
-        let (_, end, _) = look_at(&mut rays, &eye, aim, aspect, &solid);
-        let at = Transform::from_translation(from).looking_at(end, Vec3::Y);
-        let far = (from.distance(end) / FLASHLIGHT_FULL).max(1.0);
-        (at, FLASHLIGHT_LUMENS * far)
-    };
-    for (entity, flashlight, mut at, mut light) in &mut lights {
-        let index = lit.iter().position(|(shooter, _)| *shooter == flashlight.0);
-        let Some(index) = index else {
-            commands.entity(entity).despawn();
-            continue;
-        };
-        (*at, light.intensity) = beam(lit.swap_remove(index).1);
-    }
-    for (shooter, aim) in lit {
-        let (at, intensity) = beam(aim);
-        commands.spawn((
-            Flashlight(shooter),
-            DespawnOnExit(Screen::Range),
-            RenderLayers::layer(LAYER),
-            SpotLight {
-                intensity,
-                color: Color::srgb(0.95, 0.97, 1.0),
-                range: 90.0,
-                inner_angle: 0.07,
-                outer_angle: 0.21,
-                shadow_maps_enabled: true,
-                ..default()
-            },
-            at,
-        ));
-    }
+    let solid = |entity: Entity| solids.contains(entity);
+    let ends = lit
+        .into_iter()
+        .map(|(shooter, aim)| {
+            let (_, end, _) = look_at(&mut rays, &eye, aim, aspect, &solid);
+            (shooter, end)
+        })
+        .collect();
+    let eye = eye.in_scene();
+    flashlight::shine(
+        &mut commands,
+        &mut lights,
+        eye,
+        ends,
+        1.0,
+        LAYER,
+        Screen::Range,
+    );
 }
 
 #[cfg(test)]
