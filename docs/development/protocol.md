@@ -47,9 +47,9 @@ channels of each link.
 
 The first seven report tags are `MarkersReport`, `SparseMarkersReport`, `ImuReport`,
 `ImuBatch`, `ImpactReport`, `BatteryReport`, and `LegacyCombinedMarkersReport`,
-in that order. ATS Lite1 and legacy ATS Lite send motion as `ImuBatch`, and ATS
-VM sends it as `ImuReport`. [Motion samples](report-streaming.md#motion-samples)
-describes both.
+in that order. Trackers send motion as `ImuBatch`, which
+[Motion samples](report-streaming.md#motion-samples) describes. `ImuReport` stays
+for recordings from before that.
 
 An ATS Lite1 sends `SpotsReport` (tag 7) only when the host enables
 `Stream::Spots` (stream 4). The report carries the exposure, gain, and up to

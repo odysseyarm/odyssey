@@ -1,36 +1,63 @@
-//! BMI270 IMU of the VM on SPI, with its 39.0625 µs sensor timestamps converted to
-//! microseconds.
+//! BMI270 IMU of the VM on SPI. It takes 800 samples a second, and its FIFO keeps them until the
+//! firmware reads them.
 
 use core::convert::Infallible;
 
 use bmi2::bmi2_async::Bmi2;
 use bmi2::config;
-use bmi2::interface::SpiInterface;
-use bmi2::types::{Burst, Error, IntIoCtrl, IntLatch, IntMapData, MapData, PwrCtrl};
+use bmi2::types::{
+    AccBwp, AccConf, AccRange, Burst, Error, FifoConf, FifoTagIntEnable, GyrBwp, GyrConf, GyrRange,
+    GyrRangeVal, IntIoCtrl, IntLatch, IntMapData, MapData, Odr, OisRange, OutputBehavior,
+    OutputLevel, PerfMode, PwrCtrl,
+};
 use embassy_nrf::Peri;
 use embassy_nrf::gpio::{self, Input, Output, Pin, Pull};
 use embassy_nrf::interrupt::typelevel::Binding;
 use embassy_nrf::mode::Async;
 use embassy_nrf::spim::{self, Spim};
-use embassy_time::Delay;
-use embedded_hal_bus::spi::DeviceError;
+use embassy_time::{Delay, Duration, Timer};
+use embedded_hal_async::spi::{Operation, SpiDevice as _};
+use embedded_hal_bus::spi::{DeviceError, ExclusiveDevice};
 
-type Bmi2Type<const N: usize> = Bmi2<
-    SpiInterface<
-        embedded_hal_bus::spi::ExclusiveDevice<Spim<'static, Async>, Output<'static>, Delay>,
-    >,
-    Delay,
-    N,
->;
+mod fifo;
+
+/// The time between two samples at 800 Hz, the rate closest to the ATS Lite's 1000 Hz.
+const PERIOD_US: u32 = 1_250;
+
+/// How much later a rotation shows in the samples than it would in plain means over each
+/// sample's time. The gyro's filter takes 2.34 ms at 800 Hz (datasheet, table 13). A mean lags by
+/// half a sample, 0.63 ms.
+const LATENCY_US: u32 = 1_700;
+
+/// How long the sensors take to start, 45 ms for the gyro, and their filters to settle.
+const START_UP: Duration = Duration::from_millis(60);
+
+const BUFFERED_SAMPLES: usize = 8;
+
+// Registers.
+const FIFO_LENGTH_0: u8 = 0x24;
+const FIFO_DATA: u8 = 0x26;
+
+type SpiDevice = ExclusiveDevice<Spim<'static, Async>, Output<'static>, Delay>;
+type SpiError = DeviceError<spim::Error, Infallible>;
+
+#[derive(Debug)]
+pub enum ReadError {
+    Spi(SpiError),
+    /// The FIFO holds no whole sample.
+    NoSample,
+}
 
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
-pub struct VmImu<const N: usize> {
-    inner: Bmi2Type<N>,
-    // BMI270 timestamp tracking state
-    last_ts_raw: Option<u32>,
+pub struct VmImu {
+    spi: SpiDevice,
+    buffer: [u8; BUFFERED_SAMPLES * fifo::SAMPLE_FRAME],
+    /// The part of `buffer` that is still to be used.
+    unread: core::ops::Range<usize>,
+    next: Option<fifo::Sample>,
     ts_micros: u32,
 }
 
@@ -42,93 +69,82 @@ pub struct VmImuInterrupt {
     irq: Input<'static, Async>,
 }
 
-impl<const N: usize> legacy_common::platform::Imu for VmImu<N> {
-    type Error = Error<DeviceError<spim::Error, Infallible>>;
+impl VmImu {
+    async fn read_registers(&mut self, first: u8, len: usize) -> Result<(), ReadError> {
+        // The sensor sends one dummy byte before the data.
+        self.spi
+            .transaction(&mut [
+                Operation::Write(&[first | 0x80]),
+                Operation::Read(&mut [0]),
+                Operation::Read(&mut self.buffer[..len]),
+            ])
+            .await
+            .map_err(ReadError::Spi)
+    }
+
+    /// Reads what the FIFO holds, as far as the buffer goes. The rest stays in the FIFO.
+    async fn read_fifo(&mut self) -> Result<(), ReadError> {
+        self.unread = 0..0;
+        self.read_registers(FIFO_LENGTH_0, 2).await?;
+        let held = u16::from_le_bytes([self.buffer[0], self.buffer[1] & 0x3f]);
+        let len = usize::from(held).min(self.buffer.len());
+        if len != 0 {
+            self.read_registers(FIFO_DATA, len).await?;
+        }
+        self.unread = 0..len;
+        Ok(())
+    }
+
+    fn take_buffered(&mut self) -> Option<fifo::Sample> {
+        let mut bytes = &self.buffer[self.unread.clone()];
+        let sample = fifo::next_sample(&mut bytes);
+        self.unread.start = self.unread.end - bytes.len();
+        sample
+    }
+}
+
+impl legacy_common::platform::Imu for VmImu {
+    type Error = ReadError;
     type Interrupt = VmImuInterrupt;
 
-    fn read_data(
-        &mut self,
-    ) -> impl Future<Output = Result<legacy_common::platform::ImuData, Self::Error>> {
-        async move {
-            const TS_BITS: u32 = 24;
-            const TS_MASK: u32 = (1 << TS_BITS) - 1; // 0x00FF_FFFF
-            const TICK_US_NUM: u32 = 625;
-            const TICK_US_DEN_SHIFT: u32 = 4;
-
-            let pkt = self.inner.get_data().await?;
-
-            let ts_raw = pkt.time & TS_MASK;
-            let dt_ticks_u32 = match self.last_ts_raw {
-                Some(prev) => (ts_raw.wrapping_sub(prev)) & TS_MASK,
-                None => 0,
-            };
-            self.last_ts_raw = Some(ts_raw);
-
-            // BMI270 ticks are 39.0625 µs: µs = ticks * 625 / 16, multiplied in u64.
-            let dt_us =
-                (((dt_ticks_u32 as u64) * (TICK_US_NUM as u64)) >> TICK_US_DEN_SHIFT) as u32;
-            self.ts_micros = self.ts_micros.wrapping_add(dt_us);
-
-            Ok(legacy_common::platform::ImuData {
-                accel: [pkt.acc.x as i32, pkt.acc.y as i32, pkt.acc.z as i32],
-                gyro: [pkt.gyr.x as i32, pkt.gyr.y as i32, pkt.gyr.z as i32],
-                timestamp_micros: self.ts_micros,
-            })
+    async fn read_data(&mut self) -> Result<legacy_common::platform::ImuData, Self::Error> {
+        if self.next.is_none() {
+            self.read_fifo().await?;
+            self.next = self.take_buffered();
         }
+        if self.next.is_none() {
+            // The pin had not gone back up yet after the last read. A sample comes within a period.
+            Timer::after_micros(PERIOD_US.into()).await;
+            self.read_fifo().await?;
+            self.next = self.take_buffered();
+        }
+        let sample = self.next.take().ok_or(ReadError::NoSample)?;
+        self.next = self.take_buffered();
+        self.ts_micros = self.ts_micros.wrapping_add(sample.periods * PERIOD_US);
+        Ok(legacy_common::platform::ImuData {
+            accel: sample.accel.map(i32::from),
+            gyro: sample.gyro.map(i32::from),
+            timestamp_micros: self.ts_micros,
+        })
+    }
+
+    fn has_pending_data(&self) -> bool {
+        self.next.is_some()
+    }
+
+    fn latency_us(&self) -> u32 {
+        LATENCY_US
     }
 }
 
 impl legacy_common::platform::ImuInterrupt for VmImuInterrupt {
+    /// The pin stays low while the FIFO holds a whole sample.
     fn wait(&mut self) -> impl Future<Output = ()> {
         self.irq.wait_for_low()
     }
 }
 
-// Kept as a by-value const array (not a `&'static` slice) because `bmi2::types::Odr`
-// is neither `Copy` nor `Clone`, so entries can only be read out of a fresh const value.
-const VALID_ODRS_BMI270: [(u16, bmi2::types::Odr); 15] = {
-    use bmi2::types::Odr;
-    [
-        (1, Odr::Odr0p78),
-        (2, Odr::Odr1p5),
-        (3, Odr::Odr3p1),
-        (6, Odr::Odr6p25),
-        (13, Odr::Odr12p5),
-        (25, Odr::Odr25),
-        (50, Odr::Odr50),
-        (100, Odr::Odr100),
-        (200, Odr::Odr200),
-        (400, Odr::Odr400),
-        (800, Odr::Odr800),
-        (1600, Odr::Odr1k6),
-        (3200, Odr::Odr3k2),
-        (6400, Odr::Odr6k4),
-        (12800, Odr::Odr12k8),
-    ]
-};
-
-fn nearest_odr_index(hz: u16) -> usize {
-    let mut best = 0;
-    for (i, &(val, _)) in VALID_ODRS_BMI270.iter().enumerate() {
-        let curr_diff = (hz as i32 - VALID_ODRS_BMI270[best].0 as i32).unsigned_abs();
-        let new_diff = (hz as i32 - val as i32).unsigned_abs();
-        if new_diff < curr_diff {
-            best = i;
-        }
-    }
-    best
-}
-
-fn round_odr_bmi270(hz: u16) -> bmi2::types::Odr {
-    let idx = nearest_odr_index(hz);
-    VALID_ODRS_BMI270.into_iter().nth(idx).unwrap().1
-}
-
-pub fn round_report_hz(hz: u16) -> u16 {
-    VALID_ODRS_BMI270[nearest_odr_index(hz)].0
-}
-
-pub async fn init<SPI, IRQ, SCK, MOSI, MISO, CS, IrqPin, const N: usize, const MAX: u16>(
+pub async fn init<SPI, IRQ, SCK, MOSI, MISO, CS, IrqPin>(
     spi: Peri<'static, SPI>,
     irqs: IRQ,
     sck: Peri<'static, SCK>,
@@ -136,8 +152,7 @@ pub async fn init<SPI, IRQ, SCK, MOSI, MISO, CS, IrqPin, const N: usize, const M
     miso: Peri<'static, MISO>,
     cs: Peri<'static, CS>,
     irq: Peri<'static, IrqPin>,
-    report_hz: u16,
-) -> Result<(VmImu<N>, VmImuInterrupt), Error<DeviceError<spim::Error, Infallible>>>
+) -> Result<(VmImu, VmImuInterrupt), Error<SpiError>>
 where
     SPI: spim::Instance,
     IRQ: Binding<<SPI as spim::Instance>::Interrupt, spim::InterruptHandler<SPI>>
@@ -152,6 +167,11 @@ where
     CS: Pin,
     IrqPin: embassy_nrf::gpiote::GpiotePin,
 {
+    /// The driver writes its configuration file in bursts of this size, from a buffer of
+    /// `BUFFER` bytes.
+    const BURST: u16 = 256;
+    const BUFFER: usize = 2048;
+
     let irq = Input::new_async(irq, irqs, Pull::None);
 
     let mut spim_config = spim::Config::default();
@@ -162,60 +182,56 @@ where
     let spi_device =
         legacy_common::utils::make_spi_dev(spi, irqs, sck, mosi, miso, cs, spim_config);
 
-    let mut imu: Bmi2Type<N> = Bmi2::new_spi(spi_device, Delay, Burst::new(MAX)).await;
+    let mut imu: Bmi2<_, _, BUFFER> = Bmi2::new_spi(spi_device, Delay, Burst::new(BURST)).await;
 
-    let chip_id = imu.get_chip_id().await.unwrap();
+    let chip_id = imu.get_chip_id().await?;
     defmt::info!("BMI270 chip id: {}", chip_id);
 
     imu.init(&config::BMI270_CONFIG_FILE).await?;
-    let acc_conf = {
-        use bmi2::types::{AccBwp, AccConf, PerfMode};
-        AccConf {
-            odr: round_odr_bmi270(report_hz),
-            bwp: AccBwp::Osr4Avg1,
-            filter_perf: PerfMode::Perf,
-        }
-    };
-    let gyr_conf = {
-        use bmi2::types::{GyrBwp, GyrConf, Odr, PerfMode};
-        GyrConf {
-            odr: Odr::Odr100,
-            bwp: GyrBwp::Osr4,
-            filter_perf: PerfMode::Perf,
-            noise_perf: PerfMode::Perf,
-        }
-    };
     imu.disable_power_save().await?;
-    imu.set_acc_conf(acc_conf).await?;
-    imu.set_gyr_conf(gyr_conf).await?;
-    imu.set_acc_range(bmi2::types::AccRange::Range16g).await?;
-    imu.set_gyr_range(bmi2::types::GyrRange {
-        range: bmi2::types::GyrRangeVal::Range500,
-        ois_range: bmi2::types::OisRange::Range250,
+    imu.set_acc_conf(AccConf {
+        odr: Odr::Odr800,
+        bwp: AccBwp::NormAvg4,
+        filter_perf: PerfMode::Perf,
     })
     .await?;
+    imu.set_gyr_conf(GyrConf {
+        odr: Odr::Odr800,
+        bwp: GyrBwp::Norm,
+        filter_perf: PerfMode::Perf,
+        noise_perf: PerfMode::Perf,
+    })
+    .await?;
+    imu.set_acc_range(AccRange::Range16g).await?;
+    imu.set_gyr_range(GyrRange {
+        range: GyrRangeVal::Range2000,
+        ois_range: OisRange::Range250,
+    })
+    .await?;
+    // INT1 is low while the FIFO holds at least one sample.
+    imu.set_fifo_wtm(fifo::SAMPLE_FRAME as u16).await?;
+    let unmapped = || MapData {
+        ffull: false,
+        fwm: false,
+        drdy: false,
+        err: false,
+    };
     imu.set_int_map_data(IntMapData {
         int1: MapData {
-            ffull: false,
-            fwm: false,
-            drdy: true,
-            err: false,
+            fwm: true,
+            ..unmapped()
         },
-        int2: MapData {
-            ffull: false,
-            fwm: false,
-            drdy: false,
-            err: false,
-        },
+        int2: unmapped(),
     })
     .await?;
     imu.set_int1_io_ctrl(IntIoCtrl {
-        level: bmi2::types::OutputLevel::ActiveLow,
-        od: bmi2::types::OutputBehavior::PushPull,
+        level: OutputLevel::ActiveLow,
+        od: OutputBehavior::PushPull,
         output_en: true,
         input_en: false,
     })
     .await?;
+    imu.set_int_latch(IntLatch::None).await?;
     imu.set_pwr_ctrl(PwrCtrl {
         acc_en: true,
         gyr_en: true,
@@ -223,12 +239,27 @@ where
         temp_en: false,
     })
     .await?;
-    imu.set_int_latch(IntLatch::None).await?;
+    // The FIFO starts once the samples are good.
+    Timer::after(START_UP).await;
+    imu.set_fifo_conf(FifoConf {
+        stop_on_full: false,
+        time_enable: false,
+        tag_int1_en: FifoTagIntEnable::IntEdge,
+        tag_int2_en: FifoTagIntEnable::IntEdge,
+        header_enable: true,
+        aux_enable: false,
+        acc_enable: true,
+        gyr_enable: true,
+    })
+    .await?;
 
     Ok((
         VmImu {
-            inner: imu,
-            last_ts_raw: None,
+            // The driver cannot read the FIFO.
+            spi: imu.release(),
+            buffer: [0; BUFFERED_SAMPLES * fifo::SAMPLE_FRAME],
+            unread: 0..0,
+            next: None,
             ts_micros: 0,
         },
         VmImuInterrupt { irq },

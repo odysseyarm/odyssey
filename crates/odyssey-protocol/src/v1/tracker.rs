@@ -206,7 +206,8 @@ pub enum UnitMsg {
     MarkersReport(MarkersReport),
     /// Marker positions without the empty slots.
     SparseMarkersReport(SparseMarkersReport),
-    /// Mean motion over one interval, from a unit that does not send its samples.
+    /// Mean motion over one interval. Trackers send [`Self::ImuBatch`] instead, but recordings from
+    /// before that hold these.
     ImuReport(ImuReport),
     /// Every IMU sample of one interval.
     ImuBatch(ImuBatch),

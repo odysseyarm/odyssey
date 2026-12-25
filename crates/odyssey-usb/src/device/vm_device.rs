@@ -634,9 +634,8 @@ impl VmDevice {
         .await
     }
 
-    /// Streams the unit's motion measurements one by one. An ATS Lite sends every IMU sample,
-    /// about 1000 a second. Other units send means over longer spans. Each report carries the
-    /// span it covers.
+    /// Streams the unit's IMU samples one by one: 1000 a second from an ATS Lite, and 800 from an
+    /// ATS VM. Each report carries the span it covers.
     ///
     /// The unit has one motion stream, so this excludes [`Self::stream_motion`].
     ///

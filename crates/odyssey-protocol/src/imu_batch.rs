@@ -212,6 +212,8 @@ mod tests {
             (1_000, 1_000, 1),
             (8_333, 100, 1),
             (10_000, 100, 1),
+            // An ATS VM.
+            (1_250, 100, 8),
             // Slower than a full batch.
             (1_000, 50, MAX_SAMPLES),
             (1_000, 0, MAX_SAMPLES),

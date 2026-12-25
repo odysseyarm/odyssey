@@ -15,7 +15,6 @@ pub struct AtslitePlatform;
 impl legacy_common::platform::Platform for AtslitePlatform {
     type Imu = AtsliteImu;
     type ImuInterrupt = AtsliteImuInterrupt;
-    type ImuReporter = crate::imu::AtsliteImuReporter;
     type L2capChannels = AtsliteL2capChannels;
     type Timer = embassy_nrf::peripherals::TIMER0;
 
@@ -47,10 +46,6 @@ impl legacy_common::platform::Platform for AtslitePlatform {
 
     fn transform_gyro(raw: [i32; 3]) -> [i32; 3] {
         [raw[0], -raw[1], -raw[2]]
-    }
-
-    fn round_report_hz(hz: u16) -> u16 {
-        crate::imu::round_report_hz(hz)
     }
 
     fn device_id() -> [u8; 8] {

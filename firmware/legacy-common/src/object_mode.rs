@@ -33,9 +33,9 @@ use crate::odyssey_protocol::v1::{
     ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request,
     Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
-use crate::odyssey_protocol::{self, BatteryReport, ReadRegisterResponse};
+use crate::odyssey_protocol::{self, BatteryReport, ImuBatcher, ReadRegisterResponse};
 use crate::platform::{
-    Imu, ImuInterrupt, ImuReporter, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
+    Imu, ImuInterrupt, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
 };
 use crate::settings::{PajsSettings, Settings, paj_exposure_us};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
@@ -123,7 +123,6 @@ pub async fn object_mode<'a, P: Platform>(
         &ctx.l2cap_channels,
         &impact_settings,
         &near_exposure_us,
-        P::round_report_hz,
     );
     let b = usb_snd_loop(
         &mut ctx.usb_snd,
@@ -197,7 +196,6 @@ async fn usb_rcv_loop<'d, P: Platform>(
     l2cap_channels: &P::L2capChannels,
     impact_settings: &ImpactSettings,
     near_exposure_us: &Cell<Option<u32>>,
-    round_report_hz: fn(u16) -> u16,
 ) -> Result<ImageStart, Paj7025Error<DeviceError<Error, Infallible>>> {
     // A cancelled USB read loses the packets the driver already copied, so the reader runs for
     // the whole loop and hands requests over through `inbox`, with the connection they arrived in.
@@ -340,12 +338,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                 };
                                 Ok(Response::Ok)
                             }
-                            Request::WriteConfig(mut value) => {
-                                // Round the report rate to the nearest rate this platform's
-                                // sensor supports.
-                                if let ConfigValue::Imu(imu) = &mut value {
-                                    imu.report_hz = round_report_hz(imu.report_hz);
-                                }
+                            Request::WriteConfig(value) => {
                                 control.settings.general.set_general_config(&value);
                                 // imu_loop reads the impact settings through atomics.
                                 match value {
@@ -531,7 +524,7 @@ async fn imu_loop<P: Platform>(
 
     // Last impact time, for the suppression window.
     let mut last_impact_ts_micros: Option<u32> = None;
-    let mut reporter = P::ImuReporter::default();
+    let mut batcher = ImuBatcher::default();
 
     loop {
         if !imu.has_pending_data() {
@@ -542,7 +535,7 @@ async fn imu_loop<P: Platform>(
             Ok(data) => data,
             Err(_error) => {
                 defmt::error!("Failed to read IMU data");
-                reporter = P::ImuReporter::default();
+                batcher = ImuBatcher::default();
                 continue;
             }
         };
@@ -550,7 +543,8 @@ async fn imu_loop<P: Platform>(
         let acc = imu_data.accel;
         let gyr = imu_data.gyro;
         let ts_micros = imu_data.timestamp_micros;
-        motion_clock.sampled(ts_micros, embassy_time::Instant::now().as_micros() as u32);
+        let read_at = embassy_time::Instant::now().as_micros() as u32;
+        motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
         let acc_transformed = P::transform_accel(acc);
         let gyr_transformed = P::transform_gyro(gyr);
@@ -565,11 +559,10 @@ async fn imu_loop<P: Platform>(
         let gz = (gyr_transformed[2] as f32 / P::GYRO_LSB_PER_DPS) * DEG_TO_RAD;
 
         let gyro = Vector3::new(gx, gy, gz);
-        if let Some(report) =
-            reporter.push(ts_micros, accel, gyro, crate::settings::imu_report_hz())
+        if let Some(batch) = batcher.push(ts_micros, accel, gyro, crate::settings::imu_report_hz())
             && stream_infos.imu.enabled()
         {
-            if pkt_snd.try_send(report).is_err() {
+            if pkt_snd.try_send(UnitMsg::ImuBatch(batch)).is_err() {
                 defmt::warn!("Failed to send IMU data due to full channel");
             }
         }

@@ -1,5 +1,5 @@
-//! ICM-42688-P IMU on SPIM4: FIFO reads timed by a 32 kHz CLKIN that a timer generates, and the
-//! reporter that groups the 1 kHz samples into messages.
+//! ICM-42688-P IMU on SPIM4: FIFO reads timed by a 32 kHz CLKIN that a timer
+//! generates.
 
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
 use embassy_nrf::gpiote::{self, OutputChannelPolarity};
@@ -11,7 +11,6 @@ use embassy_nrf::{Peri, interrupt, spim};
 use embassy_time::{Delay, Instant};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use icm426xx::{ICM42688, Icm42688, InterruptPolarity, OutputDataRate, Pin9Function, Ready};
-use odyssey_protocol::v1::UnitMsg;
 
 /// FIFO read header word, then room for 16 packets of 20 bytes.
 const FIFO_WORDS: usize = 1 + 16 * 5;
@@ -122,44 +121,6 @@ impl legacy_common::platform::ImuInterrupt for AtsliteImuInterrupt {
     fn wait(&mut self) -> impl Future<Output = ()> {
         self.int1.wait_for_low()
     }
-}
-
-/// Sends every 1 kHz sample, in one message per `report_hz`.
-#[derive(Default, Debug)]
-pub struct AtsliteImuReporter(odyssey_protocol::ImuBatcher);
-
-impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
-    fn push(
-        &mut self,
-        timestamp: u32,
-        accel: nalgebra::Vector3<f32>,
-        gyro: nalgebra::Vector3<f32>,
-        report_hz: u16,
-    ) -> Option<UnitMsg> {
-        self.0
-            .push(timestamp, accel, gyro, report_hz)
-            .map(UnitMsg::ImuBatch)
-    }
-}
-
-const VALID_ODRS_ICM42688: &[u16] = &[
-    2, 3, 6, 13, 25, 50, 100, 200, 500, 1000, 2000, 4000, 8000, 16000, 32000,
-];
-
-fn nearest_odr_index(hz: u16) -> usize {
-    let mut best = 0;
-    for (i, &val) in VALID_ODRS_ICM42688.iter().enumerate() {
-        let curr_diff = (hz as i32 - VALID_ODRS_ICM42688[best] as i32).unsigned_abs();
-        let new_diff = (hz as i32 - val as i32).unsigned_abs();
-        if new_diff < curr_diff {
-            best = i;
-        }
-    }
-    best
-}
-
-pub fn round_report_hz(hz: u16) -> u16 {
-    VALID_ODRS_ICM42688[nearest_odr_index(hz)]
 }
 
 #[allow(clippy::too_many_arguments)]

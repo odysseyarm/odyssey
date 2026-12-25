@@ -46,8 +46,8 @@ impl Default for AccelConfig {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImuConfig {
-    /// How often the unit sends its motion, in Hz. The sensor samples faster. An ATS Lite sends
-    /// every sample, and sooner than this once a message is full.
+    /// How often the unit sends its motion, in Hz. Each message holds every sample since the one
+    /// before it. So the rate can only be met to a whole sample, and a full message goes sooner.
     #[cfg_attr(feature = "minicbor", n(0))]
     pub report_hz: u16,
 }

@@ -26,7 +26,7 @@ point count disagree. Firmware sends whichever form, dense or sparse, encodes
 shorter. The [report types](../../crates/odyssey-protocol/src/reports.rs) define
 how the host expands each form.
 
-An ATS Lite sends one batch of IMU samples per reporting interval. If earlier
+A tracker sends one batch of IMU samples per reporting interval. If earlier
 batches still wait in the queue, the writer merges the ones that follow each
 other, up to twelve samples. It does not wait for more samples before it sends
 a batch. The first batch that cannot merge starts the next transfer. All other
@@ -41,10 +41,15 @@ transmission.
 
 ### Motion samples
 
-ATS Lite1 and legacy ATS Lite send every sample of their IMU, 1000 a second. That
-goes for both sensors of an ATS Lite1, the ICM-42688-P and the LSM6DSV320X. At the default rate of 100 Hz, a message carries ten samples. At
-50 Hz or less, a message is full before its interval ends, so messages come more
+Trackers send every sample of their IMU. The report rate only sets how many go in
+one message. A message holds up to twelve, so at a low rate messages come more
 often than the rate asks.
+
+| Tracker | IMU | Samples a second | In a message at 100 Hz, the default |
+|---|---|---|---|
+| ATS Lite1 | ICM-42688-P or LSM6DSV320X | 1000 | 10 |
+| Legacy ATS Lite | ICM-42688-P | 1000 | 10 |
+| ATS VM | BMI270 | 800 | 8 |
 
 [`ImuBatch`](../../crates/odyssey-protocol/src/imu_batch.rs) gives the time of its
 last sample and the time that all samples cover. The samples split that time
@@ -66,9 +71,6 @@ in every sample.
 The hub sums the samples between two camera frames before it updates the tracking
 filter. The filter therefore does not run at 1 kHz. Its single-precision
 covariance cannot hold the noise that one millisecond adds.
-
-An ATS VM sends one `ImuReport` per interval with the mean that its sensor
-measured, as floats.
 
 ### Camera frames
 

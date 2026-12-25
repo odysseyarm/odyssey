@@ -32,27 +32,6 @@ pub enum InitError {
     Lsm(lsm::LsmError),
 }
 
-const VALID_ODRS_ICM42688: &[u16] = &[
-    2, 3, 6, 13, 25, 50, 100, 200, 500, 1000, 2000, 4000, 8000, 16000, 32000,
-];
-
-fn nearest_odr_index(hz: u16) -> usize {
-    let mut best = 0;
-    for (i, &val) in VALID_ODRS_ICM42688.iter().enumerate() {
-        let curr_diff = (hz as i32 - VALID_ODRS_ICM42688[best] as i32).unsigned_abs();
-        let new_diff = (hz as i32 - val as i32).unsigned_abs();
-        if new_diff < curr_diff {
-            best = i;
-        }
-    }
-    best
-}
-
-/// Rounds `hz` to the nearest report rate the ICM-42688-P supports.
-pub fn round_report_hz(hz: u16) -> u16 {
-    VALID_ODRS_ICM42688[nearest_odr_index(hz)]
-}
-
 /// Selects ICM when its identity matches, otherwise initializes the LSM.
 ///
 /// Unpopulated MISO lines are pulled down and inactive interrupt inputs are

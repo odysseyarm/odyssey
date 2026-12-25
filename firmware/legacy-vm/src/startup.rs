@@ -138,9 +138,7 @@ pub async fn run(spawner: Spawner) -> ! {
     )
     .await
     .unwrap();
-    settings_ref.general.imu_config.report_hz =
-        imu::round_report_hz(settings_ref.general.imu_config.report_hz);
-    let (imu, imu_int) = imu::init::<_, _, _, _, _, _, _, 2048, 256>(
+    let (imu, imu_int) = imu::init(
         p.SPI2,
         Irqs,
         board.bmi270.sck,
@@ -148,7 +146,6 @@ pub async fn run(spawner: Spawner) -> ! {
         board.bmi270.miso,
         board.bmi270.cs,
         board.bmi270.irq,
-        settings_ref.general.imu_config.report_hz,
     )
     .await
     .unwrap();
