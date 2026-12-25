@@ -10,6 +10,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - `tracking_history_get_closest` returns the right tracking event when a device's clock wraps around to 0, about every 71 minutes. Before, a shot just after that could get an event from seconds earlier. For a shot from an accessory, start from the latest tracking event's timestamp, as the shots guide shows. The accessory's own `0xFFFFFFFF` no longer finds the newest event.
 - On Windows, `client_connect` fails after a few seconds when Odyssey Desktop is running but frozen. Before, it could wait forever.
 - The C and C++ samples build again. The C sample used names from before the first release, and both looked for the library in the wrong folder. They now use the installed SDK, like your own project does.
+- After you install the SDK with CMake, `find_package` always links the kind of library you installed, shared or static. Before, it followed `BUILD_SHARED_LIBS` in your project, and the build failed with a missing `libohc` file when that didn't match.
 
 ## 0.1.3 - 2026-12-22
 

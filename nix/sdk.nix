@@ -407,16 +407,19 @@ let
         cp -r ${ffiRows.sdk-ffi-linux_x64}/include bundle/include
         cp -r ${ffiRows.sdk-ffi-linux_x64}/libs bundle/lib
 
-        for shared in ON OFF; do
-          cmake -G Ninja -S bundle -B "package-$shared" -DBUILD_SHARED_LIBS=$shared
-          cmake --install "package-$shared" --prefix "$PWD/installed-$shared"
-          for sample in c cpp; do
-            build="$sample-$shared"
-            cmake -G Ninja -S "$sdk/samples/$sample/odyssey-hub-client" -B "$build" \
-              -DCMAKE_PREFIX_PATH="$PWD/installed-$shared" -DBUILD_SHARED_LIBS=$shared
-            cmake --build "$build"
-            timeout 60 "$build/odyssey-hub-client" | tee "$build.log"
-            grep -qi "connect" "$build.log"
+        # The installed linkage has to win over the BUILD_SHARED_LIBS of the project using it.
+        for installed in ON OFF; do
+          cmake -G Ninja -S bundle -B "package-$installed" -DBUILD_SHARED_LIBS=$installed
+          cmake --install "package-$installed" --prefix "$PWD/installed-$installed"
+          for shared in ON OFF; do
+            for sample in c cpp; do
+              build="$sample-$installed-$shared"
+              cmake -G Ninja -S "$sdk/samples/$sample/odyssey-hub-client" -B "$build" \
+                -DCMAKE_PREFIX_PATH="$PWD/installed-$installed" -DBUILD_SHARED_LIBS=$shared
+              cmake --build "$build"
+              timeout 60 "$build/odyssey-hub-client" | tee "$build.log"
+              grep -qi "connect" "$build.log"
+            done
           done
         done
         touch $out

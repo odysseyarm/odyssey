@@ -35,7 +35,11 @@ else()
     set(OHC_LINK_SHARED_DEFAULT ${BUILD_SHARED_LIBS})
 endif()
 
-option(OHC_LINK_SHARED "Link the shared/dynamic ohc library instead of the static one" ${OHC_LINK_SHARED_DEFAULT})
+# Config.cmake.in sets the linkage it was installed with. option() would discard that in a
+# project whose cmake_minimum_required is below 3.13 (CMP0077).
+if(NOT DEFINED OHC_LINK_SHARED)
+    option(OHC_LINK_SHARED "Link the shared/dynamic ohc library instead of the static one" ${OHC_LINK_SHARED_DEFAULT})
+endif()
 
 if(APPLE)
     if("${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(arm64|aarch64)$")
