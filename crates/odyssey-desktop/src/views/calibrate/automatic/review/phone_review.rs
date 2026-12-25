@@ -1,5 +1,5 @@
-//! The review of a calibration from phone photos: the middle photo with the picked lights, the
-//! screen's size and where it will be saved.
+//! The review of a calibration from a phone: the middle photo with the picked lights, the screen's
+//! size and where it will be saved. A typed code comes without a photo.
 
 use std::sync::Arc;
 
@@ -29,11 +29,19 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
     cx: &App,
 ) -> Div {
     let state = wizard.read(cx);
-    let good = result.error_m <= GOOD_M;
+    let good = result.accuracy.is_none_or(|a| a.error_m <= GOOD_M);
     let screen = screen_label(state.screen_id());
     let saving = state.saving;
     let check = "Check that every numbered circle is on a marker. If one is on something else, cover that light and take the photos again, or choose the markers yourself on your phone.";
-    let banner = if good {
+    let banner = if result.photo.is_none() {
+        status_banner(
+            p,
+            Tone::Good,
+            Icon::Check,
+            "The code is right",
+            "On your phone, check that every circle is on a marker before you save.",
+        )
+    } else if good {
         status_banner(p, Tone::Good, Icon::Check, "Calibration looks good", check)
     } else {
         status_banner(
@@ -47,18 +55,20 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
         )
     };
     let verdict = if good { Verdict::Good } else { Verdict::Fair };
-    let mut content: Vec<AnyElement> = vec![
-        banner.into_any_element(),
+    let mut content: Vec<AnyElement> = vec![banner.into_any_element()];
+    content.extend(result.photo.as_ref().map(|photo| {
         result_overlay(
             p,
-            Arc::clone(&result.image),
-            result.width,
-            result.height,
-            result.screen_quad,
-            result.markers,
+            Arc::clone(&photo.image),
+            photo.width,
+            photo.height,
+            photo.screen_quad,
+            photo.markers,
             outline_color(p, verdict),
         )
-        .into_any_element(),
+        .into_any_element()
+    }));
+    content.push(
         div()
             .grid()
             .grid_cols(2)
@@ -74,7 +84,7 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
             ))
             .child(saved_as_card(p, state, cx))
             .into_any_element(),
-    ];
+    );
     if let Some(undone) = state.undone {
         content.push(undone_notice(p, undone).into_any_element());
     } else if state.replaces() {
@@ -83,26 +93,34 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
     if let Some(error) = state.save_error.as_deref() {
         content.push(save_error(p, error).into_any_element());
     }
-    let mm = |m: f64| format!("{:.1} mm", m * 1e3);
-    let facts = vec![
-        fact(p, "Expected marker accuracy", mm(result.error_m)),
-        fact(
-            p,
-            "Angle between the outer photos",
-            format!("{:.0}°", result.spread_deg),
-        ),
-        fact(
-            p,
-            "Typical difference between the photos",
-            format!("{:.2} pixels", result.rms_px),
-        ),
-    ];
-    content
-        .push(details("review-details", p, "Details", facts, details_open, cx).into_any_element());
+    if let Some(accuracy) = result.accuracy {
+        let facts = vec![
+            fact(
+                p,
+                "Expected marker accuracy",
+                format!("{:.1} mm", accuracy.error_m * 1e3),
+            ),
+            fact(
+                p,
+                "Angle between the outer photos",
+                format!("{:.0}°", accuracy.spread_deg),
+            ),
+            fact(
+                p,
+                "Typical difference between the photos",
+                format!("{:.2} pixels", accuracy.rms_px),
+            ),
+        ];
+        let details = details("review-details", p, "Details", facts, details_open, cx);
+        content.push(details.into_any_element());
+    }
     step_page(
         p,
         "Check the result",
-        Some("This is what your photos show.".into()),
+        Some(match result.photo {
+            Some(_) => "This is what your photos show.".into(),
+            None => "Your phone measured the screen.".into(),
+        }),
         content,
         vec![
             button("redo", "Take photos again", ButtonKind::Secondary, p)

@@ -118,7 +118,7 @@ pub(super) fn pattern_picture(pattern: Rc<Pattern>) -> AnyElement {
 /// The square is white, because a code needs a light border around it.
 pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> AnyElement {
     /// The line's share of the square, at the bottom.
-    const LINE_SHARE: f64 = 0.12;
+    const LINE_SHARE: f64 = 0.11;
     let dots = pattern_picture(Rc::clone(pattern));
     let Some(square) = pattern.code_rect() else {
         return dots;

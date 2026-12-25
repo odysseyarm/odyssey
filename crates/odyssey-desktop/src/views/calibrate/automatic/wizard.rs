@@ -113,10 +113,9 @@ pub(crate) struct Wizard {
     ui_state_writer: UiStateWriter,
     /// The answer to "How do you want to calibrate?". Until then [`Wizard::method`] picks one.
     method_choice: Option<Method>,
-    /// The private networks this computer is on, for the phone's page.
+    /// The private networks this computer is on, where a phone can reach it.
     pub networks: Vec<Network>,
-    network_choice: Option<std::net::Ipv4Addr>,
-    /// The phone's page while it is served, from [`Stage::Phone`] until the review is left.
+    /// The connection to the phone, from [`Stage::Phone`] until the review is left.
     pub phone: Option<Phone>,
     pub phone_result: Option<Rc<PhoneResult>>,
     pub cameras: CameraList,

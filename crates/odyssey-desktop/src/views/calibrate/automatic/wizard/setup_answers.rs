@@ -140,9 +140,7 @@ impl Wizard {
             // The display's size decides the plan, so wait until it is read.
             && self.finding.is_some()
             && match self.method() {
-                Method::Phone => {
-                    self.network().is_some() && matches!(self.picture_size(), Ok(Some(_)))
-                }
+                Method::Phone => matches!(self.picture_size(), Ok(Some(_))),
                 Method::DepthCamera => self.camera().is_some(),
             }
     }

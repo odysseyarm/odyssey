@@ -119,7 +119,6 @@ impl Wizard {
             ui_state_writer: cx.global::<UiStateWriter>().clone(),
             method_choice: demo.then_some(Method::DepthCamera),
             networks: Vec::new(),
-            network_choice: None,
             phone: None,
             phone_result: None,
             cameras: CameraList::Searching,

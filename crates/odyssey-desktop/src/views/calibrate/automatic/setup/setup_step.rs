@@ -8,7 +8,7 @@ use gpui::{
 
 use super::camera_picker::camera_picker;
 use super::kind_chooser::kind_chooser;
-use super::method_chooser::{method_chooser, network_choice};
+use super::method_chooser::{method_chooser, no_network_note};
 use super::size_box::SizeBox;
 use super::size_section::size_section;
 use crate::components::marker_power::marker_power_choice;
@@ -163,7 +163,11 @@ impl Render for SetupStep {
         content.push(
             Self::section(p, "1. How do you want to calibrate?", true)
                 .child(method_chooser(p, &wizard, &self.method_focus, cx))
-                .children((method == Method::Phone).then(|| network_choice(p, &wizard, cx)))
+                .children(
+                    (method == Method::Phone)
+                        .then(|| no_network_note(p, &wizard, cx))
+                        .flatten(),
+                )
                 .into_any_element(),
         );
         content.push(

@@ -1,17 +1,19 @@
-//! Calibrating with phone photos: the page the phone opens, and what comes back from it.
+//! Calibrating with a phone: the page it opens, and what comes back from it.
 //!
-//! The page keeps running while the result is reviewed, so that a photo can be taken again.
+//! The phone can connect until the result is saved, so that a photo can be taken again.
 
 use std::net::Ipv4Addr;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{Context, RenderImage, SharedString, Task};
 use odyssey_autocalib::pattern::Pattern;
 use odyssey_autocalib::solve::SolveError;
 use odyssey_common::ScreenCalibration;
-use odyssey_phone_capture::{Event, Report, Screen, Solved};
-use tokio::sync::mpsc;
+use odyssey_phone_capture::code::CodeError;
+use odyssey_phone_capture::{Accuracy, Event, Reach, Report, Screen, Solved};
+use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{CameraList, Stage, Wizard};
@@ -21,60 +23,72 @@ use crate::views::calibrate::automatic::method::{Method, Network, networks};
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{PREVIEW_MAX_WIDTH, encode_rgb};
 
-/// The page while it is served, and what the phone did so far.
+/// The connection to the phone, and what it did so far.
 pub(crate) struct Phone {
-    /// Set once the page can be opened.
+    /// The page for the QR code. Set once phones can connect.
     pub url: Option<SharedString>,
+    /// The page on this computer, for a phone without internet. One address for each network.
+    pub local_urls: Vec<SharedString>,
+    /// Width and height of the picture in meters.
+    size_m: [f64; 2],
     pub opened: bool,
     /// The latest photo from the left, the middle and the right.
     pub reports: [Option<Report>; 3],
-    /// Why three good photos give no calibration, or why the page can't be served.
+    /// Why three good photos give no calibration, or why no phone can connect.
     pub problem: Option<SharedString>,
     _events: Task<()>,
 }
 
-/// A calibration from phone photos and what the review shows about it.
+/// A calibration from a phone and what the review shows about it.
 #[derive(Debug, Clone)]
 pub(crate) struct PhoneResult {
     pub calibration: ScreenCalibration<f32>,
-    /// The photo from the middle.
+    /// The photo from the middle. A typed code has none.
+    pub photo: Option<PhonePhoto>,
+    pub size_m: [f64; 2],
+    pub size_origin: Option<SizeOrigin>,
+    /// Unknown for a typed code.
+    pub accuracy: Option<Accuracy>,
+}
+
+/// The part of a photo around the screen, with the positions of what was found in it, in pixels.
+#[derive(Debug, Clone)]
+pub(crate) struct PhonePhoto {
     pub image: Arc<RenderImage>,
     pub width: u32,
     pub height: u32,
     pub screen_quad: [[f32; 2]; 4],
-    /// The markers' lights in the photo.
+    /// The markers' lights.
     pub markers: [[f32; 2]; 6],
-    pub size_m: [f64; 2],
-    pub size_origin: Option<SizeOrigin>,
-    /// Expected error of the least certain marker, in meters.
-    pub error_m: f64,
-    /// Typical distance between the photos and the fit, in pixels.
-    pub rms_px: f64,
-    /// Angle between the left and the right photo, in degrees.
-    pub spread_deg: f64,
 }
 
 impl PhoneResult {
-    fn new(solved: &Solved, size_origin: Option<SizeOrigin>) -> Option<Self> {
-        let [_, (photo, report), _] = &solved.photos;
+    fn new(solved: &Solved, size_origin: Option<SizeOrigin>) -> Self {
+        let photo = solved.photo.as_ref();
+        Self {
+            calibration: solved.calibration(),
+            photo: photo.and_then(|(photo, report)| PhonePhoto::new(photo, report)),
+            size_m: solved.size_m,
+            size_origin,
+            accuracy: solved.accuracy,
+        }
+    }
+}
+
+impl PhonePhoto {
+    fn new(photo: &image::RgbImage, report: &Report) -> Option<Self> {
         let screen = report.screen?;
         let [x, y, w, h] = area_of(photo.dimensions(), screen.iter().chain(&report.lights));
-        let shown = image::imageops::crop_imm(photo.as_ref(), x, y, w, h).to_image();
+        let shown = image::imageops::crop_imm(photo, x, y, w, h).to_image();
         let (image, width, height) = encode_rgb(&shown, PREVIEW_MAX_WIDTH);
         let pixel = |p: &[f64; 2]| [p[0] - f64::from(x), p[1] - f64::from(y)].map(|v| v as f32);
         let markers: Vec<[f32; 2]> = report.lights.iter().map(pixel).collect();
         Some(Self {
-            calibration: solved.fit.calibration(),
             image,
             width,
             height,
             screen_quad: screen.each_ref().map(pixel),
             markers: markers.try_into().ok()?,
-            size_m: solved.fit.size_m,
-            size_origin,
-            error_m: solved.fit.error_m,
-            rms_px: solved.fit.rms_px,
-            spread_deg: solved.fit.spread_deg,
         })
     }
 }
@@ -100,6 +114,34 @@ fn area_of<'a>(size: (u32, u32), points: impl Iterator<Item = &'a [f64; 2]>) -> 
     [left, top, right - left, bottom - top]
 }
 
+fn addresses_of(networks: &[Network]) -> Vec<Ipv4Addr> {
+    networks.iter().map(|network| network.ip).collect()
+}
+
+/// Keeps the addresses up to date until nobody needs them. The person may connect the computer to
+/// the phone's hotspot only after the phone couldn't reach it.
+async fn watch_networks(joined: watch::Sender<Vec<Ipv4Addr>>) {
+    const LOOK_EVERY: Duration = Duration::from_secs(2);
+    while !joined.is_closed() {
+        tokio::time::sleep(LOOK_EVERY).await;
+        let Ok(found) = tokio::task::spawn_blocking(networks).await else {
+            return;
+        };
+        let found = addresses_of(&found);
+        joined.send_if_modified(|addresses| {
+            let changed = *addresses != found;
+            *addresses = found;
+            changed
+        });
+    }
+}
+
+/// Where a phone on another network leaves its result, unless this computer has to stay offline.
+fn drop_box() -> Option<String> {
+    let online = cfg!(feature = "phone-drop-box") && !odyssey_hub_server::policy::offline();
+    online.then(|| odyssey_phone_capture::invite::PAGE_URL.to_owned())
+}
+
 impl Wizard {
     /// What Setup shows as chosen: the picked method, else the depth camera if one is plugged
     /// in, else a phone.
@@ -116,20 +158,6 @@ impl Wizard {
 
     pub(crate) fn set_method(&mut self, method: Method, cx: &mut Context<Self>) {
         self.method_choice = Some(method);
-        cx.notify();
-    }
-
-    /// The network Setup shows as chosen: the picked one if it is still there, else the first.
-    pub(crate) fn network(&self) -> Option<&Network> {
-        let chosen = self
-            .networks
-            .iter()
-            .find(|n| Some(n.ip) == self.network_choice);
-        chosen.or_else(|| self.networks.first())
-    }
-
-    pub(crate) fn set_network(&mut self, ip: Ipv4Addr, cx: &mut Context<Self>) {
-        self.network_choice = Some(ip);
         cx.notify();
     }
 
@@ -162,14 +190,11 @@ impl Wizard {
         known.size_for_aspect(aspect).map(Some)
     }
 
-    /// Serves the page and shows its address on the screen that is calibrated.
+    /// Waits for a phone and shows it the way on the screen that is calibrated.
     pub(crate) fn begin_phone(&mut self, cx: &mut Context<Self>) {
-        let (Some(aspect), Some(plan), Ok(Some(size_m)), Some(network)) = (
-            self.aspect(),
-            self.size_plan(),
-            self.picture_size(),
-            self.network().cloned(),
-        ) else {
+        let (Some(aspect), Some(plan), Ok(Some(size_m))) =
+            (self.aspect(), self.size_plan(), self.picture_size())
+        else {
             return;
         };
         self.cancel_flow();
@@ -189,8 +214,14 @@ impl Wizard {
             whole_picture: plan.require_visible_edges,
         };
         let (events, mut received) = mpsc::channel(16);
+        let (joined, addresses) = watch::channel(addresses_of(&self.networks));
+        runtime::spawn(watch_networks(joined));
+        let reach = Reach {
+            addresses,
+            drop_box: drop_box(),
+        };
         let server = AbortOnDropHandle::new(runtime::spawn(odyssey_phone_capture::run(
-            network.ip, screen, events,
+            screen, reach, events,
         )));
         let session = self.session;
         let events = cx.spawn(async move |this, cx| {
@@ -206,7 +237,7 @@ impl Wizard {
             }
             let problem = match server.await {
                 Ok(Err(problem)) => problem,
-                _ => "The page for your phone stopped. Try again.".into(),
+                _ => "The connection for your phone stopped. Try again.".into(),
             };
             let _ = this.update(cx, |this, cx| {
                 if this.session == session {
@@ -216,6 +247,8 @@ impl Wizard {
         });
         self.phone = Some(Phone {
             url: None,
+            local_urls: Vec::new(),
+            size_m,
             opened: false,
             reports: [None, None, None],
             problem: None,
@@ -224,8 +257,8 @@ impl Wizard {
         self.set_stage(Stage::Phone, cx);
     }
 
-    /// From the review, to take one or more of the photos again. The page on the phone is still
-    /// open, so nothing has to be scanned again.
+    /// Shows the dots again, to take one or more of the photos again. The page on the phone is
+    /// still open, so nothing has to be scanned again.
     pub(crate) fn retake_photos(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.phone.as_ref().and_then(|phone| phone.url.clone()) else {
             self.begin_phone(cx);
@@ -239,6 +272,38 @@ impl Wizard {
         if self.phone.is_some() {
             self.set_stage(Stage::Phone, cx);
         }
+    }
+
+    /// Takes the code that the phone shows when it can't reach this computer.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong with it.
+    pub(crate) fn use_code(&mut self, code: &str, cx: &mut Context<Self>) -> Result<(), CodeError> {
+        if let Some(phone) = &self.phone {
+            let solved = Solved::from_code(phone.size_m, code)?;
+            self.take_solved(&solved, cx);
+        }
+        Ok(())
+    }
+
+    fn take_solved(&mut self, solved: &Solved, cx: &mut Context<Self>) {
+        let origin = self.size_plan().and_then(|plan| plan.origin);
+        self.phone_result = Some(Rc::new(PhoneResult::new(solved, origin)));
+        self.save_error = None;
+        self.undone = None;
+        self.show_phone_result(cx);
+    }
+
+    /// The dots were closed before there was a result. The phone may show a code to type in.
+    pub(super) fn leave_dots(&mut self, cx: &mut Context<Self>) {
+        self.pattern = None;
+        self.restore_window(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn shows_dots(&self) -> bool {
+        self.pattern.is_some()
     }
 
     /// Leaves the photos: for the result there already is, else for Setup.
@@ -283,10 +348,16 @@ impl Wizard {
             return;
         };
         match event {
-            Event::Ready { url } => {
+            Event::Ready { url, local_urls } => {
                 let url: SharedString = url.into();
-                phone.url = Some(url.clone());
-                self.show_phone_pattern(url, cx);
+                let first = phone.url.replace(url.clone()).is_none();
+                phone.local_urls = local_urls.into_iter().map(Into::into).collect();
+                if first {
+                    self.show_phone_pattern(url, cx);
+                } else {
+                    // The computer joined or left a network. The dots stay the same.
+                    self.show(PatternMode::Phone { url }, cx);
+                }
             }
             Event::Opened => phone.opened = true,
             Event::Photo(report) => {
@@ -300,19 +371,15 @@ impl Wizard {
                 if self.saving || self.stage == Stage::Saved {
                     return;
                 }
-                let origin = self.size_plan().and_then(|plan| plan.origin);
-                self.phone_result = PhoneResult::new(&solved, origin).map(Rc::new);
-                self.save_error = None;
-                self.undone = None;
-                self.show_phone_result(cx);
+                self.take_solved(&solved, cx);
             }
         }
         cx.notify();
     }
 
-    /// The page can't be served any more.
+    /// No phone can connect any more.
     fn on_phone_stopped(&mut self, problem: String, cx: &mut Context<Self>) {
-        tracing::warn!("the phone page stopped: {problem}");
+        tracing::warn!("the connection for phones stopped: {problem}");
         if self.stage != Stage::Phone {
             return;
         }

@@ -41,13 +41,25 @@ Calibration and Zero tracker open from Setup and have no sidebar entry. Manual c
 
 Automatic calibration takes its pictures with a phone or with a depth camera, and Setup asks which first. **Phone** is chosen unless a depth camera is plugged in. Three photos replace the steps for positioning and measuring, and the review and saving are the same.
 
-- `odyssey-phone-capture` serves the page that the QR code opens. It listens only while the photos are taken or reviewed, on one address of a private network, and answers only requests that have the random key from the code.
-- `odyssey_autocalib::phone` finds the dots and the marker lights in each photo and turns three photos into a calibration. It returns an error instead of a doubtful one.
+The QR code opens https://odysseyarm.com/tools/calibrate/. Browsers allow a live camera only on a page from a secure address, which a computer on a home network doesn't have. The code also holds the screen's size, the computer's addresses, a random key and the fingerprint of a certificate. They come after the `#`, so the website never receives them.
+
+- **With a network:** the page connects to the computer directly, over an encrypted WebRTC data channel. No server takes part, because the code already has the computer's half of the handshake. The phone measures the screen itself and sends the result and one photo for the review.
+- **On different networks, or on guest Wi-Fi that keeps devices apart:** the phone encrypts the result with a key from the QR code and leaves it on odysseyarm.com. Desktop looks there every two seconds while **Photos** or the review is open. The website keeps the result until Desktop has it, for ten minutes at most, and can't read it. Desktop doesn't look there without the `phone-drop-box` feature, which the full installer leaves out, or when it has to stay offline.
+- **Without internet:** the computer can join the phone's hotspot, or the phone can share its connection over USB. **Photos** notices a new network within a few seconds and puts its address in the QR code. The phone scans the code again and keeps its result.
+- **When nothing connects:** the phone shows the result as a code of 20 characters, and **Photos** has a box for it. On a computer with one display, press Esc to leave the dots first. The code rounds the result, which moves the aim by about 1 mm.
+- **Without internet on the phone:** the page saves itself on the phone the first time. A phone that never opened it can use the same page from the computer, at the address on **Photos**. It opens the camera app for each photo, and the computer measures. This connection is not encrypted.
+
+Both connections use port 8766 when it is free, TCP for the page and UDP for the link. They are open only while the photos are taken or reviewed, on private networks, and only for phones with the key.
+
+`odyssey-phone-capture` has both sides: the page, what it does on the phone, and Desktop's end. The website builds the page from a pinned commit of this repository, so it is usually newer than Desktop. The code, the messages and the typed code carry one format version, `invite::VERSION`. The page has to go on reading the code of every Desktop version in use, and Desktop asks for an update when it gets a result in a newer format.
+
+`odyssey_autocalib::phone` finds the dots and the marker lights in each photo and turns three photos into a calibration. It returns an error instead of a doubtful one.
+
 - Photos can't show how big the picture is, so Setup has to know its size: from the display, typed in, or measured by hand. If a TV crops the picture, the page says so.
 - When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way.
 - The hub lights the markers while the photos are taken and until the calibration is saved.
 
-A phone opens its camera app for each photo, because browsers allow a live camera only on a page with a trusted certificate. To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`.
+To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`.
 
 ## The list of trackers
 

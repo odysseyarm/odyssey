@@ -91,6 +91,10 @@ impl Wizard {
             self.leave_photos(cx);
             return;
         }
+        if self.stage == Stage::Phone && matches!(loss, PatternLoss::Closed) {
+            self.leave_dots(cx);
+            return;
+        }
         tracing::info!("pattern window lost ({loss:?}); stopping the calibration");
         self.back_to_setup(cx);
         self.note(

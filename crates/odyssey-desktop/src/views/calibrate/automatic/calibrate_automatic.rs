@@ -31,6 +31,7 @@ pub(crate) struct CalibrateAutomaticView {
     wizard: Entity<Wizard>,
     focus: FocusHandle,
     setup: Entity<setup::SetupStep>,
+    phone: Entity<phone::PhoneStep>,
     position: Entity<position::PositionStep>,
     markers: Entity<markers::MarkersStep>,
     opens: Opens,
@@ -49,6 +50,7 @@ impl CalibrateAutomaticView {
         Self {
             focus,
             setup: cx.new(|cx| setup::SetupStep::new(wizard.clone(), window, cx)),
+            phone: cx.new(|cx| phone::PhoneStep::new(wizard.clone(), window, cx)),
             position: cx.new(|cx| position::PositionStep::new(wizard.clone(), cx)),
             markers: cx.new(|cx| markers::MarkersStep::new(wizard.clone(), cx)),
             opens: Opens {
@@ -143,8 +145,10 @@ impl Render for CalibrateAutomaticView {
 
         let review_image = {
             let state = wizard.read(cx);
-            let phone = state.phone_result.as_ref().map(|r| Arc::clone(&r.image));
-            phone.or_else(|| state.finished.as_ref().map(|f| Arc::clone(&f.image)))
+            let phone = state.phone_result.as_ref().and_then(|r| r.photo.as_ref());
+            phone
+                .map(|photo| Arc::clone(&photo.image))
+                .or_else(|| state.finished.as_ref().map(|f| Arc::clone(&f.image)))
         };
         self.review_frame.show(review_image.as_ref(), window);
         if stage != self.shown_stage {
@@ -192,7 +196,7 @@ impl CalibrateAutomaticView {
         let wizard = &self.wizard;
         match stage {
             Stage::Setup => self.setup.clone().into_any_element(),
-            Stage::Phone => phone::phone_step(p, wizard, wizard.read(cx)).into_any_element(),
+            Stage::Phone => self.phone.clone().into_any_element(),
             Stage::Position => self.position.clone().into_any_element(),
             Stage::Measuring => measuring::measuring_step(
                 p,

@@ -1,17 +1,14 @@
-//! "How do you want to calibrate?": with a phone or a depth camera, and for a phone, on which
-//! network.
+//! "How do you want to calibrate?": with a phone or a depth camera.
 
 use gpui::{
-    AnyElement, App, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div, px,
+    App, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
 use crate::components::ui::badge;
 use crate::components::wizard::{Icon, icon};
 use crate::theme::{Palette, RADIUS_LG};
 use crate::views::calibrate::automatic::method::Method;
-use crate::views::calibrate::automatic::ui::{act_boxed, amber_alert, segmented};
 use crate::views::calibrate::automatic::wizard::Wizard;
 
 const METHODS: [Method; 2] = [Method::Phone, Method::DepthCamera];
@@ -114,46 +111,12 @@ pub(super) fn method_chooser(
     row
 }
 
-/// What the phone needs: this computer on a network, and which one if there are several.
-pub(super) fn network_choice(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> AnyElement {
-    let state = wizard.read(cx);
-    let Some(chosen) = state.network() else {
-        return amber_alert(
-            p,
-            "Connect this computer to a network first. Any router or phone hotspot works, with or without internet.",
-        );
-    };
-    let hint = div()
-        .text_base()
-        .text_color(p.fg_muted)
-        .child("Your phone has to be on the same network as this computer. No internet is needed.");
-    if state.networks.len() == 1 {
-        return hint.into_any_element();
-    }
-    let options = state
-        .networks
-        .iter()
-        .map(|network| {
-            let ip = network.ip;
-            (
-                format!("{} · {ip}", network.name).into(),
-                network == chosen,
-                act_boxed(wizard, move |w, cx| w.set_network(ip, cx)),
-            )
-        })
-        .collect();
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(hint)
-        .child(
-            div()
-                .text_base()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.fg)
-                .child("Which network is your phone on?"),
-        )
-        .child(div().flex().child(segmented(p, "network", options, 16.0)))
-        .into_any_element()
+/// Without a network, the result comes over as a code. `None` while there is one.
+pub(super) fn no_network_note(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> Option<Div> {
+    wizard.read(cx).networks.is_empty().then(|| {
+        div()
+            .text_base()
+            .text_color(p.fg_muted)
+            .child("This computer isn't on a network, so your phone will show a code to type in at the end. To skip that, connect the computer to Wi-Fi or to your phone's hotspot.")
+    })
 }
