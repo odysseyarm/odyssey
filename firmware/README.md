@@ -147,7 +147,7 @@ The other flash commands do more or less than `flash`:
 |---|---|
 | `flash-chiperase` | Erases the whole chip. |
 | `flash-recover` | Erases the whole chip, even when read-back protection is active, then flashes it. This erases settings, bonds, and the manufacturing record. |
-| `flash-app` | Writes only the application. |
+| `flash-app` | Writes only the application, to both banks on ATS Lite1 and legacy ATS Lite. |
 | `reset` | Resets the board through probe-rs. |
 
 The build still uses Nordic `mergehex` to package images, but not to flash.

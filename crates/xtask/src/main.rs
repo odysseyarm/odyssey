@@ -50,7 +50,8 @@ enum Command {
     /// the app alone. Select a probe with `PROBE_RS_PROBE=VID:PID:SERIAL`.
     Flash {
         device: Device,
-        /// Program the app image only, not the bootloader. Boards that keep swap state clear it.
+        /// Program the app image only, not the bootloader. A board with two app banks gets it in
+        /// both. The marker control board also clears its swap state.
         #[arg(long)]
         app_only: bool,
     },
