@@ -96,9 +96,6 @@ impl Default for AccessoryBondsSettings {
 static NODE_DEVICE_NAMES: StorageListNode<DeviceNamesSettings> =
     StorageListNode::new("settings/device_names");
 
-// The scan list is not persisted: it is rebuilt from the bonds at boot and
-// otherwise only holds pairing targets added at runtime.
-
 static SETTINGS_FLUSH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 // Flash goes through nrf_mpsl::Flash so NVMC operations do not collide with
@@ -124,23 +121,6 @@ pub(crate) struct BondsSettings {
     /// `None` marks a free slot.
     #[n(0)]
     pub slots: [Option<BondData>; MAX_DEVICES],
-}
-
-/// Addresses the central connects to. Runtime only, never written to flash.
-#[derive(Debug, Clone, Encode, Decode, CborLen)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cbor(map)]
-pub(crate) struct ScanListSettings {
-    #[n(0)]
-    pub addresses: [Option<[u8; 6]>; MAX_DEVICES],
-}
-
-impl Default for ScanListSettings {
-    fn default() -> Self {
-        Self {
-            addresses: [None; MAX_DEVICES],
-        }
-    }
 }
 
 impl Default for BondsSettings {
@@ -288,7 +268,6 @@ pub(crate) struct Settings {
     #[allow(dead_code)]
     bonds: AsyncMutex<ThreadModeRawMutex, BondsSettings>,
     accessory_bonds: AsyncMutex<ThreadModeRawMutex, AccessoryBondsSettings>,
-    scan_list: AsyncMutex<ThreadModeRawMutex, ScanListSettings>,
     device_names: AsyncMutex<ThreadModeRawMutex, DeviceNamesSettings>,
 }
 
@@ -428,71 +407,9 @@ impl Settings {
         bonds.clone()
     }
 
-    /// Adds `address` to the in-memory scan list. When the list is full the
-    /// oldest entry (index 0) is dropped. Always succeeds.
-    #[allow(dead_code)]
-    pub(crate) async fn add_scan_target(&self, address: [u8; 6]) -> Result<(), ()> {
-        let mut scan_list = self.scan_list.lock().await;
-
-        for slot in scan_list.addresses.iter() {
-            if let Some(addr) = slot {
-                if addr == &address {
-                    info!("Address {:02x} already in scan list", address);
-                    return Ok(());
-                }
-            }
-        }
-
-        if let Some(slot) = scan_list.addresses.iter_mut().find(|s| s.is_none()) {
-            *slot = Some(address);
-        } else {
-            for i in 0..(scan_list.addresses.len() - 1) {
-                scan_list.addresses[i] = scan_list.addresses[i + 1];
-            }
-            let last = scan_list.addresses.len() - 1;
-            scan_list.addresses[last] = Some(address);
-            defmt::warn!("Scan list full, overwrote oldest with {:02x}", address);
-        }
-        info!("Added {:02x} to scan list", address);
-        Ok(())
-    }
-
-    /// Removes `address` from the in-memory scan list.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err` when `address` is not in the list.
-    #[allow(dead_code)]
-    pub(crate) async fn remove_scan_target(&self, address: &[u8; 6]) -> Result<(), ()> {
-        let mut scan_list = self.scan_list.lock().await;
-
-        for slot in scan_list.addresses.iter_mut() {
-            if let Some(addr) = slot {
-                if addr == address {
-                    *slot = None;
-                    info!("Removed {:02x} from scan list", address);
-                    return Ok(());
-                }
-            }
-        }
-
-        defmt::warn!("Address {:02x} not found in scan list", address);
-        Err(())
-    }
-
-    pub(crate) async fn get_scan_targets(&self) -> heapless::Vec<[u8; 6], MAX_DEVICES> {
-        let scan_list = self.scan_list.lock().await;
-        scan_list
-            .addresses
-            .iter()
-            .filter_map(|&addr| addr)
-            .collect()
-    }
-
-    pub(crate) async fn scan_list_clear(&self) {
-        let mut scan_list = self.scan_list.lock().await;
-        *scan_list = ScanListSettings::default();
-        info!("Cleared all scan targets");
+    pub(crate) async fn bonded_addresses(&self) -> heapless::Vec<[u8; 6], MAX_DEVICES> {
+        let bonds = self.bonds.lock().await;
+        bonds.slots.iter().flatten().map(|b| b.bd_addr).collect()
     }
 
     async fn device_names_write(&self) {
@@ -560,8 +477,7 @@ impl Settings {
     }
 }
 
-/// Spawns the flash worker, loads bonds and names, and seeds the scan list
-/// from the bonds. Call once.
+/// Spawns the flash worker and loads bonds and names. Call once.
 ///
 /// # Panics
 ///
@@ -612,23 +528,9 @@ pub(crate) async fn init_settings(
     let names_count = names_data.entries.iter().filter(|e| e.is_some()).count();
     info!("Loaded {} device names from flash", names_count);
 
-    let mut scan_list_data = ScanListSettings::default();
-    for (i, bond_opt) in bonds_data.slots.iter().enumerate() {
-        if let Some(bond) = bond_opt {
-            scan_list_data.addresses[i] = Some(bond.bd_addr);
-        }
-    }
-    let scan_count = scan_list_data
-        .addresses
-        .iter()
-        .filter(|a| a.is_some())
-        .count();
-    info!("Populated {} scan targets from bonds", scan_count);
-
     let settings = Settings {
         bonds: AsyncMutex::new(bonds_data),
         accessory_bonds: AsyncMutex::new(h_accessory_bonds.load()),
-        scan_list: AsyncMutex::new(scan_list_data),
         device_names: AsyncMutex::new(names_data),
     };
 

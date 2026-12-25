@@ -23,6 +23,8 @@ pub(crate) struct Settings {
     pub(crate) eye_distance: u32,
     /// Percentage.
     pub(crate) volume: u32,
+    /// Percentage of the volume.
+    pub(crate) music: u32,
     pub(crate) crosshairs: bool,
     pub(crate) reduced_motion: bool,
     pub(crate) fullscreen: bool,
@@ -40,6 +42,7 @@ impl Default for Settings {
             window_effect: 100,
             eye_distance: 60,
             volume: 70,
+            music: 50,
             crosshairs: true,
             reduced_motion: false,
             fullscreen: true,
@@ -56,6 +59,7 @@ pub(crate) enum Setting {
     WindowEffect,
     EyeDistance,
     Volume,
+    Music,
     Crosshairs,
     ReducedMotion,
     Fullscreen,
@@ -63,12 +67,13 @@ pub(crate) enum Setting {
 }
 
 impl Setting {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::RayTracing,
         Self::Detail,
         Self::WindowEffect,
         Self::EyeDistance,
         Self::Volume,
+        Self::Music,
         Self::Crosshairs,
         Self::ReducedMotion,
         Self::Fullscreen,
@@ -82,6 +87,7 @@ impl Setting {
             Self::WindowEffect => "ParaLXR",
             Self::EyeDistance => "ATS to eyes",
             Self::Volume => "Volume",
+            Self::Music => "Music",
             Self::Crosshairs => "Crosshairs",
             Self::ReducedMotion => "Reduce motion",
             Self::Fullscreen => "Full screen",
@@ -119,6 +125,8 @@ impl Settings {
             Setting::WindowEffect => format!("{}%", self.window_effect),
             Setting::EyeDistance => format!("{} cm", self.eye_distance),
             Setting::Volume => format!("{}%", self.volume),
+            Setting::Music if self.music == 0 => on(false),
+            Setting::Music => format!("{}%", self.music),
             Setting::Crosshairs => on(self.crosshairs),
             Setting::ReducedMotion => on(self.reduced_motion),
             Setting::Fullscreen => on(self.fullscreen),
@@ -150,6 +158,7 @@ impl Settings {
             Setting::WindowEffect => next.window_effect = step(self.window_effect, 25, 0, 100),
             Setting::EyeDistance => next.eye_distance = step(self.eye_distance, 5, 20, 100),
             Setting::Volume => next.volume = step(self.volume, 10, 0, 100),
+            Setting::Music => next.music = step(self.music, 10, 0, 100),
             Setting::Crosshairs => next.crosshairs = up,
             Setting::ReducedMotion => next.reduced_motion = up,
             Setting::Fullscreen => next.fullscreen = up,

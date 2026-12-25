@@ -8,8 +8,8 @@ use backon::Retryable as _;
 use nusb::DeviceInfo;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{
-    Hello, HostHello, HostMsg, PairingResult, Request, Response, StreamAction, StreamUpdate,
-    TransportMode, UnitMsg, WireKey,
+    Hello, HostHello, HostMsg, Request, Response, StreamAction, StreamUpdate, TransportMode,
+    UnitMsg, WireKey,
 };
 use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use parking_lot::Mutex;
@@ -21,6 +21,7 @@ use tracing::{debug, trace, warn};
 use super::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
 use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
+use super::pairing::Pairing;
 use super::retry::{STREAM_CONTROL_ATTEMPT_TIMEOUT, STREAM_CONTROL_ATTEMPTS, resend_schedule};
 use super::session::{InterfaceGeneration, SchemaMismatch, Session, interface_generation, judge};
 use super::transport::{Incoming, LinkKind, TransferTx, Transport, messages};
@@ -41,8 +42,8 @@ mod tests;
 
 /// Upper bound on a single request/response round trip.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// Pairing results queued for `wait_pairing_event`.
-const PAIRING_EVENT_BUFFER: usize = 4;
+/// How often `Hello` is sent over a radio before its silence counts as firmware without it.
+const RADIO_HELLO_ATTEMPTS: usize = 3;
 
 /// Whether a USB connection insists on the device being in USB data mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +66,7 @@ pub(super) struct Core {
     streams: streams::Streams,
     /// Where the dispatcher sends image messages while a capture session runs.
     pub(super) images: Mutex<Option<mpsc::Sender<UnitMsg>>>,
-    pub(super) pairing: tokio::sync::Mutex<mpsc::Receiver<PairingResult>>,
+    pub(super) pairing: Pairing,
     link: CancellationToken,
 }
 
@@ -174,7 +175,6 @@ impl VmDevice {
             kind,
             limit,
         } = transport;
-        let (pairing_tx, pairing) = mpsc::channel(PAIRING_EVENT_BUFFER);
         let core = Arc::new(Core {
             requests: Arc::new(super::request_table::RequestTable::new()),
             tx: TransferTx { writer, limit },
@@ -184,7 +184,7 @@ impl VmDevice {
             relay_only,
             streams: streams::Streams::default(),
             images: Mutex::new(None),
-            pairing: tokio::sync::Mutex::new(pairing),
+            pairing: Pairing::default(),
             link: link.clone(),
         });
         let image_link = !kind.is_radio();
@@ -203,7 +203,7 @@ impl VmDevice {
             // detached from the dispatcher.
             tokio::join!(
                 async {
-                    run_dispatcher(dispatcher_core, incoming, pairing_tx, dispatcher_cancel).await;
+                    run_dispatcher(dispatcher_core, incoming, dispatcher_cancel).await;
                     image_cancel.cancel();
                 },
                 image_session::supervise(image_core, image_receiver, supervisor_cancel),
@@ -224,19 +224,22 @@ impl VmDevice {
     async fn open(transport: Transport, relay_only: bool) -> Result<Session> {
         let radio = transport.kind.is_radio();
         let device = Self::start(transport, relay_only);
-        let answer = device
-            .core
-            .request_within(Request::Hello(HostHello::CURRENT), REPLY_TIMEOUT)
-            .await;
+        let request = Request::Hello(HostHello::CURRENT);
+        let answer = if radio {
+            device
+                .request_with_retry(request, REPLY_TIMEOUT, RADIO_HELLO_ATTEMPTS)
+                .await
+        } else {
+            device.core.request_within(request, REPLY_TIMEOUT).await
+        };
         let hello = match answer {
             Ok(Response::Hello(hello)) => hello,
             Ok(other) => return Err(Error::unexpected(&other)),
             // A unit without this wire format has no descriptor over a radio to say so, and
-            // does not answer a message it cannot read.
+            // does not answer a message it cannot read. A link that closed says nothing about
+            // the firmware.
             Err(
-                Error::Timeout(_)
-                | Error::Closed
-                | Error::Device(odyssey_protocol::v1::Error::Unsupported),
+                Error::NoResponse { .. } | Error::Device(odyssey_protocol::v1::Error::Unsupported),
             ) if radio => return Err(Error::ConnectOverUsb),
             Err(error) => return Err(error),
         };
@@ -424,8 +427,12 @@ impl VmDevice {
         super::session::schema_mismatch(self.hello())
     }
 
-    /// Resolves once the link to the unit has closed: the unit disconnected or the
-    /// transport failed.
+    /// Resolves once the link to the unit has closed: the cable was pulled, a read or write
+    /// failed for good, or the Bluetooth or dongle link ended. Requests then fail with
+    /// [`Error::Closed`] and report streams end.
+    ///
+    /// The link through a dongle stays open when only the unit leaves the dongle. Watch
+    /// [`MuxDevice::receive_snapshot`] for that.
     pub async fn closed(&self) {
         self.core.link.cancelled().await;
     }
@@ -700,11 +707,11 @@ impl VmDevice {
 /// until the transport closes or `cancel` fires.
 ///
 /// On exit the request table closes even if an operation still holds the core: pending requests
-/// fail at once and no new request can reserve an id on the dead link.
+/// fail at once and no new request can reserve an id on the dead link. The report streams end
+/// after that, so a stream that is being opened fails instead of staying silent.
 async fn run_dispatcher(
     core: Arc<Core>,
     mut incoming: mpsc::Receiver<Incoming>,
-    pairing: mpsc::Sender<PairingResult>,
     cancel: CancellationToken,
 ) {
     debug!("dispatcher task started");
@@ -726,33 +733,26 @@ async fn run_dispatcher(
                     continue;
                 }
             };
-            if !route(&core, &pairing, message, &cancel).await {
+            if !route(&core, message, &cancel).await {
                 break 'link;
             }
         }
     }
     core.requests.close();
+    core.streams.clear();
+    core.pairing.close();
     debug!("dispatcher task exits");
 }
 
 /// Hands one message to its consumer. Returns false when `cancel` fired meanwhile.
-async fn route(
-    core: &Core,
-    pairing: &mpsc::Sender<PairingResult>,
-    message: UnitMsg,
-    cancel: &CancellationToken,
-) -> bool {
+async fn route(core: &Core, message: UnitMsg, cancel: &CancellationToken) -> bool {
     match message {
         UnitMsg::Response { id, key, result } => {
             if !core.requests.deliver(id, key, result) {
                 trace!("answer for request {id} nobody waits on");
             }
         }
-        UnitMsg::PairingResult(result) => {
-            if pairing.try_send(result).is_err() {
-                warn!("pairing result dropped: nobody is waiting for it");
-            }
-        }
+        UnitMsg::PairingResult(result) => core.pairing.report(result),
         UnitMsg::MarkersReport(report) => core.streams.deliver(Report::Markers(report)),
         UnitMsg::SpotsReport(report) => core.streams.deliver(Report::Spots(report)),
         UnitMsg::SparseMarkersReport(sparse) => match MarkersReport::try_from(sparse) {

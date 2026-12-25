@@ -33,6 +33,9 @@ pub(crate) enum DeviceCommands {
         addr: String,
     },
     /// Calibrate accelerometer
+    ///
+    /// Older builds saved files that correct in the wrong direction, and nothing in such a file
+    /// shows it. If you don't know which build made a file, calibrate again.
     AccelCalib {
         /// Number of samples per orientation
         #[arg(short, default_value_t = 400)]
@@ -193,11 +196,16 @@ async fn cmd_pair(device: &VmDevice, timeout: u32) -> eros::Result<()> {
         .wait_pairing_event()
         .await
         .context("Pairing failed")?;
-    println!(
-        "Successfully paired with device: {}",
-        format_bd_addr(bond.addr)
-    );
+    println!("{}", paired_message(bond.addr));
     Ok(())
+}
+
+/// Names the new bond the way `list-bonds` does and `remove-bond` takes it.
+fn paired_message(addr: [u8; 6]) -> String {
+    format!(
+        "Successfully paired with device: {}",
+        display_bond_addr(addr)
+    )
 }
 
 async fn cmd_pair_cancel(device: &VmDevice) -> eros::Result<()> {
@@ -323,5 +331,18 @@ pub(crate) async fn handle_command(
             let mut device = connect_to_device(device_index).await?;
             crate::calibration::cmd_stream(&mut device).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_shown_after_pairing_removes_that_bond() {
+        let addr = [1, 2, 3, 4, 5, 6];
+        let message = paired_message(addr);
+        let (_, shown) = message.rsplit_once(' ').unwrap();
+        assert_eq!(parse_bond_addr(shown).unwrap(), addr);
     }
 }

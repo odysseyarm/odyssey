@@ -1,133 +1,93 @@
-﻿#include "odyssey-hub-client.h"
+// Connects to Odyssey Desktop and prints the events of every tracker until the connection ends.
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 199309L /* for nanosleep */
+#endif
+#include <ohc.h>
 
-#include <stdio.h>
-#include <string.h>
-#include <threads.h>
 #include <stdatomic.h>
-
+#include <stdio.h>
 #ifdef _WIN32
-#include <Windows.h>
-void msleep(unsigned int ms) {
-    Sleep(ms);
-}
+#include <windows.h>
+static void sleep_ms(unsigned ms) { Sleep(ms); }
 #else
-#include <unistd.h>
-void msleep(unsigned int ms) {
-    usleep(ms * 1000);
+#include <time.h>
+static void sleep_ms(unsigned ms) {
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
 }
 #endif
-#include <odyssey_hub_client_lib.h>
 
-void client_connect_callback(struct ohc_user_obj _, enum OHC_CLIENT_ERROR error);
-void start_streams(struct handle* handle, struct client* client);
-void stream_callback(struct ohc_user_obj userdata, enum OHC_CLIENT_ERROR error, const char *error_msg, struct ohc_client_event reply);
-int handle_connect_event(void* state);
-int handle_stream_event(void* data);
-void handle_device_event(ohc_device_event event);
-
-atomic_bool end = false;
+static atomic_bool done = false;
 
 struct State {
-    struct ohc_handle *handle;
-    struct ohc_client *client;
+    struct ohc_Handle *handle;
+    struct ohc_Client *client;
 };
 
-int main() {
-    struct OdysseyHubClientHandle *handle = ohc_init();
-    struct OdysseyHubClientClient *client = ohc_c_new();
-
-    struct State state = {.handle = handle, .client = client};
-
-    thrd_t connect_thread;
-    if (thrd_create(&connect_thread, handle_connect_event, &state) == thrd_success) {
-        thrd_detach(connect_thread);
-    }
-
-    while (!atomic_load(&end)) {
-        msleep(10);
-    }
-
-    ohc_c_free(client);
-    ohc_free(handle);
-    return 0;
-}
-
-int handle_connect_event(void* data) {
-    struct State* state = (struct State*)data;
-    ohc_c_connect(state->handle, (struct ohc_user_obj){.x0 = state}, state->client, client_connect_callback);
-    return 0;
-}
-
-void client_connect_callback(struct ohc_user_obj userdata, enum OHC_CLIENT_ERROR error) {
-    struct State *state = (struct State*)userdata._0;
-
-    if (error == OHC_CLIENT_ERROR_CLIENT_ERROR_NONE) {
-        start_streams(state->handle, state->client);
-    } else {
-        atomic_store(&end, true);
-    }
-}
-
-void start_streams(struct ohc_handle *handle, struct ohc_c *client) {
-    odyssey_hub_client_start_stream(handle, (struct ohc_user_obj){.x0 = NULL}, client, stream_callback);
-}
-
-void stream_callback(struct ohc_user_obj _, enum OHC_CLIENT_ERROR error, const char *error_msg, struct ohc_event reply) {
-    if (error != OHC_CLIENT_ERROR_CLIENT_ERROR_NONE) {
-        atomic_store(&end, true);
+static void print_device_event(const struct ohc_DeviceEvent *event) {
+    // IMU events arrive hundreds of times a second and would hide the others.
+    if (event->kind.tag == OHC_DEVICE_EVENT_KIND_IMU_EVENT) {
         return;
     }
-    thrd_t event_thread;
-    struct ohc_event* reply_ptr = malloc(sizeof(struct ohc_event));
-    *reply_ptr = reply;
-    if (thrd_create(&event_thread, handle_stream_event, reply_ptr) == thrd_success) {
-        thrd_detach(event_thread);
-    } else {
-        free(reply_ptr);
-        atomic_store(&end, true);
+    const uint8_t *uuid = event->device.uuid;
+    printf("Device %02x:%02x:%02x:%02x:%02x:%02x: ", uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5]);
+
+    switch (event->kind.tag) {
+    case OHC_DEVICE_EVENT_KIND_TRACKING_EVENT: {
+        const struct ohc_TrackingEvent *tracking = &event->kind.tracking_event;
+        printf("aimpoint (%.3f, %.3f) on screen %u\n", tracking->aimpoint.x, tracking->aimpoint.y, tracking->screen_id);
+        break;
+    }
+    case OHC_DEVICE_EVENT_KIND_IMPACT_EVENT:
+        puts("impact");
+        break;
+    case OHC_DEVICE_EVENT_KIND_ZERO_RESULT:
+        puts(event->kind.zero_result ? "zeroed" : "could not zero");
+        break;
+    case OHC_DEVICE_EVENT_KIND_SAVE_ZERO_RESULT:
+        puts(event->kind.save_zero_result ? "zero saved" : "could not save the zero");
+        break;
+    case OHC_DEVICE_EVENT_KIND_STATE_CHANGED:
+        puts("state changed");
+        break;
+    default:
+        puts("other event");
+        break;
     }
 }
 
-int handle_stream_event(void* data) {
-    struct ohc_event *reply = (struct ohc_event*)data;
-
-    if (reply == OHC_EVENT_TAG_DEVICE_EVENT) {
-        OdysseyHubClientDeviceEvent event = reply->u.device_event;
-        handle_device_event(event);
+// The SDK calls the callbacks on its own threads.
+static void on_event(struct ohc_UserObj userdata, enum ohc_ClientError error, struct ohc_Event event) {
+    (void)userdata;
+    if (error != OHC_CLIENT_ERROR_NONE) {
+        puts("The connection to Odyssey Desktop ended");
+        atomic_store(&done, true);
+        return;
     }
-    free(data);
+    if (event.tag == OHC_EVENT_DEVICE_EVENT) {
+        print_device_event(&event.device_event);
+    }
+}
+
+static void on_connect(struct ohc_UserObj userdata, enum ohc_ClientError error) {
+    const struct State *state = userdata.ptr;
+    if (error != OHC_CLIENT_ERROR_NONE) {
+        puts("Could not connect to Odyssey Desktop");
+        atomic_store(&done, true);
+        return;
+    }
+    client_start_stream(state->handle, state->client, (struct ohc_UserObj){NULL}, on_event);
+}
+
+int main(void) {
+    struct ohc_Handle *handle = rt_init();
+    struct ohc_Client *client = client_new();
+    struct State state = {handle, client};
+    client_connect(handle, client, (struct ohc_UserObj){&state}, on_connect);
+    while (!atomic_load(&done)) {
+        sleep_ms(10);
+    }
+    client_free(client);
+    rt_free(handle);
     return 0;
-}
-
-void handle_device_event(OdysseyHubClientDeviceEvent event) {
-    printf("Device: ");
-
-    switch (event.device.tag) {
-    case ODYSSEY_HUB_CLIENT_DEVICE_TAG_CDC:
-        printf("%02X:%02X:%02X:%02X:%02X:%02X\n", event.device.u.cdc.uuid[0], event.device.u.cdc.uuid[1], event.device.u.cdc.uuid[2],
-            event.device.u.cdc.uuid[3], event.device.u.cdc.uuid[4], event.device.u.cdc.uuid[5]);
-        break;
-    case ODYSSEY_HUB_CLIENT_DEVICE_TAG_UDP:
-        printf("%02X:%02X:%02X:%02X:%02X:%02X\n", event.device.u.udp.uuid[0], event.device.u.udp.uuid[1], event.device.u.udp.uuid[2],
-            event.device.u.udp.uuid[3], event.device.u.udp.uuid[4], event.device.u.udp.uuid[5]);
-        break;
-    case ODYSSEY_HUB_CLIENT_DEVICE_TAG_HID:
-        // not implemented
-        break;
-    }
-
-    switch (event.kind.tag) {
-    case ODYSSEY_HUB_CLIENT_DEVICE_EVENT_KIND_TAG_CONNECT_EVENT:
-        printf("Connected\n");
-        break;
-    case ODYSSEY_HUB_CLIENT_DEVICE_EVENT_KIND_TAG_DISCONNECT_EVENT:
-        printf("Disconnected\n");
-        break;
-    case ODYSSEY_HUB_CLIENT_DEVICE_EVENT_KIND_TAG_TRACKING_EVENT:
-        printf("Tracking: aimpoint %f %f, screen_id %d\n", event.kind.u.tracking_event.aimpoint.x, event.kind.u.tracking_event.aimpoint.y, event.kind.u.tracking_event.screen_id);
-        break;
-    case ODYSSEY_HUB_CLIENT_DEVICE_EVENT_KIND_TAG_IMPACT_EVENT:
-        printf("Impact\n");
-        break;
-    }
 }

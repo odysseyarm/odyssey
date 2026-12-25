@@ -5,9 +5,11 @@ use odyssey_autocalib::display::{
     SuspectReason, parse_edid,
 };
 use odyssey_autocalib::session::KnownSize;
+use odyssey_hub_common::config::MonitorKey;
 
 use super::finding::FindingKind;
 use super::*;
+use crate::components::screen_picker::MonitorInfo;
 use crate::views::calibrate::automatic::settings::Entered;
 
 fn lookup(info: Option<EdidInfo>, note: Option<LookupNote>) -> DisplayLookup {
@@ -57,6 +59,50 @@ fn a_reliable_edid_becomes_a_declared_panel_size() {
         })
     );
     assert!(f.advice().is_none());
+}
+
+#[test]
+fn a_display_on_its_side_reports_its_size_as_the_picture_lies() {
+    let made = lookup(
+        Some(edid(
+            dims(1210, 680, SizePrecision::Millimeters),
+            Reliability::Reliable,
+        )),
+        None,
+    );
+    let size = |picture| match Finding::for_picture(&made, picture).known_size() {
+        Some(KnownSize::Dimensions { width_m, height_m }) => (width_m, height_m),
+        other => panic!("no size: {other:?}"),
+    };
+    assert_eq!(size((3840, 2160)), (1.21, 0.68));
+    assert_eq!(size((2160, 3840)), (0.68, 1.21));
+}
+
+#[test]
+fn an_attached_display_is_looked_up_by_its_system_name() {
+    let display = |os_name: Option<&str>| MonitorInfo {
+        id: gpui::DisplayId::new(0),
+        key: MonitorKey {
+            name: None,
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
+        physical: None,
+        primary: true,
+        os_name: os_name.map(Into::into),
+        identity: None,
+        device_path: None,
+    };
+    let unnamed = FindingKind::Missing(LookupNote::NoMonitorName);
+    assert_ne!(
+        Finding::of_display(&display(Some("no such connector"))).kind,
+        unnamed
+    );
+    if cfg!(any(target_os = "linux", windows)) {
+        assert_eq!(Finding::of_display(&display(None)).kind, unnamed);
+    }
 }
 
 #[test]

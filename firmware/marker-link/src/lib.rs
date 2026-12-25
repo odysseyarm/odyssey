@@ -1,9 +1,17 @@
-//! The dongle's side of a marker control board link: securing it, the form its bonds take in
-//! flash, and the Hello exchange. The dongle firmware and `firmware/ble-sim` share it, so the
-//! simulation pairs and reconnects with the code that ships.
+//! The dongle's side of its Bluetooth links: securing them, the form bonds take in flash, and the
+//! Hello exchange with a marker control board. The dongle firmware and `firmware/ble-sim` share
+//! it, so the simulation pairs and reconnects with the code that ships.
 
 #![no_std]
 
+use bt_hci::cmd::le::{
+    LeAddDeviceToFilterAcceptList, LeClearFilterAcceptList, LeSetScanEnable, LeSetScanParams,
+};
+use bt_hci::controller::ControllerCmdSync;
+use dongle_link::Radio;
+use embassy_futures::select::{Either, select};
+use embassy_sync::blocking_mutex::raw::RawMutex;
+use embassy_time::{Duration, Timer, with_timeout};
 use odyssey_protocol::FirmwareVersion;
 use odyssey_protocol::accessory::Error;
 use odyssey_protocol::control::BondEntry;
@@ -14,9 +22,106 @@ use odyssey_protocol::v1::{
     DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MAX_OTA_FRAME, Request,
 };
 use trouble_host::prelude::{
-    Address, BondInformation, Characteristic, Connection, ConnectionEvent, Controller, GattClient,
-    Identity, IdentityResolvingKey, LongTermKey, PacketPool, SecurityLevel, ServiceHandle, Uuid,
+    Address, BleHostError, BondInformation, Characteristic, Connection, ConnectionEvent,
+    Controller, GattClient, Identity, IdentityResolvingKey, LongTermKey, PacketPool, ScanConfig,
+    Scanner, SecurityLevel, ServiceHandle, Uuid,
 };
+
+/// What the host stack needs to put a scan or connect command it was told to cancel through to the
+/// controller, which refuses to scan and connect at the same time.
+const SETTLE: Duration = Duration::from_millis(5);
+/// Pause after the controller refused to scan.
+const SCAN_RETRY: Duration = Duration::from_millis(500);
+
+/// Scans until a connect is due, lends it the radio and returns when its turn is over. Call this
+/// in a loop. The host stack's event handler gets the reports.
+///
+/// # Errors
+///
+/// When the scan could not start. Connects still get their turns.
+pub async fn scan_between_connects<C, P, M>(
+    scanner: &mut Scanner<'_, '_, C, P>,
+    radio: &Radio<M>,
+) -> Result<(), BleHostError<C::Error>>
+where
+    C: Controller
+        + ControllerCmdSync<LeSetScanParams>
+        + ControllerCmdSync<LeSetScanEnable>
+        + ControllerCmdSync<LeClearFilterAcceptList>
+        + ControllerCmdSync<LeAddDeviceToFilterAcceptList>,
+    P: PacketPool,
+    M: RawMutex,
+{
+    let config = ScanConfig {
+        active: true,
+        ..Default::default()
+    };
+    let (due, result) = match scanner.scan(&config).await {
+        Ok(session) => {
+            let due = radio.next().await;
+            drop(session);
+            (Some(due), Ok(()))
+        }
+        Err(error) => (
+            with_timeout(SCAN_RETRY, radio.next()).await.ok(),
+            Err(error),
+        ),
+    };
+    if let Some(due) = due {
+        Timer::after(SETTLE).await;
+        radio.lend(due).await;
+        Timer::after(SETTLE).await;
+    }
+    result
+}
+
+/// How often a link that has to wait for its turn asks for security again.
+const TURN_POLL: Duration = Duration::from_millis(20);
+
+/// Encrypts the link with the key stored for its peer, or pairs if there is none or the peer
+/// refuses it. Returns the security level and the new bond, if this made one.
+///
+/// trouble-host secures one link at a time and refuses the others until that one is done or has
+/// closed, without a way to wait for it. So this keeps asking, and `timeout` starts when the
+/// link gets its turn.
+///
+/// # Errors
+///
+/// [`Error::Security`] when securing the link fails, [`Error::Timeout`] when the peer takes too
+/// long, and [`Error::Disconnected`] when the link drops first.
+pub async fn encrypt<P: PacketPool>(
+    conn: &Connection<'_, P>,
+    timeout: Duration,
+) -> Result<(SecurityLevel, Option<BondInformation>), Error> {
+    let outcome = async {
+        loop {
+            match conn.next().await {
+                ConnectionEvent::PairingComplete {
+                    security_level,
+                    bond,
+                } => return Ok((security_level, bond)),
+                ConnectionEvent::PairingFailed(_) => return Err(Error::Security),
+                ConnectionEvent::Disconnected { .. } => return Err(Error::Disconnected),
+                _ => {}
+            }
+        }
+    };
+    let turn = async {
+        loop {
+            match conn.request_security() {
+                Ok(()) => break,
+                Err(trouble_host::Error::InvalidState) => Timer::after(TURN_POLL).await,
+                Err(_) => return Error::Security,
+            }
+        }
+        Timer::after(timeout).await;
+        Error::Timeout
+    };
+    match select(outcome, turn).await {
+        Either::First(result) => result,
+        Either::Second(error) => Err(error),
+    }
+}
 
 /// Pairs with the board when `enroll`, otherwise re-encrypts the link with `known`.
 ///
@@ -26,46 +131,34 @@ use trouble_host::prelude::{
 /// # Errors
 ///
 /// [`Error::Security`] when pairing fails, leaves the link unencrypted or yields a bond other
-/// than `known`. [`Error::Disconnected`] when the link drops first.
+/// than `known`. Otherwise as [`encrypt`].
 pub async fn secure<P: PacketPool>(
     conn: &Connection<'_, P>,
     enroll: bool,
     known: Option<&BondEntry>,
+    timeout: Duration,
 ) -> Result<Option<BondEntry>, Error> {
     if !enroll && known.is_none() {
         return Err(Error::Security);
     }
     conn.set_bondable(enroll).map_err(|_| Error::Security)?;
-    conn.request_security().map_err(|_| Error::Security)?;
-    loop {
-        match conn.next().await {
-            ConnectionEvent::PairingComplete {
-                security_level,
-                bond,
-            } => {
-                if security_level == SecurityLevel::NoEncryption {
-                    return Err(Error::Security);
-                }
-                let Some(bond) = bond else {
-                    return if enroll {
-                        Err(Error::Security)
-                    } else {
-                        Ok(None)
-                    };
-                };
-                let entry = bond_entry(&bond);
-                let same = known
-                    .is_some_and(|known| known.ltk == entry.ltk && known.bd_addr == entry.bd_addr);
-                return match (entry.is_bonded, enroll) {
-                    (true, true) => Ok(Some(entry)),
-                    (true, false) if same => Ok(None),
-                    _ => Err(Error::Security),
-                };
-            }
-            ConnectionEvent::PairingFailed(_) => return Err(Error::Security),
-            ConnectionEvent::Disconnected { .. } => return Err(Error::Disconnected),
-            _ => {}
-        }
+    let (security_level, bond) = encrypt(conn, timeout).await?;
+    if security_level == SecurityLevel::NoEncryption {
+        return Err(Error::Security);
+    }
+    let Some(bond) = bond else {
+        return if enroll {
+            Err(Error::Security)
+        } else {
+            Ok(None)
+        };
+    };
+    let entry = bond_entry(&bond);
+    let same = known.is_some_and(|known| known.ltk == entry.ltk && known.bd_addr == entry.bd_addr);
+    match (entry.is_bonded, enroll) {
+        (true, true) => Ok(Some(entry)),
+        (true, false) if same => Ok(None),
+        _ => Err(Error::Security),
     }
 }
 

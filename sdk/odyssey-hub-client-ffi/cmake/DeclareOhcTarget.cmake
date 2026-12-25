@@ -35,7 +35,11 @@ else()
     set(OHC_LINK_SHARED_DEFAULT ${BUILD_SHARED_LIBS})
 endif()
 
-option(OHC_LINK_SHARED "Link the shared/dynamic ohc library instead of the static one" ${OHC_LINK_SHARED_DEFAULT})
+# Config.cmake.in sets the linkage it was installed with. option() would discard that in a
+# project whose cmake_minimum_required is below 3.13 (CMP0077).
+if(NOT DEFINED OHC_LINK_SHARED)
+    option(OHC_LINK_SHARED "Link the shared/dynamic ohc library instead of the static one" ${OHC_LINK_SHARED_DEFAULT})
+endif()
 
 if(APPLE)
     if("${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(arm64|aarch64)$")
@@ -74,7 +78,12 @@ if(OHC_LINK_SHARED)
     elseif(APPLE)
         set_target_properties(ohc PROPERTIES IMPORTED_LOCATION "${OHC_LIB_DIR}/libohc${OHC_LIB_SUFFIX}.dylib")
     else()
-        set_target_properties(ohc PROPERTIES IMPORTED_LOCATION "${OHC_LIB_DIR}/libohc${OHC_LIB_SUFFIX}.so")
+        # Rust gives the library no SONAME. Without IMPORTED_NO_SONAME the linker writes this
+        # full path into the executable, which then starts only where that path exists.
+        set_target_properties(ohc PROPERTIES
+            IMPORTED_LOCATION "${OHC_LIB_DIR}/libohc${OHC_LIB_SUFFIX}.so"
+            IMPORTED_NO_SONAME TRUE
+        )
     endif()
 else()
     add_library(ohc STATIC IMPORTED GLOBAL)

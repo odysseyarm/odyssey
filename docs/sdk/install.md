@@ -37,17 +37,30 @@ This library supports Python 3.8 and later. Import the module as `ohc_uniffi`.
 
 If you use vcpkg, add `https://github.com/odysseyarm/vcpkg-registry` to your
 project's `vcpkg-configuration.json` as a registry for the `odyssey-hub-client`
-port, and add `odyssey-hub-client` to your `vcpkg.json`. Otherwise, download
-`odyssey-hub-client.zip` from the latest
-[`odyssey-hub-client-ffi` release](https://github.com/odysseyarm/odyssey/releases?q=odyssey-hub-client-ffi).
-
-Either way, the package provides a CMake config and an `ohc` target. To use
-them, add the following to your CMake project:
+port, and add `odyssey-hub-client` to your `vcpkg.json`. Then add the following
+to your CMake project:
 
 ```cmake
 find_package(odyssey_hub_client CONFIG REQUIRED)
 target_link_libraries(your_app PRIVATE ohc)
 ```
+
+Otherwise, download `odyssey-hub-client.zip` from the latest
+[`odyssey-hub-client-ffi` release](https://github.com/odysseyarm/odyssey/releases?q=odyssey-hub-client-ffi)
+and extract it into your project. Then add its folder instead:
+
+```cmake
+add_subdirectory(odyssey-hub-client)
+target_link_libraries(your_app PRIVATE ohc)
+```
+
+This links the static library. To link the shared one, set `BUILD_SHARED_LIBS`
+to `ON` before `add_subdirectory`.
+
+To use the zip with `find_package`, as the samples do, install it first with
+`cmake -S odyssey-hub-client -B build` and
+`cmake --install build --prefix <folder>`, and set `CMAKE_PREFIX_PATH` to that
+folder.
 
 Then include `ohc.h` in your code.
 
@@ -55,17 +68,30 @@ Then include `ohc.h` in your code.
 
 If you use vcpkg, add `https://github.com/odysseyarm/vcpkg-registry` to your
 project's `vcpkg-configuration.json` as a registry for the `odyssey-hub-client`
-port, and add `odyssey-hub-client` to your `vcpkg.json`. Otherwise, download
-`odyssey-hub-client.zip` from the latest
-[`odyssey-hub-client-ffi` release](https://github.com/odysseyarm/odyssey/releases?q=odyssey-hub-client-ffi).
-
-Either way, the package provides a CMake config and an `ohc` target. To use
-them, add the following to your CMake project:
+port, and add `odyssey-hub-client` to your `vcpkg.json`. Then add the following
+to your CMake project:
 
 ```cmake
 find_package(odyssey_hub_client CONFIG REQUIRED)
 target_link_libraries(your_app PRIVATE ohc)
 ```
+
+Otherwise, download `odyssey-hub-client.zip` from the latest
+[`odyssey-hub-client-ffi` release](https://github.com/odysseyarm/odyssey/releases?q=odyssey-hub-client-ffi)
+and extract it into your project. Then add its folder instead:
+
+```cmake
+add_subdirectory(odyssey-hub-client)
+target_link_libraries(your_app PRIVATE ohc)
+```
+
+This links the static library. To link the shared one, set `BUILD_SHARED_LIBS`
+to `ON` before `add_subdirectory`.
+
+To use the zip with `find_package`, as the samples do, install it first with
+`cmake -S odyssey-hub-client -B build` and
+`cmake --install build --prefix <folder>`, and set `CMAKE_PREFIX_PATH` to that
+folder.
 
 Then include `ohc.hpp` in your code. For the `TrackingHistory` wrapper, also
 include `ohc_extras.hpp`.

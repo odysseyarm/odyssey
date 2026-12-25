@@ -22,7 +22,7 @@ const MUX_PRODUCT_ID: u16 = 0x5212;
 /// USB endpoints probed by `usb-info` (address of each expected endpoint).
 const BULK_OUT_ENDPOINT: u8 = 0x01;
 const BULK_IN_ENDPOINT: u8 = 0x81;
-const INTERRUPT_IN_ENDPOINT: u8 = 0x86;
+const DATA_IN_ENDPOINT: u8 = 0x82;
 /// Interfaces `usb-info` tries to claim.
 const PROBED_INTERFACE_COUNT: u8 = 8;
 
@@ -216,7 +216,7 @@ async fn cmd_clear(device: &MuxDevice) -> Result<()> {
 }
 
 async fn cmd_usb_info(device_index: Option<usize>) -> Result<()> {
-    use nusb::transfer::{Bulk, In, Interrupt, Out};
+    use nusb::transfer::{Bulk, In, Out};
     let devices = list_dongles()?;
     if devices.is_empty() {
         eros::bail!("No dongle found (VID:0x1915 PID:0x5212)");
@@ -232,11 +232,9 @@ async fn cmd_usb_info(device_index: Option<usize>) -> Result<()> {
         if let Ok(iface) = dev.claim_interface(idx).await {
             let bulk_in = iface.endpoint::<Bulk, In>(BULK_IN_ENDPOINT).is_ok();
             let bulk_out = iface.endpoint::<Bulk, Out>(BULK_OUT_ENDPOINT).is_ok();
-            let intr_in = iface
-                .endpoint::<Interrupt, In>(INTERRUPT_IN_ENDPOINT)
-                .is_ok();
+            let data_in = iface.endpoint::<Bulk, In>(DATA_IN_ENDPOINT).is_ok();
             println!(
-                "  iface {idx}: bulk_out 0x01={bulk_out}, bulk_in 0x81={bulk_in}, intr_in 0x86={intr_in}"
+                "  iface {idx}: bulk_out 0x01={bulk_out}, bulk_in 0x81={bulk_in}, data_in 0x82={data_in}"
             );
         }
     }

@@ -319,7 +319,7 @@ async fn flash_application(
     let interface = super::find_dfu_interface(&device)?;
     let alt = super::find_alt_for_slot(&device, interface, "APP")?;
     let interface = device.claim_interface(interface).await?;
-    let dfu = super::dfu_download::open_dfu(device, interface, alt)
+    let dfu = super::dfu_download::open(device, interface, alt)
         .await
         .map_err(super::DfuError::from)?;
     let header = firmware_image::dfu_header(

@@ -26,8 +26,9 @@ calibrated screen.
 
 A few more details:
 
-- An `aimpoint` of `(0, 0)` with a `distance` of 0 means the device was tracked
-  but no aim could be calculated for that update. Treat it as "no aim".
+- Tracking events pause while a device points away from the screen. Odyssey
+  Desktop 0.7.5 and earlier could still send some, with a `distance` of 0 or
+  less. Treat those as "no aim".
 - A device's [zero](./zeroing.md) changes `aimpoint`, `distance`, and
   `aim_pose`. It does not change `pose`, which always describes the tracker
   itself.

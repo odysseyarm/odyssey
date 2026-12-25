@@ -4,4 +4,7 @@ set(OHC_LIB_DIR "${CMAKE_CURRENT_LIST_DIR}/../..")
 set(OHC_BIN_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../bin")
 set(OHC_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../include")
 
+# Only one linkage is installed, so BUILD_SHARED_LIBS in the consuming project has no say.
+set(OHC_LINK_SHARED @OHC_LINK_SHARED@)
 include("${CMAKE_CURRENT_LIST_DIR}/DeclareOhcTarget.cmake")
+unset(OHC_LINK_SHARED)

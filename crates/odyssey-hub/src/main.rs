@@ -10,12 +10,16 @@
 )]
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use eros::Context as _;
 use odyssey_hub_server::{self, Message};
 use tokio_util::sync::CancellationToken;
 use tracing::Level;
 use tracing_subscriber::EnvFilter;
+
+/// How long the running instance gets to answer this one.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -102,6 +106,16 @@ async fn main() -> ExitCode {
     }
 }
 
+async fn bring_running_instance_to_front() -> eros::Result<()> {
+    odyssey_hub_client::client::Client::connect()
+        .await
+        .context("connecting to the instance that owns the hub socket")?
+        .bring_to_front()
+        .await
+        .context("asking the running instance to come to the front")?;
+    Ok(())
+}
+
 /// Logs the server's status messages until it stops.
 ///
 /// Returns `Ok(true)` if another instance was already running and was told to come to the
@@ -121,13 +135,9 @@ async fn handle_server_status(
                         "Another instance is already running. Notifying it to bring window to front..."
                     );
 
-                    let client = odyssey_hub_client::client::Client::connect()
+                    tokio::time::timeout(ANSWER_TIMEOUT, bring_running_instance_to_front())
                         .await
-                        .context("connecting to the instance that owns the hub socket")?;
-                    client
-                        .bring_to_front()
-                        .await
-                        .context("asking the running instance to come to the front")?;
+                        .context("the running instance does not answer")??;
                     tracing::info!("Successfully notified existing instance");
                     return Ok(true);
                 }

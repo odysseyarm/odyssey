@@ -317,6 +317,10 @@ the UUID that identifies the tracker across connections.
 4. The host checks the reply. It then enters `Ready`, keeps the link for
    updates only, or reports why the link cannot be used.
 
+To a tracker behind a dongle or on Bluetooth, the host sends `Hello` up to three
+times, two seconds apart, because the first message can get lost. A tracker
+answers a repeated `Hello` like the first.
+
 | `Hello` reply field | Content |
 |---|---|
 | `kind` | Device type: tracker, dongle, or marker board. |
@@ -354,7 +358,7 @@ maturity.
 | USB format generation | Keyed control with structured firmware identities uses format byte 1. For format 0, Desktop skips `Hello` and routes the device to USB update or provisioning. A newer format requires a Desktop update. |
 | Same compatibility family | Allow normal control. Check the report schema hash on tracker streams only. |
 | Different compatibility family | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. Newer tracker firmware reports `DesktopUpdateRequired`. |
-| Missing relayed or BLE `Hello` | Use USB DFU rather than guessing the protocol. This includes marker boards without the Hello characteristic. |
+| Missing relayed or BLE `Hello` | Use USB DFU rather than guessing the protocol, once no `Hello` was answered. This includes marker boards without the Hello characteristic. A tracker's link that closes before the reply is a failed connection to try again, not a missing `Hello`. |
 | Capability bits | Gate optional features even when the versions are compatible. |
 | Same-family data-schema mismatch | Check individual report keys before decoding reports. Control stays available. |
 | Peer message limit | Never send a transfer larger than the limit that the peer advertises. |

@@ -3,9 +3,13 @@
 //! Each scan gives units plugged in over USB a handler (`direct_usb`), gives each dongle a hub
 //! manager, lists units sitting in their bootloader (`bootloader_devices`) and, on Linux, links
 //! bonded units in reach of the system Bluetooth adapter (`system_bluetooth`).
+//!
+//! It opens no USB device itself. Every device gets a task for that (`probes`), and the manager
+//! registers what the task found once it is done.
 
 mod bootloader_devices;
 mod direct_usb;
+mod probes;
 #[cfg(target_os = "linux")]
 mod system_bluetooth;
 
@@ -16,7 +20,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _};
-use nusb::MaybeFuture as _;
 use nusb::hotplug::HotplugWatch;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
@@ -27,6 +30,8 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::time::sleep;
 use tracing::{debug, error, info, trace, warn};
 
+use self::direct_usb::Probed;
+use self::probes::Probes;
 use super::context::{
     DeviceAddress, DeviceHandles, DeviceOffsets, DeviceTaskContext, ScreenCalibrations,
     ShotDelayWatchers, ShotDelays,
@@ -36,16 +41,16 @@ use super::messages::{DongleState, Message};
 
 /// The application version in USB string descriptor 4, `None` when it is missing or
 /// is not an Odyssey release version.
-fn read_firmware_identity(info: &nusb::DeviceInfo) -> Option<FirmwareVersion> {
-    let device = info.open().wait().ok()?;
+async fn read_firmware_identity(info: &nusb::DeviceInfo) -> Option<FirmwareVersion> {
+    let device = info.open().await.ok()?;
     let language = device
         .get_string_descriptor_supported_languages(Duration::from_secs(3))
-        .wait()
+        .await
         .ok()?
         .next()?;
     device
         .get_string_descriptor(NonZeroU8::new(4)?, language, Duration::from_secs(3))
-        .wait()
+        .await
         .ok()?
         .parse()
         .ok()
@@ -57,7 +62,7 @@ const ODYSSEY_USB_VENDOR_ID: u16 = 0x1915;
 /// Pause between USB scans. A plug or unplug the OS reports starts a scan at once.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
-/// How long a dongle may take to connect before the log says so.
+/// How long a USB device may take to connect before the log says so.
 const SLOW_CONNECT: Duration = Duration::from_secs(10);
 
 /// Pause before retrying when the USB bus cannot be enumerated at all.
@@ -96,6 +101,7 @@ pub(crate) async fn device_tasks(
         screen_calibrations,
         screen_groups,
         device_offsets,
+        zero_bases: Arc::default(),
         device_shot_delays,
         shot_delay_watch,
         event_sender,
@@ -138,6 +144,8 @@ struct UsbDeviceManager {
     /// managers, which add handlers for units reached over Bluetooth.
     device_handles: DeviceHandles,
     hubs: Vec<RunningHub>,
+    /// Units and marker control boards that are being opened.
+    probes: Probes<Probed>,
     /// UUID by opaque USB device id, once a unit has been probed successfully.
     direct_usb_id_to_uuid: HashMap<String, DeviceAddress>,
     /// The last uuid seen for each product id, which is how a bootloader that
@@ -151,7 +159,7 @@ struct UsbDeviceManager {
     logged_device_ids: Vec<nusb::DeviceId>,
     /// Bonded units reached through the system Bluetooth adapter.
     #[cfg(target_os = "linux")]
-    system_bluetooth: system_bluetooth::SystemBluetoothUnits,
+    system_bluetooth: system_bluetooth::SystemBluetooth,
     #[cfg(feature = "sim")]
     simulated: Option<SimulatedDevices>,
     /// False leaves the physical USB bus alone.
@@ -193,16 +201,21 @@ fn simulated_changed<T>(
 
 impl UsbDeviceManager {
     fn new(context: DeviceTaskContext) -> Self {
+        let device_handles = DeviceHandles::default();
         Self {
+            #[cfg(target_os = "linux")]
+            system_bluetooth: system_bluetooth::SystemBluetooth::spawn(
+                context.clone(),
+                Arc::clone(&device_handles),
+            ),
             context,
-            device_handles: Arc::new(Mutex::new(HashMap::new())),
+            device_handles,
             hubs: Vec::new(),
+            probes: Probes::new(),
             direct_usb_id_to_uuid: HashMap::new(),
             last_uuid_by_pid: HashMap::new(),
             dfu_devices: HashMap::new(),
             logged_device_ids: Vec::new(),
-            #[cfg(target_os = "linux")]
-            system_bluetooth: system_bluetooth::SystemBluetoothUnits::default(),
             #[cfg(feature = "sim")]
             simulated: None,
             #[cfg(feature = "sim")]
@@ -268,40 +281,44 @@ impl UsbDeviceManager {
                 Vec::new()
             };
             self.scan(&devices).await;
-            tokio::select! {
-                () = wait_for_next_scan(hotplug.as_mut()) => {}
-                () = self.simulated_change() => {}
+            self.register_until_next_scan(hotplug.as_mut()).await;
+        }
+    }
+
+    /// Registers units as soon as they are open, until it is time for another scan.
+    async fn register_until_next_scan(&mut self, hotplug: Option<&mut Pin<Box<HotplugWatch>>>) {
+        let next_scan = wait_for_next_scan(hotplug);
+        tokio::pin!(next_scan);
+        loop {
+            #[cfg(feature = "sim")]
+            let simulated_change = simulated_change(self.simulated.as_mut());
+            #[cfg(not(feature = "sim"))]
+            let simulated_change = std::future::pending::<()>();
+            let (usb_id, probed) = tokio::select! {
+                () = &mut next_scan => return,
+                () = simulated_change => return,
+                finished = self.probes.finished() => finished,
+            };
+            match probed {
+                Ok(probed) => self.on_probed(usb_id, probed).await,
+                Err(error) => {
+                    error!(
+                        "Opening USB device {usb_id} failed, the next scan tries again: {error}"
+                    );
+                }
             }
         }
     }
 
-    /// Resolves when a simulated device is plugged, unplugged or reset.
-    async fn simulated_change(&mut self) {
-        #[cfg(feature = "sim")]
-        if let Some(simulated) = &mut self.simulated {
-            let SimulatedDevices {
-                changes,
-                dongles,
-                units,
-                ..
-            } = simulated;
-            let changed = changes
-                .wait_for(|snapshot| simulated_changed(units, dongles, snapshot))
-                .await;
-            // A stopped simulator has nothing more to report.
-            if changed.is_ok() {
-                return;
-            }
-        }
-        std::future::pending::<()>().await;
-    }
-
+    /// Never waits for a device, so one that doesn't answer can't hide what happens to others.
     async fn scan(&mut self, devices: &[nusb::DeviceInfo]) {
         self.log_scan(devices);
         self.stop_hub_managers_of_removed_hubs(devices);
         self.forget_finished_handlers().await;
+        self.probes.retain(&devices.iter().map(usb_id).collect());
 
         let mut present = PresentUsbDevices::default();
+        let mut found_new = false;
         for dev_info in devices {
             if dev_info.vendor_id() != ODYSSEY_USB_VENDOR_ID {
                 continue;
@@ -315,7 +332,7 @@ impl UsbDeviceManager {
                     .and_then(device_type)
             }) == Some("marker-control-board")
             {
-                self.on_marker_control_board(dev_info, &mut present).await;
+                self.on_marker_control_board(dev_info, &mut present);
                 continue;
             }
             // Anything without an Odyssey product id, as application or bootloader, is skipped.
@@ -332,7 +349,8 @@ impl UsbDeviceManager {
             if product_id == ProductId::Mux {
                 self.on_hub_device(dev_info);
             } else {
-                self.on_direct_usb_device(dev_info, product_id, &mut present)
+                found_new |= self
+                    .on_direct_usb_device(dev_info, product_id, &mut present)
                     .await;
             }
         }
@@ -342,11 +360,14 @@ impl UsbDeviceManager {
 
         self.reconcile_direct_usb_disconnects(&present).await;
         self.reconcile_dfu_disconnects(&present).await;
-        // Last, so a unit that is on a cable this scan already has its handler.
+        // A unit that was just plugged in gets until the next scan to answer over its cable, which
+        // goes before Bluetooth.
         #[cfg(target_os = "linux")]
-        if self.scans_hardware() {
-            self.scan_system_bluetooth().await;
+        if self.scans_hardware() && !found_new {
+            self.system_bluetooth.request_scan();
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = found_new;
     }
 
     /// Stops the hub manager of every hub that is no longer plugged in (compared by
@@ -535,18 +556,11 @@ async fn serve_dongle(
     device_handles: DeviceHandles,
     mut shutdown: oneshot::Receiver<()>,
 ) {
-    let connect = async {
-        tokio::pin!(connect);
-        if let Ok(session) = tokio::time::timeout(SLOW_CONNECT, &mut connect).await {
-            return session;
-        }
-        warn!("Dongle {serial} has not connected after {SLOW_CONNECT:?}, still waiting");
-        connect.await
-    };
+    let name = format!("Dongle {serial}");
     let session = tokio::select! {
         biased;
         _ = &mut shutdown => return,
-        session = connect => session,
+        session = warn_if_slow(&name, connect) => session,
     };
     let state = match session {
         Ok(Session::Ready { device, .. } | Session::UpdateOnly { device, .. }) => {
@@ -574,6 +588,42 @@ async fn serve_dongle(
     };
     warn!("Dongle {serial} is {state:?}; listing it without talking to it");
     list_unserved_dongle(context, serial, state, shutdown).await;
+}
+
+/// Resolves when a simulated device is plugged, unplugged or reset.
+#[cfg(feature = "sim")]
+async fn simulated_change(simulated: Option<&mut SimulatedDevices>) {
+    if let Some(simulated) = simulated {
+        let SimulatedDevices {
+            changes,
+            dongles,
+            units,
+            ..
+        } = simulated;
+        let changed = changes
+            .wait_for(|snapshot| simulated_changed(units, dongles, snapshot))
+            .await;
+        // A stopped simulator has nothing more to report.
+        if changed.is_ok() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+/// The opaque id the manager knows a USB device by. A device that enumerates again gets another.
+fn usb_id(info: &nusb::DeviceInfo) -> String {
+    format!("{:?}", info.id())
+}
+
+/// Waits for `connect`, and says so in the log when it takes long.
+async fn warn_if_slow<T>(what: &str, connect: impl Future<Output = T>) -> T {
+    tokio::pin!(connect);
+    if let Ok(connected) = tokio::time::timeout(SLOW_CONNECT, &mut connect).await {
+        return connected;
+    }
+    warn!("{what} has not connected after {SLOW_CONNECT:?}, still waiting");
+    connect.await
 }
 
 /// Sleeps until the next periodic scan, or less if the OS reports a USB device arriving or
@@ -709,12 +759,135 @@ mod tests {
             screen_calibrations: Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
             screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
             device_offsets: Arc::default(),
+            zero_bases: Arc::default(),
             device_shot_delays: Arc::default(),
             shot_delay_watch: Arc::default(),
             event_sender: broadcast::channel(16).0,
             direct_usb_handler_uuids: Arc::default(),
             bond_names: Arc::default(),
             screens_dir: None,
+        }
+    }
+
+    /// A tracker at `address` as the system lists it, or its bootloader. There is no such device,
+    /// so opening it fails at once.
+    #[cfg(target_os = "linux")]
+    fn listed_tracker(address: u8, bootloader: bool) -> std::io::Result<nusb::DeviceInfo> {
+        let device = std::env::temp_dir().join(format!(
+            "odyssey-usb-scan-test-{}-{address}",
+            std::process::id()
+        ));
+        let interface = device.join("1-1:1.0");
+        std::fs::create_dir_all(&interface)?;
+        for (name, value) in [
+            ("busnum", "250"),
+            ("devnum", &address.to_string()),
+            ("idVendor", "1915"),
+            ("idProduct", "5211"),
+            ("bcdDevice", "0100"),
+            ("version", "2.00"),
+            ("bDeviceClass", "00"),
+            ("bDeviceSubClass", "00"),
+            ("bDeviceProtocol", "00"),
+            ("serial", &format!("0102030405{address:02X}")),
+        ] {
+            std::fs::write(device.join(name), value)?;
+        }
+        for (name, value) in [
+            ("bInterfaceNumber", "00"),
+            ("bInterfaceClass", "fe"),
+            ("bInterfaceSubClass", "01"),
+            ("bInterfaceProtocol", if bootloader { "02" } else { "01" }),
+        ] {
+            std::fs::write(interface.join(name), value)?;
+        }
+        let info = nusb::DeviceInfo::from_sysfs_path(&device)?;
+        std::fs::remove_dir_all(device)?;
+        Ok(info)
+    }
+
+    /// Runs the manager on a fixed set of USB devices until `done`.
+    #[cfg(target_os = "linux")]
+    async fn scan_until<T>(
+        manager: &mut UsbDeviceManager,
+        devices: &[nusb::DeviceInfo],
+        done: impl Future<Output = T>,
+    ) -> T {
+        let scanning = async {
+            loop {
+                manager.scan(devices).await;
+                manager.register_until_next_scan(None).await;
+            }
+        };
+        tokio::select! {
+            done = done => done,
+            () = scanning => unreachable!("scans forever"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_tracker_that_hangs_or_panics_holds_up_no_other() {
+        let simulator = Simulator::new();
+        simulator
+            .handle()
+            .execute(Command::UnitUsb { plugged: true })
+            .await
+            .unwrap();
+        let (message_channel, mut messages) = mpsc::channel(64);
+        let mut manager = UsbDeviceManager::new(context(message_channel));
+        manager.discovery = false;
+        let hangs = listed_tracker(1, false).unwrap();
+        let panics = listed_tracker(2, false).unwrap();
+        let works = listed_tracker(3, false).unwrap();
+        let bootloader = listed_tracker(4, true).unwrap();
+        let unit = simulator.connect_unit_usb(UNIT_UUID).await;
+        let probes = &mut manager.probes;
+        probes.start(&usb_id(&hangs), std::future::pending());
+        probes.start(&usb_id(&panics), async { panic!("a broken descriptor") });
+        probes.start(&usb_id(&works), direct_usb::probe_session(unit));
+
+        let mut devices = vec![hangs.clone(), panics, works, bootloader];
+        let listed = scan_until(&mut manager, &devices, async {
+            let mut listed = HashSet::new();
+            while listed.len() < 2 {
+                if let Message::Connect(device, _) = next(&mut messages).await {
+                    listed.insert(device.uuid);
+                }
+            }
+            listed
+        })
+        .await;
+        assert_eq!(listed, HashSet::from([UNIT_UUID, [1, 2, 3, 4, 5, 4]]));
+
+        // Both are unplugged while the first one still hangs.
+        devices.truncate(2);
+        let gone = scan_until(&mut manager, &devices, async {
+            let mut gone = HashSet::new();
+            while gone.len() < 2 {
+                if let Message::Disconnect(device) = next(&mut messages).await {
+                    gone.insert(device.uuid);
+                }
+            }
+            gone
+        })
+        .await;
+        assert_eq!(gone, listed);
+        assert!(manager.probes.is_running(&usb_id(&hangs)));
+        manager.scan(&[]).await;
+        assert!(!manager.probes.is_running(&usb_id(&hangs)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn a_bluetooth_service_that_never_answers_does_not_hold_up_the_scan() {
+        let mut manager = UsbDeviceManager::new(context(mpsc::channel(1).0));
+        manager.system_bluetooth = system_bluetooth::SystemBluetooth::hanging();
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_secs(1), manager.scan(&[]))
+                .await
+                .expect("the scan doesn't wait for Bluetooth");
+            tokio::task::yield_now().await;
         }
     }
 

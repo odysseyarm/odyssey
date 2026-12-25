@@ -20,7 +20,7 @@ The stage2 bootloader and net core report the same kinds of identity as complete
 
 ## Releasing everything that changed
 
-Three commands cover Desktop, the SDKs, the dongle, the marker board, and both ATS Lites with their net cores and bootloaders:
+Three commands cover Desktop, the SDKs, the dongle with its bootloader, the marker board, and both ATS Lites with their net cores and bootloaders:
 
 ```
 cargo xtask release plan      # what changed since each tag; reads only
@@ -57,6 +57,7 @@ After the pull request is squash-merged, fetch `master` and run `publish` from i
 | Net core | `<device>-netcore-v<semver>` | net core Cargo version |
 | Marker application | `marker-control-board-v<semver>` | Cargo version |
 | Dongle application | `dongle-v<semver>` | `firmware/dongle-fw` Cargo version |
+| Dongle bootloader | `dongle-bootloader-v<semver>` | `firmware/dongle-bootloader` Cargo version |
 
 Every Desktop release carries the images built from its commit:
 

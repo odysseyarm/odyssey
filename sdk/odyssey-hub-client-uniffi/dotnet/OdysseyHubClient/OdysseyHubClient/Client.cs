@@ -263,8 +263,9 @@ namespace OdysseyArm.HubClient
         /// <since>UniFFI SDK 0.3.0.</since>
         public void Dispose()
         {
+            // Disposing _inner too would make every later call, such as a second Dispose, throw
+            // ObjectDisposedException. Its finalizer frees the native client.
             _inner.Close();
-            _inner.Dispose();
         }
     }
 }

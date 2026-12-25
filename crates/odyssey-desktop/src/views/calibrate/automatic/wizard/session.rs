@@ -55,7 +55,7 @@ impl Wizard {
     }
 
     /// Restarts the stream with the current exposure settings.
-    pub(crate) fn restart_camera(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn restart_camera(&mut self, cx: &mut Context<Self>) {
         let pattern_visible = self.pattern.is_some() || self.hidden;
         self.start_session(pattern_visible, cx);
     }
@@ -64,7 +64,7 @@ impl Wizard {
     /// camera starts. If that monitor is the one the wizard is on, the pattern
     /// would hide the wizard, so the pattern waits for the countdown instead.
     pub(crate) fn begin_position(&mut self, cx: &mut Context<Self>) {
-        if self.selected.is_none() {
+        if self.selected.is_none() || self.saving {
             return;
         }
         self.cancel_flow();
@@ -88,11 +88,14 @@ impl Wizard {
         self.start_session(!covered, cx);
     }
 
-    /// Whether Next is available: the pattern has read "ready" long enough.
+    /// Whether Next is available: the pattern has read "ready" long enough, at the brightness the
+    /// slider shows.
     pub(crate) fn position_ready(&self) -> bool {
-        self.preview
-            .as_ref()
-            .is_some_and(|p| p.ready_for >= READY_HOLD)
+        self.exposure_restart.is_none()
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.ready_for >= READY_HOLD)
     }
 
     pub(crate) fn measure_screen(&mut self, cx: &mut Context<Self>) {

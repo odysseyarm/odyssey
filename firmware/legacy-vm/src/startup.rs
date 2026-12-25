@@ -129,18 +129,6 @@ pub async fn run(spawner: Spawner) -> ! {
     paj_r3.init_settings(true, 0x10, 0x02).await.unwrap();
     let paj_r3_mutex = AsyncMutex::<NoopRawMutex, _>::new(paj_r3);
 
-    let (imu, imu_int) = imu::init::<_, _, _, _, _, _, _, 2048, 256>(
-        p.SPI2,
-        Irqs,
-        board.bmi270.sck,
-        board.bmi270.mosi,
-        board.bmi270.miso,
-        board.bmi270.cs,
-        board.bmi270.irq,
-        settings::imu_report_hz(),
-    )
-    .await
-    .unwrap();
     let flash_dev = embassy_embedded_hal::adapter::BlockingAsync::new(Nvmc::new(p.NVMC));
     let settings_ref = settings::init_settings(
         &spawner,
@@ -152,6 +140,18 @@ pub async fn run(spawner: Spawner) -> ! {
     .unwrap();
     settings_ref.general.imu_config.report_hz =
         imu::round_report_hz(settings_ref.general.imu_config.report_hz);
+    let (imu, imu_int) = imu::init::<_, _, _, _, _, _, _, 2048, 256>(
+        p.SPI2,
+        Irqs,
+        board.bmi270.sck,
+        board.bmi270.mosi,
+        board.bmi270.miso,
+        board.bmi270.cs,
+        board.bmi270.irq,
+        settings_ref.general.imu_config.report_hz,
+    )
+    .await
+    .unwrap();
     let ctx = ObjectModeContext::<VmPlatform> {
         paj7025r2: &paj_r2_mutex,
         paj7025r3: &paj_r3_mutex,

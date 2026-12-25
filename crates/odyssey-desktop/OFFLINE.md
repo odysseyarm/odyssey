@@ -41,7 +41,8 @@ nothing needs to be downloaded, and the app it installs has no downloader. The s
 installer also accepts `OFFLINE_MODE=1`. Without that property, neither installer turns offline
 mode on.
 
-The installer writes `HKLM\SOFTWARE\OdysseyArm\Odyssey\OfflineMode`. Uninstalling Odyssey removes
+The installer writes `HKLM\SOFTWARE\OdysseyArm\Odyssey\OfflineMode`. Installing a newer version
+keeps offline mode on, unless you pass `OFFLINE_MODE=0`. Uninstalling Odyssey removes
 that value. The separate Group Policy setting isn't removed.
 
 ### Registry (Windows, Group Policy or Intune)

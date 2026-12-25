@@ -782,6 +782,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "lite1-boot"
+version = "0.0.0"
+dependencies = [
+ "firmware-image",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1824,6 +1831,7 @@ dependencies = [
  "expect-test",
  "firmware-image",
  "hex",
+ "lite1-boot",
  "memory-spec",
  "odyssey-firmware-manifest",
  "odyssey-usb-power",
