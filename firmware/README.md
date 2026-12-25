@@ -122,6 +122,8 @@ unify across applications.
 - `ota-channel` owns the HAL-independent OTA request/reply service. Chip libraries supply
   `better_ota::Slots`. Applications only start the task and wire its handle. VM's `Platform`
   declares no BLE OTA service.
+- `dongle-link` holds the dongle's rules for its Bluetooth links as plain state, with host tests.
+  `dongle-fw` owns the tasks, the radio, and the flash.
 - `legacy-vm` owns nRF52840 board wiring and BMI270 support, and `legacy-atslite` owns its
   nRF5340 board wiring and ICM support. Neither application implements shared protocol logic.
 

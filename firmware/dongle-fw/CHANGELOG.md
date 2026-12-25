@@ -8,3 +8,5 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Fixed
 
 - The dongle reports an accessory as disconnected only once the Bluetooth link has closed. Before, connecting to the same accessory again right away could fail.
+- Pairing a fourth tracker reports that the dongle is full and leaves the three paired ones alone. Before, one of them stopped connecting until the dongle was unplugged.
+- Pairing always ends with a result. Before, when the dongle found a tracker but couldn't pair with it, the computer was never told, and the dongle kept trying that tracker until it was unplugged.

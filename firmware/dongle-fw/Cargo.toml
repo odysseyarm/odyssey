@@ -83,6 +83,7 @@ futures = { version = "0.3", default-features = false }
 critical-section = "1.2.0"
 ble-crypto = { path = "../ble-crypto" }
 marker-link = { path = "../marker-link" }
+dongle-link = { path = "../dongle-link" }
 
 # Match cfg-noodle's minicbor line for local derives/storage types.
 minicbor = { version = "2.0.0", default-features = false, features = ["derive"] }

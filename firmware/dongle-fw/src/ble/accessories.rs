@@ -920,16 +920,7 @@ async fn accessory_session(
         let saved = settings
             .get_accessory_bond(peer.address.addr.into_inner())
             .await;
-        while let Some(identity) = stack.with_bond_information(|bonds| {
-            bonds
-                .iter()
-                .find(|bond| bond.identity.addr.addr == peer.address.addr)
-                .map(|bond| bond.identity)
-        }) {
-            if stack.remove_bond_information(identity).is_err() {
-                break;
-            }
-        }
+        super::security::forget(stack, peer.address.addr);
         if let Some(bond) = saved {
             let _ = stack.add_bond_information(marker_link::bond_information(&bond));
         }

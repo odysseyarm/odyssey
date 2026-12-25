@@ -231,6 +231,7 @@ def build_rules(
             + [
                 "firmware/better-ota",
                 "firmware/ota-channel",
+                "firmware/dongle-link",
                 "firmware/firmware-image",
                 "firmware/lite1-boot",
                 "Cargo.toml",

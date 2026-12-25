@@ -1,7 +1,7 @@
 //! Shared state of the tracker central and the [`BleManager`] that spawns one connection task
-//! per scan target.
+//! per tracker the dongle connects to.
 //!
-//! Also holds the pairing capture, the advertised-name cache, the per-device relay queues, the
+//! Also holds the advertised-name cache, the per-device relay queues, the
 //! active connection list, and the lease that pauses the background scan while a task connects.
 
 use core::cell::RefCell;
@@ -39,9 +39,6 @@ pub(crate) const PRODUCT_ID_PREFIXES: &[&[u8]] = &[b"ATS", b"ATS-LEG"];
 
 pub(crate) type Uuid = [u8; 6];
 
-pub(crate) static PAIRING_FOUND_ADDR: Signal<ThreadModeRawMutex, [u8; 6]> = Signal::new();
-static PAIRING_CAPTURED: AtomicBool = AtomicBool::new(false);
-
 // Bind the captured name to its address: another device can finish bonding
 // while this pairing capture remains the latest one.
 static PAIRING_FOUND_NAME: BlockingMutex<
@@ -70,7 +67,7 @@ pub(crate) fn clear_device_names() {
     DEVICE_NAMES.lock(|m| m.borrow_mut().clear());
 }
 
-// Wakes the central loop early, e.g. after bonds are cleared.
+// Wakes the central loop early, when a bond or the pairing changes what it connects to.
 pub(crate) static RESTART_CENTRAL: Signal<ThreadModeRawMutex, ()> = Signal::new();
 
 // CONNECT_PENDING counts device tasks inside central.connect(). The background
@@ -111,17 +108,11 @@ impl Drop for ConnectLease {
     }
 }
 
-pub(crate) fn reset_pairing_capture() {
-    PAIRING_FOUND_ADDR.reset();
-    PAIRING_CAPTURED.store(false, Ordering::Release);
-    PAIRING_FOUND_NAME.lock(|n| *n.borrow_mut() = None);
-}
-
+/// Pairs with `addr`, seen in pairing mode, if the host is waiting for a tracker.
 pub(crate) fn report_scan_address(addr: [u8; 6], name: heapless::String<32>) {
-    if !PAIRING_CAPTURED.swap(true, Ordering::AcqRel) {
-        info!("First device found during pairing: {:02x}, signaling", addr);
+    if crate::pairing::found(addr) {
+        info!("Pairing: found {:02x}", addr);
         PAIRING_FOUND_NAME.lock(|n| *n.borrow_mut() = Some((addr, name)));
-        PAIRING_FOUND_ADDR.signal(addr);
     }
 }
 
@@ -329,7 +320,7 @@ impl ActiveConnections {
 
 pub(crate) static ACTIVE_CONNECTIONS: StaticCell<ActiveConnections> = StaticCell::new();
 
-/// Spawns one connection task per scan target.
+/// Spawns one connection task per bonded tracker, and one for a tracker being paired.
 pub(crate) struct BleManager {
     device_packets: &'static crate::ble::DevicePacketChannel,
     device_queues: &'static DeviceQueues,
@@ -359,15 +350,16 @@ impl BleManager {
         }
     }
 
-    /// Re-reads the scan targets every 2 s, or on [`RESTART_CENTRAL`], stops
-    /// the task of every address that left them, and spawns a task for each
-    /// target whose previous task, if any, has exited.
+    /// Every 2 s, or on [`RESTART_CENTRAL`], works out which trackers to
+    /// connect to, stops the task of every other address, and spawns a task for
+    /// each target whose previous task, if any, has exited.
     pub(crate) async fn run(&mut self) -> ! {
         let mut ready = false;
         info!("Starting BLE central manager");
 
         loop {
-            let targets = self.settings.get_scan_targets().await;
+            let mut targets = self.settings.bonded_addresses().await;
+            crate::pairing::add_target(&mut targets).await;
             task_slots::stop_untargeted(&targets);
 
             for addr in targets.iter() {

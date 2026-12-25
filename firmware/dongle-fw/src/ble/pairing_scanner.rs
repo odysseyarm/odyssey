@@ -1,15 +1,11 @@
-//! The always-on background scan, and the task that turns a device found in pairing mode into a
-//! scan target.
+//! The always-on background scan, which finds trackers to pair, accessories and names.
 
 use defmt::{error, info};
 use trouble_host::Stack;
 use trouble_host::prelude::ScanConfig;
 use trouble_host::scan::Scanner;
 
-use super::central::{
-    CONNECT_PENDING, PAIRING_FOUND_ADDR, SCAN_ACTIVE, SCAN_RESUME, SCAN_STOPPED,
-    reset_pairing_capture,
-};
+use super::central::{CONNECT_PENDING, SCAN_ACTIVE, SCAN_RESUME, SCAN_STOPPED};
 
 /// Runs an active scan whenever no device task is connecting.
 ///
@@ -61,29 +57,4 @@ pub async fn background_scanner_task(
         SCAN_ACTIVE.store(false, core::sync::atomic::Ordering::Release);
         SCAN_STOPPED.signal(());
     }
-}
-
-/// Adds the device found during pairing to the scan targets and ends pairing.
-///
-/// Scanning itself happens in [`background_scanner_task`]. `on_adv_reports`
-/// calls `report_scan_address`, which signals `PAIRING_FOUND_ADDR`.
-#[embassy_executor::task]
-pub async fn pairing_monitor_task(settings: &'static crate::storage::Settings) -> ! {
-    loop {
-        let addr = PAIRING_FOUND_ADDR.wait().await;
-        // A cancellation may have happened after the advertisement callback
-        // queued this address but before this task was polled.
-        if !crate::pairing::is_active() {
-            continue;
-        }
-        info!("Pairing: device found {:02x}, adding to scan targets", addr);
-        let _ = settings.add_scan_target(addr).await;
-        crate::ble::central::RESTART_CENTRAL.signal(());
-        crate::pairing::cancel();
-    }
-}
-
-/// Clears the pairing capture state. Call when pairing mode starts.
-pub(crate) fn on_pairing_start() {
-    reset_pairing_capture();
 }

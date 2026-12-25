@@ -623,6 +623,7 @@ dependencies = [
  "critical-section",
  "defmt 1.1.1",
  "defmt-rtt",
+ "dongle-link",
  "embassy-embedded-hal",
  "embassy-executor",
  "embassy-futures",
@@ -647,6 +648,15 @@ dependencies = [
  "serde",
  "static_cell",
  "trouble-host",
+]
+
+[[package]]
+name = "dongle-link"
+version = "0.0.0"
+dependencies = [
+ "embassy-time",
+ "heapless 0.9.4",
+ "odyssey-protocol",
 ]
 
 [[package]]

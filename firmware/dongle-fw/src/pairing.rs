@@ -1,66 +1,100 @@
-//! Pairing mode: whether it is active, its deadline, the pairing LED, and pairing results sent
-//! to the host.
+//! Pairing mode: the session the host opened, the pairing LED, and the result sent to the host.
+//! The rules are in [`dongle_link::Pairing`].
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 
+use dongle_link::Pairing;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_time::{Duration, Instant, Timer};
-use odyssey_protocol::v1::{BondedDevice, DongleToHost, PairingError, PairingResult};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
+use odyssey_protocol::v1::{BondedDevice, DongleToHost, MAX_DEVICES, PairingError, PairingResult};
 
-static PAIRING: AtomicBool = AtomicBool::new(false);
-static DEADLINE: Mutex<CriticalSectionRawMutex, RefCell<Option<Instant>>> =
-    Mutex::new(RefCell::new(None));
+use crate::ble::central::{RESTART_CENTRAL, Uuid};
 
-pub(crate) fn is_active() -> bool {
-    PAIRING.load(Ordering::Relaxed)
+static PAIRING: Mutex<CriticalSectionRawMutex, RefCell<Pairing>> =
+    Mutex::new(RefCell::new(Pairing::new()));
+
+fn with<R>(f: impl FnOnce(&mut Pairing) -> R) -> R {
+    PAIRING.lock(|pairing| f(&mut pairing.borrow_mut()))
 }
 
-pub(crate) fn enter() {
-    DEADLINE.lock(|deadline| *deadline.borrow_mut() = None);
-    PAIRING.store(true, Ordering::Relaxed);
-    crate::ble::central::reset_pairing_capture();
-    defmt::info!("Signaling RESTART_CENTRAL from pairing::enter()");
-    crate::ble::central::RESTART_CENTRAL.signal(());
+pub(crate) fn is_searching() -> bool {
+    with(|pairing| pairing.is_searching())
 }
 
-/// Ends pairing and removes its deadline so a cancelled session cannot later time out.
-pub(crate) fn cancel() {
-    PAIRING.store(false, Ordering::Relaxed);
-    DEADLINE.lock(|deadline| *deadline.borrow_mut() = None);
+pub(crate) fn open(timeout: Duration) {
+    with(|pairing| pairing.open(Instant::now() + timeout));
+    // Drops the tracker of a pairing that this one replaces.
+    RESTART_CENTRAL.signal(());
 }
 
-pub(crate) fn enter_with_timeout(timeout: Duration) {
-    enter();
-    DEADLINE.lock(|deadline| *deadline.borrow_mut() = Some(Instant::now() + timeout));
+/// Picks `tracker` if a search is waiting for one, and has the central connect to it.
+pub(crate) fn found(tracker: Uuid) -> bool {
+    let found = with(|pairing| pairing.found(tracker));
+    if found {
+        RESTART_CENTRAL.signal(());
+    }
+    found
 }
 
-/// Sends a pairing outcome on bulk IN with the other unsolicited messages. EP0 carries only
+/// Adds the tracker being paired to `targets`, which holds the bonded ones.
+pub(crate) async fn add_target(targets: &mut heapless::Vec<Uuid, MAX_DEVICES>) {
+    if let Err(error) = with(|pairing| pairing.add_target(targets)) {
+        report(Err(error)).await;
+    }
+}
+
+/// Returns whether `tracker`, whose link is now encrypted, is the one being paired. If so, its
+/// pairing has to end with [`saved`].
+pub(crate) fn secured(tracker: Uuid) -> bool {
+    with(|pairing| pairing.secured(tracker))
+}
+
+/// Ends the pairing of `tracker` with `result`.
+pub(crate) async fn saved(tracker: Uuid, result: Result<BondedDevice, PairingError>) {
+    if with(|pairing| pairing.saved(tracker)) {
+        report(result).await;
+    }
+}
+
+/// Ends an open pairing and tells the host. Leaves one alone whose bond is being saved.
+pub(crate) async fn cancel() {
+    if let Some(error) = with(Pairing::cancel) {
+        abandon(error).await;
+    }
+}
+
+async fn abandon(error: PairingError) {
+    // Stops the task of the tracker that was being paired.
+    RESTART_CENTRAL.signal(());
+    report(Err(error)).await;
+}
+
+/// Sends the result on bulk IN with the other unsolicited messages. EP0 carries only
 /// responses, so the host never polls it for events.
-pub(crate) fn report(result: Result<BondedDevice, PairingError>) {
+async fn report(result: Result<BondedDevice, PairingError>) {
     let message = DongleToHost::PairingResult(PairingResult { result });
-    if crate::HOST_RESPONSES.try_send(message).is_err() {
+    // The host waits for this one, so it gets a place in a full queue unless nobody reads it.
+    if with_timeout(Duration::from_secs(5), crate::HOST_RESPONSES.send(message))
+        .await
+        .is_err()
+    {
         defmt::warn!("HOST_RESPONSES full, dropped the pairing result");
     }
 }
 
-/// Blinks the pairing LED while pairing is active and ends pairing at its
-/// deadline.
+/// Blinks the pairing LED while a pairing is open and ends it at its deadline.
 #[embassy_executor::task]
 pub async fn pairing_led_task(mut blue: embassy_nrf::gpio::Output<'static>) -> ! {
     loop {
-        if is_active() {
+        if with(|pairing| pairing.is_open()) {
             // The LED is active-low.
             blue.set_low();
             Timer::after(Duration::from_millis(200)).await;
             blue.set_high();
             Timer::after(Duration::from_millis(200)).await;
-            let expired =
-                DEADLINE.lock(|deadline| deadline.borrow().is_some_and(|dl| Instant::now() >= dl));
-            if is_active() && expired {
-                cancel();
-                report(Err(PairingError::Timeout));
+            if let Some(error) = with(|pairing| pairing.expire(Instant::now())) {
+                abandon(error).await;
             }
         } else {
             blue.set_high();

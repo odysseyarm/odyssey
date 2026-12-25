@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "dongle-link"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "The dongle's rules for its Bluetooth links, kept apart from the hardware so they run in host tests"
+publish = false
+
+[dependencies]
+embassy-time = "0.5.1"
+heapless = "0.9.1"
+odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false }
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_code = "deny"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+[lints.cargo]
+unused_dependencies = "deny"

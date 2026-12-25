@@ -64,6 +64,7 @@ use crate::storage::{BondData, Settings};
 enum HostMgmtCmd {
     PurgeBonds,
     AddBond(BondData),
+    RemoveBond(ble::central::Uuid),
 }
 
 static HOST_MGMT_CH: Channel<ThreadModeRawMutex, HostMgmtCmd, 2> = Channel::new();
@@ -94,7 +95,7 @@ impl trouble_host::prelude::EventHandler for HostEventHandler {
                 if !name.is_empty() {
                     ble::central::update_device_name(addr, name.clone());
                 }
-                if pairing::is_active() && ble::central::adv_matches(rep.data) {
+                if pairing::is_searching() && ble::central::adv_matches(rep.data) {
                     defmt::info!("pairing: adv/scan match {:02x}", addr);
                     ble::central::report_scan_address(addr, name);
                     break;
@@ -119,7 +120,7 @@ impl trouble_host::prelude::EventHandler for HostEventHandler {
                 if !name.is_empty() {
                     ble::central::update_device_name(addr, name.clone());
                 }
-                if pairing::is_active() && ble::central::adv_matches(rep.data) {
+                if pairing::is_searching() && ble::central::adv_matches(rep.data) {
                     defmt::info!("pairing: adv match (EXT) {:02x}", addr);
                     ble::central::report_scan_address(addr, name);
                     break;
@@ -375,9 +376,6 @@ async fn main(mut spawner: Spawner) {
     spawner.spawn(unwrap!(ble::pairing_scanner::background_scanner_task(
         stack
     )));
-    spawner.spawn(unwrap!(ble::pairing_scanner::pairing_monitor_task(
-        settings
-    )));
 
     spawner.spawn(unwrap!(bond_storage_task(settings)));
     #[cfg(dongle_stage)]
@@ -392,20 +390,18 @@ async fn main(mut spawner: Spawner) {
 #[embassy_executor::task]
 async fn bond_storage_task(settings: &'static Settings) -> ! {
     use ble::security::{BOND_COMMANDS, BondCommand};
-    use defmt::info;
 
     loop {
-        let bond = match BOND_COMMANDS.receive().await {
-            BondCommand::Store(bond) => bond,
+        let (tracker, bond) = match BOND_COMMANDS.receive().await {
+            BondCommand::Secured { tracker, bond } => (tracker, bond),
             BondCommand::Clear => {
-                // Stop every producer before dropping queued completions. No
-                // store can interleave with the clears below: this task owns both.
-                settings.scan_list_clear().await;
+                // Without bonds the central starts no new task. Stop the running ones, so none
+                // can store another bond, before dropping what they had queued.
+                settings.bonds_clear().await;
                 ble::task_slots::stop_all().await;
                 while BOND_COMMANDS.try_receive().is_ok() {}
                 HOST_MGMT_CH.send(HostMgmtCmd::PurgeBonds).await;
                 HOST_MGMT_DONE.wait().await;
-                settings.bonds_clear().await;
                 ble::central::clear_device_names();
                 settings.clear_device_names().await;
                 BONDS_CLEARED.signal(());
@@ -413,57 +409,79 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
             }
         };
 
-        info!("Storing bond for device {:02x}...", bond.bd_addr);
-
-        match settings.add_bond(bond).await {
-            Ok(()) => {
-                info!("Queued bond for device {:02x}", bond.bd_addr);
-
-                let _ = settings.add_scan_target(bond.bd_addr).await;
-
-                // Prefer DEVICE_NAMES, which sees every adv report including scan
-                // responses, over PAIRING_FOUND_NAME, which may come from the primary
-                // ADV_IND before the scan response carrying the name arrived.
-                let paired_name = {
-                    let cached = ble::central::get_cached_device_name(&bond.bd_addr);
-                    let pairing = ble::central::get_pairing_name(&bond.bd_addr);
-                    info!(
-                        "bond_storage: cached_name={:?} pairing_name={:?}",
-                        cached.as_str(),
-                        pairing.as_str()
-                    );
-                    if cached.is_empty() { pairing } else { cached }
-                };
-                info!("bond_storage: paired_name={:?}", paired_name.as_str());
-                if !paired_name.is_empty() {
-                    settings.set_device_name(bond.bd_addr, &paired_name).await;
-                    info!("bond_storage: queued device name");
-                } else {
-                    info!("bond_storage: no name to save");
-                }
-
-                if storage::commit_settings().await.is_err() {
-                    defmt::error!("Failed to commit tracker bond");
-                    pairing::report(Err(PairingError::Cancelled));
-                    pairing::cancel();
-                    continue;
-                }
-
-                pairing::report(Ok(BondedDevice {
-                    addr: bond.bd_addr,
-                    name: paired_name.into(),
-                }));
-
-                pairing::cancel();
-                info!("Pairing mode exited after successful bonding");
-            }
-            Err(()) => {
-                defmt::error!("Failed to store bond for device {:02x}", bond.bd_addr);
-                pairing::report(Err(PairingError::BondsFull));
-                pairing::cancel();
+        let paired = pairing::secured(tracker);
+        let known = settings
+            .get_bond(trouble_host::prelude::BdAddr::new(tracker))
+            .await
+            .is_some();
+        if !paired && !known {
+            // The pairing was cancelled or ran out of time just before the tracker was done.
+            info!("Dropping the bond of {:02x}, pairing is over", tracker);
+            forget_tracker(tracker).await;
+            continue;
+        }
+        let result = match bond {
+            Some(bond) => store_bond(settings, bond, known).await,
+            None => Ok(()),
+        };
+        if paired {
+            let name = tracker_name(settings, &tracker).await;
+            let failed = result.is_err();
+            pairing::saved(
+                tracker,
+                result.map(|()| BondedDevice {
+                    addr: tracker,
+                    name: name.into(),
+                }),
+            )
+            .await;
+            if failed && !known {
+                forget_tracker(tracker).await;
             }
         }
     }
+}
+
+/// Stores `bond` and the name its tracker advertises. A failed write leaves no new bond behind.
+async fn store_bond(settings: &Settings, bond: BondData, known: bool) -> Result<(), PairingError> {
+    if settings.add_bond(bond).await.is_err() {
+        defmt::error!("No free slot for the bond of {:02x}", bond.bd_addr);
+        return Err(PairingError::BondsFull);
+    }
+    let name = tracker_name(settings, &bond.bd_addr).await;
+    if !name.is_empty() {
+        settings.set_device_name(bond.bd_addr, &name).await;
+    }
+    if storage::commit_settings().await.is_err() {
+        defmt::error!("Failed to commit the bond of {:02x}", bond.bd_addr);
+        if !known {
+            let _ = settings.remove_bond(&bond.bd_addr).await;
+        }
+        return Err(PairingError::Cancelled);
+    }
+    Ok(())
+}
+
+/// The name `tracker` advertises, or the stored one if it has not been heard.
+async fn tracker_name(settings: &Settings, tracker: &[u8; 6]) -> heapless::String<32> {
+    // Prefer DEVICE_NAMES, which sees every adv report including scan responses, over
+    // PAIRING_FOUND_NAME, which may come from the primary ADV_IND before the scan response
+    // carrying the name arrived.
+    let cached = ble::central::get_cached_device_name(tracker);
+    if !cached.is_empty() {
+        return cached;
+    }
+    let pairing = ble::central::get_pairing_name(tracker);
+    if !pairing.is_empty() {
+        return pairing;
+    }
+    settings.get_device_name(tracker).await
+}
+
+/// Makes the host stack forget a tracker that has no stored bond, and the central drop its link.
+async fn forget_tracker(tracker: ble::central::Uuid) {
+    HOST_MGMT_CH.send(HostMgmtCmd::RemoveBond(tracker)).await;
+    ble::central::RESTART_CENTRAL.signal(());
 }
 
 #[embassy_executor::task]
@@ -615,6 +633,9 @@ async fn host_mgmt_task(
                 let info = marker_link::bond_information(&bd);
                 let result = stack.add_bond_information(info).map_err(|_| ());
                 HOST_MGMT_ADD_RESULT.signal(result);
+            }
+            HostMgmtCmd::RemoveBond(tracker) => {
+                ble::security::forget(stack, trouble_host::prelude::BdAddr::new(tracker));
             }
         }
     }

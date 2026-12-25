@@ -876,6 +876,11 @@ in
       pname = "ota-channel-tests";
       cargoExtraArgs = "--locked --offline --features embassy-sync/std --target ${hostTriple}";
     };
+    dongle-link-tests = testArgs {
+      dir = "firmware/dongle-link";
+      pname = "dongle-link-tests";
+      cargoExtraArgs = "--locked --offline";
+    };
     firmware-image-tests = testArgs {
       dir = "firmware/firmware-image";
       pname = "firmware-image-tests";
