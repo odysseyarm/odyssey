@@ -76,18 +76,6 @@ fn review_footer(
     }
 }
 
-/// The monitor's name, for "Will be saved as".
-fn selected_monitor_name(wizard: &Wizard, cx: &App) -> String {
-    let monitors = wizard.monitors.read(cx);
-    monitors
-        .selected()
-        .and_then(|index| monitors.monitors().get(index))
-        .map_or_else(
-            || "this screen".into(),
-            |monitor| monitor.display_name().to_string(),
-        )
-}
-
 /// The picture's size and where it came from.
 pub(super) fn size_card(
     p: &Palette,
@@ -121,7 +109,7 @@ pub(super) fn size_card(
 }
 
 /// The screen and the display the calibration is for.
-pub(super) fn saved_as_card(p: &Palette, state: &Wizard, cx: &App) -> Div {
+pub(super) fn saved_as_card(p: &Palette, state: &Wizard) -> Div {
     card(p)
         .p_4()
         .child(
@@ -142,7 +130,7 @@ pub(super) fn saved_as_card(p: &Palette, state: &Wizard, cx: &App) -> Div {
                 .truncate()
                 .text_sm()
                 .text_color(p.fg_muted)
-                .child(selected_monitor_name(state, cx)),
+                .child(state.selected_monitor_name().to_owned()),
         )
 }
 
@@ -210,7 +198,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
             .grid_cols(2)
             .gap_3()
             .child(size_card(p, outcome.size_m, outcome.diagonal_in, source))
-            .child(saved_as_card(p, state, cx))
+            .child(saved_as_card(p, state))
             .into_any_element(),
     );
 

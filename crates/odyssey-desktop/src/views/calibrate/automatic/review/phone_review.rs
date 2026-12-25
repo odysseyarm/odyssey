@@ -82,7 +82,7 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
                     result.size_origin,
                 ),
             ))
-            .child(saved_as_card(p, state, cx))
+            .child(saved_as_card(p, state))
             .into_any_element(),
     );
     if let Some(undone) = state.undone {

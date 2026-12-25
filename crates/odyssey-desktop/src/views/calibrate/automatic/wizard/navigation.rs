@@ -251,12 +251,14 @@ mod tests {
             // The display this one was started on has turned off, so the choice moved on.
             let mut started_on = attached.clone();
             started_on.id = gpui::DisplayId::new(77);
+            started_on.key.name = Some("Projector".into());
             wizard.selected = Some(started_on.clone());
             wizard.remembered_screen = Some(1);
             wizard.stage = Stage::Review;
 
             wizard.sync_selection(cx);
             assert_eq!(wizard.selected, Some(started_on));
+            assert_eq!(wizard.selected_monitor_name(), "Projector");
             assert_eq!(wizard.screen_id(), 1);
 
             wizard.back_to_setup(cx);

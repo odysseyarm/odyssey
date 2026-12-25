@@ -7,6 +7,7 @@ use odyssey_hub_common::config::MonitorKey;
 
 use super::init::read_corrections;
 use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
+use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
 use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizePlan};
 use crate::views::calibrate::automatic::method::Method;
@@ -19,6 +20,13 @@ use crate::views::calibrate::automatic::worker::Command;
 impl Wizard {
     pub(crate) fn selected_monitor(&self) -> Option<MonitorKey> {
         self.selected.as_ref().map(|monitor| monitor.key.clone())
+    }
+
+    /// The name of the display that is calibrated, for the review.
+    pub(crate) fn selected_monitor_name(&self) -> &str {
+        self.selected
+            .as_ref()
+            .map_or("this screen", MonitorInfo::display_name)
     }
 
     /// The screen id Setup shows as chosen.
