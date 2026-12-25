@@ -66,22 +66,20 @@ impl PhoneStep {
                     .text_color(p.fg_strong)
                     .child("If your phone shows a code"),
             )
-            .child(
-                div()
-                    .text_base()
-                    .text_color(p.fg_muted)
-                    .child("You only need it if the phone can't connect. You can leave out the spaces."),
-            )
+            .child(div().text_base().text_color(p.fg_muted).child(
+                "You only need it if the phone can't connect. You can leave out the spaces.",
+            ))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .child(Input::new(&self.code).id("phone-code").aria_label("Code from your phone")),
+                        div().flex_1().min_w(px(0.0)).child(
+                            Input::new(&self.code)
+                                .id("phone-code")
+                                .aria_label("Code from your phone"),
+                        ),
                     )
                     .child(
                         button("use-code", "Use code", ButtonKind::Secondary, p)
@@ -138,7 +136,10 @@ impl Render for PhoneStep {
                 content.push(amber_alert(p, problem.clone()));
             }
             if phone.url.is_some() {
-                content.push(connect(p, phone, state.phone_result.is_some(), state.shows_dots()).into_any_element());
+                content.push(
+                    connect(p, phone, state.phone_result.is_some(), state.shows_dots())
+                        .into_any_element(),
+                );
                 if phone.opened {
                     content.push(photos(p, phone).into_any_element());
                 }
