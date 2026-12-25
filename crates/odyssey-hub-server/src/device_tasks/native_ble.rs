@@ -14,6 +14,8 @@ mod bluez {
         MacAddress,
     };
     use futures::StreamExt as _;
+    use tokio::sync::Mutex;
+    use tokio::task::JoinHandle;
     use uuid::Uuid;
 
     const TRACKER_SERVICE: Uuid = Uuid::from_u128(odyssey_protocol::control::TRACKER_SERVICE_UUID);
@@ -83,11 +85,47 @@ mod bluez {
         }
     }
 
-    async fn session() -> eros::Result<BluetoothSession> {
-        let (_, session) = BluetoothSession::new()
+    /// A value that lives as long as a task, opened on first use and again after the task ended.
+    struct Shared<T>(Mutex<Option<(T, JoinHandle<()>)>>);
+
+    impl<T: Clone> Shared<T> {
+        const fn new() -> Self {
+            Self(Mutex::const_new(None))
+        }
+
+        async fn get(
+            &self,
+            open: impl Future<Output = eros::Result<(T, JoinHandle<()>)>>,
+        ) -> eros::Result<T> {
+            let mut shared = self.0.lock().await;
+            if let Some((value, task)) = &*shared
+                && !task.is_finished()
+            {
+                return Ok(value.clone());
+            }
+            let (value, task) = open.await?;
+            *shared = Some((value.clone(), task));
+            Ok(value)
+        }
+    }
+
+    /// The hub's one connection to `BlueZ`. bluez-async never closes a connection, not even when
+    /// its session is dropped, and the system bus allows each user only so many.
+    pub(crate) async fn session() -> eros::Result<BluetoothSession> {
+        static SESSION: Shared<BluetoothSession> = Shared::new();
+        SESSION
+            .get(async {
+                let (connection, session) = BluetoothSession::new()
+                    .await
+                    .map_err(|e| eros::error!("BlueZ is unavailable: {e}"))?;
+                let connection = tokio::spawn(async move {
+                    if let Err(e) = connection.await {
+                        tracing::warn!("Lost the connection to BlueZ: {e}");
+                    }
+                });
+                Ok((session, connection))
+            })
             .await
-            .map_err(|e| eros::error!("BlueZ is unavailable: {e}"))?;
-        Ok(session)
     }
 
     /// Pairs `device` with an explicit `BlueZ` `Pair` request, since btleplug exposes no
@@ -241,6 +279,27 @@ mod bluez {
             assert_eq!(unit_address(mac), unit);
         }
 
+        #[tokio::test]
+        async fn one_connection_is_shared_until_it_is_lost() {
+            let shared = Shared::new();
+            let open = |id: u8| async move { Ok((id, tokio::spawn(std::future::pending()))) };
+            shared
+                .get(async { Err(eros::error!("no system bus")) })
+                .await
+                .expect_err("nothing to share yet");
+            assert_eq!(shared.get(open(1)).await.expect("opens"), 1);
+            assert_eq!(shared.get(open(2)).await.expect("shares"), 1);
+            {
+                let held = shared.0.lock().await;
+                let (_, connection) = held.as_ref().expect("a connection is held");
+                connection.abort();
+                while !connection.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+            }
+            assert_eq!(shared.get(open(3)).await.expect("opens again"), 3);
+        }
+
         #[test]
         fn marker_advertisements_do_not_select_tracker_transport() {
             let marker = Uuid::from_bytes(odyssey_protocol::marker_control::SERVICE_UUID);
@@ -254,7 +313,7 @@ mod bluez {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use bluez::{BondedUnits, pair_device};
+pub(crate) use bluez::{BondedUnits, pair_device, session};
 
 /// Pairs the system Bluetooth adapter with the unit whose BLE address is `unit`. The unit
 /// must already be in pairing mode.
