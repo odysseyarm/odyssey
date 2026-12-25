@@ -18,10 +18,12 @@ tracing = { workspace = true }
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
+tempfile = "3"
+
 # Loads the Orbbec SDK shared library at run time. Nothing links against it.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 libloading = "0.8"
 parking_lot = { workspace = true }
-tempfile = "3"
 
 # Reads a monitor's EDID from the registry. Nothing else here is Windows-specific.
 [target.'cfg(windows)'.dependencies]
