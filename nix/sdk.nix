@@ -423,6 +423,20 @@ let
           done
         done
 
+        # install.md's other way: the extracted zip as a folder of the project.
+        mkdir project
+        cp -r bundle project/odyssey-hub-client
+        cp $sdk/samples/c/odyssey-hub-client/src/odyssey-hub-client.c project/main.c
+        cat > project/CMakeLists.txt <<'EOF'
+        cmake_minimum_required(VERSION 3.16)
+        project(your_app C CXX)
+        add_executable(your_app main.c)
+        add_subdirectory(odyssey-hub-client)
+        target_link_libraries(your_app PRIVATE ohc)
+        EOF
+        cmake -G Ninja -S project -B project/build
+        cmake --build project/build
+
         # An app ships the shared library with it, so the app must find it in another folder.
         mkdir shipped
         cp c-ON-ON/odyssey-hub-client installed-ON/lib/libohc__linux_x64.so shipped/
