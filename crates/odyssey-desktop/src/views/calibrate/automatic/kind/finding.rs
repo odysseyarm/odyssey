@@ -2,10 +2,12 @@
 //! words Setup shows.
 
 use odyssey_autocalib::display::{
-    DisplayLookup, EdidInfo, LookupNote, LookupSource, PhysicalSize, Reliability, SizePrecision,
-    SuspectReason,
+    self, DisplayLookup, EdidInfo, LookupNote, LookupSource, PhysicalSize, Reliability,
+    SizePrecision, SuspectReason,
 };
 use odyssey_autocalib::session::KnownSize;
+
+use crate::components::screen_picker::MonitorInfo;
 
 /// The physical size an EDID reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +18,20 @@ pub(crate) struct PanelSize {
 }
 
 impl PanelSize {
+    /// The size as the picture lies on the panel. A display reports how it was made, so one that
+    /// is turned on its side has its width and height the other way round.
+    fn turned_to(self, picture: (u32, u32)) -> Self {
+        let landscape = |width: u32, height: u32| width > height;
+        if landscape(picture.0, picture.1) == landscape(self.width_mm, self.height_mm) {
+            return self;
+        }
+        Self {
+            width_mm: self.height_mm,
+            height_mm: self.width_mm,
+            ..self
+        }
+    }
+
     pub(crate) fn diagonal_in(&self) -> f64 {
         f64::from(self.width_mm).hypot(f64::from(self.height_mm)) / 25.4
     }
@@ -80,6 +96,27 @@ fn source_words(source: &LookupSource) -> String {
 }
 
 impl Finding {
+    /// Looks up what the attached display `monitor` says. Reads files or the registry.
+    pub(crate) fn of_display(monitor: &MonitorInfo) -> Self {
+        let picture = (monitor.key.width, monitor.key.height);
+        // The key has no name, because displays are saved under it.
+        Self::for_picture(
+            &display::lookup(monitor.os_name.as_deref(), picture),
+            picture,
+        )
+    }
+
+    pub(super) fn for_picture(lookup: &DisplayLookup, picture: (u32, u32)) -> Self {
+        let mut finding = Self::from_lookup(lookup);
+        match &mut finding.kind {
+            FindingKind::Found(size) | FindingKind::Doubtful { reported: size, .. } => {
+                *size = size.turned_to(picture);
+            }
+            FindingKind::NoSize | FindingKind::Missing(_) => {}
+        }
+        finding
+    }
+
     pub(crate) fn from_lookup(lookup: &DisplayLookup) -> Self {
         let source = source_words(&lookup.source);
         let kind = match &lookup.edid {

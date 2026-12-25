@@ -8,8 +8,15 @@
 //! 5. Set the mode to On and back to Auto, then let a demand lapse.
 //! 6. Update the board and confirm the trial.
 //! 7. After the board's bond is cleared, the old bond is refused and enrolling works again.
+//!
+//! [`run_two`] secures two boards at the same time instead, and [`run_busy`] finds and connects to
+//! a board between connects to trackers that are off.
 
+use dongle_link::Radio;
+use embassy_futures::join::join;
 use embassy_futures::select::{Either, Either3, select, select3};
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use odyssey_protocol::accessory::Error;
 use odyssey_protocol::control::{BondEntry, ble_address};
@@ -19,13 +26,14 @@ use odyssey_protocol::marker_control::{
 use odyssey_protocol::ota::{Code, Crc32, Image, MAX_FRAME, Request, STATUS_LEN, Status};
 use trouble_host::prelude::{
     Address, Characteristic, ConnectConfig, Connection, ConnectionEvent, Controller,
-    DefaultPacketPool, GattClient, HostResources, IdentityResolvingKey, RequestedConnParams,
-    ScanConfig, ServiceHandle, Stack, Uuid,
+    DefaultPacketPool, EventHandler, GattClient, HostResources, IdentityResolvingKey,
+    LeAdvReportsIter, RequestedConnParams, ScanConfig, Scanner, ServiceHandle, Stack, Uuid,
 };
 
 use crate::bsim::unix::UnixTransport;
 use crate::{
-    BOND_CLEAR_SECS, HostController, MARKER_SERIAL, POWER_OFF_SECS, POWER_ON_SECS, controller,
+    BOND_CLEAR_SECS, HostController, MARKER_SERIAL, POWER_OFF_SECS, POWER_ON_SECS,
+    SECOND_MARKER_SERIAL, controller,
 };
 
 /// Random static addresses: top two bits set (Core v5.4 Vol 6 Part B 1.3.2.1).
@@ -34,6 +42,15 @@ const STRANGER_ADDRESS: [u8; 6] = [0x03, 0x00, 0x00, 0x00, 0x00, 0xc0];
 const DONGLE_IRK: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
 /// dongle-fw's limit on one connect attempt.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Trackers that never answer.
+const ABSENT_TRACKERS: [[u8; 6]; 2] = [
+    [0x11, 0x00, 0x00, 0x00, 0x00, 0xc0],
+    [0x12, 0x00, 0x00, 0x00, 0x00, 0xc0],
+];
+/// One attempt that times out and one scan, with some margin.
+const FIND_TIMEOUT: Duration = Duration::from_secs(13);
+/// dongle-fw's limit on securing a marker.
+const SECURITY_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A link whose board reset without disconnecting ends at trouble-host's 8 s supervision timeout.
 const LINK_LAPSE: Duration = Duration::from_secs(9);
@@ -133,6 +150,129 @@ async fn timeline(transport: &UnixTransport, privacy: bool) -> Result<(), Error>
     .await
 }
 
+/// Connects to two boards and starts a session on both links at once, as when both come back in
+/// range.
+pub(crate) async fn run_two(transport: &UnixTransport) {
+    ble_crypto::init([2; 32]);
+    let boards =
+        [MARKER_SERIAL, SECOND_MARKER_SERIAL].map(|serial| Address::random(ble_address(serial)));
+    let result = boot(transport, DONGLE_ADDRESS, false, None, async |stack| {
+        let mut bonds = [None, None];
+        for step in ["both enrolled", "both reconnected with bonds"] {
+            let first = connect(stack, boards[0]).await?;
+            let second = connect(stack, boards[1]).await?;
+            // The demand write in `operate` passes only if the board knows this owner.
+            let (a, b) = join(
+                operate(stack, &first, bonds[0].as_ref(), async |_, _, _| Ok(())),
+                operate(stack, &second, bonds[1].as_ref(), async |_, _, _| Ok(())),
+            )
+            .await;
+            let (a, b) = (a?.0, b?.0);
+            log::info!("[dongle] {step}");
+            bonds = [a.or(bonds[0]), b.or(bonds[1])];
+            join(marker_link::close(&first), marker_link::close(&second)).await;
+        }
+
+        // Give up on the first board while it holds the turn. The second goes on once that link
+        // has closed.
+        let first = connect(stack, boards[0]).await?;
+        let second = connect(stack, boards[1]).await?;
+        let abandoned = marker_link::secure(&first, false, bonds[0].as_ref(), Duration::MIN).await;
+        if !matches!(abandoned, Err(Error::Timeout)) {
+            log::error!("[dongle] abandoned board gave {abandoned:?}");
+            return Err(Error::Security);
+        }
+        first.disconnect();
+        operate(stack, &second, bonds[1].as_ref(), async |_, _, _| Ok(())).await?;
+        log::info!("[dongle] second reconnected after the first was abandoned");
+        Ok(())
+    })
+    .await;
+    match result {
+        Ok(()) => log::info!("[dongle] PASS"),
+        Err(error) => log::error!("[dongle] FAIL: {error}"),
+    }
+}
+
+/// Finds the board by scanning, enrolls it and comes back to it, while two trackers that are off
+/// keep trying to connect.
+pub(crate) async fn run_busy(transport: &UnixTransport) {
+    ble_crypto::init([2; 32]);
+    let radio = Radio::<NoopRawMutex>::new();
+    let result = boot(transport, DONGLE_ADDRESS, false, None, async |stack| {
+        let scan = async {
+            let mut central = stack.central();
+            let mut scanner = Scanner::new(&mut central);
+            loop {
+                if let Err(error) = marker_link::scan_between_connects(&mut scanner, &radio).await {
+                    log::error!("[dongle] scan refused: {error:?}");
+                    return Error::Unsupported;
+                }
+            }
+        };
+        let tracker = async |address| {
+            loop {
+                let turn = radio.turn(false).await;
+                let _ = connect(stack, Address::random(address)).await;
+                drop(turn);
+                // dongle-fw's pause between attempts.
+                Timer::after(Duration::from_secs(5)).await;
+            }
+        };
+        let board = async {
+            let address = Address::random(ble_address(MARKER_SERIAL));
+            let mut bond = None;
+            for step in ["found and enrolled", "found and reconnected"] {
+                // Leave the trackers time to take the radio first.
+                Timer::after(Duration::from_secs(1)).await;
+                BOARD_HEARD.reset();
+                with_timeout(FIND_TIMEOUT, BOARD_HEARD.wait())
+                    .await
+                    .map_err(|_| Error::UnknownPeer)?;
+                let turn = with_timeout(CONNECT_TIMEOUT, radio.turn(true))
+                    .await
+                    .map_err(|_| Error::Busy)?;
+                let conn = connect(stack, address).await?;
+                drop(turn);
+                let (new, ()) =
+                    operate(stack, &conn, bond.as_ref(), async |_, _, _| Ok(())).await?;
+                bond = new.or(bond);
+                log::info!("[dongle] {step}");
+                marker_link::close(&conn).await;
+            }
+            Ok(())
+        };
+        let trackers = join(tracker(ABSENT_TRACKERS[0]), tracker(ABSENT_TRACKERS[1]));
+        match select3(scan, trackers, board).await {
+            Either3::First(error) => Err(error),
+            Either3::Second(((), ())) => Err(Error::Disconnected),
+            Either3::Third(result) => result,
+        }
+    })
+    .await;
+    match result {
+        Ok(()) => log::info!("[dongle] PASS"),
+        Err(error) => log::error!("[dongle] FAIL: {error}"),
+    }
+}
+
+/// Fires for every advertisement of the board, which only a running scan reports.
+static BOARD_HEARD: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+struct Reports;
+
+impl EventHandler for Reports {
+    fn on_adv_reports(&self, reports: LeAdvReportsIter<'_>) {
+        let board = ble_address(MARKER_SERIAL);
+        if reports
+            .flatten()
+            .any(|report| report.addr.into_inner() == board)
+        {
+            BOARD_HEARD.signal(());
+        }
+    }
+}
+
 /// Passes only a refusal. The board may drop the link before the pairing failure arrives.
 fn refused<T>(result: Result<T, Error>) -> Result<(), Error> {
     match result {
@@ -151,7 +291,7 @@ async fn boot<T>(
     stored: Option<&BondEntry>,
     scenario: impl AsyncFnOnce(&Stack<'_, HostController<'_>, DefaultPacketPool>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let mut resources: HostResources<DefaultPacketPool, 1, 4> = HostResources::new();
+    let mut resources: HostResources<DefaultPacketPool, 2, 8> = HostResources::new();
     let mut builder = trouble_host::new(controller(transport), &mut resources)
         .set_random_address(Address::random(address));
     if privacy {
@@ -165,7 +305,7 @@ async fn boot<T>(
             .map_err(|_| Error::BondStorage)?;
     }
     let mut runner = stack.runner();
-    match select(runner.run(), scenario(&stack)).await {
+    match select(runner.run_with_handler(&Reports), scenario(&stack)).await {
         Either::First(_) => Err(Error::Disconnected),
         Either::Second(result) => result,
     }
@@ -195,14 +335,10 @@ async fn session<C: Controller, T>(
     Ok(value)
 }
 
-/// One accessory session as dongle-fw's `accessory_session` runs it: connect, secure (enrolling
-/// without a `known` bond), operate, disconnect, and put the stored bond back in the stack.
-async fn link<C: Controller, T>(
-    stack: &Stack<'_, C, DefaultPacketPool>,
-    known: Option<&BondEntry>,
-    operation: impl AsyncFnOnce(&Client<'_, C>, &ServiceHandle, usize) -> Result<T, Error>,
-) -> Result<(Option<BondEntry>, T), Error> {
-    let board = Address::random(ble_address(MARKER_SERIAL));
+async fn connect<'s, C: Controller>(
+    stack: &'s Stack<'_, C, DefaultPacketPool>,
+    board: Address,
+) -> Result<Connection<'s, DefaultPacketPool>, Error> {
     let config = ConnectConfig {
         connect_params: RequestedConnParams {
             min_connection_interval: Duration::from_millis(30),
@@ -214,10 +350,21 @@ async fn link<C: Controller, T>(
             ..Default::default()
         },
     };
-    let conn = with_timeout(CONNECT_TIMEOUT, stack.central().connect(&config))
+    with_timeout(CONNECT_TIMEOUT, stack.central().connect(&config))
         .await
         .map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::Disconnected)?;
+        .map_err(|_| Error::Disconnected)
+}
+
+/// One accessory session as dongle-fw's `accessory_session` runs it: connect, secure (enrolling
+/// without a `known` bond), operate, disconnect, and put the stored bond back in the stack.
+async fn link<C: Controller, T>(
+    stack: &Stack<'_, C, DefaultPacketPool>,
+    known: Option<&BondEntry>,
+    operation: impl AsyncFnOnce(&Client<'_, C>, &ServiceHandle, usize) -> Result<T, Error>,
+) -> Result<(Option<BondEntry>, T), Error> {
+    let board = Address::random(ble_address(MARKER_SERIAL));
+    let conn = connect(stack, board).await?;
     let result = operate(stack, &conn, known, operation).await;
     // dongle-fw waits this long and then gives the slot up either way.
     let _ = with_timeout(Duration::from_secs(3), marker_link::close(&conn)).await;
@@ -247,12 +394,7 @@ async fn operate<C: Controller, T>(
     known: Option<&BondEntry>,
     operation: impl AsyncFnOnce(&Client<'_, C>, &ServiceHandle, usize) -> Result<T, Error>,
 ) -> Result<(Option<BondEntry>, T), Error> {
-    let bond = with_timeout(
-        Duration::from_secs(15),
-        marker_link::secure(conn, known.is_none(), known),
-    )
-    .await
-    .map_err(|_| Error::Timeout)??;
+    let bond = marker_link::secure(conn, known.is_none(), known, SECURITY_TIMEOUT).await?;
     let client = with_timeout(IO_TIMEOUT, Client::new(stack, conn))
         .await
         .map_err(|_| Error::Timeout)?

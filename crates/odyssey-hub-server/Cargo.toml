@@ -29,7 +29,7 @@ tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
-tokio-util = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 pin-project = { workspace = true }
 odyssey-usb = { workspace = true }
 odyssey-sim = { path = "../odyssey-sim", optional = true }

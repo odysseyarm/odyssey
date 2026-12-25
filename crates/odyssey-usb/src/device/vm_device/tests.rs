@@ -1,11 +1,15 @@
 use std::collections::HashMap;
 
-use odyssey_protocol::v1::{Channel, Error as WireError, Prop, PropId, Stream};
+use odyssey_protocol::v1::{
+    Channel, Error as WireError, PairingError, PairingResult, Prop, PropId, Stream,
+};
 use odyssey_protocol::{Port, ReadRegisterResponse};
 
 use super::test_peer::{Peer, hello, link};
 use super::*;
 use crate::device::transport::encode;
+use crate::device::usb_bulk_io::BulkEndpoints;
+use crate::device::usb_bulk_io::test_bus::{FakeOut, fake_in};
 
 /// Plays `peer` through the hello of a fresh simulated link.
 async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
@@ -261,6 +265,114 @@ async fn pending_requests_fail_once_the_link_closes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn any_failed_usb_endpoint_closes_the_link() {
+    use std::io::ErrorKind;
+
+    let gone = || (Vec::new(), Err(ErrorKind::ConnectionAborted));
+    let fault = || (Vec::new(), Err(ErrorKind::Other));
+    let cases = [
+        ("the device is gone", vec![gone()], vec![gone()], None),
+        (
+            "the control endpoint faults",
+            vec![fault(); 4],
+            vec![],
+            None,
+        ),
+        ("the data endpoint faults", vec![], vec![fault(); 4], None),
+        ("a write fails", vec![], vec![], Some(ErrorKind::Other)),
+    ];
+    for (case, control_faults, data_faults, write_fault) in cases {
+        let (control, control_in) = fake_in();
+        let (data, data_in) = fake_in();
+        let device = VmDevice::start(
+            Transport::bulk(BulkEndpoints {
+                control_in,
+                data_in,
+                out: FakeOut(write_fault),
+            }),
+            false,
+        );
+        let request = tokio::spawn({
+            let device = device.clone();
+            async move { device.read_uuid().await }
+        });
+        for fault in control_faults {
+            control.send(fault).unwrap();
+        }
+        for fault in data_faults {
+            data.send(fault).unwrap();
+        }
+        assert_closed(&device, case).await;
+        assert!(
+            matches!(request.await.unwrap(), Err(Error::Closed)),
+            "{case}"
+        );
+    }
+}
+
+/// A device whose link is closed resolves `closed` and refuses requests.
+async fn assert_closed(device: &VmDevice, case: &str) {
+    tokio::time::timeout(Duration::from_secs(1), device.closed())
+        .await
+        .unwrap_or_else(|_open| panic!("the link stays open when {case}"));
+    assert!(
+        matches!(device.read_uuid().await, Err(Error::Closed)),
+        "{case}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_bluetooth_link_closes_when_one_of_its_channels_does() {
+    use std::net::Shutdown;
+
+    use crate::device::l2cap_transport::L2capLink;
+
+    let open = || {
+        let (link, unit) = L2capLink::pair().unwrap();
+        (VmDevice::start(Transport::l2cap_link(link), false), unit)
+    };
+
+    let (device, [control, _data]) = open();
+    drop(control);
+    assert_closed(&device, "the unit closes the control channel").await;
+
+    let (device, [_control, data]) = open();
+    drop(data);
+    assert_closed(&device, "the unit closes the data channel").await;
+
+    // The unit's side takes nothing more, but does not end its own sending.
+    let (device, [control, _data]) = open();
+    control.shutdown(Shutdown::Read).unwrap();
+    assert!(matches!(device.read_uuid().await, Err(Error::Closed)));
+    assert_closed(&device, "a write fails").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_dongle_closes_the_links_through_it() {
+    let (mux, dongle) = crate::device::mux_device::test_dongle::dongle().await;
+    let device = VmDevice::start(Transport::relay(mux, [8; 6]), false);
+    drop(dongle);
+    assert_closed(&device, "the dongle is gone").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn report_streams_end_once_the_link_closes() {
+    let (device, mut peer) = link();
+    let opening = tokio::spawn({
+        let device = device.clone();
+        async move { device.stream_imu().await }
+    });
+    let (id, _) = peer.request().await;
+    peer.ok(id).await;
+    let mut imu = Box::pin(opening.await.unwrap().unwrap());
+    drop(peer.replies);
+    let ended = tokio::time::timeout(Duration::from_secs(1), imu.next()).await;
+    assert!(matches!(ended, Ok(None)), "{ended:?}");
+    assert!(matches!(device.stream_imu().await, Err(Error::Closed)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn clear_all_streams_resends_until_the_unit_acknowledges() {
     let (device, mut peer) = link();
     let clearing = tokio::spawn({
@@ -405,40 +517,85 @@ async fn forgotten_streams_send_no_disable() {
     assert!(peer.try_request().is_none());
 }
 
-#[tokio::test]
-async fn pairing_results_wait_for_their_reader_and_failures_are_typed() {
-    let (device, mut peer) = link();
+/// Starts pairing, which the unit must hear about and acknowledges.
+async fn start_pairing(device: &VmDevice, peer: &mut Peer) {
     let starting = tokio::spawn({
         let device = device.clone();
         async move { device.start_pairing(1000).await }
     });
-    let (id, body) = peer.request().await;
+    let (id, body) = tokio::time::timeout(Duration::from_secs(1), peer.request())
+        .await
+        .expect("the request reaches the unit at once");
     assert!(matches!(body, Request::StartPairing(start) if start.timeout_ms == 1000));
     peer.ok(id).await;
     starting.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn pairing_results_wait_for_their_reader_and_failures_are_typed() {
+    let (device, mut peer) = link();
+    start_pairing(&device, &mut peer).await;
     peer.send(&UnitMsg::PairingResult(PairingResult {
-        result: Err(odyssey_protocol::v1::PairingError::BondsFull),
+        result: Err(PairingError::BondsFull),
     }))
     .await;
     assert!(matches!(
         device.wait_pairing_event().await,
-        Err(Error::Pairing(
-            odyssey_protocol::v1::PairingError::BondsFull
-        ))
+        Err(Error::Pairing(PairingError::BondsFull))
     ));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_radio_unit_without_a_hello_answer_must_update_over_usb() {
-    let (outgoing, _requests) = mpsc::channel(8);
-    let (_replies, incoming) = mpsc::channel(8);
+async fn pairing_can_start_again_while_someone_waits_for_the_last_attempt() {
+    let (device, mut peer) = link();
+    start_pairing(&device, &mut peer).await;
+    let first = tokio::spawn({
+        let device = device.clone();
+        async move { device.wait_pairing_event().await }
+    });
+    tokio::task::yield_now().await;
+    start_pairing(&device, &mut peer).await;
+    assert!(matches!(first.await.unwrap(), Err(Error::PairingReplaced)));
+}
+
+/// Opens a radio link to a unit that has not answered `Hello` yet.
+fn open_over_radio() -> (tokio::task::JoinHandle<Result<Session>>, Peer) {
+    let (outgoing, requests) = mpsc::channel(8);
+    let (replies, incoming) = mpsc::channel(8);
     let mut transport = Transport::from_channels(outgoing, incoming);
     transport.kind = LinkKind::Relayed;
-    assert!(matches!(
-        VmDevice::open(transport, false).await,
-        Err(Error::ConnectOverUsb)
-    ));
+    let peer = Peer {
+        requests,
+        keys: HashMap::new(),
+        replies,
+    };
+    (tokio::spawn(VmDevice::open(transport, false)), peer)
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_radio_unit_without_a_hello_answer_must_update_over_usb() {
+    let (opening, _peer) = open_over_radio();
+    assert!(matches!(opening.await.unwrap(), Err(Error::ConnectOverUsb)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_radio_unit_is_ready_even_if_its_first_hello_is_lost() {
+    let (opening, mut peer) = open_over_radio();
+    peer.request().await;
+    let (id, body) = peer.request().await;
+    assert!(matches!(body, Request::Hello(_)));
+    peer.answer(id, Ok(Response::Hello(hello(512)))).await;
+    assert!(matches!(opening.await.unwrap(), Ok(Session::Ready { .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_radio_link_lost_during_the_hello_does_not_count_as_old_firmware() {
+    let (opening, mut peer) = open_over_radio();
+    peer.request().await;
+    drop(peer);
+    assert!(matches!(opening.await.unwrap(), Err(Error::Closed)));
+}
+
 #[tokio::test]
 async fn dfu_object_transfer_checks_packet_receipts_and_final_checksum() {
     use odyssey_protocol::ota::nrf_dfu;

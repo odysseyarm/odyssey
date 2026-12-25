@@ -33,10 +33,12 @@ pub(super) fn monitor_info(display: &dyn PlatformDisplay, primary: bool) -> Moni
         os_name,
         identity,
         device_path,
+        physical,
     } = platform::identify(display);
     MonitorInfo {
         id: display.id(),
         key: monitor_key_of(display),
+        physical,
         primary,
         os_name,
         identity,

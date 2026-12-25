@@ -65,6 +65,9 @@ pub enum Error {
     /// A pairing attempt ended without a bond.
     #[error("pairing failed: {0:?}")]
     Pairing(PairingError),
+    /// Pairing was started again while this attempt ran. The newer attempt gets the outcome.
+    #[error("pairing was started again")]
+    PairingReplaced,
     /// The device holds no bond with the address a removal named.
     #[error("the device has no bond with that address")]
     BondNotFound,

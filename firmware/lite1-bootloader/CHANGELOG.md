@@ -12,3 +12,4 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Fixed
 
 - When stage 2 refuses a bootloader or net-core write because stage 1 has not confirmed it yet, it leaves update mode and starts the confirmed application, which confirms stage 2. Before, it stayed in update mode, where nothing could confirm it.
+- Stage 2 no longer takes leftover memory contents for a net core update that is still running. A tracker could then restart over and over, without starting the application or appearing over USB, until it lost power.

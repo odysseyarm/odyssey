@@ -5,9 +5,9 @@
 //! firmware may stall these optional requests.
 //!
 //! Startup text starts with [`STARTUP_PREFIX`] and continues with a nonempty printable ASCII
-//! status. Products choose their own milestones. Hosts display the text verbatim and must not
-//! interpret it as proof that startup, image confirmation, or a firmware update succeeded.
-//! Bootloaders are outside this contract.
+//! status. Products choose and may reword their own milestones, so hosts display the text verbatim.
+//! The one part a host may act on is [`STARTUP_READY`]. Nothing in the text proves that an image was
+//! confirmed or that a firmware update succeeded. Bootloaders are outside this contract.
 
 /// Index of the USB string descriptor that holds the running application's semantic version.
 ///
@@ -23,6 +23,14 @@ pub const STARTUP_INDEX: u8 = 5;
 ///
 /// Since: Unreleased.
 pub const STARTUP_PREFIX: &str = "odyssey-startup-v1:";
+
+/// Follows the current milestone once the unit has started everything it needs to work.
+///
+/// Trackers and marker boards report it. The manufacturing page on the Odyssey website looks for
+/// this exact text in the report from Desktop, so changing it makes working units fail that check.
+///
+/// Since: Unreleased.
+pub const STARTUP_READY: &str = " [ready]";
 
 /// Index of the USB string descriptor that holds the serial number from the product label, on
 /// Lite1 and marker boards. The descriptor is optional.

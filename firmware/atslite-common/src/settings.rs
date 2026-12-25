@@ -28,6 +28,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use embassy_sync::signal::Signal;
 use embassy_time::Duration;
+use odyssey_protocol::defaults::{self, pag7665};
 pub use settings_region::get_settings_region;
 
 pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
@@ -372,19 +373,12 @@ impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
             transport_mode: odyssey_protocol::control::device::TransportMode::Ble,
-            // m/s². SI equivalent of the legacy 5 g setting.
-            impact_threshold: 25,
-            suppress_ms: 100,
+            impact_threshold: defaults::IMPACT_THRESHOLD,
+            suppress_ms: defaults::SUPPRESS_MS,
             accel_config: Default::default(),
             gyro_config: Default::default(),
-            camera_model_nf: odyssey_protocol::wire::CameraCalibrationParams {
-                camera_matrix: [12645.0, 0.0, 10240.0, 0.0, 12601.0, 7680.0, 0.0, 0.0, 1.0],
-                dist_coeffs: [0.0; 5],
-            },
-            camera_model_wf: odyssey_protocol::wire::CameraCalibrationParams {
-                camera_matrix: [0.0; 9],
-                dist_coeffs: [0.0; 5],
-            },
+            camera_model_nf: defaults::PAG7665_CAMERA,
+            camera_model_wf: defaults::NO_CAMERA,
             stereo_iso: odyssey_protocol::wire::StereoCalibrationParams {
                 r: [0.0; 9],
                 t: [0.0; 3],
@@ -588,17 +582,16 @@ pub struct PagSettings {
 impl Default for PagSettings {
     fn default() -> Self {
         Self {
-            exposure: 0x80 | 0x28, // 4000 µs, LED always on
-            gain: 4,               // 16x
-            light_threshold: 120,
-            area_min: 10,
-            // The DSP drops larger objects, so exposure keeps tracked spots away from this limit.
-            area_max: 300,
-            circle_r_min: 0x1A, // datasheet default
-            circle_r_max: 0x26, // datasheet default
-            circle_k_min: 0x17, // datasheet default
-            circle_k_max: 0x1D, // datasheet default
-            frame_rate: 180,    // FPS
+            exposure: pag7665::EXPOSURE,
+            gain: pag7665::GAIN,
+            light_threshold: pag7665::LIGHT_THRESHOLD,
+            area_min: pag7665::AREA_MIN,
+            area_max: pag7665::AREA_MAX,
+            circle_r_min: pag7665::CIRCLE_R_MIN,
+            circle_r_max: pag7665::CIRCLE_R_MAX,
+            circle_k_min: pag7665::CIRCLE_K_MIN,
+            circle_k_max: pag7665::CIRCLE_K_MAX,
+            frame_rate: pag7665::FRAME_RATE,
             auto_exposure: None,
         }
     }

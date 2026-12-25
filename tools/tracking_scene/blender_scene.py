@@ -476,7 +476,9 @@ def apply_camera(
     cx, cy = intrinsics[0][2], intrinsics[1][2]
     render = bpy.context.scene.render
     render.resolution_x, render.resolution_y = width, height
-    render.pixel_aspect_x, render.pixel_aspect_y = 1, fx / fy
+    # Only the ratio matters, and Blender raises either value to at least 1.
+    render.pixel_aspect_x = max(1, fy / fx)
+    render.pixel_aspect_y = max(1, fx / fy)
     obj.data.type = "PERSP"
     obj.data.sensor_fit = "HORIZONTAL"
     obj.data.sensor_width = 36
@@ -1143,17 +1145,36 @@ def red_centroid(
     return u, v, spread
 
 
+def check_projection(
+    scene: Json, points: Sequence[Sequence[float]], output: Path, validator: str
+) -> None:
+    """Rendered marker centroids match the OpenCV projection of the scene's camera."""
+    validate(scene, validator)
+    build_scene(scene)
+    manifest = render_frames(scene, output, None, validator)
+    rgb = load_rgb(output / manifest["images"][0]["path"])
+    origin = Vector(scene["frames"][0]["camera_to_world"]["position_m"])
+    for point in points:
+        expected = project(scene["cameras"][0], Vector(point) - origin)
+        assert expected is not None
+        u, v, _ = red_centroid(rgb, expected, 5, 5)
+        assert math.dist((u, v), expected) < 0.7, (output.name, (u, v), expected)
+
+
 def check_optics(
     scene: Json, points: Sequence[Sequence[float]], output: Path, validator: str
 ) -> None:
+    # The scene's own camera has fx > fy.
+    tall = copy.deepcopy(scene)
+    intrinsics = tall["cameras"][0]["intrinsics"]
+    intrinsics[0][0], intrinsics[1][1] = intrinsics[1][1], intrinsics[0][0]
+    check_projection(tall, points, output / "fx-below-fy", validator)
+
     distorted = copy.deepcopy(scene)
     camera = distorted["cameras"][0]
     camera["distortion"] = [-0.6, 0.25, 0.0015, -0.001, 0.0]
     camera["intrinsics"][0][1] = 1.5
-    validate(distorted, validator)
-    build_scene(distorted)
-    manifest = render_frames(distorted, output / "distorted", None, validator)
-    rgb = load_rgb(output / "distorted" / manifest["images"][0]["path"])
+    check_projection(distorted, points, output / "distorted", validator)
     origin = Vector(distorted["frames"][0]["camera_to_world"]["position_m"])
     largest_shift = 0.0
     for point in points:
@@ -1168,8 +1189,6 @@ def check_optics(
         )
         assert expected is not None and ideal is not None
         largest_shift = max(largest_shift, math.dist(expected, ideal))
-        u, v, _ = red_centroid(rgb, expected, 5, 5)
-        assert math.dist((u, v), expected) < 0.7, ("distorted marker", (u, v), expected)
     assert largest_shift > 3, ("distortion too weak to test", largest_shift)
 
     moving = copy.deepcopy(scene)

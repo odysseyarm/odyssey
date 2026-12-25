@@ -81,6 +81,30 @@ pub(crate) fn within_lagoon(eye: Vec3) -> Vec3 {
     eye.clamp(REACH_MIN, REACH_MAX)
 }
 
+/// Distances from the glass and from the middle of the screen, in meters, of what players shoot at in
+/// a dark room and what the view must not leave behind: a roach on a wall, the floor under the
+/// nearest creature, and the raised key of the jailer.
+const ROOM_SIDE: (f32, f32) = (6.0, 2.36);
+const ROOM_FLOOR: (f32, f32) = (4.4, 1.25);
+const ROOM_TOP: (f32, f32) = (6.4, 1.55);
+
+/// Keeps everything that players have to shoot on the screen. Farther from the glass, or beside its
+/// middle, they would see less of the room.
+pub(crate) fn within_room(eye: Vec3, aspect: f32) -> Vec3 {
+    let half = Vec2::new(WIDTH, WIDTH / aspect) / 2.0;
+    // A wide window is low, and shows as much of the floor only from closer.
+    let farthest = DESIGN_EYE.z * (16.0 / 9.0 / aspect).min(1.0);
+    let z = eye.z.max(REACH_MIN.z).min(farthest);
+    let reach = |half: f32, (away, needed): (f32, f32)| half - z * (needed - half) / away;
+    let side = reach(half.x, ROOM_SIDE);
+    // Not `clamp`, which panics if a very wide window leaves no room between the two.
+    let y = eye
+        .y
+        .max(-reach(half.y, ROOM_FLOOR))
+        .min(reach(half.y, ROOM_TOP));
+    Vec3::new(eye.x.clamp(-side, side), y, z)
+}
+
 /// The point on the glass at `aim`, a fraction of the screen from its top-left corner.
 pub(crate) fn glass_point(aim: Vec2, aspect: f32) -> Vec3 {
     Vec3::new((aim.x - 0.5) * WIDTH, (0.5 - aim.y) * WIDTH / aspect, 0.0)

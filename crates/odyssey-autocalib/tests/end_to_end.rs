@@ -234,6 +234,25 @@ fn known_diagonal_rectifies_the_size() {
 }
 
 #[test]
+fn known_diagonal_keeps_the_shape_of_very_wide_and_tall_screens() {
+    for size in [[1.8, 0.3375], [0.36, 0.84]] {
+        let scene = SyntheticScene {
+            screen_size_m: size,
+            screen_center_m: nalgebra::Vector3::new(0.0, 0.0, 1.6),
+            ..SyntheticScene::default()
+        };
+        let options = SessionOptions {
+            known_size: Some(KnownSize::Diagonal {
+                inches: scene.truth().diagonal_in(),
+            }),
+            ..SessionOptions::default()
+        };
+        let (cal, truth, alignment) = calibrate(&scene, options);
+        assert_matches_truth(&cal, &truth, &alignment, 0.003);
+    }
+}
+
+#[test]
 fn preview_explains_what_is_wrong() {
     let default = SyntheticScene::default();
     let settings = CaptureSettings::default();

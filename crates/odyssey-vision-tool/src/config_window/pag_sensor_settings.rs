@@ -6,6 +6,7 @@ use std::time::Duration;
 use eframe::egui;
 use eros::Result;
 use odyssey_protocol::Port;
+use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::v1::{Request, Response};
 use odyssey_usb::device::{ProductId, VmDevice};
 
@@ -213,13 +214,14 @@ impl PagSensorSettingsForm {
             ((0, 0, 0, 0), None)
         };
 
+        let (led_always_on, exposure_us) = split_exposure(expo);
         Ok(Self {
             cid: format!("0x{cid:04x}"),
             pag7665: is_pag7665,
-            led_always_on: expo & (1 << 7) != 0,
+            led_always_on,
             auto_exposure,
             fps: i32::from(fps),
-            exposure_us: i32::from(u16::from(expo & !(1 << 7)) * 100),
+            exposure_us,
             gain: i32::from(gain),
             area_threshold_min: i32::from(area_threshold_min),
             area_threshold_max: i32::from(area_threshold_max),
@@ -361,23 +363,19 @@ impl PagSensorSettingsForm {
     }
 
     pub(super) fn load_defaults(&mut self) {
-        self.fps = 180;
+        self.fps = pag7665::FRAME_RATE.into();
         if let Some(enabled) = &mut self.auto_exposure {
             *enabled = false;
         }
-        self.exposure_us = 2000;
-        self.led_always_on = true;
-        self.gain = 2;
-        self.area_threshold_min = 10;
-        self.area_threshold_max = u16::MAX.into();
-        self.light_threshold = 120;
-
-        // Circle detection defaults (from PAG7665QN datasheet)
-        // Q3.5 format: value / 32.0 = float
-        self.circle_r_min = 0x1A; // 26 → 0.8125
-        self.circle_r_max = 0x26; // 38 → 1.1875
-        self.circle_k_min = 0x17; // 23 → 0.71875
-        self.circle_k_max = 0x1D; // 29 → 0.90625
+        (self.led_always_on, self.exposure_us) = split_exposure(pag7665::EXPOSURE);
+        self.gain = pag7665::GAIN.into();
+        self.area_threshold_min = pag7665::AREA_MIN.into();
+        self.area_threshold_max = pag7665::AREA_MAX.into();
+        self.light_threshold = pag7665::LIGHT_THRESHOLD.into();
+        self.circle_r_min = pag7665::CIRCLE_R_MIN.into();
+        self.circle_r_max = pag7665::CIRCLE_R_MAX.into();
+        self.circle_k_min = pag7665::CIRCLE_K_MIN.into();
+        self.circle_k_max = pag7665::CIRCLE_K_MAX.into();
     }
 }
 
@@ -387,6 +385,14 @@ fn circle_row(ui: &mut egui::Ui, label: &str, value: &mut i32) {
         ui.add(egui::DragValue::new(value).range(0..=255));
         ui.weak(format!("= {:.3}", *value as f32 / CIRCLE_FIXED_POINT_SCALE));
     });
+}
+
+/// Splits the exposure register into `LED_Always_ON` and the exposure time in microseconds.
+fn split_exposure(register: u8) -> (bool, i32) {
+    (
+        register & (1 << 7) != 0,
+        i32::from(register & !(1 << 7)) * EXPOSURE_STEP_US,
+    )
 }
 
 #[cfg(test)]
@@ -442,6 +448,15 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn loaded_defaults_are_the_firmwares() {
+        let mut form = PagSensorSettingsForm::default();
+        form.load_defaults();
+        assert_eq!(form.exposure_register().unwrap(), pag7665::EXPOSURE);
+        assert_eq!(form.gain, i32::from(pag7665::GAIN));
+        assert_eq!(form.area_threshold_max, i32::from(pag7665::AREA_MAX));
     }
 
     #[test]

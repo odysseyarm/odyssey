@@ -41,7 +41,7 @@ await foreach (var (ev, error) in events.Reader.ReadAllAsync())
         deviceEvent.V1.Kind is Ohc.uniffi.DeviceEventKind.TrackingEvent tracking)
     {
         var aim = tracking.V1.Aimpoint;
-        Console.WriteLine($"{deviceEvent.V1.Device.Uuid:X}: aimpoint ({aim.X:F3}, {aim.Y:F3})");
+        Console.WriteLine($"{Convert.ToHexString(deviceEvent.V1.Device.Uuid)}: aimpoint ({aim.X:F3}, {aim.Y:F3})");
     }
 }
 ```
@@ -63,8 +63,8 @@ async def main():
         device_event = event[0]
         if device_event.kind.is_tracking_event():
             tracking = device_event.kind[0]
-            uuid = ohc.Device(device_event.device).uuid()
-            print(f"{uuid:x}: aimpoint ({tracking.aimpoint.x:.3f}, {tracking.aimpoint.y:.3f})")
+            uuid = device_event.device.uuid.hex()
+            print(f"{uuid}: aimpoint ({tracking.aimpoint.x:.3f}, {tracking.aimpoint.y:.3f})")
 
 asyncio.run(main())
 ```

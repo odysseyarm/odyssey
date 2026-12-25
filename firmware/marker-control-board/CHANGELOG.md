@@ -8,3 +8,4 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Changed
 
 - The board starts with the markers off. Press the button to switch between off (yellow) and on (green). Standard firmware supports USB updates and leaves out Bluetooth.
+- USB diagnostics show `[ready]` once the board has started everything it needs.

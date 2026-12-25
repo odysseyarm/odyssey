@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use odyssey_protocol::control::{BondEntry, MAX_BONDS};
+use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
@@ -18,7 +19,7 @@ use odyssey_protocol::v1::{
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuReport, List, Port, ProductId,
-    ReadRegisterResponse, SpotFeature, SpotsReport, USB_INTERFACE_PROTOCOL,
+    ReadRegisterResponse, SpotFeature, SpotsReport, USB_INTERFACE_PROTOCOL, defaults,
 };
 use tokio::sync::mpsc;
 
@@ -71,19 +72,21 @@ pub(crate) fn reset_registers(sensor_model: SensorModel) -> Registers {
         .collect();
     }
     // Bank-zero PAG settings loaded by Lite firmware at startup.
+    let [area_min_low, area_min_high] = pag7665::AREA_MIN.to_le_bytes();
+    let [area_max_low, area_max_high] = pag7665::AREA_MAX.to_le_bytes();
     [
-        (0x67, 0x80 | 0x28), // 4000 µs, LED always on
-        (0x68, 4),
-        (0x6d, 120),
-        (0x6e, 10),
-        (0x6f, 0),
-        (0x70, 0x2c),
-        (0x71, 1),
-        (0x23, 0x1a),
-        (0x24, 0x26),
-        (0x77, 0x17),
-        (0x78, 0x1d),
-        (0x13, 180),
+        (0x67, pag7665::EXPOSURE),
+        (0x68, pag7665::GAIN),
+        (0x6d, pag7665::LIGHT_THRESHOLD),
+        (0x6e, area_min_low),
+        (0x6f, area_min_high),
+        (0x70, area_max_low),
+        (0x71, area_max_high),
+        (0x23, pag7665::CIRCLE_R_MIN),
+        (0x24, pag7665::CIRCLE_R_MAX),
+        (0x77, pag7665::CIRCLE_K_MIN),
+        (0x78, pag7665::CIRCLE_K_MAX),
+        (0x13, pag7665::FRAME_RATE),
     ]
     .into_iter()
     .flat_map(|(address, value)| {
@@ -228,8 +231,8 @@ impl Unit {
             distortion: [0.0; 5],
         };
         let configs = [
-            ConfigValue::ImpactThreshold(100),
-            ConfigValue::SuppressMs(100),
+            ConfigValue::ImpactThreshold(defaults::IMPACT_THRESHOLD),
+            ConfigValue::SuppressMs(defaults::SUPPRESS_MS),
             ConfigValue::Accel(odyssey_protocol::AccelConfig::default().into()),
             ConfigValue::Gyro(GyroConfig::default()),
             ConfigValue::CameraNf(camera),
@@ -454,6 +457,8 @@ impl Unit {
         self.accel = resting_accel(&pose);
         self.pose = pose;
         self.course = None;
+        self.gyro = [0.0; 3];
+        self.turned = Vector3::zeros();
         self.emit_markers(io);
         Ok(())
     }

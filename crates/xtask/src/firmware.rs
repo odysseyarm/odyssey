@@ -15,7 +15,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub(crate) use board::EVERY_BOOTLOADER;
-use board::{Board, Cores, Crate, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER_CONTROL_BOARD};
+use board::{
+    Board, Cores, Crate, DualCore, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER_CONTROL_BOARD,
+};
 use eros::Context as _;
 pub(crate) use manifest::write_local_pack;
 use sha2::{Digest as _, Sha256};
@@ -105,7 +107,7 @@ pub(crate) enum Task {
     BuildNetcoreBootloader,
     /// Build the complete firmware into build/, with both app banks on dual-bank boards.
     Build,
-    /// Build complete dual-bank firmware with both app banks and DFU binaries.
+    /// Same as build, but merges into build/merged-dual.hex.
     BuildDualBank,
     /// Flash the complete firmware.
     Flash,
@@ -115,11 +117,12 @@ pub(crate) enum Task {
     /// Recover and flash. Explicitly erases manufacturing records, bonds, and other
     /// reserved flash outside the pages present in the image.
     FlashRecover,
-    /// Flash dual-bank with chip erase, including manufacturing records.
+    /// Same as flash-chiperase, through build/merged-dual.hex.
     FlashDualChiperase,
-    /// Flash dual-bank with recover, including manufacturing records and bonds.
+    /// Same as flash-recover, through build/merged-dual.hex.
     FlashDualRecover,
-    /// Flash the application only.
+    /// Flash the application only, both banks on a dual-bank board. Keeps the bootloaders,
+    /// net core, settings and bonds.
     FlashApp,
     /// Attach the probe-rs debugger to the application (single-core boards).
     Attach,
@@ -285,6 +288,13 @@ impl Bank {
             Self::B => "target-bank-b",
         }
     }
+
+    fn image(self) -> &'static str {
+        match self {
+            Self::A => "app-a",
+            Self::B => "app-b",
+        }
+    }
 }
 
 fn build_bank(board: &Board, bank: Bank) -> eros::Result<()> {
@@ -314,11 +324,11 @@ struct Image {
     formats: Formats,
 }
 
-/// The firmware set `build` (full) or `build-dual-bank` produces and flashes.
+/// The merged file that `build` (full) or `build-dual-bank` produces and flashes. On a
+/// dual-core board both hold every image, so each one boots after a chip erase or recover.
 #[derive(Clone, Copy)]
 enum Images {
     Full,
-    /// Without the net-core bootloader.
     DualBank,
 }
 
@@ -428,6 +438,15 @@ fn build_full(board: &Board) -> eros::Result<()> {
         ];
         return package(board, &images, Some(Images::Full.merged()));
     };
+    build_dual_core(board, dual, Images::Full.merged())
+}
+
+fn build_dual_bank(board: &Board) -> eros::Result<()> {
+    build_dual_core(board, board.dual_core()?, Images::DualBank.merged())
+}
+
+/// Builds every image of a dual-core board and merges them into `merged`.
+fn build_dual_core(board: &Board, dual: &DualCore, merged: &str) -> eros::Result<()> {
     if board.name == "lite1" {
         let netboot_bin = build_netcore_bootloader(board, &dual.netcore_bootloader)?;
         build_stage1(board, &dual.stage1, &netboot_bin)?;
@@ -471,60 +490,11 @@ fn build_full(board: &Board) -> eros::Result<()> {
             formats: Formats::HexAndBin,
         },
     ];
-    package(
-        board,
-        &images,
-        (board.name != "lite1").then_some(Images::Full.merged()),
-    )?;
+    package(board, &images, (board.name != "lite1").then_some(merged))?;
     if board.name == "lite1" {
-        modern::assemble_local_lite1(&board.path(OUTPUT_DIR))?;
+        modern::assemble_local_lite1(&board.path(OUTPUT_DIR), merged)?;
     }
     Ok(())
-}
-
-fn build_dual_bank(board: &Board) -> eros::Result<()> {
-    let dual = board.dual_core()?;
-    if board.name == "lite1" {
-        let netboot_bin = build_netcore_bootloader(board, &dual.netcore_bootloader)?;
-        build_stage1(board, &dual.stage1, &netboot_bin)?;
-    } else {
-        build(&dual.stage1)?;
-    }
-    build_bank(board, Bank::A)?;
-    build_bank(board, Bank::B)?;
-    build(&board.bootloader)?;
-    let images = [
-        Image {
-            name: "stage1-bootloader",
-            elf: dual.stage1.elf(),
-            formats: Formats::Hex,
-        },
-        Image {
-            name: "stage2-bootloader",
-            elf: board.bootloader.elf(),
-            formats: Formats::Hex,
-        },
-        Image {
-            name: "app-a",
-            elf: board.app.elf_in(Bank::A.target_dir()),
-            formats: Formats::HexAndBin,
-        },
-        Image {
-            name: "app-b",
-            elf: board.app.elf_in(Bank::B.target_dir()),
-            formats: Formats::HexAndBin,
-        },
-        Image {
-            name: "net-core",
-            elf: dual.net_core.elf(),
-            formats: Formats::HexAndBin,
-        },
-    ];
-    package(
-        board,
-        &images,
-        (board.name != "lite1").then_some(Images::DualBank.merged()),
-    )
 }
 
 /// Copies each image into build/, converts it, and merges the hex files in `images` order.
@@ -752,24 +722,30 @@ fn flash(board: &Board, images: Images, erase: Erase) -> eros::Result<()> {
     cmd::run(&mut command)
 }
 
+/// Runs nrfjprog on an nRF5340 board. probe-rs cannot attach while stage1 holds the net core
+/// in reset (see `provision.rs`), and nrfjprog attaches anyway.
+fn nrf53(board: &Board, args: &[&str]) -> eros::Result<()> {
+    cmd::run(
+        cmd::at(board.dir, "nrfjprog")
+            .args(["-f", "NRF53"])
+            .args(args),
+    )
+}
+
+fn program_nrf53(board: &Board, image: &str, erase: &str) -> eros::Result<()> {
+    nrf53(board, &["--program", image, erase, "--verify"])?;
+    nrf53(board, &["--pinreset"])
+}
+
 fn flash_dual_core(board: &Board, image: &str, erase: Erase) -> eros::Result<()> {
-    let nordic = || {
-        let mut command = cmd::at(board.dir, "nrfjprog");
-        command.args(["-f", "NRF53"]);
-        command
-    };
     if matches!(erase, Erase::Recover) {
-        cmd::run(nordic().args(["--coprocessor", "CP_NETWORK", "--recover"]))?;
-        cmd::run(nordic().args(["--coprocessor", "CP_APPLICATION", "--recover"]))?;
+        nrf53(board, &["--coprocessor", "CP_NETWORK", "--recover"])?;
+        nrf53(board, &["--coprocessor", "CP_APPLICATION", "--recover"])?;
     } else {
-        cmd::run(nordic().args([
-            "--coprocessor",
-            "CP_NETWORK",
-            "--memrd",
-            "0x01000000",
-            "--n",
-            "4",
-        ]))
+        nrf53(
+            board,
+            &["--coprocessor", "CP_NETWORK", "--memrd", "0x01000000", "--n", "4"],
+        )
         .context("Cannot read the network core. Check SWD and power. If debug protection is enabled, use flash-recover only if erasing both cores and settings is acceptable.")?;
     }
     if !matches!(board.flash, Flash::Merged) {
@@ -780,15 +756,12 @@ fn flash_dual_core(board: &Board, image: &str, erase: Erase) -> eros::Result<()>
     } else {
         "--sectorerase"
     };
-    cmd::run(nordic().args(["--program", image, erase_flag, "--verify"]))?;
-    cmd::run(nordic().arg("--pinreset"))
+    program_nrf53(board, image, erase_flag)
 }
 
-/// Erases through nrfjprog: probe-rs cannot attach while stage1 holds the net core in reset
-/// (see `provision.rs`), and nrfjprog attaches anyway.
 fn erase_pages(board: &Board, erase: Erase) -> eros::Result<()> {
     for page in erase.pages(board) {
-        cmd::run(cmd::at(board.dir, "nrfjprog").args(["-f", "NRF53", "--erasepage", page]))?;
+        nrf53(board, &["--erasepage", page])?;
     }
     Ok(())
 }
@@ -824,7 +797,32 @@ fn erase_marker_state(board: &Board) -> eros::Result<()> {
     )
 }
 
+/// Builds both application banks of a dual-core board and merges them into build/app.hex.
+///
+/// Stage2 boots the bank its journal names, which an update may have moved to bank B, so an
+/// image with only one bank could leave the old application running.
+fn build_app_banks(board: &Board) -> eros::Result<String> {
+    build_bank(board, Bank::A)?;
+    build_bank(board, Bank::B)?;
+    let images = [Bank::A, Bank::B].map(|bank| Image {
+        name: bank.image(),
+        elf: board.app.elf_in(bank.target_dir()),
+        formats: Formats::HexAndBin,
+    });
+    let hex = "app.hex";
+    package(board, &images, Some(hex))?;
+    if board.name == "lite1" {
+        modern::assemble_local_apps(&board.path(OUTPUT_DIR), hex)?;
+    }
+    Ok(output(hex))
+}
+
 fn flash_app(board: &Board) -> eros::Result<()> {
+    if let Cores::Dual(_) = board.cores {
+        let hex = build_app_banks(board)?;
+        provision::validate_developer_image(board, &board.path(&hex))?;
+        return program_nrf53(board, &hex, "--sectorerase");
+    }
     build(&board.app)?;
     create_dir(&board.path(OUTPUT_DIR))?;
     let elf = output("app.elf");

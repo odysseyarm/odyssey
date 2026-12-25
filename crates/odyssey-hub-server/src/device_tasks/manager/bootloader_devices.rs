@@ -1,10 +1,13 @@
 //! USB DFU-only peripherals and bootloader recovery entries without hub protocol handlers.
 
+use std::collections::{HashMap, HashSet};
+
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use tracing::{info, warn};
 
-use super::{PresentUsbDevices, UsbDeviceManager};
+use super::direct_usb::Probed;
+use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id};
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::messages::{DeviceChannels, Message};
 use crate::firmware::{DFU_CLASS, DFU_PROTOCOL_DFU_MODE, DFU_SUBCLASS};
@@ -19,7 +22,6 @@ impl UsbDeviceManager {
         dev_info: &nusb::DeviceInfo,
         direct_usb_id: &str,
         connect_error: &odyssey_usb::Error,
-        present: &mut PresentUsbDevices,
     ) {
         tracing::debug!("Failed to connect to USB device: {}", connect_error);
         // A running handler has this USB device's interface claimed, so the connect
@@ -32,40 +34,45 @@ impl UsbDeviceManager {
         if !is_in_bootloader(dev_info) {
             return;
         }
-        self.track_dfu_device(dev_info, direct_usb_id, present, None, None)
+        self.track_dfu_device(dev_info, direct_usb_id, None, None)
             .await;
     }
 
-    pub(super) async fn on_marker_control_board(
+    /// Reads a marker control board's version, unless it is listed already.
+    pub(super) fn on_marker_control_board(
         &mut self,
         dev_info: &nusb::DeviceInfo,
         present: &mut PresentUsbDevices,
     ) {
-        let (application_version, firmware_identity) = if is_in_bootloader(dev_info) {
-            (None, super::read_firmware_identity(dev_info))
-        } else {
-            if !dev_info.interfaces().any(|interface| {
-                interface.class() == DFU_CLASS
-                    && interface.subclass() == DFU_SUBCLASS
-                    && interface.protocol() == DFU_PROTOCOL_RUNTIME
-            }) {
-                return;
-            }
-            let firmware_identity = super::read_firmware_identity(dev_info);
-            let application_version = firmware_identity
+        let usb_id = usb_id(dev_info);
+        if self.dfu_devices.contains_key(&usb_id) {
+            present.dfu_ids.insert(usb_id);
+            return;
+        }
+        if is_in_bootloader(dev_info) || has_dfu_runtime(dev_info) {
+            let info = dev_info.clone();
+            self.probes.start(&usb_id, async move {
+                Probed::MarkerControlBoard {
+                    firmware_identity: read_firmware_identity(&info).await,
+                    info,
+                }
+            });
+        }
+    }
+
+    pub(super) async fn on_marker_control_board_read(
+        &mut self,
+        dev_info: &nusb::DeviceInfo,
+        usb_id: &str,
+        firmware_identity: Option<FirmwareVersion>,
+    ) {
+        let application_version = (!is_in_bootloader(dev_info)).then(|| {
+            firmware_identity
                 .and_then(|version| version.known().map(|version| version.core))
-                .unwrap_or([0; 3]);
-            (Some(application_version), firmware_identity)
-        };
-        let direct_usb_id = format!("{:?}", dev_info.id());
-        self.track_dfu_device(
-            dev_info,
-            &direct_usb_id,
-            present,
-            application_version,
-            firmware_identity,
-        )
-        .await;
+                .unwrap_or([0; 3])
+        });
+        self.track_dfu_device(dev_info, usb_id, application_version, firmware_identity)
+            .await;
     }
 
     /// `None` means bootloader. Runtime-only peripherals report their application version.
@@ -73,7 +80,6 @@ impl UsbDeviceManager {
         &mut self,
         dev_info: &nusb::DeviceInfo,
         direct_usb_id: &str,
-        present: &mut PresentUsbDevices,
         application_version: Option<[u32; 3]>,
         firmware_identity: Option<FirmwareVersion>,
     ) {
@@ -85,7 +91,6 @@ impl UsbDeviceManager {
             );
             return;
         };
-        present.dfu_ids.insert(direct_usb_id.to_owned());
 
         let already_tracked = self.device_handles.lock().await.contains_key(&uuid)
             || self.dfu_devices.values().any(|known| known.uuid == uuid);
@@ -151,24 +156,37 @@ impl UsbDeviceManager {
 
     /// Removes DFU-only entries whose USB device is no longer present.
     pub(super) async fn reconcile_dfu_disconnects(&mut self, present: &PresentUsbDevices) {
-        let missing_ids: Vec<String> = self
-            .dfu_devices
-            .keys()
-            .filter(|id| !present.dfu_ids.contains(*id))
-            .cloned()
-            .collect();
-        for id in missing_ids {
-            let Some(device) = self.dfu_devices.remove(&id) else {
-                continue;
-            };
-            tracing::info!(
-                "DFU device missing from scan, disconnecting: id={} uuid={:02x?}",
-                id,
+        for device in take_missing(&mut self.dfu_devices, &present.dfu_ids) {
+            info!(
+                "DFU device missing from scan, disconnecting: uuid={:02x?}",
                 device.uuid
             );
             self.context.send_message(Message::Disconnect(device)).await;
         }
     }
+}
+
+/// Takes out the entries whose USB device is gone and returns the units that left with them. One
+/// that restarted is already there with another USB id.
+fn take_missing(
+    listed: &mut HashMap<String, Device>,
+    present_ids: &HashSet<String>,
+) -> Vec<Device> {
+    let mut gone: Vec<Device> = listed
+        .extract_if(|id, _| !present_ids.contains(id))
+        .map(|(_, device)| device)
+        .collect();
+    gone.retain(|gone| !listed.values().any(|device| device.uuid == gone.uuid));
+    gone
+}
+
+/// An application that takes a detach into its bootloader.
+fn has_dfu_runtime(dev_info: &nusb::DeviceInfo) -> bool {
+    dev_info.interfaces().any(|interface| {
+        interface.class() == DFU_CLASS
+            && interface.subclass() == DFU_SUBCLASS
+            && interface.protocol() == DFU_PROTOCOL_RUNTIME
+    })
 }
 
 /// An application-mode ATS Lite also exposes a class 0xFE interface, for the DFU *runtime*
@@ -180,4 +198,51 @@ fn is_in_bootloader(dev_info: &nusb::DeviceInfo) -> bool {
             && interface.subclass() == DFU_SUBCLASS
             && interface.protocol() == DFU_PROTOCOL_DFU_MODE
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_hub_common::device::DeviceAvailability;
+
+    use super::*;
+
+    fn listed(uuid: DeviceAddress) -> Device {
+        Device {
+            uuid,
+            transport: Transport::Usb,
+            control: false,
+            dfu: DfuMode::Application,
+            auto_transport: false,
+            firmware_identity: FirmwareVersion::default(),
+            firmware_version: [0, 1, 0],
+            events_transport: EventsTransport::Wired,
+            events_connected: false,
+            product_id: 0x5211,
+            name: Device::name_bytes(""),
+            netcore_known: false,
+            netcore_version: FirmwareVersion::default(),
+            bootloader_version: FirmwareVersion::default(),
+            gate: DeviceGate::UpdateRequired,
+            availability: DeviceAvailability::default(),
+        }
+    }
+
+    #[test]
+    fn a_unit_that_restarted_stays_listed_under_its_new_usb_id() {
+        const RESTARTED: DeviceAddress = [1; 6];
+        const UNPLUGGED: DeviceAddress = [2; 6];
+        let mut devices = HashMap::from([
+            ("old".to_owned(), listed(RESTARTED)),
+            ("new".to_owned(), listed(RESTARTED)),
+            ("other".to_owned(), listed(UNPLUGGED)),
+        ]);
+        let present = HashSet::from(["new".to_owned()]);
+        let gone = take_missing(&mut devices, &present);
+        assert_eq!(gone, [listed(UNPLUGGED)]);
+        assert!(devices.keys().eq(["new"]));
+        assert_eq!(
+            take_missing(&mut devices, &HashSet::new()),
+            [listed(RESTARTED)]
+        );
+    }
 }

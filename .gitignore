@@ -1,6 +1,8 @@
 target
 generated
 graphify-out/
+# Visual Studio builds the C and C++ samples there (CMakeSettings.json).
+/sdk/odyssey-hub-client-ffi/samples/*/*/out/
 .envrc.local
 
 ## Ignore Visual Studio temporary files, build results, and

@@ -19,15 +19,20 @@ use trouble_host::prelude::{
 
 use super::central::{
     ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues,
-    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA,
+    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA, RADIO,
 };
+use super::security::{BOND_COMMANDS, BondCommand};
 use super::task_slots::{self, TaskSlot};
 use super::{DevicePacketChannel, Transfer};
+use crate::storage::BondData;
 
 /// Wait between the end of one connection attempt or session and the next
 /// connect, whatever ended it. A device that keeps failing pairing or
 /// encryption is retried at this pace, never in a tight loop.
 const RETRY_BACKOFF: core::time::Duration = core::time::Duration::from_secs(5);
+
+/// How long a tracker may take to pair or encrypt, once it is its turn.
+const SECURITY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Owns one device for its whole lifetime.
 ///
@@ -121,6 +126,15 @@ impl Device {
             .await;
     }
 
+    /// Has the bond task store `bond`, the link's new key if it made one, and end the pairing
+    /// that waits for this tracker.
+    async fn secured(&self, bond: Option<BondData>) {
+        let tracker = self.target.into_inner();
+        BOND_COMMANDS
+            .send(BondCommand::Secured { tracker, bond })
+            .await;
+    }
+
     /// One connection attempt and, if it gets that far, the session that
     /// follows. Returns on the first failure or when the session ends.
     ///
@@ -158,10 +172,13 @@ impl Device {
         };
 
         info!("Connecting to {:02x}...", target);
-        let connect_lease = crate::ble::central::begin_connect().await;
+        // Somebody waits for a pairing. A tracker that comes back can wait a little longer.
+        let turn = RADIO
+            .turn(crate::pairing::is_connecting(self.target.into_inner()))
+            .await;
         let connect_result =
             embassy_time::with_timeout(Duration::from_secs(10), central.connect(&config)).await;
-        drop(connect_lease);
+        drop(turn);
 
         let conn = match connect_result {
             Ok(Ok(new_conn)) => {
@@ -185,99 +202,31 @@ impl Device {
         let has_bond = settings.get_bond(target).await.is_some();
         let _ = conn.set_bondable(true);
 
-        if !has_bond {
+        if has_bond {
+            info!("Using existing bond for {:02x}", target);
+        } else {
             info!("No bond found, initiating pairing for {:02x}", target);
-            if let Err(e) = conn.request_security() {
-                error!("Failed to request security: {:?}", defmt::Debug2Format(&e));
-                return;
-            }
-
-            let pairing_result = embassy_time::with_timeout(Duration::from_secs(10), async {
-                loop {
-                    match conn.next().await {
-                        trouble_host::prelude::ConnectionEvent::PairingComplete {
-                            security_level,
-                            bond,
-                        } => {
-                            info!("Pairing complete: {:?}", security_level);
-                            if let Some(bi) = bond {
-                                let bd = marker_link::bond_entry(&bi);
-                                info!("Storing bond for {:02x}", bd.bd_addr);
-                                crate::ble::security::BOND_COMMANDS
-                                    .send(crate::ble::security::BondCommand::Store(bd))
-                                    .await;
-                            }
-                            return Ok(());
-                        }
-                        trouble_host::prelude::ConnectionEvent::PairingFailed(err) => {
-                            error!("Pairing failed: {:?}", err);
-                            return Err(());
-                        }
-                        trouble_host::prelude::ConnectionEvent::Disconnected { reason } => {
-                            error!("Disconnected during pairing: {:?}", reason);
-                            return Err(());
-                        }
-                        _ => {}
-                    }
-                }
-            })
-            .await;
-
-            match pairing_result {
-                Ok(Ok(())) => info!("Pairing successful"),
-                Ok(Err(())) | Err(_) => {
-                    error!("Pairing failed or timed out");
+        }
+        match marker_link::encrypt(conn, SECURITY_TIMEOUT).await {
+            Ok((security_level, bond)) => {
+                info!("Secured {:02x}: {:?}", target, security_level);
+                if bond.is_none() && !has_bond {
+                    // The tracker was not in pairing mode any more.
+                    error!("{:02x} paired without a bond", target);
                     return;
                 }
+                // A bonded peer may pair again and replace its LTK. That replacement is stored
+                // just like an initial bond.
+                self.secured(bond.as_ref().map(marker_link::bond_entry))
+                    .await;
             }
-        } else {
-            info!("Using existing bond for {:02x}", target);
-            if let Err(e) = conn.request_security() {
+            Err(e) => {
                 error!(
-                    "Failed to request security for bonded device: {:?}",
+                    "Securing {:02x} failed: {:?}",
+                    target,
                     defmt::Debug2Format(&e)
                 );
                 return;
-            }
-
-            let security_result = embassy_time::with_timeout(Duration::from_secs(10), async {
-                loop {
-                    match conn.next().await {
-                        trouble_host::prelude::ConnectionEvent::PairingComplete {
-                            security_level,
-                            bond,
-                        } => {
-                            info!("Encryption established: {:?}", security_level);
-                            // A bonded peer may pair again and replace its LTK.
-                            // Persist that replacement just like an initial bond.
-                            if let Some(bi) = bond {
-                                let bd = marker_link::bond_entry(&bi);
-                                crate::ble::security::BOND_COMMANDS
-                                    .send(crate::ble::security::BondCommand::Store(bd))
-                                    .await;
-                            }
-                            return Ok(());
-                        }
-                        trouble_host::prelude::ConnectionEvent::PairingFailed(err) => {
-                            error!("Encryption failed: {:?}", err);
-                            return Err(());
-                        }
-                        trouble_host::prelude::ConnectionEvent::Disconnected { reason } => {
-                            error!("Disconnected during encryption: {:?}", reason);
-                            return Err(());
-                        }
-                        _ => {}
-                    }
-                }
-            })
-            .await;
-
-            match security_result {
-                Ok(Ok(())) => info!("Encryption successful"),
-                Ok(Err(())) | Err(_) => {
-                    error!("Encryption failed or timed out");
-                    return;
-                }
             }
         }
 
@@ -515,13 +464,9 @@ async fn run_connection(
                     bond,
                 } => {
                     info!("Pairing complete: {:?}", security_level);
-                    if let Some(bi) = bond {
-                        let bd = marker_link::bond_entry(&bi);
-                        info!("Storing bond for {:02x}", bd.bd_addr);
-                        crate::ble::security::BOND_COMMANDS
-                            .send(crate::ble::security::BondCommand::Store(bd))
-                            .await;
-                    }
+                    device
+                        .secured(bond.as_ref().map(marker_link::bond_entry))
+                        .await;
                 }
                 trouble_host::prelude::ConnectionEvent::PairingFailed(err) => {
                     error!("Pairing failed: {:?}", err);

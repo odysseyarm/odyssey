@@ -84,6 +84,8 @@ pub(super) struct DeviceHandler {
     connections: DeviceConnections,
     /// Only for automatic transport selection, and only while USB is the events device.
     standby: Option<StandbyLink>,
+    /// The Bluetooth link that controlled the unit, while a cable does instead.
+    radio_control: Option<VmDevice>,
     hub_device: Option<(MuxDevice, [u8; 6])>,
     events_owner: Option<Arc<()>>,
     self_tx: mpsc::WeakSender<DeviceTaskMessage>,
@@ -154,10 +156,14 @@ impl DeviceHandler {
         screen_groups
             .restore(
                 connections.events_device.as_ref(),
+                false,
                 &mut tracker,
                 &context.screen_groups,
             )
             .await;
+        if let Some(basis) = context.zero_bases.lock().await.remove(&uuid) {
+            tracker.put_back_zero(basis);
+        }
 
         info!("Starting sensor streams for device {uuid:02x?}");
         let sensors = if let Some(events_device) = connections.events_device.as_ref()
@@ -182,6 +188,7 @@ impl DeviceHandler {
             device,
             connections,
             standby: None,
+            radio_control: None,
             hub_device,
             events_owner: None,
             self_tx,
@@ -219,6 +226,15 @@ impl DeviceHandler {
                         break;
                     };
                     if self.on_control_message(message).await.is_break() {
+                        break;
+                    }
+                }
+                () = closed(self.connections.control_device.as_ref()), if self.has_cable() => {
+                    // The scan tells only about a unit that is unplugged. This one is still
+                    // there, and the next scan opens a new link to it.
+                    warn!("The USB link to {:02x?} closed", self.device.uuid);
+                    let gone = DeviceTaskMessage::RemoveControlDevice;
+                    if self.on_control_message(gone).await.is_break() {
                         break;
                     }
                 }
@@ -262,6 +278,11 @@ impl DeviceHandler {
         self.stop_image_session(Some(tonic::Status::unavailable("device disconnected")))
             .await;
 
+        self.context
+            .zero_bases
+            .lock()
+            .await
+            .insert(self.device.uuid, self.tracker.take_zero());
         info!(
             "Device handler task ending for {:02x?}, sending disconnect",
             self.device.uuid
@@ -535,6 +556,11 @@ impl DeviceHandler {
         self.connections.control_device.is_some() && self.device.transport == Transport::UsbMux
     }
 
+    /// The control device is a USB cable.
+    fn has_cable(&self) -> bool {
+        self.connections.control_device.is_some() && !self.control_over_radio()
+    }
+
     /// A link is attached whose sensor streams are not running and could be started.
     fn has_stopped_streams(&self) -> bool {
         if self.image_reboot_required {
@@ -579,6 +605,14 @@ impl DeviceHandler {
             .chain(self.connections.events_device.iter())
             .cloned()
             .collect()
+    }
+}
+
+/// Resolves once `link` closes.
+async fn closed(link: Option<&VmDevice>) {
+    match link {
+        Some(link) => link.closed().await,
+        None => std::future::pending().await,
     }
 }
 

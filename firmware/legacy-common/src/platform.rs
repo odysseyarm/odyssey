@@ -153,8 +153,8 @@ pub trait Platform {
         false
     }
 
-    /// Updates the BLE advertising name. No-op on platforms without BLE.
-    fn set_ble_name(_name: &str) {}
+    /// Updates the BLE advertising name. Has no default, so a board with BLE can't miss it.
+    fn set_ble_name(name: &str);
 
     /// Returns the net-core version, unknown when the platform has no readable version.
     fn netcore_version() -> FirmwareVersion {

@@ -5,7 +5,7 @@ use eros::Context as _;
 use nusb::DeviceInfo;
 use odyssey_hub_server::firmware;
 use odyssey_hub_server::firmware::dongle::{self, DongleUpdateProgress};
-use odyssey_protocol::v1::PairingError;
+use odyssey_protocol::v1::{BondedDevice, PairingError};
 use odyssey_usb::device::{MuxDevice, PairingEvent};
 
 use crate::usb_discovery::{format_bd_addr, list_muxes, product_name};
@@ -124,26 +124,22 @@ async fn cmd_pair(device: &MuxDevice, timeout: u32) -> eros::Result<()> {
         .await
         .context("Failed to start pairing")?;
     println!("Pairing started. Waiting for result...");
-    match device
+    let event = device
         .wait_pairing_event()
         .await
-        .context("Error waiting for pairing event")?
-    {
-        PairingEvent::Result(bond) => {
-            println!("Paired with device {}", format_bd_addr(bond.addr));
-            Ok(())
-        }
-        PairingEvent::Failed(PairingError::Timeout) => {
-            println!("Pairing timed out");
-            Ok(())
-        }
-        PairingEvent::Failed(PairingError::Cancelled) => {
-            println!("Pairing cancelled");
-            Ok(())
-        }
-        PairingEvent::Failed(error) => {
-            eros::bail!("Pairing failed: {error:?}")
-        }
+        .context("Error waiting for pairing event")?;
+    let bond = new_bond(event)?;
+    println!("Paired with device {}", format_bd_addr(bond.addr));
+    Ok(())
+}
+
+/// The bond that pairing made. Every other outcome is an error, so that a script can tell.
+fn new_bond(event: PairingEvent) -> eros::Result<BondedDevice> {
+    match event {
+        PairingEvent::Result(bond) => Ok(bond),
+        PairingEvent::Failed(PairingError::Timeout) => eros::bail!("Pairing timed out"),
+        PairingEvent::Failed(PairingError::Cancelled) => eros::bail!("Pairing cancelled"),
+        PairingEvent::Failed(error) => eros::bail!("Pairing failed: {error:?}"),
     }
 }
 
@@ -168,7 +164,7 @@ async fn cmd_clear_bonds(device: &MuxDevice) -> eros::Result<()> {
 }
 
 async fn cmd_usb_info(device_index: Option<usize>) -> eros::Result<()> {
-    use nusb::transfer::{Bulk, In, Interrupt, Out};
+    use nusb::transfer::{Bulk, In, Out};
     let device_info = select_mux(device_index)?;
     let dev = device_info.open().await.context("Failed to open device")?;
     println!(
@@ -180,9 +176,9 @@ async fn cmd_usb_info(device_index: Option<usize>) -> eros::Result<()> {
         if let Ok(iface) = dev.claim_interface(idx).await {
             let bulk_in = iface.endpoint::<Bulk, In>(0x81).is_ok();
             let bulk_out = iface.endpoint::<Bulk, Out>(0x01).is_ok();
-            let intr_in = iface.endpoint::<Interrupt, In>(0x86).is_ok();
+            let data_in = iface.endpoint::<Bulk, In>(0x82).is_ok();
             println!(
-                "  iface {idx}: bulk_out 0x01={bulk_out}, bulk_in 0x81={bulk_in}, intr_in 0x86={intr_in}"
+                "  iface {idx}: bulk_out 0x01={bulk_out}, bulk_in 0x81={bulk_in}, data_in 0x82={data_in}"
             );
         }
     }
@@ -271,6 +267,29 @@ pub(crate) async fn handle_command(
         MuxCommands::ClearBonds => {
             let device = connect_to_mux(device_index).await?;
             cmd_clear_bonds(&device).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_protocol::DeviceName;
+
+    use super::*;
+
+    #[test]
+    fn pairing_succeeds_only_with_a_bond() {
+        let bond = BondedDevice {
+            addr: [3; 6],
+            name: DeviceName::from_str_lossy("unit"),
+        };
+        assert_eq!(new_bond(PairingEvent::Result(bond.clone())).unwrap(), bond);
+        for error in [
+            PairingError::Timeout,
+            PairingError::Cancelled,
+            PairingError::BondsFull,
+        ] {
+            new_bond(PairingEvent::Failed(error)).unwrap_err();
         }
     }
 }

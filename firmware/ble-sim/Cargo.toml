@@ -19,6 +19,7 @@ trouble-host = { git = "https://github.com/embassy-rs/trouble.git", rev = "da44b
 bt-hci = "0.11.0"
 bt-hci-serial = "0.1"
 critical-section = { version = "1.2.0", features = ["std"] }
+dongle-link = { path = "../dongle-link" }
 embassy-futures = "0.1.2"
 embassy-sync = "0.8.0"
 embassy-time = "0.5.1"

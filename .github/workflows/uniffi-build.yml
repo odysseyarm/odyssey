@@ -101,6 +101,9 @@ jobs:
       - name: Lint SDK workspace
         if: matrix.platform.target == 'x86_64' && matrix.platform.manylinux == 'auto'
         run: nix build -L --no-link .#checks.x86_64-linux.sdk-uniffi-lint
+      - name: Test SDK workspace
+        if: matrix.platform.target == 'x86_64' && matrix.platform.manylinux == 'auto'
+        run: nix build -L --no-link .#checks.x86_64-linux.sdk-uniffi-tests
       # maturin (in the sandbox) builds the wheel with zig as the linker and
       # audits it against the manylinux2014 / musllinux_1_2 policy.
       - name: Build wheels
@@ -245,6 +248,8 @@ jobs:
             mkdir -p "natives/$triple"
             cp -L "$out"/* "natives/$triple/"
           done
+      - name: Test C# client
+        run: nix build -L --no-link .#checks.x86_64-linux.sdk-dotnet-client
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:

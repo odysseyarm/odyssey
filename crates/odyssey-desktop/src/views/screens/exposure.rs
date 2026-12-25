@@ -143,6 +143,7 @@ impl ScreensView {
             return;
         };
         self.checking = Some(group);
+        self.clear_exposure_error(cx);
         self.groups
             .update(cx, |groups, cx| groups.set_exposure(group, preset, cx));
     }
@@ -222,5 +223,25 @@ impl ScreensView {
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     ),
             )
+    }
+}
+
+#[cfg(all(test, feature = "ui-automation"))]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn opening_the_form_again_drops_the_last_error(cx: &mut TestAppContext) {
+        crate::test_app::start(cx);
+        let window = cx.add_window(ScreensView::new);
+        window
+            .update(cx, |view, window, cx| {
+                view.current.error = Some("Couldn't read the tracker's exposure.".into());
+                view.edit_exposure(1, Some((4000, 4)), window, cx);
+                assert_eq!(view.current.error, None);
+            })
+            .expect("test window open");
     }
 }

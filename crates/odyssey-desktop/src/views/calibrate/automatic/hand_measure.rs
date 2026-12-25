@@ -11,14 +11,16 @@
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::slider::{Slider, SliderEvent, SliderState};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, DisplayId, Div, Entity,
-    EventEmitter, FontWeight, IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString,
-    Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EventEmitter,
+    FontWeight, IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled as _,
+    Subscription, Task, Window, div, px,
 };
 use odyssey_autocalib::pattern::Pattern;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::pattern_window::{self, PatternDisplay, PatternEvent, PatternLoss, PatternMode};
+use super::pattern_window::{
+    self, HostWindow, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
+};
 use super::reference::{self, Agreement, CARD_STEP_PX, Method, Reference, ReferenceError, Unit};
 use super::ui::{amber_alert, segmented};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
@@ -85,8 +87,7 @@ pub(crate) struct HandMeasure {
     monitors: Entity<MonitorSelection>,
     /// The host's own window, where the picture may land on top of it.
     host: AnyWindowHandle,
-    host_bounds: Bounds<Pixels>,
-    host_display: Option<DisplayId>,
+    host_window: HostWindow,
     open: Option<Open>,
     /// What the display reports for itself, to compare the reading with.
     panel_size_m: Option<[f64; 2]>,
@@ -137,8 +138,7 @@ impl HandMeasure {
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
-                this.host_bounds = window.bounds();
-                this.host_display = window.display(cx).map(|display| display.id());
+                this.host_window = HostWindow::of(window, cx);
             }),
             cx.subscribe_in(&tape, window, |this, tape, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -158,8 +158,7 @@ impl HandMeasure {
         Self {
             monitors,
             host: window.window_handle(),
-            host_bounds: window.bounds(),
-            host_display: window.display(cx).map(|display| display.id()),
+            host_window: HostWindow::of(window, cx),
             open: None,
             panel_size_m: None,
             problem: None,
@@ -199,15 +198,10 @@ impl HandMeasure {
     /// Whether a fullscreen picture on the selected monitor would cover (part
     /// of) the host's own window.
     fn covers_host(&self, cx: &App) -> bool {
-        let Some(display) = self
-            .monitors
+        self.monitors
             .read(cx)
-            .selected_display()
-            .and_then(|id| cx.find_display(id))
-        else {
-            return false;
-        };
-        pattern_window::covers_window(self.host_bounds, self.host_display, display.as_ref())
+            .selected_monitor()
+            .is_some_and(|display| self.host_window.covered_by(display))
     }
 
     /// Opens the helper for `key`, the selected monitor. On a second screen its

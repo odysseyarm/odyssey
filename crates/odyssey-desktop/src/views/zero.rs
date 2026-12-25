@@ -55,9 +55,12 @@ impl Global for ZeroWindow {}
 struct OpeningZero;
 impl Global for OpeningZero {}
 
+/// Whether the Zero window is open or about to be: a window opens a moment after [`open`] asks.
 pub(crate) fn is_open(cx: &App) -> bool {
-    cx.try_global::<ZeroWindow>()
-        .is_some_and(|state| state.0.is_some())
+    cx.has_global::<OpeningZero>()
+        || cx
+            .try_global::<ZeroWindow>()
+            .is_some_and(|state| state.0.is_some())
 }
 
 /// A tracker whose zero changed and wasn't saved before the Zero window closed. The change stays in

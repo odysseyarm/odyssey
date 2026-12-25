@@ -1,10 +1,7 @@
 //! Images for the ranges: the ones drawn here, and the photographs in `assets/`.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{
-    CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
-    ImageSamplerDescriptor, ImageType,
-};
+use bevy::image::{CompressedImageFormats, ImageAddressMode, ImageSampler, ImageType};
 use bevy::math::{Vec2, Vec3};
 use bevy::prelude::Image;
 use bevy::render::render_resource::{
@@ -12,6 +9,7 @@ use bevy::render::render_resource::{
 };
 
 use super::rules::{PAPER, RINGS, RINGS_AT, from_figure, from_ring};
+use crate::mips::{sampler, with_mips};
 
 const INCHES: f32 = 1.0 / 0.0254;
 /// Pixels along each edge of a face of the sky. It must be a power of two.
@@ -19,50 +17,6 @@ const SKY_FACE: u32 = 512;
 /// The sun in the photograph is far brighter than this. The sun of the scene lights it instead,
 /// so its light is not counted twice.
 const SKY_BRIGHTEST: f32 = 12.0;
-
-fn sampler(address: ImageAddressMode) -> ImageSampler {
-    ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: address,
-        address_mode_v: address,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 16,
-        ..ImageSamplerDescriptor::default()
-    })
-}
-
-/// Halves an 8-bit RGBA image until it is one pixel. Without the smaller copies, the ground and
-/// the lines on the paper would shimmer in the distance.
-fn with_mips(mut image: Image) -> Image {
-    let Some(mut data) = image.data.take() else {
-        return image;
-    };
-    let size = image.texture_descriptor.size;
-    let (mut width, mut height) = (size.width as usize, size.height as usize);
-    let mut level = data.clone();
-    let mut levels = 1;
-    while width > 1 || height > 1 {
-        let (w, h) = ((width / 2).max(1), (height / 2).max(1));
-        let mut next = Vec::with_capacity(w * h * 4);
-        for y in 0..h {
-            for x in 0..w {
-                let (x1, y1) = ((x * 2 + 1).min(width - 1), (y * 2 + 1).min(height - 1));
-                for channel in 0..4 {
-                    let at = |x: usize, y: usize| u16::from(level[(y * width + x) * 4 + channel]);
-                    let sum = at(x * 2, y * 2) + at(x1, y * 2) + at(x * 2, y1) + at(x1, y1);
-                    next.push((sum / 4) as u8);
-                }
-            }
-        }
-        data.extend_from_slice(&next);
-        (width, height, level) = (w, h, next);
-        levels += 1;
-    }
-    image.data = Some(data);
-    image.texture_descriptor.mip_level_count = levels;
-    image
-}
 
 /// Draws an 8-bit RGBA image. `pixel` gets the position from 0 to 1, with y down.
 fn drawn(size: [u32; 2], address: ImageAddressMode, pixel: impl Fn(Vec2) -> [f32; 4]) -> Image {

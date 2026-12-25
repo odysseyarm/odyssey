@@ -15,4 +15,4 @@ mod screen;
 
 pub(crate) use display::{PatternDisplay, open};
 pub(crate) use mode::{BrightnessView, PatternEvent, PatternLoss, PatternMode};
-pub(crate) use placement::covers_window;
+pub(crate) use placement::HostWindow;

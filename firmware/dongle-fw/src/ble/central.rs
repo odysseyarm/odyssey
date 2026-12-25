@@ -1,13 +1,14 @@
 //! Shared state of the tracker central and the [`BleManager`] that spawns one connection task
-//! per scan target.
+//! per tracker the dongle connects to.
 //!
-//! Also holds the pairing capture, the advertised-name cache, the per-device relay queues, the
-//! active connection list, and the lease that pauses the background scan while a task connects.
+//! Also holds the advertised-name cache, the per-device relay queues, the
+//! active connection list, and the radio that the background scan and connects share.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use defmt::{error, info};
+use dongle_link::{Name, Names, Radio};
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use embassy_sync::channel::Channel;
@@ -39,106 +40,31 @@ pub(crate) const PRODUCT_ID_PREFIXES: &[&[u8]] = &[b"ATS", b"ATS-LEG"];
 
 pub(crate) type Uuid = [u8; 6];
 
-pub(crate) static PAIRING_FOUND_ADDR: Signal<ThreadModeRawMutex, [u8; 6]> = Signal::new();
-static PAIRING_CAPTURED: AtomicBool = AtomicBool::new(false);
+static NAMES: BlockingMutex<CriticalSectionRawMutex, RefCell<Names>> =
+    BlockingMutex::new(RefCell::new(Names::new()));
 
-// Bind the captured name to its address: another device can finish bonding
-// while this pairing capture remains the latest one.
-static PAIRING_FOUND_NAME: BlockingMutex<
-    CriticalSectionRawMutex,
-    RefCell<Option<([u8; 6], heapless::String<32>)>>,
-> = BlockingMutex::new(RefCell::new(None));
-
-// BLE names by address, refreshed from every advertisement seen.
-static DEVICE_NAMES: BlockingMutex<
-    CriticalSectionRawMutex,
-    RefCell<heapless::LinearMap<[u8; 6], heapless::String<32>, MAX_DEVICES>>,
-> = BlockingMutex::new(RefCell::new(heapless::LinearMap::new()));
-
-pub(crate) fn update_device_name(addr: [u8; 6], name: heapless::String<32>) {
-    DEVICE_NAMES.lock(|m| {
-        let mut map = m.borrow_mut();
-        if let Some(existing) = map.get_mut(&addr) {
-            *existing = name;
-        } else {
-            let _ = map.insert(addr, name);
-        }
-    });
+/// Notes the name `addr` advertises or was given. Only the dongle's own trackers are kept.
+pub(crate) fn update_device_name(addr: [u8; 6], name: Name) {
+    NAMES.lock(|names| names.borrow_mut().heard(addr, name));
 }
 
-pub(crate) fn clear_device_names() {
-    DEVICE_NAMES.lock(|m| m.borrow_mut().clear());
-}
-
-// Wakes the central loop early, e.g. after bonds are cleared.
+// Wakes the central loop early, when a bond or the pairing changes what it connects to.
 pub(crate) static RESTART_CENTRAL: Signal<ThreadModeRawMutex, ()> = Signal::new();
 
-// CONNECT_PENDING counts device tasks inside central.connect(). The background
-// scanner pauses while it is nonzero, because the controller rejects a connect
-// while a scan is running.
-pub(crate) static CONNECT_PENDING: AtomicU8 = AtomicU8::new(0);
-pub(crate) static SCAN_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub(crate) static SCAN_STOPPED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-pub(crate) static SCAN_RESUME: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-static CONNECT_LOCK: AsyncMutex<ThreadModeRawMutex, ()> = AsyncMutex::new(());
+/// Shared by the background scan and every task that connects.
+pub(crate) static RADIO: Radio<ThreadModeRawMutex> = Radio::new();
 
-/// Registers a pending connect and waits until the background scanner has
-/// stopped its scan session. Call before `central.connect()` and drop the
-/// returned lease once it returns, success or failure.
-pub(crate) async fn begin_connect() -> ConnectLease {
-    let guard = CONNECT_LOCK.lock().await;
-    CONNECT_PENDING.fetch_add(1, Ordering::Release);
-    let lease = ConnectLease { _guard: guard };
-    while SCAN_ACTIVE.load(Ordering::Acquire) {
-        SCAN_STOPPED.wait().await;
-    }
-    lease
-}
-
-/// A pending connect counted in [`CONNECT_PENDING`]. Dropping it releases the
-/// count, also when the device task is stopped mid-connect. The last one out
-/// resumes the background scanner.
-pub(crate) struct ConnectLease {
-    _guard: embassy_sync::mutex::MutexGuard<'static, ThreadModeRawMutex, ()>,
-}
-
-impl Drop for ConnectLease {
-    fn drop(&mut self) {
-        let prev = CONNECT_PENDING.fetch_sub(1, Ordering::AcqRel);
-        if prev == 1 {
-            SCAN_RESUME.signal(());
-        }
-    }
-}
-
-pub(crate) fn reset_pairing_capture() {
-    PAIRING_FOUND_ADDR.reset();
-    PAIRING_CAPTURED.store(false, Ordering::Release);
-    PAIRING_FOUND_NAME.lock(|n| *n.borrow_mut() = None);
-}
-
-pub(crate) fn report_scan_address(addr: [u8; 6], name: heapless::String<32>) {
-    if !PAIRING_CAPTURED.swap(true, Ordering::AcqRel) {
-        info!("First device found during pairing: {:02x}, signaling", addr);
-        PAIRING_FOUND_NAME.lock(|n| *n.borrow_mut() = Some((addr, name)));
-        PAIRING_FOUND_ADDR.signal(addr);
+/// Pairs with `addr`, seen in pairing mode, if the host is waiting for a tracker.
+pub(crate) fn report_scan_address(addr: [u8; 6]) {
+    if crate::pairing::found(addr) {
+        info!("Pairing: found {:02x}", addr);
+        NAMES.lock(|names| names.borrow_mut().track(addr));
     }
 }
 
 /// Name last advertised by `addr`, or empty if it has not been seen.
-pub(crate) fn get_cached_device_name(addr: &[u8; 6]) -> heapless::String<32> {
-    DEVICE_NAMES.lock(|m| m.borrow().get(addr).cloned().unwrap_or_default())
-}
-
-/// Name captured for `addr` during the last pairing scan, or empty for any other address.
-pub(crate) fn get_pairing_name(addr: &[u8; 6]) -> heapless::String<32> {
-    PAIRING_FOUND_NAME.lock(|n| {
-        n.borrow()
-            .as_ref()
-            .filter(|(captured, _)| captured == addr)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_default()
-    })
+pub(crate) fn get_cached_device_name(addr: &[u8; 6]) -> Name {
+    NAMES.lock(|names| names.borrow().get(*addr).cloned().unwrap_or_default())
 }
 
 /// Parses the local name (AD type 0x08 shortened or 0x09 complete) from AD
@@ -329,7 +255,7 @@ impl ActiveConnections {
 
 pub(crate) static ACTIVE_CONNECTIONS: StaticCell<ActiveConnections> = StaticCell::new();
 
-/// Spawns one connection task per scan target.
+/// Spawns one connection task per bonded tracker, and one for a tracker being paired.
 pub(crate) struct BleManager {
     device_packets: &'static crate::ble::DevicePacketChannel,
     device_queues: &'static DeviceQueues,
@@ -359,15 +285,17 @@ impl BleManager {
         }
     }
 
-    /// Re-reads the scan targets every 2 s, or on [`RESTART_CENTRAL`], stops
-    /// the task of every address that left them, and spawns a task for each
-    /// target whose previous task, if any, has exited.
+    /// Every 2 s, or on [`RESTART_CENTRAL`], works out which trackers to
+    /// connect to, stops the task of every other address, and spawns a task for
+    /// each target whose previous task, if any, has exited.
     pub(crate) async fn run(&mut self) -> ! {
         let mut ready = false;
         info!("Starting BLE central manager");
 
         loop {
-            let targets = self.settings.get_scan_targets().await;
+            let mut targets = self.settings.bonded_addresses().await;
+            crate::pairing::add_target(&mut targets).await;
+            NAMES.lock(|names| names.borrow_mut().retain(&targets));
             task_slots::stop_untargeted(&targets);
 
             for addr in targets.iter() {

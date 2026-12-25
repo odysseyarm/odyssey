@@ -119,6 +119,7 @@ impl ScreensView {
     fn close_form(&mut self) {
         self.editing_exposure = None;
         self.save_tried = false;
+        self.current = CurrentExposure::default();
     }
 
     fn form_open(&self) -> bool {

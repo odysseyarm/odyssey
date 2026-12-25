@@ -11,19 +11,20 @@ use nalgebra::{Isometry3, Point2, Translation3};
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::ImpactReport;
 use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
-    Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response,
-    StreamAction, TrackingExposure, TransportMode, UnitMsg,
+    BondedDevice, Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg,
+    PairingResult, Request, Response, StreamAction, TrackingExposure, TransportMode, UnitMsg,
 };
+use odyssey_protocol::{DeviceName, ImpactReport};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 
 use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::context::{DeviceTaskContext, ScreenCalibrationList};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
+use crate::device_tasks::tracking::ZeroBasis;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::screen_group_store::ScreenGroupStore;
 
@@ -115,11 +116,21 @@ struct FakeUnit {
     usb_mode: bool,
     /// Whether it takes the exposure and gain of a screen group.
     presets: bool,
+    /// The one exposure it doesn't take, and what it answers.
+    refuses: Option<(u8, WireError)>,
+    /// The exposure and gain registers it still has from last time. Otherwise it was set to
+    /// 100 us at gain 5, which is a drifted setting.
+    kept: Option<(u8, u8)>,
 }
 
 /// What a fake unit answers a request: it takes writes, stream switches and OTA steps and
 /// refuses everything else at once, so reads fail fast instead of timing out.
 fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
+    if let (Request::SetTrackingExposure(set), Some((exposure, error))) = (request, unit.refuses)
+        && set.exposure == exposure
+    {
+        return Err(error);
+    }
     match request {
         Request::Ota(_) => Ok(Response::Ota(
             odyssey_protocol::ota::Status {
@@ -144,17 +155,22 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
         | Request::Reboot
         | Request::PowerOff
         | Request::ClearBonds
+        | Request::StartPairing(_)
         | Request::CancelPairing
         | Request::StreamUpdate(_)
         | Request::SetTrackingExposure(_)
         | Request::SetAutoExposure(_) => Ok(Response::Ok),
         Request::GetAutoExposure => Ok(Response::AutoExposure(true)),
-        // The unit was set to 100 us at gain 5, which is a drifted setting.
         Request::ReadRegister(register) => {
+            let (exposure, gain) = unit.kept.unwrap_or((0x81, 5));
             Ok(Response::Register(odyssey_protocol::ReadRegisterResponse {
                 bank: register.bank,
                 address: register.address,
-                data: if register.address == 0x67 { 0x81 } else { 5 },
+                data: if register.address == 0x67 {
+                    exposure
+                } else {
+                    gain
+                },
             }))
         }
         Request::GetTransportMode if unit.usb_mode => {
@@ -215,6 +231,7 @@ struct FakeLink {
     /// Everything the host sent over this link, in order.
     sent: mpsc::UnboundedReceiver<Request>,
     to_host: mpsc::Sender<(Channel, Vec<u8>)>,
+    unit: tokio::task::JoinHandle<()>,
 }
 
 impl FakeLink {
@@ -253,7 +270,7 @@ impl FakeLink {
         let (to_host, incoming) = mpsc::channel::<(Channel, Vec<u8>)>(64);
         let (log, sent) = mpsc::unbounded_channel();
         let replies = to_host.clone();
-        tokio::spawn(async move {
+        let unit = tokio::spawn(async move {
             while let Some(transfer) = written.recv().await {
                 for item in Reader::<HostMsg>::new(Channel::Control, &transfer) {
                     let Item::Message(HostMsg::Request { id, body }) = item else {
@@ -270,7 +287,13 @@ impl FakeLink {
             device: VmDevice::from_hello_channels(hello, writer, incoming),
             sent,
             to_host,
+            unit,
         }
+    }
+
+    /// Closes the link the way a fault on the bus does.
+    fn fail(self) {
+        self.unit.abort();
     }
 
     /// A USB link whose cable was pulled after the probe: every send fails at once.
@@ -361,6 +384,7 @@ fn start_handler_with_screens(
         screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
         screen_groups,
         device_offsets: Arc::new(Mutex::new(HashMap::new())),
+        zero_bases: Arc::default(),
         device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
         shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
         event_sender,
@@ -781,7 +805,7 @@ async fn zero_scenarios() {
     assert_eq!(offset(&harness).await, None);
 
     // Saved: reset restores it after an unsaved zero.
-    odyssey_hub_common::config::device_offsets_save_async(&HashMap::from([(UUID, saved)]))
+    odyssey_hub_common::config::device_offset_save_async(UUID, Some(saved))
         .await
         .unwrap();
     harness
@@ -839,8 +863,19 @@ async fn zero_scenarios() {
     assert_eq!(offset(&harness).await, Some(unsaved));
     harness.context.device_offsets.lock().await.remove(&UUID);
 
+    // Saving a removed zero removes the saved one too.
+    harness.send(DeviceTaskMessage::SaveZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::SaveZeroResult(true)
+    ));
+    let disk = odyssey_hub_common::config::device_offsets_async()
+        .await
+        .into_value();
+    assert_eq!(disk, HashMap::new());
+
     let other = [42; 6];
-    odyssey_hub_common::config::device_offsets_save_async(&HashMap::from([(other, saved)]))
+    odyssey_hub_common::config::device_offset_save_async(other, Some(saved))
         .await
         .unwrap();
     harness
@@ -957,6 +992,24 @@ async fn zero_scenarios() {
         .await
         .into_value();
     assert_eq!(disk[&UUID].translation, Translation3::identity());
+    assert_eq!(disk[&other], saved, "the other tracker's zero wasn't saved");
+}
+
+/// The next connection starts with other optics, so it has to know how the zero was taken.
+#[tokio::test]
+async fn a_tracker_that_comes_back_knows_how_its_zero_was_taken() {
+    let rotation = nalgebra::UnitQuaternion::from_euler_angles(0.1, 0.2, 0.0);
+    let basis = ZeroBasis::moved_to(rotation);
+    let expected = format!("{basis:?}");
+    let harness = start_handler(device(false));
+    let bases = Arc::clone(&harness.context.zero_bases);
+    // The handler's task has not run yet.
+    bases.try_lock().unwrap().insert(UUID, basis);
+    harness.barrier().await;
+    assert!(bases.lock().await.is_empty(), "the handler has it");
+    drop(harness.commands);
+    harness.task.await.expect("the handler ends");
+    assert_eq!(format!("{:?}", bases.lock().await[&UUID]), expected);
 }
 
 fn stops_a_stream(action: StreamAction) -> bool {
@@ -1118,6 +1171,130 @@ async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
         "a stop sent down the dropped link would reach the shared subscriptions"
     );
     harness.barrier().await;
+}
+
+/// The unit can still be plugged in, so no scan says that it is gone.
+#[tokio::test]
+async fn a_unit_whose_usb_link_fails_leaves_the_list() {
+    let usb = FakeLink::new();
+    let mut wired = device(true);
+    wired.transport = Transport::Usb;
+    wired.events_transport = EventsTransport::Wired;
+    wired.events_connected = true;
+    let link = Some(usb.device.clone());
+    let mut harness = start_handler_with_links(wired, None, link.clone(), link);
+    harness.barrier().await;
+
+    usb.fail();
+    assert!(matches!(
+        harness.next_message().await,
+        Message::Disconnect(_)
+    ));
+    harness.task.await.expect("the handler ends");
+}
+
+#[tokio::test]
+async fn a_unit_whose_usb_link_fails_goes_on_over_bluetooth() {
+    for radio_control in [false, true] {
+        let ble = FakeLink::new();
+        let usb = FakeLink::new();
+        let mut connected = device(radio_control);
+        connected.events_connected = true;
+        connected.auto_transport = true;
+        let mut harness = start_handler_with_links(
+            connected,
+            None,
+            radio_control.then(|| ble.device.clone()),
+            Some(ble.device.clone()),
+        );
+        let wired = Arc::clone(&harness.context.direct_usb_handler_uuids);
+        wired.lock().await.insert(UUID);
+        harness.plug_usb(&usb, TransportSelection::Automatic).await;
+        assert_eq!(harness.next_update().await.transport, Transport::Usb);
+
+        usb.fail();
+        let on_bluetooth = harness.next_update().await;
+        assert_eq!(on_bluetooth.transport, Transport::UsbMux);
+        assert_eq!(on_bluetooth.control, radio_control);
+        assert!(on_bluetooth.events_connected);
+        assert!(wired.lock().await.is_empty(), "the next scan may probe it");
+
+        // The cable is pulled later, and the scan says so.
+        harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+        let usb = FakeLink::new();
+        harness.plug_usb(&usb, TransportSelection::Automatic).await;
+        harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+        harness.barrier().await;
+        let mut last = None;
+        while let Ok(Message::UpdateDevice(device)) = harness.messages.try_recv() {
+            last = Some(device);
+        }
+        let last = last.expect("the cable came and went");
+        assert_eq!((last.control, last.events_connected), (radio_control, true));
+        ble.report_impact(7).await;
+        harness.expect_impact(7).await;
+    }
+}
+
+/// The computer's own Bluetooth carries control too, unlike a dongle.
+#[tokio::test]
+async fn pulling_usb_gives_control_back_to_the_bluetooth_link() {
+    let simulator = odyssey_sim::Simulator::new();
+    simulator
+        .handle()
+        .execute(odyssey_sim::Command::DongleUsb { plugged: true })
+        .await
+        .unwrap();
+    let hub = simulator
+        .connect_dongle(odyssey_sim::DONGLE_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .unwrap();
+    for transport_selection in [TransportSelection::Automatic, TransportSelection::Manual] {
+        for moves_to_a_dongle in [false, true] {
+            let mut ble = FakeLink::new();
+            let (usb, dongle) = (FakeLink::new(), FakeLink::new());
+            let mut connected = device(true);
+            connected.events_connected = true;
+            let owner = Arc::new(());
+            let mut harness = start_handler_with_links(
+                connected,
+                Some(Arc::clone(&owner)),
+                Some(ble.device.clone()),
+                Some(ble.device.clone()),
+            );
+            harness.plug_usb(&usb, transport_selection).await;
+            if moves_to_a_dongle {
+                harness
+                    .send(DeviceTaskMessage::RemoveEventsDevice(owner))
+                    .await;
+                harness
+                    .send(DeviceTaskMessage::AddEventsDevice {
+                        device: dongle.device.clone(),
+                        hub: hub.clone(),
+                        address: UUID,
+                        owner: Arc::new(()),
+                    })
+                    .await;
+            }
+            harness.barrier().await;
+            while harness.messages.try_recv().is_ok() {}
+
+            harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+            let unplugged = harness.next_update().await;
+            assert_eq!(unplugged.transport, Transport::UsbMux);
+            assert_eq!(unplugged.control, !moves_to_a_dongle);
+            let (reply, answer) = oneshot::channel();
+            harness
+                .send(DeviceTaskMessage::CancelPairing { reply })
+                .await;
+            let answer = answer.await.unwrap();
+            assert_eq!(answer.is_ok(), !moves_to_a_dongle);
+            if !moves_to_a_dongle {
+                assert!(ble.receives(|r| matches!(r, Request::CancelPairing)).await);
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -1415,6 +1592,45 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
         .expect_err("USB detach invalidates image session");
     assert_eq!(error.code(), tonic::Code::Aborted);
     assert!(images.next().await.is_none());
+}
+
+#[tokio::test]
+async fn pairing_started_twice_reports_one_outcome() {
+    let link = FakeLink::new();
+    let mut harness = start_handler_with_links(device(true), None, Some(link.device.clone()), None);
+    for _ in 0..2 {
+        let (reply, started) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::StartPairing {
+                timeout_ms: 1000,
+                reply,
+            })
+            .await;
+        started.await.unwrap().expect("the unit starts pairing");
+        // Lets the watcher of this attempt start waiting.
+        tokio::task::yield_now().await;
+    }
+    link.to_host
+        .send(encode(&UnitMsg::PairingResult(PairingResult {
+            result: Ok(BondedDevice {
+                addr: [9; 6],
+                name: DeviceName::from_str_lossy("dongle"),
+            }),
+        })))
+        .await
+        .expect("fake unit is running");
+    loop {
+        if let DeviceEventKind::PairingResult {
+            success,
+            paired_address,
+            ..
+        } = harness.next_device_event().await
+        {
+            assert!(success, "the replaced attempt reports nothing");
+            assert_eq!(paired_address, [9; 6]);
+            break;
+        }
+    }
 }
 
 #[tokio::test]
