@@ -209,8 +209,11 @@ fn realign_stereo_rotation(
         nf_normalized[i].coords.push(1.0)
     });
     let wf_ordered = wf_match_ix.map(|i| wf_normalized[i].coords.push(1.0));
+    // The stored rotation has already been applied to the wide-field points, so what is left of
+    // the misalignment goes on top of it.
     let q = calculate_rotational_offset(&wf_ordered, &nf_ordered);
-    runner.general_config.stereo_iso.rotation *= q.cast();
+    let rotation = &mut runner.general_config.stereo_iso.rotation;
+    *rotation = q.cast() * *rotation;
     runner.wfnf_realign = false;
 }
 
@@ -454,4 +457,70 @@ async fn impact_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()>
         }
     }
     bail!("impact stream ended")
+}
+
+#[cfg(test)]
+mod tests {
+    use nalgebra::{Point3, UnitQuaternion};
+    use odyssey_common::{MarkerPower, ScreenCalibration};
+
+    use super::*;
+
+    fn runner(screen: ScreenCalibration<f32>) -> MotRunner {
+        MotRunner {
+            state: crate::MotState::default(),
+            device: None,
+            general_config: GeneralSettings::default(),
+            record_impact: false,
+            record_packets: false,
+            datapoints: Arc::new(Mutex::new(Vec::new())),
+            packets: Arc::new(Mutex::new(Vec::new())),
+            wfnf_realign: true,
+            spots_report: None,
+            screen_calibrations: [(0, screen)].into_iter().collect(),
+        }
+    }
+
+    #[test]
+    fn realigned_cameras_agree_on_the_markers() {
+        let (width, height) = (1.6, 0.9);
+        let screen = ScreenCalibration {
+            rotation: UnitQuaternion::identity(),
+            homography: Matrix3::from_diagonal(&Vector3::new(1.0 / width, 1.0 / height, 1.0)),
+            object_points: [
+                (0.1, 1.0),
+                (0.1, 0.0),
+                (0.9, 0.0),
+                (0.5, 1.0),
+                (0.9, 1.0),
+                (0.5, 0.0),
+            ]
+            .map(|(x, y)| Point3::new(x * width, y * height, 0.0)),
+            marker_power: MarkerPower::default(),
+            surface: None,
+        };
+        let camera = Point3::new(width / 2.0, height / 2.0, -2.5);
+        let near = screen.object_points.map(|p| p - camera);
+        let project = |v: Vector3<f32>| Point2::from(v.xy() / v.z);
+
+        // The wide-field camera is mounted sideways and sits 2 degrees off its calibration.
+        let stored = Rotation3::from_axis_angle(&Vector3::z_axis(), 90_f32.to_radians());
+        let error = Rotation3::from_axis_angle(&Vector3::x_axis(), 2_f32.to_radians());
+        let actual = error * stored;
+
+        let mut runner = runner(screen);
+        runner.general_config.stereo_iso.rotation = stored.into();
+        // `process_points` hands over wide-field points turned by the stored rotation.
+        let wide = near.map(|v| project(stored * (actual.inverse() * v)));
+        realign_stereo_rotation(&mut runner, &wide, &near.map(project), Vector3::y_axis());
+
+        assert!(!runner.wfnf_realign);
+        let left = runner
+            .general_config
+            .stereo_iso
+            .rotation
+            .angle_to(&actual.into())
+            .to_degrees();
+        assert!(left < 0.05, "still {left} degrees off");
+    }
 }
