@@ -76,18 +76,6 @@ fn review_footer(
     }
 }
 
-/// The monitor's name, for "Will be saved as".
-fn selected_monitor_name(wizard: &Wizard, cx: &App) -> String {
-    let monitors = wizard.monitors.read(cx);
-    monitors
-        .selected()
-        .and_then(|index| monitors.monitors().get(index))
-        .map_or_else(
-            || "this screen".into(),
-            |monitor| monitor.display_name().to_string(),
-        )
-}
-
 fn stat_card(p: &Palette) -> Div {
     card(p).p_4()
 }
@@ -113,7 +101,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     let poor = quality.verdict == Verdict::Poor;
     let screen = screen_label(state.screen_id());
     let saving = state.saving;
-    let monitor = selected_monitor_name(state, cx);
+    let monitor = state.selected_monitor_name().to_owned();
     let camera_sized_and_cropped = outcome.size_source == SizeSource::Measured
         && matches!(outcome.edges, EdgeCheck::Cropped { .. });
 
