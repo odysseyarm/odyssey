@@ -122,10 +122,9 @@ const L2CAP_TXQ: u8 = 6;
 /// Incoming L2CAP buffers per link.
 const L2CAP_RXQ: u8 = 6;
 
-/// The controller needed 11,864 bytes before long packets, measured on Lite1. The rest is room for
-/// what they add, which is not measured. A smaller buffer than required keeps BLE from starting. A
-/// larger one only logs the size that is required.
-const SDC_MEMORY_SIZE: usize = 16 * 1024;
+/// Exactly what the controller requires for the configuration in [`build_sdc`], as
+/// `Builder::required_memory` returns it. A smaller buffer keeps BLE from starting.
+const SDC_MEMORY_SIZE: usize = 11_864;
 
 /// L2CAP packet size in bytes.
 const L2CAP_MTU: usize = 251;

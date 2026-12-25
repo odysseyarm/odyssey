@@ -310,16 +310,14 @@ impl BleManager {
 
         loop {
             let target = crate::pairing::target(self.settings.bonded_address().await);
-            let targets = target.as_slice();
-            NAMES.lock(|names| names.borrow_mut().retain(targets));
-            task_slots::stop_untargeted(targets);
+            NAMES.lock(|names| names.borrow_mut().retain(target.as_slice()));
+            task_slots::stop_untargeted(target.as_slice());
 
-            for addr in targets {
-                // A task that stops signals RESTART_CENTRAL once its slot is free.
-                let Some(slot) = task_slots::claim(*addr) else {
-                    continue;
-                };
-                info!("Spawning device task for {:02x}", *addr);
+            // A task that stops signals RESTART_CENTRAL once its slot is free.
+            if let Some(addr) = target
+                && let Some(slot) = task_slots::claim(addr)
+            {
+                info!("Spawning device task for {:02x}", addr);
                 match crate::ble::device_task::device_connection_task(
                     self.stack,
                     self.device_packets,
@@ -327,15 +325,15 @@ impl BleManager {
                     self.device_queues,
                     self.settings,
                     slot,
-                    trouble_host::prelude::BdAddr::new(*addr),
+                    trouble_host::prelude::BdAddr::new(addr),
                 ) {
                     Ok(token) => {
                         self.spawner.spawn(token);
-                        info!("Device task spawned for {:02x}", *addr);
+                        info!("Device task spawned for {:02x}", addr);
                     }
                     Err(_) => {
                         task_slots::release(slot);
-                        error!("Failed to spawn device task for {:02x} (pool full)", *addr);
+                        error!("Failed to spawn device task for {:02x} (pool full)", addr);
                     }
                 }
             }

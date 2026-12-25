@@ -656,8 +656,9 @@ impl DeviceTracker {
         }
     }
 
-    /// Moves the filter up to `timestamp` if that takes no motion that is still to come.
-    fn reaches(&mut self, timestamp: u32) -> bool {
+    /// Moves the filter up to `timestamp`, by coasting if the motion is overdue. Returns `false`
+    /// and changes nothing while that motion is still on its way.
+    fn advance_to(&mut self, timestamp: u32) -> bool {
         let Some(motion_end) = self.prev_imu_timestamp else {
             return true;
         };
@@ -710,7 +711,7 @@ impl DeviceTracker {
     fn observe_waiting(&mut self, device: &Device, context: &DeviceTaskContext) -> bool {
         let mut observed = false;
         while let Some(timestamp) = self.waiting.front().map(|frame| frame.timestamp)
-            && self.reaches(timestamp)
+            && self.advance_to(timestamp)
             && let Some(frame) = self.waiting.pop_front()
         {
             self.observe_frame(device, &frame, context);
@@ -2182,20 +2183,20 @@ mod tests {
                 gyro: Vector3::zeros(),
             })
         };
-        assert!(tracker.reaches(5), "there is no motion to wait for yet");
+        assert!(tracker.advance_to(5), "there is no motion to wait for yet");
         let end = 4_000_u32;
         assert!(tracker.predict_report(&still(end)));
-        assert!(tracker.reaches(end.wrapping_sub(6_000)));
-        assert!(!tracker.reaches(end + 9_999), "its motion is on the way");
+        assert!(tracker.advance_to(end.wrapping_sub(6_000)));
+        assert!(!tracker.advance_to(end + 9_999), "its motion is on the way");
         assert_eq!(tracker.timeline.timestamp(), end);
-        assert!(tracker.reaches(end + 12_000), "its motion is overdue");
+        assert!(tracker.advance_to(end + 12_000), "its motion is overdue");
         assert_eq!(tracker.timeline.timestamp(), end + 12_000);
         // The overdue report covers a part that was coasted through. Only the rest is new.
         assert!(tracker.predict_report(&still(end + 10_000)));
         assert_eq!(tracker.timeline.timestamp(), end + 12_000);
         assert!(tracker.predict_report(&still(end + 20_000)));
         assert_eq!(tracker.timeline.timestamp(), end + 20_000);
-        assert!(tracker.reaches(end + 900_000), "motion has stopped");
+        assert!(tracker.advance_to(end + 900_000), "motion has stopped");
         assert_eq!(tracker.timeline.timestamp(), end + 20_000);
     }
 

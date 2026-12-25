@@ -6,6 +6,7 @@
 //! register SPI for good. A stop or disconnect then ends reception, and only a reboot or power
 //! cycle restores tracking.
 //!
+use core::cell::Cell;
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -110,6 +111,7 @@ pub async fn object_mode<'a, P: Platform>(
         ble_negotiated: None,
     };
 
+    let near_exposure_us = Cell::new(None);
     let a = usb_rcv_loop::<P>(
         near,
         wide,
@@ -120,6 +122,7 @@ pub async fn object_mode<'a, P: Platform>(
         &mut control,
         &ctx.l2cap_channels,
         &impact_settings,
+        &near_exposure_us,
         P::round_report_hz,
     );
     let b = usb_snd_loop(
@@ -144,6 +147,7 @@ pub async fn object_mode<'a, P: Platform>(
         wide,
         ctx.fod,
         &motion_clock,
+        &near_exposure_us,
         pkt_channel.sender(),
         &stream_infos,
     );
@@ -192,6 +196,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     control: &mut Control,
     l2cap_channels: &P::L2capChannels,
     impact_settings: &ImpactSettings,
+    near_exposure_us: &Cell<Option<u32>>,
     round_report_hz: fn(u16) -> u16,
 ) -> Result<ImageStart, Paj7025Error<DeviceError<Error, Infallible>>> {
     // A cancelled USB read loses the packets the driver already copied, so the reader runs for
@@ -276,6 +281,8 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                     .bank_1_sync_updated_flag()
                                     .write_async(|x| x.set_value(1))
                                     .await?;
+                                // The register may have been the exposure.
+                                near_exposure_us.set(None);
                                 Ok(Response::Ok)
                             }
                             Request::ReadRegister(register) => {
@@ -601,21 +608,21 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
     r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     mut trigger: FodTrigger<'_, T>,
     motion_clock: &odyssey_protocol::MotionClock,
+    // Read from the sensor when it is `None`.
+    near_exposure_us: &Cell<Option<u32>>,
     pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
 ) -> Result<Infallible, Paj7025Error<DeviceError<Error, Infallible>>> {
     // TODO: starting the trigger freezes everything when used with the raw USB driver.
     trigger.start();
-    // The host can change the exposure, but stops the stream for that.
-    let mut near_exposure_us = None;
 
     loop {
         if stream_infos.marker.enabled() {
-            let exposure_us = if let Some(exposure_us) = near_exposure_us {
+            let exposure_us = if let Some(exposure_us) = near_exposure_us.get() {
                 exposure_us
             } else {
                 let exposure_us = paj_exposure_us(&mut *r2.lock().await).await?;
-                near_exposure_us = Some(exposure_us);
+                near_exposure_us.set(Some(exposure_us));
                 exposure_us
             };
             let exposed_at = trigger.wait_frame().await.as_micros() as u32;
@@ -654,7 +661,6 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
                 defmt::warn!("Failed to send marker data due to full channel");
             }
         } else {
-            near_exposure_us = None;
             embassy_time::Timer::after_millis(50).await;
         }
     }

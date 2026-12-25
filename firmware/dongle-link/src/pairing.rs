@@ -8,8 +8,8 @@ pub type Address = [u8; 6];
 ///
 /// It looks for a tracker in pairing mode, connects to the first one it finds, and stores the
 /// bond in place of the one before it. It ends in exactly one result for the host, and only a
-/// stored bond leaves anything behind. A pairing that a new one replaces gets no result, because the host would take it for
-/// the new one's.
+/// stored bond leaves anything behind. A pairing that a new one replaces gets no result, because
+/// the host would take it for the new one's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pairing(State);
 
