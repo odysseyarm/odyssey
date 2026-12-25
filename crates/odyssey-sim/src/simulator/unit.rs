@@ -454,6 +454,8 @@ impl Unit {
         self.accel = resting_accel(&pose);
         self.pose = pose;
         self.course = None;
+        self.gyro = [0.0; 3];
+        self.turned = Vector3::zeros();
         self.emit_markers(io);
         Ok(())
     }
