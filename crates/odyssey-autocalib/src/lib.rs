@@ -20,6 +20,8 @@ pub mod display;
 pub mod imu;
 pub mod manual;
 pub mod markers;
+// A web page has no libraries to load at run time.
+#[cfg(not(target_family = "wasm"))]
 #[expect(
     unsafe_code,
     reason = "Orbbec SDK FFI: the bindgen bindings and the run-time loader"

@@ -15,23 +15,23 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use nusb::MaybeFuture as _;
 use nusb::hotplug::HotplugWatch;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
-use odyssey_usb::device::Session;
+use odyssey_usb::device::{MuxDevice, Session};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::time::sleep;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, error, info, trace, warn};
 
 use super::context::{
     DeviceAddress, DeviceHandles, DeviceOffsets, DeviceTaskContext, ScreenCalibrations,
     ShotDelayWatchers, ShotDelays,
 };
-use super::hub_manager::{HubManager, HubManagerInit, spawn_unserved_dongle};
+use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
 use super::messages::{DongleState, Message};
 
 /// The application version in USB string descriptor 4, `None` when it is missing or
@@ -56,6 +56,9 @@ const ODYSSEY_USB_VENDOR_ID: u16 = 0x1915;
 
 /// Pause between USB scans. A plug or unplug the OS reports starts a scan at once.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long a dongle may take to connect before the log says so.
+const SLOW_CONNECT: Duration = Duration::from_secs(10);
 
 /// Pause before retrying when the USB bus cannot be enumerated at all.
 const SCAN_FAILURE_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -108,7 +111,7 @@ pub(crate) async fn device_tasks(
     manager.run().await
 }
 
-/// A hub manager task and the USB device it manages.
+/// A dongle's task and the USB device it serves.
 struct RunningHub {
     info: nusb::DeviceInfo,
     task: tokio::task::JoinHandle<()>,
@@ -327,7 +330,7 @@ impl UsbDeviceManager {
             // ATS Lites in BLE mode are enumerated too, for DFU/pairing support: a unit is
             // connected with connect_usb_any_mode(), which works regardless of transport mode.
             if product_id == ProductId::Mux {
-                self.on_hub_device(dev_info).await;
+                self.on_hub_device(dev_info);
             } else {
                 self.on_direct_usb_device(dev_info, product_id, &mut present)
                     .await;
@@ -395,8 +398,11 @@ impl UsbDeviceManager {
         }
     }
 
-    /// Starts a hub manager for a dongle unless one is already running for it.
-    async fn on_hub_device(&mut self, dev_info: &nusb::DeviceInfo) {
+    /// Starts a task for a dongle unless one is already running for it.
+    ///
+    /// The task also opens the connection. A dongle that never answers, or whose connection
+    /// panics, then costs only its own task and not the scan that finds every other device.
+    fn on_hub_device(&mut self, dev_info: &nusb::DeviceInfo) {
         let existing = self
             .hubs
             .iter()
@@ -406,48 +412,22 @@ impl UsbDeviceManager {
                 trace!("Hub already being managed, skipping: {:?}", dev_info.id());
                 return;
             }
-            // The task finished. Dropping it lets the dongle get a fresh manager.
-            info!(
-                "Hub manager task finished for {:?}, removing from list to allow reconnect",
-                dev_info.id()
-            );
-            self.hubs.remove(index);
+            // The task finished. Dropping it lets the dongle get a fresh one.
+            let finished = self.hubs.remove(index).task.now_or_never();
+            if let Some(Err(error)) = finished {
+                error!("Dongle task failed, starting it again: {error}");
+            }
         }
 
         info!("Attempting to connect to hub/dongle device");
-        let serial = dev_info.serial_number().unwrap_or("unknown").to_owned();
-        let hub = match odyssey_usb::device::MuxDevice::connect_usb(dev_info.clone()).await {
-            Ok(Session::Ready { device, .. } | Session::UpdateOnly { device, .. }) => device,
-            Ok(Session::UpdateRequired | Session::DfuOnly { .. }) => {
-                self.list_unserved_dongle(dev_info, serial, DongleState::UpdateRequired);
-                return;
-            }
-            Ok(Session::DesktopUpdateRequired) => {
-                self.list_unserved_dongle(dev_info, serial, DongleState::DesktopUpdateRequired);
-                return;
-            }
-            Err(e) => {
-                warn!("Failed to connect to USB hub device: {}", e);
-                return;
-            }
-        };
-        info!("Connected USB hub device: {:?}", dev_info);
-
-        if let Err(e) = hub.subscribe_device_list().await {
-            tracing::error!("Failed to subscribe to device list: {}", e);
-            return;
-        }
-        tracing::info!("Subscribed to device list changes");
-
-        // Runs until the hub disconnects. `hubs` owns the task and notices it finishing.
         let (shutdown, shutdown_rx) = oneshot::channel();
-        let task = HubManager::spawn(HubManagerInit {
-            hub,
-            serial,
-            context: self.context.clone(),
-            device_handles: Arc::clone(&self.device_handles),
-            shutdown: shutdown_rx,
-        });
+        let task = tokio::spawn(serve_dongle(
+            MuxDevice::connect_usb(dev_info.clone()),
+            dev_info.serial_number().unwrap_or("unknown").to_owned(),
+            self.context.clone(),
+            Arc::clone(&self.device_handles),
+            shutdown_rx,
+        ));
         self.hubs.push(RunningHub {
             info: dev_info.clone(),
             task,
@@ -455,24 +435,6 @@ impl UsbDeviceManager {
         });
     }
 
-    /// Puts a dongle outside the protocol range in the dongle list. Its update goes through
-    /// the stock bootloader, which needs no protocol traffic. `hubs` owns the entry so the
-    /// dongle leaves the list when it is unplugged.
-    fn list_unserved_dongle(
-        &mut self,
-        dev_info: &nusb::DeviceInfo,
-        serial: String,
-        state: DongleState,
-    ) {
-        warn!("Dongle {serial} is {state:?}; listing it without talking to it");
-        let (shutdown, shutdown_rx) = oneshot::channel();
-        let task = spawn_unserved_dongle(self.context.clone(), serial, state, shutdown_rx);
-        self.hubs.push(RunningHub {
-            info: dev_info.clone(),
-            task,
-            shutdown,
-        });
-    }
     #[cfg(feature = "sim")]
     async fn scan_simulated(&mut self, present: &mut PresentUsbDevices) {
         let Some(mut simulated) = self.simulated.take() else {
@@ -517,13 +479,13 @@ impl UsbDeviceManager {
             match hub.subscribe_device_list().await {
                 Ok(()) => {
                     let (shutdown, shutdown_rx) = oneshot::channel();
-                    let task = HubManager::spawn(HubManagerInit {
+                    let task = tokio::spawn(HubManager::serve(HubManagerInit {
                         hub,
                         serial: format!("SIM-{}", odyssey_sim::uuid_text::format(&dongle.uuid)),
                         context: self.context.clone(),
                         device_handles: Arc::clone(&self.device_handles),
                         shutdown: shutdown_rx,
-                    });
+                    }));
                     simulated
                         .dongles
                         .insert(dongle.uuid, (dongle.usb_generation, task, shutdown));
@@ -560,6 +522,58 @@ impl UsbDeviceManager {
             .collect();
         self.simulated = Some(simulated);
     }
+}
+
+/// Waits for a dongle to connect, then serves it until it disconnects or `shutdown` fires.
+///
+/// A dongle outside the protocol range is only listed. Its update goes through the stock
+/// bootloader, which needs no protocol traffic.
+async fn serve_dongle(
+    connect: impl Future<Output = odyssey_usb::Result<Session<MuxDevice>>>,
+    serial: String,
+    context: DeviceTaskContext,
+    device_handles: DeviceHandles,
+    mut shutdown: oneshot::Receiver<()>,
+) {
+    let connect = async {
+        tokio::pin!(connect);
+        if let Ok(session) = tokio::time::timeout(SLOW_CONNECT, &mut connect).await {
+            return session;
+        }
+        warn!("Dongle {serial} has not connected after {SLOW_CONNECT:?}, still waiting");
+        connect.await
+    };
+    let session = tokio::select! {
+        biased;
+        _ = &mut shutdown => return,
+        session = connect => session,
+    };
+    let state = match session {
+        Ok(Session::Ready { device, .. } | Session::UpdateOnly { device, .. }) => {
+            info!("Connected dongle {serial}");
+            if let Err(e) = device.subscribe_device_list().await {
+                error!("Failed to subscribe to device list: {e}");
+                return;
+            }
+            info!("Subscribed to device list changes");
+            return HubManager::serve(HubManagerInit {
+                hub: device,
+                serial,
+                context,
+                device_handles,
+                shutdown,
+            })
+            .await;
+        }
+        Ok(Session::UpdateRequired | Session::DfuOnly { .. }) => DongleState::UpdateRequired,
+        Ok(Session::DesktopUpdateRequired) => DongleState::DesktopUpdateRequired,
+        Err(e) => {
+            warn!("Failed to connect to USB hub device: {e}");
+            return;
+        }
+    };
+    warn!("Dongle {serial} is {state:?}; listing it without talking to it");
+    list_unserved_dongle(context, serial, state, shutdown).await;
 }
 
 /// Sleeps until the next periodic scan, or less if the OS reports a USB device arriving or
@@ -687,6 +701,76 @@ mod tests {
             }
         }
         manager.abort();
+    }
+
+    fn context(message_channel: mpsc::Sender<Message>) -> DeviceTaskContext {
+        DeviceTaskContext {
+            message_channel,
+            screen_calibrations: Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
+            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
+            device_offsets: Arc::default(),
+            device_shot_delays: Arc::default(),
+            shot_delay_watch: Arc::default(),
+            event_sender: broadcast::channel(16).0,
+            direct_usb_handler_uuids: Arc::default(),
+            bond_names: Arc::default(),
+            screens_dir: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dongle_that_connects_is_listed_until_it_is_unplugged() {
+        let simulator = Simulator::new();
+        simulator
+            .handle()
+            .execute_on(
+                Target::dongle(DONGLE_UUID),
+                Command::DongleUsb { plugged: true },
+            )
+            .await
+            .unwrap();
+        let (message_channel, mut messages) = mpsc::channel(64);
+        let (shutdown, shutdown_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            serve_dongle(
+                simulator.connect_dongle(DONGLE_UUID),
+                "serial".to_owned(),
+                context(message_channel),
+                Arc::default(),
+                shutdown_rx,
+            )
+            .await;
+        });
+        let Message::DongleConnect(dongle, _) = next(&mut messages).await else {
+            panic!("expected DongleConnect");
+        };
+        assert_eq!(dongle.id, "serial");
+        shutdown.send(()).expect("the task serves the dongle");
+        loop {
+            if let Message::DongleDisconnect(id) = next(&mut messages).await {
+                assert_eq!(id, "serial");
+                break;
+            }
+        }
+        task.await.expect("the task ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dongle_that_never_answers_is_given_up_when_it_is_unplugged() {
+        let (message_channel, mut messages) = mpsc::channel(1);
+        let (shutdown, shutdown_rx) = oneshot::channel();
+        let task = tokio::spawn(serve_dongle(
+            std::future::pending(),
+            "serial".to_owned(),
+            context(message_channel),
+            Arc::default(),
+            shutdown_rx,
+        ));
+        sleep(SLOW_CONNECT * 2).await;
+        assert!(!task.is_finished(), "a slow dongle may still connect");
+        shutdown.send(()).expect("the task waits for the dongle");
+        task.await.expect("the task ends");
+        assert!(messages.recv().await.is_none(), "it was never listed");
     }
 
     #[tokio::test]

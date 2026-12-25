@@ -2,17 +2,16 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use bytes::Bytes;
 use image::{ImageError, ImageFormat, ImageReader, Limits, RgbImage};
 use nalgebra::Point2;
 use odyssey_autocalib::pattern::{DetectFailure, EdgeCheck, SideSet};
 use odyssey_autocalib::phone::{self, PhoneError, PhoneFit, Photo, Survey};
 use serde::{Deserialize, Serialize};
 
-use crate::{Screen, Solved};
+use crate::live::{Live, Look};
+use crate::{MARKERS, Screen, Solved};
 
-/// The markers of a screen.
-pub(crate) const MARKERS: usize = 6;
 /// A photo from the side must be at least this far to it, in degrees. The page asks for about
 /// 35, and the solver needs 20 between the outer two.
 const MIN_SIDE_DEG: f64 = 15.0;
@@ -34,7 +33,7 @@ pub enum Place {
 }
 
 /// What one photo shows, for the page to draw over it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub place: Place,
     /// Why the photo can't be used and what to do, or `None` if it can.
@@ -50,7 +49,7 @@ pub struct Report {
 
 /// How far the three photos have come.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub(crate) struct Progress {
+pub struct Progress {
     pub photos: Vec<Report>,
     /// Set once all three photos are good on their own.
     pub result: Option<Outcome>,
@@ -64,7 +63,7 @@ impl Progress {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct Outcome {
+pub struct Outcome {
     /// Why the photos give no calibration and what to do, or `None` if they do.
     pub problem: Option<String>,
     /// Lights in the photo from the middle that stay in place, in pixels: top row first, each row
@@ -80,7 +79,12 @@ pub(crate) struct Outcome {
 struct Good {
     photo: Photo,
     image: Arc<RgbImage>,
-    jpeg: Bytes,
+    /// The photo as it arrived, if it did.
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(dead_code, reason = "only the computer keeps it")
+    )]
+    jpeg: Option<Bytes>,
 }
 
 /// What three good photos show together.
@@ -95,6 +99,7 @@ pub(crate) struct Capture {
     photos: [Option<(Report, Option<Good>)>; 3],
     together: Option<Together>,
     outcome: Option<Outcome>,
+    live: Live,
 }
 
 impl Capture {
@@ -104,6 +109,7 @@ impl Capture {
             photos: [None, None, None],
             together: None,
             outcome: None,
+            live: Live::default(),
         }
     }
 
@@ -116,26 +122,70 @@ impl Capture {
 
     /// The photo from `place` as it arrived, if it can be used. The page asks for it when the
     /// phone reloads it.
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(dead_code, reason = "for the computer's own page")
+    )]
     pub(crate) fn jpeg(&self, place: Place) -> Option<Bytes> {
         let (_, good) = self.photos[place as usize].as_ref()?;
-        Some(good.as_ref()?.jpeg.clone())
+        good.as_ref()?.jpeg.clone()
+    }
+
+    /// Looks at one picture of a live camera, and says what to do for a photo that is still
+    /// missing.
+    pub(crate) fn look(&mut self, image: &RgbImage) -> Look {
+        let photos = &self.photos;
+        let missing = [Place::Left, Place::Middle, Place::Right]
+            .into_iter()
+            .filter(|place| !matches!(photos[*place as usize], Some((_, Some(_)))));
+        self.live.look(&self.screen, image, missing)
+    }
+
+    /// Drops the photo from `place`, to take it again.
+    pub(crate) fn forget(&mut self, place: Place) {
+        self.photos[place as usize] = None;
+        self.solve();
     }
 
     /// Checks a photo in JPEG format and keeps it in place of an earlier one from the same
     /// `place`. Returns the calibration once the photos give one.
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(dead_code, reason = "a browser decodes photos itself")
+    )]
     pub(crate) fn add(&mut self, place: Place, jpeg: Bytes) -> (Report, Option<Solved>) {
-        let (report, good) = match decode(&jpeg) {
-            Ok(image) => {
-                let (report, photo) = self.check(place, &image);
-                let image = Arc::new(image);
-                (report, photo.map(|photo| Good { photo, image, jpeg }))
-            }
+        match decode(&jpeg) {
+            Ok(image) => self.add_image(place, image, Some(jpeg)),
             Err(error) => {
                 tracing::warn!("a photo from the phone can't be read: {error}");
                 let problem = "Couldn't read this photo. Take it again.".to_owned();
-                (Report::unusable(place, problem, (0, 0)), None)
+                self.keep(place, Report::unusable(place, problem, (0, 0)), None)
             }
-        };
+        }
+    }
+
+    /// Like [`Capture::add`] for a photo that is decoded already.
+    pub(crate) fn add_image(
+        &mut self,
+        place: Place,
+        image: RgbImage,
+        jpeg: Option<Bytes>,
+    ) -> (Report, Option<Solved>) {
+        let (report, photo) = self.check(place, &image);
+        let image = Arc::new(image);
+        self.keep(
+            place,
+            report,
+            photo.map(|photo| Good { photo, image, jpeg }),
+        )
+    }
+
+    fn keep(
+        &mut self,
+        place: Place,
+        report: Report,
+        good: Option<Good>,
+    ) -> (Report, Option<Solved>) {
         self.photos[place as usize] = Some((report, good));
         let solved = self.solve();
         let report = self.photos[place as usize].as_ref().map(|p| p.0.clone());
@@ -239,7 +289,7 @@ impl Capture {
         match self.together.as_ref()?.survey.measure(markers) {
             Ok(fit) => {
                 self.outcome = Some(self.outcome(None, &markers));
-                self.solved(fit)
+                self.solved(&fit)
             }
             Err(error) => {
                 self.refuse(&error);
@@ -248,7 +298,7 @@ impl Capture {
         }
     }
 
-    fn solved(&mut self, fit: PhoneFit) -> Option<Solved> {
+    fn solved(&mut self, fit: &PhoneFit) -> Option<Solved> {
         let good = self.good()?;
         let picked: Vec<Vec<[f64; 2]>> = good
             .iter()
@@ -259,15 +309,14 @@ impl Capture {
                 centers.map(|p| [p.x, p.y]).collect()
             })
             .collect();
-        let images = good.map(|good| Arc::clone(&good.image));
+        let image = Arc::clone(&good[Place::Middle as usize].image);
         for (slot, lights) in self.photos.iter_mut().zip(picked) {
             if let Some((report, _)) = slot {
                 report.lights = lights;
             }
         }
-        let mut reports = self.photos.iter().flatten().map(|p| p.0.clone());
-        let photos = images.map(|image| (image, reports.next().expect("there are three")));
-        Some(Solved { fit, photos })
+        let (report, _) = self.photos[Place::Middle as usize].as_ref()?;
+        Some(Solved::new(fit, (image, report.clone())))
     }
 
     /// The three photos, once all are good.
@@ -365,7 +414,7 @@ impl Report {
     }
 }
 
-fn decode(jpeg: &[u8]) -> Result<RgbImage, ImageError> {
+pub(crate) fn decode(jpeg: &[u8]) -> Result<RgbImage, ImageError> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE_PX);
     limits.max_image_height = Some(MAX_SIDE_PX);

@@ -1,25 +1,31 @@
-//! Serves the page and takes the photos, on a private IPv4 address.
+//! Serves the page and takes the photos and results, on private IPv4 addresses.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse as _, Json, Response};
 use axum::routing::{get, post};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, mpsc};
+use bytes::Bytes;
+use parking_lot::RwLock;
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::capture::{Capture, MARKERS, Place};
-use crate::{Event, Report, Screen, Solved};
+use crate::capture::{Capture, Place};
+#[cfg(feature = "drop-box")]
+use crate::drop_box::{DropBox, collect};
+use crate::invite::{Invite, MAX_ADDRESSES};
+use crate::link::Link;
+use crate::message::MAX_PHOTO_BYTES;
+use crate::{Event, MARKERS, PAGE, Report, Screen, Solved};
 
-const PAGE: &str = include_str!("page.html");
 /// The page asks for nothing from anywhere else.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; \
     style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; form-action 'none'; \
@@ -27,9 +33,10 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'unsafe-in
 
 /// Tried first, so that a firewall rule for it keeps working. Any free port does.
 const PREFERRED_PORT: u16 = 8766;
-/// The page sends photos of about 2 MB.
-const MAX_PHOTO_BYTES: usize = 16 * 1024 * 1024;
+/// How often to look for a port that is free for both the page and the link.
+const PORT_TRIES: usize = 16;
 const MAX_CONNECTIONS: usize = 16;
+const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time for one request, from its headers to the answer: a slow upload and the search for the
 /// markers.
@@ -39,38 +46,50 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 struct App {
     capture: Arc<Mutex<Capture>>,
     events: mpsc::Sender<Event>,
-    authority: Arc<str>,
+    /// The addresses this computer answers at, with the port.
+    authorities: Arc<RwLock<Vec<String>>>,
 }
 
-/// Serves the page for `screen` on `ip` until the receiver of `events` is dropped.
+/// How a phone can hand over its result.
+#[derive(Debug)]
+pub struct Reach {
+    /// This computer's own addresses on its private networks. It may join or leave one at any
+    /// time. Without any, a phone can still use the drop box or show a code to type.
+    pub addresses: watch::Receiver<Vec<Ipv4Addr>>,
+    /// The page to look for results at, normally [`PAGE_URL`](crate::invite::PAGE_URL). `None` if
+    /// this computer must not use the internet.
+    pub drop_box: Option<String>,
+}
+
+/// Waits for a phone to calibrate `screen`, until the receiver of `events` is dropped.
 ///
 /// # Errors
 ///
-/// Returns why the page can't be served, for the person at the computer.
-pub async fn run(ip: Ipv4Addr, screen: Screen, events: mpsc::Sender<Event>) -> Result<(), String> {
-    if !ip.is_private() && !ip.is_loopback() {
-        return Err("Choose a private network.".into());
-    }
-    let listener = match TcpListener::bind((ip, PREFERRED_PORT)).await {
-        Ok(listener) => listener,
-        Err(_) => TcpListener::bind((ip, 0))
-            .await
-            .map_err(|error| format!("Couldn't open a connection on {ip}: {error}"))?,
-    };
-    let address = listener.local_addr().map_err(|error| error.to_string())?;
+/// Returns why no phone can connect, for the person at the computer.
+pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> Result<(), String> {
+    let Reach {
+        mut addresses,
+        drop_box,
+    } = reach;
+    let drop_box = drop_box.filter(|_| cfg!(feature = "drop-box"));
     // Short enough to type, and far too many to try while the page is open.
-    let key = hex::encode(rand::random::<[u8; 6]>());
-    let ready = Event::Ready {
-        url: format!("http://{address}/{key}"),
+    let key = rand::random::<[u8; 6]>();
+    let link = Link::new(key)?;
+    let mut invite = Invite {
+        size_m: screen.size_m,
+        aspect: screen.pattern.aspect(),
+        whole_picture: screen.whole_picture,
+        drop_box: drop_box.is_some(),
+        key,
+        fingerprint: link.fingerprint(),
+        addresses: Vec::new(),
     };
-    if events.send(ready).await.is_err() {
-        return Ok(());
-    }
-
+    let key = hex::encode(key);
+    let size_m = screen.size_m;
     let app = App {
         capture: Arc::new(Mutex::new(Capture::new(screen))),
         events: events.clone(),
-        authority: address.to_string().into(),
+        authorities: Arc::default(),
     };
     let page = Router::new()
         .route("/", get(open))
@@ -81,12 +100,91 @@ pub async fn run(ip: Ipv4Addr, screen: Screen, events: mpsc::Sender<Event>) -> R
         .nest(&format!("/{key}"), page)
         .layer(DefaultBodyLimit::max(MAX_PHOTO_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app);
+        .with_state(app.clone());
 
+    // Dropping this ends them.
+    let mut running = JoinSet::new();
+    let (sockets, new_sockets) = mpsc::unbounded_channel();
+    running.spawn(link.run(size_m, new_sockets, events.clone()));
+    #[cfg(feature = "drop-box")]
+    if let Some(website) = drop_box {
+        let drop_box = DropBox::new(invite.key, &invite.fingerprint);
+        running.spawn(collect(drop_box, website, size_m, events.clone()));
+    }
+
+    let mut opened: Vec<SocketAddrV4> = Vec::new();
+    loop {
+        let now: Vec<Ipv4Addr> = addresses.borrow_and_update().clone();
+        let mut present = Vec::new();
+        for ip in now
+            .into_iter()
+            .filter(|ip| is_private(*ip))
+            .take(MAX_ADDRESSES)
+        {
+            if let Some(address) = opened.iter().find(|address| *address.ip() == ip) {
+                present.push(*address);
+                continue;
+            }
+            // One network that fails leaves the others.
+            match open_port(ip).await {
+                Ok((address, listener, socket)) => {
+                    opened.push(address);
+                    present.push(address);
+                    app.authorities.write().push(address.to_string());
+                    running.spawn(listen(listener, router.clone()));
+                    let _ = sockets.send((address, socket));
+                }
+                Err(error) => tracing::warn!("couldn't open a connection on {ip}: {error}"),
+            }
+        }
+        invite.addresses.clone_from(&present);
+        let page = |address| format!("http://{address}/{key}");
+        let ready = Event::Ready {
+            url: invite.url(),
+            local_urls: present.iter().map(page).collect(),
+        };
+        if events.send(ready).await.is_err() {
+            return Ok(());
+        }
+        tokio::select! {
+            () = events.closed() => break,
+            changed = addresses.changed() => if changed.is_err() {
+                events.closed().await;
+                break;
+            }
+        }
+    }
+    // Lets the link say goodbye.
+    drop(sockets);
+    let _ = timeout(GOODBYE_TIMEOUT, running.join_next()).await;
+    Ok(())
+}
+
+/// Opens the same port for the page and for the link.
+async fn open_port(ip: Ipv4Addr) -> std::io::Result<(SocketAddrV4, TcpListener, UdpSocket)> {
+    let mut port = PREFERRED_PORT;
+    let mut tries = 0;
+    loop {
+        let opened = async {
+            let listener = TcpListener::bind((ip, port)).await?;
+            let address = SocketAddrV4::new(ip, listener.local_addr()?.port());
+            let socket = UdpSocket::bind(address).await?;
+            Ok((address, listener, socket))
+        };
+        match opened.await {
+            Err(_) if tries < PORT_TRIES => {
+                tries += 1;
+                port = 0;
+            }
+            done => return done,
+        }
+    }
+}
+
+async fn listen(listener: TcpListener, router: Router) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
-            () = events.closed() => return Ok(()),
             accepted = listener.accept() => {
                 let (stream, peer) = match accepted {
                     Ok(accepted) => accepted,
@@ -105,9 +203,13 @@ pub async fn run(ip: Ipv4Addr, screen: Screen, events: mpsc::Sender<Event>) -> R
     }
 }
 
+fn is_private(ip: Ipv4Addr) -> bool {
+    ip.is_private() || ip.is_loopback()
+}
+
 /// Whether `peer` is on a private network.
-fn is_near(peer: SocketAddr) -> bool {
-    matches!(peer.ip(), IpAddr::V4(ip) if ip.is_private() || ip.is_loopback())
+pub(crate) fn is_near(peer: SocketAddr) -> bool {
+    matches!(peer.ip(), IpAddr::V4(ip) if is_private(ip))
 }
 
 async fn serve(stream: TcpStream, router: Router) {
@@ -120,12 +222,15 @@ async fn serve(stream: TcpStream, router: Router) {
 /// Answers only requests made to this address by its own page, and in time.
 async fn guard(State(app): State<App>, request: Request<Body>, next: Next<Body>) -> Response {
     let headers = request.headers();
-    let own_host = headers
-        .get(header::HOST)
-        .is_some_and(|host| host.as_bytes() == app.authority.as_bytes());
-    let own_origin = headers.get(header::ORIGIN).is_none_or(|origin| {
-        origin.as_bytes().strip_prefix(b"http://") == Some(app.authority.as_bytes())
-    });
+    let host = headers.get(header::HOST).map(HeaderValue::as_bytes);
+    let own_host = app
+        .authorities
+        .read()
+        .iter()
+        .any(|own| host == Some(own.as_bytes()));
+    let own_origin = headers
+        .get(header::ORIGIN)
+        .is_none_or(|origin| origin.as_bytes().strip_prefix(b"http://") == host);
     if !own_host || !own_origin {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -202,4 +307,4 @@ async fn work(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,4 +1,5 @@
 use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
 use nalgebra::{Matrix3, Rotation3, Vector2, Vector3};
 use odyssey_autocalib::pattern::Pattern;
 
@@ -26,12 +27,32 @@ pub(crate) fn screen() -> Screen {
 /// A photo of the screen and `markers` from `side` degrees to the right, as the page sends it.
 /// The screen enlarges the picture by `zoom` and cuts off the rest.
 fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
+    let image = image_of(side, markers, zoom, [0.0; 2], 1.0);
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 92)
+        .encode_image(&image)
+        .expect("the photo can be encoded");
+    jpeg
+}
+
+/// What a camera sees whose picture is shifted by `shift` pixels and `scale` times as big.
+fn image_of(side: f64, markers: &[[f64; 2]], zoom: f64, shift: [f64; 2], scale: f64) -> RgbImage {
     let (width, height) = (1600, 1200);
     let pattern = screen().pattern;
     let turn = Rotation3::from_euler_angles(0.04, side.to_radians(), 0.02);
-    let focal = 0.72 * f64::from(width);
+    let focal = 0.72 * f64::from(width) * scale;
     // Takes a point on the screen's plane, in meters from its middle, to pixels.
-    let lens = Matrix3::new(focal, 0.0, 799.5, 0.0, focal, 599.5, 0.0, 0.0, 1.0);
+    let lens = Matrix3::new(
+        focal,
+        0.0,
+        799.5 + shift[0],
+        0.0,
+        focal,
+        599.5 + shift[1],
+        0.0,
+        0.0,
+        1.0,
+    );
     let across = turn.matrix().column(0).into_owned();
     let down = turn.matrix().column(1).into_owned();
     let to_pixels = lens * Matrix3::from_columns(&[across, down, Vector3::new(0.0, 0.0, 1.9)]);
@@ -64,18 +85,51 @@ fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
         });
         if lit { [245.0; 3] } else { [8.0; 3] }
     };
-    let image = RgbImage::from_fn(width, height, |x, y| {
+    RgbImage::from_fn(width, height, |x, y| {
         let (x, y) = (f64::from(x), f64::from(y));
         let samples = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
             .map(|(dx, dy)| Vector3::from(color(x + dx, y + dy)));
         let mean = samples.iter().sum::<Vector3<f64>>() / 4.0;
         image::Rgb([mean.x, mean.y, mean.z].map(|c| c as u8))
-    });
+    })
+}
+
+pub(crate) fn image(side: f64) -> RgbImage {
+    moved_image(side, [0.0; 2], 1.0)
+}
+
+/// The middle of [`moved_image`], as a phone that is held upright sees it.
+pub(crate) fn upright(scale: f64) -> RgbImage {
+    let image = moved_image(0.0, [0.0; 2], scale);
+    image::imageops::crop_imm(&image, 275, 0, 1050, 1200).to_image()
+}
+
+pub(crate) fn moved_image(side: f64, shift: [f64; 2], scale: f64) -> RgbImage {
+    image_of(side, &MARKERS, 1.0, shift, scale)
+}
+
+/// `jpeg` at `width` pixels and 600 high.
+pub(crate) fn resized(jpeg: &[u8], width: u32) -> Vec<u8> {
+    let image = decode(jpeg).unwrap();
+    let small = image::imageops::resize(&image, width, 600, FilterType::Triangle);
     let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, 92)
-        .encode_image(&image)
-        .expect("the photo can be encoded");
+    JpegEncoder::new(&mut jpeg).encode_image(&small).unwrap();
     jpeg
+}
+
+/// The calibration from three good photos.
+pub(crate) fn solve_three() -> Solved {
+    let mut capture = Capture::new(screen());
+    capture.add(Place::Left, photo(-35.0).into());
+    capture.add(Place::Right, photo(35.0).into());
+    let (_, solved) = capture.add(Place::Middle, photo(0.0).into());
+    solved.expect("three good photos")
+}
+
+/// Whether the markers are the same, apart from the last digits, which JSON loses.
+pub(crate) fn same_markers(a: &Solved, b: &Solved) -> bool {
+    let mut pairs = a.markers_m.iter().zip(&b.markers_m);
+    pairs.all(|(a, b)| (a - b).norm() < 1e-12)
 }
 
 pub(crate) fn photo(side: f64) -> Vec<u8> {
@@ -94,9 +148,10 @@ fn three_photos_measure_the_screen() {
     let (report, solved) = capture.add(Place::Right, photo(35.0).into());
     assert_eq!(report.problem, None);
     assert_eq!(report.lights.len(), 6);
-    let Solved { fit, photos } = solved.expect("the photos fit together");
-    assert!(photos.iter().all(|(_, report)| report.lights.len() == 6));
-    for marker in &fit.markers_m {
+    let solved = solved.expect("the photos fit together");
+    let (_, middle) = solved.photo.expect("the photo from the middle");
+    assert_eq!((middle.place, middle.lights.len()), (Place::Middle, 6));
+    for marker in &solved.markers_m {
         let error = MARKERS
             .iter()
             .map(|m| (marker.coords - Vector3::new(m[0], m[1], 0.0)).norm())
@@ -216,7 +271,7 @@ fn a_person_can_choose_when_another_light_looks_like_a_marker() {
     assert!(result.choose);
     assert_eq!(result.problem.as_deref(), Some(WRONG_CHOICE));
     let solved = capture.choose(right).expect("these are the markers");
-    for marker in &solved.fit.markers_m {
+    for marker in &solved.markers_m {
         let near = |m: &[f64; 2]| (marker.coords - Vector3::new(m[0], m[1], 0.0)).norm() < 0.002;
         assert!(MARKERS.iter().any(near), "{marker:?}");
     }

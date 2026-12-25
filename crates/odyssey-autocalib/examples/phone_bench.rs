@@ -241,7 +241,7 @@ impl Room {
         Self {
             size,
             pattern: Pattern::with_code(aspect),
-            code: ([25, 29, 33, 37][rng.random_range(0..4)], rng.random()),
+            code: ([41, 45, 49, 53][rng.random_range(0..4)], rng.random()),
             markers,
             light,
             housing: gray(rng, 1.0) * ambient * rng.random_range(0.02..0.09),

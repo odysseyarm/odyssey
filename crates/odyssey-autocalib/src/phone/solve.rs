@@ -28,7 +28,7 @@ use crate::placement::{Circle, PlacementError, tracker_order};
 /// This allows for a light that seems to move inside its housing when seen from the side.
 const LIGHT_MISS: f64 = 0.0015;
 /// How far in front of or behind the glass a marker may sit, in meters.
-const MAX_DEPTH_M: f64 = 0.06;
+pub const MAX_DEPTH_M: f64 = 0.06;
 /// How far apart a light may appear on the glass in two photos, in meters. Only saves work:
 /// farther apart, the light would be beyond [`MAX_DEPTH_M`].
 const MAX_SHIFT_M: f64 = 0.3;
@@ -55,7 +55,7 @@ const MIN_SPREAD_DEG: f64 = 20.0;
 /// side. More means the screen isn't flat or a photo shows something else.
 const MAX_DOT_SD: f64 = 0.0008;
 /// The largest expected error of a marker's position that is still a calibration, in meters.
-const MAX_ERROR_M: f64 = 0.004;
+pub const MAX_ERROR_M: f64 = 0.004;
 
 /// Expected error of a dot's center in pixels. Raised to what the photos show if that is more.
 const DOT_SD_PX: f64 = 0.25;
@@ -137,15 +137,24 @@ impl PhoneFit {
     /// The calibration to save. Photos don't show which way is down, so the screen counts as
     /// upright, as it does in manual calibration.
     pub fn calibration(&self) -> ScreenCalibration<f32> {
-        let [width, height] = self.size_m;
-        ScreenCalibration {
-            marker_power: MarkerPower::default(),
-            rotation: UnitQuaternion::identity(),
-            homography: Matrix3::from_diagonal(&Vector3::new(width.recip(), height.recip(), 1.0))
-                .cast(),
-            object_points: self.markers_m.map(nalgebra::OPoint::cast),
-            surface: None,
-        }
+        calibration(self.size_m, &self.markers_m)
+    }
+}
+
+/// The calibration of a flat, upright screen with a picture `size_m` meters wide and high, and
+/// `markers_m` in the order of [`PhoneFit::markers_m`].
+pub fn calibration(
+    size_m: [f64; 2],
+    markers_m: &[Point3<f64>; MARKER_PATTERN_LEN],
+) -> ScreenCalibration<f32> {
+    let [width, height] = size_m;
+    ScreenCalibration {
+        marker_power: MarkerPower::default(),
+        rotation: UnitQuaternion::identity(),
+        homography: Matrix3::from_diagonal(&Vector3::new(width.recip(), height.recip(), 1.0))
+            .cast(),
+        object_points: markers_m.map(nalgebra::OPoint::cast),
+        surface: None,
     }
 }
 
