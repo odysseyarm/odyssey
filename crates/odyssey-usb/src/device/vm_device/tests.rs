@@ -261,6 +261,22 @@ async fn pending_requests_fail_once_the_link_closes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn report_streams_end_once_the_link_closes() {
+    let (device, mut peer) = link();
+    let opening = tokio::spawn({
+        let device = device.clone();
+        async move { device.stream_imu().await }
+    });
+    let (id, _) = peer.request().await;
+    peer.ok(id).await;
+    let mut imu = Box::pin(opening.await.unwrap().unwrap());
+    drop(peer.replies);
+    let ended = tokio::time::timeout(Duration::from_secs(1), imu.next()).await;
+    assert!(matches!(ended, Ok(None)), "{ended:?}");
+    assert!(matches!(device.stream_imu().await, Err(Error::Closed)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn clear_all_streams_resends_until_the_unit_acknowledges() {
     let (device, mut peer) = link();
     let clearing = tokio::spawn({

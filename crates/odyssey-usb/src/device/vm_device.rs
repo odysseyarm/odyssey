@@ -700,7 +700,8 @@ impl VmDevice {
 /// until the transport closes or `cancel` fires.
 ///
 /// On exit the request table closes even if an operation still holds the core: pending requests
-/// fail at once and no new request can reserve an id on the dead link.
+/// fail at once and no new request can reserve an id on the dead link. The report streams end
+/// after that, so a stream that is being opened fails instead of staying silent.
 async fn run_dispatcher(
     core: Arc<Core>,
     mut incoming: mpsc::Receiver<Incoming>,
@@ -732,6 +733,7 @@ async fn run_dispatcher(
         }
     }
     core.requests.close();
+    core.streams.clear();
     debug!("dispatcher task exits");
 }
 
