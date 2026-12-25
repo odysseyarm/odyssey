@@ -8,6 +8,7 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Changed
 
 - Data from the tracker takes less radio time, and accessories rarely take turns away from it. The dongle and the tracker both need this version or later for the shorter radio time.
+- The dongle transmits at +3 dBm, as the trackers now do, for more range.
 - A dongle works with one tracker and up to three accessories. Pairing another tracker replaces the one it has. If that pairing fails, the dongle goes back to the tracker it had. The dongle keeps its pairing in this update. If it had several trackers, it keeps one of them.
 
 ### Fixed

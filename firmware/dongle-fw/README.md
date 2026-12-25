@@ -200,7 +200,7 @@ The dongle runs Embassy's trouble-host BLE stack on Nordic's SoftDevice Controll
 
 ### Radio time
 
-The tracker's link runs on the 2M PHY and carries packets of up to 251 bytes (data length extension), so most messages fit in one packet. Both sides have to support long packets, and each side asks for its own direction.
+The tracker's link runs on the 2M PHY and carries packets of up to 251 bytes (data length extension), so most messages fit in one packet. Both sides have to support long packets, and each side asks for its own direction. Both sides transmit at +3 dBm, the most that the trackers' nRF5340 can do.
 
 The dongle and its tracker talk every 7.5 ms, and the dongle and an accessory every 30 ms. Every connection has 2.5 ms for certain at its turn. A turn runs on while a side has more to send and no other connection is due. One interval of the tracker has room for its turn and those of two accessories. The constants are in `src/ble/central.rs`. Accessory intervals must stay a multiple of the tracker's, or the turns drift into each other and one of the two is dropped ([Nordic's scheduling rules](https://nrfconnectdocs.nordicsemi.com/ncs/latest/nrfxlib/softdevice_controller/doc/scheduling.html)).
 

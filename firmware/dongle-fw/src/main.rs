@@ -212,6 +212,9 @@ async fn main(mut spawner: Spawner) {
     // Exactly what the controller requires for the configuration below, as
     // `Builder::required_memory` returns it. A smaller buffer keeps the dongle from starting.
     const SDC_MEMORY_SIZE: usize = 52_208;
+    // Transmit power in dBm, the same as the trackers' so that the link reaches equally far both ways.
+    // The nRF52840 can do 8, but more only helps the direction that carries little data.
+    const TX_POWER: i8 = 3;
     // Packets that each link can hold in each direction.
     const LINK_BUFFERS: u8 = 18;
     static SDC_MEM: StaticCell<sdc::Mem<SDC_MEMORY_SIZE>> = StaticCell::new();
@@ -231,6 +234,8 @@ async fn main(mut spawner: Spawner) {
         .support_ext_central()
         .support_phy_update_central()
         .support_le_2m_phy()
+        .default_tx_power(TX_POWER)
+        .unwrap()
         .central_count(odyssey_protocol::accessory::TOTAL_CAPACITY as u8)
         .unwrap()
         .buffer_cfg(
