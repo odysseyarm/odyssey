@@ -186,10 +186,6 @@ fn play(
         });
         events = round.seat(hub.present(&settings), aspect, hub.sight(share));
     }
-    events.extend(round.advance(time.delta_secs()));
-    if round.clock < 0.0 && round.clock.floor() > count {
-        sounds.write(Sound::Tick);
-    }
     for shot in shots.read() {
         if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
             continue;
@@ -235,6 +231,12 @@ fn play(
             }
         }
         events.extend(results);
+    }
+    // After the shots, because nobody has seen a target that appears now, and `burst` cannot find
+    // a body that is still to be spawned.
+    events.extend(round.advance(time.delta_secs()));
+    if round.clock < 0.0 && round.clock.floor() > count {
+        sounds.write(Sound::Tick);
     }
     for event in events {
         match event {
@@ -289,5 +291,63 @@ fn apply_window_mode(
         && window.position == WindowPosition::Automatic
     {
         window.position = WindowPosition::Centered(monitor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bevy::ecs::system::RunSystemOnce as _;
+
+    use super::*;
+
+    #[test]
+    fn a_shot_where_a_target_is_about_to_appear_does_not_strand_its_body() {
+        let rules = Rules {
+            reflections: false,
+            leaning: false,
+        };
+        let mut round = Round::new(1, rules);
+        round.advance(4.0);
+        let step = Duration::from_millis(700);
+        let next = round.clone().advance(step.as_secs_f32());
+        let [Event::Appeared(target)] = next[..] else {
+            panic!("one target appears: {next:?}");
+        };
+
+        let mut world = World::new();
+        let window = Window::default();
+        let aspect = window.width() / window.height();
+        world.spawn(window);
+        let eye = Eye::default();
+        let line = target.center - eye.position;
+        let glass = eye.position + line * (eye.position.z / -line.z);
+        let mut shots = Messages::<Shot>::default();
+        shots.write(Shot {
+            shooter: Shooter::Mouse,
+            aim: screen_point(glass, aspect),
+            from: None,
+        });
+        let mut time = Time::<()>::default();
+        time.advance_by(step);
+        world.insert_resource(time);
+        world.insert_resource(shots);
+        world.insert_resource(round);
+        world.insert_resource(eye);
+        world.insert_resource(Supported(false));
+        world.insert_resource(Settings::default());
+        world.init_resource::<Hub>();
+        world.init_resource::<Kit>();
+        world.init_resource::<Frame>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Messages<Sound>>();
+        world.init_resource::<NextState<Screen>>();
+        world.run_system_once(play).unwrap();
+
+        let score = &world.resource::<Round>().scores[0];
+        assert_eq!((score.shots, score.hits), (1, 0));
+        let bodies = world.query::<&TargetBody>().iter(&world).count();
+        assert_eq!(bodies, 1);
     }
 }
