@@ -235,7 +235,8 @@ impl App {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The hub's state, without the last tracking of devices that are no longer tracked.
+    /// The hub's state, without the last tracking of devices that are no longer tracked and
+    /// without that of devices on a screen the stage doesn't show.
     pub(crate) fn hub_view(&self) -> HubView {
         let mut view = self.hub.borrow().clone();
         for device in &mut view.devices {
@@ -243,6 +244,7 @@ impl App {
                 .tracking
                 .take_if(|tracking| tracking.at.elapsed() >= TRACKING_STALE);
         }
+        view.split_off_other_screens(self.compiled().stage().display.hub_screen());
         view
     }
 
@@ -310,6 +312,17 @@ impl App {
                 .find(|device| device.uuid == uuid)
                 .and_then(|device| device.tracking.as_ref())
         };
+        let untracked = |uuid: &str| {
+            let other = hub
+                .devices
+                .iter()
+                .find(|device| device.uuid == uuid)
+                .and_then(|device| device.other_screen);
+            Some(other.map_or_else(
+                || "no tracking from the hub".to_owned(),
+                |screen| format!("aims at Screen {}, not the one shown here", screen + 1),
+            ))
+        };
         let measured = |device: &odyssey_stage::Device| match &device.binding {
             Binding::Real { uuid } => tracked(uuid).map(|tracking| tracking.position_m),
             _ => None,
@@ -333,7 +346,7 @@ impl App {
                             frame.aim_uv = Some(tracking.aim_uv);
                             frame.distance_m = Some(tracking.distance_m);
                         }
-                        None => frame.problem = Some("no tracking from the hub".to_owned()),
+                        None => frame.problem = untracked(uuid),
                     },
                     binding => match compiled.pose(&geometry, device, t_s) {
                         Ok(pose) => {
@@ -341,14 +354,13 @@ impl App {
                             frame.aim_uv = Some(pose.aim_uv);
                             frame.distance_m = Some(pose.distance_m);
                             if *binding == Binding::HubSim {
-                                frame.hub_aim_uv = stage
+                                let uuid = stage
                                     .hub_devices()
                                     .find(|(_, bound)| bound.id == device.id)
-                                    .and_then(|(uuid, _)| {
-                                        tracked(&uuid_hex(uuid)).map(|tracking| tracking.aim_uv)
-                                    });
+                                    .map_or_default(|(uuid, _)| uuid_hex(uuid));
+                                frame.hub_aim_uv = tracked(&uuid).map(|tracking| tracking.aim_uv);
                                 if frame.hub_aim_uv.is_none() {
-                                    frame.problem = Some("no tracking from the hub".to_owned());
+                                    frame.problem = untracked(&uuid);
                                 }
                             }
                         }
@@ -447,8 +459,10 @@ pub(crate) const fn sim_interval() -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_stage::display::Imported;
+
     use super::*;
-    use crate::hub::{HubDevice, Tracking};
+    use crate::hub::{HubDevice, HubScreen, Tracking};
 
     #[test]
     fn a_device_that_is_no_longer_tracked_loses_its_tracking() {
@@ -466,6 +480,7 @@ mod tests {
                 screen_id: 0,
                 at,
             }),
+            other_screen: None,
         };
         let now = Instant::now();
         let (_hub, view) = watch::channel(HubView {
@@ -482,6 +497,77 @@ mod tests {
         let hub: serde_json::Value = serde_json::from_str(&page.try_recv().unwrap().data).unwrap();
         assert!(hub["devices"][0]["tracking"].is_object());
         assert!(hub["devices"][1]["tracking"].is_null());
+    }
+
+    #[test]
+    fn a_tracker_on_another_screen_gets_a_note_instead_of_an_aim() {
+        let uuid = "010203040506".to_owned();
+        let mut stage = Stage::default();
+        let tracker = stage
+            .devices
+            .iter_mut()
+            .find(|device| matches!(device.kind, DeviceKind::Tracker(_)))
+            .unwrap();
+        tracker.binding = Binding::Real { uuid: uuid.clone() };
+        let id = tracker.id.clone();
+        let screen = HubScreen {
+            width_m: 1.0,
+            height_m: 0.6,
+            origin_m: [0.0, 0.0],
+        };
+        let own_display = stage.display.clone();
+        let mut hub_display = own_display.clone();
+        let calibration = stage.compile().unwrap().screen().calibration.clone();
+        hub_display.imported = Some(Imported {
+            calibration,
+            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            origin_m: [0.0, 0.0],
+            hub_screen: Some(2),
+        });
+        // A display of the stage's own stands for the hub's first screen, whatever its number.
+        for (display, screen_id, note) in [
+            (&own_display, 1, None),
+            (
+                &own_display,
+                2,
+                Some("aims at Screen 3, not the one shown here"),
+            ),
+            (&hub_display, 2, None),
+            (
+                &hub_display,
+                1,
+                Some("aims at Screen 2, not the one shown here"),
+            ),
+        ] {
+            stage.display = display.clone();
+            let (_hub, view) = watch::channel(HubView {
+                devices: vec![HubDevice {
+                    uuid: uuid.clone(),
+                    name: String::new(),
+                    simulated: false,
+                    product_id: 0,
+                    firmware: [0; 3],
+                    events_connected: true,
+                    tracking: Some(Tracking {
+                        aim_uv: [0.5, 0.5],
+                        position_m: [0.0, 0.0, -2.0],
+                        distance_m: 2.0,
+                        screen_id,
+                        at: Instant::now() + Duration::from_secs(60),
+                    }),
+                    other_screen: None,
+                }],
+                screens: [(1, screen), (2, screen)].into(),
+                ..HubView::default()
+            });
+            let app = App::new(&stage, view, None, None).unwrap();
+            let hub = app.hub_view();
+            assert_eq!(hub.devices[0].other_screen, note.map(|_| screen_id));
+            let frame = app.frame(&hub).unwrap();
+            let shown = frame.devices.iter().find(|shown| shown.id == id).unwrap();
+            assert_eq!(shown.problem.as_deref(), note);
+            assert_eq!(shown.aim_uv.is_some(), note.is_none());
+        }
     }
 
     #[test]

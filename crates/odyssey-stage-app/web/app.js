@@ -527,7 +527,7 @@ zone($('#z-hub'), () => JSON.stringify([S.hub.sim && [S.hub.sim.units.map((u) =>
   if (!S.hub.devices.length) root.append(mk('div', { class: 'note' }, 'None.'));
   S.hub.devices.forEach((hd) => {
     root.append(mk('div', {}, mk('b', {}, hd.name || hd.uuid), ` · firmware ${hd.firmware.join('.')} · ${hd.simulated ? 'simulated' : 'real'} · `,
-      text(() => { const x = S.hub.devices.find((v) => v.uuid === hd.uuid)?.tracking; return x?.aim_uv ? `aim ${rnd(x.aim_uv[0])}, ${rnd(x.aim_uv[1])}` : 'not tracked'; })));
+      text(() => { const d = S.hub.devices.find((v) => v.uuid === hd.uuid), x = d?.tracking; return x?.aim_uv ? `aim ${rnd(x.aim_uv[0])}, ${rnd(x.aim_uv[1])}` : d?.other_screen != null ? elsewhere(d) : 'not tracked'; })));
   });
   if (S.hub.screen && !S.hub.sim) root.append(btn('Use hub display size', () => edit((d) => { const disp = { ...d.display, width_m: S.hub.screen.width_m, height_m: S.hub.screen.height_m }; delete disp.imported; applyDisplay(d, disp); }, 'hub', true), { title: `Set the display to the hub's ${rnd(S.hub.screen.width_m)} × ${rnd(S.hub.screen.height_m)} m` }));
   if (!S.hub.sim) return;
@@ -695,6 +695,7 @@ function syncBar() {
   $('#legend').hidden = !(depth > 0 && S.shade);
   $('#lg-lo').textContent = `−${rnd(depth, 0)} mm (toward you)`; $('#lg-hi').textContent = `+${rnd(depth, 0)} mm (away)`;
   $('#topcap').textContent = depth > 0 ? 'Display ripples drawn ×3 larger so they are visible.' : '';
+  $('#dispcap').textContent = unstaged(realDevices()).filter((h) => h.other_screen != null).map((h) => `LIVE · ${h.name || h.uuid} ${elsewhere(h)}`).join(' ');
   $('#addwall').setAttribute('aria-pressed', S.tool === 'wall');
 }
 function updateTicks() {
@@ -771,7 +772,10 @@ function uvXY(u, v) {
 }
 const trackedDevices = () => realDevices().filter((d) => d.tracking);
 // A physical tracker that a staged one stands for is drawn as that one.
-const liveTrackers = () => trackedDevices().filter((d) => !cur().devices.some((v) => v.binding.type === 'real' && v.binding.uuid === d.uuid));
+const unstaged = (list) => list.filter((d) => !cur().devices.some((v) => v.binding.type === 'real' && v.binding.uuid === d.uuid));
+const liveTrackers = () => unstaged(trackedDevices());
+// The aim of a tracker is relative to its own screen, so it has no place on another.
+const elsewhere = (d) => `aims at Screen ${d.other_screen + 1}, not the one shown here.`;
 
 /* ---------- top-down room view ---------- */
 function topBounds() {
