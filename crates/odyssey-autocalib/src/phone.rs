@@ -7,8 +7,7 @@
 //! photo can't tell a marker from a standby light.
 //!
 //! [`solve()`] puts photos from different places together and tells them apart, or [`Survey`] lets a
-//! person do it. The
-//! `phone_bench` example measures all of it on simulated photos.
+//! person do it. The `phone_bench` example measures all of it on simulated photos.
 
 use image::{Rgb, RgbImage};
 use nalgebra::{Matrix2, Matrix3, Point2, Vector2};
