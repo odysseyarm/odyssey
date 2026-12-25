@@ -22,7 +22,7 @@ const SIM_INTERVAL: Duration = Duration::from_millis(50);
 pub(crate) const SIM_LEAD: Duration = Duration::from_millis(100);
 const CURVE_POINTS: usize = 60;
 const CURVE_MAX_M: f64 = 40.0;
-/// A hub reading older than this no longer counts as the device's position.
+/// A hub reading older than this no longer counts as where the device is or aims.
 const TRACKING_STALE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
@@ -193,7 +193,7 @@ pub(crate) struct App {
     clock: Mutex<Clock>,
     pub(crate) sim: tokio::sync::Mutex<SimLink>,
     sim_status: Mutex<SimStatus>,
-    pub(crate) hub: watch::Receiver<HubView>,
+    hub: watch::Receiver<HubView>,
     pub(crate) messages: broadcast::Sender<Message>,
     save_path: Option<PathBuf>,
     /// Directory the page is served from instead of the embedded copy, so the
@@ -233,6 +233,17 @@ impl App {
         self.clock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The hub's state, without the last tracking of devices that are no longer tracked.
+    pub(crate) fn hub_view(&self) -> HubView {
+        let mut view = self.hub.borrow().clone();
+        for device in &mut view.devices {
+            device
+                .tracking
+                .take_if(|tracking| tracking.at.elapsed() >= TRACKING_STALE);
+        }
+        view
     }
 
     /// Replaces the stage. The previous one stays when the new one is invalid.
@@ -293,15 +304,14 @@ impl App {
             (clock.t_s, clock.playing, clock.looping, clock.speed)
         };
         let geometry = compiled.geometry()?;
-        let fresh = |uuid: &str| {
+        let tracked = |uuid: &str| {
             hub.devices
                 .iter()
                 .find(|device| device.uuid == uuid)
                 .and_then(|device| device.tracking.as_ref())
-                .filter(|tracking| tracking.at.is_some_and(|at| at.elapsed() < TRACKING_STALE))
         };
         let measured = |device: &odyssey_stage::Device| match &device.binding {
-            Binding::Real { uuid } => fresh(uuid).map(|tracking| tracking.position_m),
+            Binding::Real { uuid } => tracked(uuid).map(|tracking| tracking.position_m),
             _ => None,
         };
         let mut devices = Vec::with_capacity(stage.devices.len());
@@ -317,7 +327,7 @@ impl App {
             };
             if let DeviceKind::Tracker(_) = &device.kind {
                 match &device.binding {
-                    Binding::Real { uuid } => match fresh(uuid) {
+                    Binding::Real { uuid } => match tracked(uuid) {
                         Some(tracking) => {
                             frame.position_m = tracking.position_m;
                             frame.aim_uv = Some(tracking.aim_uv);
@@ -335,7 +345,7 @@ impl App {
                                     .hub_devices()
                                     .find(|(_, bound)| bound.id == device.id)
                                     .and_then(|(uuid, _)| {
-                                        fresh(&uuid_hex(uuid)).map(|tracking| tracking.aim_uv)
+                                        tracked(&uuid_hex(uuid)).map(|tracking| tracking.aim_uv)
                                     });
                                 if frame.hub_aim_uv.is_none() {
                                     frame.problem = Some("no tracking from the hub".to_owned());
@@ -382,7 +392,7 @@ impl App {
         if self.messages.receiver_count() == 0 {
             return;
         }
-        let hub = self.hub.borrow().clone();
+        let hub = self.hub_view();
         match self.frame(&hub).and_then(|frame| {
             serde_json::to_string(&frame).map_err(|e| ApiError::Internal(e.to_string()))
         }) {
@@ -438,6 +448,41 @@ pub(crate) const fn sim_interval() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub::{HubDevice, Tracking};
+
+    #[test]
+    fn a_device_that_is_no_longer_tracked_loses_its_tracking() {
+        let device = |uuid: &str, at| HubDevice {
+            uuid: uuid.to_owned(),
+            name: String::new(),
+            simulated: false,
+            product_id: 0,
+            firmware: [0; 3],
+            events_connected: true,
+            tracking: Some(Tracking {
+                aim_uv: [0.5, 0.5],
+                position_m: [0.0, 0.0, -2.0],
+                distance_m: 2.0,
+                screen_id: 0,
+                at,
+            }),
+        };
+        let now = Instant::now();
+        let (_hub, view) = watch::channel(HubView {
+            devices: vec![
+                device("tracked", now + Duration::from_secs(60)),
+                device("lost", now.checked_sub(TRACKING_STALE).unwrap()),
+            ],
+            ..HubView::default()
+        });
+        let app = App::new(&Stage::default(), view, None, None).unwrap();
+        let mut page = app.messages.subscribe();
+        app.publish(0);
+        assert_eq!(page.try_recv().unwrap().event, "frame");
+        let hub: serde_json::Value = serde_json::from_str(&page.try_recv().unwrap().data).unwrap();
+        assert!(hub["devices"][0]["tracking"].is_object());
+        assert!(hub["devices"][1]["tracking"].is_null());
+    }
 
     #[test]
     fn the_clock_reports_what_was_played_across_loops_and_scrubs() {

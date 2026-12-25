@@ -24,7 +24,7 @@ pub(crate) struct Tracking {
     pub(crate) distance_m: f64,
     pub(crate) screen_id: u32,
     #[serde(skip)]
-    pub(crate) at: Option<Instant>,
+    pub(crate) at: Instant,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -212,7 +212,7 @@ fn apply_event(view: &watch::Sender<HubView>, device: &Device, kind: &DeviceEven
             ],
             distance_m: f64::from(tracking.distance),
             screen_id: tracking.screen_id,
-            at: Some(Instant::now()),
+            at: Instant::now(),
         });
         false
     });

@@ -159,7 +159,7 @@ async fn state(State(app): Shared) -> Result<Json<StateReply>, ApiError> {
     Ok(Json(StateReply {
         stage: stage_reply(&app.compiled())?,
         presets,
-        hub: app.hub.borrow().clone(),
+        hub: app.hub_view(),
     }))
 }
 
