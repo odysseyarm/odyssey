@@ -64,6 +64,8 @@ pub enum Fatal {
     Host,
 }
 
+/// The board has advertised at least once since it started.
+pub static ADVERTISED: AtomicBool = AtomicBool::new(false);
 /// An update is staged or in flight, so the marker outputs stay off.
 pub static OTA_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The running application is a trial that a host has yet to confirm.
@@ -508,6 +510,7 @@ async fn advertise<'values, 'server, C: Controller>(
             },
         )
         .await?;
+    ADVERTISED.store(true, Ordering::Relaxed);
     // Keep the same accept future across ticks so a countdown update can't cancel a connection.
     let mut connection = core::pin::pin!(advertiser.accept());
     loop {
