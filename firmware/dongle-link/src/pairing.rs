@@ -1,6 +1,5 @@
 use embassy_time::Instant;
-use heapless::Vec;
-use odyssey_protocol::v1::{MAX_DEVICES, PairingError};
+use odyssey_protocol::v1::PairingError;
 
 /// A tracker's Bluetooth address, which also names its bond.
 pub type Address = [u8; 6];
@@ -8,8 +7,8 @@ pub type Address = [u8; 6];
 /// The pairing the host asked for.
 ///
 /// It looks for a tracker in pairing mode, connects to the first one it finds, and stores the
-/// bond. It ends in exactly one result for the host, and only a stored bond leaves anything
-/// behind. A pairing that a new one replaces gets no result, because the host would take it for
+/// bond in place of the one before it. It ends in exactly one result for the host, and only a
+/// stored bond leaves anything behind. A pairing that a new one replaces gets no result, because the host would take it for
 /// the new one's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pairing(State);
@@ -71,28 +70,10 @@ impl Pairing {
         }
     }
 
-    /// Adds the tracker being paired to the `bonded` ones, which together are all the dongle
-    /// connects to.
-    ///
-    /// # Errors
-    ///
-    /// Ends the pairing with [`PairingError::BondsFull`] if every bond belongs to another tracker.
-    pub fn add_target(
-        &mut self,
-        bonded: &mut Vec<Address, MAX_DEVICES>,
-    ) -> Result<(), PairingError> {
-        let Some(tracker) = self.tracker() else {
-            return Ok(());
-        };
-        if bonded.contains(&tracker) || bonded.push(tracker).is_ok() {
-            return Ok(());
-        }
-        // While saving, storing the bond fails on its own and reports it.
-        if matches!(self.0, State::Saving { .. }) {
-            return Ok(());
-        }
-        self.0 = State::Closed;
-        Err(PairingError::BondsFull)
+    /// The tracker to connect to: the one being paired, or else the `bonded` one.
+    #[must_use]
+    pub fn target(&self, bonded: Option<Address>) -> Option<Address> {
+        self.tracker().or(bonded)
     }
 
     /// Notes that the link to `tracker` is encrypted. Returns whether it is the one being paired.
@@ -159,46 +140,25 @@ mod tests {
         pairing
     }
 
-    fn targets(
-        pairing: &mut Pairing,
-        bonded: &[Address],
-    ) -> (Vec<Address, MAX_DEVICES>, Result<(), PairingError>) {
-        let mut targets = Vec::from_slice(bonded).unwrap();
-        let result = pairing.add_target(&mut targets);
-        (targets, result)
-    }
-
     #[test]
-    fn a_new_tracker_never_takes_the_place_of_a_paired_one() {
-        let bonded = [[11; 6], [12; 6], [13; 6]];
-        let mut pairing = connecting(A);
-        let (connect_to, result) = targets(&mut pairing, &bonded);
-        assert_eq!(result, Err(PairingError::BondsFull));
-        assert_eq!(connect_to, bonded);
-        assert!(!pairing.is_open());
-        // The next look at the targets is clean.
-        assert_eq!(targets(&mut pairing, &bonded).1, Ok(()));
-    }
-
-    #[test]
-    fn a_full_dongle_pairs_a_tracker_it_already_knows() {
-        let bonded = [A, [12; 6], [13; 6]];
-        let mut pairing = connecting(A);
-        let (connect_to, result) = targets(&mut pairing, &bonded);
-        assert_eq!(result, Ok(()));
-        assert_eq!(connect_to, bonded);
+    fn a_new_tracker_takes_the_place_of_the_paired_one() {
+        let mut pairing = searching();
+        assert_eq!(pairing.target(Some(B)), Some(B));
+        assert!(pairing.found(A));
+        assert_eq!(pairing.target(Some(B)), Some(A));
         assert!(pairing.secured(A));
+        assert_eq!(pairing.target(Some(B)), Some(A));
         assert!(pairing.saved(A));
+        assert_eq!(pairing.target(Some(A)), Some(A));
     }
 
     #[test]
-    fn a_tracker_that_never_connects_times_out_and_is_forgotten() {
+    fn a_tracker_that_never_connects_times_out_and_the_paired_one_comes_back() {
         let mut pairing = connecting(A);
-        assert_eq!(targets(&mut pairing, &[B]).0, [B, A]);
         assert_eq!(pairing.expire(BEFORE), None);
-        assert_eq!(targets(&mut pairing, &[B]).0, [B, A]);
+        assert_eq!(pairing.target(Some(B)), Some(A));
         assert_eq!(pairing.expire(DEADLINE), Some(PairingError::Timeout));
-        assert_eq!(targets(&mut pairing, &[B]).0, [B]);
+        assert_eq!(pairing.target(Some(B)), Some(B));
         assert_eq!(pairing.expire(DEADLINE), None);
     }
 
@@ -206,7 +166,7 @@ mod tests {
     fn cancelling_while_connecting_reports_it_and_forgets_the_tracker() {
         let mut pairing = connecting(A);
         assert_eq!(pairing.cancel(), Some(PairingError::Cancelled));
-        assert!(targets(&mut pairing, &[]).0.is_empty());
+        assert_eq!(pairing.target(None), None);
         assert_eq!(pairing.cancel(), None);
         // The tracker was done a moment too late. Its bond must not be stored.
         assert!(!pairing.secured(A));
@@ -218,7 +178,7 @@ mod tests {
         assert!(pairing.secured(A));
         assert_eq!(pairing.cancel(), None);
         assert_eq!(pairing.expire(DEADLINE), None);
-        assert_eq!(targets(&mut pairing, &[]).0, [A]);
+        assert_eq!(pairing.target(None), Some(A));
         assert!(pairing.saved(A));
         assert!(!pairing.is_open());
     }
@@ -244,41 +204,36 @@ mod tests {
     /// Runs every order of events up to `depth` and checks that a pairing reports one result.
     #[test]
     fn every_order_of_events_gives_one_result() {
-        fn step(event: u8, pairing: &mut Pairing, bonded: &mut Vec<Address, MAX_DEVICES>) -> u32 {
+        fn step(event: u8, pairing: &mut Pairing) -> u32 {
             let reported = match event {
                 0 => {
                     pairing.found(A);
                     false
                 }
-                1 => pairing.add_target(&mut bonded.clone()).is_err(),
-                2 => {
+                1 => {
                     pairing.secured(A);
                     false
                 }
-                3 => pairing.saved(A),
-                4 => pairing.cancel().is_some(),
-                5 => pairing.expire(BEFORE).is_some(),
-                6 => pairing.expire(DEADLINE).is_some(),
-                _ => {
-                    let _ = bonded.push([9; 6]);
-                    false
-                }
+                2 => pairing.saved(A),
+                3 => pairing.cancel().is_some(),
+                4 => pairing.expire(BEFORE).is_some(),
+                _ => pairing.expire(DEADLINE).is_some(),
             };
             u32::from(reported)
         }
 
-        fn explore(depth: u32, pairing: Pairing, bonded: &Vec<Address, MAX_DEVICES>, reports: u32) {
+        fn explore(depth: u32, pairing: Pairing, reports: u32) {
             assert_eq!(reports, u32::from(!pairing.is_open()), "{pairing:?}");
             if depth == 0 {
                 return;
             }
-            for event in 0..8 {
-                let (mut pairing, mut bonded) = (pairing, bonded.clone());
-                let reports = reports + step(event, &mut pairing, &mut bonded);
-                explore(depth - 1, pairing, &bonded, reports);
+            for event in 0..6 {
+                let mut pairing = pairing;
+                let reports = reports + step(event, &mut pairing);
+                explore(depth - 1, pairing, reports);
             }
         }
 
-        explore(6, searching(), &Vec::new(), 0);
+        explore(6, searching(), 0);
     }
 }

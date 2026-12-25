@@ -7,7 +7,7 @@ use dongle_link::Pairing;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use odyssey_protocol::v1::{BondedDevice, DongleToHost, MAX_DEVICES, PairingError, PairingResult};
+use odyssey_protocol::v1::{BondedDevice, DongleToHost, PairingError, PairingResult};
 
 use crate::ble::central::{RESTART_CENTRAL, Uuid};
 
@@ -42,11 +42,9 @@ pub(crate) fn found(tracker: Uuid) -> bool {
     found
 }
 
-/// Adds the tracker being paired to `targets`, which holds the bonded ones.
-pub(crate) async fn add_target(targets: &mut heapless::Vec<Uuid, MAX_DEVICES>) {
-    if let Err(error) = with(|pairing| pairing.add_target(targets)) {
-        report(Err(error)).await;
-    }
+/// The tracker to connect to: the one being paired, or else the `bonded` one.
+pub(crate) fn target(bonded: Option<Uuid>) -> Option<Uuid> {
+    with(|pairing| pairing.target(bonded))
 }
 
 /// Returns whether `tracker`, whose link is now encrypted, is the one being paired. If so, its

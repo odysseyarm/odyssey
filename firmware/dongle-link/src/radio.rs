@@ -23,8 +23,8 @@ type Ticket = u32;
 /// Shares the radio between the background scan and connects, of which it can do one at a time.
 ///
 /// A connect to a device that is off holds the radio until it times out. So connects that held
-/// it for long leave the scan a window before the next one. Otherwise a few trackers that are
-/// off would take turns without a gap, and the dongle would never find anything else.
+/// it for long leave the scan a window before the next one. Otherwise a few devices that are off
+/// would take turns without a gap, and the dongle would never find anything else.
 ///
 /// Urgent connects are the ones somebody waits for. They go first and need not wait for the
 /// scan, but only a few in a row.
@@ -326,35 +326,26 @@ mod tests {
     const HOUR: Duration = Duration::from_secs(3600);
 
     #[test]
-    fn trackers_that_are_off_leave_time_to_scan() {
-        for count in 1..=3 {
-            let mut trackers: StdVec<_> = (0..count).map(|_| Device::absent_tracker()).collect();
-            let windows = simulate(&mut trackers, HOUR);
-            // One attempt and one window, and at the start the attempt comes first.
-            assert!(
-                longest_gap(&windows, HOUR) <= Duration::from_secs(15),
-                "{count}"
-            );
-            for tracker in &trackers {
-                assert!(longest_gap(&tracker.turns, HOUR) <= Duration::from_secs(37));
-            }
-        }
+    fn a_tracker_that_is_off_leaves_time_to_scan() {
+        let mut tracker = [Device::absent_tracker()];
+        let windows = simulate(&mut tracker, HOUR);
+        // One attempt and one window, and at the start the attempt comes first.
+        assert!(longest_gap(&windows, HOUR) <= Duration::from_secs(15));
+        assert!(longest_gap(&tracker[0].turns, HOUR) <= Duration::from_secs(16));
     }
 
     #[test]
     fn an_urgent_connect_waits_for_one_attempt_at_most() {
-        // It arrives at every moment of the trackers' cycle.
-        for offset in 0..36 {
+        // It arrives at every moment of the tracker's cycle.
+        for offset in 0..16 {
             let mut devices = [
-                Device::absent_tracker(),
-                Device::absent_tracker(),
                 Device::absent_tracker(),
                 Device::new(true, Duration::from_millis(500), HOUR),
             ];
             let arrives = Instant::from_secs(60 + offset);
-            devices[3].joins = arrives;
+            devices[1].joins = arrives;
             simulate(&mut devices, Duration::from_secs(120));
-            let waited = devices[3].turns[0] - arrives;
+            let waited = devices[1].turns[0] - arrives;
             assert!(waited <= TIMEOUT, "at {offset}: {} ms", waited.as_millis());
         }
     }
@@ -366,9 +357,8 @@ mod tests {
             Device::new(true, TIMEOUT, Duration::MIN),
             Device::new(true, TIMEOUT, Duration::MIN),
             Device::absent_tracker(),
-            Device::absent_tracker(),
-            Device::absent_tracker(),
         ];
+        assert_eq!(devices.len(), TOTAL_CAPACITY);
         let windows = simulate(&mut devices, HOUR);
         assert!(longest_gap(&windows, HOUR) <= Duration::from_secs(45));
         for device in &devices {
@@ -385,16 +375,17 @@ mod tests {
     }
 
     #[test]
-    fn trackers_that_answer_connect_without_a_pause() {
+    fn devices_that_answer_connect_without_a_pause() {
         let answer = Duration::from_millis(400);
-        let mut trackers = [
+        let mut devices = [
             Device::new(false, answer, HOUR),
-            Device::new(false, answer, HOUR),
-            Device::new(false, answer, HOUR),
+            Device::new(true, answer, HOUR),
+            Device::new(true, answer, HOUR),
+            Device::new(true, answer, HOUR),
         ];
-        simulate(&mut trackers, Duration::from_secs(10));
-        let last = trackers.iter().map(|t| t.turns[0]).max().unwrap();
-        assert!(last <= Instant::MIN + answer * 2 + POLL);
+        simulate(&mut devices, Duration::from_secs(10));
+        let last = devices.iter().map(|device| device.turns[0]).max().unwrap();
+        assert!(last <= Instant::MIN + answer * 3 + POLL);
     }
 
     #[test]

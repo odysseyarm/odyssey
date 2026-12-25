@@ -121,8 +121,9 @@ impl SimFeed {
     /// Makes the simulator's devices the stage's.
     ///
     /// Adds the missing devices, removes the others except the simulator's default unit and
-    /// dongle, plugs the dongles in and pairs each tracker with the dongle that hears it best.
-    /// Without a dongle a tracker is plugged in over USB.
+    /// dongle, plugs the dongles in and pairs each tracker with the dongle that hears it best. A
+    /// dongle holds one tracker, so later ones get what is left. Without a dongle a tracker is
+    /// plugged in over USB.
     fn prepare(
         &mut self,
         units: &Bound<'_>,
@@ -159,29 +160,36 @@ impl SimFeed {
                 out.push((Target::dongle(*uuid), Command::DongleUsb { plugged: true }));
             }
         }
-        for (uuid, device) in units {
-            let state = snapshot.unit(*uuid);
-            let wireless = !dongles.is_empty();
-            if state.is_some_and(|unit| unit.usb) == wireless {
-                out.push((Target::unit(*uuid), Command::UnitUsb { plugged: !wireless }));
-            }
-            if state
+        let current = |unit: Uuid| {
+            snapshot
+                .unit(unit)
                 .and_then(|unit| unit.dongle)
-                .is_some_and(|dongle| wanted(dongle, dongles))
-            {
-                continue;
-            }
+                .filter(|dongle| wanted(*dongle, dongles))
+        };
+        let mut free = dongles.clone();
+        free.retain(|(dongle, _)| {
+            units
+                .iter()
+                .all(|(unit, _)| current(*unit) != Some(*dongle))
+        });
+        for (uuid, device) in units {
             let strongest = links
                 .iter()
                 .filter(|link| link.endpoint == device.id)
                 .filter_map(|link| {
-                    dongles
-                        .iter()
+                    free.iter()
                         .find(|(_, dongle)| dongle.id == link.dongle)
                         .map(|(dongle, _)| (*dongle, link.link.rssi_dbm))
                 })
-                .max_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((dongle, _)) = strongest {
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(dongle, _)| dongle);
+            let paired = current(*uuid);
+            let wireless = paired.or(strongest).is_some();
+            if snapshot.unit(*uuid).is_some_and(|unit| unit.usb) == wireless {
+                out.push((Target::unit(*uuid), Command::UnitUsb { plugged: !wireless }));
+            }
+            if let (None, Some(dongle)) = (paired, strongest) {
+                free.retain(|(uuid, _)| *uuid != dongle);
                 self.dongle_of.insert(*uuid, dongle);
                 out.push((
                     self.target(*uuid),
@@ -422,6 +430,40 @@ mod tests {
     }
 
     #[test]
+    fn a_dongle_gets_one_tracker_and_the_next_one_stays_on_usb() {
+        let mut stage = bound_stage();
+        let mut second = stage.devices[0].clone();
+        second.id = "tracker-2".to_owned();
+        stage.devices.push(second);
+        let compiled = stage.compile().unwrap();
+        let mut snapshot = fresh();
+        snapshot.units.push(UnitState {
+            uuid: unit_uuid(1),
+            ..UnitState::default()
+        });
+        // Once with an unpaired dongle, and once with the second tracker already on it.
+        for (paired, on_usb) in [(None, 1), (Some(1), 0)] {
+            snapshot.units[1].dongle = paired.map(|_| DONGLE_UUID);
+            let commands = SimFeed::default()
+                .step(&compiled, &snapshot, 0.0, &[], None)
+                .unwrap();
+            let pairs: Vec<_> = commands
+                .iter()
+                .filter(|(_, command)| matches!(command, Command::Pair { .. }))
+                .map(|(target, _)| (target.unit, target.dongle))
+                .collect();
+            let expected = [(Some(UNIT_UUID), Some(DONGLE_UUID))];
+            assert_eq!(pairs, expected[..usize::from(paired.is_none())]);
+            let plugged: Vec<_> = commands
+                .iter()
+                .filter(|(_, command)| matches!(command, Command::UnitUsb { plugged: true }))
+                .map(|(target, _)| target.unit)
+                .collect();
+            assert_eq!(plugged, [Some(snapshot.units[on_usb].uuid)]);
+        }
+    }
+
+    #[test]
     fn the_first_step_makes_the_simulator_match_the_stage() {
         let mut stage = bound_stage();
         let mut second = stage.devices[0].clone();
@@ -457,10 +499,12 @@ mod tests {
                 // The first unit was on USB. With a dongle staged it goes wireless.
                 "1:unit_usb",
                 "1:pair",
-                "2:pair",
+                // The dongle holds one tracker, so the second one is plugged in.
+                "2:unit_usb",
             ]
         );
-        assert_eq!(feed.target(unit_uuid(1)).dongle, Some(DONGLE_UUID));
+        assert_eq!(feed.target(UNIT_UUID).dongle, Some(DONGLE_UUID));
+        assert_eq!(feed.target(unit_uuid(1)).dongle, None);
         let cue = Cue {
             t_s: 0.2,
             at_ms: 1234,

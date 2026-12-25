@@ -414,13 +414,6 @@ impl Model {
                 .find(|unit| unit.in_range && unit.pairing_deadline.is_some()),
         ) {
             dongle.pairing_deadline = None;
-            if !dongle.has_room_for(unit.uuid) {
-                let full = DongleToHost::PairingResult(PairingResult {
-                    result: Err(PairingError::BondsFull),
-                });
-                dongle.emit(&full, &mut self.errors);
-                continue;
-            }
             let bond = |peer| BondEntry {
                 bd_addr: peer,
                 ltk: BOND_KEY,
@@ -430,7 +423,7 @@ impl Model {
             };
             unit.pairing_deadline = None;
             unit.bond = Some(bond(dongle.uuid));
-            dongle.bonds.insert(unit.uuid, bond(unit.uuid));
+            dongle.store_bond(bond(unit.uuid));
             let name = DeviceName::from_str_lossy(&unit.name);
             dongle.bond_names.insert(unit.uuid, name.clone());
             unit.pairing_result(
@@ -1312,7 +1305,7 @@ mod tests {
     }
 
     #[test]
-    fn each_unit_connects_to_the_dongle_it_last_paired_with() {
+    fn a_dongle_connects_only_the_unit_it_last_paired_with() {
         let mut model = model();
         let (second_unit, second_dongle) = (unit_uuid(1), dongle_uuid(1));
         run(
@@ -1337,7 +1330,10 @@ mod tests {
         let pair = Command::Pair { timeout_ms: 1000 };
         run(&mut model, Target::default(), pair.clone());
         run(&mut model, Target::unit(second_unit), pair.clone());
-        assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID, second_unit]);
+        assert_eq!(connected(&model, DONGLE_UUID), [second_unit]);
+        assert!(!model.units[&UNIT_UUID].bonded);
+        run(&mut model, Target::default(), pair.clone());
+        assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
 
         let moved = Target {
             unit: Some(second_unit),

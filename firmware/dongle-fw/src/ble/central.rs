@@ -20,8 +20,7 @@ use static_cell::StaticCell;
 use trouble_host::Stack;
 
 use crate::DEVICE_LIST_SUBSCRIBED;
-use crate::ble::Transfer;
-use crate::ble::task_slots::{self, ClaimError};
+use crate::ble::{Transfer, task_slots};
 use crate::storage::Settings;
 
 // Counters read when diagnosing link drops and host backpressure.
@@ -255,7 +254,7 @@ impl ActiveConnections {
 
 pub(crate) static ACTIVE_CONNECTIONS: StaticCell<ActiveConnections> = StaticCell::new();
 
-/// Spawns one connection task per bonded tracker, and one for a tracker being paired.
+/// Runs the connection task of the paired tracker, or of the one being paired.
 pub(crate) struct BleManager {
     device_packets: &'static crate::ble::DevicePacketChannel,
     device_queues: &'static DeviceQueues,
@@ -285,27 +284,23 @@ impl BleManager {
         }
     }
 
-    /// Every 2 s, or on [`RESTART_CENTRAL`], works out which trackers to
-    /// connect to, stops the task of every other address, and spawns a task for
-    /// each target whose previous task, if any, has exited.
+    /// Every 2 s, or on [`RESTART_CENTRAL`], works out which tracker to connect
+    /// to, stops the task of any other one, and spawns a task for the target
+    /// once the task before it has exited.
     pub(crate) async fn run(&mut self) -> ! {
         let mut ready = false;
         info!("Starting BLE central manager");
 
         loop {
-            let mut targets = self.settings.bonded_addresses().await;
-            crate::pairing::add_target(&mut targets).await;
-            NAMES.lock(|names| names.borrow_mut().retain(&targets));
-            task_slots::stop_untargeted(&targets);
+            let target = crate::pairing::target(self.settings.bonded_address().await);
+            let targets = target.as_slice();
+            NAMES.lock(|names| names.borrow_mut().retain(targets));
+            task_slots::stop_untargeted(targets);
 
-            for addr in targets.iter() {
-                let slot = match task_slots::claim(*addr) {
-                    Ok(slot) => slot,
-                    Err(ClaimError::Running) => continue,
-                    Err(ClaimError::Full) => {
-                        error!("No free device task slot for {:02x}", *addr);
-                        continue;
-                    }
+            for addr in targets {
+                // A task that stops signals RESTART_CENTRAL once its slot is free.
+                let Some(slot) = task_slots::claim(*addr) else {
+                    continue;
                 };
                 info!("Spawning device task for {:02x}", *addr);
                 match crate::ble::device_task::device_connection_task(

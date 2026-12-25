@@ -546,7 +546,7 @@ continue without that operation.
 The schema hash does not encode the capacity of a bounded sequence. Sending
 more entries than a released receiver can store is an incompatible change even
 if the key or report hash stays the same. This includes the twelve-sample wire
-limit of `ImuBatch`.
+limit of `ImuBatch`, and `MAX_DEVICES`, the number of trackers a dongle holds.
 
 The schema hash also does not encode the scale of a fixed-point value. The
 fields of `ImuSample` name their unit, and a field name is part of the schema.

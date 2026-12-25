@@ -1,15 +1,15 @@
 # Dongle firmware
 
-The dongle firmware runs on the nRF52840 USB dongle. The dongle connects up to three trackers and three supported accessories to a computer, relaying between BLE and USB. Accessories have their own slots and never take a tracker slot.
+The dongle firmware runs on the nRF52840 USB dongle. The dongle connects one tracker and up to three supported accessories to a computer, relaying between BLE and USB. Accessories have their own slots and never take the tracker's.
 
 ## Features
 
 | Feature | Details |
 |---|---|
 | USB | VID 0x1915, PID 0x5212 |
-| Host protocol | Numeric wire protocol `0.8.0` over bulk endpoints and EP0, with postcard messages in `HostToDongle` and `DongleToHost` |
+| Host protocol | Numeric wire protocol `0.9.0` over bulk endpoints and EP0, with postcard messages in `HostToDongle` and `DongleToHost` |
 | Relay | Opaque per-unit transfers on the L2CAP control and data channels |
-| BLE central | Six connections using trouble-host with nrf-sdc, split into three tracker slots and three accessory slots |
+| BLE central | Four connections using trouble-host with nrf-sdc, one for the tracker and three for accessories |
 | Device management | Pairing mode, bond storage, and device connection management |
 | L2CAP CoC | Credit-based flow control for data transfer |
 | Accessories | Marker Control Board, DryFireMag, and MantisX, with correlated USB completions, acknowledged marker writes, and raw shot notifications |
@@ -147,9 +147,9 @@ A `Response` goes back on the link its request arrived on. Everything the dongle
 
 - `Hello` returns identity, firmware version, control protocol version, OTA relay revision, schema hash, and limits. It is the first request on each link.
 - `SupportedEndpoints` lists the command keys the dongle implements. Link permissions still apply.
-- `ListDevices`, `SubscribeDevices`, and `UnsubscribeDevices` cover connected trackers (up to three). While the host is subscribed, a `DevicesChanged` follows every connect and disconnect.
-- `ListBonds`, `ClearBonds`, `AddBond`, and `UpdateBondName` manage bonds.
-- `StartPairing` and `CancelPairing` control pairing mode. The dongle connects to the first tracker it finds in pairing mode and retries it until the requested time is up. Each pairing sends one `PairingResult`: the new bond, `BondsFull` if all three bonds belong to other trackers, `Timeout`, or `Cancelled`. `ClearBonds` cancels a pairing too. A pairing that another `StartPairing` replaces sends none, and once a bond is being saved, `CancelPairing` comes too late and the bond is the result. Only a saved bond stays: after any other result the dongle forgets the tracker.
+- `ListDevices`, `SubscribeDevices`, and `UnsubscribeDevices` cover the connected tracker. While the host is subscribed, a `DevicesChanged` follows every connect and disconnect.
+- `ListBonds`, `ClearBonds`, `AddBond`, and `UpdateBondName` manage the tracker's bond. `AddBond` replaces the one before it.
+- `StartPairing` and `CancelPairing` control pairing mode. The dongle connects to the first tracker it finds in pairing mode and retries it until the requested time is up. Once found, that tracker replaces the paired one: the dongle disconnects the paired tracker, and forgets it when the new bond is saved. Each pairing sends one `PairingResult`: the new bond, `Timeout`, or `Cancelled`. `ClearBonds` cancels a pairing too. A pairing that another `StartPairing` replaces sends none, and once a bond is being saved, `CancelPairing` comes too late and the bond is the result. Only a saved bond stays: after any other result the dongle forgets the new tracker and connects to the paired one again.
 - `Accessory(request)` is answered `Ok` once queued, or `Busy` when the queue is full. The result follows as an `AccessoryCompletion` that carries the request's own id.
 - `MarkerOta(request)` sends a marker control frame and reads its status, or queues a data write without response, or, when the frame is empty, waits for the next data notification. The host can queue up to four data writes before it collects receipts. The reply includes the negotiated frame limit. A larger frame returns `InvalidArgument`.
 
@@ -297,7 +297,7 @@ When you work with the dongle, you might encounter the following issues.
 - Make sure the vm-fw devices are advertising and in pairing mode.
 - Check that the devices are bonded. To reset bonds, use `ClearBonds`.
 - Make sure the pairing timeout hasn't expired.
-- Check that no more than three trackers are connected. Accessories use their own three slots.
+- Check that no other tracker was paired with the dongle since. It holds one tracker, and a new one replaces it.
 
 ### The computer doesn't detect the dongle
 

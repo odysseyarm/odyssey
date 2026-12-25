@@ -276,9 +276,8 @@ impl Host {
     }
 
     async fn bonds(self) -> List<BondedDevice, MAX_DEVICES> {
-        let bonds = self.settings.get_all_bonds().await;
         let mut listed = heapless::Vec::new();
-        for bond in bonds.slots.iter().flatten() {
+        if let Some(bond) = self.settings.tracker().await {
             // The advertised name is current even after a USB rename.
             let name = crate::tracker_name(self.settings, &bond.bd_addr).await;
             let _ = listed.push(BondedDevice {
@@ -292,27 +291,13 @@ impl Host {
     async fn add_bond(self, record: BondRecord) -> Result<DongleResponse, Error> {
         let bond = BondData::from(record);
         info!("AddBond {:02x}", bond.bd_addr);
-        let known = self
-            .settings
-            .get_bond(BdAddr::new(bond.bd_addr))
-            .await
-            .is_some();
-        self.settings
-            .add_bond(bond)
-            .await
-            .map_err(|()| Error::Failed)?;
-        // The central connects to every stored bond, so the host stack needs the key before the
-        // slow flash write is done.
-        crate::HOST_MGMT_CH
-            .send(crate::HostMgmtCmd::AddBond(bond))
-            .await;
-        if crate::HOST_MGMT_ADD_RESULT.wait().await.is_err() {
-            warn!("AddBond: failed to register bond in host DB");
-        }
-        if crate::storage::commit_settings().await.is_err() {
-            if !known {
-                let _ = self.settings.remove_bond(&bond.bd_addr).await;
-                crate::forget_tracker(bond.bd_addr).await;
+        let before = self.settings.get_bond(BdAddr::new(bond.bd_addr)).await;
+        // The central connects to the stored bond at once, so the host stack needs its key first.
+        register(bond).await;
+        if crate::store_tracker(self.settings, bond).await.is_err() {
+            match before {
+                Some(before) => register(before).await,
+                None => crate::forget_tracker(bond.bd_addr).await,
             }
             return Err(Error::Failed);
         }
@@ -335,7 +320,7 @@ impl Host {
             return Err(Error::InvalidArgument);
         }
         self.settings
-            .set_device_name(update.unit, &update.name.0)
+            .set_tracker_name(update.unit, &update.name.0)
             .await;
         crate::storage::commit_settings()
             .await
@@ -393,6 +378,16 @@ pub(crate) async fn ep0_task(host: Host) -> ! {
             &command.bytes,
         )
         .await;
+    }
+}
+
+/// Gives the host stack the key of `bond`.
+async fn register(bond: BondData) {
+    crate::HOST_MGMT_CH
+        .send(crate::HostMgmtCmd::AddBond(bond))
+        .await;
+    if crate::HOST_MGMT_ADD_RESULT.wait().await.is_err() {
+        warn!("Failed to register the bond of {:02x}", bond.bd_addr);
     }
 }
 

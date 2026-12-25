@@ -1,4 +1,4 @@
-//! Flash-backed settings (tracker bonds, accessory bonds and device names) stored with cfg-noodle.
+//! Flash-backed settings (tracker bond and name, and accessory bonds) stored with cfg-noodle.
 
 mod settings_region {
     unsafe extern "C" {
@@ -29,7 +29,6 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMu
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, WithTimeout};
-use odyssey_protocol::v1::MAX_DEVICES;
 pub(crate) use settings_region::get_settings_region;
 use static_cell::StaticCell;
 
@@ -113,20 +112,23 @@ static STORAGE_FLASH: StaticCell<Flash<SharedFlash, NoCache>> = StaticCell::new(
 /// One device's bond: address, LTK, IRK and security level.
 pub(crate) type BondData = odyssey_protocol::control::BondEntry;
 
-/// Bond slots for up to `MAX_DEVICES` devices.
-#[derive(Debug, Clone, Encode, Decode, CborLen)]
+/// Places for trackers in flash. Earlier firmware paired with up to three. The number stays,
+/// because a record with another one does not decode, and the dongle would forget its tracker.
+const STORED_TRACKERS: usize = 3;
+
+/// The paired tracker's bond, in the first place that is taken.
+#[derive(Debug, Clone, Default, Encode, Decode, CborLen)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cbor(map)]
-pub(crate) struct BondsSettings {
-    /// `None` marks a free slot.
+struct BondsSettings {
     #[n(0)]
-    pub slots: [Option<BondData>; MAX_DEVICES],
+    slots: [Option<BondData>; STORED_TRACKERS],
 }
 
-impl Default for BondsSettings {
-    fn default() -> Self {
+impl From<Option<BondData>> for BondsSettings {
+    fn from(tracker: Option<BondData>) -> Self {
         Self {
-            slots: [None; MAX_DEVICES],
+            slots: [tracker, None, None],
         }
     }
 }
@@ -145,6 +147,16 @@ pub(crate) struct DeviceNameEntry {
 }
 
 impl DeviceNameEntry {
+    fn new(bd_addr: [u8; 6], name: &heapless::String<32>) -> Self {
+        let mut name_bytes = [0; 32];
+        name_bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Self {
+            bd_addr,
+            name_bytes,
+            name_len: name.len() as u8,
+        }
+    }
+
     pub(crate) fn name(&self) -> heapless::String<32> {
         let len = self.name_len.min(32) as usize;
         let mut s = heapless::String::new();
@@ -157,19 +169,19 @@ impl DeviceNameEntry {
     }
 }
 
-/// Name slots for up to `MAX_DEVICES` devices.
-#[derive(Debug, Clone, Encode, Decode, CborLen)]
+/// The paired tracker's name, in the first place that is taken.
+#[derive(Debug, Clone, Default, Encode, Decode, CborLen)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cbor(map)]
-pub(crate) struct DeviceNamesSettings {
+struct DeviceNamesSettings {
     #[n(0)]
-    pub entries: [Option<DeviceNameEntry>; MAX_DEVICES],
+    entries: [Option<DeviceNameEntry>; STORED_TRACKERS],
 }
 
-impl Default for DeviceNamesSettings {
-    fn default() -> Self {
+impl From<Option<DeviceNameEntry>> for DeviceNamesSettings {
+    fn from(name: Option<DeviceNameEntry>) -> Self {
         Self {
-            entries: [None; MAX_DEVICES],
+            entries: [name, None, None],
         }
     }
 }
@@ -265,10 +277,9 @@ pub(crate) async fn commit_settings() -> Result<(), ()> {
 }
 
 pub(crate) struct Settings {
-    #[allow(dead_code)]
-    bonds: AsyncMutex<ThreadModeRawMutex, BondsSettings>,
+    tracker: AsyncMutex<ThreadModeRawMutex, Option<BondData>>,
+    tracker_name: AsyncMutex<ThreadModeRawMutex, Option<DeviceNameEntry>>,
     accessory_bonds: AsyncMutex<ThreadModeRawMutex, AccessoryBondsSettings>,
-    device_names: AsyncMutex<ThreadModeRawMutex, DeviceNamesSettings>,
 }
 
 impl Settings {
@@ -310,170 +321,77 @@ impl Settings {
         }
     }
 
-    #[allow(dead_code)]
-    async fn bonds_write(&self) {
-        let bonds = self.bonds.lock().await;
-        let mut h = NODE_BONDS.attach(&LIST).await.unwrap();
-        h.write(&*bonds).await.unwrap();
-        drop(bonds);
-        settings_flush_now();
+    /// The paired tracker's bond.
+    pub(crate) async fn tracker(&self) -> Option<BondData> {
+        *self.tracker.lock().await
     }
 
-    #[allow(dead_code)]
-    pub(crate) async fn bonds_clear(&self) {
-        let mut bonds = self.bonds.lock().await;
-        *bonds = BondsSettings::default();
-        drop(bonds);
-        self.bonds_write().await;
+    pub(crate) async fn bonded_address(&self) -> Option<[u8; 6]> {
+        self.tracker().await.map(|bond| bond.bd_addr)
     }
 
-    /// Replaces the bond for `bond.bd_addr` or takes a free slot, then queues a
-    /// flash write.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err` when every slot is taken by another device.
-    #[allow(dead_code)]
-    pub(crate) async fn add_bond(&self, bond: BondData) -> Result<(), ()> {
-        let mut bonds = self.bonds.lock().await;
-
-        for slot in bonds.slots.iter_mut() {
-            if let Some(existing) = slot {
-                if existing.bd_addr == bond.bd_addr {
-                    *existing = bond;
-                    info!("Updated bond for device {:02x}", bond.bd_addr);
-                    drop(bonds);
-                    self.bonds_write().await;
-                    return Ok(());
-                }
-            }
-        }
-
-        for slot in bonds.slots.iter_mut() {
-            if slot.is_none() {
-                *slot = Some(bond);
-                info!("Added bond for device {:02x}", bond.bd_addr);
-                drop(bonds);
-                self.bonds_write().await;
-                return Ok(());
-            }
-        }
-
-        defmt::warn!("No empty bond slot available");
-        Err(())
-    }
-
-    /// Frees the slot for `bd_addr` and queues a flash write.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err` when no bond for `bd_addr` exists.
-    #[allow(dead_code)]
-    pub(crate) async fn remove_bond(&self, bd_addr: &[u8; 6]) -> Result<(), ()> {
-        let mut bonds = self.bonds.lock().await;
-
-        for slot in bonds.slots.iter_mut() {
-            if let Some(bond) = slot {
-                if &bond.bd_addr == bd_addr {
-                    *slot = None;
-                    info!("Removed bond for device {:02x}", bd_addr);
-                    drop(bonds);
-                    self.bonds_write().await;
-                    return Ok(());
-                }
-            }
-        }
-
-        defmt::warn!("Bond for device {:02x} not found", bd_addr);
-        Err(())
-    }
-
-    #[allow(dead_code)]
+    /// The bond for `bd_addr`, if it is the paired tracker's.
     pub(crate) async fn get_bond(&self, bd_addr: BdAddr) -> Option<BondData> {
-        let bonds = self.bonds.lock().await;
-        for bond_opt in bonds.slots.iter() {
-            if let Some(bond) = bond_opt {
-                if bond.bd_addr == bd_addr.into_inner() {
-                    return Some(*bond);
-                }
-            }
+        self.tracker()
+            .await
+            .filter(|bond| bond.bd_addr == bd_addr.into_inner())
+    }
+
+    /// Writes `bond` to flash in place of the one before it, which it returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when the write fails. The bond before it stays.
+    pub(crate) async fn store_tracker(&self, bond: BondData) -> Result<Option<BondData>, ()> {
+        let mut saved = self.tracker.lock().await;
+        let mut node = NODE_BONDS.attach(&LIST).await.map_err(|_| ())?;
+        node.write(&Some(bond).into()).await.map_err(|_| ())?;
+        if commit_settings().await.is_ok() {
+            Ok(saved.replace(bond))
+        } else {
+            node.write(&(*saved).into()).await.map_err(|_| ())?;
+            settings_flush_now();
+            Err(())
         }
-        None
     }
 
-    #[allow(dead_code)]
-    pub(crate) async fn get_all_bonds(&self) -> BondsSettings {
-        let bonds = self.bonds.lock().await;
-        bonds.clone()
-    }
-
-    pub(crate) async fn bonded_addresses(&self) -> heapless::Vec<[u8; 6], MAX_DEVICES> {
-        let bonds = self.bonds.lock().await;
-        bonds.slots.iter().flatten().map(|b| b.bd_addr).collect()
-    }
-
-    async fn device_names_write(&self) {
-        let names = self.device_names.lock().await;
-        let mut h = NODE_DEVICE_NAMES.attach(&LIST).await.unwrap();
-        h.write(&*names).await.unwrap();
-        drop(names);
+    pub(crate) async fn clear_tracker(&self) {
+        let mut saved = self.tracker.lock().await;
+        *saved = None;
+        let mut node = NODE_BONDS.attach(&LIST).await.unwrap();
+        node.write(&BondsSettings::default()).await.unwrap();
         settings_flush_now();
     }
 
-    pub(crate) async fn set_device_name(&self, bd_addr: [u8; 6], name: &heapless::String<32>) {
-        let mut names = self.device_names.lock().await;
-        for entry in names.entries.iter_mut() {
-            if let Some(e) = entry {
-                if e.bd_addr == bd_addr {
-                    let bytes = name.as_bytes();
-                    let len = bytes.len().min(32) as u8;
-                    e.name_bytes[..len as usize].copy_from_slice(&bytes[..len as usize]);
-                    e.name_len = len;
-                    drop(names);
-                    self.device_names_write().await;
-                    return;
-                }
-            }
-        }
-        for entry in names.entries.iter_mut() {
-            if entry.is_none() {
-                let bytes = name.as_bytes();
-                let len = bytes.len().min(32) as u8;
-                let mut name_bytes = [0u8; 32];
-                name_bytes[..len as usize].copy_from_slice(&bytes[..len as usize]);
-                *entry = Some(DeviceNameEntry {
-                    bd_addr,
-                    name_bytes,
-                    name_len: len,
-                });
-                drop(names);
-                self.device_names_write().await;
-                return;
-            }
-        }
-        defmt::warn!("No empty device name slot for {:02x}", bd_addr);
+    async fn write_tracker_name(&self, name: Option<DeviceNameEntry>) {
+        let mut saved = self.tracker_name.lock().await;
+        *saved = name;
+        let mut node = NODE_DEVICE_NAMES.attach(&LIST).await.unwrap();
+        node.write(&name.into()).await.unwrap();
+        settings_flush_now();
     }
 
-    pub(crate) async fn get_device_name(&self, bd_addr: &[u8; 6]) -> heapless::String<32> {
-        let names = self.device_names.lock().await;
-        for entry in names.entries.iter() {
-            if let Some(e) = entry {
-                if &e.bd_addr == bd_addr {
-                    let name = e.name();
-                    defmt::info!("get_device_name {:02x} -> {:?}", bd_addr, name.as_str());
-                    return name;
-                }
-            }
-        }
-        defmt::info!("get_device_name {:02x} -> (not found in flash)", bd_addr);
-        heapless::String::new()
+    /// Stores the name of the paired tracker, `bd_addr`.
+    pub(crate) async fn set_tracker_name(&self, bd_addr: [u8; 6], name: &heapless::String<32>) {
+        self.write_tracker_name(Some(DeviceNameEntry::new(bd_addr, name)))
+            .await;
     }
 
-    pub(crate) async fn clear_device_names(&self) {
-        let mut names = self.device_names.lock().await;
-        *names = DeviceNamesSettings::default();
-        drop(names);
-        self.device_names_write().await;
+    pub(crate) async fn clear_tracker_name(&self) {
+        self.write_tracker_name(None).await;
+    }
+
+    /// The stored name of `bd_addr`, or empty if there is none.
+    pub(crate) async fn tracker_name(&self, bd_addr: &[u8; 6]) -> heapless::String<32> {
+        let name = self
+            .tracker_name
+            .lock()
+            .await
+            .filter(|entry| entry.bd_addr == *bd_addr)
+            .map(|entry| entry.name())
+            .unwrap_or_default();
+        defmt::info!("Stored name of {:02x}: {=str}", bd_addr, name.as_str());
+        name
     }
 }
 
@@ -520,18 +438,14 @@ pub(crate) async fn init_settings(
         h_accessory_bonds.unwrap(),
     );
 
-    let bonds_data = h_bonds.load();
-    let bond_count = bonds_data.slots.iter().filter(|b| b.is_some()).count();
-    info!("Loaded {} bonds from flash", bond_count);
-
-    let names_data = h_device_names.load();
-    let names_count = names_data.entries.iter().filter(|e| e.is_some()).count();
-    info!("Loaded {} device names from flash", names_count);
+    let tracker = h_bonds.load().slots.into_iter().flatten().next();
+    let tracker_name = h_device_names.load().entries.into_iter().flatten().next();
+    info!("Loaded a tracker bond from flash: {}", tracker.is_some());
 
     let settings = Settings {
-        bonds: AsyncMutex::new(bonds_data),
+        tracker: AsyncMutex::new(tracker),
+        tracker_name: AsyncMutex::new(tracker_name),
         accessory_bonds: AsyncMutex::new(h_accessory_bonds.load()),
-        device_names: AsyncMutex::new(names_data),
     };
 
     SETTINGS_CELL.init(settings)

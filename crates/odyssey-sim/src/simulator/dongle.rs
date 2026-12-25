@@ -130,8 +130,11 @@ impl Dongle {
         }
     }
 
-    pub(crate) fn has_room_for(&self, unit: Uuid) -> bool {
-        self.bonds.len() < MAX_DEVICES || self.bonds.contains_key(&unit)
+    /// Pairs with the unit of `entry` in place of the one before it.
+    pub(crate) fn store_bond(&mut self, entry: BondEntry) {
+        self.bonds.retain(|unit, _| *unit == entry.bd_addr);
+        self.bond_names.retain(|unit, _| *unit == entry.bd_addr);
+        self.bonds.insert(entry.bd_addr, entry);
     }
 
     fn devices(&self) -> List<[u8; 6], MAX_DEVICES> {
@@ -217,7 +220,7 @@ impl Dongle {
             DongleRequest::ListBonds => {
                 let mut bonds = List::default();
                 for uuid in self.bonds.keys() {
-                    // has_room_for keeps the store within MAX_DEVICES, so the push cannot overflow.
+                    // store_bond keeps one bond, so the push cannot overflow.
                     let _ = bonds.0.push(BondedDevice {
                         addr: *uuid,
                         name: self.bond_names.get(uuid).cloned().unwrap_or_default(),
@@ -232,13 +235,8 @@ impl Dongle {
                 Ok(DongleResponse::Ok)
             }
             DongleRequest::AddBond(record) => {
-                let entry = BondEntry::from(record);
-                if self.has_room_for(entry.bd_addr) {
-                    self.bonds.insert(entry.bd_addr, entry);
-                    Ok(DongleResponse::Ok)
-                } else {
-                    Err(Error::Failed)
-                }
+                self.store_bond(BondEntry::from(record));
+                Ok(DongleResponse::Ok)
             }
             DongleRequest::UpdateBondName(update) => {
                 if self.bonds.contains_key(&update.unit) {
