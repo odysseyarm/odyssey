@@ -782,7 +782,7 @@ async fn zero_scenarios() {
     assert_eq!(offset(&harness).await, None);
 
     // Saved: reset restores it after an unsaved zero.
-    odyssey_hub_common::config::device_offsets_save_async(&HashMap::from([(UUID, saved)]))
+    odyssey_hub_common::config::device_offset_save_async(UUID, Some(saved))
         .await
         .unwrap();
     harness
@@ -840,8 +840,19 @@ async fn zero_scenarios() {
     assert_eq!(offset(&harness).await, Some(unsaved));
     harness.context.device_offsets.lock().await.remove(&UUID);
 
+    // Saving a removed zero removes the saved one too.
+    harness.send(DeviceTaskMessage::SaveZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::SaveZeroResult(true)
+    ));
+    let disk = odyssey_hub_common::config::device_offsets_async()
+        .await
+        .into_value();
+    assert_eq!(disk, HashMap::new());
+
     let other = [42; 6];
-    odyssey_hub_common::config::device_offsets_save_async(&HashMap::from([(other, saved)]))
+    odyssey_hub_common::config::device_offset_save_async(other, Some(saved))
         .await
         .unwrap();
     harness
@@ -958,6 +969,7 @@ async fn zero_scenarios() {
         .await
         .into_value();
     assert_eq!(disk[&UUID].translation, Translation3::identity());
+    assert_eq!(disk[&other], saved, "the other tracker's zero wasn't saved");
 }
 
 fn stops_a_stream(action: StreamAction) -> bool {
