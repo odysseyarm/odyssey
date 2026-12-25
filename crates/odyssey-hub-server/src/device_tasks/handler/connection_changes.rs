@@ -392,6 +392,10 @@ impl DeviceHandler {
     /// Ends the handler unless BLE events can carry on without the cable.
     pub(super) async fn on_remove_control_device(&mut self) -> ControlFlow<()> {
         let uuid = self.device.uuid;
+        if self.control_over_radio() {
+            info!("RemoveControlDevice - {uuid:02x?} lost its USB link before");
+            return ControlFlow::Continue(());
+        }
         info!("RemoveControlDevice - removing USB control for {uuid:02x?}");
 
         self.connections.control_device = None;

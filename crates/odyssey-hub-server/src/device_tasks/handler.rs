@@ -229,6 +229,15 @@ impl DeviceHandler {
                         break;
                     }
                 }
+                () = closed(self.connections.control_device.as_ref()), if self.has_cable() => {
+                    // The scan tells only about a unit that is unplugged. This one is still
+                    // there, and the next scan opens a new link to it.
+                    warn!("The USB link to {:02x?} closed", self.device.uuid);
+                    let gone = DeviceTaskMessage::RemoveControlDevice;
+                    if self.on_control_message(gone).await.is_break() {
+                        break;
+                    }
+                }
                 image_event = images::next_image_event(&mut self.image_session),
                     if self.image_session.is_some() =>
                 {
@@ -547,6 +556,11 @@ impl DeviceHandler {
         self.connections.control_device.is_some() && self.device.transport == Transport::UsbMux
     }
 
+    /// The control device is a USB cable.
+    fn has_cable(&self) -> bool {
+        self.connections.control_device.is_some() && !self.control_over_radio()
+    }
+
     /// A link is attached whose sensor streams are not running and could be started.
     fn has_stopped_streams(&self) -> bool {
         if self.image_reboot_required {
@@ -591,6 +605,14 @@ impl DeviceHandler {
             .chain(self.connections.events_device.iter())
             .cloned()
             .collect()
+    }
+}
+
+/// Resolves once `link` closes.
+async fn closed(link: Option<&VmDevice>) {
+    match link {
+        Some(link) => link.closed().await,
+        None => std::future::pending().await,
     }
 }
 

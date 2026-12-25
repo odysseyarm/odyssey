@@ -231,6 +231,7 @@ struct FakeLink {
     /// Everything the host sent over this link, in order.
     sent: mpsc::UnboundedReceiver<Request>,
     to_host: mpsc::Sender<(Channel, Vec<u8>)>,
+    unit: tokio::task::JoinHandle<()>,
 }
 
 impl FakeLink {
@@ -269,7 +270,7 @@ impl FakeLink {
         let (to_host, incoming) = mpsc::channel::<(Channel, Vec<u8>)>(64);
         let (log, sent) = mpsc::unbounded_channel();
         let replies = to_host.clone();
-        tokio::spawn(async move {
+        let unit = tokio::spawn(async move {
             while let Some(transfer) = written.recv().await {
                 for item in Reader::<HostMsg>::new(Channel::Control, &transfer) {
                     let Item::Message(HostMsg::Request { id, body }) = item else {
@@ -286,7 +287,13 @@ impl FakeLink {
             device: VmDevice::from_hello_channels(hello, writer, incoming),
             sent,
             to_host,
+            unit,
         }
+    }
+
+    /// Closes the link the way a fault on the bus does.
+    fn fail(self) {
+        self.unit.abort();
     }
 
     /// A USB link whose cable was pulled after the probe: every send fails at once.
@@ -1164,6 +1171,69 @@ async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
         "a stop sent down the dropped link would reach the shared subscriptions"
     );
     harness.barrier().await;
+}
+
+/// The unit can still be plugged in, so no scan says that it is gone.
+#[tokio::test]
+async fn a_unit_whose_usb_link_fails_leaves_the_list() {
+    let usb = FakeLink::new();
+    let mut wired = device(true);
+    wired.transport = Transport::Usb;
+    wired.events_transport = EventsTransport::Wired;
+    wired.events_connected = true;
+    let link = Some(usb.device.clone());
+    let mut harness = start_handler_with_links(wired, None, link.clone(), link);
+    harness.barrier().await;
+
+    usb.fail();
+    assert!(matches!(
+        harness.next_message().await,
+        Message::Disconnect(_)
+    ));
+    harness.task.await.expect("the handler ends");
+}
+
+#[tokio::test]
+async fn a_unit_whose_usb_link_fails_goes_on_over_bluetooth() {
+    for radio_control in [false, true] {
+        let ble = FakeLink::new();
+        let usb = FakeLink::new();
+        let mut connected = device(radio_control);
+        connected.events_connected = true;
+        connected.auto_transport = true;
+        let mut harness = start_handler_with_links(
+            connected,
+            None,
+            radio_control.then(|| ble.device.clone()),
+            Some(ble.device.clone()),
+        );
+        let wired = Arc::clone(&harness.context.direct_usb_handler_uuids);
+        wired.lock().await.insert(UUID);
+        harness.plug_usb(&usb, TransportSelection::Automatic).await;
+        assert_eq!(harness.next_update().await.transport, Transport::Usb);
+
+        usb.fail();
+        let on_bluetooth = harness.next_update().await;
+        assert_eq!(on_bluetooth.transport, Transport::UsbMux);
+        assert_eq!(on_bluetooth.control, radio_control);
+        assert!(on_bluetooth.events_connected);
+        assert!(wired.lock().await.is_empty(), "the next scan may probe it");
+
+        // The cable is pulled later, and the scan says so.
+        harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+        let usb = FakeLink::new();
+        harness.plug_usb(&usb, TransportSelection::Automatic).await;
+        harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+        harness.barrier().await;
+        let mut last = None;
+        while let Ok(Message::UpdateDevice(device)) = harness.messages.try_recv() {
+            last = Some(device);
+        }
+        let last = last.expect("the cable came and went");
+        assert_eq!((last.control, last.events_connected), (radio_control, true));
+        ble.report_impact(7).await;
+        harness.expect_impact(7).await;
+    }
 }
 
 /// The computer's own Bluetooth carries control too, unlike a dongle.
