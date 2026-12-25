@@ -154,6 +154,7 @@ impl DeviceHandler {
         screen_groups
             .restore(
                 connections.events_device.as_ref(),
+                false,
                 &mut tracker,
                 &context.screen_groups,
             )

@@ -117,6 +117,9 @@ struct FakeUnit {
     presets: bool,
     /// The one exposure it doesn't take, and what it answers.
     refuses: Option<(u8, WireError)>,
+    /// The exposure and gain registers it still has from last time. Otherwise it was set to
+    /// 100 us at gain 5, which is a drifted setting.
+    kept: Option<(u8, u8)>,
 }
 
 /// What a fake unit answers a request: it takes writes, stream switches and OTA steps and
@@ -157,12 +160,16 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
         | Request::SetTrackingExposure(_)
         | Request::SetAutoExposure(_) => Ok(Response::Ok),
         Request::GetAutoExposure => Ok(Response::AutoExposure(true)),
-        // The unit was set to 100 us at gain 5, which is a drifted setting.
         Request::ReadRegister(register) => {
+            let (exposure, gain) = unit.kept.unwrap_or((0x81, 5));
             Ok(Response::Register(odyssey_protocol::ReadRegisterResponse {
                 bank: register.bank,
                 address: register.address,
-                data: if register.address == 0x67 { 0x81 } else { 5 },
+                data: if register.address == 0x67 {
+                    exposure
+                } else {
+                    gain
+                },
             }))
         }
         Request::GetTransportMode if unit.usb_mode => {

@@ -57,7 +57,12 @@ impl DeviceHandler {
             })
         })
         .await?;
-        self.held_exposure = Some(held);
+        // The last calibration may not have got the tracker's exposure back.
+        let before = self.screen_groups.before_calibration();
+        self.held_exposure = Some(HeldExposure {
+            before: before.unwrap_or(held.before),
+            ..held
+        });
         Ok(held.before)
     }
 
@@ -83,6 +88,8 @@ impl DeviceHandler {
             && matches!(result, Ok(()) | Err(ExposureError::Unconfirmed))
         {
             held.changed = true;
+            let before = held.before;
+            self.remember_before_calibration(Some(before)).await;
         }
         Ok(result?)
     }
@@ -107,7 +114,8 @@ impl DeviceHandler {
         };
         self.pause_sensor_streams(&links, "calibration exposure")
             .await;
-        if let Err(error) = send_exposure(link, request).await {
+        let restored = send_exposure(link, request).await;
+        if let Err(error) = restored {
             tracing::warn!(%error, "Could not restore the tracker's exposure");
         } else if held.auto
             && let Err(error) = link.request(Request::SetAutoExposure(true)).await
@@ -115,5 +123,8 @@ impl DeviceHandler {
             tracing::warn!(%error, "Could not turn auto exposure back on");
         }
         self.stream_timers.arm_resume();
+        if restored.is_ok() {
+            self.remember_before_calibration(None).await;
+        }
     }
 }

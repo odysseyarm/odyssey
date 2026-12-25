@@ -116,6 +116,7 @@ impl DeviceHandler {
             self.screen_groups
                 .restore(
                     Some(&events_device),
+                    self.held_exposure.is_some(),
                     &mut self.tracker,
                     &self.context.screen_groups,
                 )
@@ -225,6 +226,7 @@ impl DeviceHandler {
                             self.screen_groups
                                 .restore(
                                     Some(&control_device),
+                                    self.held_exposure.is_some(),
                                     &mut self.tracker,
                                     &self.context.screen_groups,
                                 )
@@ -283,7 +285,12 @@ impl DeviceHandler {
             SensorStreams::stopped()
         } else {
             self.screen_groups
-                .restore(Some(usb), &mut self.tracker, &self.context.screen_groups)
+                .restore(
+                    Some(usb),
+                    self.held_exposure.is_some(),
+                    &mut self.tracker,
+                    &self.context.screen_groups,
+                )
                 .await;
             SensorStreams::start(usb, uuid).await
         };
