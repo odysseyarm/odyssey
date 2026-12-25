@@ -11,6 +11,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - On Windows, `client_connect` fails after a few seconds when Odyssey Desktop is running but frozen. Before, it could wait forever.
 - The C and C++ samples build again. The C sample used names from before the first release, and both looked for the library in the wrong folder. They now use the installed SDK, like your own project does.
 - After you install the SDK with CMake, `find_package` always links the kind of library you installed, shared or static. Before, it followed `BUILD_SHARED_LIBS` in your project, and the build failed with a missing `libohc` file when that didn't match.
+- On Linux, an app that links the shared library starts on other computers. Before, CMake wrote the full path of `libohc` on your computer into the app.
 
 ## 0.1.3 - 2026-12-22
 

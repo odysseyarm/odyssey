@@ -422,6 +422,12 @@ let
             done
           done
         done
+
+        # An app ships the shared library with it, so the app must find it in another folder.
+        mkdir shipped
+        cp c-ON-ON/odyssey-hub-client installed-ON/lib/libohc__linux_x64.so shipped/
+        mv installed-ON moved
+        LD_LIBRARY_PATH=$PWD/shipped timeout 60 shipped/odyssey-hub-client
         touch $out
       '';
 

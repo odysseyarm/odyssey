@@ -78,7 +78,12 @@ if(OHC_LINK_SHARED)
     elseif(APPLE)
         set_target_properties(ohc PROPERTIES IMPORTED_LOCATION "${OHC_LIB_DIR}/libohc${OHC_LIB_SUFFIX}.dylib")
     else()
-        set_target_properties(ohc PROPERTIES IMPORTED_LOCATION "${OHC_LIB_DIR}/libohc${OHC_LIB_SUFFIX}.so")
+        # Rust gives the library no SONAME. Without IMPORTED_NO_SONAME the linker writes this
+        # full path into the executable, which then starts only where that path exists.
+        set_target_properties(ohc PROPERTIES
+            IMPORTED_LOCATION "${OHC_LIB_DIR}/libohc${OHC_LIB_SUFFIX}.so"
+            IMPORTED_NO_SONAME TRUE
+        )
     endif()
 else()
     add_library(ohc STATIC IMPORTED GLOBAL)
