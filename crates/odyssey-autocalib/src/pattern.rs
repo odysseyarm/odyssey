@@ -5,6 +5,9 @@
 //! normal. The anchors break the four-fold rotational ambiguity of the grid and
 //! make the corner correspondences unique, so detection needs no pattern
 //! dictionary: blobs, anchors, a seed homography, then RANSAC refinement.
+//!
+//! [`Pattern::with_code`] leaves room for a QR code over the middle dots, so a phone can
+//! scan the code and find the screen in the same picture.
 
 use image::RgbImage;
 use nalgebra::{Matrix3, Point2};
@@ -19,8 +22,8 @@ mod grid;
 
 use bias::{Debiased, remove_center_bias};
 pub use bias::{center_bias, corrected_centers};
-pub(crate) use blobs::components;
-use blobs::{Blob, find_blobs};
+use blobs::{Blob, dot_window_half, recenter};
+pub(crate) use blobs::{components, find_blobs};
 pub use edges::{EdgeCheck, SideSet, check_edges};
 use grid::{Matcher, PointIndex, find_seed, refine};
 
@@ -51,6 +54,13 @@ const BRACKET_THICKNESS_H: f64 = 0.015;
 /// Length of the corner brackets' arms as a fraction of the screen height.
 const BRACKET_LENGTH_H: f64 = 0.05;
 
+/// Side of the square kept free for a QR code, quiet zone included, as a fraction of the
+/// screen's shorter side.
+const CODE_SIDE: f64 = 0.5;
+/// Smallest gap between the code's square and a dot that is still shown, as a fraction of the
+/// screen height.
+const CODE_CLEARANCE_H: f64 = 0.02;
+
 /// Weights of red, green and blue in the brightness of a pixel, out of 256.
 const LUMA_WEIGHTS: [u32; 3] = [77, 150, 29];
 
@@ -70,13 +80,23 @@ const RANSAC_ITERATIONS: usize = 200;
 /// Fixed seed, so a given image always gives the same detection.
 const RANSAC_SEED: u64 = 0x5EED;
 
-/// A filled rectangle of the pattern's border frame. See [`Pattern::frame_rects`].
+/// A rectangle in the pattern's own units, screen heights from the top left corner. See
+/// [`Pattern::frame_rects`] and [`Pattern::code_rect`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameRect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+impl FrameRect {
+    /// Distance from `(x, y)` to the nearest point of the rectangle, zero inside it.
+    fn distance(&self, x: f64, y: f64) -> f64 {
+        let dx = x - x.clamp(self.x, self.x + self.width);
+        let dy = y - y.clamp(self.y, self.y + self.height);
+        dx.hypot(dy)
+    }
 }
 
 /// One dot of the pattern.
@@ -90,6 +110,8 @@ pub struct Dot {
     /// aspect ratio.
     pub radius_h: f64,
     pub anchor: bool,
+    /// The QR code takes the dot's place, so the dot is not drawn.
+    pub covered: bool,
 }
 
 impl Dot {
@@ -107,6 +129,7 @@ pub struct Pattern {
     cols: usize,
     rows: usize,
     dots: Vec<Dot>,
+    code: Option<FrameRect>,
 }
 
 impl Pattern {
@@ -144,6 +167,7 @@ impl Pattern {
                         DOT_RADIUS_H
                     },
                     anchor,
+                    covered: false,
                 });
             }
         }
@@ -152,7 +176,28 @@ impl Pattern {
             cols,
             rows,
             dots,
+            code: None,
         }
+    }
+
+    /// Like [`Pattern::new`] with a square for a QR code in the middle. The dots it touches
+    /// are marked [`Dot::covered`].
+    pub fn with_code(aspect: f64) -> Self {
+        let mut pattern = Self::new(aspect);
+        let aspect = pattern.aspect;
+        let side = CODE_SIDE * aspect.min(1.0);
+        let code = FrameRect {
+            x: (aspect - side) / 2.0,
+            y: (1.0 - side) / 2.0,
+            width: side,
+            height: side,
+        };
+        for dot in &mut pattern.dots {
+            let gap = code.distance(dot.u * aspect, dot.v) - dot.radius_h;
+            dot.covered = gap < CODE_CLEARANCE_H;
+        }
+        pattern.code = Some(code);
+        pattern
     }
 
     /// Like [`Pattern::new`] with every dot radius multiplied by `scale`,
@@ -221,14 +266,24 @@ impl Pattern {
         rects
     }
 
+    /// Where the QR code goes, its quiet zone included, or `None` for a pattern without one.
+    pub fn code_rect(&self) -> Option<FrameRect> {
+        self.code
+    }
+
     /// Grid size as `(columns, rows)`.
     pub fn grid(&self) -> (usize, usize) {
         (self.cols, self.rows)
     }
 
-    /// Dots in row-major order, top row first.
+    /// Dots in row-major order, top row first, including those marked [`Dot::covered`].
     pub fn dots(&self) -> &[Dot] {
         &self.dots
+    }
+
+    /// How many dots the screen shows.
+    pub fn shown_dots(&self) -> usize {
+        self.dots.iter().filter(|dot| !dot.covered).count()
     }
 
     fn index(&self, col: usize, row: usize) -> usize {
@@ -365,7 +420,7 @@ pub fn detect(
     image: &RgbImage,
     intrinsics: &Intrinsics,
 ) -> Result<Detection, DetectFailure> {
-    let blobs = find_blobs(image, intrinsics);
+    let mut blobs = find_blobs(image, intrinsics, dot_window_half(image.height()));
     let blob_count = blobs.len();
     if blob_count < MIN_DOTS {
         return Err(DetectFailure::NoDots { blobs: blob_count });
@@ -380,6 +435,11 @@ pub fn detect(
     };
     let seed = find_seed(&matcher).ok_or(no_grid)?;
     let (h, matches) = refine(&matcher, seed).ok_or(no_grid)?;
+    if pattern.code.is_some() {
+        for m in &matches {
+            recenter(image, intrinsics, &mut blobs[m.blob]);
+        }
+    }
     let threshold = inlier_threshold(pattern, &h);
     let Debiased {
         h,
@@ -435,7 +495,7 @@ fn detection_quality(
         .sum();
     DetectionQuality {
         matched: correspondences.len(),
-        expected: pattern.dots.len(),
+        expected: pattern.shown_dots(),
         rms_px: (squared_error / correspondences.len() as f64).sqrt(),
         spacing_px: median_spacing(pattern, h).unwrap_or(0.0),
         blobs: blob_count,

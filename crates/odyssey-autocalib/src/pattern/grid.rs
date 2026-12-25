@@ -42,6 +42,10 @@ const ANCHOR_NEIGHBORS_COMPARED: usize = 8;
 /// of about 3. Perspective and thresholding blur it.
 const ANCHOR_AREA_RATIO: std::ops::RangeInclusive<f64> = 1.9..=5.0;
 
+/// How far from an anchor its next dots may be, in anchor radii. Seen straight on they are 2.9
+/// radii away. A slanted view stretches one direction.
+const CORNER_DOT_REACH: f64 = 6.0;
+
 /// A candidate corner triple must have its across-to-down length ratio within this factor of
 /// the grid's. Foreshortening at steep viewing angles squeezes one side of the grid, so this
 /// only rejects triples that cannot be corners.
@@ -140,6 +144,9 @@ impl Matcher<'_> {
         let (mut tried, mut hit) = (0usize, 0usize);
         for r in (0..p.rows).step_by(PLAUSIBLE_STRIDE) {
             for c in (0..p.cols).step_by(PLAUSIBLE_STRIDE) {
+                if p.dot_at(c, r).covered {
+                    continue;
+                }
                 // The last row and column have no successor, so use the predecessor.
                 let c_next = if c + 1 < p.cols { c + 1 } else { c - 1 };
                 let r_next = if r + 1 < p.rows { r + 1 } else { r - 1 };
@@ -220,6 +227,9 @@ impl Matcher<'_> {
         for r in 0..p.rows {
             for c in 0..p.cols {
                 let i = p.index(c, r);
+                if p.dots[i].covered {
+                    continue;
+                }
                 let radius = gate * self.neighbor_spacing(&predicted, c, r);
                 if let Some((blob, d)) = self
                     .index
@@ -284,17 +294,42 @@ impl Matcher<'_> {
     }
 }
 
-/// Blobs whose area clearly exceeds that of their nearest neighbors. Comparing
-/// against neighbors instead of the global median keeps perspective, which
-/// shrinks far dots, from promoting near dots to anchors.
+/// Whether two smaller spots lie beside `blob` in clearly different directions, as the next
+/// dots along both edges do at a corner of the grid. `near` holds the distance, direction and
+/// area of the blobs around it.
+fn has_corner_dots(blob: &Blob, near: &[(f64, Vector2<f64>, f64)]) -> bool {
+    let reach = CORNER_DOT_REACH * (blob.area / std::f64::consts::PI).sqrt();
+    let beside: Vec<&Vector2<f64>> = near
+        .iter()
+        .take_while(|(distance, ..)| *distance <= reach)
+        .filter(|(.., area)| ANCHOR_AREA_RATIO.contains(&(blob.area / area)))
+        .map(|(_, offset, _)| offset)
+        .collect();
+    beside.iter().enumerate().any(|(i, a)| {
+        beside[..i]
+            .iter()
+            .any(|b| a.dot(b).abs() < MIN_ALONG_COS * a.norm() * b.norm())
+    })
+}
+
+/// Blobs with smaller dots beside them, as at a corner of the grid, and blobs whose area clearly
+/// exceeds that of their nearest neighbors. Comparing against neighbors instead of the global
+/// median keeps perspective, which shrinks far dots, from promoting near dots to anchors.
+///
+/// Those with dots beside them come first, whatever else is near: specks on a noisy wall are
+/// often closer than the next dots. Among them the big ones come first, because specks also have
+/// smaller specks beside them.
 fn anchor_candidates(blobs: &[Blob]) -> Vec<usize> {
     let mut scored = Vec::new();
     for (i, b) in blobs.iter().enumerate() {
-        let mut near: Vec<(f64, f64)> = blobs
+        let mut near: Vec<(f64, Vector2<f64>, f64)> = blobs
             .iter()
             .enumerate()
             .filter(|(j, _)| *j != i)
-            .map(|(_, o)| ((o.undistorted - b.undistorted).norm(), o.area))
+            .map(|(_, o)| {
+                let offset = o.undistorted - b.undistorted;
+                (offset.norm(), offset, o.area)
+            })
             .collect();
         if near.len() < MIN_ANCHOR_NEIGHBORS {
             continue;
@@ -303,19 +338,21 @@ fn anchor_candidates(blobs: &[Blob]) -> Vec<usize> {
         let mut areas: Vec<f64> = near
             .iter()
             .take(ANCHOR_NEIGHBORS_COMPARED)
-            .map(|n| n.1)
+            .map(|n| n.2)
             .collect();
         areas.sort_by(f64::total_cmp);
         let ratio = b.area / areas[areas.len() / 2];
-        if ANCHOR_AREA_RATIO.contains(&ratio) {
-            scored.push((ratio, i));
+        if has_corner_dots(b, &near) {
+            scored.push((true, b.area, i));
+        } else if ANCHOR_AREA_RATIO.contains(&ratio) {
+            scored.push((false, ratio, i));
         }
     }
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
     scored
         .into_iter()
         .take(MAX_ANCHOR_CANDIDATES)
-        .map(|s| s.1)
+        .map(|s| s.2)
         .collect()
 }
 
@@ -365,7 +402,7 @@ impl SeedSearch<'_, '_> {
     fn try_fourth_corners(&mut self, used: [usize; 3], [a, b, c]: [Point2<f64>; 3]) -> bool {
         let matcher = self.matcher;
         let pattern = matcher.pattern;
-        let total = pattern.dots.len();
+        let total = pattern.shown_dots();
         for (index, blob) in matcher.blobs.iter().enumerate() {
             if used.contains(&index) {
                 continue;
@@ -438,7 +475,7 @@ pub(super) fn find_seed(matcher: &Matcher<'_>) -> Option<Matrix3<f64>> {
     }
 
     let (score, h) = search.best?;
-    let min_score = (MIN_MATCH_SHARE * pattern.dots.len() as f64).max(MIN_DOTS as f64);
+    let min_score = (MIN_MATCH_SHARE * pattern.shown_dots() as f64).max(MIN_DOTS as f64);
     if score < min_score {
         return None;
     }
@@ -475,7 +512,7 @@ pub(super) fn refine(
             break;
         }
     }
-    let min_matches = (MIN_MATCH_SHARE * pattern.dots.len() as f64) as usize;
+    let min_matches = (MIN_MATCH_SHARE * pattern.shown_dots() as f64) as usize;
     if matches.len() < min_matches || matches.len() < MIN_DOTS {
         return None;
     }
