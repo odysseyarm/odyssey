@@ -485,7 +485,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport or request errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        self.core.pairing.begin();
+        self.core.pairing.begin(timeout_ms);
         self.request_ok(
             DongleRequest::StartPairing(PairingStart { timeout_ms }),
             REPLY_TIMEOUT,
@@ -508,7 +508,8 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns [`Error::PairingReplaced`] when pairing is started again, [`Error::Timeout`]
-    /// after two minutes and [`Error::Closed`] when the link closes.
+    /// when the dongle reports nothing long after the pairing time, and [`Error::Closed`]
+    /// when the link closes.
     pub async fn wait_pairing_event(&self) -> Result<PairingEvent> {
         Ok(match self.core.pairing.outcome().await? {
             Ok(device) => PairingEvent::Result(device),
@@ -1043,6 +1044,26 @@ mod tests {
             device.wait_pairing_event().await,
             Ok(PairingEvent::Result(_))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_pairing_wait_covers_a_tracker_found_at_the_last_moment() {
+        const TIMEOUT_MS: u32 = 300_000;
+        let (device, mut dongle) = dongle().await;
+        let starting = tokio::spawn({
+            let device = device.clone();
+            async move { device.start_pairing(TIMEOUT_MS).await }
+        });
+        let (id, _) = dongle.request().await;
+        dongle.ok(id).await;
+        starting.await.unwrap().unwrap();
+
+        let waiting = wait_for_pairing(&device);
+        let bonding = Duration::from_secs(20);
+        tokio::time::sleep(Duration::from_millis(TIMEOUT_MS.into()) + bonding).await;
+        assert!(!waiting.is_finished(), "the tracker can still bond");
+        let ended = tokio::time::timeout(Duration::from_secs(15), waiting).await;
+        assert!(matches!(ended, Ok(Ok(Err(Error::Timeout(_))))), "{ended:?}");
     }
 
     #[tokio::test(start_paused = true)]

@@ -128,7 +128,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        self.core.pairing.begin();
+        self.core.pairing.begin(timeout_ms);
         self.core
             .request_ok_within(
                 Request::StartPairing(PairingStart { timeout_ms }),
@@ -141,8 +141,8 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns [`Error::Pairing`] when pairing ended without a bond,
-    /// [`Error::PairingReplaced`] when it is started again, [`Error::Timeout`] after two
-    /// minutes, or [`Error::Closed`].
+    /// [`Error::PairingReplaced`] when it is started again, [`Error::Timeout`] when the unit
+    /// reports nothing long after the pairing time, or [`Error::Closed`].
     pub async fn wait_pairing_event(&self) -> Result<BondedDevice> {
         self.core.pairing.outcome().await?.map_err(Error::Pairing)
     }

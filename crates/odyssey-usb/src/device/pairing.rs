@@ -9,12 +9,14 @@ use std::time::Duration;
 use odyssey_protocol::v1::{BondedDevice, PairingError, PairingResult};
 use parking_lot::Mutex;
 use tokio::sync::watch;
+use tokio::time::Instant;
 use tracing::debug;
 
 use crate::{Error, Result};
 
-/// Longest a pairing session can run before the peer reports a timeout.
-const PAIRING_EVENT_TIMEOUT: Duration = Duration::from_secs(120);
+/// How much longer than the requested time an outcome can take. A dongle that finds a tracker at
+/// the last moment then has 10 seconds to connect and 10 to bond.
+const OUTCOME_MARGIN: Duration = Duration::from_secs(30);
 /// How long a peer that acknowledged a cancel has to report the end of its attempt. The report
 /// follows the acknowledgement at once, but a dongle can skip it: one that has found a tracker
 /// and not bonded with it yet no longer counts as pairing.
@@ -30,12 +32,24 @@ enum End {
     LinkClosed,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Attempt {
     end: watch::Sender<Option<End>>,
+    /// How long the outcome can take, and when that time is over.
+    limit: Duration,
+    deadline: Instant,
 }
 
 impl Attempt {
+    fn new(timeout: Duration) -> Self {
+        let limit = timeout + OUTCOME_MARGIN;
+        Self {
+            end: watch::Sender::default(),
+            limit,
+            deadline: Instant::now() + limit,
+        }
+    }
+
     /// Ends the attempt. Returns false if it had ended before, which keeps its first end.
     fn finish(&self, end: End) -> bool {
         self.end.send_if_modified(|current| {
@@ -65,11 +79,13 @@ pub(super) struct Pairing {
 }
 
 impl Pairing {
-    /// Begins an attempt. Whoever waits for the previous one gets [`Error::PairingReplaced`].
+    /// Begins an attempt that the peer gives up after `timeout_ms`. Whoever waits for the
+    /// previous one gets [`Error::PairingReplaced`].
     ///
     /// Call it before asking the peer to pair, whose report can follow its answer at once.
-    pub(super) fn begin(&self) {
-        let previous = self.current.lock().replace(Arc::default());
+    pub(super) fn begin(&self, timeout_ms: u32) {
+        let attempt = Attempt::new(Duration::from_millis(timeout_ms.into()));
+        let previous = self.current.lock().replace(Arc::new(attempt));
         if let Some(previous) = previous {
             previous.finish(End::Replaced);
         }
@@ -90,9 +106,9 @@ impl Pairing {
         let attempt = self
             .current()
             .ok_or(Error::InvalidArgument("pairing was not started"))?;
-        let end = tokio::time::timeout(PAIRING_EVENT_TIMEOUT, attempt.ended())
+        let end = tokio::time::timeout_at(attempt.deadline, attempt.ended())
             .await
-            .map_err(|_elapsed| Error::Timeout(PAIRING_EVENT_TIMEOUT))?;
+            .map_err(|_elapsed| Error::Timeout(attempt.limit))?;
         match end {
             End::Reported(outcome) => Ok(outcome),
             End::Replaced => Err(Error::PairingReplaced),
