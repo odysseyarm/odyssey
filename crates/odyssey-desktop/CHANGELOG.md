@@ -125,3 +125,6 @@ This file records user-visible changes in each release. The format follows [Keep
 - On Linux computers with two Bluetooth adapters, accessories no longer disconnect every few seconds. Odyssey uses the first adapter that is on, unless you choose one. A tracker's list of paired computers shows **This computer** for either adapter.
 - On Linux computers where the Bluetooth service isn't running, Odyssey no longer opens a new system bus connection every two seconds. After some minutes, that could keep your other programs from connecting to the system bus.
 - Pairing, resetting or updating a marker board no longer fails with "Accessory operation already in progress" while Odyssey checks its version.
+- A brief fault on the USB connection no longer disconnects a tracker or dongle.
+- After **Cancel**, you can pair again right away. With some dongles, pairing then did nothing for up to two minutes.
+- A tracker found at the very end of the pairing time no longer shows as timed out while it still pairs.
