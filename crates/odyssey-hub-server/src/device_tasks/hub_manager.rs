@@ -321,7 +321,7 @@ impl HubManager {
     }
 
     /// Reports the outcome of a pairing attempt as a `DonglePairingResult` event once the
-    /// dongle settles it.
+    /// dongle settles it. An attempt that a newer one replaces reports nothing.
     ///
     /// Detached on purpose: it only waits for one answer from the dongle and broadcasts it,
     /// and it ends on its own when the hub disconnects.
@@ -338,6 +338,8 @@ impl HubManager {
                 Ok(PairingEvent::Failed(error)) => {
                     (false, [0; 6], String::new(), pairing_failure(error))
                 }
+                // The newer attempt has a watcher of its own.
+                Err(odyssey_usb::Error::PairingReplaced) => return,
                 Err(e) => (false, [0; 6], String::new(), e.to_string()),
             };
             if success && !paired_name.is_empty() {

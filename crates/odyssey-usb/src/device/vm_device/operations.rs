@@ -15,8 +15,6 @@ use crate::device::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
 use crate::device::general_settings::GeneralSettings;
 use crate::{Error, Result};
 
-/// Longest a pairing session can run before the device reports a timeout.
-const PAIRING_EVENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long to wait for the reply to a rename, which writes flash.
 const SET_NAME_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -122,15 +120,15 @@ impl VmDevice {
             .await
     }
 
-    /// Starts pairing mode. The outcome follows; read it with [`Self::wait_pairing_event`].
+    /// Starts pairing mode. A running attempt ends for its waiters, and the unit starts its
+    /// timeout over.
+    ///
+    /// The outcome follows; read it with [`Self::wait_pairing_event`].
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        // Results of an earlier session are stale.
-        let mut events = self.core.pairing.lock().await;
-        while events.try_recv().is_ok() {}
-        drop(events);
+        self.core.pairing.begin();
         self.core
             .request_ok_within(
                 Request::StartPairing(PairingStart { timeout_ms }),
@@ -142,25 +140,23 @@ impl VmDevice {
     /// Waits for the outcome of the pairing started with [`Self::start_pairing`].
     ///
     /// # Errors
-    /// Returns [`Error::Pairing`] when pairing ended without a bond, [`Error::Timeout`] after
-    /// two minutes, or [`Error::Closed`].
+    /// Returns [`Error::Pairing`] when pairing ended without a bond,
+    /// [`Error::PairingReplaced`] when it is started again, [`Error::Timeout`] after two
+    /// minutes, or [`Error::Closed`].
     pub async fn wait_pairing_event(&self) -> Result<BondedDevice> {
-        let mut events = self.core.pairing.lock().await;
-        let event = tokio::time::timeout(PAIRING_EVENT_TIMEOUT, events.recv())
-            .await
-            .map_err(|_elapsed| Error::Timeout(PAIRING_EVENT_TIMEOUT))?
-            .ok_or(Error::Closed)?;
-        event.result.map_err(Error::Pairing)
+        self.core.pairing.outcome().await?.map_err(Error::Pairing)
     }
 
-    /// Cancels device pairing.
+    /// Cancels device pairing, which ends the running attempt.
     ///
     /// # Errors
     /// Returns transport or request errors.
     pub async fn cancel_pairing(&self) -> Result<()> {
         self.core
             .request_ok_within(Request::CancelPairing, REPLY_TIMEOUT)
-            .await
+            .await?;
+        self.core.pairing.stopped().await;
+        Ok(())
     }
 
     /// Clears every stored device bond.

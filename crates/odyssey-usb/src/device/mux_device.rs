@@ -16,11 +16,12 @@ use odyssey_protocol::v1::{
 use odyssey_protocol::{DeviceName, List};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::{CancellationToken, DropGuard};
-use tracing::{debug, trace, warn};
+use tracing::{debug, trace};
 
 use super::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
 use super::mux_accessory::AccessoryDispatcher;
 use super::mux_transport::{MuxTransport, UnitRoutes, lock_routes};
+use super::pairing::Pairing;
 use super::request_table::RequestTable;
 use super::session::{InterfaceGeneration, Session, interface_generation, judge};
 use super::transport::{Incoming, Interest, TransferTx, Transport, encode, messages};
@@ -33,12 +34,8 @@ const REQUEST_DEVICES_ATTEMPTS: usize = 3;
 const REQUEST_DEVICES_BACKOFF: Duration = Duration::from_millis(200);
 /// How long `request_devices` waits for one answer.
 const DEVICES_TIMEOUT: Duration = Duration::from_secs(1);
-/// Longest a pairing session can run before the dongle reports a timeout.
-const PAIRING_EVENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Upper bound on one request/response round trip.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// Pairing results queued for their waiter.
-const EVENT_BUFFER: usize = 4;
 /// Device-list changes queued for their waiter.
 const CHANGES_BUFFER: usize = 16;
 const MAX_RELAY_DEPTH: usize = 4;
@@ -57,7 +54,7 @@ struct MuxCore {
     routes: Arc<UnitRoutes>,
     accessories: Arc<AccessoryDispatcher>,
     changes: tokio::sync::Mutex<mpsc::Receiver<DeviceSnapshot>>,
-    pairing: tokio::sync::Mutex<mpsc::Receiver<odyssey_protocol::v1::PairingResult>>,
+    pairing: Arc<Pairing>,
     hello: OnceLock<Hello>,
     cancel: CancellationToken,
     ancestors: Ancestors,
@@ -223,7 +220,7 @@ impl MuxDevice {
         let routes = Arc::new(UnitRoutes::default());
         let accessories = AccessoryDispatcher::new(cancel.clone());
         let (changes_tx, changes) = mpsc::channel(CHANGES_BUFFER);
-        let (pairing_tx, pairing) = mpsc::channel(EVENT_BUFFER);
+        let pairing = Arc::new(Pairing::default());
         let core = Arc::new(MuxCore {
             requests: Arc::clone(&requests),
             request_tx: TransferTx {
@@ -238,7 +235,7 @@ impl MuxDevice {
             routes: Arc::clone(&routes),
             accessories: Arc::clone(&accessories),
             changes: tokio::sync::Mutex::new(changes),
-            pairing: tokio::sync::Mutex::new(pairing),
+            pairing: Arc::clone(&pairing),
             hello: OnceLock::new(),
             cancel: cancel.clone(),
             ancestors,
@@ -249,7 +246,7 @@ impl MuxDevice {
             routes,
             accessories,
             changes_tx,
-            pairing_tx,
+            pairing,
             cancel.clone(),
         ));
         let device = Self {
@@ -480,15 +477,15 @@ impl MuxDevice {
         self.core.accessories.subscribe()
     }
 
-    /// Starts pairing mode on the dongle for `timeout_ms` milliseconds.
+    /// Starts pairing mode on the dongle for `timeout_ms` milliseconds. A running attempt ends
+    /// for its waiters, and the dongle starts over.
+    ///
+    /// The outcome follows; read it with [`Self::wait_pairing_event`].
     ///
     /// # Errors
     /// Returns transport or request errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        // Results of an earlier session are stale.
-        let mut pairing = self.core.pairing.lock().await;
-        while pairing.try_recv().is_ok() {}
-        drop(pairing);
+        self.core.pairing.begin();
         self.request_ok(
             DongleRequest::StartPairing(PairingStart { timeout_ms }),
             REPLY_TIMEOUT,
@@ -496,38 +493,38 @@ impl MuxDevice {
         .await
     }
 
-    /// Cancels dongle pairing mode.
+    /// Cancels dongle pairing mode, which ends the running attempt.
     ///
     /// # Errors
     /// Returns transport or request errors.
     pub async fn cancel_pairing(&self) -> Result<()> {
         self.request_ok(DongleRequest::CancelPairing, REPLY_TIMEOUT)
-            .await
+            .await?;
+        self.core.pairing.stopped().await;
+        Ok(())
     }
 
-    /// Waits for a pairing event from the dongle.
+    /// Waits for the outcome of the pairing started with [`Self::start_pairing`].
     ///
     /// # Errors
-    /// Returns [`Error::Timeout`] after two minutes and [`Error::Closed`] when the link closes.
+    /// Returns [`Error::PairingReplaced`] when pairing is started again, [`Error::Timeout`]
+    /// after two minutes and [`Error::Closed`] when the link closes.
     pub async fn wait_pairing_event(&self) -> Result<PairingEvent> {
-        let mut pairing = self.core.pairing.lock().await;
-        let event = tokio::time::timeout(PAIRING_EVENT_TIMEOUT, pairing.recv())
-            .await
-            .map_err(|_elapsed| Error::Timeout(PAIRING_EVENT_TIMEOUT))?
-            .ok_or(Error::Closed)?;
-        Ok(match event.result {
+        Ok(match self.core.pairing.outcome().await? {
             Ok(device) => PairingEvent::Result(device),
             Err(error) => PairingEvent::Failed(error),
         })
     }
 
-    /// Clears stored dongle bonds.
+    /// Clears stored dongle bonds. The dongle also stops pairing.
     ///
     /// # Errors
     /// Returns transport or request errors.
     pub async fn clear_bonds(&self) -> Result<()> {
         self.request_ok(DongleRequest::ClearBonds, FLASH_WRITE_REPLY_TIMEOUT)
-            .await
+            .await?;
+        self.core.pairing.stopped().await;
+        Ok(())
     }
 
     /// Lists stored dongle bonds.
@@ -573,7 +570,7 @@ async fn dispatch(
     routes: Arc<UnitRoutes>,
     accessories: Arc<AccessoryDispatcher>,
     changes: mpsc::Sender<DeviceSnapshot>,
-    pairing: mpsc::Sender<odyssey_protocol::v1::PairingResult>,
+    pairing: Arc<Pairing>,
     cancel: CancellationToken,
 ) {
     'link: loop {
@@ -604,11 +601,7 @@ async fn dispatch(
                         _ = changes.send(devices.0) => {}
                     }
                 }
-                DongleToHost::PairingResult(result) => {
-                    if pairing.try_send(result).is_err() {
-                        warn!("mux: pairing result dropped, nobody is waiting for it");
-                    }
-                }
+                DongleToHost::PairingResult(result) => pairing.report(result),
                 DongleToHost::AccessoryCompletion(completion) => accessories.complete(completion),
                 DongleToHost::AccessoryEvent(event) => accessories.event(event),
                 DongleToHost::Relay {
@@ -636,6 +629,7 @@ async fn dispatch(
     }
     cancel.cancel();
     requests.close();
+    pairing.close();
     accessories.close();
     for (_, route) in lock_routes(&routes).drain() {
         route.cancel.cancel();
@@ -936,38 +930,130 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn pairing_results_queue_until_read_and_name_the_failure() {
-        let (device, mut dongle) = dongle().await;
+    /// Starts pairing, which the dongle must hear about and acknowledges.
+    async fn start_pairing(device: &MuxDevice, dongle: &mut test_dongle::Dongle) {
         let starting = tokio::spawn({
             let device = device.clone();
             async move { device.start_pairing(500).await }
         });
-        let (id, body) = dongle.request().await;
+        let (id, body) = tokio::time::timeout(Duration::from_secs(1), dongle.request())
+            .await
+            .expect("the request reaches the dongle at once");
         assert!(matches!(body, DongleRequest::StartPairing(start) if start.timeout_ms == 500));
         dongle.ok(id).await;
         starting.await.unwrap().unwrap();
-        let bonded = BondedDevice {
+    }
+
+    fn wait_for_pairing(device: &MuxDevice) -> tokio::task::JoinHandle<Result<PairingEvent>> {
+        let device = device.clone();
+        tokio::spawn(async move { device.wait_pairing_event().await })
+    }
+
+    fn bonded_unit() -> BondedDevice {
+        BondedDevice {
             addr: [3; 6],
             name: DeviceName::from_str_lossy("unit"),
-        };
+        }
+    }
+
+    async fn report_pairing(
+        dongle: &test_dongle::Dongle,
+        result: std::result::Result<BondedDevice, PairingError>,
+    ) {
         dongle
-            .send(&DongleToHost::PairingResult(WirePairingResult {
-                result: Ok(bonded.clone()),
-            }))
+            .send(&DongleToHost::PairingResult(WirePairingResult { result }))
             .await;
+    }
+
+    #[tokio::test]
+    async fn a_pairing_result_waits_for_its_reader_and_names_the_failure() {
+        let (device, mut dongle) = dongle().await;
+        start_pairing(&device, &mut dongle).await;
+        report_pairing(&dongle, Ok(bonded_unit())).await;
         assert!(
-            matches!(device.wait_pairing_event().await, Ok(PairingEvent::Result(found)) if found == bonded)
+            matches!(device.wait_pairing_event().await, Ok(PairingEvent::Result(found)) if found == bonded_unit())
         );
-        dongle
-            .send(&DongleToHost::PairingResult(WirePairingResult {
-                result: Err(PairingError::Timeout),
-            }))
-            .await;
+        start_pairing(&device, &mut dongle).await;
+        report_pairing(&dongle, Err(PairingError::Timeout)).await;
         assert!(matches!(
             device.wait_pairing_event().await,
             Ok(PairingEvent::Failed(PairingError::Timeout))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pairing_can_start_again_while_someone_waits_for_the_last_attempt() {
+        let (device, mut dongle) = dongle().await;
+        start_pairing(&device, &mut dongle).await;
+        let first = wait_for_pairing(&device);
+        tokio::task::yield_now().await;
+        start_pairing(&device, &mut dongle).await;
+        assert!(matches!(first.await.unwrap(), Err(Error::PairingReplaced)));
+        let second = wait_for_pairing(&device);
+        report_pairing(&dongle, Ok(bonded_unit())).await;
+        assert!(
+            matches!(second.await.unwrap(), Ok(PairingEvent::Result(found)) if found == bonded_unit())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_ends_the_attempt_even_if_the_dongle_reports_nothing() {
+        let (device, mut dongle) = dongle().await;
+        start_pairing(&device, &mut dongle).await;
+        let waiting = wait_for_pairing(&device);
+        let cancelling = tokio::spawn({
+            let device = device.clone();
+            async move { device.cancel_pairing().await }
+        });
+        let (id, body) = dongle.request().await;
+        assert!(matches!(body, DongleRequest::CancelPairing));
+        dongle.ok(id).await;
+        cancelling.await.unwrap().unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(1), waiting).await;
+        assert!(
+            matches!(
+                ended,
+                Ok(Ok(Ok(PairingEvent::Failed(PairingError::Cancelled))))
+            ),
+            "{ended:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_cancel_report_does_not_end_the_next_attempt() {
+        let (device, mut dongle) = dongle().await;
+        start_pairing(&device, &mut dongle).await;
+        let restarting = tokio::spawn({
+            let device = device.clone();
+            async move {
+                device.cancel_pairing().await?;
+                device.start_pairing(500).await
+            }
+        });
+        let (id, _) = dongle.request().await;
+        dongle.ok(id).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        report_pairing(&dongle, Err(PairingError::Cancelled)).await;
+        let (id, body) = dongle.request().await;
+        assert!(matches!(body, DongleRequest::StartPairing(_)));
+        dongle.ok(id).await;
+        restarting.await.unwrap().unwrap();
+        report_pairing(&dongle, Ok(bonded_unit())).await;
+        assert!(matches!(
+            device.wait_pairing_event().await,
+            Ok(PairingEvent::Result(_))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_the_dongle_ends_the_pairing_wait() {
+        let (device, mut dongle) = dongle().await;
+        start_pairing(&device, &mut dongle).await;
+        let waiting = wait_for_pairing(&device);
+        tokio::task::yield_now().await;
+        drop(dongle);
+        let ended = tokio::time::timeout(Duration::from_secs(1), waiting).await;
+        assert!(matches!(ended, Ok(Ok(Err(Error::Closed)))), "{ended:?}");
     }
 
     #[tokio::test]

@@ -6,6 +6,7 @@ mod l2cap_transport;
 mod mux_accessory;
 mod mux_device;
 mod mux_transport;
+mod pairing;
 mod request_table;
 mod retry;
 mod session;

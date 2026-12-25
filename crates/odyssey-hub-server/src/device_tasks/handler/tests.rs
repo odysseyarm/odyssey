@@ -11,13 +11,13 @@ use nalgebra::{Isometry3, Point2, Translation3};
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::ImpactReport;
 use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
-    Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response,
-    StreamAction, TrackingExposure, TransportMode, UnitMsg,
+    BondedDevice, Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg,
+    PairingResult, Request, Response, StreamAction, TrackingExposure, TransportMode, UnitMsg,
 };
+use odyssey_protocol::{DeviceName, ImpactReport};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 
@@ -144,6 +144,7 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
         | Request::Reboot
         | Request::PowerOff
         | Request::ClearBonds
+        | Request::StartPairing(_)
         | Request::CancelPairing
         | Request::StreamUpdate(_)
         | Request::SetTrackingExposure(_)
@@ -1415,6 +1416,45 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
         .expect_err("USB detach invalidates image session");
     assert_eq!(error.code(), tonic::Code::Aborted);
     assert!(images.next().await.is_none());
+}
+
+#[tokio::test]
+async fn pairing_started_twice_reports_one_outcome() {
+    let link = FakeLink::new();
+    let mut harness = start_handler_with_links(device(true), None, Some(link.device.clone()), None);
+    for _ in 0..2 {
+        let (reply, started) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::StartPairing {
+                timeout_ms: 1000,
+                reply,
+            })
+            .await;
+        started.await.unwrap().expect("the unit starts pairing");
+        // Lets the watcher of this attempt start waiting.
+        tokio::task::yield_now().await;
+    }
+    link.to_host
+        .send(encode(&UnitMsg::PairingResult(PairingResult {
+            result: Ok(BondedDevice {
+                addr: [9; 6],
+                name: DeviceName::from_str_lossy("dongle"),
+            }),
+        })))
+        .await
+        .expect("fake unit is running");
+    loop {
+        if let DeviceEventKind::PairingResult {
+            success,
+            paired_address,
+            ..
+        } = harness.next_device_event().await
+        {
+            assert!(success, "the replaced attempt reports nothing");
+            assert_eq!(paired_address, [9; 6]);
+            break;
+        }
+    }
 }
 
 #[tokio::test]

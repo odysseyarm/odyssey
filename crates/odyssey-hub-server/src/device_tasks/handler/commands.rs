@@ -369,7 +369,7 @@ impl DeviceHandler {
     }
 
     /// Reports the outcome of a pairing attempt as a `PairingResult` event once the unit
-    /// settles it.
+    /// settles it. An attempt that a newer one replaces reports nothing.
     ///
     /// Detached on purpose: it only waits for one answer from the unit and broadcasts it,
     /// and it ends on its own when the link drops.
@@ -380,6 +380,8 @@ impl DeviceHandler {
             let (success, paired_address, paired_name, error) =
                 match device.wait_pairing_event().await {
                     Ok(bonded) => (true, bonded.addr, bonded.name.to_string(), String::new()),
+                    // The newer attempt has a watcher of its own.
+                    Err(UsbError::PairingReplaced) => return,
                     Err(e) => (false, [0; 6], String::new(), e.to_string()),
                 };
             context.emit_device_event(

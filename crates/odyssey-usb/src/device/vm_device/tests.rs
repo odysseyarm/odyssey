@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use odyssey_protocol::v1::{Channel, Error as WireError, Prop, PropId, Stream};
+use odyssey_protocol::v1::{
+    Channel, Error as WireError, PairingError, PairingResult, Prop, PropId, Stream,
+};
 use odyssey_protocol::{Port, ReadRegisterResponse};
 
 use super::test_peer::{Peer, hello, link};
@@ -475,27 +477,45 @@ async fn forgotten_streams_send_no_disable() {
     assert!(peer.try_request().is_none());
 }
 
-#[tokio::test]
-async fn pairing_results_wait_for_their_reader_and_failures_are_typed() {
-    let (device, mut peer) = link();
+/// Starts pairing, which the unit must hear about and acknowledges.
+async fn start_pairing(device: &VmDevice, peer: &mut Peer) {
     let starting = tokio::spawn({
         let device = device.clone();
         async move { device.start_pairing(1000).await }
     });
-    let (id, body) = peer.request().await;
+    let (id, body) = tokio::time::timeout(Duration::from_secs(1), peer.request())
+        .await
+        .expect("the request reaches the unit at once");
     assert!(matches!(body, Request::StartPairing(start) if start.timeout_ms == 1000));
     peer.ok(id).await;
     starting.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn pairing_results_wait_for_their_reader_and_failures_are_typed() {
+    let (device, mut peer) = link();
+    start_pairing(&device, &mut peer).await;
     peer.send(&UnitMsg::PairingResult(PairingResult {
-        result: Err(odyssey_protocol::v1::PairingError::BondsFull),
+        result: Err(PairingError::BondsFull),
     }))
     .await;
     assert!(matches!(
         device.wait_pairing_event().await,
-        Err(Error::Pairing(
-            odyssey_protocol::v1::PairingError::BondsFull
-        ))
+        Err(Error::Pairing(PairingError::BondsFull))
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn pairing_can_start_again_while_someone_waits_for_the_last_attempt() {
+    let (device, mut peer) = link();
+    start_pairing(&device, &mut peer).await;
+    let first = tokio::spawn({
+        let device = device.clone();
+        async move { device.wait_pairing_event().await }
+    });
+    tokio::task::yield_now().await;
+    start_pairing(&device, &mut peer).await;
+    assert!(matches!(first.await.unwrap(), Err(Error::PairingReplaced)));
 }
 
 #[tokio::test(start_paused = true)]
