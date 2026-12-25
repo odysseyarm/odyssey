@@ -118,3 +118,5 @@ This file records user-visible changes in each release. The format follows [Keep
 - Changing the camera brightness right before you select **Next** in automatic calibration no longer restarts the camera in the middle of the next step.
 - In automatic calibration, Enter presses the button that you moved to with Tab instead of the main one.
 - An automatic calibration that has started stays with its display and screen number when a display is connected or turned off.
+- Automatic calibration gets the size right on screens wider than 4:1 or narrower than 1:2 when you type the diagonal, and accepts the width and height you type. Before, a 48:9 screen was saved about a third too tall.
+- Zero tracker no longer uses an old aim for a shot just after a tracker's clock starts over, about every 71 minutes.
