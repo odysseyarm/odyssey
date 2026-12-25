@@ -201,16 +201,22 @@ struct SeenFrame {
     gravity: UnitVector3<f32>,
 }
 
-/// What the camera saw when the user zeroed. A refinement of the optics or marker pattern
-/// re-solves this frame both ways, and the zero follows the change in pose, so the zero point
-/// stays on target without zeroing again.
+/// What the camera saw when the user zeroed. When the optics or marker pattern in use change, this
+/// frame is solved again, and the zero follows the change in pose, so the zero point stays on
+/// target without zeroing again.
 #[derive(Debug)]
 struct ZeroAnchor {
     screen_id: u8,
     frame: SeenFrame,
     pose: Isometry3<f32>,
+    /// The pose that `frame` alone gave when the zero was taken. Every later solve is compared with
+    /// this one, so changes don't add up and going back gives the same zero again.
+    solved: Isometry3<f32>,
     translation: Translation3<f32>,
     target: Point2<f32>,
+    /// The optics and pattern the zero is right for.
+    camera: RosOpenCvIntrinsics<f32>,
+    screen: odyssey_common::ScreenCalibration<f32>,
 }
 
 /// How the zero in use was taken, which goes with it when it is replaced and put back.
@@ -218,6 +224,16 @@ struct ZeroAnchor {
 pub(super) struct ZeroBasis {
     anchor: Option<ZeroAnchor>,
     pending: Option<UnitQuaternion<f32>>,
+}
+
+#[cfg(all(test, feature = "sim"))]
+impl ZeroBasis {
+    pub(super) const fn moved_to(rotation: UnitQuaternion<f32>) -> Self {
+        Self {
+            anchor: None,
+            pending: Some(rotation),
+        }
+    }
 }
 
 /// What this connection has learned about its near-field camera and the marker pattern.
@@ -337,8 +353,21 @@ impl DeviceTracker {
     /// Remembers the frame behind a zero just taken at `target` with `translation`.
     pub(super) fn record_zero(&mut self, translation: Translation3<f32>, target: Point2<f32>) {
         self.pending_zero = None;
-        self.zero_anchor = self.last_frame.clone().map(|frame| ZeroAnchor {
-            screen_id: self.foveated.screen_id,
+        self.zero_anchor = self.anchor_zero(translation, target);
+    }
+
+    fn anchor_zero(
+        &self,
+        translation: Translation3<f32>,
+        target: Point2<f32>,
+    ) -> Option<ZeroAnchor> {
+        let screen_id = self.foveated.screen_id;
+        let frame = self.last_frame.clone()?;
+        let camera = self.cameras.near_field.clone();
+        let screen = self.screen_in_use(screen_id)?.clone();
+        Some(ZeroAnchor {
+            screen_id,
+            solved: frame.solve(&camera, &screen)?,
             frame,
             pose: Isometry3::from_parts(
                 self.foveated.filter.position.coords.into(),
@@ -346,7 +375,9 @@ impl DeviceTracker {
             ),
             translation,
             target,
-        });
+            camera,
+            screen,
+        })
     }
 
     /// The zero was cleared or replaced by a saved one, so no refinement may adjust it.
@@ -361,6 +392,7 @@ impl DeviceTracker {
     pub(super) fn put_back_zero(&mut self, basis: ZeroBasis) {
         self.zero_anchor = basis.anchor;
         self.pending_zero = basis.pending;
+        self.move_zero_with_optics();
     }
 
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
@@ -409,6 +441,10 @@ impl DeviceTracker {
 
     pub(super) fn reset_after_calibration(&mut self) {
         self.take_zero();
+        self.reset_tracking();
+    }
+
+    fn reset_tracking(&mut self) {
         self.last_frame = None;
         self.foveated.reset();
         self.refinement = NearFieldRefinement::default();
@@ -421,7 +457,7 @@ impl DeviceTracker {
     pub(super) fn select_screen_scope(&mut self, scope: ScreenScope) {
         self.screen_scope = scope;
         self.corrected_screen = None;
-        self.reset_after_calibration();
+        self.reset_tracking();
         self.aim_frames.send_replace(AimView::default());
         self.marker_brightness = 0;
     }
@@ -892,12 +928,42 @@ impl DeviceTracker {
                 scoped,
                 ..NearFieldRefinement::default()
             };
+            self.move_zero_with_optics();
         }
         self.refinement
             .calibrations
             .clone()
             .or_else(|| self.refinement.scoped.clone())
             .unwrap_or(loaded)
+    }
+
+    /// The calibration of a screen with this connection's refined marker positions, if any. A
+    /// screen that isn't followed has the server's.
+    fn screen_in_use(&self, screen_id: u8) -> Option<&odyssey_common::ScreenCalibration<f32>> {
+        let refinement = &self.refinement;
+        [&refinement.calibrations, &refinement.source]
+            .into_iter()
+            .flatten()
+            .find_map(|list| ats_helpers::get_screen_calibration(list, screen_id))
+    }
+
+    /// Runs whenever the camera or the marker pattern in use may have changed, also when a
+    /// refinement is dropped.
+    fn move_zero_with_optics(&mut self) {
+        let Some(mut anchor) = self.zero_anchor.take() else {
+            return;
+        };
+        if let Some(screen) = self.screen_in_use(anchor.screen_id) {
+            if !anchor.is_on(screen) {
+                // The screen was calibrated anew, maybe because its markers moved after the zero
+                // was taken. The frame says nothing about them then.
+                return;
+            }
+            if let Some(rotation) = anchor.rezero(&self.cameras.near_field, screen) {
+                self.pending_zero = Some(rotation);
+            }
+        }
+        self.zero_anchor = Some(anchor);
     }
 
     /// Gives the estimator for `screen_id` the frame's matched markers, and applies a solution
@@ -991,20 +1057,9 @@ impl DeviceTracker {
             refinement.rms_before,
             refinement.rms_after
         );
-        if let Some(anchor) = self
-            .zero_anchor
-            .as_ref()
-            .filter(|a| a.screen_id == screen_id)
-        {
-            self.pending_zero = anchor.rezero(
-                &self.cameras.near_field,
-                calibrations,
-                &near_field,
-                &refined,
-            );
-        }
         self.cameras.near_field = near_field;
         self.refinement.calibrations = Some(Arc::new(refined));
+        self.move_zero_with_optics();
     }
 
     /// Records the markers an accepted solve found moved. A marker is queued for saving, with
@@ -1087,36 +1142,52 @@ impl DeviceTracker {
     }
 }
 
-impl ZeroAnchor {
-    /// The zero rotation that keeps the zero point on target after the optics or the marker
-    /// pattern changed. The anchor frame is solved with both; the difference moves the pose
-    /// the zero was taken at.
-    fn rezero(
+impl SeenFrame {
+    /// The pose this frame alone gives.
+    fn solve(
         &self,
-        old_camera: &RosOpenCvIntrinsics<f32>,
-        old: &ScreenCalibrationList,
-        new_camera: &RosOpenCvIntrinsics<f32>,
-        new: &ScreenCalibrationList,
-    ) -> Option<UnitQuaternion<f32>> {
-        let solve = |camera, list| {
-            let calibration = ats_helpers::get_screen_calibration(list, self.screen_id)?;
-            let markers = build_markers_from_points(&self.frame.near_points, camera, None);
-            odyssey_cv::foveated::do_pnp(
-                MarkerMatching {
-                    nf: self.frame.matched,
-                    wf: [None; MARKERS],
-                },
-                &markers,
-                &[],
-                self.frame.gravity,
-                &calibration.object_points,
-            )
+        camera: &RosOpenCvIntrinsics<f32>,
+        screen: &odyssey_common::ScreenCalibration<f32>,
+    ) -> Option<Isometry3<f32>> {
+        let markers = build_markers_from_points(&self.near_points, camera, None);
+        odyssey_cv::foveated::do_pnp(
+            MarkerMatching {
+                nf: self.matched,
+                wf: [None; MARKERS],
+            },
+            &markers,
+            &[],
+            self.gravity,
+            &screen.object_points,
+        )
+    }
+}
+
+impl ZeroAnchor {
+    /// Whether `screen` is the calibration the zero was taken on, apart from corrected markers.
+    fn is_on(&self, screen: &odyssey_common::ScreenCalibration<f32>) -> bool {
+        let uncorrected = odyssey_common::ScreenCalibration {
+            object_points: self.screen.object_points,
+            ..screen.clone()
         };
-        let before = solve(old_camera, old)?;
-        let after = solve(new_camera, new)?;
-        let pose = after * before.inverse() * self.pose;
-        let calibration = ats_helpers::get_screen_calibration(new, self.screen_id)?;
-        zero_rotation_for_pose(&pose, calibration, self.translation, self.target)
+        uncorrected == self.screen
+    }
+
+    /// The zero rotation that keeps the zero point on target with this camera and pattern. `None`
+    /// when it is right already or the frame can't be solved with them.
+    fn rezero(
+        &mut self,
+        camera: &RosOpenCvIntrinsics<f32>,
+        screen: &odyssey_common::ScreenCalibration<f32>,
+    ) -> Option<UnitQuaternion<f32>> {
+        if *camera == self.camera && *screen == self.screen {
+            return None;
+        }
+        let pose = self.frame.solve(camera, screen)? * self.solved.inverse() * self.pose;
+        let rotation = zero_rotation_for_pose(&pose, screen, self.translation, self.target)?;
+        self.camera = camera.clone();
+        self.screen = screen.clone();
+        Some(rotation)
     }
 }
 
@@ -1609,61 +1680,184 @@ mod tests {
         }
     }
 
-    /// Marker 4 sits 3 cm from where the stored pattern says. A zero taken with the stored
-    /// pattern absorbs part of that error; once a refinement corrects the marker, the zero must
-    /// follow, or the zero point drifts off target.
+    /// Marker 4 sits 3 cm from where the stored pattern says, and `seen` is what a camera in front
+    /// of it reports.
+    struct MovedMarker4 {
+        stored: Arc<ScreenCalibrationList>,
+        truth: Arc<ScreenCalibrationList>,
+        seen: Vec<Point2<f32>>,
+        target: Point2<f32>,
+    }
+
+    impl MovedMarker4 {
+        fn new() -> Self {
+            let stored = edge_calibrations();
+            let mut truth = (*stored).clone();
+            truth[0].1.object_points[4].x += 0.03;
+            Self {
+                seen: seen_from_front(&truth),
+                stored,
+                truth: Arc::new(truth),
+                target: Point2::new(0.3, 0.2),
+            }
+        }
+
+        /// A tracker zeroed with the stored pattern, which absorbs part of its error.
+        fn zeroed(&self) -> (DeviceTracker, UnitQuaternion<f32>) {
+            let mut tracker = lite1_tracker();
+            self.settle(&mut tracker, &self.stored);
+            let zero = ats_helpers::calculate_zero_offset_quat(
+                Translation3::identity(),
+                self.target,
+                &self.stored,
+                &tracker.foveated,
+            )
+            .expect("zero");
+            tracker.record_zero(Translation3::identity(), self.target);
+            (tracker, zero)
+        }
+
+        /// Shows the tracker its frame with the server's list. A fresh solve stands in for the
+        /// filter catching up with changed optics.
+        fn settle(&self, tracker: &mut DeviceTracker, server: &Arc<ScreenCalibrationList>) {
+            let list = tracker.calibrations_for_frame(Arc::clone(server));
+            tracker.foveated.reset();
+            tracker.observe_with(&self.seen, &[], MarkersReport::UNITS_PER_PX, &list);
+        }
+
+        /// Applies a solve that finds marker 4 this far from where it is.
+        fn refine(&self, tracker: &mut DeviceTracker, error_m: f64) {
+            let mut refinement = Refinement {
+                intrinsics: Intrinsics {
+                    fx: 12645.0,
+                    fy: 12645.0,
+                    cx: 10240.0,
+                    cy: 7680.0,
+                },
+                markers: self.truth[0].1.object_points.map(nalgebra::OPoint::cast),
+                focal_sd: 0.0,
+                rms_before: 1.0,
+                rms_after: 0.1,
+                moved_markers: vec![4],
+                marker_covariance: [Matrix2::zeros(); MARKERS],
+                view_directions: Vec::new(),
+            };
+            refinement.markers[4].x += error_m;
+            let list = tracker.calibrations_for_frame(Arc::clone(&self.stored));
+            tracker.apply_refinement(0, &refinement, &list);
+        }
+
+        /// How far from the target the tracker aims with this zero.
+        fn miss(&self, tracker: &DeviceTracker, zero: UnitQuaternion<f32>) -> f32 {
+            let offset = Isometry3::from_parts(Translation3::identity(), zero);
+            let aim = ats_helpers::get_raycast_aimpoint(
+                &tracker.foveated,
+                &self.truth[0].1,
+                Some(offset),
+            );
+            (aim.2.expect("aims at the screen").0 - self.target).norm()
+        }
+    }
+
+    /// A zero taken with the stored pattern absorbs part of its error. Once a refinement corrects
+    /// the marker, the zero must follow, or the zero point drifts off target.
     #[test]
     fn a_refinement_keeps_the_zero_point_on_target() {
-        let stored = edge_calibrations();
-        let mut truth = (*stored).clone();
-        truth[0].1.object_points[4].x += 0.03;
-        let seen = seen_from_front(&truth);
-        let target = Point2::new(0.3, 0.2);
-        let translation = Translation3::identity();
-        let aim = |tracker: &DeviceTracker, rotation| {
-            let offset = Isometry3::from_parts(translation, rotation);
-            ats_helpers::get_raycast_aimpoint(&tracker.foveated, &truth[0].1, Some(offset))
-                .2
-                .expect("aims at the screen")
-                .0
-        };
-
-        let mut tracker = lite1_tracker();
-        tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &stored);
-        let stored_zero = ats_helpers::calculate_zero_offset_quat(
-            translation,
-            target,
-            &stored,
-            &tracker.foveated,
-        )
-        .expect("zero");
-        tracker.record_zero(translation, target);
-
-        let refinement = Refinement {
-            intrinsics: Intrinsics {
-                fx: 12645.0,
-                fy: 12645.0,
-                cx: 10240.0,
-                cy: 7680.0,
-            },
-            markers: truth[0].1.object_points.map(nalgebra::OPoint::cast),
-            focal_sd: 0.0,
-            rms_before: 1.0,
-            rms_after: 0.1,
-            moved_markers: vec![4],
-            marker_covariance: [Matrix2::zeros(); MARKERS],
-            view_directions: Vec::new(),
-        };
-        tracker.apply_refinement(0, &refinement, &stored);
-        let followed = tracker.pending_zero.expect("zero recomputed");
-
-        // A fresh solve with the corrected pattern stands in for the filter catching up.
-        tracker.foveated.reset();
-        tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &truth);
-        let stale = (aim(&tracker, stored_zero) - target).norm();
-        let kept = (aim(&tracker, followed) - target).norm();
+        let screen = MovedMarker4::new();
+        let (mut tracker, stored_zero) = screen.zeroed();
+        screen.refine(&mut tracker, 0.0);
+        let followed = tracker.pending_zero.take().expect("zero recomputed");
+        screen.settle(&mut tracker, &screen.stored);
+        let stale = screen.miss(&tracker, stored_zero);
+        let kept = screen.miss(&tracker, followed);
         assert!(kept < 1e-3, "followed zero misses by {kept}");
         assert!(stale > 5.0 * kept, "stale zero misses by only {stale}");
+
+        // The next solve finds the same marker, because it starts from the stored pattern.
+        screen.refine(&mut tracker, 1e-4);
+        let again = tracker.pending_zero.take().expect("zero recomputed");
+        let kept = screen.miss(&tracker, again);
+        assert!(
+            kept < 1e-3,
+            "zero misses by {kept} after the second refinement"
+        );
+
+        // Two solves that agree get the marker saved, which makes a new list.
+        screen.settle(&mut tracker, &screen.truth);
+        let saved = tracker.pending_zero.take().expect("zero recomputed");
+        let kept = screen.miss(&tracker, saved);
+        assert!(
+            kept < 1e-3,
+            "zero misses by {kept} once the marker is saved"
+        );
+    }
+
+    /// Each of these goes on with the stored pattern, where the zero as it was taken is right.
+    #[test]
+    fn the_zero_goes_back_when_a_refinement_is_dropped() {
+        type DropRefinement = fn(&mut DeviceTracker);
+        let screen = MovedMarker4::new();
+        let ways: [(&str, DropRefinement); 4] = [
+            ("new list", |tracker| tracker.refinement.source = None),
+            ("another screen", |tracker| {
+                tracker.select_screen_scope(ScreenScope::Automatic);
+            }),
+            ("new camera settings", |tracker| {
+                let near_field = tracker.configured_near_field.clone();
+                tracker.set_cameras(CameraModels {
+                    near_field,
+                    ..CameraModels::placeholder()
+                });
+            }),
+            ("reconnect", |tracker| {
+                let basis = tracker.take_zero();
+                *tracker = lite1_tracker();
+                tracker.put_back_zero(basis);
+            }),
+        ];
+        for (name, drop_refinement) in ways {
+            let (mut tracker, stored_zero) = screen.zeroed();
+            screen.refine(&mut tracker, 0.0);
+            let followed = tracker.pending_zero.take().expect("zero recomputed");
+            assert!(followed.angle_to(&stored_zero) > 1e-3);
+            drop_refinement(&mut tracker);
+            screen.settle(&mut tracker, &screen.stored);
+            let zero = tracker.pending_zero.take().expect("zero recomputed");
+            let off = zero.angle_to(&stored_zero);
+            assert!(off < 1e-4, "{name}: {off} rad from the zero that was taken");
+
+            // It still follows the next refinement.
+            screen.refine(&mut tracker, 0.0);
+            let zero = tracker.pending_zero.take().expect("zero recomputed");
+            assert!(zero.angle_to(&followed) < 1e-4, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_zero_that_is_put_back_fits_a_refinement_made_in_between() {
+        let screen = MovedMarker4::new();
+        let (mut tracker, _) = screen.zeroed();
+        let basis = tracker.take_zero();
+        screen.refine(&mut tracker, 0.0);
+        assert_eq!(tracker.pending_zero, None, "nothing to follow");
+        tracker.put_back_zero(basis);
+        let zero = tracker.pending_zero.take().expect("zero recomputed");
+        screen.settle(&mut tracker, &screen.stored);
+        let miss = screen.miss(&tracker, zero);
+        assert!(miss < 1e-3, "zero misses by {miss}");
+    }
+
+    /// Its markers may have been moved since, so the frame behind the zero proves nothing.
+    #[test]
+    fn a_screen_that_is_calibrated_anew_leaves_the_zero_alone() {
+        let screen = MovedMarker4::new();
+        let (mut tracker, _) = screen.zeroed();
+        let mut anew = (*screen.truth).clone();
+        anew[0].1.homography.m13 += 0.01;
+        screen.settle(&mut tracker, &Arc::new(anew));
+        assert_eq!(tracker.pending_zero, None);
+        screen.settle(&mut tracker, &screen.truth);
+        assert_eq!(tracker.pending_zero, None);
     }
 
     #[tokio::test]
@@ -1684,6 +1878,7 @@ mod tests {
             screen_calibrations: Arc::new(arc_swap::ArcSwap::new(calibrations)),
             screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
             device_offsets: Arc::default(),
+            zero_bases: Arc::default(),
             device_shot_delays: Arc::default(),
             shot_delay_watch: Arc::default(),
             event_sender,

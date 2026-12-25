@@ -161,6 +161,9 @@ impl DeviceHandler {
                 &context.screen_groups,
             )
             .await;
+        if let Some(basis) = context.zero_bases.lock().await.remove(&uuid) {
+            tracker.put_back_zero(basis);
+        }
 
         info!("Starting sensor streams for device {uuid:02x?}");
         let sensors = if let Some(events_device) = connections.events_device.as_ref()
@@ -266,6 +269,11 @@ impl DeviceHandler {
         self.stop_image_session(Some(tonic::Status::unavailable("device disconnected")))
             .await;
 
+        self.context
+            .zero_bases
+            .lock()
+            .await
+            .insert(self.device.uuid, self.tracker.take_zero());
         info!(
             "Device handler task ending for {:02x?}, sending disconnect",
             self.device.uuid

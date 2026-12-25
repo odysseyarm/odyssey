@@ -570,6 +570,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
         screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
         device_offsets: Arc::new(Mutex::new(HashMap::new())),
+        zero_bases: Arc::default(),
         device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
         shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
         event_sender,

@@ -610,6 +610,7 @@ mod tests {
                 screen_calibrations: Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
                 screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
                 device_offsets: Arc::new(Mutex::new(HashMap::default())),
+                zero_bases: Arc::default(),
                 device_shot_delays: Arc::new(RwLock::new(HashMap::default())),
                 shot_delay_watch: Arc::new(RwLock::new(HashMap::default())),
                 event_sender: broadcast::channel(16).0,

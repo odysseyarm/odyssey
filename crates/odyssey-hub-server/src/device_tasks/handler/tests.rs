@@ -24,6 +24,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::context::{DeviceTaskContext, ScreenCalibrationList};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
+use crate::device_tasks::tracking::ZeroBasis;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::screen_group_store::ScreenGroupStore;
 
@@ -376,6 +377,7 @@ fn start_handler_with_screens(
         screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
         screen_groups,
         device_offsets: Arc::new(Mutex::new(HashMap::new())),
+        zero_bases: Arc::default(),
         device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
         shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
         event_sender,
@@ -984,6 +986,23 @@ async fn zero_scenarios() {
         .into_value();
     assert_eq!(disk[&UUID].translation, Translation3::identity());
     assert_eq!(disk[&other], saved, "the other tracker's zero wasn't saved");
+}
+
+/// The next connection starts with other optics, so it has to know how the zero was taken.
+#[tokio::test]
+async fn a_tracker_that_comes_back_knows_how_its_zero_was_taken() {
+    let rotation = nalgebra::UnitQuaternion::from_euler_angles(0.1, 0.2, 0.0);
+    let basis = ZeroBasis::moved_to(rotation);
+    let expected = format!("{basis:?}");
+    let harness = start_handler(device(false));
+    let bases = Arc::clone(&harness.context.zero_bases);
+    // The handler's task has not run yet.
+    bases.try_lock().unwrap().insert(UUID, basis);
+    harness.barrier().await;
+    assert!(bases.lock().await.is_empty(), "the handler has it");
+    drop(harness.commands);
+    harness.task.await.expect("the handler ends");
+    assert_eq!(format!("{:?}", bases.lock().await[&UUID]), expected);
 }
 
 fn stops_a_stream(action: StreamAction) -> bool {
