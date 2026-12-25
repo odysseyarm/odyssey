@@ -1,8 +1,11 @@
 use std::time::Duration;
 
 use futures::stream::{self, Stream};
+#[cfg(not(windows))]
 use interprocess::local_socket::tokio::prelude::LocalSocketStream as ClientStream;
-use interprocess::local_socket::traits::tokio::{Listener as _, Stream as _};
+use interprocess::local_socket::traits::tokio::Listener as _;
+#[cfg(not(windows))]
+use interprocess::local_socket::traits::tokio::Stream as _;
 use interprocess::local_socket::{
     GenericFilePath, GenericNamespaced, ListenerOptions, Name, NameType as _, ToFsName as _,
     ToNsName as _,
@@ -19,6 +22,33 @@ use crate::{LocalSocketStream, Message, ServerError};
 /// How long a listener may keep retrying to reclaim a stale socket name.
 const RECLAIM_MAX_SPIN_TIME: Duration = Duration::from_millis(500);
 
+const NAMESPACED_NAME: &str = "@odyhub.sock";
+
+/// Whether a hub owns the socket.
+#[cfg(not(windows))]
+async fn has_owner(name: &Name<'static>, _namespaced: &str) -> bool {
+    ClientStream::connect(name.clone()).await.is_ok()
+}
+
+/// Whether a hub owns the pipe. A frozen hub leaves it busy, and connecting by name would wait
+/// for that hub forever, so this doesn't wait: a busy pipe has an owner.
+#[cfg(windows)]
+async fn has_owner(_name: &Name<'static>, namespaced: &str) -> bool {
+    use interprocess::ConnectWaitMode;
+    use interprocess::os::windows::named_pipe::pipe_mode::Bytes;
+    use interprocess::os::windows::named_pipe::tokio::DuplexPipeStream;
+
+    let connected = DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
+        format!(r"\\.\pipe\{namespaced}"),
+        ConnectWaitMode::Timeout(Duration::ZERO),
+    )
+    .await;
+    match connected {
+        Ok(_) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::TimedOut,
+    }
+}
+
 /// Claims the hub's local socket and yields the connections made to it.
 ///
 /// Fails with [`ServerError::SocketAlreadyInUse`] when another hub answers on the
@@ -33,7 +63,7 @@ pub(crate) async fn bind_local_socket(
     ServerError,
 > {
     let name = if GenericNamespaced::is_supported() {
-        "@odyhub.sock"
+        NAMESPACED_NAME
             .to_ns_name::<GenericNamespaced>()
             .map_err(|error| report_error(error, app_sender))?
     } else {
@@ -42,7 +72,7 @@ pub(crate) async fn bind_local_socket(
             .map_err(|error| report_error(error, app_sender))?
     };
 
-    if ClientStream::connect(name.clone()).await.is_ok() {
+    if has_owner(&name, NAMESPACED_NAME).await {
         let _ = app_sender.send(Message::ServerInit(Err(std::io::Error::new(
             std::io::ErrorKind::AddrInUse,
             "Another instance is already running",
@@ -90,4 +120,31 @@ fn report_error(error: std::io::Error, app_sender: &mpsc::UnboundedSender<Messag
         error.to_string(),
     ))));
     ServerError::from(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frozen hub never accepts, so on Windows its pipe stays busy after the first connection.
+    #[tokio::test]
+    async fn a_hub_that_never_accepts_still_owns_the_socket() {
+        if !GenericNamespaced::is_supported() {
+            return;
+        }
+        let namespaced = format!("@odyhub-test-{}.sock", std::process::id());
+        let name = namespaced
+            .clone()
+            .to_ns_name::<GenericNamespaced>()
+            .expect("valid name");
+        assert!(!has_owner(&name, &namespaced).await);
+        let _frozen = ListenerOptions::new()
+            .name(name.clone())
+            .create_tokio()
+            .expect("binds");
+        for _ in 0..3 {
+            let owned = tokio::time::timeout(Duration::from_secs(5), has_owner(&name, &namespaced));
+            assert!(owned.await.expect("answers without the hub's help"));
+        }
+    }
 }
