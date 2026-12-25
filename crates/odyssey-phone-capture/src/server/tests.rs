@@ -42,9 +42,16 @@ impl Phone {
     }
 }
 
+pub(crate) fn reach(ip: Ipv4Addr) -> Reach {
+    Reach {
+        addresses: watch::Sender::new(vec![ip]).subscribe(),
+        drop_box: None,
+    }
+}
+
 async fn start() -> (Phone, mpsc::Receiver<Event>) {
     let (events, mut received) = mpsc::channel(16);
-    tokio::spawn(run(vec![Ipv4Addr::LOCALHOST], screen(), events));
+    tokio::spawn(run(screen(), reach(Ipv4Addr::LOCALHOST), events));
     let Some(Event::Ready { local_urls, .. }) = received.recv().await else {
         panic!("the page is not ready");
     };
@@ -111,7 +118,7 @@ async fn turns_away_everything_but_its_own_page() {
 async fn serves_only_private_networks() {
     let (events, mut received) = mpsc::channel(1);
     let public = Ipv4Addr::new(8, 8, 8, 8);
-    tokio::spawn(run(vec![public], screen(), events));
+    tokio::spawn(run(screen(), reach(public), events));
     // The code still works without a network.
     let Some(Event::Ready { url, local_urls }) = received.recv().await else {
         panic!("the code is not ready");
@@ -120,4 +127,41 @@ async fn serves_only_private_networks() {
     let (page, invite) = url.split_once('#').unwrap();
     assert_eq!(page, crate::invite::PAGE_URL);
     assert_eq!(Invite::decode(invite).unwrap().addresses, []);
+}
+
+#[tokio::test]
+async fn notices_a_network_that_the_computer_joins_or_leaves() {
+    let addresses = watch::Sender::new(Vec::new());
+    let (events, mut received) = mpsc::channel(4);
+    let reach = Reach {
+        addresses: addresses.subscribe(),
+        drop_box: None,
+    };
+    tokio::spawn(run(screen(), reach, events));
+    let mut next = async || {
+        let Some(Event::Ready { url, local_urls }) = received.recv().await else {
+            panic!("not ready");
+        };
+        let invite = Invite::decode(url.split_once('#').unwrap().1).unwrap();
+        (invite, local_urls)
+    };
+    let (none, urls) = next().await;
+    assert!(none.addresses.is_empty() && urls.is_empty());
+    // A phone's hotspot, for example. A page that is open already can go on with its key.
+    addresses.send_replace(vec![Ipv4Addr::LOCALHOST]);
+    let (joined, urls) = next().await;
+    assert_eq!(
+        (joined.key, joined.fingerprint),
+        (none.key, none.fingerprint)
+    );
+    assert_eq!((joined.addresses.len(), urls.len()), (1, 1));
+    let address = joined.addresses[0];
+    TcpStream::connect(address).await.unwrap();
+    let other = Ipv4Addr::new(127, 0, 0, 2);
+    addresses.send_replace(vec![other, Ipv4Addr::LOCALHOST]);
+    let (both, _) = next().await;
+    assert_eq!((both.addresses.len(), both.addresses[1]), (2, address));
+    addresses.send_replace(vec![other]);
+    let (left, _) = next().await;
+    assert_eq!(left.addresses, both.addresses[..1]);
 }

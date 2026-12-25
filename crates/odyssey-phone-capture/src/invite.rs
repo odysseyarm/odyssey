@@ -11,14 +11,15 @@ use odyssey_autocalib::pattern::Pattern;
 use serde::Serialize;
 
 use crate::Screen;
+use crate::drop_box::DropBox;
 
 /// The page with the live camera. Phones allow a live camera only on a page from a secure
 /// address, which a computer on a home network doesn't have.
 pub const PAGE_URL: &str = "https://odysseyarm.com/tools/calibrate/";
 
-/// The format of an invite, of the messages over the link and of the typed code.
+/// The format of an invite and of the messages over the link and in the drop box.
 ///
-/// All three change together. The page on the website is newer than many apps, so it has to go on
+/// All of them change together. The page on the website is newer than many apps, so it has to go on
 /// reading every version that is still in use.
 pub const VERSION: u8 = 1;
 
@@ -37,6 +38,7 @@ const FINGERPRINT_BYTES: usize = 32;
 const SIZE_BYTES: usize = 3;
 const ADDRESS_BYTES: usize = 6;
 const WHOLE_PICTURE: u8 = 1;
+const DROP_BOX: u8 = 2;
 
 /// Which screen to measure and how to reach the computer.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +51,8 @@ pub struct Invite {
     pub aspect: f64,
     /// See [`Screen::whole_picture`].
     pub whole_picture: bool,
+    /// Whether the computer looks for the result in the [drop box](crate::drop_box) too.
+    pub drop_box: bool,
     /// Lets a phone in. Short enough to type.
     pub key: [u8; KEY_BYTES],
     /// SHA-256 of the certificate the computer proves itself with.
@@ -83,6 +87,8 @@ pub struct Connection {
     pub fingerprint: String,
     /// IP addresses with their ports.
     pub addresses: Vec<(Ipv4Addr, u16)>,
+    /// Where to leave the result if there is no link, under the page's own address.
+    pub drop_box: Option<String>,
 }
 
 impl Invite {
@@ -109,12 +115,22 @@ impl Invite {
             password,
             fingerprint: bytes.join(":"),
             addresses: self.addresses.iter().map(|a| (*a.ip(), a.port())).collect(),
+            drop_box: self
+                .drop_box
+                .then(|| format!("drop/{}", DropBox::new(self.key, &self.fingerprint).id())),
         }
     }
 
     /// What follows the `#` in the page's address.
     pub fn encode(&self) -> String {
-        let mut bytes = vec![VERSION, u8::from(self.whole_picture) * WHOLE_PICTURE];
+        let mut flags = 0;
+        for (set, flag) in [
+            (self.whole_picture, WHOLE_PICTURE),
+            (self.drop_box, DROP_BOX),
+        ] {
+            flags |= u8::from(set) * flag;
+        }
+        let mut bytes = vec![VERSION, flags];
         for side in self.size_m {
             let [_, rest @ ..] = hundredths(side).to_be_bytes();
             bytes.extend(rest);
@@ -164,6 +180,7 @@ impl Invite {
             size_m,
             aspect,
             whole_picture: flags & WHOLE_PICTURE != 0,
+            drop_box: flags & DROP_BOX != 0,
             key,
             fingerprint,
             addresses,
@@ -207,6 +224,7 @@ mod tests {
             size_m: [1.43921, 0.80956],
             aspect: 16.0 / 9.0,
             whole_picture: true,
+            drop_box: addresses % 2 == 0,
             key: [1, 2, 3, 250, 251, 252],
             fingerprint: std::array::from_fn(|i| i as u8 * 7),
             addresses: (0..addresses as u8).map(address).collect(),

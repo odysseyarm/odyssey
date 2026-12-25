@@ -4,6 +4,7 @@ use super::*;
 use crate::capture::tests::{SIZE_M, photo, same_markers, screen, solve_three};
 use crate::invite::VERSION;
 use crate::message::Message;
+use crate::server::tests::reach;
 
 /// A phone with the page from the website.
 struct Phone {
@@ -131,7 +132,7 @@ impl Phone {
 
 async fn start() -> (Invite, mpsc::Receiver<Event>) {
     let (events, mut received) = mpsc::channel(16);
-    tokio::spawn(crate::run(vec![Ipv4Addr::LOCALHOST], screen(), events));
+    tokio::spawn(crate::run(screen(), reach(Ipv4Addr::LOCALHOST), events));
     let Some(Event::Ready { url, .. }) = received.recv().await else {
         panic!("not ready");
     };

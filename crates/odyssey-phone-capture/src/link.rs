@@ -73,10 +73,7 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub(crate) fn new(
-        key: [u8; 6],
-        sockets: Vec<(SocketAddrV4, UdpSocket)>,
-    ) -> Result<Self, String> {
+    pub(crate) fn new(key: [u8; 6]) -> Result<Self, String> {
         let crypto = str0m_rust_crypto::default_provider();
         crypto.clone().install_process_default();
         let certificate = crypto
@@ -87,10 +84,7 @@ impl Link {
             certificate,
             login: Invite::login(key),
             fingerprint: [0; 32],
-            sockets: sockets
-                .into_iter()
-                .map(|(address, socket)| (address, Arc::new(socket)))
-                .collect(),
+            sockets: Vec::new(),
             peers: Vec::new(),
         };
         let mut rtc = link.rtc(Instant::now());
@@ -106,13 +100,15 @@ impl Link {
         self.fingerprint
     }
 
-    /// Answers phones until the receiver of `events` is dropped.
-    pub(crate) async fn run(mut self, size_m: [f64; 2], events: mpsc::Sender<Event>) {
+    /// Answers phones on `sockets` until the receiver of `events` is dropped.
+    pub(crate) async fn run(
+        mut self,
+        size_m: [f64; 2],
+        mut sockets: mpsc::UnboundedReceiver<(SocketAddrV4, UdpSocket)>,
+        events: mpsc::Sender<Event>,
+    ) {
         let (packets, mut arrived) = mpsc::channel(WAITING_PACKETS);
         let mut readers = JoinSet::new();
-        for (address, socket) in &self.sockets {
-            readers.spawn(read(*address, Arc::clone(socket), packets.clone()));
-        }
         loop {
             let (lines, wake) = self.advance(&events).await;
             for (peer, line) in lines {
@@ -130,6 +126,11 @@ impl Link {
             }
             tokio::select! {
                 () = events.closed() => break,
+                Some((address, socket)) = sockets.recv() => {
+                    let socket = Arc::new(socket);
+                    readers.spawn(read(address, Arc::clone(&socket), packets.clone()));
+                    self.sockets.push((address, socket));
+                }
                 () = tokio::time::sleep_until(wake.into()) => {
                     let now = Instant::now();
                     for peer in &mut self.peers {

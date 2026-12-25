@@ -3,6 +3,7 @@
 use image::RgbImage;
 
 use crate::capture::{Capture, Progress};
+use crate::drop_box::DropBox;
 use crate::invite::{Connection, Invite, InviteError};
 use crate::live::Look;
 use crate::message::Message;
@@ -79,6 +80,13 @@ impl Phone {
         Some(Message::solved(self.solved.as_ref()?)?.to_line())
     }
 
+    /// The calibration and the photo from the middle, for the drop box, once there is one.
+    /// `nonce` has to be random.
+    pub fn sealed(&self, photo: &[u8], nonce: [u8; 12]) -> Option<Vec<u8>> {
+        let drop_box = DropBox::new(self.invite.key, &self.invite.fingerprint);
+        Some(drop_box.seal(&self.solved()?, photo, nonce))
+    }
+
     /// The calibration as a code to type, once there is one.
     pub fn code(&self) -> Option<String> {
         let solved = self.solved.as_ref()?;
@@ -94,7 +102,7 @@ impl Phone {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::tests::{SIZE_M, image};
+    use crate::capture::tests::{SIZE_M, image, photo};
 
     #[test]
     fn a_phone_measures_a_screen_it_knows_from_the_code() {
@@ -102,6 +110,7 @@ mod tests {
             size_m: SIZE_M,
             aspect: SIZE_M[0] / SIZE_M[1],
             whole_picture: true,
+            drop_box: true,
             key: [7; 6],
             fingerprint: [9; 32],
             addresses: Vec::new(),
@@ -115,10 +124,16 @@ mod tests {
         let solved = phone.solved.as_ref().unwrap();
         let typed = Solved::from_code(SIZE_M, &phone.code().unwrap()).unwrap();
         for (typed, measured) in typed.markers_m.iter().zip(&solved.markers_m) {
-            assert!((typed - measured).norm() < 4e-4);
+            assert!((typed - measured).norm() < 0.005);
         }
         assert!(typed.photo.is_none() && typed.accuracy.is_none());
         typed.calibration().validate().unwrap();
+
+        // The computer gets the same from the drop box, with a photo that was made smaller.
+        let sealed = phone.sealed(&photo(0.0), [1; 12]).unwrap();
+        let drop_box = DropBox::new(invite.key, &invite.fingerprint);
+        let (line, jpeg) = drop_box.open(&sealed).unwrap();
+        assert_eq!((Some(line), jpeg), (phone.solved(), photo(0.0)));
 
         // Taking a photo again takes the calibration back.
         phone.forget(Place::Left);

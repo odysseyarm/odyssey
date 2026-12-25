@@ -76,6 +76,15 @@ impl Session {
         self.0.solved()
     }
 
+    /// The result for the drop box. `nonce` is 12 random bytes.
+    ///
+    /// # Errors
+    ///
+    /// Throws if `nonce` has another length.
+    pub fn sealed(&self, photo: &[u8], nonce: &[u8]) -> Result<Option<Vec<u8>>, JsError> {
+        Ok(self.0.sealed(photo, nonce.try_into()?))
+    }
+
     pub fn code(&self) -> Option<String> {
         self.0.code()
     }

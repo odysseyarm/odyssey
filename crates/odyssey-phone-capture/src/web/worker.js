@@ -3,6 +3,8 @@ import init, { Session } from './calibrate.js';
 
 // Longer than this, a picture holds more detail than the markers need.
 const PHOTO_SIDE = 3200;
+// Enough for a person to check the circles, and quick to send.
+const SENT_SIDE = 1600;
 // The live camera is looked at in less detail, and in still less if that takes too long.
 const LOOK_SIDES = [1280, 960, 720];
 const MAX_LOOK_MS = 350;
@@ -24,9 +26,10 @@ function draw(bitmap, side) {
 // Keeps a photo and returns what came out, with the photo as the computer gets it.
 async function add(place, bitmap) {
   const { data, width } = draw(bitmap, PHOTO_SIDE);
-  const photo = canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 });
   const lines = JSON.parse(session.add(place, data, width));
-  return { place, lines, photo: await photo, ...state() };
+  draw(bitmap, SENT_SIDE);
+  const photo = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+  return { place, lines, photo, ...state() };
 }
 
 function state() {
@@ -62,6 +65,11 @@ const jobs = {
   choose({ chosen }) {
     const lines = JSON.parse(session.choose(Uint32Array.from(chosen)));
     return { lines, ...state() };
+  },
+  // The result as only the computer can read it.
+  async seal({ photo }) {
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    return session.sealed(new Uint8Array(await photo.arrayBuffer()), nonce);
   },
   forget({ place }) {
     session.forget(place);

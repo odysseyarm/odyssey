@@ -12,12 +12,15 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse as _, Json, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
+use parking_lot::RwLock;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::capture::{Capture, Place};
+#[cfg(feature = "drop-box")]
+use crate::drop_box::{DropBox, collect};
 use crate::invite::{Invite, MAX_ADDRESSES};
 use crate::link::Link;
 use crate::message::MAX_PHOTO_BYTES;
@@ -33,6 +36,7 @@ const PREFERRED_PORT: u16 = 8766;
 /// How often to look for a port that is free for both the page and the link.
 const PORT_TRIES: usize = 16;
 const MAX_CONNECTIONS: usize = 16;
+const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time for one request, from its headers to the answer: a slow upload and the search for the
 /// markers.
@@ -43,65 +47,49 @@ struct App {
     capture: Arc<Mutex<Capture>>,
     events: mpsc::Sender<Event>,
     /// The addresses this computer answers at, with the port.
-    authorities: Arc<[String]>,
+    authorities: Arc<RwLock<Vec<String>>>,
+}
+
+/// How a phone can hand over its result.
+#[derive(Debug)]
+pub struct Reach {
+    /// This computer's own addresses on its private networks. It may join or leave one at any
+    /// time. Without any, a phone can still use the drop box or show a code to type.
+    pub addresses: watch::Receiver<Vec<Ipv4Addr>>,
+    /// The page to look for results at, normally [`PAGE_URL`](crate::invite::PAGE_URL). `None` if
+    /// this computer must not use the internet.
+    pub drop_box: Option<String>,
 }
 
 /// Waits for a phone to calibrate `screen`, until the receiver of `events` is dropped.
 ///
-/// `addresses` are this computer's own on its private networks. Without any, the page still
-/// works, and its result can be typed in as a code.
-///
 /// # Errors
 ///
 /// Returns why no phone can connect, for the person at the computer.
-pub async fn run(
-    addresses: Vec<Ipv4Addr>,
-    screen: Screen,
-    events: mpsc::Sender<Event>,
-) -> Result<(), String> {
-    let mut listeners = Vec::new();
-    let mut sockets = Vec::new();
-    let mut own = Vec::new();
-    for ip in addresses
-        .into_iter()
-        .filter(|ip| is_private(*ip))
-        .take(MAX_ADDRESSES)
-    {
-        // One network that fails leaves the others.
-        match open_port(ip).await {
-            Ok((address, listener, socket)) => {
-                own.push(address);
-                listeners.push(listener);
-                sockets.push((address, socket));
-            }
-            Err(error) => tracing::warn!("couldn't open a connection on {ip}: {error}"),
-        }
-    }
+pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> Result<(), String> {
+    let Reach {
+        mut addresses,
+        drop_box,
+    } = reach;
+    let drop_box = drop_box.filter(|_| cfg!(feature = "drop-box"));
     // Short enough to type, and far too many to try while the page is open.
     let key = rand::random::<[u8; 6]>();
-    let link = Link::new(key, sockets)?;
-    let invite = Invite {
+    let link = Link::new(key)?;
+    let mut invite = Invite {
         size_m: screen.size_m,
         aspect: screen.pattern.aspect(),
         whole_picture: screen.whole_picture,
+        drop_box: drop_box.is_some(),
         key,
         fingerprint: link.fingerprint(),
-        addresses: own.clone(),
+        addresses: Vec::new(),
     };
     let key = hex::encode(key);
-    let ready = Event::Ready {
-        url: invite.url(),
-        local_urls: own.iter().map(|a| format!("http://{a}/{key}")).collect(),
-    };
-    if events.send(ready).await.is_err() {
-        return Ok(());
-    }
-
     let size_m = screen.size_m;
     let app = App {
         capture: Arc::new(Mutex::new(Capture::new(screen))),
         events: events.clone(),
-        authorities: own.iter().map(ToString::to_string).collect(),
+        authorities: Arc::default(),
     };
     let page = Router::new()
         .route("/", get(open))
@@ -112,14 +100,63 @@ pub async fn run(
         .nest(&format!("/{key}"), page)
         .layer(DefaultBodyLimit::max(MAX_PHOTO_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app);
+        .with_state(app.clone());
 
-    let mut pages = JoinSet::new();
-    for listener in listeners {
-        pages.spawn(listen(listener, router.clone()));
+    // Dropping this ends them.
+    let mut running = JoinSet::new();
+    let (sockets, new_sockets) = mpsc::unbounded_channel();
+    running.spawn(link.run(size_m, new_sockets, events.clone()));
+    #[cfg(feature = "drop-box")]
+    if let Some(website) = drop_box {
+        let drop_box = DropBox::new(invite.key, &invite.fingerprint);
+        running.spawn(collect(drop_box, website, size_m, events.clone()));
     }
-    // Dropping `pages` ends them.
-    link.run(size_m, events).await;
+
+    let mut opened: Vec<SocketAddrV4> = Vec::new();
+    loop {
+        let now: Vec<Ipv4Addr> = addresses.borrow_and_update().clone();
+        let mut present = Vec::new();
+        for ip in now
+            .into_iter()
+            .filter(|ip| is_private(*ip))
+            .take(MAX_ADDRESSES)
+        {
+            if let Some(address) = opened.iter().find(|address| *address.ip() == ip) {
+                present.push(*address);
+                continue;
+            }
+            // One network that fails leaves the others.
+            match open_port(ip).await {
+                Ok((address, listener, socket)) => {
+                    opened.push(address);
+                    present.push(address);
+                    app.authorities.write().push(address.to_string());
+                    running.spawn(listen(listener, router.clone()));
+                    let _ = sockets.send((address, socket));
+                }
+                Err(error) => tracing::warn!("couldn't open a connection on {ip}: {error}"),
+            }
+        }
+        invite.addresses.clone_from(&present);
+        let page = |address| format!("http://{address}/{key}");
+        let ready = Event::Ready {
+            url: invite.url(),
+            local_urls: present.iter().map(page).collect(),
+        };
+        if events.send(ready).await.is_err() {
+            return Ok(());
+        }
+        tokio::select! {
+            () = events.closed() => break,
+            changed = addresses.changed() => if changed.is_err() {
+                events.closed().await;
+                break;
+            }
+        }
+    }
+    // Lets the link say goodbye.
+    drop(sockets);
+    let _ = timeout(GOODBYE_TIMEOUT, running.join_next()).await;
     Ok(())
 }
 
@@ -188,6 +225,7 @@ async fn guard(State(app): State<App>, request: Request<Body>, next: Next<Body>)
     let host = headers.get(header::HOST).map(HeaderValue::as_bytes);
     let own_host = app
         .authorities
+        .read()
         .iter()
         .any(|own| host == Some(own.as_bytes()));
     let own_origin = headers
@@ -269,4 +307,4 @@ async fn work(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

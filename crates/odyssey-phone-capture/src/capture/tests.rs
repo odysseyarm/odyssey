@@ -1,4 +1,5 @@
 use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
 use nalgebra::{Matrix3, Rotation3, Vector2, Vector3};
 use odyssey_autocalib::pattern::Pattern;
 
@@ -105,6 +106,15 @@ pub(crate) fn upright(scale: f64) -> RgbImage {
 
 pub(crate) fn moved_image(side: f64, shift: [f64; 2], scale: f64) -> RgbImage {
     image_of(side, &MARKERS, 1.0, shift, scale)
+}
+
+/// `jpeg` at `width` pixels and 600 high.
+pub(crate) fn resized(jpeg: &[u8], width: u32) -> Vec<u8> {
+    let image = decode(jpeg).unwrap();
+    let small = image::imageops::resize(&image, width, 600, FilterType::Triangle);
+    let mut jpeg = Vec::new();
+    JpegEncoder::new(&mut jpeg).encode_image(&small).unwrap();
+    jpeg
 }
 
 /// The calibration from three good photos.

@@ -9,14 +9,16 @@
 //! - **On the website** ([`invite::PAGE_URL`]). A page from a secure address may use the live
 //!   camera, so it takes the photos by itself. It measures on the phone ([`Phone`]) and sends the
 //!   result over a direct, encrypted link to the computer. If the two can't reach each other, it
+//!   leaves the result encrypted on the website for the computer to fetch. Without internet it
 //!   shows a code to type instead ([`code`]). It saves itself on the phone, for a place without
 //!   internet.
 //! - **On this computer**, for a phone that never opened the website and has no internet.
 //!   Browsers allow no live camera there, so the page opens the phone's camera app, and the
 //!   computer measures. This connection is not encrypted.
 //!
-//! Both need the random key in the QR code, so only someone who sees the screen gets in. Photos
-//! are never written to disk and never leave the home network.
+//! Both need the random key in the QR code, so only someone who sees the screen gets in. Desktop
+//! never writes photos to disk. The website gets one only in encrypted form, and only without a
+//! direct link.
 //!
 //! The website builds its page from here too: [`WEB_FILES`] and, with the `web` feature,
 //! [`Phone`] for the browser. What the two sides say to each other has a version, see
@@ -24,6 +26,11 @@
 
 mod capture;
 pub mod code;
+#[cfg_attr(
+    not(any(feature = "drop-box", test)),
+    expect(dead_code, reason = "only the computer opens a result")
+)]
+mod drop_box;
 pub mod invite;
 #[cfg(feature = "server")]
 mod link;
@@ -45,7 +52,7 @@ pub use live::Look;
 use odyssey_autocalib::pattern::Pattern;
 pub use phone::Phone;
 #[cfg(feature = "server")]
-pub use server::run;
+pub use server::{Reach, run};
 pub use solved::{Accuracy, Implausible, Solved};
 
 /// The markers of a screen.
@@ -77,7 +84,7 @@ pub struct Screen {
 /// What happens on the phone.
 #[derive(Debug)]
 pub enum Event {
-    /// Phones can connect.
+    /// Phones can connect. Comes again when the computer joins or leaves a network.
     Ready {
         /// The page on the website, for the QR code.
         url: String,

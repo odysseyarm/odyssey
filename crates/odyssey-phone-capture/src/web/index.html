@@ -72,6 +72,7 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
 #link, #note { margin-top: 12px; }
 #code { color: var(--fg-strong); font: 600 1.45rem/1.7 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.04em; user-select: all; }
 #code span { display: inline-block; margin-right: 0.7em; }
+summary { padding: 8px 0; color: var(--accent-ink); font-weight: 600; cursor: pointer; }
 #chooser, #typed {
   margin-top: 24px; padding: 16px; display: grid; gap: 12px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
@@ -133,9 +134,13 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
     <button id="use" class="button" type="button"></button>
   </section>
   <section id="typed" hidden>
-    <h2>Enter this code on the computer</h2>
-    <p id="code"></p>
-    <p class="muted">This phone can't reach the computer. In Odyssey, press Esc to leave the dots, then enter the code. Or connect both to the same Wi-Fi or to this phone's hotspot. The result then goes to the computer by itself.</p>
+    <h2>Connect the phone and the computer</h2>
+    <p class="muted">Connect both to the same Wi-Fi. Or connect the computer to this phone's hotspot, or to the phone with a USB cable and share its connection. The result then goes over by itself. If it doesn't, scan the code on the screen again.</p>
+    <details>
+      <summary>Can't connect?</summary>
+      <p id="code"></p>
+      <p class="muted">In Odyssey, press Esc to leave the dots, then enter this code.</p>
+    </details>
   </section>
 </main>
 <template id="step">
@@ -182,6 +187,8 @@ const spots = new Map();
 // Measures photos: on the computer or on the phone.
 let meter;
 let camera = false;
+// Says which code on the computer's screen this page belongs to.
+let key;
 let busy = 0;
 let last;
 
@@ -400,7 +407,8 @@ function show(progress) {
   $('intro').textContent = !solved
     ? (camera ? LIVE_INTRO : PHOTO_INTRO)
     : `Check that every circle is on a marker. If one is on something else, ${result.choices.length > MARKERS ? 'choose the markers yourself' : 'turn that light off or cover it and take the photos again'}.`;
-  if (solved) say($('result'), 'good', 'Screen measured');
+  if (solved && LOCAL) say($('result'), 'good', 'Screen measured');
+  else if (solved) meter.report();
   else say($('result'), 'warn', result ? result.problem : '');
   $('restart').hidden = !(camera && result && !solved);
   correct.hidden = !(solved && result.choices.length > MARKERS);
@@ -465,28 +473,34 @@ function onPhone() {
     worker.postMessage({ id, job, ...details }, details.bitmap ? [details.bitmap] : []);
   });
 
-  let link;
+  let sender;
   let middle;
   // Tells the computer, and passes the progress on to the page.
-  const heard = ({ progress, lines, solved, code, place, photo }) => {
+  const heard = async ({ progress, lines, solved, code, place, photo }) => {
     if (place === 'middle') middle = photo;
-    for (const line of lines ?? []) link.tell(line);
-    link.result(solved && { line: solved, photo: middle, code });
+    for (const line of lines ?? []) sender.tell(line);
+    if (solved) sender.send({ line: solved, photo: middle, sealed: await ask('seal', { photo: middle }), code });
+    else sender.send(undefined);
     return progress;
   };
   return {
     lost: "This browser couldn't measure the photo. Close other apps or reload the page.",
+    report: () => sender.report(),
     start: async (invite) => {
       const { connection } = await ask('start', { invite });
-      link = connect(connection);
+      sender = connect(connection);
+      key = connection.password;
+      const kept = await keptResult();
+      if (kept) sender.send(kept);
+      return Boolean(kept);
     },
     look: async (bitmap) => {
       const { look, taken } = await ask('look', { bitmap });
-      return { look, taken, progress: taken && heard(taken) };
+      return { look, taken, progress: taken && await heard(taken) };
     },
     snap: async (place, bitmap) => {
       const taken = await ask('photo', { place, bitmap });
-      return { taken, progress: heard(taken) };
+      return { taken, progress: await heard(taken) };
     },
     photo: async (place, canvas) => heard(await ask('photo', { place, bitmap: await createImageBitmap(canvas) })),
     choose: async (chosen) => heard(await ask('choose', { chosen })),
@@ -494,19 +508,109 @@ function onPhone() {
   };
 }
 
-// The direct link to the computer. Its half of the WebRTC handshake comes from the QR code, so
+// Brings the result to the computer: over the direct link if there is one, else through the drop
+// box on the website, else as a code to type. It keeps trying the first two.
+function connect(connection) {
+  // Long enough to send a photo. After that the page says what else to do.
+  const ANSWER_MS = 10000;
+  let result;
+  let received = false;
+  let outdated = false;
+  let stuck = false;
+  let patience;
+
+  // Says how far the result has come.
+  const report = () => {
+    $('typed').hidden = !stuck;
+    if (outdated) say($('result'), 'bad', 'This page needs a newer Odyssey. Update Odyssey on the computer, then scan the new code.');
+    else if (received) say($('result'), 'good', 'Screen measured. The result is on the computer.');
+    else if (stuck) say($('result'), 'warn', "Screen measured, but the result isn't on the computer yet.");
+    else if (result) say($('result'), 'good', 'Screen measured. Sending the result to the computer…');
+  };
+  const done = () => {
+    clearTimeout(patience);
+    stuck = false;
+    received = !outdated;
+    if (received) keepResult(undefined);
+    report();
+  };
+  const link = openLink(connection, {
+    opened: () => {
+      say($('link'), 'good', 'Connected to the computer');
+      link.deliver(result);
+    },
+    closed: () => say($('link'), 'muted', received || outdated ? '' : 'Looking for the computer…'),
+    heard: (type) => {
+      if (type === 'received') {
+        done();
+      } else if (type === 'update') {
+        outdated = true;
+        done();
+      } else if (result) {
+        say($('result'), 'bad', "The computer couldn't use this result. Take the photos again.");
+      }
+    },
+  });
+
+  const showOthers = () => {
+    stuck = true;
+    report();
+    $('code').replaceChildren(...(result.code ?? '').split(' ').flatMap((group) => {
+      const part = document.createElement('span');
+      part.textContent = group;
+      return [part, ' '];
+    }));
+    $('typed').querySelector('details').hidden = !result.code;
+    $('typed').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  // Leaves `sent` in the drop box, and watches until the computer has it.
+  const useDropBox = async (sent) => {
+    const { drop_box: box } = connection;
+    const go = () => sent === result && !received && !outdated;
+    let left = false;
+    // The direct link comes first, if it is just opening.
+    await pause(1000);
+    while (box && go()) {
+      if (!link.isOpen()) {
+        try {
+          const answer = await fetch(box, left ? { method: 'HEAD' } : { method: 'PUT', body: sent.sealed });
+          if (go() && left && answer.status === 410) done();
+          else left = left ? answer.status === 200 : answer.status === 204;
+        } catch {
+          // No internet. The next round tries again.
+        }
+      }
+      await pause(left ? 1500 : 5000);
+    }
+  };
+
+  return {
+    report,
+    tell: link.tell,
+    send: (next) => {
+      if (next?.line === result?.line) return;
+      result = next;
+      received = false;
+      stuck = false;
+      clearTimeout(patience);
+      keepResult(next);
+      if (!next || outdated) return;
+      patience = setTimeout(showOthers, link.isOpen() || connection.drop_box ? ANSWER_MS : 1500);
+      report();
+      link.deliver(next);
+      useDropBox(next);
+    },
+  };
+}
+
+// The direct link. The computer's half of the WebRTC handshake comes from the QR code, so
 // nothing has to go through a server.
-function connect({ name, password, fingerprint, addresses }) {
+function openLink({ name, password, fingerprint, addresses }, { opened, closed, heard }) {
   const CONNECT_MS = 10000;
   const RETRY_MS = 2000;
-  // Long enough to send a photo. After that the code shows as well.
-  const ANSWER_MS = 8000;
   const PIECE = 16 * 1024;
   let channel;
-  let result;
-  let received;
-  let outdated = false;
-  let patience;
 
   const answer = () => {
     const [[ip, port]] = addresses;
@@ -534,11 +638,10 @@ function connect({ name, password, fingerprint, addresses }) {
     opening.onopen = () => {
       clearTimeout(timer);
       channel = opening;
-      say($('link'), 'good', 'Connected to the computer');
-      deliver();
+      opened();
     };
     opening.onclose = end;
-    opening.onmessage = ({ data }) => hear(JSON.parse(data));
+    opening.onmessage = ({ data }) => heard(JSON.parse(data).type);
     peer.onconnectionstatechange = () => {
       if (['failed', 'closed'].includes(peer.connectionState)) end();
     };
@@ -552,73 +655,72 @@ function connect({ name, password, fingerprint, addresses }) {
   });
 
   const keep = async () => {
-    while (!outdated) {
+    for (;;) {
+      closed();
       await attempt();
-      if (!outdated) say($('link'), 'muted', received ? '' : 'Looking for the computer…');
       await pause(RETRY_MS);
     }
   };
+  if (addresses.length) setTimeout(keep);
 
-  // Sends the photo from the middle, then the result.
-  const deliver = async () => {
-    const to = channel;
-    const sent = result;
-    if (!to || !sent || received === sent) return;
-    const photo = await sent.photo.arrayBuffer();
-    for (let at = 0; at < photo.byteLength; at += PIECE) {
-      if (to.readyState !== 'open' || sent !== result) return;
-      to.send(photo.slice(at, at + PIECE));
-      while (to.bufferedAmount > 1 << 20) await pause(10);
-    }
-    if (to.readyState === 'open') to.send(sent.line);
-  };
-
-  const hear = ({ type }) => {
-    if (type === 'received') {
-      received = result;
-      clearTimeout(patience);
-      $('typed').hidden = true;
-      say($('result'), 'good', 'Screen measured. The result is on the computer.');
-    } else if (type === 'update') {
-      outdated = true;
-      clearTimeout(patience);
-      $('typed').hidden = true;
-      say($('link'), '', '');
-      say($('result'), 'bad', 'This page needs a newer Odyssey. Update Odyssey on the computer, then scan the new code.');
-    } else if (result) {
-      say($('result'), 'bad', "The computer couldn't use this result. Take the photos again.");
-    }
-  };
-
-  const showCode = () => {
-    if (!result?.code) return;
-    $('code').replaceChildren(...result.code.split(' ').flatMap((group) => {
-      const part = document.createElement('span');
-      part.textContent = group;
-      return [part, ' '];
-    }));
-    $('typed').hidden = false;
-    $('typed').scrollIntoView({ behavior: 'smooth', block: 'center' });
-  };
-
-  if (addresses.length) {
-    say($('link'), 'muted', 'Looking for the computer…');
-    keep();
-  }
+  let latest;
   return {
+    isOpen: () => channel?.readyState === 'open',
     tell: (line) => {
       if (channel?.readyState === 'open') channel.send(line);
     },
-    result: (next) => {
-      if (next?.line === result?.line) return;
-      result = next;
-      received = undefined;
-      clearTimeout(patience);
-      if (!result || outdated) return;
-      patience = setTimeout(showCode, channel ? ANSWER_MS : 0);
-      deliver();
+    // Sends the photo from the middle, then the result.
+    deliver: async (result) => {
+      latest = result;
+      const to = channel;
+      if (!to || !result) return;
+      const photo = await result.photo.arrayBuffer();
+      for (let at = 0; at < photo.byteLength; at += PIECE) {
+        if (to.readyState !== 'open' || result !== latest) return;
+        to.send(photo.slice(at, at + PIECE));
+        while (to.bufferedAmount > 1 << 20) await pause(10);
+      }
+      if (to.readyState === 'open') to.send(result.line);
     },
   };
+}
+
+// Keeps a result until the computer has it. When the computer joins another network, its new code
+// opens this page once more, and the photos don't have to be taken again.
+const KEPT = 'calibration-result';
+const KEEP_MS = 60 * 60 * 1000;
+
+async function keepResult(result) {
+  try {
+    if (!result) {
+      localStorage.removeItem(KEPT);
+      return;
+    }
+    const text = (bytes) => new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.readAsDataURL(new Blob([bytes]));
+    });
+    const { line, code } = result;
+    const kept = { at: Date.now(), key, line, code, photo: await text(result.photo), sealed: await text(result.sealed) };
+    localStorage.setItem(KEPT, JSON.stringify(kept));
+  } catch (error) {
+    // Only saves work later.
+    console.error(error);
+  }
+}
+
+// The result that this page measured before for the same code, or for its newer version.
+async function keptResult() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(KEPT));
+    if (!kept || kept.key !== key || Date.now() - kept.at > KEEP_MS) return undefined;
+    const bytes = async (url) => new Blob([Uint8Array.from(atob(url.split(',')[1]), (c) => c.charCodeAt(0))]);
+    return { ...kept, photo: await bytes(kept.photo), sealed: await bytes(kept.sealed) };
+  } catch (error) {
+    console.error(error);
+    return undefined;
+  }
 }
 
 // The live camera
@@ -801,7 +903,10 @@ async function begin() {
   $('steps').hidden = true;
   meter = onPhone();
   try {
-    await meter.start(invite);
+    if (await meter.start(invite)) {
+      $('title').textContent = 'Finish on the computer';
+      $('intro').textContent = 'This phone measured the screen before. To measure it again, start the camera.';
+    }
   } catch (error) {
     console.error(error);
     if (error.message === 'newer') stop('This page is out of date', 'Connect the phone to the internet, then reload the page.');

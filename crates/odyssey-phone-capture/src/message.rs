@@ -13,6 +13,10 @@ use crate::invite::VERSION;
 use crate::solved::{Accuracy, Solved};
 use crate::{Event, MARKERS, Place, Report};
 
+/// What to do about a result in a newer format.
+pub(crate) const UPDATE: &str =
+    "Your phone needs a newer Odyssey. Update Odyssey on this computer, then calibrate again.";
+
 /// The most a photo or a line may hold.
 pub(crate) const MAX_PHOTO_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -101,8 +105,7 @@ pub(crate) fn receive(
 ) -> (Option<Event>, Option<Answer>) {
     match serde_json::from_str::<Version>(line) {
         Ok(Version { v }) if v > VERSION => {
-            let update = "This page needs a newer Odyssey. Update Odyssey on this computer, then start again.";
-            return (Some(Event::Refused(update.into())), Some(Answer::Update));
+            return (Some(Event::Refused(UPDATE.into())), Some(Answer::Update));
         }
         Ok(Version { v: VERSION }) => {}
         _ => return (None, Some(Answer::Invalid)),
@@ -139,7 +142,8 @@ fn event(size_m: [f64; 2], message: Message, photo: &[u8]) -> Option<Event> {
                 rms_px,
                 spread_deg,
             };
-            if report.place != Place::Middle || !fits(&report, image.dimensions()) {
+            let report = scaled(report, image.dimensions())?;
+            if report.place != Place::Middle || !fits(&report) {
                 return None;
             }
             let markers_m = markers_m.map(Point3::from);
@@ -150,16 +154,30 @@ fn event(size_m: [f64; 2], message: Message, photo: &[u8]) -> Option<Event> {
     }
 }
 
-/// Whether everything `report` marks lies in a photo of `size`, or close to it.
-fn fits(report: &Report, size: (u32, u32)) -> bool {
-    let (width, height) = (f64::from(size.0), f64::from(size.1));
+/// `report` for its photo at another size, or `None` if the shape is another one.
+fn scaled(mut report: Report, size: (u32, u32)) -> Option<Report> {
+    let scale = f64::from(size.0) / f64::from(report.size.0);
+    let off = (f64::from(report.size.1) * scale - f64::from(size.1)).abs();
+    if report.size.0 == 0 || off > 1.0 {
+        return None;
+    }
+    let points = report.screen.iter_mut().flatten().chain(&mut report.lights);
+    for value in points.flatten() {
+        *value *= scale;
+    }
+    report.size = size;
+    Some(report)
+}
+
+/// Whether everything `report` marks lies in its photo, or close to it.
+fn fits(report: &Report) -> bool {
+    let (width, height) = (f64::from(report.size.0), f64::from(report.size.1));
     let near = |p: &[f64; 2]| {
         (-width..=2.0 * width).contains(&p[0]) && (-height..=2.0 * height).contains(&p[1])
     };
-    report.size == size
-        && report
-            .screen
-            .is_some_and(|corners| corners.iter().all(near))
+    report
+        .screen
+        .is_some_and(|corners| corners.iter().all(near))
         && report.lights.iter().all(near)
 }
 
@@ -173,7 +191,7 @@ fn short(text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::tests::{SIZE_M, photo, same_markers, solve_three};
+    use crate::capture::tests::{SIZE_M, photo, resized, same_markers, solve_three};
 
     #[test]
     fn a_calibration_arrives_as_it_was_sent() {
@@ -189,6 +207,19 @@ mod tests {
         assert!((error_m(&received) - error_m(&solved)).abs() < 1e-12);
         let (_, report) = received.photo.unwrap();
         assert_eq!((report.place, report.lights.len()), (Place::Middle, 6));
+
+        // A smaller photo saves time. What is marked in it moves along.
+        let small = resized(&photo(0.0), 800);
+        let (Some(Event::Solved(received)), _) = receive(SIZE_M, &line, &small) else {
+            panic!("no calibration");
+        };
+        let (image, smaller) = received.photo.unwrap();
+        assert_eq!((image.width(), smaller.size), (800, (800, 600)));
+        for (a, b) in smaller.lights.iter().zip(&report.lights) {
+            assert!((2.0 * a[0] - b[0]).abs() < 1e-6 && (2.0 * a[1] - b[1]).abs() < 1e-6);
+        }
+        let (event, _) = receive(SIZE_M, &line, &resized(&photo(0.0), 700));
+        assert!(event.is_none(), "another shape");
     }
 
     #[test]
