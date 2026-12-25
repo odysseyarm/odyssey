@@ -5,6 +5,7 @@
 //! `serde_bytes` arrays carry a varint length.
 #![cfg(feature = "serde")]
 
+use fixed::types::{I5F11, I12F4};
 use odyssey_protocol::v1::frame::{
     Batch as _, Item, Malformed, Reader, WriteError, Writer, pack_queued,
 };
@@ -18,7 +19,7 @@ use odyssey_protocol::v1::{
     MAX_OTA_DATA, MAX_RELAYED_TRANSFER, PropId, Request, Response, UnitMsg,
 };
 use odyssey_protocol::{
-    BatteryReport, FirmwareVersion, ImpactReport, ImuReport, List, MarkersReport,
+    BatteryReport, FirmwareVersion, ImpactReport, ImuBatch, ImuSample, List, MarkersReport,
 };
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
@@ -80,7 +81,7 @@ fn hello_encoding_is_pinned() {
         0x90, 0xa4, 0x01,             // product_id 0x5210 = 21008 = 0x10 + 0x24 * 128 + 1 * 16384
         0x06, 1, 2, 3, 4, 5, 6,       // serial: serde_bytes, length 6
         1, 1, 2, 3,                   // firmware_version: Stable { core: [1, 2, 3] }
-        0, 8, 1,                      // protocol version
+        0, 9, 0,                      // protocol version
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
         1, 0, 0,                      // OTA revision, unknown bootloader and net-core versions
@@ -457,7 +458,7 @@ fn marker_bootstrap_requires_exactly_one_hello_at_sequence_one() {
     assert!(marker_host_hello(&hello[..hello.len() - 1]).is_none());
     assert!(marker_host_hello(&[hello, hello].concat()).is_none());
     for other in [
-        rpc_request(HELLO_KEY, 2, &[0, 8, 1]),
+        rpc_request(HELLO_KEY, 2, &[0, 9, 0]),
         rpc_request(Request::Reboot.key(), 1, &[]),
     ] {
         assert!(marker_host_hello(&other).is_none());
@@ -587,15 +588,21 @@ fn a_message_that_does_not_fit_leaves_the_transfer_untouched() {
     assert_eq!(writer.len(), first_length);
 }
 
-/// A timestamp above 2^28 takes the longest varint, which makes a report 31 payload bytes.
+/// Batch `n` of a stream, four samples of 1 ms each. Every sample has the longest encoding, 18
+/// bytes, and so has the timestamp, 5 bytes.
 fn imu(n: u32) -> UnitMsg {
-    UnitMsg::ImuReport(ImuReport {
-        timestamp: u32::MAX - n,
-        accel: nalgebra::Vector3::new(1.0, 2.0, 3.0),
-        gyro: nalgebra::Vector3::new(4.0, 5.0, 6.0),
-        duration_us: 10_000,
+    let sample = ImuSample {
+        accel_g: [I5F11::MIN; 3],
+        gyro_dps: [I12F4::MIN; 3],
+    };
+    UnitMsg::ImuBatch(ImuBatch {
+        timestamp: IMU_START + (n + 1) * 4_000,
+        duration_us: 4_000,
+        samples: List(heapless::Vec::from_slice(&[sample; 4]).expect("fits")),
     })
 }
+
+const IMU_START: u32 = 1 << 31;
 
 /// Sixteen occupied slots with three-byte coordinates: 97 bytes, 98 with the length.
 fn markers() -> UnitMsg {
@@ -618,38 +625,47 @@ fn pack<const N: usize>(messages: [UnitMsg; N]) -> (Vec<u8>, Option<UnitMsg>, us
     (buffer[..used].to_vec(), unsent, queue.len())
 }
 
-/// Each decoded message as the timestamps of its IMU reports, counted down from `u32::MAX`, or
-/// the empty list for any other message.
+/// Each decoded message as the milliseconds from the start of the stream at which its IMU
+/// samples end, or the empty list for any other message.
 #[cfg(any(feature = "std", not(feature = "device")))]
 fn decode(transfer: &[u8]) -> Vec<Vec<u32>> {
     Reader::<UnitMsg>::new(Channel::Data, transfer)
-        .map(|item| {
-            let Item::Message(message) = item else {
-                panic!("{item:?}");
-            };
-            let reports: &[ImuReport] = match &message {
-                UnitMsg::ImuReport(report) => std::slice::from_ref(report),
-                UnitMsg::ImuBatch(batch) => &batch.reports,
-                _ => &[],
-            };
-            reports.iter().map(|r| u32::MAX - r.timestamp).collect()
+        .map(|item| match item {
+            Item::Message(UnitMsg::ImuBatch(batch)) => batch
+                .reports()
+                .map(|report| (report.timestamp - IMU_START) / 1_000)
+                .collect(),
+            Item::Message(_) => Vec::new(),
+            item => panic!("{item:?}"),
         })
         .collect()
 }
 
 #[cfg(any(feature = "std", not(feature = "device")))]
 #[test]
-fn eight_queued_imu_reports_fit_seven_and_the_eighth_waits() {
-    let (transfer, unsent, left) = pack(std::array::from_fn::<_, 9, _>(|n| imu(n as u32)));
-    // Tag, list length and seven 31-byte reports, behind a two-byte prefix.
-    assert_eq!(transfer.len(), 2 + 2 + 7 * 31);
-    assert_eq!(decode(&transfer), [[0, 1, 2, 3, 4, 5, 6]]);
-    let unsent = unsent.expect("the eighth report starts the next transfer");
-    assert_eq!(left, 1);
-    let UnitMsg::ImuReport(report) = unsent else {
-        panic!("a single report");
+fn queued_imu_batches_merge_until_one_is_full_and_the_next_waits() {
+    let (transfer, unsent, left) = pack(std::array::from_fn::<_, 5, _>(|n| imu(n as u32)));
+    // Tag, timestamp, duration, sample count and twelve samples, behind a two-byte prefix.
+    assert_eq!(transfer.len(), 2 + 1 + 5 + 2 + 1 + 12 * 18);
+    assert_eq!(decode(&transfer), [(1..=12).collect::<Vec<_>>()]);
+    let Some(UnitMsg::ImuBatch(unsent)) = unsent else {
+        panic!("the fourth batch starts the next transfer: {unsent:?}");
     };
-    assert_eq!(u32::MAX - report.timestamp, 7);
+    assert_eq!(unsent.start(), IMU_START + 12_000);
+    assert_eq!(left, 1);
+}
+
+#[cfg(any(feature = "std", not(feature = "device")))]
+#[test]
+fn a_merge_that_outgrows_the_transfer_is_undone() {
+    let mut queue = std::collections::VecDeque::from([imu(1), imu(2)]);
+    let mut buffer = [0xa5; 1024];
+    let two = 2 + 1 + 5 + 2 + 1 + 8 * 18;
+    let (used, unsent) =
+        pack_queued(imu(0), || queue.pop_front(), &mut buffer, two + 1).expect("packs");
+    assert_eq!(used, two);
+    assert_eq!(decode(&buffer[..used]), [(1..=8).collect::<Vec<_>>()]);
+    assert!(matches!(unsent, Some(UnitMsg::ImuBatch(batch)) if batch.start() == IMU_START + 8_000));
 }
 
 #[cfg(any(feature = "std", not(feature = "device")))]
@@ -661,13 +677,7 @@ fn a_marker_does_not_take_imu_reports_from_its_next_transfer() {
         Reader::<UnitMsg>::new(Channel::Data, &transfer).next(),
         Some(Item::Message(UnitMsg::MarkersReport(_)))
     ));
-    assert!(matches!(
-        unsent,
-        Some(UnitMsg::ImuReport(ImuReport {
-            timestamp: u32::MAX,
-            ..
-        }))
-    ));
+    assert!(matches!(unsent, Some(UnitMsg::ImuBatch(batch)) if batch.start() == IMU_START));
     assert_eq!(left, 1);
 }
 
@@ -675,14 +685,14 @@ fn a_marker_does_not_take_imu_reports_from_its_next_transfer() {
 #[test]
 fn an_imu_batch_stops_at_a_marker_without_consuming_following_imu() {
     let (transfer, unsent, left) = pack([imu(0), imu(1), markers(), imu(2)]);
-    assert_eq!(decode(&transfer), [vec![0, 1]]);
+    assert_eq!(decode(&transfer), [(1..=8).collect::<Vec<_>>()]);
     assert!(matches!(unsent, Some(UnitMsg::MarkersReport(_))));
     assert_eq!(left, 1);
 }
 
 #[test]
 fn a_first_message_at_the_limit_takes_nothing_from_the_queue() {
-    let mut buffer = [0; 64];
+    let mut buffer = [0; 128];
     let message = imu(0);
     let length = postcard::to_stdvec(&message).expect("encodes").len() + 1;
     let packed = pack_queued(
@@ -700,7 +710,7 @@ fn a_first_message_at_the_limit_takes_nothing_from_the_queue() {
 }
 
 #[test]
-fn only_imu_messages_join() {
+fn only_imu_batches_join() {
     assert!(imu(0).join(&markers()).is_none());
     assert!(imu(0).join(&imu(1)).is_some());
 }
@@ -850,7 +860,7 @@ fn hello_report_schema_extension_is_pinned() {
         512,
     );
     let expected: &[u8] = &[
-        1, 28, 196, 43, 219, 187, 34, 250, 18, 54, 11, 197, 214, 246, 184, 46, 136, 196, 40, 122,
+        1, 28, 196, 43, 219, 187, 34, 250, 18, 54, 11, 197, 214, 246, 199, 95, 201, 68, 40, 122,
         174, 151, 188, 253, 66, 189, 237, 106, 220, 198,
     ];
     assert_eq!(&*hello.extensions.0, expected);

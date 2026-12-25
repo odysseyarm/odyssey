@@ -1,5 +1,5 @@
 //! ICM-42688-P IMU on SPIM4: FIFO reads timed by a 32 kHz CLKIN that a timer generates, and the
-//! reporter that sums the 1 kHz samples into reports.
+//! reporter that groups the 1 kHz samples into messages.
 
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
 use embassy_nrf::gpiote::{self, OutputChannelPolarity};
@@ -11,6 +11,7 @@ use embassy_nrf::{Peri, interrupt, spim};
 use embassy_time::{Delay, Instant};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use icm426xx::{ICM42688, Icm42688, InterruptPolarity, OutputDataRate, Pin9Function, Ready};
+use odyssey_protocol::v1::UnitMsg;
 
 /// FIFO read header word, then room for 16 packets of 20 bytes.
 const FIFO_WORDS: usize = 1 + 16 * 5;
@@ -123,9 +124,9 @@ impl legacy_common::platform::ImuInterrupt for AtsliteImuInterrupt {
     }
 }
 
-/// Sums the 1 kHz samples into one report per `report_hz`.
+/// Sends every 1 kHz sample, in one message per `report_hz`.
 #[derive(Default, Debug)]
-pub struct AtsliteImuReporter(odyssey_cv::imu::Integrator);
+pub struct AtsliteImuReporter(odyssey_protocol::ImuBatcher);
 
 impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
     fn push(
@@ -134,14 +135,10 @@ impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
         accel: nalgebra::Vector3<f32>,
         gyro: nalgebra::Vector3<f32>,
         report_hz: u16,
-    ) -> Option<odyssey_protocol::ImuReport> {
-        let motion = self.0.push(timestamp, accel, gyro, report_hz)?;
-        Some(odyssey_protocol::ImuReport {
-            timestamp,
-            duration_us: motion.duration_us,
-            accel: motion.accel,
-            gyro: motion.gyro,
-        })
+    ) -> Option<UnitMsg> {
+        self.0
+            .push(timestamp, accel, gyro, report_hz)
+            .map(UnitMsg::ImuBatch)
     }
 }
 
@@ -215,7 +212,7 @@ where
 
     let Ok(spi_device) = ExclusiveDevice::new(spim, cs, Delay);
     let imu = ICM42688::<_, _, Icm42688>::new(spi_device);
-    // Sampled faster than reported; object mode sums the samples into each report.
+    // Sampled faster than reported; each message carries every sample since the one before it.
     let imu_config = icm426xx::Config {
         rate: OutputDataRate::Hz1000,
         int1_polarity: InterruptPolarity::ActiveLow,

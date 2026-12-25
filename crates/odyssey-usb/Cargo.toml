@@ -9,6 +9,7 @@ workspace = true
 [dependencies]
 thiserror = { workspace = true }
 backon = { workspace = true }
+futures = { version = "0.3.30", default-features = false, features = ["std"] }
 odyssey-common = { path = "../odyssey-common", features = ["std"] }
 nalgebra = "0.35"
 opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro", features = ["serde-serialize"] }

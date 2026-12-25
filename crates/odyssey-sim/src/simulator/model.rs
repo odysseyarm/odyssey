@@ -382,7 +382,7 @@ impl Model {
             }
             Command::Aim { x, y } => self.on_unit(target, |unit, io| unit.aim(x, y, io))??,
             Command::Motion { accel, gyro } => {
-                self.on_unit(target, |unit, io| unit.set_motion(accel, gyro, io))??;
+                self.on_unit(target, |unit, _io| unit.set_motion(accel, gyro))??;
             }
             Command::Shot => self.on_unit(target, Unit::shot)?,
             Command::Battery { percent, charging } => {
@@ -730,7 +730,8 @@ mod tests {
     fn dongle_advertises_its_family_but_refuses_control_until_compatible() {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
-        for protocol in [[0, 7, 9], [0, 9, 0]] {
+        let [major, minor, _] = odyssey_protocol::DEVICE_PROTOCOL;
+        for protocol in [[major, minor - 1, 9], [major, minor + 1, 0]] {
             let request = DongleRequest::Hello(HostHello { protocol });
             model.mux_transfer(DONGLE_UUID, &dongle_request(1, request));
             assert!(matches!(
@@ -1283,7 +1284,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|message| matches!(message, (Channel::Data, UnitMsg::ImuReport(_)))),
+                .any(|message| matches!(message, (Channel::Data, UnitMsg::ImuBatch(_)))),
             "{messages:?}"
         );
         assert!(
@@ -1414,12 +1415,13 @@ mod tests {
             let mut sum = 0.0;
             while let Ok(transfer) = transfers.try_recv() {
                 for message in read_all::<UnitMsg>(&transfer) {
-                    if let UnitMsg::ImuReport(report) = message {
-                        if let Some(at) = previous {
-                            sum +=
-                                f64::from(report.gyro.z) * f64::from(report.timestamp - at) / 1e6;
-                        }
-                        previous = Some(report.timestamp);
+                    let UnitMsg::ImuBatch(batch) = message else {
+                        continue;
+                    };
+                    assert!(previous.is_none_or(|end| end == batch.start()));
+                    previous = Some(batch.timestamp);
+                    for report in batch.reports() {
+                        sum += f64::from(report.gyro.z) * f64::from(report.duration_us) / 1e6;
                     }
                 }
             }

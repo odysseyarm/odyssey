@@ -36,7 +36,7 @@ mod streams;
 mod test_peer;
 
 use streams::Report;
-pub use streams::{MarkerReport, StreamKind};
+pub use streams::{MarkerReport, MotionReport, StreamKind};
 #[cfg(test)]
 mod tests;
 
@@ -634,13 +634,30 @@ impl VmDevice {
         .await
     }
 
-    /// Streams IMU reports.
+    /// Streams the unit's motion measurements one by one. An ATS Lite sends every IMU sample,
+    /// about 1000 a second. Other units send means over longer spans. Each report carries the
+    /// span it covers.
+    ///
+    /// The unit has one motion stream, so this excludes [`Self::stream_motion`].
     ///
     /// # Errors
     /// Returns stream reservation or transport errors.
     pub async fn stream_imu(&self) -> Result<impl Stream<Item = ImuReport> + Send + Sync + use<>> {
+        let motion = self.stream_motion().await?;
+        Ok(futures::StreamExt::flat_map(motion, |motion| {
+            futures::stream::iter(motion.into_reports())
+        }))
+    }
+
+    /// Streams the unit's motion as it sends it, one item per reporting interval.
+    ///
+    /// # Errors
+    /// Returns stream reservation or transport errors.
+    pub async fn stream_motion(
+        &self,
+    ) -> Result<impl Stream<Item = MotionReport> + Send + Sync + use<>> {
         self.stream_of(StreamKind::Imu, |report| match report {
-            Report::Imu(report) => Some(report),
+            Report::Motion(motion) => Some(motion),
             _ => None,
         })
         .await
@@ -762,11 +779,13 @@ async fn route(core: &Core, message: UnitMsg, cancel: &CancellationToken) -> boo
         UnitMsg::LegacyCombinedMarkersReport(report) => {
             core.streams.deliver(Report::Combined(report));
         }
-        UnitMsg::ImuReport(report) => core.streams.deliver(Report::Imu(report)),
+        UnitMsg::ImuReport(report) => {
+            core.streams
+                .deliver(Report::Motion(MotionReport::Mean(report)));
+        }
         UnitMsg::ImuBatch(batch) => {
-            for report in batch.reports.0 {
-                core.streams.deliver(Report::Imu(report));
-            }
+            core.streams
+                .deliver(Report::Motion(MotionReport::Samples(batch)));
         }
         UnitMsg::ImpactReport(report) => core.streams.deliver(Report::Impact(report)),
         UnitMsg::BatteryReport(report) => core.streams.deliver(Report::Battery(report)),

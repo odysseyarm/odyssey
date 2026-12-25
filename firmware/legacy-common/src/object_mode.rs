@@ -433,7 +433,7 @@ async fn usb_snd_loop<L: L2capChannels>(
             };
             match transport::queued_transport(&msg, data_mode(), usb::is_active()) {
                 Some(TransportMode::Usb) => {
-                    let merge = matches!(&msg, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_));
+                    let merge = matches!(&msg, UnitMsg::ImuBatch(_));
                     let queued = || merge.then(|| reports.try_receive().ok()).flatten();
                     let (used, unsent) =
                         match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
@@ -551,7 +551,7 @@ async fn imu_loop<P: Platform>(
             reporter.push(ts_micros, accel, gyro, crate::settings::imu_report_hz())
             && stream_infos.imu.enabled()
         {
-            if pkt_snd.try_send(UnitMsg::ImuReport(report)).is_err() {
+            if pkt_snd.try_send(report).is_err() {
                 defmt::warn!("Failed to send IMU data due to full channel");
             }
         }

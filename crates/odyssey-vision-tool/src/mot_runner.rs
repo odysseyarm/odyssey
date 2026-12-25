@@ -14,8 +14,8 @@ use odyssey_cv::{
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{Capabilities, UnitMsg};
-use odyssey_protocol::{ImuReport, MarkersReport, SpotsReport};
-use odyssey_usb::device::{GeneralSettings, MarkerReport, VmDevice};
+use odyssey_protocol::{ImuBatch, ImuReport, MarkersReport, SpotsReport};
+use odyssey_usb::device::{GeneralSettings, MarkerReport, MotionReport, VmDevice};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use parking_lot::Mutex;
 use tokio::sync::watch;
@@ -400,17 +400,37 @@ fn create_point_tuples(points: &[Point2<u16>]) -> ArrayVec<(u8, Point2<f32>), MA
         .collect()
 }
 
+/// The mean motion over a batch, summed as the hub sums it. `None` if the batch covers no time.
+fn mean_of_samples(batch: &ImuBatch) -> Option<ImuReport> {
+    let mut interval = odyssey_cv::imu::Integrator::starting_at(batch.start());
+    for sample in batch.reports() {
+        interval.push(sample.timestamp, sample.accel, sample.gyro);
+    }
+    let motion = interval.finish()?;
+    Some(ImuReport {
+        timestamp: batch.timestamp,
+        accel: motion.accel,
+        gyro: motion.gyro,
+        duration_us: motion.duration_us,
+    })
+}
+
 async fn imu_stream(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {
     let mut imu_stream = device
-        .stream_imu()
+        .stream_motion()
         .await
         .context("failed to start IMU stream")?;
-    while let Some(raw) = imu_stream.next().await {
+    while let Some(motion) = imu_stream.next().await {
         let mut runner = runner.lock();
+        let (raw, packet) = match motion {
+            MotionReport::Mean(report) => (Some(report), UnitMsg::ImuReport(report)),
+            MotionReport::Samples(batch) => (mean_of_samples(&batch), UnitMsg::ImuBatch(batch)),
+        };
         // Keep the raw report: playback applies the saved calibration itself.
         if runner.record_packets {
-            runner.push_recorded_packet(UnitMsg::ImuReport(raw))?;
+            runner.push_recorded_packet(packet)?;
         }
+        let Some(raw) = raw else { continue };
 
         // Bias and scale correction from the device's stored IMU config.
         let imu = ImuReport {

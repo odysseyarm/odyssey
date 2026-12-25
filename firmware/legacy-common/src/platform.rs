@@ -56,14 +56,14 @@ pub trait L2capSender {
 
 /// Turns IMU samples into the reports a board sends.
 pub trait ImuReporter: Default {
-    /// Takes a sample taken at `timestamp` and returns a report when one is due.
+    /// Takes a sample taken at `timestamp` and returns the motion message when one is due.
     fn push(
         &mut self,
         timestamp: u32,
         accel: nalgebra::Vector3<f32>,
         gyro: nalgebra::Vector3<f32>,
         report_hz: u16,
-    ) -> Option<odyssey_protocol::ImuReport>;
+    ) -> Option<UnitMsg>;
 }
 
 /// One report per sample, for sensors whose own filter sets the report rate.
@@ -77,14 +77,14 @@ impl ImuReporter for EverySample {
         accel: nalgebra::Vector3<f32>,
         gyro: nalgebra::Vector3<f32>,
         _report_hz: u16,
-    ) -> Option<odyssey_protocol::ImuReport> {
+    ) -> Option<UnitMsg> {
         let duration_us = timestamp.wrapping_sub(self.0.replace(timestamp)?);
-        Some(odyssey_protocol::ImuReport {
+        Some(UnitMsg::ImuReport(odyssey_protocol::ImuReport {
             timestamp,
             duration_us,
             accel,
             gyro,
-        })
+        }))
     }
 }
 

@@ -18,7 +18,7 @@ use odyssey_protocol::v1::{
     Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
-    BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuReport, List, Port, ProductId,
+    BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
     ReadRegisterResponse, SpotFeature, SpotsReport, USB_INTERFACE_PROTOCOL, defaults,
 };
 use tokio::sync::mpsc;
@@ -203,6 +203,7 @@ pub(crate) struct Unit {
     streams: [bool; 5],
     last_shot: Option<u64>,
     last_imu: u64,
+    imu: ImuBatcher,
     last_markers: u64,
     last_battery: Option<u64>,
     reboot_at: Option<u64>,
@@ -211,6 +212,14 @@ pub(crate) struct Unit {
     image_mode_generation: Option<u32>,
     /// The PAG object-mode plant. PAJ units have none and report ideal points.
     sensor: Option<Sensor>,
+}
+
+/// A batcher whose first sample starts when the clock does.
+fn running_batcher() -> ImuBatcher {
+    let mut batcher = ImuBatcher::default();
+    let started = batcher.push(0, Vector3::zeros(), Vector3::zeros(), 1);
+    debug_assert!(started.is_none());
+    batcher
 }
 
 fn stream_index(stream: Stream) -> Option<usize> {
@@ -276,6 +285,7 @@ impl Unit {
             streams: [false; 5],
             last_shot: None,
             last_imu: 0,
+            imu: running_batcher(),
             last_markers: 0,
             last_battery: None,
             reboot_at: None,
@@ -511,19 +521,13 @@ impl Unit {
         Ok(())
     }
 
-    pub(crate) fn set_motion(
-        &mut self,
-        accel: [f32; 3],
-        gyro: [f32; 3],
-        io: &mut Io<'_>,
-    ) -> Result<(), SimError> {
+    pub(crate) fn set_motion(&mut self, accel: [f32; 3], gyro: [f32; 3]) -> Result<(), SimError> {
         if accel.iter().chain(gyro.iter()).any(|v| !v.is_finite()) {
             return Err(SimError::InvalidInput("motion must contain finite values"));
         }
         self.accel = accel;
         self.gyro = gyro;
         self.course = None;
-        self.emit_imu(io);
         Ok(())
     }
 
@@ -1037,13 +1041,7 @@ impl Unit {
     /// Sends the periodic reports that are due.
     pub(crate) fn emit(&mut self, io: &mut Io<'_>) {
         let now_ms = io.now_ms;
-        let ConfigValue::Imu(config) = &self.configs[7] else {
-            unreachable!()
-        };
-        let interval = 1000 / u64::from(config.report_hz.max(1));
-        if now_ms.saturating_sub(self.last_imu) >= interval.max(1) {
-            self.emit_imu(io);
-        }
+        self.sample_imu(io);
         if now_ms.saturating_sub(self.last_markers) >= 10 {
             self.emit_markers(io);
         }
@@ -1091,37 +1089,36 @@ impl Unit {
         self.deliver(message, link, io.ble, io.errors);
     }
 
-    fn emit_imu(&mut self, io: &mut Io<'_>) {
-        let duration_us = io
-            .now_ms
-            .saturating_sub(self.last_imu)
-            .saturating_mul(1_000);
-        let elapsed_s = duration_us as f64 / 1_000_000.0;
-        let turned = std::mem::take(&mut self.turned);
-        self.last_imu = io.now_ms;
-        if self.image_mode_generation.is_some() {
+    /// Samples the motion once per millisecond since the last call, and sends the batches that
+    /// are due.
+    fn sample_imu(&mut self, io: &mut Io<'_>) {
+        let elapsed_ms = io.now_ms.saturating_sub(self.last_imu);
+        if elapsed_ms == 0 {
             return;
         }
-        // A posed unit reports the turn it made since its last report, so the
+        // A posed unit reports the turn it made since its last sample, so the
         // reports add up to the pose its markers show.
+        let turned = std::mem::take(&mut self.turned);
         if self.course.is_some() {
-            self.gyro = if elapsed_s > 0.0 {
-                device_axes(turned / elapsed_s)
-            } else {
-                [0.0; 3]
-            };
+            self.gyro = device_axes(turned / (elapsed_ms as f64 / 1000.0));
         }
-        let gyro = self.gyro;
-        self.report(
-            &UnitMsg::ImuReport(ImuReport {
-                timestamp: timestamp(io.now_ms),
-                accel: self.accel.into(),
-                gyro: gyro.into(),
-                duration_us: u32::try_from(duration_us).unwrap_or(u32::MAX),
-            }),
-            Stream::Imu,
-            io,
-        );
+        let ConfigValue::Imu(config) = self.configs[7] else {
+            unreachable!()
+        };
+        for sampled_ms in self.last_imu + 1..=io.now_ms {
+            let batch = self.imu.push(
+                timestamp(sampled_ms),
+                self.accel.into(),
+                self.gyro.into(),
+                config.report_hz,
+            );
+            if let Some(batch) = batch
+                && self.image_mode_generation.is_none()
+            {
+                self.report(&UnitMsg::ImuBatch(batch), Stream::Imu, io);
+            }
+        }
+        self.last_imu = io.now_ms;
     }
 
     fn emit_markers(&mut self, io: &mut Io<'_>) {
@@ -1518,9 +1515,7 @@ mod tests {
             while let Ok(transfer) = transfers.try_recv() {
                 imu += read_all::<UnitMsg>(&transfer)
                     .iter()
-                    .filter(|message| {
-                        matches!(message, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_))
-                    })
+                    .filter(|message| matches!(message, UnitMsg::ImuBatch(_)))
                     .count();
             }
             imu

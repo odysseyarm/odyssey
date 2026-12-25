@@ -1034,7 +1034,7 @@ async fn report_loop<const N: usize>(
                 if !device_control::is_negotiated(Origin::UsbBulk { generation }) {
                     continue;
                 }
-                let merge = matches!(&pkt, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_));
+                let merge = matches!(&pkt, UnitMsg::ImuBatch(_));
                 held_report = write_usb(
                     pkt,
                     || merge.then(|| reports.try_receive().ok()).flatten(),
@@ -1110,7 +1110,7 @@ async fn write_usb(
     unsent
 }
 
-/// Streams accel/gyro reports and raises impact reports when acceleration crosses the threshold.
+/// Streams every IMU sample and raises impact reports when acceleration crosses the threshold.
 async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
     imu: &mut I,
     imu_int: &mut II,
@@ -1118,7 +1118,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
     stream_infos: &StreamInfos,
 ) {
     let mut last_impact_ts_micros: Option<u32> = None;
-    let mut integrator = odyssey_cv::imu::Integrator::default();
+    let mut batcher = odyssey_protocol::ImuBatcher::default();
 
     loop {
         if !imu.has_pending_data() {
@@ -1129,7 +1129,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
             Ok(data) => data,
             Err(e) => {
                 defmt::error!("[object_mode] IMU read failed: {:?}", e);
-                integrator = odyssey_cv::imu::Integrator::default();
+                batcher = odyssey_protocol::ImuBatcher::default();
                 continue;
             }
         };
@@ -1139,18 +1139,11 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         let ts_micros = imu_data.timestamp_micros;
 
         let report_hz = crate::settings::with_settings(|s| s.general.imu_config.report_hz);
-        if let Some(motion) = integrator.push(ts_micros, accel, gyro, report_hz)
+        if let Some(batch) = batcher.push(ts_micros, accel, gyro, report_hz)
             && stream_infos.imu.enabled()
+            && pkt_snd.try_send(UnitMsg::ImuBatch(batch)).is_err()
         {
-            let msg = UnitMsg::ImuReport(odyssey_protocol::ImuReport {
-                timestamp: ts_micros,
-                duration_us: motion.duration_us,
-                accel: motion.accel,
-                gyro: motion.gyro,
-            });
-            if pkt_snd.try_send(msg).is_err() {
-                defmt::warn!("[object_mode] IMU channel full, dropping packet");
-            }
+            defmt::warn!("[object_mode] IMU channel full, dropping packet");
         }
 
         // The threshold is in m/s². Impacts closer together than suppress_ms are dropped.

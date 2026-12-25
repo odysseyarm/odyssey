@@ -144,7 +144,7 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
         ppi_ch.enable();
         timer.start();
 
-        // Sampled faster than reported; object mode sums the samples into each report.
+        // Sampled faster than reported; each message carries every sample since the one before it.
         let imu_config = icm426xx::Config {
             rate: OutputDataRate::Hz1000,
             int1_polarity: InterruptPolarity::ActiveLow,

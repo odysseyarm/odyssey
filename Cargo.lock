@@ -4556,7 +4556,7 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 [[package]]
 name = "eskf"
 version = "0.3.0"
-source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#456cb22c27041581852dc967aaacb16bc6ae8e5d"
+source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#6e092735560f4b277a742457812667b6eeb4b594"
 dependencies = [
  "nalgebra 0.35.0",
 ]
@@ -4750,8 +4750,10 @@ checksum = "9af2cbf772fa6d1c11358f92ef554cb6b386201210bcf0e91fb7fba8a907fb40"
 dependencies = [
  "az",
  "bytemuck",
+ "defmt",
  "half",
  "num-traits",
+ "serde",
  "typenum",
 ]
 
@@ -9997,7 +9999,7 @@ dependencies = [
 [[package]]
 name = "odyssey-cv"
 version = "0.1.0"
-source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#456cb22c27041581852dc967aaacb16bc6ae8e5d"
+source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#6e092735560f4b277a742457812667b6eeb4b594"
 dependencies = [
  "arrayvec 0.7.8",
  "cam-geom",
@@ -10230,6 +10232,7 @@ name = "odyssey-protocol"
 version = "0.0.0"
 dependencies = [
  "defmt",
+ "fixed",
  "heapless 0.9.4",
  "minicbor",
  "nalgebra 0.35.0",
@@ -10313,6 +10316,7 @@ name = "odyssey-usb"
 version = "0.0.0"
 dependencies = [
  "backon",
+ "futures",
  "heapless 0.9.4",
  "libc",
  "nalgebra 0.35.0",
@@ -11229,6 +11233,7 @@ version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2408087cb64d6c79af5674063d6ab4308cf11ca26d5c151ea3602cb36beec5a2"
 dependencies = [
+ "fixed",
  "heapless 0.9.4",
  "postcard-derive",
  "serde",

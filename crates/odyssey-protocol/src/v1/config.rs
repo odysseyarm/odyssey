@@ -20,7 +20,8 @@ pub struct AccelConfig {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImuConfig {
-    /// How often the unit sends an `ImuReport`, in Hz. The sensor samples faster.
+    /// How often the unit sends its motion, in Hz. The sensor samples faster. An ATS Lite sends
+    /// every sample, and sooner than this once a message is full.
     pub report_hz: u16,
 }
 

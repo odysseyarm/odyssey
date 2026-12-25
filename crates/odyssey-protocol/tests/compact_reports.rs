@@ -1,12 +1,13 @@
 #![cfg(feature = "serde")]
 
+use fixed::types::{I5F11, I12F4};
 use nalgebra::{Point2, Vector3};
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::frame::Writer;
 use odyssey_protocol::v1::{
     BLE_SDU, Channel, DONGLE_TX, DongleToHost, MAX_RELAYED_TRANSFER, UnitMsg,
 };
-use odyssey_protocol::{ImuBatch, ImuReport, List, MarkersReport, SparseMarkersReport};
+use odyssey_protocol::{ImuBatch, ImuReport, ImuSample, List, MarkersReport, SparseMarkersReport};
 use serde::Serialize;
 
 fn report(timestamp: u32) -> ImuReport {
@@ -26,23 +27,6 @@ fn encoded_len(value: &impl Serialize) -> usize {
 fn compact_sensor_payload_budgets_stay_within_ble_sdu() {
     let imu = report(1_000_000);
     assert_eq!(encoded_len(&imu), 29);
-
-    let full_batch = ImuBatch {
-        reports: List(
-            heapless::Vec::from_slice(&[
-                report(1_000_000),
-                report(1_000_001),
-                report(1_000_002),
-                report(1_000_003),
-                report(1_000_004),
-                report(1_000_005),
-                report(1_000_006),
-                report(1_000_007),
-            ])
-            .expect("eight reports fit"),
-        ),
-    };
-    assert_eq!(encoded_len(&full_batch), 233);
 
     let sparse = SparseMarkersReport {
         mask: 0x8421,
@@ -70,32 +54,38 @@ fn compact_sensor_payload_budgets_stay_within_ble_sdu() {
     assert_eq!(encoded_len(&combined), 96);
 }
 
-#[test]
-fn sensor_frame_budget_keeps_one_full_batch_on_ble_and_relay_links() {
-    let full_batch = ImuBatch {
-        reports: List(
-            heapless::Vec::from_slice(&[
-                report(1_000_000),
-                report(1_000_001),
-                report(1_000_002),
-                report(1_000_003),
-                report(1_000_004),
-                report(1_000_005),
-                report(1_000_006),
-                report(1_000_007),
-            ])
-            .expect("eight reports fit"),
-        ),
+/// A batch whose samples all hold one reading, `accel` in steps of 1/2048 g and `gyro` in steps
+/// of 1/16 °/s.
+fn batch(samples: usize, accel: i16, gyro: i16) -> ImuBatch {
+    let sample = ImuSample {
+        accel_g: [I5F11::from_bits(accel); 3],
+        gyro_dps: [I12F4::from_bits(gyro); 3],
     };
-    let message = UnitMsg::ImuBatch(full_batch);
-    let mut buffer = [0; BLE_SDU];
-    let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER);
-    writer.push(&message).expect("full batch fits a relay");
-    let frame = writer.finish();
-    assert_eq!(frame.len(), 236);
-    assert!(frame.len() <= BLE_SDU);
-    assert_eq!(relay_size(frame), 248);
+    ImuBatch {
+        timestamp: u32::MAX,
+        duration_us: samples as u32 * 1_000,
+        samples: List(std::iter::repeat_n(sample, samples).collect()),
+    }
 }
+
+#[test]
+fn a_full_batch_of_the_longest_samples_fits_a_relay() {
+    // Twelve samples are the most a batch holds.
+    for (samples, accel, gyro, inner, outer) in [
+        (12, i16::MIN, i16::MIN, 227, 239),
+        // The usual message, held still at 1 g on every axis and then shaken.
+        (10, 2_048, 8, 100, 110),
+        (10, i16::MAX, i16::MAX, 191, 203),
+    ] {
+        let message = UnitMsg::ImuBatch(batch(samples, accel, gyro));
+        let mut buffer = [0; BLE_SDU];
+        let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER);
+        writer.push(&message).expect("the batch fits a relay");
+        let frame = writer.finish();
+        assert_eq!((frame.len(), relay_size(frame)), (inner, outer));
+    }
+}
+
 #[test]
 fn individual_sensor_frame_and_relay_outer_envelope_have_separate_budgets() {
     let messages = [

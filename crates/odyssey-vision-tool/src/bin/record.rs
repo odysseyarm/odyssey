@@ -15,7 +15,7 @@ use eros::{Context as _, Result};
 use nusb::DeviceInfo;
 use odyssey_playback::encode_recording;
 use odyssey_protocol::v1::{TransportMode, UnitMsg};
-use odyssey_usb::device::{MarkerReport, VmDevice};
+use odyssey_usb::device::{MarkerReport, MotionReport, VmDevice};
 use tokio::sync::mpsc::{self, Sender};
 use tokio_stream::StreamExt as _;
 
@@ -87,10 +87,13 @@ async fn record_reports(
     stdin_line: &mut mpsc::Receiver<()>,
 ) -> Result<Vec<(u128, UnitMsg)>> {
     let imu_stream = device
-        .stream_imu()
+        .stream_motion()
         .await
         .context("failed to start IMU stream")?
-        .map(UnitMsg::ImuReport);
+        .map(|motion| match motion {
+            MotionReport::Mean(report) => UnitMsg::ImuReport(report),
+            MotionReport::Samples(batch) => UnitMsg::ImuBatch(batch),
+        });
     let markers_stream = device
         .stream_marker_reports()
         .await
