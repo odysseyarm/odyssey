@@ -601,10 +601,22 @@ impl ConfigWindow {
         }
         self.begin_operation(Operation::Refresh);
         let existing_muxes = self.muxes.clone();
+        let open_unit = self.open_usb_unit();
         let sender = Arc::clone(&self.sender);
         self.task = Some(self.runtime.spawn(async move {
-            sender.send(Event::Devices(scan_devices(existing_muxes).await));
+            sender.send(Event::Devices(
+                scan_devices(existing_muxes, open_unit).await,
+            ));
         }));
+    }
+
+    /// The unit that this window is connected to directly over USB.
+    fn open_usb_unit(&self) -> Option<DeviceId> {
+        self.device.as_ref()?;
+        match self.choices.get(self.selected?)?.key() {
+            DeviceKey::Usb(id) => Some(id),
+            _ => None,
+        }
     }
 
     fn select_device(&mut self, index: usize) {
@@ -1670,7 +1682,10 @@ struct ScannedDevices {
 
 /// Lists the connectable devices: vision modules on USB, and the vision
 /// modules behind every mux.
-async fn scan_devices(mut existing_muxes: Vec<ExistingMux>) -> Result<ScannedDevices> {
+async fn scan_devices(
+    mut existing_muxes: Vec<ExistingMux>,
+    open_unit: Option<DeviceId>,
+) -> Result<ScannedDevices> {
     let usb_devices: Vec<DeviceInfo> = nusb::list_devices()
         .await?
         .filter(|info| info.vendor_id() == VENDOR_ID)
@@ -1683,6 +1698,10 @@ async fn scan_devices(mut existing_muxes: Vec<ExistingMux>) -> Result<ScannedDev
 
     for info in usb_devices {
         match info.product_id() {
+            // Its interface is already claimed, so a probe would fail and drop it from the list.
+            0x520F..=0x5211 if open_unit == Some(info.id()) => {
+                vm_connections.push(VmConnectionInfo::DirectUsb(info));
+            }
             0x520F..=0x5211 => match VmDevice::probe_transport_mode(&info).await {
                 Ok(TransportMode::Usb) => {
                     vm_connections.push(VmConnectionInfo::DirectUsb(info));
