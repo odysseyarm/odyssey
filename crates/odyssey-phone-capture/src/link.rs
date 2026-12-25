@@ -1,0 +1,369 @@
+//! The direct, encrypted link from the page on the website to this computer.
+//!
+//! A page from a secure address can't load anything from a computer on the home network, but it
+//! can open a WebRTC data channel to one. The two sides normally swap their addresses and
+//! certificates through a server first. Here the QR code brings the computer's part to the phone
+//! and nothing has to go back:
+//!
+//! - The computer never looks for the phone. It answers the address that packets come from.
+//! - The phone knows the computer by the fingerprint of its certificate in the QR code.
+//! - The computer knows the phone by the key in the QR code, which every connection attempt has
+//!   to prove it knows.
+
+use std::io;
+use std::net::{SocketAddr, SocketAddrV4};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use str0m::channel::{ChannelConfig, ChannelId};
+use str0m::config::DtlsCert;
+use str0m::net::{Protocol, Receive};
+use str0m::{Candidate, IceConnectionState, IceCreds, Input, Output, Rtc, RtcConfig};
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+use crate::Event;
+use crate::invite::{IceLogin, Invite};
+use crate::message::{MAX_LINE_BYTES, MAX_PHOTO_BYTES, receive};
+use crate::server::is_near;
+
+/// Both sides open this channel without asking, so its number is fixed.
+const CHANNEL: u16 = 0;
+const MAX_PEERS: usize = 8;
+/// A phone that hasn't connected by then is dropped.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often to look after connections while nothing arrives.
+const IDLE: Duration = Duration::from_millis(500);
+/// Longer than any packet on a home network.
+const MAX_PACKET_BYTES: usize = 2048;
+const WAITING_PACKETS: usize = 1024;
+
+struct Packet {
+    at: Instant,
+    from: SocketAddr,
+    to: SocketAddrV4,
+    bytes: Vec<u8>,
+}
+
+/// One phone, or one page on it.
+struct Peer {
+    rtc: Rtc,
+    /// What the page calls itself in every connection attempt.
+    name: String,
+    since: Instant,
+    channel: Option<ChannelId>,
+    /// The photo that arrives ahead of the message it belongs to.
+    photo: Vec<u8>,
+}
+
+/// What a peer said.
+struct Line {
+    text: String,
+    photo: Vec<u8>,
+}
+
+/// Takes phones that scanned the QR code.
+pub(crate) struct Link {
+    certificate: DtlsCert,
+    login: IceLogin,
+    fingerprint: [u8; 32],
+    sockets: Vec<(SocketAddrV4, Arc<UdpSocket>)>,
+    peers: Vec<Peer>,
+}
+
+impl Link {
+    pub(crate) fn new(
+        key: [u8; 6],
+        sockets: Vec<(SocketAddrV4, UdpSocket)>,
+    ) -> Result<Self, String> {
+        let crypto = str0m_rust_crypto::default_provider();
+        crypto.clone().install_process_default();
+        let certificate = crypto
+            .dtls_provider
+            .generate_certificate()
+            .ok_or("Couldn't create a key for the connection.")?;
+        let mut link = Self {
+            certificate,
+            login: Invite::login(key),
+            fingerprint: [0; 32],
+            sockets: sockets
+                .into_iter()
+                .map(|(address, socket)| (address, Arc::new(socket)))
+                .collect(),
+            peers: Vec::new(),
+        };
+        let mut rtc = link.rtc(Instant::now());
+        let fingerprint = rtc.direct_api().local_dtls_fingerprint().bytes.clone();
+        link.fingerprint = fingerprint
+            .try_into()
+            .map_err(|_bytes| "The connection's key has an unknown kind of fingerprint.")?;
+        Ok(link)
+    }
+
+    /// SHA-256 of the certificate this computer proves itself with.
+    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    /// Answers phones until the receiver of `events` is dropped.
+    pub(crate) async fn run(mut self, size_m: [f64; 2], events: mpsc::Sender<Event>) {
+        let (packets, mut arrived) = mpsc::channel(WAITING_PACKETS);
+        let mut readers = JoinSet::new();
+        for (address, socket) in &self.sockets {
+            readers.spawn(read(*address, Arc::clone(socket), packets.clone()));
+        }
+        loop {
+            let (lines, wake) = self.advance(&events).await;
+            for (peer, line) in lines {
+                let received =
+                    tokio::task::spawn_blocking(move || receive(size_m, &line.text, &line.photo));
+                let Ok((event, answer)) = received.await else {
+                    continue;
+                };
+                if let Some(event) = event {
+                    let _ = events.send(event).await;
+                }
+                if let Some(answer) = answer {
+                    self.answer(&peer, &answer.to_line());
+                }
+            }
+            tokio::select! {
+                () = events.closed() => break,
+                () = tokio::time::sleep_until(wake.into()) => {
+                    let now = Instant::now();
+                    for peer in &mut self.peers {
+                        peer.input(Input::Timeout(now));
+                    }
+                }
+                // One at a time: a connection has little room for packets it hasn't handled.
+                Some(packet) = arrived.recv() => self.take(&packet),
+            }
+        }
+        // Tells the phones that nobody listens any more.
+        for peer in &mut self.peers {
+            let _ = peer.rtc.close();
+        }
+        self.advance(&events).await;
+    }
+
+    fn rtc(&self, now: Instant) -> Rtc {
+        let mut rtc = RtcConfig::new()
+            .set_ice_lite(true)
+            // The phone proves with the key that it saw the code, not with a certificate.
+            .set_fingerprint_verification(false)
+            .set_dtls_cert(self.certificate.clone())
+            .build(now);
+        for (address, _) in &self.sockets {
+            if let Ok(candidate) = Candidate::host(SocketAddr::V4(*address), "udp") {
+                rtc.add_local_candidate(candidate);
+            }
+        }
+        let mut api = rtc.direct_api();
+        api.set_local_ice_credentials(IceCreds {
+            ufrag: self.login.name.clone(),
+            pass: self.login.password.clone(),
+        });
+        api.set_ice_controlling(false);
+        rtc
+    }
+
+    /// Sends what is ready and returns what phones said, and when to look again at the latest.
+    async fn advance(&mut self, events: &mpsc::Sender<Event>) -> (Vec<(String, Line)>, Instant) {
+        let mut wake = Instant::now() + IDLE;
+        let mut lines = Vec::new();
+        for peer in &mut self.peers {
+            loop {
+                match peer.rtc.poll_output() {
+                    Ok(Output::Timeout(at)) => {
+                        wake = wake.min(at);
+                        break;
+                    }
+                    Ok(Output::Transmit(packet)) => {
+                        let own = |(address, _): &&(SocketAddrV4, _)| {
+                            SocketAddr::V4(*address) == packet.source
+                        };
+                        if let Some((_, socket)) = self.sockets.iter().find(own) {
+                            // A lost packet is sent again.
+                            let _ = socket.send_to(&packet.contents, packet.destination).await;
+                        }
+                    }
+                    Ok(Output::Event(event)) => {
+                        if matches!(event, str0m::Event::ChannelOpen(..)) {
+                            let _ = events.send(Event::Opened).await;
+                        }
+                        let line = peer.event(event);
+                        lines.extend(line.map(|line| (peer.name.clone(), line)));
+                    }
+                    Err(error) => {
+                        tracing::warn!("lost a phone: {error}");
+                        peer.rtc.disconnect();
+                        break;
+                    }
+                }
+            }
+        }
+        self.peers.retain(|peer| {
+            peer.rtc.is_alive()
+                && (peer.channel.is_some() || peer.since.elapsed() < CONNECT_TIMEOUT)
+        });
+        (lines, wake)
+    }
+
+    fn take(&mut self, packet: &Packet) {
+        let to = SocketAddr::V4(packet.to);
+        let Ok(received) = Receive::new(Protocol::Udp, packet.from, to, &packet.bytes) else {
+            return;
+        };
+        let input = Input::Receive(packet.at, received);
+        let known = match stun_sender(&packet.bytes) {
+            Some(name) => match self.peers.iter().position(|peer| peer.name == name) {
+                None => self.welcome(name, packet.at),
+                known => known,
+            },
+            None => self.peers.iter().position(|peer| peer.rtc.accepts(&input)),
+        };
+        if let Some(peer) = known.and_then(|peer| self.peers.get_mut(peer)) {
+            peer.input(input);
+        }
+    }
+
+    /// Makes room for a phone that says hello for the first time.
+    fn welcome(&mut self, name: &str, now: Instant) -> Option<usize> {
+        if self.peers.len() == MAX_PEERS {
+            let waiting = self.peers.iter().position(|peer| peer.channel.is_none());
+            self.peers.remove(waiting.unwrap_or(0));
+        }
+        match self.connect(name, now) {
+            Ok(rtc) => self.peers.push(Peer {
+                rtc,
+                name: name.to_owned(),
+                since: now,
+                channel: None,
+                photo: Vec::new(),
+            }),
+            Err(error) => tracing::warn!("couldn't answer a phone: {error}"),
+        }
+        self.peers.len().checked_sub(1)
+    }
+
+    fn connect(&self, name: &str, now: Instant) -> Result<Rtc, str0m::RtcError> {
+        let mut rtc = self.rtc(now);
+        let mut api = rtc.direct_api();
+        // This side never starts a connection attempt, so it never needs the phone's password.
+        api.set_remote_ice_credentials(IceCreds {
+            ufrag: name.to_owned(),
+            pass: "not known to this side".to_owned(),
+        });
+        // Required, though nothing compares it.
+        let any = api.local_dtls_fingerprint().clone();
+        api.set_remote_fingerprint(any);
+        api.start_dtls(false)?;
+        api.start_sctp(false);
+        api.create_data_channel(ChannelConfig {
+            negotiated: Some(CHANNEL),
+            label: "odyssey".to_owned(),
+            ..Default::default()
+        });
+        Ok(rtc)
+    }
+
+    fn answer(&mut self, peer: &str, line: &str) {
+        let Some(peer) = self.peers.iter_mut().find(|p| p.name == peer) else {
+            return;
+        };
+        let channel = peer.channel.and_then(|id| peer.rtc.channel(id));
+        if let Some(mut channel) = channel
+            && let Err(error) = channel.write(false, line.as_bytes())
+        {
+            tracing::warn!("couldn't answer a phone: {error}");
+        }
+    }
+}
+
+impl Peer {
+    fn input(&mut self, input: Input<'_>) {
+        if let Err(error) = self.rtc.handle_input(input) {
+            tracing::warn!("lost a phone: {error}");
+            self.rtc.disconnect();
+        }
+    }
+
+    fn event(&mut self, event: str0m::Event) -> Option<Line> {
+        match event {
+            str0m::Event::ChannelOpen(id, _) => self.channel = Some(id),
+            str0m::Event::ChannelClose(_)
+            | str0m::Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
+                self.rtc.disconnect();
+            }
+            str0m::Event::ChannelData(data) if data.binary => {
+                if self.photo.len() + data.data.len() > MAX_PHOTO_BYTES {
+                    tracing::warn!("a phone sent too much");
+                    self.rtc.disconnect();
+                } else {
+                    self.photo.extend(&data.data);
+                }
+            }
+            str0m::Event::ChannelData(data) if data.data.len() <= MAX_LINE_BYTES => {
+                self.channel = Some(data.id);
+                return Some(Line {
+                    text: String::from_utf8_lossy(&data.data).into_owned(),
+                    photo: std::mem::take(&mut self.photo),
+                });
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+async fn read(to: SocketAddrV4, socket: Arc<UdpSocket>, packets: mpsc::Sender<Packet>) {
+    let mut buffer = [0; MAX_PACKET_BYTES];
+    loop {
+        match socket.recv_from(&mut buffer).await {
+            Ok((length, from)) if is_near(from) => {
+                let packet = Packet {
+                    at: Instant::now(),
+                    from,
+                    to,
+                    bytes: buffer[..length].to_vec(),
+                };
+                if packets.send(packet).await.is_err() {
+                    return;
+                }
+            }
+            Ok(_) => {}
+            // Windows reports here that a phone is gone, or that a packet was too long.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(error) => {
+                tracing::debug!("couldn't read from {to}: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Who sent a STUN connection attempt. Its user name is `computer:phone` (RFC 8445, 7.2.2).
+fn stun_sender(packet: &[u8]) -> Option<&str> {
+    const HEADER_BYTES: usize = 20;
+    const BINDING_REQUEST: [u8; 2] = [0, 1];
+    const MAGIC: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
+    const USERNAME: [u8; 2] = [0, 6];
+
+    let (header, mut attributes) = packet.split_at_checked(HEADER_BYTES)?;
+    if header[..2] != BINDING_REQUEST || header[4..8] != MAGIC {
+        return None;
+    }
+    while let Some(([a, b, high, low], rest)) = attributes.split_first_chunk() {
+        let length = usize::from(u16::from_be_bytes([*high, *low]));
+        if [*a, *b] == USERNAME {
+            let (_, phone) = str::from_utf8(rest.get(..length)?).ok()?.split_once(':')?;
+            return Some(phone);
+        }
+        attributes = rest.get(length.next_multiple_of(4)..)?;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests;

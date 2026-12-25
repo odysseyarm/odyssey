@@ -44,11 +44,11 @@ impl Phone {
 
 async fn start() -> (Phone, mpsc::Receiver<Event>) {
     let (events, mut received) = mpsc::channel(16);
-    tokio::spawn(run(Ipv4Addr::LOCALHOST, screen(), events));
-    let Some(Event::Ready { url }) = received.recv().await else {
+    tokio::spawn(run(vec![Ipv4Addr::LOCALHOST], screen(), events));
+    let Some(Event::Ready { local_urls, .. }) = received.recv().await else {
         panic!("the page is not ready");
     };
-    let (authority, key) = url
+    let (authority, key) = local_urls[0]
         .strip_prefix("http://")
         .and_then(|rest| rest.split_once('/'))
         .unwrap();
@@ -75,7 +75,7 @@ async fn a_phone_sends_three_photos_and_the_computer_gets_a_calibration() {
     let Some(Event::Solved(solved)) = events.recv().await else {
         panic!("no calibration");
     };
-    solved.fit.calibration().validate().unwrap();
+    solved.calibration().validate().unwrap();
     let (_, progress) = phone.get(&format!("{}/progress", phone.path)).await;
     let progress: serde_json::Value = serde_json::from_str(&progress).unwrap();
     assert_eq!(progress["result"]["problem"], serde_json::Value::Null);
@@ -109,7 +109,15 @@ async fn turns_away_everything_but_its_own_page() {
 
 #[tokio::test]
 async fn serves_only_private_networks() {
-    let (events, _received) = mpsc::channel(1);
+    let (events, mut received) = mpsc::channel(1);
     let public = Ipv4Addr::new(8, 8, 8, 8);
-    run(public, screen(), events).await.unwrap_err();
+    tokio::spawn(run(vec![public], screen(), events));
+    // The code still works without a network.
+    let Some(Event::Ready { url, local_urls }) = received.recv().await else {
+        panic!("the code is not ready");
+    };
+    assert_eq!(local_urls, Vec::<String>::new());
+    let (page, invite) = url.split_once('#').unwrap();
+    assert_eq!(page, crate::invite::PAGE_URL);
+    assert_eq!(Invite::decode(invite).unwrap().addresses, []);
 }

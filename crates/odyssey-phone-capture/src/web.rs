@@ -1,0 +1,102 @@
+//! [`Phone`] for JavaScript. Pictures come in as RGBA pixels, and every answer is JSON, as
+//! `web/worker.js` passes it on to the page.
+
+use image::RgbImage;
+use wasm_bindgen::prelude::*;
+
+use crate::invite::InviteError;
+use crate::{MARKERS, Phone, Place};
+
+/// One screen being measured.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Session(Phone);
+
+#[wasm_bindgen]
+impl Session {
+    /// Starts from what follows the `#` in the page's address.
+    ///
+    /// # Errors
+    ///
+    /// Throws `newer` for a code that this page is too old for, and `damaged` for anything else.
+    #[wasm_bindgen(constructor)]
+    pub fn new(invite: &str) -> Result<Self, JsError> {
+        Phone::new(invite).map(Self).map_err(|error| {
+            JsError::new(match error {
+                InviteError::Newer(_) => "newer",
+                InviteError::Damaged => "damaged",
+            })
+        })
+    }
+
+    pub fn connection(&self) -> String {
+        json(&self.0.connection())
+    }
+
+    /// Looks at a picture from the live camera.
+    pub fn look(&mut self, rgba: &[u8], width: u32) -> String {
+        json(&self.0.look(&picture(rgba, width)))
+    }
+
+    /// Takes a photo from `place` and returns the lines to send to the computer.
+    ///
+    /// # Errors
+    ///
+    /// Throws if there is no such place.
+    pub fn add(&mut self, place: &str, rgba: &[u8], width: u32) -> Result<String, JsError> {
+        let lines = self.0.add(self::place(place)?, picture(rgba, width));
+        Ok(json(&lines))
+    }
+
+    /// Takes six of the lights as the markers and returns the lines to send to the computer.
+    ///
+    /// # Errors
+    ///
+    /// Throws if these are not six.
+    pub fn choose(&mut self, chosen: &[u32]) -> Result<String, JsError> {
+        let chosen: [u32; MARKERS] = chosen.try_into()?;
+        Ok(json(&self.0.choose(chosen.map(|i| i as usize)).as_slice()))
+    }
+
+    /// Drops the photo from `place`, to take it again.
+    ///
+    /// # Errors
+    ///
+    /// Throws if there is no such place.
+    pub fn forget(&mut self, place: &str) -> Result<(), JsError> {
+        self.0.forget(self::place(place)?);
+        Ok(())
+    }
+
+    pub fn progress(&self) -> String {
+        json(&self.0.progress())
+    }
+
+    pub fn solved(&self) -> Option<String> {
+        self.0.solved()
+    }
+
+    pub fn code(&self) -> Option<String> {
+        self.0.code()
+    }
+}
+
+fn place(name: &str) -> Result<Place, JsError> {
+    Ok(match name {
+        "left" => Place::Left,
+        "middle" => Place::Middle,
+        "right" => Place::Right,
+        _ => return Err(JsError::new("not a place")),
+    })
+}
+
+fn picture(rgba: &[u8], width: u32) -> RgbImage {
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let height = (pixels.len() as u32).checked_div(width).unwrap_or(0);
+    let rgb = pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+    RgbImage::from_raw(width, height, rgb).unwrap_or_default()
+}
+
+fn json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).expect("plain data is always valid JSON")
+}

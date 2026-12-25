@@ -32,20 +32,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         whole_picture: true,
     };
     let (events, mut received) = mpsc::channel(16);
-    let server = tokio::spawn(run(ip, screen, events));
+    let server = tokio::spawn(run(vec![ip], screen, events));
     while let Some(event) = received.recv().await {
         match event {
-            Event::Ready { url } => println!("open {url}"),
+            Event::Ready { url, local_urls } => println!("open {url}\nor {local_urls:?}"),
             Event::Opened => println!("a phone opened the page"),
             Event::Photo(report) => println!("{report:?}"),
             Event::Refused(problem) => println!("no calibration: {problem}"),
             Event::Solved(solved) => {
-                let fit = solved.fit;
-                println!(
-                    "solved, the least certain marker is good to {:.1} mm",
-                    fit.error_m * 1e3
-                );
-                for m in &fit.markers_m {
+                if let Some(accuracy) = solved.accuracy {
+                    let error_mm = accuracy.error_m * 1e3;
+                    println!("solved, the least certain marker is good to {error_mm:.1} mm");
+                }
+                for m in &solved.markers_m {
                     let [x, y, z] = [m.x, m.y, m.z].map(|v| v * 1e3);
                     println!("  {x:.1} {y:.1} {z:.1} mm");
                 }

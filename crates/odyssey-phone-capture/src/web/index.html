@@ -41,6 +41,17 @@ li {
 .where { stroke: var(--line-strong); fill: none; stroke-width: 2; }
 .tv { fill: var(--fg-muted); }
 .you { fill: var(--accent); }
+#live { margin: 24px 0; padding: 12px; display: grid; gap: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.view { position: relative; border-radius: 10px; overflow: hidden; background: #000; aspect-ratio: 16 / 9; }
+.view video, .view svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.view.taken { animation: taken 0.4s ease-out; }
+@keyframes taken { from { filter: brightness(3); } }
+.guide { display: flex; align-items: center; gap: 14px; min-height: 64px; }
+.guide svg { flex: none; width: 84px; height: 63px; }
+#hint { color: var(--fg-strong); font-size: 1.15rem; font-weight: 600; line-height: 1.3; }
+.place { fill: var(--surface); stroke: var(--line-strong); stroke-width: 2; }
+.place.now { fill: var(--accent); stroke: var(--accent); }
+.place.done { fill: var(--success-ink); stroke: var(--success-ink); }
 .shot { position: relative; border-radius: 10px; overflow: hidden; background: #000; }
 .shot canvas, .shot svg { display: block; width: 100%; height: auto; }
 .shot svg { position: absolute; inset: 0; height: 100%; }
@@ -57,7 +68,10 @@ input:focus-visible + .button { outline: 3px solid var(--accent-ink); outline-of
 input:disabled + .button { opacity: 0.5; cursor: default; }
 .button:disabled { opacity: 0.5; cursor: default; }
 .message { font-weight: 500; }
-#chooser {
+#link { margin-top: 12px; font-size: 0.95rem; }
+#code { color: var(--fg-strong); font: 600 1.45rem/1.7 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.04em; user-select: all; }
+#code span { display: inline-block; margin-right: 0.7em; }
+#chooser, #typed {
   margin-top: 24px; padding: 16px; display: grid; gap: 12px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
 }
@@ -83,9 +97,23 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
 <body>
 <main>
   <h1 id="title">Take three photos of the screen</h1>
-  <p id="intro" class="muted">Fit the whole screen and all six markers in each photo. Stand as close as that allows, and turn off the flash and the zoom.</p>
+  <p id="intro" class="muted"></p>
+  <p id="link" class="message" role="status" hidden></p>
+  <section id="live" hidden>
+    <div class="view"><video playsinline muted autoplay></video><svg></svg></div>
+    <div class="guide">
+      <svg viewBox="0 0 72 54" aria-hidden="true">
+        <rect class="tv" x="16" y="4" width="40" height="5" rx="2"/>
+        <path class="where" d="M6 34 Q36 62 66 34" stroke-dasharray="3 4"/>
+      </svg>
+      <p id="hint" role="status"></p>
+    </div>
+    <button id="shutter" class="button again" type="button">Take photo now</button>
+  </section>
+  <button id="start" class="button" type="button" hidden>Start camera</button>
   <ol id="steps"></ol>
   <p id="result" class="message" role="status"></p>
+  <button id="restart" class="button again" type="button" hidden>Take all three again</button>
   <button id="correct" class="button again" type="button" hidden>A circle is on the wrong light</button>
   <section id="chooser" hidden>
     <h2>Choose the six markers</h2>
@@ -93,6 +121,11 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
     <div class="shot"><canvas></canvas><svg></svg></div>
     <div id="lights"></div>
     <button id="use" class="button" type="button"></button>
+  </section>
+  <section id="typed" hidden>
+    <h2>Enter this code on the computer</h2>
+    <p id="code"></p>
+    <p class="muted">This phone can't reach the computer. In Odyssey, press Esc to leave the dots, then enter the code. Or connect both to the same Wi-Fi or to this phone's hotspot. The result then goes to the computer by itself.</p>
   </section>
 </main>
 <template id="step">
@@ -107,7 +140,8 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
     </div>
     <div class="shot" hidden><canvas></canvas><svg></svg></div>
     <p class="message" role="status" hidden></p>
-    <div>
+    <button class="button again retake" type="button" hidden>Take again</button>
+    <div class="file">
       <input type="file" accept="image/*" capture="environment">
       <label class="button">Take photo</label>
     </div>
@@ -115,6 +149,10 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
 </template>
 <script>
 'use strict';
+// This page works in two places. From the website it measures on the phone, with the live camera,
+// and sends the result to the computer over a direct link. From the computer itself it only takes
+// photos, because browsers allow no live camera there, and the computer measures.
+const LOCAL = location.protocol === 'http:';
 const PLACES = [
   { id: 'left', title: 'From the left', hint: 'Stand to the left and point the phone at the middle of the screen.', at: [12, 39] },
   { id: 'middle', title: 'From the middle', hint: 'Stand in front of the screen.', at: [36, 47] },
@@ -122,14 +160,25 @@ const PLACES = [
 ];
 // Enough detail for the markers, and a small enough photo for a slow network.
 const LONG_SIDE = 3200;
-const base = location.pathname.replace(/\/+$/, '');
-const steps = new Map();
-let sending = 0;
+const MARKERS = 6;
+const TITLE = 'Take three photos of the screen';
+const PHOTO_INTRO = 'Fit the whole screen and all six markers in each photo. Hold the phone sideways, stand as close as that allows, and turn off the flash and the zoom.';
+const LIVE_INTRO = 'Hold the phone sideways and point the camera at the screen. The page takes a photo from the middle and from both sides by itself.';
 
-for (const [index, place] of PLACES.entries()) {
-  const item = document.getElementById('step').content.cloneNode(true).querySelector('li');
+const $ = (id) => document.getElementById(id);
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const steps = new Map();
+const spots = new Map();
+// Measures photos: on the computer or on the phone.
+let meter;
+let camera = false;
+let busy = 0;
+let last;
+
+for (const place of PLACES) {
+  const item = $('step').content.cloneNode(true).querySelector('li');
   const input = item.querySelector('input');
-  item.querySelector('h2').textContent = `${index + 1}. ${place.title}`;
+  item.querySelector('h2').textContent = titleOf(place.id);
   item.querySelector('.head p').textContent = place.hint;
   item.querySelector('.you').setAttribute('cx', place.at[0]);
   item.querySelector('.you').setAttribute('cy', place.at[1]);
@@ -140,30 +189,33 @@ for (const [index, place] of PLACES.entries()) {
     input.value = '';
     if (file) send(place.id, file);
   });
-  document.getElementById('steps').append(item);
+  item.querySelector('.retake').addEventListener('click', () => again([place.id]));
+  $('steps').append(item);
   steps.set(place.id, item);
+  const spot = shape('circle', { class: 'place', cx: place.at[0], cy: place.at[1], r: 6 });
+  $('live').querySelector('.guide svg').append(spot);
+  spots.set(place.id, spot);
+}
+
+function titleOf(id) {
+  const index = PLACES.findIndex((place) => place.id === id);
+  return camera ? PLACES[index].title : `${index + 1}. ${PLACES[index].title}`;
 }
 
 function say(element, kind, text) {
+  if (element.textContent !== text) element.textContent = text;
   element.className = `message ${kind}`;
-  element.textContent = text;
   element.hidden = !text;
 }
 
 function setBusy(change) {
-  sending += change;
-  for (const item of steps.values()) item.querySelector('input').disabled = sending > 0;
+  busy += change;
+  for (const button of document.querySelectorAll('input[type=file], .retake, #start, #restart, #shutter')) button.disabled = busy > 0;
   countChosen();
 }
 
-// Draws the photo upright and small enough. What is sent is the drawing, so the place and time
+// Draws the photo upright and small enough. What is used is the drawing, so the place and time
 // the phone stores in its photos stay on the phone.
-async function draw(file, canvas) {
-  await paint(file, canvas);
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('no photo'))), 'image/jpeg', 0.92));
-}
-
 async function paint(file, canvas) {
   const url = URL.createObjectURL(file);
   try {
@@ -184,14 +236,11 @@ async function send(place, file) {
   const message = item.querySelector('.message');
   const shot = item.querySelector('.shot');
   setBusy(1);
-  say(document.getElementById('result'), '', '');
-  chooser.hidden = true;
-  correct.hidden = true;
+  clearResult();
   shot.querySelector('svg').replaceChildren();
   say(message, 'muted', 'Checking the photo…');
-  let photo;
   try {
-    photo = await draw(file, shot.querySelector('canvas'));
+    await paint(file, shot.querySelector('canvas'));
     shot.hidden = false;
   } catch {
     say(message, 'bad', "Couldn't read this photo. Take it again.");
@@ -199,13 +248,17 @@ async function send(place, file) {
     return;
   }
   try {
-    const answer = await fetch(`${base}/photo/${place}`, { method: 'POST', body: photo });
-    if (!answer.ok) throw new Error(answer.status);
-    show(await answer.json());
-  } catch {
-    say(message, 'bad', "Couldn't send the photo. Make sure the phone is on the same network as the computer and the dots are still on the screen, then take it again.");
+    show(await meter.photo(place, shot.querySelector('canvas')));
+  } catch (error) {
+    console.error(error);
+    say(message, 'bad', `${meter.lost} Then take the photo again.`);
   }
   setBusy(-1);
+}
+
+function clearResult() {
+  say($('result'), '', '');
+  for (const id of ['chooser', 'correct', 'restart', 'typed']) $(id).hidden = true;
 }
 
 function shape(name, attributes) {
@@ -227,18 +280,19 @@ function outline(svg, report, circles) {
   }
 }
 
-const chooser = document.getElementById('chooser');
-const correct = document.getElementById('correct');
-const use = document.getElementById('use');
-let last;
+// Choosing the markers
+
+const chooser = $('chooser');
+const correct = $('correct');
+const use = $('use');
 
 function chosenLights() {
   return [...document.querySelectorAll('#lights input')].flatMap((box, i) => (box.checked ? [i] : []));
 }
 
 function countChosen() {
-  const missing = 6 - chosenLights().length;
-  use.disabled = missing !== 0 || sending > 0;
+  const missing = MARKERS - chosenLights().length;
+  use.disabled = missing !== 0 || busy > 0;
   if (missing > 0) use.textContent = `Select ${missing} more`;
   else if (missing < 0) use.textContent = `Unselect ${-missing}`;
   else use.textContent = 'Use these six';
@@ -256,7 +310,7 @@ function openChooser() {
   const unit = Math.max(width, height) / 100;
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   svg.replaceChildren();
-  const list = document.getElementById('lights');
+  const list = $('lights');
   list.replaceChildren();
   for (const [i, [cx, cy]] of choices.entries()) {
     const circle = shape('circle', { cx, cy, r: unit * 1.6, 'stroke-width': unit * 0.5 });
@@ -269,7 +323,7 @@ function openChooser() {
     box.setAttribute('aria-label', `Light ${i + 1}`);
     const close = Object.assign(document.createElement('canvas'), { width: 200, height: 200 });
     if (photo.width) {
-      // The photo is as wide as the server says, unless it was opened again.
+      // The photo is as wide as the report says, unless it was opened again.
       const scale = photo.width / width;
       const side = unit * 9 * scale;
       close.getContext('2d').drawImage(photo, cx * scale - side / 2, cy * scale - side / 2, side, side, 0, 0, 200, 200);
@@ -296,61 +350,459 @@ correct.addEventListener('click', () => {
 });
 
 use.addEventListener('click', async () => {
-  const body = JSON.stringify(chosenLights());
   setBusy(1);
   try {
-    const answer = await fetch(`${base}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-    if (!answer.ok) throw new Error(answer.status);
-    show(await answer.json());
-  } catch {
-    say(document.getElementById('result'), 'bad', "Couldn't reach the computer. Make sure the phone is on the same network and the dots are still on the screen, then try again.");
+    show(await meter.choose(chosenLights()));
+  } catch (error) {
+    console.error(error);
+    say($('result'), 'bad', `${meter.lost} Then try again.`);
   }
   setBusy(-1);
 });
 
 function show(progress) {
   last = progress;
-  for (const report of progress.photos) {
-    const item = steps.get(report.place);
-    const message = item.querySelector('.message');
-    const button = item.querySelector('.button');
+  const { photos, result } = progress;
+  for (const [place, item] of steps) {
+    const report = photos.find((photo) => photo.place === place);
+    const good = Boolean(report && !report.problem);
+    const label = item.querySelector('.file .button');
+    // The live camera gives its own directions, in any order.
+    item.hidden = camera && !report;
+    item.querySelector('h2').textContent = titleOf(place);
+    item.querySelector('.file').hidden = camera;
+    item.querySelector('.retake').hidden = !(camera && report);
+    label.textContent = report?.problem ? 'Take again' : good ? 'Take a different photo' : 'Take photo';
+    label.classList.toggle('again', good);
+    if (!report) {
+      item.querySelector('.shot').hidden = true;
+      say(item.querySelector('.message'), '', '');
+      continue;
+    }
     // Until the markers are known, a circle would also be on lights that aren't markers.
-    outline(item.querySelector('.shot svg'), report, Boolean(report.problem || (progress.result && !progress.result.choose)));
-    if (report.problem) say(message, 'warn', report.problem);
-    else say(message, 'good', 'Photo saved');
-    button.textContent = report.problem ? 'Take again' : 'Take a different photo';
-    button.classList.toggle('again', !report.problem);
+    outline(item.querySelector('.shot svg'), report, Boolean(report.problem || (result && !result.choose)));
+    if (good) say(item.querySelector('.message'), 'good', 'Photo saved');
+    else say(item.querySelector('.message'), 'warn', report.problem);
   }
-  const { result } = progress;
+  clearResult();
   const solved = Boolean(result && !result.problem);
-  document.getElementById('title').textContent = solved ? 'Finish on the computer' : 'Take three photos of the screen';
-  document.getElementById('intro').textContent = solved
-    ? `Check that every circle is on a marker. If one is on something else, ${result.choices.length > 6 ? 'choose the markers yourself' : 'turn that light off or cover it and take the photos again'}.`
-    : 'Fit the whole screen and all six markers in each photo. Stand as close as that allows, and turn off the flash and the zoom.';
-  const text = document.getElementById('result');
-  if (solved) say(text, 'good', 'Screen measured');
-  else say(text, 'warn', result ? result.problem : '');
-  chooser.hidden = true;
-  correct.hidden = !(solved && result.choices.length > 6);
+  $('title').textContent = solved ? 'Finish on the computer' : TITLE;
+  $('intro').textContent = !solved
+    ? (camera ? LIVE_INTRO : PHOTO_INTRO)
+    : `Check that every circle is on a marker. If one is on something else, ${result.choices.length > MARKERS ? 'choose the markers yourself' : 'turn that light off or cover it and take the photos again'}.`;
+  if (solved) say($('result'), 'good', 'Screen measured');
+  else say($('result'), 'warn', result ? result.problem : '');
+  $('restart').hidden = !(camera && result && !solved);
+  correct.hidden = !(solved && result.choices.length > MARKERS);
   if (result && result.choose) openChooser();
-  if (result) document.getElementById(solved ? 'title' : 'result').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (result) $(solved ? 'title' : 'result').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-// Phones often reload a page after the camera app. It then picks up where it was, photos included.
-async function resume() {
-  const answer = await fetch(`${base}/progress`);
-  if (!answer.ok) return;
-  const progress = await answer.json();
-  await Promise.all(progress.photos.filter((photo) => !photo.problem).map(async ({ place }) => {
-    const photo = await fetch(`${base}/photo/${place}`);
-    if (!photo.ok) return;
-    const shot = steps.get(place).querySelector('.shot');
-    await paint(await photo.blob(), shot.querySelector('canvas'));
-    shot.hidden = false;
-  }));
-  if (!sending) show(progress);
+// Measuring on the computer
+
+function onComputer() {
+  const base = location.pathname.replace(/\/+$/, '');
+  const ask = async (path, options) => {
+    const answer = await fetch(base + path, options);
+    if (!answer.ok) throw new Error(answer.status);
+    return answer;
+  };
+  const upload = (canvas) => new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('no photo'))), 'image/jpeg', 0.92));
+  // Phones often reload a page after the camera app. It then picks up where it was.
+  const resume = async () => {
+    const progress = await (await ask('/progress')).json();
+    await Promise.all(progress.photos.filter((photo) => !photo.problem).map(async ({ place }) => {
+      const photo = await ask(`/photo/${place}`);
+      const shot = steps.get(place).querySelector('.shot');
+      await paint(await photo.blob(), shot.querySelector('canvas'));
+      shot.hidden = false;
+    }));
+    if (!busy) show(progress);
+  };
+  resume().catch(console.error);
+  return {
+    lost: "Couldn't reach the computer. Make sure the phone is on the same network and the dots are still on the screen.",
+    photo: async (place, canvas) => (await ask(`/photo/${place}`, { method: 'POST', body: await upload(canvas) })).json(),
+    choose: async (chosen) => (await ask('/markers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(chosen),
+    })).json(),
+  };
 }
-resume().catch(() => {});
+
+// Measuring on the phone
+
+function onPhone() {
+  const worker = new Worker('worker.js', { type: 'module' });
+  const waiting = new Map();
+  let id = 0;
+  const failAll = (error) => {
+    for (const { reject } of waiting.values()) reject(error);
+    waiting.clear();
+  };
+  worker.onmessage = ({ data }) => {
+    const { resolve, reject } = waiting.get(data.id) ?? {};
+    waiting.delete(data.id);
+    if (data.error !== undefined) reject?.(new Error(data.error));
+    else resolve?.(data.answer);
+  };
+  worker.onerror = (event) => failAll(new Error(event.message || 'the worker failed'));
+  const ask = (job, details = {}) => new Promise((resolve, reject) => {
+    id += 1;
+    waiting.set(id, { resolve, reject });
+    worker.postMessage({ id, job, ...details }, details.bitmap ? [details.bitmap] : []);
+  });
+
+  let link;
+  let middle;
+  // Tells the computer, and passes the progress on to the page.
+  const heard = ({ progress, lines, solved, code, place, photo }) => {
+    if (place === 'middle') middle = photo;
+    for (const line of lines ?? []) link.tell(line);
+    link.result(solved && { line: solved, photo: middle, code });
+    return progress;
+  };
+  return {
+    lost: "This browser couldn't measure the photo. Close other apps or reload the page.",
+    start: async (invite) => {
+      const { connection } = await ask('start', { invite });
+      link = connect(connection);
+    },
+    look: async (bitmap) => {
+      const { look, taken } = await ask('look', { bitmap });
+      return { look, taken, progress: taken && heard(taken) };
+    },
+    snap: async (place, bitmap) => {
+      const taken = await ask('photo', { place, bitmap });
+      return { taken, progress: heard(taken) };
+    },
+    photo: async (place, canvas) => heard(await ask('photo', { place, bitmap: await createImageBitmap(canvas) })),
+    choose: async (chosen) => heard(await ask('choose', { chosen })),
+    forget: async (place) => heard(await ask('forget', { place })),
+  };
+}
+
+// The direct link to the computer. Its half of the WebRTC handshake comes from the QR code, so
+// nothing has to go through a server.
+function connect({ name, password, fingerprint, addresses }) {
+  const CONNECT_MS = 10000;
+  const RETRY_MS = 2000;
+  // Long enough to send a photo. After that the code shows as well.
+  const ANSWER_MS = 8000;
+  const PIECE = 16 * 1024;
+  let channel;
+  let result;
+  let received;
+  let outdated = false;
+  let patience;
+
+  const answer = () => {
+    const [[ip, port]] = addresses;
+    return [
+      'v=0', 'o=- 1 1 IN IP4 0.0.0.0', 's=-', 't=0 0', 'a=ice-lite', 'a=group:BUNDLE 0',
+      `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`, `c=IN IP4 ${ip}`, 'a=mid:0',
+      `a=ice-ufrag:${name}`, `a=ice-pwd:${password}`, `a=fingerprint:sha-256 ${fingerprint}`,
+      'a=setup:passive', 'a=sctp-port:5000', 'a=max-message-size:262144',
+      ...addresses.map(([to, at], i) => `a=candidate:${i + 1} 1 udp ${2130706431 - i} ${to} ${at} typ host`),
+      'a=end-of-candidates', '',
+    ].join('\r\n');
+  };
+
+  // Resolves when the connection is over.
+  const attempt = () => new Promise((resolve) => {
+    const peer = new RTCPeerConnection();
+    const opening = peer.createDataChannel('odyssey', { negotiated: true, id: 0 });
+    const end = () => {
+      clearTimeout(timer);
+      peer.close();
+      if (channel === opening) channel = undefined;
+      resolve();
+    };
+    const timer = setTimeout(end, CONNECT_MS);
+    opening.onopen = () => {
+      clearTimeout(timer);
+      channel = opening;
+      say($('link'), 'good', 'Connected to the computer');
+      deliver();
+    };
+    opening.onclose = end;
+    opening.onmessage = ({ data }) => hear(JSON.parse(data));
+    peer.onconnectionstatechange = () => {
+      if (['failed', 'closed'].includes(peer.connectionState)) end();
+    };
+    peer.createOffer()
+      .then((offer) => peer.setLocalDescription(offer))
+      .then(() => peer.setRemoteDescription({ type: 'answer', sdp: answer() }))
+      .catch((error) => {
+        console.error(error);
+        end();
+      });
+  });
+
+  const keep = async () => {
+    while (!outdated) {
+      await attempt();
+      if (!outdated) say($('link'), 'muted', received ? '' : 'Looking for the computer…');
+      await pause(RETRY_MS);
+    }
+  };
+
+  // Sends the photo from the middle, then the result.
+  const deliver = async () => {
+    const to = channel;
+    const sent = result;
+    if (!to || !sent || received === sent) return;
+    const photo = await sent.photo.arrayBuffer();
+    for (let at = 0; at < photo.byteLength; at += PIECE) {
+      if (to.readyState !== 'open' || sent !== result) return;
+      to.send(photo.slice(at, at + PIECE));
+      while (to.bufferedAmount > 1 << 20) await pause(10);
+    }
+    if (to.readyState === 'open') to.send(sent.line);
+  };
+
+  const hear = ({ type }) => {
+    if (type === 'received') {
+      received = result;
+      clearTimeout(patience);
+      $('typed').hidden = true;
+      say($('result'), 'good', 'Screen measured. The result is on the computer.');
+    } else if (type === 'update') {
+      outdated = true;
+      clearTimeout(patience);
+      $('typed').hidden = true;
+      say($('link'), '', '');
+      say($('result'), 'bad', 'This page needs a newer Odyssey. Update Odyssey on the computer, then scan the new code.');
+    } else if (result) {
+      say($('result'), 'bad', "The computer couldn't use this result. Take the photos again.");
+    }
+  };
+
+  const showCode = () => {
+    if (!result?.code) return;
+    $('code').replaceChildren(...result.code.split(' ').flatMap((group) => {
+      const part = document.createElement('span');
+      part.textContent = group;
+      return [part, ' '];
+    }));
+    $('typed').hidden = false;
+    $('typed').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  if (addresses.length) {
+    say($('link'), 'muted', 'Looking for the computer…');
+    keep();
+  }
+  return {
+    tell: (line) => {
+      if (channel?.readyState === 'open') channel.send(line);
+    },
+    result: (next) => {
+      if (next?.line === result?.line) return;
+      result = next;
+      received = undefined;
+      clearTimeout(patience);
+      if (!result || outdated) return;
+      patience = setTimeout(showCode, channel ? ANSWER_MS : 0);
+      deliver();
+    },
+  };
+}
+
+// The live camera
+
+const video = $('live').querySelector('video');
+const view = $('live').querySelector('.view');
+let watching = false;
+let toward;
+
+function hint(text) {
+  if ($('hint').textContent !== text) $('hint').textContent = text;
+}
+
+function missing() {
+  const good = (last?.photos ?? []).filter((photo) => !photo.problem).map((photo) => photo.place);
+  return PLACES.map((place) => place.id).filter((place) => !good.includes(place));
+}
+
+async function startCamera() {
+  setBusy(1);
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
+    stream.getVideoTracks()[0].onended = stopCamera;
+    video.srcObject = stream;
+    await video.play();
+    camera = true;
+    watching = true;
+    say($('result'), '', '');
+    hint('Point the phone at the screen, with the whole screen in view.');
+    $('live').hidden = false;
+    $('start').hidden = true;
+    $('steps').hidden = false;
+    show(last ?? { photos: [], result: null });
+    $('live').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    navigator.wakeLock?.request('screen').catch(() => {});
+    watch();
+  } catch (error) {
+    console.error(error);
+    usePhotos(error.name === 'NotAllowedError'
+      ? 'The camera is blocked for this page. Allow it in the browser\'s settings and reload the page, or take the photos with the buttons below.'
+      : "Couldn't open the live camera. Take the photos with the buttons below.");
+  }
+  setBusy(-1);
+}
+
+function stopCamera() {
+  watching = false;
+  for (const track of video.srcObject?.getTracks() ?? []) track.stop();
+  video.srcObject = null;
+  $('live').hidden = true;
+  $('start').hidden = !camera || missing().length === 0;
+}
+
+// Without a live camera, the phone's camera app takes the photos.
+function usePhotos(why) {
+  camera = false;
+  $('start').hidden = true;
+  $('steps').hidden = false;
+  show(last ?? { photos: [], result: null });
+  say($('result'), 'warn', why);
+}
+
+async function watch() {
+  while (watching) {
+    if (busy || document.hidden || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      await pause(200);
+      continue;
+    }
+    let seen;
+    try {
+      seen = await meter.look(await createImageBitmap(video));
+    } catch (error) {
+      console.error(error);
+      stopCamera();
+      usePhotos(meter.lost);
+      return;
+    }
+    const { look, taken, progress } = seen;
+    toward = look.toward;
+    hint(look.hint);
+    view.style.aspectRatio = `${look.size[0]} / ${look.size[1]}`;
+    outline(view.querySelector('svg'), look, true);
+    mark(look.toward);
+    if (taken) await took(taken, progress);
+    // Leaves time to read, and the phone some rest.
+    await pause(taken ? 1000 : 60);
+  }
+}
+
+function mark(now) {
+  const left = missing();
+  for (const [place, spot] of spots) {
+    spot.setAttribute('class', `place ${left.includes(place) ? (place === now ? 'now' : '') : 'done'}`);
+  }
+}
+
+async function took({ place, photo }, progress) {
+  const shot = steps.get(place).querySelector('.shot');
+  await paint(photo, shot.querySelector('canvas'));
+  shot.hidden = false;
+  const { problem } = progress.photos.find((report) => report.place === place);
+  if (!problem) {
+    view.classList.remove('taken');
+    void view.offsetWidth;
+    view.classList.add('taken');
+    navigator.vibrate?.(80);
+  }
+  const done = Boolean(progress.result);
+  if (done) {
+    last = progress;
+    stopCamera();
+  }
+  show(progress);
+  hint(problem ?? 'Photo taken');
+  mark();
+}
+
+async function shutter() {
+  const place = toward ?? missing()[0];
+  if (!place || !watching) return;
+  setBusy(1);
+  try {
+    const { taken, progress } = await meter.snap(place, await createImageBitmap(video));
+    await took(taken, progress);
+  } catch (error) {
+    console.error(error);
+    hint(meter.lost);
+  }
+  setBusy(-1);
+}
+
+async function again(places) {
+  setBusy(1);
+  try {
+    let progress;
+    for (const place of places) progress = await meter.forget(place);
+    show(progress);
+    if (!watching) await startCamera();
+  } catch (error) {
+    console.error(error);
+    say($('result'), 'bad', meter.lost);
+  }
+  setBusy(-1);
+}
+
+$('start').addEventListener('click', startCamera);
+$('shutter').addEventListener('click', shutter);
+$('restart').addEventListener('click', () => again(PLACES.map((place) => place.id)));
+
+// Starting
+
+function stop(title, why) {
+  $('title').textContent = title;
+  $('intro').textContent = why;
+  for (const id of ['steps', 'start', 'live']) $(id).hidden = true;
+}
+
+async function begin() {
+  if (LOCAL) {
+    $('intro').textContent = PHOTO_INTRO;
+    meter = onComputer();
+    return;
+  }
+  // Saves the page on the phone, for a place without internet.
+  navigator.serviceWorker?.register('sw.js').catch(console.error);
+  addEventListener('hashchange', () => location.reload());
+  const invite = location.hash.slice(1);
+  if (!invite) {
+    stop('Calibrate the screen', 'In Odyssey on the computer, start the calibration with a phone. Then scan the code on the screen.');
+    return;
+  }
+  if (typeof OffscreenCanvas === 'undefined' || typeof RTCPeerConnection === 'undefined') {
+    stop('This browser is too old', "Update the phone's software or open the page in another browser.");
+    return;
+  }
+  $('intro').textContent = LIVE_INTRO;
+  $('steps').hidden = true;
+  meter = onPhone();
+  try {
+    await meter.start(invite);
+  } catch (error) {
+    console.error(error);
+    if (error.message === 'newer') stop('This page is out of date', 'Connect the phone to the internet, then reload the page.');
+    else if (error.message === 'damaged') stop('This code is incomplete', 'Scan the code on the screen again.');
+    else stop("Couldn't start", 'Reload the page. If that doesn\'t help, update the phone\'s software or open the page in another browser.');
+    return;
+  }
+  if (navigator.mediaDevices?.getUserMedia) $('start').hidden = false;
+  else usePhotos('');
+}
+begin();
 </script>
 </body>
 </html>
