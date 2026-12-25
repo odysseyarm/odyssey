@@ -243,8 +243,8 @@ zone($('#z-display'), () => 1, (root) => {
   const keys = (k) => (d) => [d.display.waviness, k], ks = (k) => (d) => [d.display.keystone, k];
   root.append(cards, imp,
     mk('div', { class: 'grid2' },
-      num('Width', w, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', title: 'Display width in meters (picture area)' }),
-      num('Height', h, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', title: 'Display height in meters (picture area)' })),
+      num('Width', w, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', off, title: 'Display width in meters (picture area)' }),
+      num('Height', h, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', off, title: 'Display height in meters (picture area)' })),
     mk('div', { class: 'detailed-only' },
       mk('div', { class: 'sub' }, 'Surface shape'),
       slide('Ripple height', keys('amplitude_m'), { min: 0, max: 100, step: 1, scale: 1000, fmt: (v) => `${rnd(v, 0)} mm`, sec: 'display', off, hint: 'How far the surface bulges toward or away from you. 0 = perfectly flat.' }),
