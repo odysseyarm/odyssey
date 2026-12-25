@@ -2,12 +2,11 @@
 //! sentence about what to change, and a brightness slider.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use odyssey_autocalib::session::Hint;
 
@@ -19,9 +18,6 @@ use super::worker::PreviewFrame;
 use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{FrameSlot, Icon, Tone, overlay_image, slider, status_banner};
 use crate::theme::{Palette, palette};
-
-/// How long the brightness slider rests before the stream restarts with it.
-const EXPOSURE_DEBOUNCE: Duration = Duration::from_millis(450);
 
 /// Brightness slider position as a percentage of its range.
 fn exposure_percent(us: u32) -> u32 {
@@ -35,8 +31,8 @@ fn exposure_percent(us: u32) -> u32 {
 pub(super) struct PositionStep {
     wizard: Entity<Wizard>,
     exposure: Entity<SliderState>,
-    /// Bumped on every slider movement. A debounce that finds it changed gives up.
-    generation: u64,
+    /// Has the keyboard focus inside it while the slider has it.
+    slider_area: FocusHandle,
     frame: FrameSlot,
     _subscriptions: Vec<Subscription>,
 }
@@ -58,27 +54,19 @@ impl PositionStep {
                 let us = value.round().max(0.0) as u32;
                 this.wizard
                     .update(cx, |wizard, cx| wizard.set_color_exposure(us, cx));
-                this.generation += 1;
-                let mine = this.generation;
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(EXPOSURE_DEBOUNCE).await;
-                    let _ = this.update(cx, |this, cx| {
-                        // A later movement of the slider supersedes this one.
-                        if this.generation == mine {
-                            this.wizard.update(cx, Wizard::restart_camera);
-                        }
-                    });
-                })
-                .detach();
             }),
         ];
         Self {
             wizard,
             exposure,
-            generation: 0,
+            slider_area: cx.focus_handle(),
             frame: FrameSlot::default(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn slider_focused(&self, window: &Window, cx: &App) -> bool {
+        self.slider_area.contains_focused(window, cx)
     }
 }
 
@@ -134,13 +122,16 @@ impl Render for PositionStep {
             live_preview(p, state),
             card(p)
                 .p_4()
-                .child(slider(
-                    p,
-                    &self.exposure,
-                    "Brightness",
-                    value_text,
-                    Some("Adjust Brightness until the dots show clearly as white on black."),
-                ))
+                .child(
+                    slider(
+                        p,
+                        &self.exposure,
+                        "Brightness",
+                        value_text,
+                        Some("Adjust Brightness until the dots show clearly as white on black."),
+                    )
+                    .track_focus(&self.slider_area),
+                )
                 .into_any_element(),
             position_details(p, state, camera, exposure, &details_open, cx),
         ];
@@ -273,7 +264,7 @@ fn position_details(
     camera: String,
     exposure: u32,
     open: &Entity<bool>,
-    cx: &gpui::App,
+    cx: &App,
 ) -> AnyElement {
     let preview = wizard.preview.as_ref();
     let mut body = vec![fact(p, "Camera", camera)];

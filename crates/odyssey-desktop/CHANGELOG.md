@@ -112,3 +112,9 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker whose marker reports this Desktop can't read is flagged as needing an update, even when its other reports still work.
 - On Linux, Desktop no longer logs a warning about a missing system font at startup.
 - Installing a newer Odyssey on Windows keeps offline mode on when it was turned on with `OFFLINE_MODE=1`. Before, the update turned it off. Pass `OFFLINE_MODE=0` to turn it off.
+- Automatic calibration reads the size that a monitor or TV reports. Before, it said "Couldn't read the display size" for every display.
+- On Windows, displays with different scaling no longer overlap in the display picker, and automatic calibration no longer asks you to move its window off a display that it isn't on.
+- The question whether to leave an automatic calibration keeps clicks and keys from the page behind it, and Escape cancels it. Before, Escape discarded the calibration and Enter could save it. If the calibration is being saved, Odyssey goes to the page you chose once that is done.
+- Changing the camera brightness right before you select **Next** in automatic calibration no longer restarts the camera in the middle of the next step.
+- In automatic calibration, Enter presses the button that you moved to with Tab instead of the main one.
+- An automatic calibration that has started stays with its display and screen number when a display is connected or turned off.

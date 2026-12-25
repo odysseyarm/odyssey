@@ -629,6 +629,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
             },
+            physical: None,
             primary: false,
             os_name: Some(port.into()),
             identity: None,

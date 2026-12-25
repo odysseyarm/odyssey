@@ -1,11 +1,16 @@
 //! The marker stages and the exposure controls.
 
+use std::time::Duration;
+
 use gpui::Context;
 
 use super::{Stage, Wizard};
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::settings::{COLOR_EXPOSURE_RANGE_US, IR_EXPOSURE_RANGE_US};
 use crate::views::calibrate::automatic::worker::{Command, Mode};
+
+/// How long the brightness slider rests before the stream restarts with it.
+const EXPOSURE_DEBOUNCE: Duration = Duration::from_millis(450);
 
 impl Wizard {
     pub(crate) fn measure_markers(&mut self, cx: &mut Context<Self>) {
@@ -30,6 +35,14 @@ impl Wizard {
             *COLOR_EXPOSURE_RANGE_US.start(),
             *COLOR_EXPOSURE_RANGE_US.end(),
         );
+        // Each movement of the slider starts the wait again, and leaving the step ends it.
+        self.exposure_restart = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EXPOSURE_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.restart_camera(cx);
+                this.exposure_restart = None;
+            });
+        }));
         cx.notify();
     }
 

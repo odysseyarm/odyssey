@@ -19,6 +19,7 @@ fn display(id: u64, x: i32, port: &str, edid: &str) -> MonitorInfo {
     MonitorInfo {
         id: DisplayId::new(id),
         key: key(x, 1920, 1080),
+        physical: None,
         primary: false,
         os_name: Some(port.into()),
         identity: Some(edid.into()),
