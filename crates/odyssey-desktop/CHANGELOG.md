@@ -111,3 +111,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Trackers update only over USB. A tracker behind a dongle shows Plug in USB. When the tracker's firmware supports nRF DFU data objects, Desktop checks progress every eight packets and at the end of each object instead of waiting for every packet. Other trackers update in update mode.
 - A tracker whose marker reports this Desktop can't read is flagged as needing an update, even when its other reports still work.
 - On Linux, Desktop no longer logs a warning about a missing system font at startup.
+- Installing a newer Odyssey on Windows keeps offline mode on when it was turned on with `OFFLINE_MODE=1`. Before, the update turned it off. Pass `OFFLINE_MODE=0` to turn it off.

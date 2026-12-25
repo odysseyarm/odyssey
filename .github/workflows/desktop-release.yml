@@ -319,11 +319,12 @@ jobs:
         with:
           name: odyssey-desktop-msi
           path: dist
-      - name: Install, validate, and uninstall both MSI variants
+      - name: Install, upgrade, validate, and uninstall both MSI variants
         shell: powershell
         run: |
           ./.github/scripts/windows-installer-smoke.ps1 `
-            -InstallerPath "dist/Odyssey-${{ needs.check-version.outputs.version }}-win-x64.msi"
+            -InstallerPath "dist/Odyssey-${{ needs.check-version.outputs.version }}-win-x64.msi" `
+            -UpgradePath "dist/Odyssey-${{ needs.check-version.outputs.version }}-win-x64-full.msi"
           ./.github/scripts/windows-installer-smoke.ps1 `
             -InstallerPath "dist/Odyssey-${{ needs.check-version.outputs.version }}-win-x64-full.msi"
       - uses: actions/upload-artifact@v6

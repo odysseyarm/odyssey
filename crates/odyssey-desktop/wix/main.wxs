@@ -74,8 +74,19 @@
         <!-- OFFLINE_MODE=1 turns Odyssey's offline mode on for the whole machine (it writes the
              HKLM value odyssey_hub_server::policy reads) and creates the firmware pack folder;
              deploy with `msiexec /i Odyssey.msi OFFLINE_MODE=1`. Off unless passed, in both
-             variants: installing the full variant is not a request for offline mode. -->
+             variants: installing the full variant is not a request for offline mode.
+             An upgrade removes the old version and its value, so the installer looks the value
+             up first and keeps the mode on. OFFLINE_MODE=0 turns it off. -->
         <Property Id="OFFLINE_MODE" Secure="yes" />
+        <Property Id="PREVIOUS_OFFLINE_MODE" Secure="yes">
+            <RegistrySearch
+                Id="PreviousOfflineMode"
+                Root="HKLM"
+                Key="SOFTWARE\[Manufacturer]\[ProductName]"
+                Name="OfflineMode"
+                Type="raw"
+                Win64="yes" />
+        </Property>
 
         <Directory Id="TARGETDIR" Name="SourceDir">
             <Directory Id="ProgramFiles64Folder">
@@ -87,7 +98,8 @@
                             KeyPath="yes" />
                     </Component>
                     <Component Id="OfflineModePolicy" Guid="*">
-                        <Condition>OFFLINE_MODE = "1"</Condition>
+                        <!-- "#1" is how Windows Installer reads a DWORD of 1. -->
+                        <Condition>OFFLINE_MODE = "1" OR (OFFLINE_MODE = "" AND PREVIOUS_OFFLINE_MODE = "#1")</Condition>
                         <RegistryValue
                             Root="HKLM"
                             Key="SOFTWARE\[Manufacturer]\[ProductName]"
