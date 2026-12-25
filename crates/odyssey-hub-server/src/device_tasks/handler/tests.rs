@@ -115,11 +115,18 @@ struct FakeUnit {
     usb_mode: bool,
     /// Whether it takes the exposure and gain of a screen group.
     presets: bool,
+    /// The one exposure it doesn't take, and what it answers.
+    refuses: Option<(u8, WireError)>,
 }
 
 /// What a fake unit answers a request: it takes writes, stream switches and OTA steps and
 /// refuses everything else at once, so reads fail fast instead of timing out.
 fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
+    if let (Request::SetTrackingExposure(set), Some((exposure, error))) = (request, unit.refuses)
+        && set.exposure == exposure
+    {
+        return Err(error);
+    }
     match request {
         Request::Ota(_) => Ok(Response::Ota(
             odyssey_protocol::ota::Status {

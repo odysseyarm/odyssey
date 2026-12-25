@@ -248,6 +248,9 @@ impl DeviceHandler {
             },
         )
         .await;
+        if result.is_ok() {
+            self.screen_groups.settings_changed();
+        }
         let result = match result {
             // The tracker gets the kept pair back when it connects, so it has to match.
             Ok(()) if port == 0 && bank == 0 => self.keep_register(address, data).await,

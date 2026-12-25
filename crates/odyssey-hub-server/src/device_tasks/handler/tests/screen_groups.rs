@@ -12,8 +12,9 @@ use tokio::sync::watch;
 
 use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
-    ScreenGroupStore, WAIT, device, hello, oneshot, start_handler_with_screens,
+    ScreenGroupStore, WAIT, WireError, device, hello, oneshot, start_handler_with_screens,
 };
+use crate::device_tasks::handler::screen_groups::EXPOSURE_RETRY_DELAY;
 use crate::look_alikes::calibrated_screens;
 
 /// The screens in these tests look alike, so each has a group of its own.
@@ -50,13 +51,15 @@ impl Room {
     /// Screens 0 and 1 have low-power markers and screen 2 has high-power ones. Nothing is saved
     /// yet, so the tracker is on screen 0.
     async fn open(presets: bool) -> Self {
-        let link = FakeLink::spawn(
-            FakeUnit {
-                presets,
-                ..FakeUnit::default()
-            },
-            hello(ALL_CAPABILITIES, IDENTITY),
-        );
+        Self::open_with(FakeUnit {
+            presets,
+            ..FakeUnit::default()
+        })
+        .await
+    }
+
+    async fn open_with(unit: FakeUnit) -> Self {
+        let link = FakeLink::spawn(unit, hello(ALL_CAPABILITIES, IDENTITY));
         let screens = [
             (0, screen(MarkerPower::Low)),
             (1, screen(MarkerPower::Low)),
@@ -73,21 +76,18 @@ impl Room {
             screens.into_iter().collect(),
             store.clone(),
         );
-        let (reply, answer) = oneshot::channel();
-        harness
-            .send(DeviceTaskMessage::SubscribeScreenGroups(reply))
-            .await;
-        let groups = tokio::time::timeout(WAIT, answer)
-            .await
-            .expect("handler answers")
-            .expect("handler replies")
-            .expect("groups are available");
+        let groups = subscribe(&harness).await;
         Self {
             harness,
             link,
             store,
             groups,
         }
+    }
+
+    /// Brings the tracker in line with its group the way every marker report does.
+    async fn sync(&self) {
+        subscribe(&self.harness).await;
     }
 
     async fn follow(&self) -> Result<(), String> {
@@ -178,6 +178,18 @@ impl Room {
             })
             .collect()
     }
+}
+
+async fn subscribe(harness: &Harness) -> watch::Receiver<ScreenGroupsReply> {
+    let (reply, answer) = oneshot::channel();
+    harness
+        .send(DeviceTaskMessage::SubscribeScreenGroups(reply))
+        .await;
+    tokio::time::timeout(WAIT, answer)
+        .await
+        .expect("handler answers")
+        .expect("handler replies")
+        .expect("groups are available")
 }
 
 #[tokio::test]
@@ -422,4 +434,64 @@ async fn a_tracker_with_its_own_choices_keeps_them() {
         (tracker.exposure, tracker.own),
         (ExposureMode::Fixed, Some(DARK))
     );
+}
+
+/// Every try stops the tracker's reports for a moment.
+#[tokio::test]
+async fn an_exposure_the_tracker_refuses_is_not_sent_again_until_something_changes() {
+    let mut room = Room::open_with(FakeUnit {
+        presets: true,
+        refuses: Some((60, WireError::InvalidArgument)),
+        ..FakeUnit::default()
+    })
+    .await;
+    room.set_exposure(FIRST, DARK);
+    let reply = room.sees(|reply| reply.apply_error.is_some()).await;
+    assert_eq!(reply.active_group, None, "it can't see these markers");
+    for _ in 0..5 {
+        room.sync().await;
+    }
+    assert_eq!(room.exposures(), [(60, 5)]);
+
+    // A lower frame rate leaves more time for the exposure.
+    room.write_register(0x13, 1).await.unwrap();
+    room.sync().await;
+    room.sync().await;
+    assert_eq!(room.exposures(), [(60, 5)]);
+    room.follow().await.expect_err("still refused");
+    assert_eq!(room.exposures(), [(60, 5)], "someone asked for it");
+
+    room.set_exposure(FIRST, BRIGHT);
+    room.sees(|reply| reply.apply_error.is_none()).await;
+    assert_eq!(room.exposures(), [(20, 2)]);
+}
+
+/// It still has the group's exposure then, which would pass for its own next time.
+#[tokio::test(start_paused = true)]
+async fn a_tracker_that_was_busy_gets_its_own_exposure_back_later() {
+    let mut room = Room::open_with(FakeUnit {
+        presets: true,
+        refuses: Some((1, WireError::Busy)),
+        ..FakeUnit::default()
+    })
+    .await;
+    room.set_exposure(FIRST, DARK);
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), [(60, 5)]);
+
+    room.move_all(HIGH_POWER);
+    room.follow().await.expect_err("the tracker is busy");
+    room.sync().await;
+    room.sync().await;
+    assert_eq!(room.exposures(), [(1, 5)]);
+    let replaced_by = |room: &Room| {
+        let saved = room.store.current();
+        saved.tracker(super::UUID).unwrap().replaced_by
+    };
+    assert_eq!(replaced_by(&room), Some(DARK));
+
+    tokio::time::sleep(EXPOSURE_RETRY_DELAY).await;
+    room.sync().await;
+    assert_eq!(room.exposures(), [(1, 5)]);
+    assert_eq!(replaced_by(&room), Some(DARK));
 }

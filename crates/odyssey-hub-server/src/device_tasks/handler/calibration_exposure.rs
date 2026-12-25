@@ -6,7 +6,8 @@ use odyssey_protocol::Port;
 use odyssey_protocol::v1::{Request, Response};
 
 use super::screen_groups::{
-    CONFIGURED_BANK, EXPOSURE_REGISTER, GAIN_REGISTER, exposure_request, exposure_us, send_exposure,
+    CONFIGURED_BANK, EXPOSURE_REGISTER, ExposureError, GAIN_REGISTER, exposure_request,
+    exposure_us, send_exposure,
 };
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 
@@ -79,11 +80,11 @@ impl DeviceHandler {
         // A failed write may still have reached the tracker, so only an unchanged one skips
         // the restore.
         if let Some(held) = &mut self.held_exposure
-            && !matches!(result, Err((true, _)))
+            && matches!(result, Ok(()) | Err(ExposureError::Unconfirmed))
         {
             held.changed = true;
         }
-        result.map_err(|(_, message)| message)
+        Ok(result?)
     }
 
     pub(super) async fn release_calibration_exposure(&mut self) {
@@ -100,14 +101,14 @@ impl DeviceHandler {
         let request = match exposure_request(held.before) {
             Ok(request) => request,
             Err(error) => {
-                tracing::warn!(error, "Could not restore the tracker's exposure");
+                tracing::warn!(%error, "Could not restore the tracker's exposure");
                 return;
             }
         };
         self.pause_sensor_streams(&links, "calibration exposure")
             .await;
-        if let Err((_, error)) = send_exposure(link, request).await {
-            tracing::warn!(error, "Could not restore the tracker's exposure");
+        if let Err(error) = send_exposure(link, request).await {
+            tracing::warn!(%error, "Could not restore the tracker's exposure");
         } else if held.auto
             && let Err(error) = link.request(Request::SetAutoExposure(true)).await
         {
