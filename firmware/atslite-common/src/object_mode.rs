@@ -268,6 +268,11 @@ pub trait ImuSensor {
     fn has_pending_data(&self) -> bool {
         false
     }
+
+    /// How much later motion shows in the samples than their timestamps say, in microseconds.
+    fn latency_us(&self) -> u32 {
+        0
+    }
 }
 
 #[expect(
@@ -1143,7 +1148,9 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         let accel = Vector3::from(imu_data.accel);
         let gyro = Vector3::from(imu_data.gyro);
         let ts_micros = imu_data.timestamp_micros;
-        motion_clock.sampled(ts_micros, Instant::now().as_micros() as u32);
+        // Frames get the timestamp of the samples that show the same moment.
+        let read_at = Instant::now().as_micros() as u32;
+        motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
         let report_hz = crate::settings::with_settings(|s| s.general.imu_config.report_hz);
         if let Some(batch) = batcher.push(ts_micros, accel, gyro, report_hz)

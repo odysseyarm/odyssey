@@ -177,7 +177,9 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
         defmt::warn!("ICM initialization failed; trying LSM");
     }
 
-    let sensor = lsm::Lsm6dsv320xSensor::initialize(lsm_spi).map_err(InitError::Lsm)?;
-    defmt::info!("LSM6DSV320X selected at 120 Hz");
+    let sensor = lsm::Lsm6dsv320xSensor::initialize(lsm_spi)
+        .await
+        .map_err(InitError::Lsm)?;
+    defmt::info!("LSM6DSV320X selected");
     Ok((Imu::Lsm(sensor), SensorInterrupt { int1: lsm_int }))
 }

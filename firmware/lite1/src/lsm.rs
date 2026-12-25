@@ -1,7 +1,7 @@
 //! LSM6DSV320X low-g accelerometer and gyroscope adapter.
 
 use defmt::Format;
-use embassy_time::{Delay, Timer};
+use embassy_time::{Delay, Duration, Timer};
 use embedded_hal::spi::{Operation, SpiDevice};
 use embedded_hal_bus::spi::ExclusiveDevice;
 
@@ -16,28 +16,43 @@ pub type LsmSpiDevice = ExclusiveDevice<
 
 const WHO_AM_I: u8 = 0x0f;
 const EXPECTED_ID: u8 = 0x73;
-const STATUS_REG: u8 = 0x1e;
+const FIFO_CTRL1: u8 = 0x07;
+const FIFO_CTRL3: u8 = 0x09;
+const FIFO_CTRL4: u8 = 0x0a;
+const FIFO_STATUS1: u8 = 0x1b;
+const FIFO_DATA_OUT_TAG: u8 = 0x78;
 const CTRL1_XL: u8 = 0x10;
 const CTRL2_G: u8 = 0x11;
 const CTRL3_C: u8 = 0x12;
 const IF_CFG: u8 = 0x03;
-const CTRL4: u8 = 0x13;
 const CTRL6: u8 = 0x15;
 const CTRL8: u8 = 0x17;
 const INT1_CTRL: u8 = 0x0d;
 const CTRL1_XL_HG: u8 = 0x4e;
 const INTERNAL_FREQ_FINE: u8 = 0x4f;
 const FUNCTIONS_ENABLE: u8 = 0x50;
-const OUTX_L_G: u8 = 0x22;
 const TIMESTAMP0: u8 = 0x40;
-// DS14623 Rev 2 Table 3 and Tables 84-85, 152-153: sensitivities, status flags, timestamp rate.
+const HAODR_CFG: u8 = 0x62;
+// DS14623 Rev 2 Table 3 and Tables 152-153: sensitivities, timestamp rate.
 const TIMESTAMP_RATE_HZ: u64 = 46_080;
 const TIMESTAMP_FINE_SCALE: i64 = 13;
 const ACCEL_MG_PER_LSB: f32 = 0.488;
 const GYRO_DPS_PER_LSB: f32 = 0.07;
 const G_MS2: f32 = 9.806_65;
-const STATUS_XLDA_GDA: u8 = 0x03;
-const STATUS_POLLS: u8 = 20;
+
+/// How long the filters take to settle at 1000 Hz: 70 ms, then 9 samples (AN6119, tables 27-28).
+const START_UP: Duration = Duration::from_millis(80);
+/// How much later a rotation shows in the samples than it would in plain means over each
+/// sample's time. The gyro's filter shifts 20 Hz by 10.9° (AN6119, table 24), which is 1.5 ms. A
+/// mean lags by half a sample, 0.5 ms.
+const LATENCY_US: u32 = 1_000;
+
+/// The FIFO holds words of a tag and three 16-bit values.
+const WORD: usize = 7;
+/// A sample is a gyro, an accelerometer and a timestamp word.
+const WORDS_PER_SAMPLE: usize = 3;
+const BUFFERED_WORDS: usize = 4 * WORDS_PER_SAMPLE;
+const FIFO_POLLS: u8 = 20;
 const TIMESTAMP_SCALE_Q16: u64 = 10_000_000_000 * 65_536;
 
 #[derive(Debug, Format)]
@@ -45,7 +60,7 @@ pub enum LsmError {
     Spi,
     WrongWhoAmI,
     ResetTimeout,
-    NoFreshPair,
+    NoFreshSample,
 }
 
 #[expect(
@@ -58,6 +73,49 @@ pub struct Lsm6dsv320xSensor {
     last_timestamp_raw: u32,
     timestamp_fraction_q16: u16,
     timestamp_micros: u32,
+    words: [[u8; WORD]; BUFFERED_WORDS],
+    word_count: usize,
+    next_word: usize,
+    slot: Slot,
+}
+
+/// What the FIFO words of one sample have given so far. Their order is not documented.
+#[derive(Default)]
+struct Slot {
+    /// The two-bit counter that all words of a sample share.
+    count: u8,
+    gyro: Option<[i16; 3]>,
+    accel: Option<[i16; 3]>,
+    timestamp: Option<u32>,
+}
+
+impl Slot {
+    /// Returns the raw gyro, accelerometer and timestamp once all three are in.
+    fn push(&mut self, word: &[u8; WORD]) -> Option<([i16; 3], [i16; 3], u32)> {
+        let [tag, data @ ..] = word;
+        let count = tag >> 1 & 0x03;
+        if count != self.count {
+            // After an overrun, the oldest sample can lack words.
+            *self = Self {
+                count,
+                ..Self::default()
+            };
+        }
+        let [a, b, c, d, e, f] = *data;
+        let axes = [[a, b], [c, d], [e, f]].map(i16::from_le_bytes);
+        match tag >> 3 {
+            0x01 => self.gyro = Some(axes),
+            0x02 => self.accel = Some(axes),
+            0x04 => self.timestamp = Some(u32::from_le_bytes([a, b, c, d])),
+            _ => {}
+        }
+        let sample = (self.gyro?, self.accel?, self.timestamp?);
+        *self = Self {
+            count,
+            ..Self::default()
+        };
+        Some(sample)
+    }
 }
 
 impl Lsm6dsv320xSensor {
@@ -67,21 +125,28 @@ impl Lsm6dsv320xSensor {
         reset(spi)
     }
 
-    pub fn initialize(mut spi: LsmSpiDevice) -> Result<Self, LsmError> {
+    /// Starts 1000 samples a second, as from the ICM-42688-P.
+    pub async fn initialize(mut spi: LsmSpiDevice) -> Result<Self, LsmError> {
         check_id(&mut spi)?;
         reset(&mut spi)?;
+        // The sensors have to stay off this long if they ran in high-accuracy mode before.
+        Timer::after_micros(500).await;
 
-        // DS14623 Rev 2 §§9.17, 9.28: latched, filter-settled DRDY for both sensors.
         for (register, clear, set) in [
             (CTRL3_C, 0, 0x44),
             (CTRL6, 0x07, 0x04),
             (CTRL8, 0x03, 0x03),
             (IF_CFG, 0, 0x10),
-            (INT1_CTRL, 0xff, 0x03),
-            (CTRL4, 0x02, 0x08),
             (FUNCTIONS_ENABLE, 0, 0x40),
-            (CTRL1_XL, 0xff, 0x06),
-            (CTRL2_G, 0xff, 0x06),
+            // The FIFO takes both sensors and a timestamp for every sample, and INT1 stays
+            // active while it holds a whole one.
+            (FIFO_CTRL1, 0xff, WORDS_PER_SAMPLE as u8),
+            (FIFO_CTRL3, 0xff, 0x99),
+            (INT1_CTRL, 0xff, 0x08),
+            // High-accuracy mode offers 1000 Hz, within 1%. The other modes offer 960 Hz.
+            (HAODR_CFG, 0xff, 0x01),
+            (CTRL1_XL, 0xff, 0x19),
+            (CTRL2_G, 0xff, 0x19),
         ] {
             let mut value = [0];
             if clear != 0xff {
@@ -89,12 +154,17 @@ impl Lsm6dsv320xSensor {
             }
             write_reg(&mut spi, register, (value[0] & !clear) | set)?;
         }
+        // The chip cannot hold back unsettled samples in high-accuracy mode. So the FIFO starts
+        // once they have passed.
+        Timer::after(START_UP).await;
 
         let mut freq_fine = [0];
         read_regs(&mut spi, INTERNAL_FREQ_FINE, &mut freq_fine)?;
         let timestamp_tick_us_q16 = timestamp_tick_us_q16(freq_fine[0] as i8);
         let mut ts = [0; 4];
         read_regs(&mut spi, TIMESTAMP0, &mut ts)?;
+        // Continuous mode, with a timestamp for every sample.
+        write_reg(&mut spi, FIFO_CTRL4, 0x46)?;
 
         Ok(Self {
             spi,
@@ -102,7 +172,42 @@ impl Lsm6dsv320xSensor {
             last_timestamp_raw: u32::from_le_bytes(ts),
             timestamp_fraction_q16: 0,
             timestamp_micros: 0,
+            words: [[0; WORD]; BUFFERED_WORDS],
+            word_count: 0,
+            next_word: 0,
+            slot: Slot::default(),
         })
+    }
+
+    /// Reads what the FIFO holds, as far as the buffer goes.
+    fn read_fifo(&mut self) -> Result<(), LsmError> {
+        let mut status = [0; 2];
+        read_regs(&mut self.spi, FIFO_STATUS1, &mut status)?;
+        let (words, overrun) = fifo_level(status);
+        if overrun {
+            self.slot = Slot::default();
+        }
+        self.next_word = 0;
+        self.word_count = 0;
+        let count = words.min(BUFFERED_WORDS);
+        if count != 0 {
+            // The address wraps from the end of a word to its tag.
+            let bytes = self.words[..count].as_flattened_mut();
+            read_regs(&mut self.spi, FIFO_DATA_OUT_TAG, bytes)?;
+        }
+        self.word_count = count;
+        Ok(())
+    }
+
+    fn next_sample(&mut self) -> Option<([i16; 3], [i16; 3], u32)> {
+        while self.next_word < self.word_count {
+            let sample = self.slot.push(&self.words[self.next_word]);
+            self.next_word += 1;
+            if sample.is_some() {
+                return sample;
+            }
+        }
+        None
     }
 }
 
@@ -110,25 +215,20 @@ impl ImuSensor for Lsm6dsv320xSensor {
     type Error = LsmError;
 
     async fn read_data(&mut self) -> Result<ImuData, Self::Error> {
-        let mut ready = false;
-        for _ in 0..STATUS_POLLS {
-            let mut status = [0];
-            read_regs(&mut self.spi, STATUS_REG, &mut status)?;
-            if pair_ready(status[0]) {
-                ready = true;
-                break;
+        let mut polls = 0;
+        let (gyro_raw, accel_raw, raw_timestamp) = loop {
+            if let Some(sample) = self.next_sample() {
+                break sample;
             }
-            Timer::after_micros(100).await;
-        }
-        if !ready {
-            return Err(LsmError::NoFreshPair);
-        }
-
-        let mut ts = [0; 4];
-        // Read the hardware counter after both data-ready flags are set, right before the output
-        // burst.
-        read_regs(&mut self.spi, TIMESTAMP0, &mut ts)?;
-        let raw_timestamp = u32::from_le_bytes(ts);
+            self.read_fifo()?;
+            if self.word_count == 0 {
+                polls += 1;
+                if polls == FIFO_POLLS {
+                    return Err(LsmError::NoFreshSample);
+                }
+                Timer::after_micros(100).await;
+            }
+        };
         let ticks = raw_timestamp.wrapping_sub(self.last_timestamp_raw);
         let (delta_us, fraction_q16) = elapsed_us(
             ticks,
@@ -139,18 +239,6 @@ impl ImuSensor for Lsm6dsv320xSensor {
         self.timestamp_fraction_q16 = fraction_q16;
         self.last_timestamp_raw = raw_timestamp;
 
-        let mut bytes = [0; 12];
-        read_regs(&mut self.spi, OUTX_L_G, &mut bytes)?;
-        let gyro_raw = [
-            read_i16(&bytes[0..2]),
-            read_i16(&bytes[2..4]),
-            read_i16(&bytes[4..6]),
-        ];
-        let accel_raw = [
-            read_i16(&bytes[6..8]),
-            read_i16(&bytes[8..10]),
-            read_i16(&bytes[10..12]),
-        ];
         let accel = accel_raw.map(acceleration_ms2);
         let gyro = gyro_raw.map(angular_rate_rads);
         Ok(ImuData {
@@ -159,9 +247,17 @@ impl ImuSensor for Lsm6dsv320xSensor {
             timestamp_micros: self.timestamp_micros,
         })
     }
+
+    fn has_pending_data(&self) -> bool {
+        self.next_word < self.word_count
+    }
+
+    fn latency_us(&self) -> u32 {
+        LATENCY_US
+    }
 }
 
-// Blocking register bursts (at most 13 bytes) avoid oversized async state machines.
+// Blocking register bursts (at most 85 bytes, 85 us) avoid oversized async state machines.
 fn read_regs(spi: &mut LsmSpiDevice, register: u8, bytes: &mut [u8]) -> Result<(), LsmError> {
     let address = [register | 0x80];
     spi.transaction(&mut [Operation::Write(&address), Operation::Read(bytes)])
@@ -196,7 +292,7 @@ fn reset(spi: &mut LsmSpiDevice) -> Result<(), LsmError> {
             return Ok(());
         }
         if attempt < 3 {
-            embassy_time::block_for(embassy_time::Duration::from_micros(150));
+            embassy_time::block_for(Duration::from_micros(150));
         }
     }
     Err(LsmError::ResetTimeout)
@@ -207,17 +303,18 @@ fn timestamp_tick_us_q16(freq_fine: i8) -> u32 {
     let denominator = TIMESTAMP_RATE_HZ * scale as u64;
     ((TIMESTAMP_SCALE_Q16 + denominator / 2) / denominator) as u32
 }
-fn pair_ready(status: u8) -> bool {
-    status & STATUS_XLDA_GDA == STATUS_XLDA_GDA
+
+/// Returns how many words the FIFO holds, and whether it lost any since the last look.
+fn fifo_level([low, high]: [u8; 2]) -> (usize, bool) {
+    (
+        usize::from(u16::from_le_bytes([low, high & 0x01])),
+        high & 0x08 != 0,
+    )
 }
 
 fn elapsed_us(ticks: u32, tick_us_q16: u32, fraction_q16: u16) -> (u32, u16) {
     let elapsed_q16 = u64::from(ticks) * u64::from(tick_us_q16) + u64::from(fraction_q16);
     ((elapsed_q16 >> 16) as u32, elapsed_q16 as u16)
-}
-
-fn read_i16(bytes: &[u8]) -> i16 {
-    i16::from_le_bytes([bytes[0], bytes[1]])
 }
 
 fn acceleration_ms2(raw: i16) -> f32 {
@@ -252,18 +349,39 @@ mod tests {
         assert_eq!(board_frame([gyro_x, 0.0, 0.0]), [0.0, gyro_x, 0.0]);
     }
 
-    #[test]
-    fn decodes_little_endian_signed_sample() {
-        assert_eq!(read_i16(&[0x00, 0x80]), i16::MIN);
-        assert_eq!(read_i16(&[0xff, 0x7f]), i16::MAX);
+    fn word(sensor: u8, count: u8, data: [u8; 6]) -> [u8; WORD] {
+        let [a, b, c, d, e, f] = data;
+        [sensor << 3 | count << 1, a, b, c, d, e, f]
     }
 
     #[test]
-    fn requires_fresh_accel_and_gyro_flags() {
-        assert!(!pair_ready(0));
-        assert!(!pair_ready(0x01));
-        assert!(!pair_ready(0x02));
-        assert!(pair_ready(0x03));
+    fn a_sample_is_complete_with_its_three_words_in_any_order() {
+        let gyro = |count| word(0x01, count, [0x00, 0x80, 0xff, 0x7f, 1, 0]);
+        let accel = |count| word(0x02, count, [2, 0, 3, 0, 4, 0]);
+        let time = |count| word(0x04, count, [1, 2, 3, 4, 0, 0x99]);
+        let sample = Some(([i16::MIN, i16::MAX, 1], [2, 3, 4], 0x0403_0201));
+        let mut slot = Slot::default();
+        for (count, words) in [
+            (0, [gyro(0), accel(0), time(0)]),
+            (1, [time(1), gyro(1), accel(1)]),
+        ] {
+            let [first, second, third] = words;
+            assert_eq!(slot.push(&first), None, "sample {count}");
+            assert_eq!(slot.push(&second), None, "sample {count}");
+            assert_eq!(slot.push(&third), sample, "sample {count}");
+        }
+        // The rest of sample 2 is lost.
+        assert_eq!(slot.push(&gyro(2)), None);
+        assert_eq!(slot.push(&accel(3)), None);
+        assert_eq!(slot.push(&time(3)), None);
+        assert_eq!(slot.push(&gyro(3)), sample);
+    }
+
+    #[test]
+    fn fifo_level_has_nine_bits_and_a_lost_flag() {
+        assert_eq!(fifo_level([3, 0x80]), (3, false));
+        assert_eq!(fifo_level([1, 0x01]), (257, false));
+        assert_eq!(fifo_level([0, 0x69]), (256, true));
     }
 
     #[test]

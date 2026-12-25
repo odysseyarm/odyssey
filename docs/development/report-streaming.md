@@ -41,8 +41,8 @@ transmission.
 
 ### Motion samples
 
-ATS Lite1 and legacy ATS Lite send every sample of their IMU, 1000 a second from
-an ICM-42688-P. At the default rate of 100 Hz, a message carries ten samples. At
+ATS Lite1 and legacy ATS Lite send every sample of their IMU, 1000 a second. That
+goes for both sensors of an ATS Lite1, the ICM-42688-P and the LSM6DSV320X. At the default rate of 100 Hz, a message carries ten samples. At
 50 Hz or less, a message is full before its interval ends, so messages come more
 often than the rate asks.
 

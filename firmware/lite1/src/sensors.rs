@@ -191,6 +191,13 @@ impl ImuSensor for Imu {
             Self::Lsm(sensor) => sensor.has_pending_data(),
         }
     }
+
+    fn latency_us(&self) -> u32 {
+        match self {
+            Self::Icm(sensor) => sensor.latency_us(),
+            Self::Lsm(sensor) => sensor.latency_us(),
+        }
+    }
 }
 
 /// FIFO read header word, then room for 16 packets of 20 bytes.
@@ -334,6 +341,13 @@ impl ImuSensor for ImuSlot {
 
     fn has_pending_data(&self) -> bool {
         matches!(self, Self::Present(imu) if imu.has_pending_data())
+    }
+
+    fn latency_us(&self) -> u32 {
+        match self {
+            Self::Present(imu) => imu.latency_us(),
+            Self::Absent => 0,
+        }
     }
 }
 
