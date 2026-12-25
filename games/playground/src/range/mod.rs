@@ -576,7 +576,7 @@ mod tests {
                               mut materials: ResMut<Assets<StandardMaterial>>,
                               mut images: ResMut<Assets<Image>>| {
                 world::build(
-                    place,
+                    Grounds::Range(place),
                     &mut commands,
                     &mut meshes,
                     &mut materials,

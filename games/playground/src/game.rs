@@ -374,6 +374,7 @@ mod tests {
             shooter: Shooter::Mouse,
             aim: screen_point(glass, aspect),
             from: None,
+            ago: 0.0,
         });
         let mut time = Time::<()>::default();
         time.advance_by(step);
