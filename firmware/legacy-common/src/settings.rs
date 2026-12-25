@@ -30,6 +30,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Duration;
 use embedded_hal_bus::spi::DeviceError;
+use odyssey_protocol::defaults;
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use paj7025::Paj7025Error;
 pub use settings_region::get_settings_region;
@@ -659,27 +660,12 @@ pub struct GeneralSettings {
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
-            // 25 m/s^2 (about 2.5 g).
-            impact_threshold: 25,
-            suppress_ms: 100,
+            impact_threshold: defaults::IMPACT_THRESHOLD,
+            suppress_ms: defaults::SUPPRESS_MS,
             accel_config: Default::default(),
             gyro_config: Default::default(),
-            camera_model_nf: CameraCalibrationParams {
-                camera_matrix: [5896.181, 0.0, 2047.5, 0.0, 5896.181, 2047.5, 0.0, 0.0, 1.0],
-                dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0],
-            },
-            camera_model_wf: CameraCalibrationParams {
-                camera_matrix: [
-                    1434.9723, 0.0, 2036.575, 0.0, 1437.214, 2088.8027, 0.0, 0.0, 1.0,
-                ],
-                dist_coeffs: [
-                    0.039820533,
-                    -0.03993317,
-                    0.00043006078,
-                    -0.0012057066,
-                    0.005302235,
-                ],
-            },
+            camera_model_nf: defaults::LEGACY_NF_CAMERA,
+            camera_model_wf: defaults::LEGACY_WF_CAMERA,
             stereo_iso: Default::default(),
             transport_mode: odyssey_protocol::control::device::TransportMode::Ble,
             name: heapless::String::new(),

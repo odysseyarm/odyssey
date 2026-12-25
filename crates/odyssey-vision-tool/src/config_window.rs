@@ -12,8 +12,10 @@ use backon::{ConstantBuilder, Retryable as _};
 use eframe::egui;
 use eros::{Context as _, Result};
 use nusb::{DeviceId, DeviceInfo};
+use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
-use odyssey_protocol::{AccelConfig, GyroConfig, ImuConfig, Port};
+use odyssey_protocol::wire::CameraCalibrationParams;
+use odyssey_protocol::{AccelConfig, GyroConfig, ImuConfig, Port, defaults};
 use odyssey_usb::device::{
     GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
 };
@@ -1331,8 +1333,31 @@ struct GeneralSettingsForm {
     stereo_iso: nalgebra::Isometry3<f32>,
 }
 
+/// The near- and wide-field camera models that firmware starts with.
+fn default_cameras(
+    product: Option<ProductId>,
+) -> (RosOpenCvIntrinsics<f32>, RosOpenCvIntrinsics<f32>) {
+    let intrinsics = |camera: CameraCalibrationParams| {
+        MinimalCameraCalibrationParams {
+            camera_matrix: OpenCVMatrix3 {
+                data: camera.camera_matrix,
+            },
+            dist_coeffs: OpenCVMatrix5x1 {
+                data: camera.dist_coeffs,
+            },
+        }
+        .into()
+    };
+    let (nf, wf) = match product {
+        Some(ProductId::AtsPro) => (defaults::PAG7665_CAMERA, defaults::NO_CAMERA),
+        _ => (defaults::LEGACY_NF_CAMERA, defaults::LEGACY_WF_CAMERA),
+    };
+    (intrinsics(nf), intrinsics(wf))
+}
+
 impl Default for GeneralSettingsForm {
     fn default() -> Self {
+        let (nf_intrinsics, wf_intrinsics) = default_cameras(None);
         Self {
             device_uuid: [0; 6],
             device_pid: 0,
@@ -1341,8 +1366,8 @@ impl Default for GeneralSettingsForm {
             accel_config: AccelConfig::default(),
             imu_config: ImuConfig::default(),
             gyro_config: GyroConfig::default(),
-            nf_intrinsics: RosOpenCvIntrinsics::from_params(145., 0., 145., 45., 45.),
-            wf_intrinsics: RosOpenCvIntrinsics::from_params(34., 0., 34., 45., 45.),
+            nf_intrinsics,
+            wf_intrinsics,
             stereo_iso: nalgebra::Isometry3::identity(),
         }
     }
@@ -1532,27 +1557,12 @@ impl GeneralSettingsForm {
     }
 
     fn load_defaults(&mut self) {
-        self.impact_threshold = 5;
-        self.suppress_ms = 100;
+        self.impact_threshold = defaults::IMPACT_THRESHOLD.into();
+        self.suppress_ms = defaults::SUPPRESS_MS.into();
         self.accel_config = AccelConfig::default();
         self.imu_config = ImuConfig::default();
         self.gyro_config = GyroConfig::default();
-
-        if let Some(ProductId::AtsPro) = self.product() {
-            // PAG7665QN sensor defaults:
-            // 78° horizontal FOV, 62.7° vertical FOV, 320x240 resolution
-            // With 6 fractional bits: 20480x15360 max coordinate range
-            // fx = (20480/2) / tan(78°/2) ≈ 12645
-            // fy = (15360/2) / tan(62.7°/2) ≈ 12601
-            // cx = 20480/2 = 10240, cy = 15360/2 = 7680
-            self.nf_intrinsics =
-                RosOpenCvIntrinsics::from_params(12645., 0., 12601., 10240., 7680.);
-            self.wf_intrinsics = RosOpenCvIntrinsics::from_params(34., 0., 34., 45., 45.);
-        } else {
-            // Default NF/WF intrinsics for AtsVm, AtsLite, etc.
-            self.nf_intrinsics = RosOpenCvIntrinsics::from_params(145., 0., 145., 45., 45.);
-            self.wf_intrinsics = RosOpenCvIntrinsics::from_params(34., 0., 34., 45., 45.);
-        }
+        (self.nf_intrinsics, self.wf_intrinsics) = default_cameras(self.product());
         self.stereo_iso = nalgebra::Isometry3::identity();
     }
 }
@@ -2012,6 +2022,32 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn loaded_defaults_are_the_firmwares() {
+        let load = |product: ProductId| {
+            let mut form = GeneralSettingsForm {
+                device_pid: product as u16,
+                ..Default::default()
+            };
+            form.load_defaults();
+            form.config().unwrap()
+        };
+        let camera = |model: &RosOpenCvIntrinsics<f32>| {
+            CameraCalibrationParams::from(RosOpenCvIntrinsicsPod::from(model))
+        };
+
+        for product in [ProductId::AtsVm, ProductId::AtsLite] {
+            let config = load(product);
+            assert_eq!(camera(&config.camera_model_nf), defaults::LEGACY_NF_CAMERA);
+            assert_eq!(camera(&config.camera_model_wf), defaults::LEGACY_WF_CAMERA);
+            // A tracker at rest measures gravity and must not report impacts.
+            assert!(f32::from(config.impact_threshold) > 9.81);
+        }
+        let config = load(ProductId::AtsPro);
+        assert_eq!(camera(&config.camera_model_nf), defaults::PAG7665_CAMERA);
+        assert_eq!(config.impact_threshold, defaults::IMPACT_THRESHOLD);
     }
 
     #[test]

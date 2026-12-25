@@ -50,6 +50,7 @@ pub mod bootloader_diagnostics;
 ///
 /// Since: Odyssey Desktop 0.6.0.
 pub mod control;
+pub mod defaults;
 pub mod image;
 pub mod legacy;
 pub mod marker_control;
