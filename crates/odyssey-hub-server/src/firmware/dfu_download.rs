@@ -47,12 +47,30 @@ pub(super) async fn host_reset(dfu: dfu_nusb::DfuNusb) -> Result<(), dfu_nusb::E
     dfu.usb_reset().await
 }
 
+/// A DFU interface with no unfinished download. [`download`] needs one, because a device refuses
+/// a new download until the interrupted one before it is aborted.
+#[derive(Debug)]
+pub(super) struct ReadyDfu<IO>(IO);
+
+/// Opens a device in its bootloader for a download, clearing one that was interrupted.
 pub(super) async fn open(
     device: nusb::Device,
     interface: nusb::Interface,
     alt: u8,
-) -> Result<dfu_nusb::DfuNusb, dfu_nusb::Error> {
+) -> Result<ReadyDfu<dfu_nusb::DfuNusb>, dfu_nusb::Error> {
     let dfu = open_dfu(device, interface.clone(), alt).await?;
+    if clear_unfinished_download(&dfu).await? {
+        // Stage2 resets the target to the application on both ABORT and CLRSTATUS.
+        interface.set_alt_setting(alt).await?;
+    }
+    Ok(ReadyDfu(dfu))
+}
+
+/// Returns the device to dfuIDLE if a download was interrupted or failed. True when it had to.
+async fn clear_unfinished_download<IO>(dfu: &IO) -> Result<bool, dfu_nusb::Error>
+where
+    IO: DfuAsyncIo<Read = usize, Write = usize, Reset = (), Error = dfu_nusb::Error>,
+{
     let mut state = [0];
     let got = dfu.read_control(0xa1, DFU_GETSTATE, 0, &mut state).await?;
     if got != state.len() {
@@ -61,13 +79,11 @@ pub(super) async fn open(
     let request = match dfu_core::State::from(state[0]) {
         dfu_core::State::DfuDnloadSync | dfu_core::State::DfuDnloadIdle => DFU_ABORT,
         dfu_core::State::DfuError => DFU_CLRSTATUS,
-        _ => return Ok(dfu),
+        _ => return Ok(false),
     };
     dfu.write_control(CLASS_INTERFACE_OUT, request, 0, &[])
         .await?;
-    // Stage2 resets the target to the application on both ABORT and CLRSTATUS.
-    interface.set_alt_setting(alt).await?;
-    Ok(dfu)
+    Ok(true)
 }
 
 struct ManifestationIo<'a, IO> {
@@ -134,7 +150,11 @@ where
 // Reader progress reaches 100% before the final data block is acknowledged, so it cannot
 // mark the end of the download. Only after the zero-length DNLOAD is acknowledged does a
 // transfer error count as the device resetting during manifestation.
-pub(super) async fn download<IO, R>(io: IO, reader: R, length: u32) -> Result<(), dfu_nusb::Error>
+pub(super) async fn download<IO, R>(
+    ReadyDfu(io): ReadyDfu<IO>,
+    reader: R,
+    length: u32,
+) -> Result<(), dfu_nusb::Error>
 where
     IO: DfuAsyncIo<Read = usize, Write = usize, Reset = (), Error = dfu_nusb::Error> + Send + Sync,
     IO::MemoryLayout: Send + Sync,
@@ -200,6 +220,8 @@ mod tests {
         payload_offset: Mutex<usize>,
         manifest_started: Mutex<bool>,
         reset_seen: AtomicBool,
+        /// State an earlier download left the device in, until the host clears it.
+        left_in: Mutex<Option<State>>,
     }
 
     impl Device {
@@ -222,6 +244,14 @@ mod tests {
                 payload_offset: Mutex::new(0),
                 manifest_started: Mutex::new(false),
                 reset_seen: AtomicBool::new(false),
+                left_in: Mutex::new(None),
+            }
+        }
+
+        fn left_in(state: State) -> Self {
+            Self {
+                left_in: Mutex::new(Some(state)),
+                ..Self::new(FailurePoint::None, TransferError::Fault)
             }
         }
 
@@ -251,7 +281,16 @@ mod tests {
             _: u16,
             buffer: &mut [u8],
         ) -> Result<usize, Self::Error> {
+            let left_in = *self.left_in.lock().expect("test device lock");
+            if request == DFU_GETSTATE {
+                buffer[0] = u8::from(left_in.unwrap_or(State::DfuIdle));
+                return Ok(1);
+            }
             assert_eq!((request_type & 0x7f, request), (CLASS_INTERFACE_OUT, 3));
+            if let Some(state) = left_in {
+                buffer[..6].copy_from_slice(&[0, 0, 0, 0, u8::from(state), 0]);
+                return Ok(6);
+            }
             let block = *self.last_block.lock().expect("test device lock");
             if (block == Some(1) && self.failure == FailurePoint::LastDataStatus)
                 || (block == Some(2) && self.failure == FailurePoint::EndStatus)
@@ -291,6 +330,15 @@ mod tests {
             buffer: &[u8],
         ) -> Result<usize, Self::Error> {
             assert_ne!(request, 0, "DETACH is invalid in DFU mode");
+            if matches!(request, DFU_ABORT | DFU_CLRSTATUS) {
+                let left_in = self.left_in.lock().expect("test device lock").take();
+                assert_eq!(
+                    request == DFU_CLRSTATUS,
+                    left_in == Some(State::DfuError),
+                    "{left_in:?}"
+                );
+                return Ok(0);
+            }
             assert_eq!((request_type, request), (CLASS_INTERFACE_OUT, DFU_DNLOAD));
             if let Some(expected) = &self.expected_payload {
                 let mut offset = self.payload_offset.lock().expect("test device lock");
@@ -372,7 +420,7 @@ mod tests {
                 FailurePoint::EndStatus,
             ] {
                 let result = download(
-                    &Device::new(failure, error),
+                    ReadyDfu(&Device::new(failure, error)),
                     Cursor::new([1, 2, 3, 4, 5, 6, 7]),
                     7,
                 )
@@ -396,18 +444,18 @@ mod tests {
             device.descriptor.will_detach = will_detach;
             device.descriptor.manifestation_tolerant = tolerant;
             assert!(matches!(
-                download(&device, Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7).await,
+                download(ReadyDfu(&device), Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7).await,
                 Err(dfu_nusb::Error::Transfer(TransferError::Fault))
             ));
         }
         let device = Device::new(FailurePoint::DfuStatus, TransferError::Fault);
         assert!(matches!(
-            download(&device, Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7).await,
+            download(ReadyDfu(&device), Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7).await,
             Err(dfu_nusb::Error::Dfu(_))
         ));
         let device = Device::new(FailurePoint::EndStatus, TransferError::Unknown(42));
         assert!(matches!(
-            download(&device, Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7).await,
+            download(ReadyDfu(&device), Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7).await,
             Err(dfu_nusb::Error::Transfer(TransferError::Unknown(42)))
         ));
     }
@@ -415,7 +463,7 @@ mod tests {
     #[tokio::test]
     async fn normal_manifestation_completes_without_transfer_error() {
         let device = Device::new(FailurePoint::None, TransferError::Fault);
-        download(&device, Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7)
+        download(ReadyDfu(&device), Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7)
             .await
             .expect("normal manifestation");
         assert_eq!(
@@ -425,10 +473,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_interrupted_download_can_be_started_again() {
+        for state in [State::DfuDnloadIdle, State::DfuDnloadSync, State::DfuError] {
+            let device = Device::left_in(state);
+            assert!(
+                clear_unfinished_download(&&device)
+                    .await
+                    .expect("clears the state")
+            );
+            download(ReadyDfu(&device), Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7)
+                .await
+                .unwrap_or_else(|error| panic!("{state:?}: {error}"));
+        }
+        let idle = Device::new(FailurePoint::None, TransferError::Fault);
+        assert!(
+            !clear_unfinished_download(&&idle)
+                .await
+                .expect("reads the state")
+        );
+    }
+
+    #[tokio::test]
     async fn host_reset_follows_complete_manifestation_without_detach() {
         let mut device = Device::new(FailurePoint::None, TransferError::Fault);
         device.descriptor.will_detach = false;
-        download(&device, Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7)
+        download(ReadyDfu(&device), Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7)
             .await
             .expect("host-reset DFU download");
         assert!(device.reset_seen.load(Ordering::Relaxed));
@@ -450,7 +519,7 @@ mod tests {
         let device = Device::expecting(expected.clone());
         let reader = Cursor::new(header).chain(Cursor::new(image));
 
-        download(&device, reader, expected.len() as u32)
+        download(ReadyDfu(&device), reader, expected.len() as u32)
             .await
             .expect("unsigned DFU payload transfer");
 
