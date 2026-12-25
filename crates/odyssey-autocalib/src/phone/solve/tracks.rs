@@ -1,22 +1,42 @@
 //! Which light in one photo is which in another, and which six of them are the markers.
 
-use nalgebra::{DVector, Matrix3, Point3, Vector3};
+use nalgebra::{DVector, Matrix3, Point2, Point3, Vector3};
 use odyssey_common::MARKER_PATTERN_LEN;
 
 use super::{
     Camera, FLUX_SD, Fit, LIGHT_MISS, MARKER_SD_M, MAX_DEPTH_M, MAX_DIFFERENCE, MAX_SHIFT_M,
     MIN_LEAD, Marker, PHOTOS_TO_MISS_ONE, PhoneError, TINT_SD, TINT_SD_SHARE, long_side,
 };
-use crate::phone::Photo;
+use crate::phone::{MarkerLight, Photo};
+
+/// How different from the markers a light may be to count as a hidden one, in the units of
+/// [`MAX_DIFFERENCE`]. One real marker comes to about 1.
+const MAX_STRANGENESS: f64 = 2.5;
+/// Lights closer together than this can't both be markers, in meters. A housing is about 6 cm long.
+const MIN_APART_M: f64 = 0.04;
+/// Without six markers to compare a light with, this many lights must look like it.
+const FEWEST_TO_COMPARE: usize = 3;
 
 /// A light that stays in place: the point its rays meet in, and its index among each photo's
 /// lights.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct MeetingPoint {
     place: Point3<f64>,
-    lights: Vec<Option<usize>>,
+    pub(super) lights: Vec<Option<usize>>,
+    /// The light's pixel in each photo that shows it.
+    pixels: Vec<Option<Point2<f64>>>,
     /// Mean squared miss in pixels.
     miss: f64,
+}
+
+impl MeetingPoint {
+    pub(super) fn marker(&self) -> Marker {
+        Marker {
+            start: self.place,
+            lights: self.lights.clone(),
+            pixels: self.pixels.clone(),
+        }
+    }
 }
 
 /// The points near the glass where rays toward lights in enough of the photos meet.
@@ -33,18 +53,12 @@ pub(super) fn meeting_points(
     // A light missing from at most `may_miss` photos is in two of the first `may_miss + 2`.
     for a in 0..(may_miss + 2).min(photos.len()) {
         for b in 0..a {
-            for (i, first) in photos[a].lights.iter().enumerate() {
-                for (j, second) in photos[b].lights.iter().enumerate() {
-                    let shift = (first.on_screen - second.on_screen).norm() * height_m;
-                    if shift > MAX_SHIFT_M {
-                        continue;
-                    }
-                    let mut lights = vec![None; photos.len()];
-                    (lights[a], lights[b]) = (Some(i), Some(j));
-                    let point = follow(photos, &cameras, lights)
-                        .filter(|p| p.lights.iter().flatten().count() >= needed);
-                    points.extend(point);
-                }
+            for (i, j) in pairs_near(photos, a, b, height_m) {
+                let mut lights = vec![None; photos.len()];
+                (lights[a], lights[b]) = (Some(i), Some(j));
+                let point = follow(photos, &cameras, lights, None)
+                    .filter(|p| p.lights.iter().flatten().count() >= needed);
+                points.extend(point);
             }
         }
     }
@@ -65,17 +79,102 @@ pub(super) fn meeting_points(
     kept
 }
 
+/// The photo in which a marker may be hidden: a light that looks like the markers is in all the
+/// others.
+///
+/// If `six` were picked as the markers, one of them may then be another light that took its
+/// place. If not, this is why there are too few.
+pub(super) fn hidden_in(
+    photos: &[Photo],
+    fit: &Fit,
+    unknowns: &DVector<f64>,
+    height_m: f64,
+    points: &[MeetingPoint],
+    six: Option<&[usize; MARKER_PATTERN_LEN]>,
+) -> Option<usize> {
+    let cameras: Vec<Camera> = (0..photos.len()).map(|i| fit.camera(i, unknowns)).collect();
+    let used = |photo: usize, light: usize| points.iter().any(|p| p.lights[photo] == Some(light));
+    // How different a point is from the markers. One of the six may be the light that took a
+    // marker's place, so the one it differs most from is left out. Without `six`, how different it
+    // is from the points it is closest to.
+    let strangeness = |point: &MeetingPoint| {
+        let mut all: Vec<f64> = match six {
+            Some(six) => six
+                .iter()
+                .map(|&i| difference(photos, point, &points[i]))
+                .collect(),
+            None => points
+                .iter()
+                .map(|p| difference(photos, point, p))
+                .collect(),
+        };
+        all.sort_by(f64::total_cmp);
+        let compared = if six.is_some() {
+            MARKER_PATTERN_LEN - 1
+        } else {
+            FEWEST_TO_COMPARE
+        };
+        let nearest = all.get(..compared)?;
+        let depth = (point.place.z / MARKER_SD_M[2]).powi(2);
+        Some(nearest.iter().sum::<f64>() / compared as f64 + depth)
+    };
+    let mut best: Option<(f64, usize)> = None;
+    for hidden_in in 0..photos.len() {
+        let mut others = (0..photos.len()).filter(|&photo| photo != hidden_in);
+        let (Some(a), Some(b)) = (others.next(), others.next()) else {
+            continue;
+        };
+        for (i, j) in pairs_near(photos, a, b, height_m) {
+            if used(a, i) || used(b, j) {
+                continue;
+            }
+            let mut lights = vec![None; photos.len()];
+            (lights[a], lights[b]) = (Some(i), Some(j));
+            let strangeness = follow(photos, &cameras, lights, Some(hidden_in))
+                .filter(|point| point.lights.iter().flatten().count() + 1 == photos.len())
+                .and_then(|point| strangeness(&point));
+            if let Some(strangeness) = strangeness
+                && strangeness < best.map_or(MAX_STRANGENESS, |best| best.0)
+            {
+                best = Some((strangeness, hidden_in));
+            }
+        }
+    }
+    best.map(|best| best.1)
+}
+
+/// The lights of photos `a` and `b` that appear close enough together on the glass to be the
+/// same one near it.
+fn pairs_near(
+    photos: &[Photo],
+    a: usize,
+    b: usize,
+    height_m: f64,
+) -> impl Iterator<Item = (usize, usize)> {
+    let near = move |first: &MarkerLight, second: &MarkerLight| {
+        (first.on_screen - second.on_screen).norm() * height_m <= MAX_SHIFT_M
+    };
+    let firsts = photos[a].lights.iter().enumerate();
+    firsts.flat_map(move |(i, first)| {
+        let seconds = photos[b].lights.iter().enumerate();
+        seconds
+            .filter(move |(_, second)| near(first, second))
+            .map(move |(j, _)| (i, j))
+    })
+}
+
 /// Finds the light two photos show in the others too, and checks that it is one point near
-/// the glass.
+/// the glass. Leaves out the photo `skip`.
 fn follow(
     photos: &[Photo],
     cameras: &[Camera],
     mut lights: Vec<Option<usize>>,
+    skip: Option<usize>,
 ) -> Option<MeetingPoint> {
     let allowed = |photo: usize| LIGHT_MISS * long_side(&photos[photo]);
     let place = meet(photos, cameras, &lights)?;
     for (photo, light) in lights.iter_mut().enumerate() {
-        if light.is_some() {
+        if light.is_some() || skip == Some(photo) {
             continue;
         }
         let expected = cameras[photo].project(&place);
@@ -103,6 +202,11 @@ fn follow(
     let seen = lights.iter().flatten().count();
     Some(MeetingPoint {
         place,
+        pixels: photos
+            .iter()
+            .zip(&lights)
+            .map(|(photo, light)| light.map(|l| photo.lights[l].center))
+            .collect(),
         miss: squares / seen as f64,
         lights,
     })
@@ -127,10 +231,20 @@ fn meet(photos: &[Photo], cameras: &[Camera], lights: &[Option<usize>]) -> Optio
 pub(super) fn six_alike(
     photos: &[Photo],
     points: &[MeetingPoint],
-) -> Result<Vec<Marker>, PhoneError> {
+) -> Result<[usize; MARKER_PATTERN_LEN], PhoneError> {
     let differences: Vec<Vec<f64>> = points
         .iter()
-        .map(|a| points.iter().map(|b| difference(photos, a, b)).collect())
+        .map(|a| {
+            let difference = |b: &MeetingPoint| {
+                let fits = std::ptr::eq(a, b) || (a.place - b.place).norm() >= MIN_APART_M;
+                if fits {
+                    difference(photos, a, b)
+                } else {
+                    f64::INFINITY
+                }
+            };
+            points.iter().map(difference).collect()
+        })
         .collect();
     let mut search = Search {
         depths: points
@@ -148,17 +262,7 @@ pub(super) fn six_alike(
     if search.next_best - difference < MIN_LEAD {
         return Err(PhoneError::LookAlikes);
     }
-    Ok(six
-        .into_iter()
-        .map(|i| Marker {
-            start: points[i].place,
-            pixels: photos
-                .iter()
-                .zip(&points[i].lights)
-                .map(|(photo, light)| light.map(|l| photo.lights[l].center))
-                .collect(),
-        })
-        .collect())
+    Ok(six)
 }
 
 /// How different two lights look in the photos that show both, squared and in units of what is
@@ -194,7 +298,7 @@ struct Search {
     differences: Vec<Vec<f64>>,
     /// Squared distance of each point from the glass, in units of what is expected.
     depths: Vec<f64>,
-    best: Option<(f64, Vec<usize>)>,
+    best: Option<(f64, [usize; MARKER_PATTERN_LEN])>,
     /// Difference of the second best set.
     next_best: f64,
 }
@@ -206,10 +310,10 @@ impl Search {
         if difference > MAX_DIFFERENCE || difference >= best + MIN_LEAD {
             return;
         }
-        if chosen.len() == MARKER_PATTERN_LEN {
+        if let Ok(six) = <[usize; MARKER_PATTERN_LEN]>::try_from(chosen.as_slice()) {
             if self.best.is_none() || difference < best {
                 self.next_best = self.best.as_ref().map_or(f64::INFINITY, |b| b.0);
-                self.best = Some((difference, chosen.clone()));
+                self.best = Some((difference, six));
             } else {
                 self.next_best = self.next_best.min(difference);
             }

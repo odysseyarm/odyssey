@@ -160,6 +160,7 @@ minicbor = { git = "https://github.com/a6b6f64a/minicbor" }
 num-traits = "0.2.19"
 nusb = "0.2.10"
 odyssey-autocalib = { path = "crates/odyssey-autocalib" }
+odyssey-common = { path = "crates/odyssey-common" }
 odyssey-cv = { git = "ssh://git@github.com/odysseyarm/odyssey-cv.git" }
 odyssey-hub-client = { path = "crates/odyssey-hub-client" }
 odyssey-hub-common = { path = "crates/odyssey-hub-common" }

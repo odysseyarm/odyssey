@@ -2,7 +2,7 @@ use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
 
 use super::*;
-use crate::pattern::{Correspondence, Detection, DetectionQuality, Pattern};
+use crate::pattern::{Correspondence, Detection, DetectionQuality, EdgeCheck, Pattern};
 use crate::phone::MarkerLight;
 use crate::plane::fit_homography;
 
@@ -112,6 +112,7 @@ impl Phone {
                 quad_px: [Point2::origin(); 4],
             },
             lights,
+            edges: EdgeCheck::Visible,
             size_px: PHOTO_PX,
         }
     }
@@ -242,6 +243,44 @@ fn a_standby_light_is_told_from_the_markers_by_its_look() {
     );
 }
 
+/// Then six lights look alike and stay in place, but one of them is not a marker.
+#[test]
+fn a_light_like_a_marker_does_not_take_the_place_of_a_hidden_one() {
+    let mut points = MARKERS.to_vec();
+    points.push([1.46, 0.5, 0.0]);
+    for hidden_in in 0..3 {
+        let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &points, 5);
+        // Markers are not all the same, and the other light differs from them more.
+        for photo in &mut photos {
+            for (light, brighter) in photo.lights.iter_mut().zip([-0.5, 0.5].repeat(3)) {
+                light.flux += brighter * FLUX_SD;
+            }
+            photo.lights[6].flux += 4.5 * FLUX_SD;
+        }
+        photos[hidden_in].lights.remove(2);
+        // Something else near the hidden marker must not make it look found.
+        let mut speck = photos[hidden_in].lights[1];
+        speck.center += photos[hidden_in].lights[1].center - photos[hidden_in].lights[0].center;
+        photos[hidden_in].lights.push(speck);
+        assert_eq!(
+            solve(SIZE_M, &photos),
+            Err(PhoneError::Hidden { photo: hidden_in })
+        );
+    }
+}
+
+/// Two markers can't be in the same place.
+#[test]
+fn a_light_right_beside_a_marker_is_not_another_marker() {
+    let mut points = MARKERS[..5].to_vec();
+    points.push([MARKERS[0][0] + 0.025, MARKERS[0][1], 0.0]);
+    let photos = PHONE.photos(&[-35.0, 0.0, 35.0], &points, 5);
+    assert_eq!(
+        solve(SIZE_M, &photos),
+        Err(PhoneError::Markers { found: 5 })
+    );
+}
+
 #[test]
 fn one_of_four_photos_may_miss_a_marker() {
     let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0, 20.0], &MARKERS, 6);
@@ -251,9 +290,10 @@ fn one_of_four_photos_may_miss_a_marker() {
     assert!(marker_error(&fit) < 1e-3, "{fit:#?}");
 
     photos.pop();
-    assert_eq!(
-        solve(SIZE_M, &photos),
-        Err(PhoneError::Markers { found: 4 })
+    let refused = solve(SIZE_M, &photos);
+    assert!(
+        matches!(refused, Err(PhoneError::Hidden { photo: 0 | 2 })),
+        "{refused:?}"
     );
 }
 
@@ -307,8 +347,29 @@ fn notices_a_marker_that_moved_between_photos() {
     let mut moved = MARKERS;
     moved[0][1] -= 0.03;
     photos.extend(PHONE.photos(&[35.0], &moved, 8));
-    assert_eq!(
-        solve(SIZE_M, &photos),
-        Err(PhoneError::Markers { found: 5 })
-    );
+    assert_eq!(solve(SIZE_M, &photos), Err(PhoneError::Hidden { photo: 2 }));
+}
+
+#[test]
+fn tells_which_side_a_photo_was_taken_from() {
+    let sides = [-35.0, 0.0, 35.0];
+    for (side, photo) in sides.iter().zip(PHONE.photos(&sides, &MARKERS, 2)) {
+        let angle = viewing_angle(SIZE_M, &photo).unwrap();
+        assert!((angle - side).abs() < 5.0, "{angle} instead of {side}");
+    }
+}
+
+#[test]
+fn says_which_light_is_which_marker() {
+    let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 9);
+    photos[1].lights.reverse();
+    let fit = solve(SIZE_M, &photos).unwrap();
+    for (marker, place) in fit.markers_m.iter().enumerate() {
+        let truth = |i: usize| (place - Point3::from(MARKERS[i])).norm();
+        let which = (0..6)
+            .min_by(|&a, &b| truth(a).total_cmp(&truth(b)))
+            .unwrap();
+        assert_eq!(fit.lights[0][marker], Some(which));
+        assert_eq!(fit.lights[1][marker], Some(5 - which));
+    }
 }
