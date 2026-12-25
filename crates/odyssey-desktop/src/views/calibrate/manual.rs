@@ -273,7 +273,8 @@ impl ManualView {
         self.saving
     }
 
-    #[cfg(test)]
+    /// For the tests of the shell, which have the same condition.
+    #[cfg(all(test, feature = "ui-automation", not(windows)))]
     pub(crate) fn set_saving(&mut self, saving: bool, cx: &mut Context<Self>) {
         self.saving = saving;
         cx.notify();
