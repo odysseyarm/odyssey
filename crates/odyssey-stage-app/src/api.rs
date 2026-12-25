@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -31,6 +31,8 @@ type Shared = State<Arc<App>>;
 const INDEX: &str = include_str!("../web/index.html");
 const SCRIPT: &str = include_str!("../web/app.js");
 const STYLE: &str = include_str!("../web/style.css");
+/// The longest run the stage exports is about 17 MB, far above axum's limit of 2 MB.
+const MAX_SCENE_BYTES: usize = 64 * 1024 * 1024;
 
 fn asset(
     app: &Arc<App>,
@@ -80,7 +82,10 @@ pub(crate) fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/evaluate", post(evaluate_run))
         .route("/api/export/scene", get(export_scene))
         .route("/api/export/blender", post(crate::blender::export_blender))
-        .route("/api/import/scene", post(crate::blender::import_scene))
+        .route(
+            "/api/import/scene",
+            post(crate::blender::import_scene).layer(DefaultBodyLimit::max(MAX_SCENE_BYTES)),
+        )
         .route("/api/events", get(events))
         .layer(axum::middleware::from_fn(move |request, next| {
             local_only(port, request, next)
@@ -380,5 +385,31 @@ mod tests {
             status(Method::POST, "127.0.0.1:7878", None).await,
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[tokio::test]
+    async fn the_scene_of_the_longest_run_can_be_imported() {
+        let stage = Stage {
+            duration_s: 600.0,
+            ..Stage::default()
+        };
+        let scene = stage.compile().unwrap().scene("tracker-1", 30.0).unwrap();
+        let body = serde_json::to_vec_pretty(&scene).unwrap();
+        assert!(body.len() > 10_000_000, "{} bytes", body.len());
+        let (_hub, view) = watch::channel(HubView::default());
+        let app = App::new(&stage, view, None, None).unwrap();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/import/scene")
+            .header(header::HOST, "127.0.0.1:7878")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = router(Arc::clone(&app), 7878)
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(app.compiled().stage().display.imported.is_some());
     }
 }
