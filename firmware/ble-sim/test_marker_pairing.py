@@ -102,3 +102,13 @@ async def test_two_boards_are_secured_at_once(topo: BluetoothTopology) -> None:
         "PASS",
     ):
         await dongle.wait_log(rf"\[dongle\] {step}", timeout=30.0)
+
+
+async def test_board_is_found_while_trackers_are_off(topo: BluetoothTopology) -> None:
+    _create_host(topo, "marker")
+    dongle = _create_host(topo, "dongle-busy")
+    topo.set_channel_attenuation(default_db=45.0)
+
+    await topo.start()
+    for step in ("found and enrolled", "found and reconnected", "PASS"):
+        await dongle.wait_log(rf"\[dongle\] {step}", timeout=30.0)

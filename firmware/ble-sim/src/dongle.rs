@@ -9,10 +9,14 @@
 //! 6. Update the board and confirm the trial.
 //! 7. After the board's bond is cleared, the old bond is refused and enrolling works again.
 //!
-//! [`run_two`] secures two boards at the same time instead.
+//! [`run_two`] secures two boards at the same time instead, and [`run_busy`] finds and connects to
+//! a board between connects to trackers that are off.
 
+use dongle_link::Radio;
 use embassy_futures::join::join;
 use embassy_futures::select::{Either, Either3, select, select3};
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use odyssey_protocol::accessory::Error;
 use odyssey_protocol::control::{BondEntry, ble_address};
@@ -22,8 +26,8 @@ use odyssey_protocol::marker_control::{
 use odyssey_protocol::ota::{Code, Crc32, Image, MAX_FRAME, Request, STATUS_LEN, Status};
 use trouble_host::prelude::{
     Address, Characteristic, ConnectConfig, Connection, ConnectionEvent, Controller,
-    DefaultPacketPool, GattClient, HostResources, IdentityResolvingKey, RequestedConnParams,
-    ScanConfig, ServiceHandle, Stack, Uuid,
+    DefaultPacketPool, EventHandler, GattClient, HostResources, IdentityResolvingKey,
+    LeAdvReportsIter, RequestedConnParams, ScanConfig, Scanner, ServiceHandle, Stack, Uuid,
 };
 
 use crate::bsim::unix::UnixTransport;
@@ -38,6 +42,13 @@ const STRANGER_ADDRESS: [u8; 6] = [0x03, 0x00, 0x00, 0x00, 0x00, 0xc0];
 const DONGLE_IRK: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
 /// dongle-fw's limit on one connect attempt.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Trackers that never answer.
+const ABSENT_TRACKERS: [[u8; 6]; 2] = [
+    [0x11, 0x00, 0x00, 0x00, 0x00, 0xc0],
+    [0x12, 0x00, 0x00, 0x00, 0x00, 0xc0],
+];
+/// One attempt that times out and one scan, with some margin.
+const FIND_TIMEOUT: Duration = Duration::from_secs(13);
 /// dongle-fw's limit on securing a marker.
 const SECURITY_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -183,6 +194,85 @@ pub(crate) async fn run_two(transport: &UnixTransport) {
     }
 }
 
+/// Finds the board by scanning, enrolls it and comes back to it, while two trackers that are off
+/// keep trying to connect.
+pub(crate) async fn run_busy(transport: &UnixTransport) {
+    ble_crypto::init([2; 32]);
+    let radio = Radio::<NoopRawMutex>::new();
+    let result = boot(transport, DONGLE_ADDRESS, false, None, async |stack| {
+        let scan = async {
+            let mut central = stack.central();
+            let mut scanner = Scanner::new(&mut central);
+            loop {
+                if let Err(error) = marker_link::scan_between_connects(&mut scanner, &radio).await {
+                    log::error!("[dongle] scan refused: {error:?}");
+                    return Error::Unsupported;
+                }
+            }
+        };
+        let tracker = async |address| {
+            loop {
+                let turn = radio.turn(false).await;
+                let _ = connect(stack, Address::random(address)).await;
+                drop(turn);
+                // dongle-fw's pause between attempts.
+                Timer::after(Duration::from_secs(5)).await;
+            }
+        };
+        let board = async {
+            let address = Address::random(ble_address(MARKER_SERIAL));
+            let mut bond = None;
+            for step in ["found and enrolled", "found and reconnected"] {
+                // Leave the trackers time to take the radio first.
+                Timer::after(Duration::from_secs(1)).await;
+                BOARD_HEARD.reset();
+                with_timeout(FIND_TIMEOUT, BOARD_HEARD.wait())
+                    .await
+                    .map_err(|_| Error::UnknownPeer)?;
+                let turn = with_timeout(CONNECT_TIMEOUT, radio.turn(true))
+                    .await
+                    .map_err(|_| Error::Busy)?;
+                let conn = connect(stack, address).await?;
+                drop(turn);
+                let (new, ()) =
+                    operate(stack, &conn, bond.as_ref(), async |_, _, _| Ok(())).await?;
+                bond = new.or(bond);
+                log::info!("[dongle] {step}");
+                marker_link::close(&conn).await;
+            }
+            Ok(())
+        };
+        let trackers = join(tracker(ABSENT_TRACKERS[0]), tracker(ABSENT_TRACKERS[1]));
+        match select3(scan, trackers, board).await {
+            Either3::First(error) => Err(error),
+            Either3::Second(((), ())) => Err(Error::Disconnected),
+            Either3::Third(result) => result,
+        }
+    })
+    .await;
+    match result {
+        Ok(()) => log::info!("[dongle] PASS"),
+        Err(error) => log::error!("[dongle] FAIL: {error}"),
+    }
+}
+
+/// Fires for every advertisement of the board, which only a running scan reports.
+static BOARD_HEARD: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+struct Reports;
+
+impl EventHandler for Reports {
+    fn on_adv_reports(&self, reports: LeAdvReportsIter<'_>) {
+        let board = ble_address(MARKER_SERIAL);
+        if reports
+            .flatten()
+            .any(|report| report.addr.into_inner() == board)
+        {
+            BOARD_HEARD.signal(());
+        }
+    }
+}
+
 /// Passes only a refusal. The board may drop the link before the pairing failure arrives.
 fn refused<T>(result: Result<T, Error>) -> Result<(), Error> {
     match result {
@@ -215,7 +305,7 @@ async fn boot<T>(
             .map_err(|_| Error::BondStorage)?;
     }
     let mut runner = stack.runner();
-    match select(runner.run(), scenario(&stack)).await {
+    match select(runner.run_with_handler(&Reports), scenario(&stack)).await {
         Either::First(_) => Err(Error::Disconnected),
         Either::Second(result) => result,
     }

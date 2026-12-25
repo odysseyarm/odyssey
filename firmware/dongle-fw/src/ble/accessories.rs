@@ -567,12 +567,12 @@ async fn accessory_session(
                 ..Default::default()
             },
         };
-        let lease = super::central::begin_connect().await;
+        let turn = super::central::RADIO.turn(true).await;
         let connection = with_timeout(Duration::from_secs(10), central.connect(&config))
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Disconnected)?;
-        drop(lease);
+        drop(turn);
         let mut guard = conn.borrow_mut();
         let connection = guard.insert(connection);
         if peer.profile == Profile::MarkerControlBoard {

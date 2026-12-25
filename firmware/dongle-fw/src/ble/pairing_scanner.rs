@@ -2,15 +2,14 @@
 
 use defmt::{error, info};
 use trouble_host::Stack;
-use trouble_host::prelude::ScanConfig;
 use trouble_host::scan::Scanner;
 
-use super::central::{CONNECT_PENDING, SCAN_ACTIVE, SCAN_RESUME, SCAN_STOPPED};
+use super::central::RADIO;
 
-/// Runs an active scan whenever no device task is connecting.
+/// Runs an active scan whenever no task is connecting.
 ///
-/// Name caching and pairing detection both happen in the `HostEventHandler`'s `on_adv_reports`
-/// callback. This task only keeps the scan running.
+/// The `HostEventHandler` gets the reports. This task only keeps the scan running and lends the
+/// radio to connects.
 #[embassy_executor::task]
 pub async fn background_scanner_task(
     stack: &'static Stack<'static, crate::Controller, crate::Pool>,
@@ -19,42 +18,9 @@ pub async fn background_scanner_task(
 
     let mut central = stack.central();
     let mut scanner = Scanner::new(&mut central);
-
-    let config = ScanConfig {
-        active: true,
-        ..Default::default()
-    };
-
     loop {
-        while CONNECT_PENDING.load(core::sync::atomic::Ordering::Acquire) > 0 {
-            SCAN_RESUME.wait().await;
+        if let Err(e) = marker_link::scan_between_connects(&mut scanner, &RADIO).await {
+            error!("Background scan error: {:?}", defmt::Debug2Format(&e));
         }
-
-        SCAN_ACTIVE.store(true, core::sync::atomic::Ordering::Release);
-
-        match scanner.scan(&config).await {
-            Ok(session) => {
-                loop {
-                    if CONNECT_PENDING.load(core::sync::atomic::Ordering::Acquire) > 0 {
-                        break;
-                    }
-                    embassy_time::Timer::after_millis(20).await;
-                }
-                drop(session);
-                // drop(session) calls scan_command_state.cancel(), which wakes host_ctrl_task.
-                // Yield so host_ctrl_task can run sdc_hci_cmd_le_set_scan_enable(false)
-                // before SCAN_STOPPED is signalled. Without this, LIFO scheduling lets the
-                // device task call central.connect() before the controller has disabled the
-                // scan, and the connect fails with "Command Disallowed".
-                embassy_time::Timer::after_millis(5).await;
-            }
-            Err(e) => {
-                error!("Background scan error: {:?}", defmt::Debug2Format(&e));
-                embassy_time::Timer::after_millis(500).await;
-            }
-        }
-
-        SCAN_ACTIVE.store(false, core::sync::atomic::Ordering::Release);
-        SCAN_STOPPED.signal(());
     }
 }

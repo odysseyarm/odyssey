@@ -654,6 +654,7 @@ dependencies = [
 name = "dongle-link"
 version = "0.0.0"
 dependencies = [
+ "embassy-sync",
  "embassy-time",
  "heapless 0.9.4",
  "odyssey-protocol",
@@ -1354,7 +1355,10 @@ dependencies = [
 name = "marker-link"
 version = "0.0.0"
 dependencies = [
+ "bt-hci",
+ "dongle-link",
  "embassy-futures",
+ "embassy-sync",
  "embassy-time",
  "odyssey-protocol",
  "trouble-host",

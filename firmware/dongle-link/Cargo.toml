@@ -10,9 +10,14 @@ description = "The dongle's rules for its Bluetooth links, kept apart from the h
 publish = false
 
 [dependencies]
+embassy-sync = "0.8.0"
 embassy-time = "0.5.1"
 heapless = "0.9.1"
 odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false }
+
+[dev-dependencies]
+embassy-futures = "0.1.2"
+embassy-time = { version = "0.5.1", features = ["generic-queue-8", "std"] }
 
 [lints.rust]
 missing_debug_implementations = "warn"

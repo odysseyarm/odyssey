@@ -173,7 +173,7 @@ Accessory addresses use canonical most-significant-byte-first order, matching na
 
 ### Accessory lifecycle and security
 
-The existing background scanner owns controller scanning for tracker pairing and name caching. Accessory Scan only controls discovery reporting. The discovery cache holds 24 peers and records each one's BLE address kind. Name-only Mantis and DryFireMag advertisements are supported. GATT discovery verifies shared profile UUIDs before a connection counts as successful.
+The background scanner owns controller scanning for tracker pairing, accessories and name caching. It stops for each connect, because the controller does one at a time. Once connects have held the radio for more than 5 s, for example to a tracker that is off, the next one waits until the scan has run for 2 s. Accessories and the tracker being paired connect first and skip that wait, but only three times in a row. Accessory Scan only controls discovery reporting. The discovery cache holds 24 peers and records each one's BLE address kind. Name-only Mantis and DryFireMag advertisements are supported. GATT discovery verifies shared profile UUIDs before a connection counts as successful.
 
 Firmware **0.1.12+** forwards versioned marker service-data countdowns as
 `PairingWindow` events. Zero means closed, and valid open values are `1..=30`.

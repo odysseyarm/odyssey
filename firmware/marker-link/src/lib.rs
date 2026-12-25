@@ -4,8 +4,14 @@
 
 #![no_std]
 
+use bt_hci::cmd::le::{
+    LeAddDeviceToFilterAcceptList, LeClearFilterAcceptList, LeSetScanEnable, LeSetScanParams,
+};
+use bt_hci::controller::ControllerCmdSync;
+use dongle_link::Radio;
 use embassy_futures::select::{Either, select};
-use embassy_time::{Duration, Timer};
+use embassy_sync::blocking_mutex::raw::RawMutex;
+use embassy_time::{Duration, Timer, with_timeout};
 use odyssey_protocol::FirmwareVersion;
 use odyssey_protocol::accessory::Error;
 use odyssey_protocol::control::BondEntry;
@@ -16,9 +22,58 @@ use odyssey_protocol::v1::{
     DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MAX_OTA_FRAME, Request,
 };
 use trouble_host::prelude::{
-    Address, BondInformation, Characteristic, Connection, ConnectionEvent, Controller, GattClient,
-    Identity, IdentityResolvingKey, LongTermKey, PacketPool, SecurityLevel, ServiceHandle, Uuid,
+    Address, BleHostError, BondInformation, Characteristic, Connection, ConnectionEvent,
+    Controller, GattClient, Identity, IdentityResolvingKey, LongTermKey, PacketPool, ScanConfig,
+    Scanner, SecurityLevel, ServiceHandle, Uuid,
 };
+
+/// What the host stack needs to put a scan or connect command it was told to cancel through to the
+/// controller, which refuses to scan and connect at the same time.
+const SETTLE: Duration = Duration::from_millis(5);
+/// Pause after the controller refused to scan.
+const SCAN_RETRY: Duration = Duration::from_millis(500);
+
+/// Scans until a connect is due, lends it the radio and returns when its turn is over. Call this
+/// in a loop. The host stack's event handler gets the reports.
+///
+/// # Errors
+///
+/// When the scan could not start. Connects still get their turns.
+pub async fn scan_between_connects<C, P, M>(
+    scanner: &mut Scanner<'_, '_, C, P>,
+    radio: &Radio<M>,
+) -> Result<(), BleHostError<C::Error>>
+where
+    C: Controller
+        + ControllerCmdSync<LeSetScanParams>
+        + ControllerCmdSync<LeSetScanEnable>
+        + ControllerCmdSync<LeClearFilterAcceptList>
+        + ControllerCmdSync<LeAddDeviceToFilterAcceptList>,
+    P: PacketPool,
+    M: RawMutex,
+{
+    let config = ScanConfig {
+        active: true,
+        ..Default::default()
+    };
+    let (due, result) = match scanner.scan(&config).await {
+        Ok(session) => {
+            let due = radio.next().await;
+            drop(session);
+            (Some(due), Ok(()))
+        }
+        Err(error) => (
+            with_timeout(SCAN_RETRY, radio.next()).await.ok(),
+            Err(error),
+        ),
+    };
+    if let Some(due) = due {
+        Timer::after(SETTLE).await;
+        radio.lend(due).await;
+        Timer::after(SETTLE).await;
+    }
+    result
+}
 
 /// How often a link that has to wait for its turn asks for security again.
 const TURN_POLL: Duration = Duration::from_millis(20);

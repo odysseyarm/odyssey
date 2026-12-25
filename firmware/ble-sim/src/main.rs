@@ -2,7 +2,7 @@
 //! BSWorld's simulated radio. One process runs one role:
 //!
 //! ```text
-//! ble-sim marker|second-marker|dongle|dongle-rpa|dongle-two SIM_DIR PHY_ID DEV_ID HCI_SOCKET
+//! ble-sim marker|second-marker|dongle|dongle-rpa|dongle-two|dongle-busy SIM_DIR PHY_ID DEV_ID HCI_SOCKET
 //! ```
 //!
 //! [`marker`] runs `marker_control_board::link` on RAM flash and [`dongle`] runs `marker_link`,
@@ -50,7 +50,7 @@ fn main() -> io::Result<()> {
     let dev_id = dev_id.parse().map_err(|_| usage())?;
     if !matches!(
         role.as_str(),
-        "marker" | "second-marker" | "dongle" | "dongle-rpa" | "dongle-two"
+        "marker" | "second-marker" | "dongle" | "dongle-rpa" | "dongle-two" | "dongle-busy"
     ) {
         return Err(usage());
     }
@@ -62,6 +62,7 @@ fn main() -> io::Result<()> {
             "marker" => marker::run(&transport, MARKER_SERIAL).await,
             "second-marker" => marker::run(&transport, SECOND_MARKER_SERIAL).await,
             "dongle-two" => dongle::run_two(&transport).await,
+            "dongle-busy" => dongle::run_busy(&transport).await,
             role => dongle::run(&transport, role == "dongle-rpa").await,
         }
     })
@@ -70,7 +71,7 @@ fn main() -> io::Result<()> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: ble-sim marker|second-marker|dongle|dongle-rpa|dongle-two SIM_DIR PHY_ID DEV_ID HCI_SOCKET",
+        "usage: ble-sim marker|second-marker|dongle|dongle-rpa|dongle-two|dongle-busy SIM_DIR PHY_ID DEV_ID HCI_SOCKET",
     )
 }
 

@@ -2,13 +2,13 @@
 //! per tracker the dongle connects to.
 //!
 //! Also holds the advertised-name cache, the per-device relay queues, the
-//! active connection list, and the lease that pauses the background scan while a task connects.
+//! active connection list, and the radio that the background scan and connects share.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use defmt::{error, info};
-use dongle_link::{Name, Names};
+use dongle_link::{Name, Names, Radio};
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use embassy_sync::channel::Channel;
@@ -51,43 +51,8 @@ pub(crate) fn update_device_name(addr: [u8; 6], name: Name) {
 // Wakes the central loop early, when a bond or the pairing changes what it connects to.
 pub(crate) static RESTART_CENTRAL: Signal<ThreadModeRawMutex, ()> = Signal::new();
 
-// CONNECT_PENDING counts device tasks inside central.connect(). The background
-// scanner pauses while it is nonzero, because the controller rejects a connect
-// while a scan is running.
-pub(crate) static CONNECT_PENDING: AtomicU8 = AtomicU8::new(0);
-pub(crate) static SCAN_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub(crate) static SCAN_STOPPED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-pub(crate) static SCAN_RESUME: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-static CONNECT_LOCK: AsyncMutex<ThreadModeRawMutex, ()> = AsyncMutex::new(());
-
-/// Registers a pending connect and waits until the background scanner has
-/// stopped its scan session. Call before `central.connect()` and drop the
-/// returned lease once it returns, success or failure.
-pub(crate) async fn begin_connect() -> ConnectLease {
-    let guard = CONNECT_LOCK.lock().await;
-    CONNECT_PENDING.fetch_add(1, Ordering::Release);
-    let lease = ConnectLease { _guard: guard };
-    while SCAN_ACTIVE.load(Ordering::Acquire) {
-        SCAN_STOPPED.wait().await;
-    }
-    lease
-}
-
-/// A pending connect counted in [`CONNECT_PENDING`]. Dropping it releases the
-/// count, also when the device task is stopped mid-connect. The last one out
-/// resumes the background scanner.
-pub(crate) struct ConnectLease {
-    _guard: embassy_sync::mutex::MutexGuard<'static, ThreadModeRawMutex, ()>,
-}
-
-impl Drop for ConnectLease {
-    fn drop(&mut self) {
-        let prev = CONNECT_PENDING.fetch_sub(1, Ordering::AcqRel);
-        if prev == 1 {
-            SCAN_RESUME.signal(());
-        }
-    }
-}
+/// Shared by the background scan and every task that connects.
+pub(crate) static RADIO: Radio<ThreadModeRawMutex> = Radio::new();
 
 /// Pairs with `addr`, seen in pairing mode, if the host is waiting for a tracker.
 pub(crate) fn report_scan_address(addr: [u8; 6]) {

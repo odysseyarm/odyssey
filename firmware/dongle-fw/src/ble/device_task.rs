@@ -19,7 +19,7 @@ use trouble_host::prelude::{
 
 use super::central::{
     ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues,
-    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA,
+    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA, RADIO,
 };
 use super::security::{BOND_COMMANDS, BondCommand};
 use super::task_slots::{self, TaskSlot};
@@ -172,10 +172,13 @@ impl Device {
         };
 
         info!("Connecting to {:02x}...", target);
-        let connect_lease = crate::ble::central::begin_connect().await;
+        // Somebody waits for a pairing. A tracker that comes back can wait a little longer.
+        let turn = RADIO
+            .turn(crate::pairing::is_connecting(self.target.into_inner()))
+            .await;
         let connect_result =
             embassy_time::with_timeout(Duration::from_secs(10), central.connect(&config)).await;
-        drop(connect_lease);
+        drop(turn);
 
         let conn = match connect_result {
             Ok(Ok(new_conn)) => {

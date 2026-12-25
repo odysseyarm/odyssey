@@ -22,6 +22,11 @@ pub(crate) fn is_searching() -> bool {
     with(|pairing| pairing.is_searching())
 }
 
+/// Whether `tracker` was found and is about to be paired.
+pub(crate) fn is_connecting(tracker: Uuid) -> bool {
+    with(|pairing| pairing.tracker() == Some(tracker))
+}
+
 pub(crate) fn open(timeout: Duration) {
     with(|pairing| pairing.open(Instant::now() + timeout));
     // Drops the tracker of a pairing that this one replaces.

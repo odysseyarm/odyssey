@@ -12,3 +12,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Pairing always ends with a result. Before, when the dongle found a tracker but couldn't pair with it, the computer was never told, and the dongle kept trying that tracker until it was unplugged.
 - Paired trackers keep their names when many other Bluetooth devices are nearby. Before, those devices filled the few places for names, and a tracker showed an old name or only its address.
 - Trackers and accessories that connect at the same moment each wait their turn to pair or unlock. Before, only the first got through, and the others were disconnected and had to try again.
+- The dongle finds markers and shot sensors, and pairs new trackers, while two or more of its paired trackers are off. Before, it kept trying to reach the missing trackers and never looked for anything else.
