@@ -16,6 +16,7 @@ odyssey-sim = { path = "../odyssey-sim" }
 odyssey-hub-server = { workspace = true, features = ["sim", "tracking-regression"] }
 odyssey-hub-client = { workspace = true }
 odyssey-hub-common = { workspace = true }
+odyssey-common = { path = "../odyssey-common" }
 axum = { version = "0.6", default-features = false, features = ["tokio", "http1", "json", "query"] }
 clap = { workspace = true, features = ["derive"] }
 eros = { workspace = true }

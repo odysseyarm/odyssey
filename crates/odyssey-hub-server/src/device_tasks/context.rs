@@ -13,6 +13,7 @@ use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
 
 use super::messages::{DeviceTaskMessage, Message};
+use super::tracking::ZeroBasis;
 use crate::screen_group_store::ScreenGroupStore;
 
 /// BLE address (or, for wired units, the device UUID that stands in for it).
@@ -28,6 +29,9 @@ pub(super) type ScreenCalibrations = Arc<ArcSwap<ScreenCalibrationList>>;
 
 /// Saved zero offsets keyed by device UUID.
 pub(super) type DeviceOffsets = Arc<Mutex<HashMap<DeviceAddress, Isometry3<f32>>>>;
+
+/// How the zero of each tracker that disconnected was taken, for when it comes back.
+pub(super) type ZeroBases = Arc<Mutex<HashMap<DeviceAddress, ZeroBasis>>>;
 
 /// Configured shot delay (milliseconds) per device UUID.
 pub(super) type ShotDelays = Arc<RwLock<HashMap<DeviceAddress, u16>>>;
@@ -51,6 +55,7 @@ pub(super) struct DeviceTaskContext {
     pub(super) screen_calibrations: ScreenCalibrations,
     pub(super) screen_groups: ScreenGroupStore,
     pub(super) device_offsets: DeviceOffsets,
+    pub(super) zero_bases: ZeroBases,
     pub(super) device_shot_delays: ShotDelays,
     pub(super) shot_delay_watch: ShotDelayWatchers,
     pub(super) event_sender: broadcast::Sender<Event>,

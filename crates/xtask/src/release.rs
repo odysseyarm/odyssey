@@ -111,8 +111,9 @@ const fn part(
 
 const LITE1_MEMORY: &[&str] = &["firmware/memory/memory-lite1.kdl"];
 const LEGACY_MEMORY: &[&str] = &["firmware/memory/memory-atslite.kdl"];
+const DONGLE_MEMORY: &[&str] = &["firmware/memory/memory-dongle.kdl"];
 
-const COMPONENT_COUNT: usize = 11;
+const COMPONENT_COUNT: usize = 12;
 
 /// In publish order. Each part comes before the application that delivers it.
 const COMPONENTS: [Component; COMPONENT_COUNT] = [
@@ -133,7 +134,10 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
             LITE1_MEMORY,
         )
     },
-    component("atslite1", "firmware/lite1", Role::Firmware),
+    Component {
+        extra: LITE1_MEMORY,
+        ..component("atslite1", "firmware/lite1", Role::Firmware)
+    },
     part(
         "legacy-atslite1-netcore",
         "firmware/legacy-atslite-net-core",
@@ -151,8 +155,24 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
             LEGACY_MEMORY,
         )
     },
-    component("legacy-atslite1", "firmware/legacy-atslite", Role::Firmware),
-    component("dongle", "firmware/dongle-fw", Role::Firmware),
+    Component {
+        extra: LEGACY_MEMORY,
+        ..component("legacy-atslite1", "firmware/legacy-atslite", Role::Firmware)
+    },
+    Component {
+        manual: true,
+        ..part(
+            "dongle-bootloader",
+            "firmware/dongle-bootloader",
+            "dongle",
+            "bootloader",
+            DONGLE_MEMORY,
+        )
+    },
+    Component {
+        extra: DONGLE_MEMORY,
+        ..component("dongle", "firmware/dongle-fw", Role::Firmware)
+    },
     Component {
         extra: &["firmware/memory/memory-marker-control-board.kdl"],
         ..component(
@@ -161,7 +181,15 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
             Role::Firmware,
         )
     },
-    component(DESKTOP, "crates/odyssey-desktop", Role::Workflow),
+    Component {
+        // The hub checks dongle images against these maps.
+        extra: &[
+            "firmware/memory/memory-dongle.kdl",
+            "firmware/memory/memory-dongle-fanstel.kdl",
+            "firmware/memory/memory-dongle-laird.kdl",
+        ],
+        ..component(DESKTOP, "crates/odyssey-desktop", Role::Workflow)
+    },
     component(
         "odyssey-hub-client-ffi",
         "sdk/odyssey-hub-client-ffi",
@@ -705,6 +733,8 @@ fn push_tag(tag: &str, commit: &str) -> eros::Result<()> {
 #[cfg(test)]
 mod tests {
 
+    use std::path::PathBuf;
+
     use serde_json::json;
 
     use super::*;
@@ -837,6 +867,68 @@ mod tests {
         layout().expect("every part is listed before a non-manual application");
     }
 
+    /// The crate in `dir` and every path dependency it builds with, read from the manifests.
+    fn crates_built_into(dir: &str) -> BTreeSet<PathBuf> {
+        let read = |dir: &Path| fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        let path_in = |line: &str| {
+            Some(
+                line.split_once("path = \"")?
+                    .1
+                    .split('"')
+                    .next()?
+                    .to_owned(),
+            )
+        };
+        let shared = read(&cmd::root());
+        let mut built = BTreeSet::new();
+        let mut todo = vec![cmd::root().join(dir)];
+        while let Some(dir) = todo.pop() {
+            let dir = dir.canonicalize().unwrap();
+            if !built.insert(dir.clone()) {
+                continue;
+            }
+            let manifest = read(&dir);
+            let tables = manifest
+                .split("\n[")
+                .filter(|table| !table.contains("dev-dependencies"));
+            for line in tables.flat_map(str::lines) {
+                let dependency = if line.contains("workspace = true") {
+                    let name = line.split([' ', '.']).next().unwrap();
+                    let entry = format!("{name} = ");
+                    let line = shared.lines().find(|line| line.starts_with(&entry));
+                    line.and_then(path_in).map(|path| cmd::root().join(path))
+                } else {
+                    path_in(line).map(|path| dir.join(path))
+                };
+                todo.extend(dependency.filter(|path| path.join("Cargo.toml").exists()));
+            }
+        }
+        built
+    }
+
+    #[test]
+    fn a_component_lists_every_memory_map_its_build_scripts_read() {
+        for component in &COMPONENTS {
+            let mut read = BTreeSet::new();
+            for dir in crates_built_into(component.dir) {
+                for script in ["build.rs", "build_support.rs"] {
+                    let text = fs::read_to_string(dir.join(script)).unwrap_or_default();
+                    // The dongle's build script takes the board from the environment.
+                    let text = text.replace("memory-{board}.kdl", "memory-dongle.kdl");
+                    for (at, _) in text.match_indices("memory-") {
+                        let name = text[at..].split(['"', ' ', ')']).next().unwrap_or_default();
+                        if name.strip_suffix(".kdl").is_some() {
+                            read.insert(format!("firmware/memory/{name}"));
+                        }
+                    }
+                }
+            }
+            let listed: BTreeSet<String> =
+                component.extra.iter().map(|&path| path.into()).collect();
+            assert_eq!(listed, read, "{}", component.name);
+        }
+    }
+
     #[test]
     fn raised_firmware_needs_a_desktop_release_to_reach_users() {
         let desktop = Plan::index(DESKTOP).unwrap();
@@ -844,6 +936,7 @@ mod tests {
             "atslite1",
             "legacy-atslite1-netcore",
             "dongle",
+            "dongle-bootloader",
             "marker-control-board",
         ] {
             let mut facts = [Fact::Released {

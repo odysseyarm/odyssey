@@ -28,13 +28,16 @@ solution = nsolve(
     (eq1, eq2, eq3, eq4, eq5, eq6), (b_x, b_y, b_z, s_x, s_y, s_z), (0, 0, 0, 1, 1, 1)
 )
 
+# The equations correct a reading to s * reading + b. The file holds the sensor's own bias and
+# scale, which its readers remove as (reading - b) / s.
+fit = [float(value) for value in solution]
 solution_dict = {
-    "b_x": float(solution[0]),
-    "b_y": float(solution[1]),
-    "b_z": float(solution[2]),
-    "s_x": float(solution[3]),
-    "s_y": float(solution[4]),
-    "s_z": float(solution[5]),
+    "b_x": -fit[0] / fit[3],
+    "b_y": -fit[1] / fit[4],
+    "b_z": -fit[2] / fit[5],
+    "s_x": 1 / fit[3],
+    "s_y": 1 / fit[4],
+    "s_z": 1 / fit[5],
 }
 
 pprint.pprint(solution_dict)

@@ -19,7 +19,7 @@ use marker_control_board::link::{
 
 use crate::bsim::unix::UnixTransport;
 use crate::flash::RamFlash;
-use crate::{BOND_CLEAR_SECS, MARKER_SERIAL, POWER_OFF_SECS, POWER_ON_SECS, controller};
+use crate::{BOND_CLEAR_SECS, POWER_OFF_SECS, POWER_ON_SECS, controller};
 
 /// The owner-bond partition is two 4 KiB pages.
 const BOND_FLASH: usize = 8192;
@@ -35,7 +35,7 @@ enum End {
     Update,
 }
 
-pub(crate) async fn run(transport: &UnixTransport) {
+pub(crate) async fn run(transport: &UnixTransport, serial: [u8; 6]) {
     // Fixed seeds keep runs repeatable; the radio and the clock are simulated too.
     ble_crypto::init([1; 32]);
     let mut bonds = RamFlash::erased(BOND_FLASH);
@@ -51,13 +51,7 @@ pub(crate) async fn run(transport: &UnixTransport) {
     log::info!("[marker] enrollment open");
     loop {
         let end = select4(
-            link::run(
-                controller(transport),
-                &table,
-                &mut bonds,
-                &chip,
-                MARKER_SERIAL,
-            ),
+            link::run(controller(transport), &table, &mut bonds, &chip, serial),
             hardware(),
             button(),
             outputs(),

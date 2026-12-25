@@ -532,14 +532,13 @@ async fn ble_task(controller: ble::host::BleController, seed: [u8; 32]) {
 async fn usb_pmic_config_task(
     configured: donger_common::usb_device::UsbConfigHandle,
     pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
-) {
-    configured.wait_until_active().await;
-    pmic.lock()
-        .await
-        .set_vbus_in_current_limit(npm1300_rs::sysreg::VbusInCurrentLimit::MA500)
-        .await
-        .unwrap();
-    defmt::info!("USB configured, PMIC current limit set to 500mA");
+) -> ! {
+    atslite_common::vbus_limit::raise_for_each_connection(
+        pmic,
+        || configured.wait_until_active(),
+        || configured.wait_until_inactive(),
+    )
+    .await
 }
 
 fn active_transport() -> TransportMode {

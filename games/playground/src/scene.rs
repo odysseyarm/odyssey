@@ -31,6 +31,7 @@ const TRACER_GLOW: f32 = 2.5;
 const TRACER_CORE_GLOW: f32 = 30.0;
 
 #[derive(Resource)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct Kit {
     ball: Handle<Mesh>,
     block: Handle<Mesh>,

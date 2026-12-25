@@ -26,6 +26,7 @@ pub mod power_state;
 pub mod settings;
 pub mod startup_diagnostics;
 pub mod utils;
+pub mod vbus_limit;
 
 pub use npm1300_rs;
 pub use odyssey_protocol;

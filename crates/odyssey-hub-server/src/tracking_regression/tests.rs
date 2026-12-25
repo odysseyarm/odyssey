@@ -182,6 +182,19 @@ fn non_finite_output_is_recorded_as_failure_not_missing_accuracy() {
 }
 
 #[test]
+fn an_aim_behind_the_tracker_is_rejected() {
+    let trace = trace();
+    let mut behind = tracked([0.0; 2], [0.0; 3]);
+    behind.distance_m = -2.0;
+    assert!(
+        evaluate(&trace, &capture(&trace, vec![Some(behind), None]))
+            .unwrap_err()
+            .to_string()
+            .contains("negative tracking distance")
+    );
+}
+
+#[test]
 fn capture_rotations_reject_scaling_and_reflection() {
     let trace = trace();
     let mut capture = capture(&trace, vec![Some(tracked([0.0; 2], [0.0; 3])), None]);

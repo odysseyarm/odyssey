@@ -14,6 +14,7 @@ use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind};
 impl Wizard {
     pub(crate) fn set_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
+        self.exposure_restart = None;
         if stage != Stage::Setup {
             self.measure.update(cx, HandMeasure::cancel);
             self.camera_poll = None;
@@ -92,6 +93,7 @@ impl Wizard {
         self.attempt_status = None;
         self.save_error = None;
         self.set_stage(Stage::Setup, cx);
+        self.sync_selection(cx);
         Self::refresh_saved_screens(cx);
     }
 
@@ -113,7 +115,7 @@ impl Wizard {
         if self.stage != Stage::Saved || self.saving {
             return;
         }
-        let monitor = self.monitors.read(cx).selected_display();
+        let monitor = self.selected.as_ref().map(|monitor| monitor.id);
         cx.defer(move |cx| {
             crate::shell::show_home(cx);
             if let Some(monitor) = monitor {
@@ -168,31 +170,17 @@ impl Wizard {
 
 #[cfg(all(test, feature = "ui-automation"))]
 mod tests {
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, Entity, TestAppContext, WindowHandle};
 
     use super::{Stage, Wizard};
     use crate::cli::CalibrateArgs;
-    use crate::hub::{Hub, HubHandle};
-    use crate::theme::{ActivePalette, Palette};
-    use crate::ui_state::UiStateWriter;
     use crate::views::calibrate::automatic::calibrate_automatic::CalibrateAutomaticView;
-    use crate::workspace::{Workspace, WorkspaceHandle};
 
-    #[gpui::test]
-    fn back_to_setup_preserves_active_save(cx: &mut TestAppContext) {
-        crate::runtime::start().expect("Tokio runtime starts");
-        cx.update(gpui::init);
-        cx.update(|cx| {
-            cx.set_global(ActivePalette(Palette::for_appearance(
-                gpui::WindowAppearance::Light,
-            )));
-            cx.set_global(UiStateWriter::start());
-            let (_, server_ready) = tokio::sync::watch::channel(false);
-            let hub = cx.new(|cx| Hub::new(server_ready, cx));
-            cx.set_global(HubHandle(hub));
-            let workspace = cx.new(Workspace::new);
-            cx.set_global(WorkspaceHandle(workspace));
-        });
+    /// The calibration page with a wizard in demo mode.
+    fn open_wizard(
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<CalibrateAutomaticView>, Entity<Wizard>) {
+        crate::test_app::start(cx);
         let mut wizard = None;
         let window = cx.add_window(|window, cx| {
             let state = cx.new(|cx| {
@@ -210,8 +198,12 @@ mod tests {
             wizard = Some(state.clone());
             CalibrateAutomaticView::new(state, window, cx)
         });
-        let wizard = wizard.expect("calibration view owns wizard");
+        (window, wizard.expect("calibration view owns wizard"))
+    }
 
+    #[gpui::test]
+    fn back_to_setup_preserves_active_save(cx: &mut TestAppContext) {
+        let (window, wizard) = open_wizard(cx);
         cx.update_window(window.into(), |_, _, cx| {
             wizard.update(cx, |wizard, cx| {
                 wizard.stage = Stage::Review;
@@ -221,11 +213,61 @@ mod tests {
                 }));
             });
             wizard.update(cx, Wizard::back_to_setup);
+            wizard.update(cx, Wizard::begin_position);
             let wizard = wizard.read(cx);
             assert_eq!(wizard.stage, Stage::Review);
             assert!(wizard.saving);
             assert!(wizard.save_task.is_some());
         })
         .expect("test window remains open");
+    }
+
+    #[gpui::test]
+    fn a_brightness_change_does_not_restart_the_camera_after_the_step(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            wizard.set_stage(Stage::Position, cx);
+            wizard.set_color_exposure(5_000, cx);
+            assert!(wizard.exposure_restart.is_some());
+            assert!(!wizard.position_ready());
+            wizard.measure_screen(cx);
+            assert!(wizard.exposure_restart.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_calibration_keeps_the_display_it_started_on(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            let attached = wizard.selected.clone().expect("the test display");
+            // The display this one was started on has turned off, so the choice moved on.
+            let mut started_on = attached.clone();
+            started_on.id = gpui::DisplayId::new(77);
+            wizard.selected = Some(started_on.clone());
+            wizard.remembered_screen = Some(1);
+            wizard.stage = Stage::Review;
+
+            wizard.sync_selection(cx);
+            assert_eq!(wizard.selected, Some(started_on));
+            assert_eq!(wizard.screen_id(), 1);
+
+            wizard.back_to_setup(cx);
+            assert_eq!(wizard.selected, Some(attached));
+            assert_eq!(wizard.screen_id(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn enter_on_a_focused_button_is_not_the_main_action(cx: &mut TestAppContext) {
+        let (window, _wizard) = open_wizard(cx);
+        cx.run_until_parked();
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.enter_is_free(window, cx));
+                let button = cx.focus_handle();
+                window.focus(&button, cx);
+                assert!(!view.enter_is_free(window, cx));
+            })
+            .expect("test window remains open");
     }
 }

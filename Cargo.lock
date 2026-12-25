@@ -10293,6 +10293,7 @@ dependencies = [
  "eros",
  "futures",
  "hex",
+ "odyssey-common",
  "odyssey-hub-client",
  "odyssey-hub-common",
  "odyssey-hub-server",

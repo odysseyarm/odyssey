@@ -11,6 +11,6 @@ mod monitor_selection;
 mod picker;
 mod platform;
 
-pub(crate) use monitor_layout::MonitorInfo;
+pub(crate) use monitor_layout::{DesktopRect, MonitorInfo};
 pub(crate) use monitor_selection::{MonitorSelection, fullscreen_options};
 pub(crate) use picker::ScreenPicker;

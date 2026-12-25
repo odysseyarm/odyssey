@@ -243,8 +243,8 @@ zone($('#z-display'), () => 1, (root) => {
   const keys = (k) => (d) => [d.display.waviness, k], ks = (k) => (d) => [d.display.keystone, k];
   root.append(cards, imp,
     mk('div', { class: 'grid2' },
-      num('Width', w, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', title: 'Display width in meters (picture area)' }),
-      num('Height', h, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', title: 'Display height in meters (picture area)' })),
+      num('Width', w, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', off, title: 'Display width in meters (picture area)' }),
+      num('Height', h, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', off, title: 'Display height in meters (picture area)' })),
     mk('div', { class: 'detailed-only' },
       mk('div', { class: 'sub' }, 'Surface shape'),
       slide('Ripple height', keys('amplitude_m'), { min: 0, max: 100, step: 1, scale: 1000, fmt: (v) => `${rnd(v, 0)} mm`, sec: 'display', off, hint: 'How far the surface bulges toward or away from you. 0 = perfectly flat.' }),
@@ -527,7 +527,7 @@ zone($('#z-hub'), () => JSON.stringify([S.hub.sim && [S.hub.sim.units.map((u) =>
   if (!S.hub.devices.length) root.append(mk('div', { class: 'note' }, 'None.'));
   S.hub.devices.forEach((hd) => {
     root.append(mk('div', {}, mk('b', {}, hd.name || hd.uuid), ` · firmware ${hd.firmware.join('.')} · ${hd.simulated ? 'simulated' : 'real'} · `,
-      text(() => { const x = S.hub.devices.find((v) => v.uuid === hd.uuid)?.tracking; return x?.aim_uv ? `aim ${rnd(x.aim_uv[0])}, ${rnd(x.aim_uv[1])}` : 'not tracked'; })));
+      text(() => { const d = S.hub.devices.find((v) => v.uuid === hd.uuid), x = d?.tracking; return x?.aim_uv ? `aim ${rnd(x.aim_uv[0])}, ${rnd(x.aim_uv[1])}` : d?.other_screen != null ? elsewhere(d) : 'not tracked'; })));
   });
   if (S.hub.screen && !S.hub.sim) root.append(btn('Use hub display size', () => edit((d) => { const disp = { ...d.display, width_m: S.hub.screen.width_m, height_m: S.hub.screen.height_m }; delete disp.imported; applyDisplay(d, disp); }, 'hub', true), { title: `Set the display to the hub's ${rnd(S.hub.screen.width_m)} × ${rnd(S.hub.screen.height_m)} m` }));
   if (!S.hub.sim) return;
@@ -695,6 +695,7 @@ function syncBar() {
   $('#legend').hidden = !(depth > 0 && S.shade);
   $('#lg-lo').textContent = `−${rnd(depth, 0)} mm (toward you)`; $('#lg-hi').textContent = `+${rnd(depth, 0)} mm (away)`;
   $('#topcap').textContent = depth > 0 ? 'Display ripples drawn ×3 larger so they are visible.' : '';
+  $('#dispcap').textContent = unstaged(realDevices()).filter((h) => h.other_screen != null).map((h) => `LIVE · ${h.name || h.uuid} ${elsewhere(h)}`).join(' ');
   $('#addwall').setAttribute('aria-pressed', S.tool === 'wall');
 }
 function updateTicks() {
@@ -769,7 +770,12 @@ function uvXY(u, v) {
   const mix = (k) => (1 - b) * ((1 - a) * at(i, j, k) + a * at(i + 1, j, k)) + b * ((1 - a) * at(i, j + 1, k) + a * at(i + 1, j + 1, k));
   return [mix(0), mix(1)];
 }
-const liveTrackers = () => S.hub.devices.filter((d) => !d.simulated && d.tracking);
+const trackedDevices = () => realDevices().filter((d) => d.tracking);
+// A physical tracker that a staged one stands for is drawn as that one.
+const unstaged = (list) => list.filter((d) => !cur().devices.some((v) => v.binding.type === 'real' && v.binding.uuid === d.uuid));
+const liveTrackers = () => unstaged(trackedDevices());
+// The aim of a tracker is relative to its own screen, so it has no place on another.
+const elsewhere = (d) => `aims at Screen ${d.other_screen + 1}, not the one shown here.`;
 
 /* ---------- top-down room view ---------- */
 function topBounds() {
@@ -782,7 +788,7 @@ function topBounds() {
   }
   for (const w of st.radio.walls) { xs.push(w.a[0], w.b[0]); zs.push(w.a[1], w.b[1]); }
   for (const l of st.lighting.sources) { xs.push(l.position_m[0]); zs.push(l.position_m[2]); }
-  for (const l of liveTrackers()) { xs.push(l.tracking.position_m[0]); zs.push(l.tracking.position_m[2]); }
+  for (const l of trackedDevices()) { xs.push(l.tracking.position_m[0]); zs.push(l.tracking.position_m[2]); }
   let x0 = Math.min(...xs) - 0.5, x1 = Math.max(...xs) + 0.5, z0 = Math.min(...zs) - 0.5, z1 = Math.max(...zs) + 0.6;
   if (x1 - x0 < 3) { const c = (x0 + x1) / 2; x0 = c - 1.5; x1 = c + 1.5; }
   if (z1 - z0 < 3) z0 = z1 - 3;
@@ -877,7 +883,9 @@ function buildTop() {
     T.devG.append(g); T.gl[dev.id] = o;
   });
 }
-const placed = (dev, fd) => (dev.kind === 'tracker' && dev.movement?.type !== 'still' && fd && S.dragId !== dev.id ? fd.position_m : dev.position_m);
+// A frame knows where a tracker is that walks, or that the hub measures.
+const moves = (dev) => dev.kind === 'tracker' && (dev.movement?.type !== 'still' || dev.binding.type === 'real');
+const placed = (dev, fd) => (moves(dev) && fd && S.dragId !== dev.id ? fd.position_m : dev.position_m);
 function paintTop(fr) {
   const V = T.V;
   if (!V) return;
@@ -1055,7 +1063,7 @@ function connect() {
   es.addEventListener('frame', (e) => { S.frameRaw = e.data; S.lastFrameAt = performance.now(); });
   es.addEventListener('hub', (e) => {
     S.hub = JSON.parse(e.data); S.hubDirty = true;
-    const sig = liveTrackers().map((d) => d.uuid).join();
+    const sig = trackedDevices().map((d) => d.uuid).join();
     if (sig !== T.liveSig) { T.liveSig = sig; markDirty(); }
   });
   es.addEventListener('press', (e) => {

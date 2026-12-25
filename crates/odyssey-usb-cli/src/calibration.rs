@@ -24,6 +24,8 @@ const ACCEL_ORIENTATIONS: [&str; 6] = [
     "Place the device with the right side facing up.",
 ];
 
+/// The sensor's bias and scale, in the format of [`odyssey_usb::vm::AccelConfig`]: a reading is
+/// corrected to `(reading - b) / s`.
 #[derive(Serialize, Deserialize)]
 struct AccelCalibration {
     b_x: f64,
@@ -32,6 +34,22 @@ struct AccelCalibration {
     s_x: f64,
     s_y: f64,
     s_z: f64,
+}
+
+impl AccelCalibration {
+    /// Converts the parameters of [`CostFn`], which corrects a reading to `s * reading + b`.
+    fn from_fit(param: &[f64]) -> Self {
+        let [b_x, b_y, b_z, s_x, s_y, s_z] =
+            [param[0], param[1], param[2], param[3], param[4], param[5]];
+        Self {
+            b_x: -b_x / s_x,
+            b_y: -b_y / s_y,
+            b_z: -b_z / s_z,
+            s_x: s_x.recip(),
+            s_y: s_y.recip(),
+            s_z: s_z.recip(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,6 +152,40 @@ fn save_calibration(path: &str, calibration: &impl Serialize) -> eros::Result<()
     Ok(())
 }
 
+/// Finds the bias and scale under which every reading of the resting sensor has the magnitude
+/// of `gravity`.
+fn fit_accel(measurements: Vec<Vector3<f64>>, gravity: f64) -> eros::Result<AccelCalibration> {
+    let cost_function = CostFn {
+        measurements,
+        gravity,
+    };
+
+    // Zero bias, unit scale.
+    let init_param = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+
+    let solver = argmin::solver::gradientdescent::SteepestDescent::new(
+        argmin::solver::linesearch::MoreThuenteLineSearch::new(),
+    );
+    let result = Executor::new(cost_function, solver)
+        .configure(|state| state.param(init_param).max_iters(MAX_OPTIMIZER_ITERATIONS))
+        .add_observer(SlogLogger::term(), ObserverMode::Always)
+        .run()
+        .map_err(eros::ErrorUnion::from_anyhow)
+        .context("Optimization failed")?;
+
+    let solution = result
+        .state
+        .get_best_param()
+        .ok_or_else(|| eros::error!("Optimization returned no solution"))?;
+    if !result.state.get_best_cost().is_finite()
+        || !solution.iter().all(|value| value.is_finite())
+        || solution[3..].iter().any(|scale| *scale <= 0.0)
+    {
+        eros::bail!("Optimization did not produce a finite, positive-scale calibration");
+    }
+    Ok(AccelCalibration::from_fit(solution))
+}
+
 pub(crate) async fn calculate_and_save_bias_scale(
     device: &mut VmDevice,
     accel_path: &str,
@@ -164,42 +216,7 @@ pub(crate) async fn calculate_and_save_bias_scale(
         println!("Collected samples for this orientation.");
     }
 
-    let cost_function = CostFn {
-        measurements,
-        gravity,
-    };
-
-    // Zero bias, unit scale.
-    let init_param = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-
-    let solver = argmin::solver::gradientdescent::SteepestDescent::new(
-        argmin::solver::linesearch::MoreThuenteLineSearch::new(),
-    );
-    let result = Executor::new(cost_function, solver)
-        .configure(|state| state.param(init_param).max_iters(MAX_OPTIMIZER_ITERATIONS))
-        .add_observer(SlogLogger::term(), ObserverMode::Always)
-        .run()
-        .map_err(eros::ErrorUnion::from_anyhow)
-        .context("Optimization failed")?;
-
-    let solution = result
-        .state
-        .get_best_param()
-        .ok_or_else(|| eros::error!("Optimization returned no solution"))?;
-    if !result.state.get_best_cost().is_finite()
-        || !solution.iter().all(|value| value.is_finite())
-        || solution[3..].iter().any(|scale| *scale <= 0.0)
-    {
-        eros::bail!("Optimization did not produce a finite, positive-scale calibration");
-    }
-    let calibration = AccelCalibration {
-        b_x: solution[0],
-        b_y: solution[1],
-        b_z: solution[2],
-        s_x: solution[3],
-        s_y: solution[4],
-        s_z: solution[5],
-    };
+    let calibration = fit_accel(measurements, gravity)?;
     save_calibration(accel_path, &calibration)?;
     println!("Bias and scale saved to {accel_path}");
 
@@ -298,6 +315,32 @@ mod tests {
         };
         let mut non_finite = futures::stream::iter([invalid]);
         collect_gyro_bias(&mut non_finite, 1).await.unwrap_err();
+    }
+
+    /// A sensor at rest in each orientation, with a known bias and scale.
+    #[test]
+    fn the_saved_file_corrects_the_readings_it_was_made_from() {
+        const GRAVITY: f64 = 9.80665;
+        let bias = Vector3::new(0.2, -0.1, 0.3);
+        let scale = Vector3::new(1.02, 0.98, 1.03);
+        let tilted = Vector3::new(0.6, 0.64, 0.48);
+        let reading = |up: Vector3<f64>| (up * GRAVITY).component_mul(&scale) + bias;
+        let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
+        let readings = axes.into_iter().flat_map(|up| [reading(up), reading(-up)]);
+
+        let calibration = fit_accel(readings.collect(), GRAVITY).unwrap();
+        let file = serde_json::to_string(&calibration).unwrap();
+        let config: odyssey_usb::vm::AccelConfig = serde_json::from_str(&file).unwrap();
+
+        let report = ImuReport {
+            accel: reading(tilted).cast(),
+            ..ImuReport::default()
+        };
+        let corrected = report.corrected_accel(&config.into());
+        assert!(
+            (corrected.cast::<f64>() - tilted * GRAVITY).norm() < 0.02,
+            "{corrected:?}"
+        );
     }
 
     #[test]

@@ -376,25 +376,97 @@ let
       }
     );
   ffiHostArgs = argsFor ffi "-host";
-  uniffiTests = hostCheck {
-    pname = "sdk-uniffi-tests";
-    args = uniffiHostArgs;
-    nativeBuildInputs = [ pkgs.cargo-nextest ];
-    command = "cargo nextest run --locked --offline --workspace --test-threads $NIX_BUILD_CORES";
-  };
+  testCheck =
+    pname: args:
+    hostCheck {
+      inherit pname args;
+      nativeBuildInputs = [ pkgs.cargo-nextest ];
+      command = "cargo nextest run --locked --offline --workspace --show-progress none --test-threads $NIX_BUILD_CORES";
+    };
 
-  # `pip install <wheel>; import ohc_uniffi` for the wheel this builder can run.
+  # The C and C++ samples, built against the installed CMake package and run without a hub.
+  # `bundle` is the release zip that ffi-build.yml assembles, for this platform only.
+  ffiSamples =
+    pkgs.runCommandCC "sdk-ffi-samples"
+      {
+        nativeBuildInputs = [
+          pkgs.cmake
+          pkgs.ninja
+          pkgs.pkg-config
+        ];
+        # What the static library links, see DeclareOhcTarget.cmake.
+        buildInputs = [
+          pkgs.dbus
+          pkgs.udev
+        ];
+      }
+      ''
+        sdk=${common.source}/${ffi.dir}
+        mkdir bundle
+        cp -r $sdk/{CMakeLists.txt,Config.cmake.in,VERSION,cmake} bundle/
+        cp -r ${ffiRows.sdk-ffi-linux_x64}/include bundle/include
+        cp -r ${ffiRows.sdk-ffi-linux_x64}/libs bundle/lib
+
+        # The installed linkage has to win over the BUILD_SHARED_LIBS of the project using it.
+        for installed in ON OFF; do
+          cmake -G Ninja -S bundle -B "package-$installed" -DBUILD_SHARED_LIBS=$installed
+          cmake --install "package-$installed" --prefix "$PWD/installed-$installed"
+          for shared in ON OFF; do
+            for sample in c cpp; do
+              build="$sample-$installed-$shared"
+              cmake -G Ninja -S "$sdk/samples/$sample/odyssey-hub-client" -B "$build" \
+                -DCMAKE_PREFIX_PATH="$PWD/installed-$installed" -DBUILD_SHARED_LIBS=$shared
+              cmake --build "$build"
+              timeout 60 "$build/odyssey-hub-client" | tee "$build.log"
+              grep -qi "connect" "$build.log"
+            done
+          done
+        done
+
+        # install.md's other way: the extracted zip as a folder of the project.
+        mkdir project
+        cp -r bundle project/odyssey-hub-client
+        cp $sdk/samples/c/odyssey-hub-client/src/odyssey-hub-client.c project/main.c
+        cat > project/CMakeLists.txt <<'EOF'
+        cmake_minimum_required(VERSION 3.16)
+        project(your_app C CXX)
+        add_executable(your_app main.c)
+        add_subdirectory(odyssey-hub-client)
+        target_link_libraries(your_app PRIVATE ohc)
+        EOF
+        cmake -G Ninja -S project -B project/build
+        cmake --build project/build
+
+        # An app ships the shared library with it, so the app must find it in another folder.
+        mkdir shipped
+        cp c-ON-ON/odyssey-hub-client installed-ON/lib/libohc__linux_x64.so shipped/
+        mv installed-ON moved
+        LD_LIBRARY_PATH=$PWD/shipped timeout 60 shipped/odyssey-hub-client
+        touch $out
+      '';
+
+  # Installs the wheel this builder can run, then type-checks and runs the Python sample and the
+  # quickstart program with it. mypy.ini has no ohc_uniffi types, so python-types can't.
   wheelImport =
     name: wheel:
     pkgs.runCommand name
       {
-        nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pip ])) ];
+        nativeBuildInputs = [
+          (pkgs.python3.withPackages (ps: [
+            ps.mypy
+            ps.pip
+          ]))
+        ];
         LD_LIBRARY_PATH = lib.optionalString stdenv.hostPlatform.isLinux "${stdenv.cc.cc.lib}/lib";
       }
       ''
         export HOME=$TMPDIR
         pip install --no-index --no-deps --target "$TMPDIR/site" ${wheel}/dist/*.whl
-        PYTHONPATH="$TMPDIR/site" python -c "import ohc_uniffi"
+        export PYTHONPATH="$TMPDIR/site"
+        python -c "import ohc_uniffi"
+        samples=${../sdk/odyssey-hub-client-uniffi/samples/py}
+        MYPYPATH="$TMPDIR/site" mypy --follow-imports=silent "$samples/odyhubclient/main.py"
+        python "$samples/test_samples.py" ${../docs/sdk/quickstart.md}
         touch $out
       '';
   nativeWheel =
@@ -447,6 +519,25 @@ let
     '';
     installPhase = "true";
   };
+  # The C# package and its test app, built from the pinned packages. The app has no hub to
+  # connect to here, so it only shows that the native library loads and errors arrive.
+  dotnetClient = pkgs.runCommand "sdk-dotnet-client" { nativeBuildInputs = [ dotnetSdk ]; } ''
+    ${dotnetEnv}
+    cp -r --no-preserve=mode ${common.source}/sdk/odyssey-hub-client-uniffi/dotnet dotnet
+    cp -r --no-preserve=mode ${csBindings} dotnet/OdysseyHubClient/OdysseyHubClient/generated
+    mkdir -p target/x86_64-unknown-linux-gnu/release
+    cp ${dotnetRows.sdk-dotnet-native-x86_64-unknown-linux-gnu}/* target/x86_64-unknown-linux-gnu/release/
+    cd dotnet/OdysseyHubClient
+    dotnet restore OdysseyHubClient.Test --source ${nugetDeps} -p:NuGetAudit=false -p:UseAppHost=false
+    dotnet publish OdysseyHubClient.Test -o output --no-restore -p:UseAppHost=false
+    dotnet output/OdysseyArm.HubClient.Test.dll > output.log || true
+    cat output.log
+    grep -q "ConnectionFailure" output.log
+
+    dotnet restore OdysseyHubClient.UnitTest --source ${nugetDeps} -p:NuGetAudit=false -p:UseAppHost=false
+    dotnet run --project OdysseyHubClient.UnitTest --no-restore -p:UseAppHost=false
+    touch $out
+  '';
   # nix run .#sdk-dotnet-pack -- [version] from the repository root, after the
   # natives are in sdk/odyssey-hub-client-uniffi/target/<triple>/release and the
   # bindings in OdysseyHubClient/generated: restores from the pinned packages
@@ -501,8 +592,13 @@ in
       args = uniffiHostArgs;
       command = "cargo clippy --locked --offline --workspace --all-targets -- -D warnings";
     };
-    sdk-uniffi-tests = uniffiTests;
+    sdk-ffi-tests = testCheck "sdk-ffi-tests" ffiHostArgs;
+    sdk-uniffi-tests = testCheck "sdk-uniffi-tests" uniffiHostArgs;
     sdk-python-wheel-import = wheelImport "sdk-python-wheel-import" nativeWheel;
+  }
+  // lib.optionalAttrs (stdenv.hostPlatform.system == "x86_64-linux") {
+    sdk-ffi-samples = ffiSamples;
+    sdk-dotnet-client = dotnetClient;
   };
 
   devShell = pkgs.mkShell {

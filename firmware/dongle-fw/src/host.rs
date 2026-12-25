@@ -14,7 +14,7 @@ use odyssey_protocol::v1::rpc::{self, ERROR_KEY, HELLO_KEY, OTA_KEY, WireKey, co
 use odyssey_protocol::v1::{
     BondRecord, BondedDevice, Capabilities, Channel, DONGLE_RX, DeviceKind, DongleRequest,
     DongleResponse, DongleToHost, EP0_TRANSFER, Error, Hello, HostToDongle, MAX_DEVICES,
-    MAX_RELAYED_TRANSFER, PairingError, PairingStart, UpdateBondName,
+    MAX_RELAYED_TRANSFER, PairingStart, UpdateBondName,
 };
 use trouble_host::prelude::BdAddr;
 
@@ -243,7 +243,7 @@ impl Host {
             DongleRequest::ClearBonds => {
                 info!("ClearBonds");
                 // Stop pairing so its events cannot interleave with the clear.
-                pairing::cancel();
+                pairing::cancel().await;
                 security::BOND_COMMANDS
                     .send(security::BondCommand::Clear)
                     .await;
@@ -258,12 +258,8 @@ impl Host {
             DongleRequest::StartPairing(start) => Ok(start_pairing(start)),
             DongleRequest::CancelPairing => {
                 info!("CancelPairing");
-                let was_active = pairing::is_active();
-                pairing::cancel();
                 link.reply(id, key, Ok(DongleResponse::Ok));
-                if was_active {
-                    pairing::report(Err(PairingError::Cancelled));
-                }
+                pairing::cancel().await;
                 return;
             }
             DongleRequest::Accessory(request) => accessories::submit(request)
@@ -283,14 +279,8 @@ impl Host {
         let bonds = self.settings.get_all_bonds().await;
         let mut listed = heapless::Vec::new();
         for bond in bonds.slots.iter().flatten() {
-            // The adv cache tracks the name the device advertises now, including after a USB
-            // rename. Flash is the fallback.
-            let cached = central::get_cached_device_name(&bond.bd_addr);
-            let name = if cached.is_empty() {
-                self.settings.get_device_name(&bond.bd_addr).await
-            } else {
-                cached
-            };
+            // The advertised name is current even after a USB rename.
+            let name = crate::tracker_name(self.settings, &bond.bd_addr).await;
             let _ = listed.push(BondedDevice {
                 addr: bond.bd_addr,
                 name: name.into(),
@@ -302,20 +292,31 @@ impl Host {
     async fn add_bond(self, record: BondRecord) -> Result<DongleResponse, Error> {
         let bond = BondData::from(record);
         info!("AddBond {:02x}", bond.bd_addr);
+        let known = self
+            .settings
+            .get_bond(BdAddr::new(bond.bd_addr))
+            .await
+            .is_some();
         self.settings
             .add_bond(bond)
             .await
             .map_err(|()| Error::Failed)?;
-        crate::storage::commit_settings()
-            .await
-            .map_err(|()| Error::Failed)?;
-        let _ = self.settings.add_scan_target(bond.bd_addr).await;
+        // The central connects to every stored bond, so the host stack needs the key before the
+        // slow flash write is done.
         crate::HOST_MGMT_CH
             .send(crate::HostMgmtCmd::AddBond(bond))
             .await;
         if crate::HOST_MGMT_ADD_RESULT.wait().await.is_err() {
             warn!("AddBond: failed to register bond in host DB");
         }
+        if crate::storage::commit_settings().await.is_err() {
+            if !known {
+                let _ = self.settings.remove_bond(&bond.bd_addr).await;
+                crate::forget_tracker(bond.bd_addr).await;
+            }
+            return Err(Error::Failed);
+        }
+        central::RESTART_CENTRAL.signal(());
         Ok(DongleResponse::Ok)
     }
 
@@ -374,8 +375,7 @@ fn hello(link: Link) -> Hello {
 fn start_pairing(start: PairingStart) -> DongleResponse {
     info!("StartPairing timeout_ms={}", start.timeout_ms);
     let timeout = embassy_time::Duration::from_millis(u64::from(start.timeout_ms));
-    crate::ble::pairing_scanner::on_pairing_start();
-    pairing::enter_with_timeout(timeout);
+    pairing::open(timeout);
     DongleResponse::Ok
 }
 

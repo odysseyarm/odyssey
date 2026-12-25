@@ -54,6 +54,48 @@ marker-control-board = { path = "../marker-control-board" }
 }
 
 
+ROOT = Path(__file__).parents[3]
+
+# `./file` and `${./.}/file`: how the Nix code names a file it imports or reads.
+NIX_REFERENCE = re.compile(r"(?:\$\{\./\.\}|(?<![\w.])\.)/([\w./-]+)")
+
+# Nix files that only the desktop packages use. Pull requests evaluate those packages and
+# do not build them, so no suite but `desktop` can catch a mistake there.
+DESKTOP_NIX = {
+    "nix/appimage.nix",
+    "nix/desktop-deps.nix",
+    "nix/desktop-nixos.nix",
+    "nix/desktop-windows.nix",
+}
+
+
+def nix_references(path: str) -> set[str]:
+    """Repository files that the Nix file `path` imports or reads from its own directory."""
+    lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    code = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+    found = set()
+    for name in NIX_REFERENCE.findall(code):
+        target = (ROOT / path).parent / name
+        if target.is_dir():
+            target /= "default.nix"
+        # Build scripts inside a Nix file name files of their own build directory.
+        if target.is_file():
+            found.add(target.relative_to(ROOT).as_posix())
+    return found
+
+
+def nix_import_graph() -> dict[str, set[str]]:
+    """Every Nix file that flake.nix reaches, with the files each one references."""
+    graph: dict[str, set[str]] = {}
+    todo = ["flake.nix"]
+    while todo:
+        path = todo.pop()
+        if path not in graph:
+            graph[path] = nix_references(path) if path.endswith(".nix") else set()
+            todo.extend(graph[path])
+    return graph
+
+
 def select(*changed: str) -> set[str]:
     """Suites that `changed` would run against the MANIFESTS workspace."""
     with tempfile.TemporaryDirectory() as directory:
@@ -131,6 +173,41 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn("protocols", select(path))
 
+    def test_nix_files_reach_every_suite_that_imports_them(self) -> None:
+        graph = nix_import_graph()
+        # Guards the scan itself: one reference in each form it has to recognize.
+        self.assertIn("nix/default.nix", graph["flake.nix"])
+        self.assertIn("nix/vendor.nix", graph["nix/common.nix"])
+        self.assertIn("nix/firmware-git-hashes.json", graph["nix/common.nix"])
+        self.assertIn("nix/nextest.nix", graph["nix/drowse.nix"])
+        self.assertIn("nix/appimage/bundle.py", graph["nix/appimage.nix"])
+        self.assertLessEqual(DESKTOP_NIX, graph["nix/default.nix"])
+        for importer, files in graph.items():
+            for path in files:
+                with self.subTest(importer=importer, path=path):
+                    if importer == "flake.nix":
+                        self.assertTrue(select(path))
+                    elif importer != "nix/default.nix":
+                        self.assertLessEqual(select(importer), select(path))
+                    # default.nix only puts the parts together, so each part has suites of
+                    # its own. `format` and `desktop` build nothing.
+                    elif path not in DESKTOP_NIX:
+                        self.assertTrue(select(path) - {"desktop", "format"})
+
+    def test_the_host_crate_graph_reaches_everything_built_from_it(self) -> None:
+        for path in ("nix/drowse.nix", "nix/host-overrides.nix", "nix/native.nix"):
+            with self.subTest(path=path):
+                self.assertLessEqual({"host", "tracking", "xtask"}, select(path))
+
+    def test_firmware_nix_and_memory_maps_reach_the_suites_that_build_firmware(
+        self,
+    ) -> None:
+        self.assertLessEqual({"protocols", "xtask"}, select("nix/firmware.nix"))
+        self.assertLessEqual(
+            {"protocols", "xtask"},
+            select("firmware/memory/memory-marker-control-board.kdl"),
+        )
+
     def test_unrelated_host_sources_skip_protocol_compatibility(self) -> None:
         affected = select("crates/odyssey-sim/src/model.rs")
         self.assertIn("host", affected)
@@ -147,8 +224,29 @@ class SelectionTests(unittest.TestCase):
             select("sdk/odyssey-hub-client-uniffi/uniffi.toml"), {"uniffi"}
         )
 
-    def test_samples_are_not_built(self) -> None:
-        self.assertEqual(select("sdk/odyssey-hub-client-ffi/samples/a.c"), set())
+    def test_samples_run_the_suite_that_builds_them(self) -> None:
+        self.assertEqual(select("sdk/odyssey-hub-client-ffi/samples/a.c"), {"ffi"})
+
+    def test_the_quickstart_runs_the_suite_that_runs_its_program(self) -> None:
+        self.assertEqual(select("docs/sdk/quickstart.md"), {"uniffi"})
+        self.assertEqual(select("docs/sdk/shots.md"), set())
+
+    def test_the_playground_workflow_lists_every_crate_it_builds(self) -> None:
+        # The Playground has no suite here, so its workflow lists its paths by hand.
+        workflow = (ROOT / ".github/workflows/playground.yml").read_text()
+        listed = [
+            path.removesuffix("/**")
+            for path in re.findall(r"^      - (\S+)$", workflow, re.M)
+        ]
+        manifests = [
+            path.relative_to(ROOT).as_posix()
+            for folder in ("crates", "games")
+            for path in (ROOT / folder).glob("*/Cargo.toml")
+        ]
+        graph, _ = impact.load_graph(ROOT, ["Cargo.toml", *manifests])
+        for crate in impact.closure(graph, ["games/playground"]):
+            with self.subTest(crate=crate):
+                self.assertTrue(any(impact.inside(crate, path) for path in listed))
 
     def test_a_manifest_with_a_byte_order_mark_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

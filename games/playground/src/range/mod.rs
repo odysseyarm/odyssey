@@ -591,3 +591,55 @@ fn shine(
         ));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bevy::camera::visibility::VisibilityPlugin;
+    use bevy::ecs::system::RunSystemOnce as _;
+    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+
+    use super::*;
+
+    #[test]
+    fn a_shot_reaches_the_paper_from_wherever_the_player_stands() {
+        for place in [Place::Indoor, Place::Outdoor] {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin::default(),
+                TransformPlugin,
+                VisibilityPlugin,
+            ))
+            .init_asset::<Mesh>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>();
+            let build = move |mut commands: Commands,
+                              mut meshes: ResMut<Assets<Mesh>>,
+                              mut materials: ResMut<Assets<StandardMaterial>>,
+                              mut images: ResMut<Assets<Image>>| {
+                world::build(
+                    place,
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                );
+            };
+            app.world_mut().run_system_once(build).unwrap();
+            app.update();
+            let look = move |mut rays: MeshRayCast,
+                             solids: Query<(), With<Solid>>,
+                             sheets: Query<(), With<Sheet>>| {
+                for meters in [0.5_f32, 2.0, 4.0, 5.0, 6.0, 10.0, 15.0] {
+                    let eye = Eye::at(Vec3::Z * meters, 1.0);
+                    let solid = |entity: Entity| solids.contains(entity);
+                    let (.., hit) = look_at(&mut rays, &eye, Vec2::splat(0.5), 16.0 / 9.0, &solid);
+                    let paper = hit.is_some_and(|(entity, _)| sheets.contains(entity));
+                    assert!(paper, "{place:?} from {meters} m");
+                }
+            };
+            app.world_mut().run_system_once(look).unwrap();
+        }
+    }
+}

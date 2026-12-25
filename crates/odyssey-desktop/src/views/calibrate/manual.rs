@@ -17,7 +17,6 @@ use gpui::{
     div, px,
 };
 use nalgebra::Point2;
-use odyssey_autocalib::display;
 use odyssey_autocalib::manual::{self, Fit, Quality};
 use odyssey_autocalib::session::KnownSize;
 use odyssey_common::MarkerPower;
@@ -206,21 +205,8 @@ impl ManualView {
         })
         .detach();
         cx.observe(&measure, |_, _, cx| cx.notify()).detach();
-        let screen_id = monitors
-            .read(cx)
-            .selected_display()
-            .and_then(|key| workspace.read(cx).calibrations.get(&key).copied())
-            .unwrap_or(0);
-        cx.observe_in(&monitors, window, |this, monitors, window, cx| {
-            if this.session.is_none() {
-                this.screen_id = monitors
-                    .read(cx)
-                    .selected_display()
-                    .and_then(|key| this.workspace.read(cx).calibrations.get(&key).copied())
-                    .unwrap_or(0);
-                this.read_size(window, cx);
-                cx.notify();
-            }
+        cx.observe_in(&monitors, window, |this, _, window, cx| {
+            this.follow_display(window, cx);
         })
         .detach();
         cx.observe_in(&workspace, window, |this, _, window, cx| {
@@ -249,7 +235,7 @@ impl ManualView {
             size_source: None,
             size_read: None,
             size_exact: None,
-            screen_id,
+            screen_id: 0,
             saved: [false; SCREEN_COUNT],
             high_power: [false; SCREEN_COUNT],
             power_choice: None,
@@ -272,9 +258,25 @@ impl ManualView {
             live: None,
             events: None,
         };
-        view.read_size(window, cx);
+        view.follow_display(window, cx);
         Self::read_saved(cx);
         view
+    }
+
+    /// Whether leaving would lose something: the aims so far, a result that isn't saved, or the
+    /// end of a save.
+    pub(crate) fn in_progress(&self) -> bool {
+        self.session.is_some() || self.saving
+    }
+
+    pub(crate) fn saving(&self) -> bool {
+        self.saving
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_saving(&mut self, saving: bool, cx: &mut Context<Self>) {
+        self.saving = saving;
+        cx.notify();
     }
 
     fn read_saved(cx: &mut Context<Self>) {
@@ -362,11 +364,36 @@ impl ManualView {
         )
     }
 
+    /// Follows the display chosen on the page. Another display proposes the screen it was
+    /// calibrated as, and its own size. A list refresh that leaves the choice alone changes
+    /// nothing, and neither does a new choice while a calibration runs.
+    fn follow_display(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            return;
+        }
+        let workspace = self.workspace.read(cx);
+        let selected = workspace.monitors.read(cx).selected_monitor().cloned();
+        let display = selected.as_ref().map(|monitor| monitor.id);
+        if display != self.size_source.as_ref().map(|(id, _)| *id) {
+            self.screen_id = display
+                .and_then(|id| workspace.calibrations.get(&id).copied())
+                .unwrap_or(0);
+        }
+        self.read_size(selected, window, cx);
+        cx.notify();
+    }
+
     /// Fills the diagonal from the display's saved calibration, else its EDID, unless the player
     /// typed one first.
-    fn read_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.workspace.read(cx).monitors.read(cx).selected_monitor();
-        let source = selected.map(|monitor| (monitor.id, monitor.key.clone()));
+    fn read_size(
+        &mut self,
+        selected: Option<MonitorInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = selected
+            .as_ref()
+            .map(|monitor| (monitor.id, monitor.key.clone()));
         if source == self.size_source {
             return;
         }
@@ -375,8 +402,13 @@ impl ManualView {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.size_source.clone_from(&source);
         self.size_exact = None;
-        let Some((id, key)) = source else { return };
-        let saved = self.workspace.read(cx).calibrations.get(&id).copied();
+        let Some(monitor) = selected else { return };
+        let saved = self
+            .workspace
+            .read(cx)
+            .calibrations
+            .get(&monitor.id)
+            .copied();
         let read = runtime::spawn(async move {
             if let Some(id) = saved {
                 let screens = config::screen_calibrations_async().await;
@@ -389,14 +421,9 @@ impl ManualView {
                     return Some([width_m, height_m]);
                 }
             }
-            let finding = tokio::task::spawn_blocking(move || {
-                Finding::from_lookup(&display::lookup(
-                    key.name.as_deref(),
-                    (key.width, key.height),
-                ))
-            })
-            .await
-            .ok()?;
+            let finding = tokio::task::spawn_blocking(move || Finding::of_display(&monitor))
+                .await
+                .ok()?;
             match finding.known_size()? {
                 KnownSize::Dimensions { width_m, height_m } => Some([width_m, height_m]),
                 KnownSize::Diagonal { .. } => None,
@@ -426,7 +453,7 @@ impl ManualView {
             .find(|d| d.uuid == uuid && d.events_connected)
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let Some(device) = self.selected(cx).cloned() else {
             self.error = Some("Select a connected tracker.".into());
@@ -504,12 +531,12 @@ impl ManualView {
                 Err(error) => tracing::warn!(%error, "Could not light the marker board"),
             }
         })));
-        self.events = Some(cx.spawn(async move |this, cx| {
+        self.events = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.recv().await {
-            if this.update(cx, |this, cx| match event {
-                PatternEvent::Capture => this.start_aiming(cx),
+            if this.update_in(cx, |this, window, cx| match event {
+                PatternEvent::Capture => this.start_aiming(window, cx),
                 PatternEvent::Lost(loss) => {
-                    this.reset(cx);
+                    this.reset(window, cx);
                     if loss == PatternLoss::WrongMonitor {
                         this.error = Some("The target opened on another display. Check window placement and try again.".into());
                     }
@@ -586,7 +613,7 @@ impl ManualView {
         });
     }
 
-    fn start_aiming(&mut self, cx: &mut Context<Self>) {
+    fn start_aiming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pattern) = &self.pattern else { return };
         if self.capture.is_some() {
             return;
@@ -609,7 +636,7 @@ impl ManualView {
         self.placing = false;
         let Some(session) = &self.session else { return };
         let Some(client) = self.hub.read(cx).client() else {
-            self.reset(cx);
+            self.reset(window, cx);
             self.error = Some("Reconnect the tracker and try again.".into());
             return;
         };
@@ -636,14 +663,15 @@ impl ManualView {
                     None
                 }
             };
-            if let Ok(mut view) = tracker.subscribe_marker_view().await {
+            // Ends with the aims, or the hub would keep working out the view for nobody.
+            let _view = tracker.subscribe_marker_view().await.ok().map(|mut view| {
                 let live = Arc::clone(&live);
-                runtime::spawn(async move {
+                AbortOnDropHandle::new(runtime::spawn(async move {
                     while let Some(Ok(spots)) = view.next().await {
                         live.send_modify(|live| live.spots = spots);
                     }
-                });
-            }
+                }))
+            });
             let layout = placement.anchors(size_m);
             let mut frames = tracker.subscribe_aims().await.map_err(|e| e.to_string())?;
             let total = aim(0).total;
@@ -879,12 +907,13 @@ impl ManualView {
         }
     }
 
-    fn reset(&mut self, cx: &mut Context<Self>) {
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_pattern(cx);
         self.capture = None;
         self.session = None;
         self.error = None;
-        cx.notify();
+        // The choice may have moved to another display meanwhile.
+        self.follow_display(window, cx);
     }
 
     /// Saves the screen, and this tracker's zero too when `with_zero`.
@@ -956,6 +985,7 @@ impl ManualView {
                             this.workspace
                                 .update(cx, |w, cx| w.set_alignment(uuid, Alignment::Saved, cx));
                         }
+                        this.session = None;
                         cx.defer(crate::shell::finish_calibration);
                     }
                     Err(error) => this.error = Some(error),
@@ -1010,7 +1040,7 @@ impl Render for ManualView {
                             ButtonKind::Primary,
                             p,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.start_aiming(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.start_aiming(window, cx))),
                     );
                 }
             } else if let Some(fit) = &session.fit {
@@ -1077,7 +1107,7 @@ impl Render for ManualView {
             body = body.child(panel).child(
                 button("manual-retry", "Start over", ButtonKind::Secondary, p)
                     .disabled(self.saving)
-                    .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
             );
         } else {
             body = body.children(self.setup(p, cx));
@@ -1105,7 +1135,7 @@ impl Render for ManualView {
                     p,
                 )
                 .disabled(self.selected(cx).is_none())
-                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
             );
         }
         body = body.child(footer);
@@ -1398,5 +1428,29 @@ pub(crate) fn aim(index: usize) -> Aim {
         tilt,
         total,
         check,
+    }
+}
+
+#[cfg(all(test, feature = "ui-automation"))]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_change_of_the_display_list_keeps_the_chosen_screen(cx: &mut TestAppContext) {
+        crate::test_app::start(cx);
+        let window = cx.add_window(ManualView::new);
+        window
+            .update(cx, |view, _, cx| {
+                view.screen_id = 1;
+                let monitors = view.workspace.read(cx).monitors.clone();
+                // Another display was plugged in.
+                monitors.update(cx, |_, cx| cx.notify());
+            })
+            .expect("test window open");
+        cx.run_until_parked();
+        let chosen = window.update(cx, |view, _, _| view.screen_id);
+        assert_eq!(chosen.expect("test window open"), 1);
     }
 }

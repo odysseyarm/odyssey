@@ -22,6 +22,8 @@
 //!   once the address is free. A second request for the same address while one
 //!   is parked or running is refused. Afterwards `reconcile` brings the
 //!   resident session back.
+//! - `reconcile` also starts one-shot sessions of its own, which read a marker's
+//!   version. Those give way to a request.
 
 mod native;
 mod ota;
@@ -277,7 +279,8 @@ struct RadioWorker {
 }
 
 /// A running session task for one address. `one_shot` marks sessions that
-/// `reconcile` must not cancel for being out of step with the configuration.
+/// `reconcile` must not cancel for being out of step with the configuration, and
+/// `version_check` those that `reconcile` started itself.
 struct Session {
     radio: AccessoryRadio,
     ty: AccessoryType,
@@ -285,6 +288,7 @@ struct Session {
     stop: CancellationToken,
     task: JoinHandle<()>,
     one_shot: bool,
+    version_check: bool,
     info: AccessoryInfo,
 }
 
@@ -296,6 +300,20 @@ struct AccessoryState {
     session: Option<Session>,
     status: Option<ConnectionStatus>,
     pending_one_shot: Option<OneShotCommand>,
+}
+
+impl AccessoryState {
+    /// Whether a requested operation is parked or running. A version check doesn't count, because
+    /// nobody asked for it.
+    fn operation_in_progress(&self) -> bool {
+        self.pending_one_shot
+            .as_ref()
+            .is_some_and(|command| !matches!(command.action, OneShotAction::MarkerVersion))
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.one_shot && !session.version_check)
+    }
 }
 
 struct ConnectionStatus {
@@ -445,9 +463,7 @@ impl AccessoryManager {
                 changed = self.demand.changed() => if changed.is_err() { break; },
                 command = self.commands.recv() => if let Some(command) = command {
                     let state = self.states.entry(command.address).or_default();
-                    if state.pending_one_shot.is_some()
-                        || state.session.as_ref().is_some_and(|session| session.one_shot)
-                    {
+                    if state.operation_in_progress() {
                         let _ = command.reply.send(Err("Accessory operation already in progress".into()));
                     } else {
                         if let Some(session) = &state.session {
@@ -767,6 +783,7 @@ impl AccessoryManager {
         self.generation += 1;
         let generation = self.generation;
         let one_shot_active = one_shot.is_some();
+        let version_check = matches!(one_shot, Some((OneShotAction::MarkerVersion, _)));
         let stop = self.stop.child_token();
         let context = SessionContext {
             address,
@@ -813,6 +830,7 @@ impl AccessoryManager {
             stop,
             task,
             one_shot: one_shot_active,
+            version_check,
             info,
         });
     }
@@ -1020,11 +1038,13 @@ impl SessionContext {
             () = self.stop.cancelled() => return Err("Marker version read canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
-        let result = async {
-            link.connect_for_update(&self.info).await?;
-            ota::read_status(&mut link).await.map(|_status| ())
-        }
-        .await;
+        let result = tokio::select! {
+            () = self.stop.cancelled() => Err("Marker version read canceled".into()),
+            result = async {
+                link.connect_for_update(&self.info).await?;
+                ota::read_status(&mut link).await.map(|_status| ())
+            } => result,
+        };
         self.report_marker_update(&link).await;
         let _ = link.disconnect(false).await;
         result
@@ -1374,6 +1394,7 @@ mod tests {
             task: tokio::spawn(stop.clone().cancelled_owned()),
             stop,
             one_shot: false,
+            version_check: false,
             info,
         });
         manager.apply(RadioEvent::Connection {
@@ -1753,6 +1774,77 @@ mod tests {
         manager.reconcile();
         assert!(manager.probes.is_empty());
         manager.stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_replaces_a_running_version_check() {
+        use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
+        let address = [1; 6];
+        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        let configured = HashMap::from([(address, info)]);
+        let (mut manager, _info_sender, _demand) = manager_for_state_test(configured.clone());
+        let radio = insert_state_radio(&mut manager, "test", true);
+        let list = DongleList::default();
+        let (commands, mut incoming) = mpsc::channel(8);
+        list.upsert(
+            DongleInfo {
+                id: "test".into(),
+                protocol_version: [0; 3],
+                firmware_version: [0; 3],
+                firmware_identity: FirmwareVersion::default(),
+                connected_devices: Vec::new(),
+                bonded_devices: Vec::new(),
+                state: DongleState::Ready,
+            },
+            commands,
+        );
+        manager.radios.get_mut(&radio).unwrap().backend = RadioBackend::Dongle(list, "test".into());
+        let handle = manager.handle.clone();
+        let stop = manager.stop.clone();
+        let running = tokio::spawn(async move { manager.run().await });
+
+        let events = broadcast::channel(4).0;
+        // The board is off, so the check's connect gets no answer.
+        let _unanswered = loop {
+            match incoming.recv().await.unwrap() {
+                DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
+                    reply.send(Ok(events.subscribe())).unwrap();
+                }
+                DongleTaskMessage::Accessory { command, reply } => {
+                    assert!(matches!(command, wire::Command::Connect { .. }));
+                    break reply;
+                }
+                _ => panic!("unexpected dongle request"),
+            }
+        };
+        let asked = Instant::now();
+        let mut reset =
+            tokio::spawn(async move { handle.reset_marker_mode(address, &configured).await });
+        let mut sent = Vec::new();
+        let result = loop {
+            tokio::select! {
+                result = &mut reset => break result.unwrap(),
+                message = incoming.recv() => match message.unwrap() {
+                    DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
+                        reply.send(Ok(events.subscribe())).unwrap();
+                    }
+                    DongleTaskMessage::Accessory { command, reply } => {
+                        sent.push(command);
+                        let _ = reply.send(Ok(wire::Reply::Done()));
+                    }
+                    _ => panic!("unexpected dongle request"),
+                },
+            }
+        };
+        assert_eq!(result, Ok(()));
+        assert!(asked.elapsed() < Duration::from_secs(1), "the check stops");
+        assert_eq!(sent[0], wire::Command::Disconnect { address });
+        assert!(sent.contains(&wire::Command::MarkerMode {
+            address,
+            mode: marker_control::Mode::Auto,
+        }));
+        stop.cancel();
+        running.await.unwrap();
     }
 
     /// Serves a dongle that cannot reach the accessory, until the next connect attempt fails.

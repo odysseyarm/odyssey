@@ -76,6 +76,8 @@ let
           ../crates/odyssey-usb-power/src/lib.rs
           ../firmware/firmware-image/Cargo.toml
           ../firmware/firmware-image/src/lib.rs
+          ../firmware/lite1-boot/Cargo.toml
+          ../firmware/lite1-boot/src/lib.rs
         ];
       };
       nativeBuildInputs = [

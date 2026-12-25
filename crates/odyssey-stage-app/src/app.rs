@@ -1,6 +1,7 @@
 //! Shared server state: the compiled stage, the run clock, and the frame every
 //! connected page receives.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ const SIM_INTERVAL: Duration = Duration::from_millis(50);
 pub(crate) const SIM_LEAD: Duration = Duration::from_millis(100);
 const CURVE_POINTS: usize = 60;
 const CURVE_MAX_M: f64 = 40.0;
-/// A hub reading older than this no longer counts as the device's position.
+/// A hub reading older than this no longer counts as where the device is or aims.
 const TRACKING_STALE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
@@ -37,6 +38,8 @@ pub(crate) struct Clock {
     pub(crate) speed: f64,
     pub(crate) t_s: f64,
     last: Instant,
+    /// What the run went through since [`Self::take_played`].
+    played: Vec<Range<f64>>,
 }
 
 impl Clock {
@@ -47,6 +50,7 @@ impl Clock {
             speed: 1.0,
             t_s: 0.0,
             last: Instant::now(),
+            played: Vec::new(),
         }
     }
 
@@ -54,18 +58,36 @@ impl Clock {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
-        if !self.playing {
+        if self.playing {
+            self.play(elapsed * self.speed, duration_s);
+        }
+    }
+
+    /// Moves the run on by `seconds` of its own time.
+    fn play(&mut self, seconds: f64, duration_s: f64) {
+        let from = self.t_s;
+        self.t_s += seconds;
+        if self.t_s < duration_s {
+            self.played.push(from..self.t_s);
             return;
         }
-        self.t_s += elapsed * self.speed;
-        if self.t_s >= duration_s {
-            if self.looping {
-                self.t_s = self.t_s.rem_euclid(duration_s);
-            } else {
-                self.t_s = duration_s;
-                self.playing = false;
-            }
+        // A run that already stood at its end does not play it again.
+        if from < duration_s {
+            self.played.push(from..duration_s.next_up());
         }
+        if self.looping {
+            self.t_s = self.t_s.rem_euclid(duration_s);
+            self.played.push(0.0..self.t_s);
+        } else {
+            self.t_s = duration_s;
+            self.playing = false;
+        }
+    }
+
+    /// The stretches the run went through since the last call. Nothing between the
+    /// two ends of a scrub counts.
+    fn take_played(&mut self) -> Vec<Range<f64>> {
+        std::mem::take(&mut self.played)
     }
 
     pub(crate) fn set(
@@ -171,7 +193,7 @@ pub(crate) struct App {
     clock: Mutex<Clock>,
     pub(crate) sim: tokio::sync::Mutex<SimLink>,
     sim_status: Mutex<SimStatus>,
-    pub(crate) hub: watch::Receiver<HubView>,
+    hub: watch::Receiver<HubView>,
     pub(crate) messages: broadcast::Sender<Message>,
     save_path: Option<PathBuf>,
     /// Directory the page is served from instead of the embedded copy, so the
@@ -211,6 +233,19 @@ impl App {
         self.clock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The hub's state, without the last tracking of devices that are no longer tracked and
+    /// without that of devices on a screen the stage doesn't show.
+    pub(crate) fn hub_view(&self) -> HubView {
+        let mut view = self.hub.borrow().clone();
+        for device in &mut view.devices {
+            device
+                .tracking
+                .take_if(|tracking| tracking.at.elapsed() >= TRACKING_STALE);
+        }
+        view.split_off_other_screens(self.compiled().stage().display.hub_screen());
+        view
     }
 
     /// Replaces the stage. The previous one stays when the new one is invalid.
@@ -271,15 +306,25 @@ impl App {
             (clock.t_s, clock.playing, clock.looping, clock.speed)
         };
         let geometry = compiled.geometry()?;
-        let fresh = |uuid: &str| {
+        let tracked = |uuid: &str| {
             hub.devices
                 .iter()
                 .find(|device| device.uuid == uuid)
                 .and_then(|device| device.tracking.as_ref())
-                .filter(|tracking| tracking.at.is_some_and(|at| at.elapsed() < TRACKING_STALE))
+        };
+        let untracked = |uuid: &str| {
+            let other = hub
+                .devices
+                .iter()
+                .find(|device| device.uuid == uuid)
+                .and_then(|device| device.other_screen);
+            Some(other.map_or_else(
+                || "no tracking from the hub".to_owned(),
+                |screen| format!("aims at Screen {}, not the one shown here", screen + 1),
+            ))
         };
         let measured = |device: &odyssey_stage::Device| match &device.binding {
-            Binding::Real { uuid } => fresh(uuid).map(|tracking| tracking.position_m),
+            Binding::Real { uuid } => tracked(uuid).map(|tracking| tracking.position_m),
             _ => None,
         };
         let mut devices = Vec::with_capacity(stage.devices.len());
@@ -295,13 +340,13 @@ impl App {
             };
             if let DeviceKind::Tracker(_) = &device.kind {
                 match &device.binding {
-                    Binding::Real { uuid } => match fresh(uuid) {
+                    Binding::Real { uuid } => match tracked(uuid) {
                         Some(tracking) => {
                             frame.position_m = tracking.position_m;
                             frame.aim_uv = Some(tracking.aim_uv);
                             frame.distance_m = Some(tracking.distance_m);
                         }
-                        None => frame.problem = Some("no tracking from the hub".to_owned()),
+                        None => frame.problem = untracked(uuid),
                     },
                     binding => match compiled.pose(&geometry, device, t_s) {
                         Ok(pose) => {
@@ -309,14 +354,13 @@ impl App {
                             frame.aim_uv = Some(pose.aim_uv);
                             frame.distance_m = Some(pose.distance_m);
                             if *binding == Binding::HubSim {
-                                frame.hub_aim_uv = stage
+                                let uuid = stage
                                     .hub_devices()
                                     .find(|(_, bound)| bound.id == device.id)
-                                    .and_then(|(uuid, _)| {
-                                        fresh(&uuid_hex(uuid)).map(|tracking| tracking.aim_uv)
-                                    });
+                                    .map_or_default(|(uuid, _)| uuid_hex(uuid));
+                                frame.hub_aim_uv = tracked(&uuid).map(|tracking| tracking.aim_uv);
                                 if frame.hub_aim_uv.is_none() {
-                                    frame.problem = Some("no tracking from the hub".to_owned());
+                                    frame.problem = untracked(&uuid);
                                 }
                             }
                         }
@@ -360,7 +404,7 @@ impl App {
         if self.messages.receiver_count() == 0 {
             return;
         }
-        let hub = self.hub.borrow().clone();
+        let hub = self.hub_view();
         match self.frame(&hub).and_then(|frame| {
             serde_json::to_string(&frame).map_err(|e| ApiError::Internal(e.to_string()))
         }) {
@@ -386,16 +430,17 @@ impl App {
     /// Feeds the hub's simulator from the stage devices bound to it.
     pub(crate) async fn drive_sim(&self) {
         let compiled = self.compiled();
-        let (t_s, cue_t_s) = {
-            let clock = self.clock();
+        let (t_s, cue_t_s, played) = {
+            let mut clock = self.clock();
             (
                 clock.t_s,
                 clock.ahead(SIM_LEAD, compiled.stage().duration_s),
+                clock.take_played(),
             )
         };
         let status = {
             let mut link = self.sim.lock().await;
-            let outcome = link.drive(&compiled, t_s, cue_t_s).await;
+            let outcome = link.drive(&compiled, t_s, &played, cue_t_s).await;
             SimStatus {
                 sim_error: outcome.err(),
                 sim_note: link.note.clone(),
@@ -410,4 +455,139 @@ impl App {
 
 pub(crate) const fn sim_interval() -> Duration {
     SIM_INTERVAL
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_stage::display::Imported;
+
+    use super::*;
+    use crate::hub::{HubDevice, HubScreen, Tracking};
+
+    #[test]
+    fn a_device_that_is_no_longer_tracked_loses_its_tracking() {
+        let device = |uuid: &str, at| HubDevice {
+            uuid: uuid.to_owned(),
+            name: String::new(),
+            simulated: false,
+            product_id: 0,
+            firmware: [0; 3],
+            events_connected: true,
+            tracking: Some(Tracking {
+                aim_uv: [0.5, 0.5],
+                position_m: [0.0, 0.0, -2.0],
+                distance_m: 2.0,
+                screen_id: 0,
+                at,
+            }),
+            other_screen: None,
+        };
+        let now = Instant::now();
+        let (_hub, view) = watch::channel(HubView {
+            devices: vec![
+                device("tracked", now + Duration::from_secs(60)),
+                device("lost", now.checked_sub(TRACKING_STALE).unwrap()),
+            ],
+            ..HubView::default()
+        });
+        let app = App::new(&Stage::default(), view, None, None).unwrap();
+        let mut page = app.messages.subscribe();
+        app.publish(0);
+        assert_eq!(page.try_recv().unwrap().event, "frame");
+        let hub: serde_json::Value = serde_json::from_str(&page.try_recv().unwrap().data).unwrap();
+        assert!(hub["devices"][0]["tracking"].is_object());
+        assert!(hub["devices"][1]["tracking"].is_null());
+    }
+
+    #[test]
+    fn a_tracker_on_another_screen_gets_a_note_instead_of_an_aim() {
+        let uuid = "010203040506".to_owned();
+        let mut stage = Stage::default();
+        let tracker = stage
+            .devices
+            .iter_mut()
+            .find(|device| matches!(device.kind, DeviceKind::Tracker(_)))
+            .unwrap();
+        tracker.binding = Binding::Real { uuid: uuid.clone() };
+        let id = tracker.id.clone();
+        let screen = HubScreen {
+            width_m: 1.0,
+            height_m: 0.6,
+            origin_m: [0.0, 0.0],
+        };
+        let own_display = stage.display.clone();
+        let mut hub_display = own_display.clone();
+        let calibration = stage.compile().unwrap().screen().calibration.clone();
+        hub_display.imported = Some(Imported {
+            calibration,
+            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            origin_m: [0.0, 0.0],
+            hub_screen: Some(2),
+        });
+        // A display of the stage's own stands for the hub's first screen, whatever its number.
+        for (display, screen_id, note) in [
+            (&own_display, 1, None),
+            (
+                &own_display,
+                2,
+                Some("aims at Screen 3, not the one shown here"),
+            ),
+            (&hub_display, 2, None),
+            (
+                &hub_display,
+                1,
+                Some("aims at Screen 2, not the one shown here"),
+            ),
+        ] {
+            stage.display = display.clone();
+            let (_hub, view) = watch::channel(HubView {
+                devices: vec![HubDevice {
+                    uuid: uuid.clone(),
+                    name: String::new(),
+                    simulated: false,
+                    product_id: 0,
+                    firmware: [0; 3],
+                    events_connected: true,
+                    tracking: Some(Tracking {
+                        aim_uv: [0.5, 0.5],
+                        position_m: [0.0, 0.0, -2.0],
+                        distance_m: 2.0,
+                        screen_id,
+                        at: Instant::now() + Duration::from_secs(60),
+                    }),
+                    other_screen: None,
+                }],
+                screens: [(1, screen), (2, screen)].into(),
+                ..HubView::default()
+            });
+            let app = App::new(&stage, view, None, None).unwrap();
+            let hub = app.hub_view();
+            assert_eq!(hub.devices[0].other_screen, note.map(|_| screen_id));
+            let frame = app.frame(&hub).unwrap();
+            let shown = frame.devices.iter().find(|shown| shown.id == id).unwrap();
+            assert_eq!(shown.problem.as_deref(), note);
+            assert_eq!(shown.aim_uv.is_some(), note.is_none());
+        }
+    }
+
+    #[test]
+    fn the_clock_reports_what_was_played_across_loops_and_scrubs() {
+        let mut clock = Clock::new();
+        clock.set(Some(true), None, None, None);
+        clock.play(4.0, 10.0);
+        clock.set(None, None, None, Some(9.0));
+        clock.play(1.5, 10.0);
+        assert_eq!(clock.t_s, 0.5);
+        assert_eq!(
+            clock.take_played(),
+            [0.0..4.0, 9.0..10.0_f64.next_up(), 0.0..0.5]
+        );
+        clock.set(None, None, Some(false), Some(9.0));
+        clock.play(2.0, 10.0);
+        assert!(!clock.playing);
+        assert_eq!(clock.take_played(), [9.0..10.0_f64.next_up()]);
+        // Play pressed at the end.
+        clock.play(1.0, 10.0);
+        assert_eq!((clock.t_s, clock.take_played()), (10.0, vec![]));
+    }
 }

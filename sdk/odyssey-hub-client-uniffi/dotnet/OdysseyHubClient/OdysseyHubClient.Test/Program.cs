@@ -42,7 +42,7 @@ void PrintDevice(Ohc.uniffi.Device device) {
             break;
 
     }
-    Console.WriteLine("\t\tUUID: 0x{0:X}", device.Uuid);
+    Console.WriteLine("\t\tUUID: 0x{0}", Convert.ToHexString(device.Uuid));
 }
 
 foreach (var device in devices) {

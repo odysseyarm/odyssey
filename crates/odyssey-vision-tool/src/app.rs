@@ -380,16 +380,10 @@ impl VisionTool {
     fn add_datapoint(&self) {
         let runner = self.runner.lock();
         let state = &runner.state;
-
-        let gravity = state
-            .orientation
-            .inverse_transform_vector(&nalgebra::Vector3::z_axis());
-        let cant = (f32::atan2(-gravity.z, -gravity.x) + std::f32::consts::FRAC_PI_2).to_degrees();
-
         let frame = TestFrame {
             fv_aimpoint_x: Some(state.fv_aimpoint.x),
             fv_aimpoint_y: Some(state.fv_aimpoint.y),
-            opposite_cant: Some(cant),
+            opposite_cant: Some(state.cant().to_degrees()),
             position_x: Some(state.translation_mat.x),
             position_y: Some(state.translation_mat.y),
             position_z: Some(state.translation_mat.z),

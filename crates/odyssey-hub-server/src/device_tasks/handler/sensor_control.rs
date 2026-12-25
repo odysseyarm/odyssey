@@ -92,8 +92,7 @@ impl DeviceHandler {
                 self.device.uuid
             );
             // The handler stays alive so the device stays listed and can still be
-            // flashed over DFU. The USB scan loop sends RemoveControlDevice once the
-            // device is unplugged.
+            // flashed over DFU. `run` notices when the cable's link closes.
             self.sensors.stop();
             self.stream_timers.delay_retry();
             return;

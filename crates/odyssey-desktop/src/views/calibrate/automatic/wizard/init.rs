@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Task, Window};
 use odyssey_autocalib::camera::CaptureSettings;
-use odyssey_autocalib::display::{self, DisplayLookup, LookupNote, LookupSource};
+use odyssey_autocalib::display::{DisplayLookup, LookupNote, LookupSource};
 use odyssey_autocalib::session::{Correction, SessionOptions, corrections};
-use odyssey_hub_common::config::{self, MonitorKey, UiState};
+use odyssey_hub_common::config::{self, UiState};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::{CameraList, Stage, Wizard};
@@ -18,7 +18,7 @@ use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{HandMeasure, HandMeasureEvent};
 use crate::views::calibrate::automatic::kind::Finding;
-use crate::views::calibrate::automatic::pattern_window::PatternEvent;
+use crate::views::calibrate::automatic::pattern_window::{HostWindow, PatternEvent};
 use crate::views::calibrate::automatic::screens::{
     SCREEN_COUNT, high_power_screens, read_saved_screens,
 };
@@ -80,8 +80,7 @@ impl Wizard {
         })
         .detach();
         cx.observe_window_bounds(window, |this, window, cx| {
-            this.host_bounds = window.bounds();
-            this.host_display = window.display(cx).map(|display| display.id());
+            this.host_window = HostWindow::of(window, cx);
         })
         .detach();
         // Closing the window drops the wizard, and with it the camera thread.
@@ -106,8 +105,7 @@ impl Wizard {
             step: 0,
             worker,
             host: window.window_handle(),
-            host_bounds: window.bounds(),
-            host_display: window.display(cx).map(|display| display.id()),
+            host_window: HostWindow::of(window, cx),
             selected,
             remembered_screen,
             screen_choice: args.screen_id,
@@ -138,6 +136,7 @@ impl Wizard {
             ir_exposure: SessionOptions::default().ir_exposure_us,
             session: 0,
             restarting: false,
+            exposure_restart: None,
             preview: None,
             markers: None,
             progress: None,
@@ -235,7 +234,7 @@ impl Wizard {
     /// Reads the selected display's own size. The lookup reads files, so it
     /// stays off the UI thread.
     fn finding_task(monitor: MonitorInfo, demo: bool, cx: &mut Context<Self>) -> Task<()> {
-        let read = runtime::spawn(read_finding(monitor.key.clone(), demo));
+        let read = runtime::spawn(read_finding(monitor.clone(), demo));
         cx.spawn(async move |this, cx| {
             let Ok(finding) = read.await else { return };
             let _ = this.update(cx, |this, cx| {
@@ -249,9 +248,13 @@ impl Wizard {
         })
     }
 
-    /// Follows the monitor choice: a new monitor needs its own size read. A list refresh that
-    /// leaves the choice alone changes nothing.
+    /// Follows the monitor choice in Setup: a new monitor needs its own size read. A list refresh
+    /// that leaves the choice alone changes nothing. After Setup the calibration belongs to the
+    /// display it was started on, even when that one turns off and another becomes the choice.
     pub(super) fn sync_selection(&mut self, cx: &mut Context<Self>) {
+        if self.stage != Stage::Setup {
+            return;
+        }
         let monitor = self.monitors.read(cx).selected_monitor().cloned();
         cx.notify();
         if monitor == self.selected {
@@ -287,8 +290,9 @@ pub(super) async fn read_corrections() -> Vec<Vec<Correction>> {
     .unwrap_or_default()
 }
 
-async fn read_finding(key: MonitorKey, demo: bool) -> Finding {
+async fn read_finding(monitor: MonitorInfo, demo: bool) -> Finding {
     if demo {
+        let key = &monitor.key;
         let [width_m, height_m] = demo_scene(
             f64::from(key.width) / f64::from(key.height.max(1)),
             DEMO_DIAGONAL_IN,
@@ -298,17 +302,14 @@ async fn read_finding(key: MonitorKey, demo: bool) -> Finding {
         .screen_size_m;
         return Finding::demo(width_m, height_m);
     }
-    let lookup = tokio::task::spawn_blocking(move || {
-        display::lookup(key.name.as_deref(), (key.width, key.height))
-    })
-    .await;
-    match lookup {
-        Ok(lookup) => Finding::from_lookup(&lookup),
+    tokio::task::spawn_blocking(move || Finding::of_display(&monitor))
+        .await
         // A panicked lookup is no reason to block calibration.
-        Err(_) => Finding::from_lookup(&DisplayLookup {
-            edid: None,
-            source: LookupSource::Unavailable,
-            note: Some(LookupNote::NotFound),
-        }),
-    }
+        .unwrap_or_else(|_| {
+            Finding::from_lookup(&DisplayLookup {
+                edid: None,
+                source: LookupSource::Unavailable,
+                note: Some(LookupNote::NotFound),
+            })
+        })
 }
