@@ -1,16 +1,24 @@
-//! Finds what a phone photo shows of a screen and its markers.
+//! Calibrates a screen from a few phone photos of it.
 //!
-//! The screen comes first, from its dots ([`crate::pattern::detect`]), then the lights around it.
-//! A marker's light is a small bright spot in a phone photo, often white in the middle because it
-//! overexposes the photo. How bright, how big and how violet it looks depends on the phone and
-//! the room, so a light only has to stand out from what is right around it, and one photo can't
-//! tell a marker from a standby light.
+//! [`read_photo`] finds the screen from its dots ([`crate::pattern::detect`]) and the lights
+//! around it. A marker's light is a small bright spot in a phone photo, often white in the middle
+//! because it overexposes the photo. How bright, how big and how violet it looks depends on the
+//! phone and the room, so a light only has to stand out from what is right around it, and one
+//! photo can't tell a marker from a standby light.
+//!
+//! [`solve()`] puts photos from different places together and tells them apart. The
+//! `phone_bench` example measures all of it on simulated photos.
 
 use image::{Rgb, RgbImage};
 use nalgebra::{Matrix2, Matrix3, Point2, Vector2};
 
 use crate::camera::Intrinsics;
+use crate::pattern::{DetectFailure, Detection, Pattern, detect};
 use crate::plane::{apply_homography, undistort_pixel};
+
+mod solve;
+
+pub use solve::{PhoneError, PhoneFit, solve};
 
 /// How far beyond the picture's edge a light may be, in meters: across a wide bezel and to the
 /// far side of a marker's housing.
@@ -68,6 +76,44 @@ pub struct MarkerLight {
     pub tint: [f64; 2],
 }
 
+/// What one photo shows.
+#[derive(Debug, Clone)]
+pub struct Photo {
+    pub screen: Detection,
+    /// Lights around the screen, clockwise from the top left: the markers, and anything that
+    /// looks like one.
+    pub lights: Vec<MarkerLight>,
+    /// Width and height in pixels.
+    pub size_px: (u32, u32),
+}
+
+/// Finds the screen showing `pattern`, `screen_height_m` meters high, and the lights around it
+/// in `image`.
+///
+/// # Errors
+///
+/// Returns why the screen was not found.
+pub fn read_photo(
+    pattern: &Pattern,
+    image: &RgbImage,
+    screen_height_m: f64,
+) -> Result<Photo, DetectFailure> {
+    let intrinsics = nominal_intrinsics(image.width(), image.height());
+    let screen = detect(pattern, image, &intrinsics)?;
+    let lights = find_lights(
+        image,
+        &intrinsics,
+        &screen.homography,
+        pattern.aspect(),
+        screen_height_m,
+    );
+    Ok(Photo {
+        screen,
+        lights,
+        size_px: image.dimensions(),
+    })
+}
+
 /// Intrinsics for a photo from a phone whose lens is not known yet.
 ///
 /// They have no distortion and a focal length typical of a phone's main camera. Finding the
@@ -90,11 +136,11 @@ pub fn nominal_intrinsics(width: u32, height: u32) -> Intrinsics {
 
 /// Finds small lights around the screen, clockwise from the top left corner.
 ///
-/// These are the marker lights and anything that looks like one. The markers' lights look alike
-/// and stay in place from photo to photo, which tells them from the rest.
+/// These are the marker lights and anything that looks like one. [`solve`] tells them apart by
+/// comparing photos.
 ///
-/// `homography` maps the pattern to undistorted pixels, as
-/// [`crate::pattern::Detection::homography`] does, and `aspect` is the screen's width divided by its height, which is `height_m` meters.
+/// `homography` maps the pattern to undistorted pixels, as [`Detection::homography`] does, and
+/// `aspect` is the screen's width divided by its height, which is `height_m` meters.
 pub fn find_lights(
     image: &RgbImage,
     intrinsics: &Intrinsics,
