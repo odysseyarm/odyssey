@@ -809,32 +809,30 @@ impl DeviceTracker {
                 tracker: transform_pose_for_client(rotation, translation),
                 sight: sight_pose(rotation, translation, offset),
             }),
-            aim: aimpoint_and_distance.map(|(point, distance)| Aim {
-                aimpoint: point.coords,
-                distance,
-            }),
+            // Turned away from the screen, the line of sight meets its plane behind the tracker.
+            aim: aimpoint_and_distance
+                .filter(|(_, distance)| distance.is_finite() && *distance > 0.0)
+                .map(|(point, distance)| Aim {
+                    aimpoint: point.coords,
+                    distance,
+                }),
             screen_id: u32::from(self.foveated.screen_id),
         }
     }
 
-    /// A marker report has no timestamp of its own, and without a pose there is nothing to track.
+    /// A marker report has no timestamp of its own, and without an aim there is no event.
     fn publish_marker_solution(
         device: &Device,
         solution: RaycastSolution,
         context: &DeviceTaskContext,
     ) {
-        let Some(poses) = solution.poses else {
+        let (Some(poses), Some(aim)) = (solution.poses, solution.aim) else {
             trace!(
-                "Raycast failed to produce pose for device {:02x?}, skipping tracking event",
+                "No aim for device {:02x?}, skipping tracking event",
                 device.uuid
             );
             return;
         };
-        // A pose without an aimpoint still produces an event, with a zero aim.
-        let aim = solution.aim.unwrap_or(Aim {
-            aimpoint: Vector2::zeros(),
-            distance: 0.0,
-        });
         trace!(
             "Sending TrackingEvent for device {:02x?}: aimpoint=({:.3}, {:.3}), distance={:.3}",
             device.uuid, aim.aimpoint.x, aim.aimpoint.y, aim.distance
@@ -1666,6 +1664,67 @@ mod tests {
         let kept = (aim(&tracker, followed) - target).norm();
         assert!(kept < 1e-3, "followed zero misses by {kept}");
         assert!(stale > 5.0 * kept, "stale zero misses by only {stale}");
+    }
+
+    #[tokio::test]
+    async fn a_tracker_turned_away_from_the_screen_has_no_aim() {
+        use odyssey_hub_common::device::{
+            DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
+        };
+        use odyssey_hub_common::events::{DeviceEvent, Event};
+        use odyssey_hub_common::firmware_version::FirmwareVersion;
+
+        let calibrations = edge_calibrations();
+        let mut tracker = lite1_tracker();
+        let seen = seen_from_front(&calibrations);
+        tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
+        let (event_sender, mut events) = tokio::sync::broadcast::channel(4);
+        let context = DeviceTaskContext {
+            message_channel: mpsc::channel(4).0,
+            screen_calibrations: Arc::new(arc_swap::ArcSwap::new(calibrations)),
+            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
+            device_offsets: Arc::default(),
+            device_shot_delays: Arc::default(),
+            shot_delay_watch: Arc::default(),
+            event_sender,
+            direct_usb_handler_uuids: Arc::default(),
+            bond_names: Arc::default(),
+            screens_dir: None,
+        };
+        let device = Device {
+            uuid: [1; 6],
+            transport: Transport::UsbMux,
+            control: true,
+            dfu: DfuMode::None,
+            auto_transport: false,
+            firmware_identity: FirmwareVersion::default(),
+            firmware_version: [0, 0, 0],
+            events_transport: EventsTransport::Bluetooth,
+            events_connected: true,
+            product_id: 0,
+            name: Device::name_bytes(""),
+            netcore_known: false,
+            netcore_version: FirmwareVersion::default(),
+            bootloader_version: FirmwareVersion::default(),
+            gate: DeviceGate::None,
+            availability: DeviceAvailability::default(),
+        };
+
+        let solution = tracker.raycast(&device, &context).await;
+        DeviceTracker::publish_marker_solution(&device, solution, &context);
+        let Ok(Event::DeviceEvent(DeviceEvent(_, DeviceEventKind::TrackingEvent(aimed)))) =
+            events.try_recv()
+        else {
+            panic!("expected a tracking event");
+        };
+        assert!((aimed.distance - 2.5).abs() < 0.01, "{}", aimed.distance);
+
+        let half_turn = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), std::f32::consts::PI);
+        tracker.foveated.filter.orientation = half_turn * tracker.foveated.filter.orientation;
+        let solution = tracker.raycast(&device, &context).await;
+        assert!(solution.poses.is_some(), "the pose is still known");
+        DeviceTracker::publish_marker_solution(&device, solution, &context);
+        assert!(events.is_empty(), "no event without an aim");
     }
 
     #[test]
