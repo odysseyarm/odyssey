@@ -41,7 +41,7 @@ impl CanvasState {
         let state = &runner.state;
         Self {
             gravity_angle: state.cant().into(),
-            screen_id: state.fv_state.screen_id,
+            screen_id: state.timeline.now().screen_id,
             legacy_markers: state.legacy_markers,
             nf_markers2: state.nf_markers2.clone(),
             wf_markers2: state.wf_markers2.clone(),
@@ -52,13 +52,13 @@ impl CanvasState {
                 runner.general_config.camera_model_nf.p.m22,
             ),
             pose: Isometry3::from_parts(
-                state.fv_state.filter.position.into(),
-                state.fv_state.filter.orientation,
+                state.timeline.now().filter.position.into(),
+                state.timeline.now().filter.orientation,
             ),
             screen: runner
                 .screen_calibrations
                 .iter()
-                .find(|(id, _)| *id == state.fv_state.screen_id)
+                .find(|(id, _)| *id == state.timeline.now().screen_id)
                 .map(|(_, calibration)| calibration.clone()),
         }
     }
