@@ -168,7 +168,7 @@ async fn cmd_clear_bonds(device: &MuxDevice) -> eros::Result<()> {
 }
 
 async fn cmd_usb_info(device_index: Option<usize>) -> eros::Result<()> {
-    use nusb::transfer::{Bulk, In, Interrupt, Out};
+    use nusb::transfer::{Bulk, In, Out};
     let device_info = select_mux(device_index)?;
     let dev = device_info.open().await.context("Failed to open device")?;
     println!(
@@ -180,9 +180,9 @@ async fn cmd_usb_info(device_index: Option<usize>) -> eros::Result<()> {
         if let Ok(iface) = dev.claim_interface(idx).await {
             let bulk_in = iface.endpoint::<Bulk, In>(0x81).is_ok();
             let bulk_out = iface.endpoint::<Bulk, Out>(0x01).is_ok();
-            let intr_in = iface.endpoint::<Interrupt, In>(0x86).is_ok();
+            let data_in = iface.endpoint::<Bulk, In>(0x82).is_ok();
             println!(
-                "  iface {idx}: bulk_out 0x01={bulk_out}, bulk_in 0x81={bulk_in}, intr_in 0x86={intr_in}"
+                "  iface {idx}: bulk_out 0x01={bulk_out}, bulk_in 0x81={bulk_in}, data_in 0x82={data_in}"
             );
         }
     }
