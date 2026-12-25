@@ -231,6 +231,23 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(select("docs/sdk/quickstart.md"), {"uniffi"})
         self.assertEqual(select("docs/sdk/shots.md"), set())
 
+    def test_the_playground_workflow_lists_every_crate_it_builds(self) -> None:
+        # The Playground has no suite here, so its workflow lists its paths by hand.
+        workflow = (ROOT / ".github/workflows/playground.yml").read_text()
+        listed = [
+            path.removesuffix("/**")
+            for path in re.findall(r"^      - (\S+)$", workflow, re.M)
+        ]
+        manifests = [
+            path.relative_to(ROOT).as_posix()
+            for folder in ("crates", "games")
+            for path in (ROOT / folder).glob("*/Cargo.toml")
+        ]
+        graph, _ = impact.load_graph(ROOT, ["Cargo.toml", *manifests])
+        for crate in impact.closure(graph, ["games/playground"]):
+            with self.subTest(crate=crate):
+                self.assertTrue(any(impact.inside(crate, path) for path in listed))
+
     def test_a_manifest_with_a_byte_order_mark_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "Cargo.toml").write_bytes(b"\xef\xbb\xbf[workspace]\n")

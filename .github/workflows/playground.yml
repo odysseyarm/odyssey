@@ -11,9 +11,15 @@ on:
       - crates/odyssey-hub-client/**
       - crates/odyssey-hub-common/**
       - crates/odyssey-hub-server-interface/**
+      - crates/odyssey-protocol/**
+      - crates/odyssey-protocol-macros/**
       - crates/odyssey-desktop/fonts/**
+      # The crates above inherit their dependency versions and lints from it.
+      - Cargo.toml
+      - rust-toolchain.toml
       - nix/default.nix
       - flake.lock
+      - .github/actions/setup-nix/**
       - .github/workflows/playground.yml
   pull_request:
     paths: *paths
