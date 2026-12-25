@@ -302,18 +302,58 @@ async fn any_failed_usb_endpoint_closes_the_link() {
         for fault in data_faults {
             data.send(fault).unwrap();
         }
-        tokio::time::timeout(Duration::from_secs(1), device.closed())
-            .await
-            .unwrap_or_else(|_open| panic!("the link stays open when {case}"));
+        assert_closed(&device, case).await;
         assert!(
             matches!(request.await.unwrap(), Err(Error::Closed)),
             "{case}"
         );
-        assert!(
-            matches!(device.read_uuid().await, Err(Error::Closed)),
-            "{case}"
-        );
     }
+}
+
+/// A device whose link is closed resolves `closed` and refuses requests.
+async fn assert_closed(device: &VmDevice, case: &str) {
+    tokio::time::timeout(Duration::from_secs(1), device.closed())
+        .await
+        .unwrap_or_else(|_open| panic!("the link stays open when {case}"));
+    assert!(
+        matches!(device.read_uuid().await, Err(Error::Closed)),
+        "{case}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_bluetooth_link_closes_when_one_of_its_channels_does() {
+    use std::net::Shutdown;
+
+    use crate::device::l2cap_transport::L2capLink;
+
+    let open = || {
+        let (link, unit) = L2capLink::pair().unwrap();
+        (VmDevice::start(Transport::l2cap_link(link), false), unit)
+    };
+
+    let (device, [control, _data]) = open();
+    drop(control);
+    assert_closed(&device, "the unit closes the control channel").await;
+
+    let (device, [_control, data]) = open();
+    drop(data);
+    assert_closed(&device, "the unit closes the data channel").await;
+
+    // The unit's side takes nothing more, but does not end its own sending.
+    let (device, [control, _data]) = open();
+    control.shutdown(Shutdown::Read).unwrap();
+    assert!(matches!(device.read_uuid().await, Err(Error::Closed)));
+    assert_closed(&device, "a write fails").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_dongle_closes_the_links_through_it() {
+    let (mux, dongle) = crate::device::mux_device::test_dongle::dongle().await;
+    let device = VmDevice::start(Transport::relay(mux, [8; 6]), false);
+    drop(dongle);
+    assert_closed(&device, "the dongle is gone").await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -152,17 +152,23 @@ impl Transport {
     /// or the kernel cannot encrypt the link.
     #[cfg(target_os = "linux")]
     pub(super) async fn l2cap(address: [u8; 6]) -> Result<Self> {
-        let link = super::l2cap_transport::connect(address).await?;
+        super::l2cap_transport::connect(address)
+            .await
+            .map(Self::l2cap_link)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn l2cap_link(link: super::l2cap_transport::L2capLink) -> Self {
         let (writer, writer_rx) = mpsc::channel(OUTGOING_CAPACITY);
         let (incoming_tx, incoming) = mpsc::channel(INCOMING_CAPACITY);
         let cancel = CancellationToken::new();
         super::l2cap_transport::spawn(link, writer_rx, incoming_tx, &cancel);
-        Ok(Self {
+        Self {
             writer,
             incoming,
             cancel,
             kind: LinkKind::Ble,
             limit: odyssey_protocol::v1::BLE_SDU,
-        })
+        }
     }
 }
