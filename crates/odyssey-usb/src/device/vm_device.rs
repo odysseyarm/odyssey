@@ -42,6 +42,8 @@ mod tests;
 
 /// Upper bound on a single request/response round trip.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often `Hello` is sent over a radio before its silence counts as firmware without it.
+const RADIO_HELLO_ATTEMPTS: usize = 3;
 
 /// Whether a USB connection insists on the device being in USB data mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,19 +224,22 @@ impl VmDevice {
     async fn open(transport: Transport, relay_only: bool) -> Result<Session> {
         let radio = transport.kind.is_radio();
         let device = Self::start(transport, relay_only);
-        let answer = device
-            .core
-            .request_within(Request::Hello(HostHello::CURRENT), REPLY_TIMEOUT)
-            .await;
+        let request = Request::Hello(HostHello::CURRENT);
+        let answer = if radio {
+            device
+                .request_with_retry(request, REPLY_TIMEOUT, RADIO_HELLO_ATTEMPTS)
+                .await
+        } else {
+            device.core.request_within(request, REPLY_TIMEOUT).await
+        };
         let hello = match answer {
             Ok(Response::Hello(hello)) => hello,
             Ok(other) => return Err(Error::unexpected(&other)),
             // A unit without this wire format has no descriptor over a radio to say so, and
-            // does not answer a message it cannot read.
+            // does not answer a message it cannot read. A link that closed says nothing about
+            // the firmware.
             Err(
-                Error::Timeout(_)
-                | Error::Closed
-                | Error::Device(odyssey_protocol::v1::Error::Unsupported),
+                Error::NoResponse { .. } | Error::Device(odyssey_protocol::v1::Error::Unsupported),
             ) if radio => return Err(Error::ConnectOverUsb),
             Err(error) => return Err(error),
         };

@@ -518,17 +518,44 @@ async fn pairing_can_start_again_while_someone_waits_for_the_last_attempt() {
     assert!(matches!(first.await.unwrap(), Err(Error::PairingReplaced)));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_radio_unit_without_a_hello_answer_must_update_over_usb() {
-    let (outgoing, _requests) = mpsc::channel(8);
-    let (_replies, incoming) = mpsc::channel(8);
+/// Opens a radio link to a unit that has not answered `Hello` yet.
+fn open_over_radio() -> (tokio::task::JoinHandle<Result<Session>>, Peer) {
+    let (outgoing, requests) = mpsc::channel(8);
+    let (replies, incoming) = mpsc::channel(8);
     let mut transport = Transport::from_channels(outgoing, incoming);
     transport.kind = LinkKind::Relayed;
-    assert!(matches!(
-        VmDevice::open(transport, false).await,
-        Err(Error::ConnectOverUsb)
-    ));
+    let peer = Peer {
+        requests,
+        keys: HashMap::new(),
+        replies,
+    };
+    (tokio::spawn(VmDevice::open(transport, false)), peer)
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_radio_unit_without_a_hello_answer_must_update_over_usb() {
+    let (opening, _peer) = open_over_radio();
+    assert!(matches!(opening.await.unwrap(), Err(Error::ConnectOverUsb)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_radio_unit_is_ready_even_if_its_first_hello_is_lost() {
+    let (opening, mut peer) = open_over_radio();
+    peer.request().await;
+    let (id, body) = peer.request().await;
+    assert!(matches!(body, Request::Hello(_)));
+    peer.answer(id, Ok(Response::Hello(hello(512)))).await;
+    assert!(matches!(opening.await.unwrap(), Ok(Session::Ready { .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_radio_link_lost_during_the_hello_does_not_count_as_old_firmware() {
+    let (opening, mut peer) = open_over_radio();
+    peer.request().await;
+    drop(peer);
+    assert!(matches!(opening.await.unwrap(), Err(Error::Closed)));
+}
+
 #[tokio::test]
 async fn dfu_object_transfer_checks_packet_receipts_and_final_checksum() {
     use odyssey_protocol::ota::nrf_dfu;
