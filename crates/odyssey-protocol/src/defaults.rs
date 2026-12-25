@@ -16,7 +16,7 @@ pub const IMPACT_THRESHOLD: u8 = 25;
 /// Time after an impact in which no other is reported, in milliseconds.
 ///
 /// Since: Unreleased.
-pub const SUPPRESS_MS: u8 = 100;
+pub const SUPPRESS_MS: u8 = 25;
 
 /// Near-field camera of a legacy two-camera tracker, in units of its 0 to 4095 report grid.
 ///
@@ -83,7 +83,7 @@ pub mod pag7665 {
     /// tracked spots away from this limit.
     ///
     /// Since: Unreleased.
-    pub const AREA_MAX: u16 = 300;
+    pub const AREA_MAX: u16 = 500;
     /// Circle R lower bound, the datasheet's default.
     ///
     /// Since: Unreleased.
