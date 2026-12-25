@@ -1,6 +1,7 @@
 //! Shared server state: the compiled stage, the run clock, and the frame every
 //! connected page receives.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -37,6 +38,8 @@ pub(crate) struct Clock {
     pub(crate) speed: f64,
     pub(crate) t_s: f64,
     last: Instant,
+    /// What the run went through since [`Self::take_played`].
+    played: Vec<Range<f64>>,
 }
 
 impl Clock {
@@ -47,6 +50,7 @@ impl Clock {
             speed: 1.0,
             t_s: 0.0,
             last: Instant::now(),
+            played: Vec::new(),
         }
     }
 
@@ -54,18 +58,36 @@ impl Clock {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
-        if !self.playing {
+        if self.playing {
+            self.play(elapsed * self.speed, duration_s);
+        }
+    }
+
+    /// Moves the run on by `seconds` of its own time.
+    fn play(&mut self, seconds: f64, duration_s: f64) {
+        let from = self.t_s;
+        self.t_s += seconds;
+        if self.t_s < duration_s {
+            self.played.push(from..self.t_s);
             return;
         }
-        self.t_s += elapsed * self.speed;
-        if self.t_s >= duration_s {
-            if self.looping {
-                self.t_s = self.t_s.rem_euclid(duration_s);
-            } else {
-                self.t_s = duration_s;
-                self.playing = false;
-            }
+        // A run that already stood at its end does not play it again.
+        if from < duration_s {
+            self.played.push(from..duration_s.next_up());
         }
+        if self.looping {
+            self.t_s = self.t_s.rem_euclid(duration_s);
+            self.played.push(0.0..self.t_s);
+        } else {
+            self.t_s = duration_s;
+            self.playing = false;
+        }
+    }
+
+    /// The stretches the run went through since the last call. Nothing between the
+    /// two ends of a scrub counts.
+    fn take_played(&mut self) -> Vec<Range<f64>> {
+        std::mem::take(&mut self.played)
     }
 
     pub(crate) fn set(
@@ -386,16 +408,17 @@ impl App {
     /// Feeds the hub's simulator from the stage devices bound to it.
     pub(crate) async fn drive_sim(&self) {
         let compiled = self.compiled();
-        let (t_s, cue_t_s) = {
-            let clock = self.clock();
+        let (t_s, cue_t_s, played) = {
+            let mut clock = self.clock();
             (
                 clock.t_s,
                 clock.ahead(SIM_LEAD, compiled.stage().duration_s),
+                clock.take_played(),
             )
         };
         let status = {
             let mut link = self.sim.lock().await;
-            let outcome = link.drive(&compiled, t_s, cue_t_s).await;
+            let outcome = link.drive(&compiled, t_s, &played, cue_t_s).await;
             SimStatus {
                 sim_error: outcome.err(),
                 sim_note: link.note.clone(),
@@ -410,4 +433,30 @@ impl App {
 
 pub(crate) const fn sim_interval() -> Duration {
     SIM_INTERVAL
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_reports_what_was_played_across_loops_and_scrubs() {
+        let mut clock = Clock::new();
+        clock.set(Some(true), None, None, None);
+        clock.play(4.0, 10.0);
+        clock.set(None, None, None, Some(9.0));
+        clock.play(1.5, 10.0);
+        assert_eq!(clock.t_s, 0.5);
+        assert_eq!(
+            clock.take_played(),
+            [0.0..4.0, 9.0..10.0_f64.next_up(), 0.0..0.5]
+        );
+        clock.set(None, None, Some(false), Some(9.0));
+        clock.play(2.0, 10.0);
+        assert!(!clock.playing);
+        assert_eq!(clock.take_played(), [9.0..10.0_f64.next_up()]);
+        // Play pressed at the end.
+        clock.play(1.0, 10.0);
+        assert_eq!((clock.t_s, clock.take_played()), (10.0, vec![]));
+    }
 }

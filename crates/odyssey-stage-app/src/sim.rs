@@ -1,5 +1,6 @@
 //! The connection to a running hub's simulator, and what it was last told.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use odyssey_hub_server::sim::{Control, ControlError};
@@ -63,13 +64,15 @@ impl SimLink {
         self.close(control, result)
     }
 
-    /// Brings the hub's simulator to the stage at `t_s` and has it show the
-    /// stage at `cue_t_s` once its own clock is [`SIM_LEAD`] further on. A
-    /// stage that binds nothing to the hub leaves the simulator alone.
+    /// Brings the hub's simulator to the stage at `t_s`, with the presses in the
+    /// `played` stretches of the run, and has it show the stage at `cue_t_s` once
+    /// its own clock is [`SIM_LEAD`] further on. A stage that binds nothing to the
+    /// hub leaves the simulator alone.
     pub(crate) async fn drive(
         &mut self,
         compiled: &Arc<Compiled>,
         t_s: f64,
+        played: &[Range<f64>],
         cue_t_s: f64,
     ) -> Result<(), String> {
         let bound = compiled.stage().hub_devices().next().is_some();
@@ -78,7 +81,7 @@ impl SimLink {
         }
         let mut control = self.open().await.map_err(|error| error.to_string())?;
         let result = self
-            .run(&mut control, compiled, bound, (t_s, cue_t_s))
+            .run(&mut control, compiled, bound, (t_s, cue_t_s), played)
             .await;
         self.close(control, result)
     }
@@ -89,6 +92,7 @@ impl SimLink {
         compiled: &Arc<Compiled>,
         bound: bool,
         (t_s, cue_t_s): (f64, f64),
+        played: &[Range<f64>],
     ) -> Result<(), ControlError> {
         if !bound {
             self.set_up_for = None;
@@ -141,7 +145,7 @@ impl SimLink {
         };
         let commands = self
             .feed
-            .step(compiled, &snapshot, t_s, Some(cue))
+            .step(compiled, &snapshot, t_s, played, Some(cue))
             .map_err(|error| ControlError::Model(error.to_string()))?;
         for (target, command) in commands {
             control.execute(target, command).await?;
