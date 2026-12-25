@@ -69,6 +69,9 @@ jobs:
       - name: Lint SDK
         if: matrix.triplet == 'linux_x64'
         run: nix build -L --no-link .#checks.x86_64-linux.sdk-ffi-lint
+      - name: Test SDK
+        if: matrix.triplet == 'linux_x64'
+        run: nix build -L --no-link .#checks.x86_64-linux.sdk-ffi-tests
       - name: Build (nix, cargo-zigbuild)
         id: build
         run: |

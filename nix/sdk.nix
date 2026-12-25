@@ -376,12 +376,13 @@ let
       }
     );
   ffiHostArgs = argsFor ffi "-host";
-  uniffiTests = hostCheck {
-    pname = "sdk-uniffi-tests";
-    args = uniffiHostArgs;
-    nativeBuildInputs = [ pkgs.cargo-nextest ];
-    command = "cargo nextest run --locked --offline --workspace --test-threads $NIX_BUILD_CORES";
-  };
+  testCheck =
+    pname: args:
+    hostCheck {
+      inherit pname args;
+      nativeBuildInputs = [ pkgs.cargo-nextest ];
+      command = "cargo nextest run --locked --offline --workspace --show-progress none --test-threads $NIX_BUILD_CORES";
+    };
 
   # `pip install <wheel>; import ohc_uniffi` for the wheel this builder can run.
   wheelImport =
@@ -501,7 +502,8 @@ in
       args = uniffiHostArgs;
       command = "cargo clippy --locked --offline --workspace --all-targets -- -D warnings";
     };
-    sdk-uniffi-tests = uniffiTests;
+    sdk-ffi-tests = testCheck "sdk-ffi-tests" ffiHostArgs;
+    sdk-uniffi-tests = testCheck "sdk-uniffi-tests" uniffiHostArgs;
     sdk-python-wheel-import = wheelImport "sdk-python-wheel-import" nativeWheel;
   };
 
