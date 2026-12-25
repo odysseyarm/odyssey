@@ -120,3 +120,8 @@ This file records user-visible changes in each release. The format follows [Keep
 - An automatic calibration that has started stays with its display and screen number when a display is connected or turned off.
 - Automatic calibration gets the size right on screens wider than 4:1 or narrower than 1:2 when you type the diagonal, and accepts the width and height you type. Before, a 48:9 screen was saved about a third too tall.
 - Zero tracker no longer uses an old aim for a shot just after a tracker's clock starts over, about every 71 minutes.
+- **Recover dongle** works after a dongle update was interrupted. Before, it failed every time until you unplugged the dongle.
+- A tracker that points away from the screen no longer shows up as aiming at it. Before, games and Odyssey could briefly get a mirrored aim, often in the middle of the screen.
+- On Linux computers with two Bluetooth adapters, accessories no longer disconnect every few seconds. Odyssey uses the first adapter that is on, unless you choose one. A tracker's list of paired computers shows **This computer** for either adapter.
+- On Linux computers where the Bluetooth service isn't running, Odyssey no longer opens a new system bus connection every two seconds. After some minutes, that could keep your other programs from connecting to the system bus.
+- Pairing, resetting or updating a marker board no longer fails with "Accessory operation already in progress" while Odyssey checks its version.
