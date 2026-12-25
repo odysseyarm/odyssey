@@ -646,11 +646,8 @@ fn indoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
         Vec3::new(0.0, top + 0.1, middle),
         Vec3::new(WIDE, 0.2, long),
     );
-    b.block(
-        &wall,
-        Vec3::new(0.0, 0.0, NEAR),
-        Vec3::new(WIDE, TALL * 2.0, 0.2),
-    );
+    // No wall closes the room here. A player who stands farther from the screen would see only its
+    // back, and every shot would hit it.
 
     let foam = [
         Color::srgb(0.105, 0.115, 0.135),
