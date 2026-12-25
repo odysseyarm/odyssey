@@ -1147,6 +1147,67 @@ async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
     harness.barrier().await;
 }
 
+/// The computer's own Bluetooth carries control too, unlike a dongle.
+#[tokio::test]
+async fn pulling_usb_gives_control_back_to_the_bluetooth_link() {
+    let simulator = odyssey_sim::Simulator::new();
+    simulator
+        .handle()
+        .execute(odyssey_sim::Command::DongleUsb { plugged: true })
+        .await
+        .unwrap();
+    let hub = simulator
+        .connect_dongle(odyssey_sim::DONGLE_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .unwrap();
+    for transport_selection in [TransportSelection::Automatic, TransportSelection::Manual] {
+        for moves_to_a_dongle in [false, true] {
+            let mut ble = FakeLink::new();
+            let (usb, dongle) = (FakeLink::new(), FakeLink::new());
+            let mut connected = device(true);
+            connected.events_connected = true;
+            let owner = Arc::new(());
+            let mut harness = start_handler_with_links(
+                connected,
+                Some(Arc::clone(&owner)),
+                Some(ble.device.clone()),
+                Some(ble.device.clone()),
+            );
+            harness.plug_usb(&usb, transport_selection).await;
+            if moves_to_a_dongle {
+                harness
+                    .send(DeviceTaskMessage::RemoveEventsDevice(owner))
+                    .await;
+                harness
+                    .send(DeviceTaskMessage::AddEventsDevice {
+                        device: dongle.device.clone(),
+                        hub: hub.clone(),
+                        address: UUID,
+                        owner: Arc::new(()),
+                    })
+                    .await;
+            }
+            harness.barrier().await;
+            while harness.messages.try_recv().is_ok() {}
+
+            harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+            let unplugged = harness.next_update().await;
+            assert_eq!(unplugged.transport, Transport::UsbMux);
+            assert_eq!(unplugged.control, !moves_to_a_dongle);
+            let (reply, answer) = oneshot::channel();
+            harness
+                .send(DeviceTaskMessage::CancelPairing { reply })
+                .await;
+            let answer = answer.await.unwrap();
+            assert_eq!(answer.is_ok(), !moves_to_a_dongle);
+            if !moves_to_a_dongle {
+                assert!(ble.receives(|r| matches!(r, Request::CancelPairing)).await);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn auto_transport_firmware_is_not_asked_to_switch_transport() {
     let mut ble = FakeLink::new();

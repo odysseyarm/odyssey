@@ -84,6 +84,8 @@ pub(super) struct DeviceHandler {
     connections: DeviceConnections,
     /// Only for automatic transport selection, and only while USB is the events device.
     standby: Option<StandbyLink>,
+    /// The Bluetooth link that controlled the unit, while a cable does instead.
+    radio_control: Option<VmDevice>,
     hub_device: Option<(MuxDevice, [u8; 6])>,
     events_owner: Option<Arc<()>>,
     self_tx: mpsc::WeakSender<DeviceTaskMessage>,
@@ -183,6 +185,7 @@ impl DeviceHandler {
             device,
             connections,
             standby: None,
+            radio_control: None,
             hub_device,
             events_owner: None,
             self_tx,
