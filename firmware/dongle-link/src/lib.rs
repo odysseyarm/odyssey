@@ -3,6 +3,8 @@
 
 #![no_std]
 
+mod names;
 mod pairing;
 
+pub use names::{Name, Names};
 pub use pairing::{Address, Pairing};

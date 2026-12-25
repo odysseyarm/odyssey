@@ -49,7 +49,7 @@ use odyssey_protocol::v1::frame::Writer;
 use odyssey_protocol::v1::{BondedDevice, DONGLE_RX, DONGLE_TX, DongleToHost, PairingError};
 use static_cell::StaticCell;
 use trouble_host::PacketPool;
-use trouble_host::prelude::DefaultPacketPool;
+use trouble_host::prelude::{AddrKind, BdAddr, DefaultPacketPool};
 
 type Controller = nrf_sdc::SoftdeviceController<'static>;
 type Pool = DefaultPacketPool;
@@ -73,62 +73,34 @@ static HOST_MGMT_ADD_RESULT: SyncSignal<ThreadModeRawMutex, Result<(), ()>> = Sy
 static BONDS_CLEARED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 static MPSL_STARTED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 static BLE_STARTED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
-// Feeds every advertisement into the name cache and, while pairing, reports
-// the first one that matches the pairing filter.
 struct HostEventHandler;
 impl trouble_host::prelude::EventHandler for HostEventHandler {
     fn on_adv_reports(&self, reports: trouble_host::scan::LeAdvReportsIter<'_>) {
-        for r in reports {
-            if let Ok(rep) = r {
-                let raw = rep.addr.raw();
-                let mut addr = [0u8; 6];
-                addr.copy_from_slice(raw);
-                let name = ble::central::extract_local_name(rep.data);
-                ble::accessories::advertisement(
-                    trouble_host::Address {
-                        kind: rep.addr_kind,
-                        addr: rep.addr,
-                    },
-                    rep.data,
-                );
-                // Cache names even outside pairing. ListBondsResponse reads them.
-                if !name.is_empty() {
-                    ble::central::update_device_name(addr, name.clone());
-                }
-                if pairing::is_searching() && ble::central::adv_matches(rep.data) {
-                    defmt::info!("pairing: adv/scan match {:02x}", addr);
-                    ble::central::report_scan_address(addr, name);
-                    break;
-                }
-            }
+        for report in reports.flatten() {
+            advertisement(report.addr_kind, report.addr, report.data);
         }
     }
     fn on_ext_adv_reports(&self, reports: trouble_host::scan::LeExtAdvReportsIter<'_>) {
-        for r in reports {
-            if let Ok(rep) = r {
-                let raw = rep.addr.raw();
-                let mut addr = [0u8; 6];
-                addr.copy_from_slice(raw);
-                let name = ble::central::extract_local_name(rep.data);
-                ble::accessories::advertisement(
-                    trouble_host::Address {
-                        kind: rep.addr_kind,
-                        addr: rep.addr,
-                    },
-                    rep.data,
-                );
-                if !name.is_empty() {
-                    ble::central::update_device_name(addr, name.clone());
-                }
-                if pairing::is_searching() && ble::central::adv_matches(rep.data) {
-                    defmt::info!("pairing: adv match (EXT) {:02x}", addr);
-                    ble::central::report_scan_address(addr, name);
-                    break;
-                }
-            }
+        for report in reports.flatten() {
+            advertisement(report.addr_kind, report.addr, report.data);
         }
     }
 }
+
+/// Offers an advertisement or scan response to accessory discovery, pairing, and the names.
+fn advertisement(kind: AddrKind, addr: BdAddr, data: &[u8]) {
+    ble::accessories::advertisement(trouble_host::Address { kind, addr }, data);
+    let addr = addr.into_inner();
+    if pairing::is_searching() && ble::central::adv_matches(data) {
+        ble::central::report_scan_address(addr);
+    }
+    // After the match above, which makes room for a new tracker's name.
+    let name = ble::central::extract_local_name(data);
+    if !name.is_empty() {
+        ble::central::update_device_name(addr, name);
+    }
+}
+
 static HOST_HANDLER: HostEventHandler = HostEventHandler;
 
 bind_interrupts!(pub struct Irqs {
@@ -402,7 +374,6 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
                 while BOND_COMMANDS.try_receive().is_ok() {}
                 HOST_MGMT_CH.send(HostMgmtCmd::PurgeBonds).await;
                 HOST_MGMT_DONE.wait().await;
-                ble::central::clear_device_names();
                 settings.clear_device_names().await;
                 BONDS_CLEARED.signal(());
                 continue;
@@ -410,10 +381,7 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
         };
 
         let paired = pairing::secured(tracker);
-        let known = settings
-            .get_bond(trouble_host::prelude::BdAddr::new(tracker))
-            .await
-            .is_some();
+        let known = settings.get_bond(BdAddr::new(tracker)).await.is_some();
         if !paired && !known {
             // The pairing was cancelled or ran out of time just before the tracker was done.
             info!("Dropping the bond of {:02x}, pairing is over", tracker);
@@ -464,16 +432,9 @@ async fn store_bond(settings: &Settings, bond: BondData, known: bool) -> Result<
 
 /// The name `tracker` advertises, or the stored one if it has not been heard.
 async fn tracker_name(settings: &Settings, tracker: &[u8; 6]) -> heapless::String<32> {
-    // Prefer DEVICE_NAMES, which sees every adv report including scan responses, over
-    // PAIRING_FOUND_NAME, which may come from the primary ADV_IND before the scan response
-    // carrying the name arrived.
-    let cached = ble::central::get_cached_device_name(tracker);
-    if !cached.is_empty() {
-        return cached;
-    }
-    let pairing = ble::central::get_pairing_name(tracker);
-    if !pairing.is_empty() {
-        return pairing;
+    let advertised = ble::central::get_cached_device_name(tracker);
+    if !advertised.is_empty() {
+        return advertised;
     }
     settings.get_device_name(tracker).await
 }
@@ -635,7 +596,7 @@ async fn host_mgmt_task(
                 HOST_MGMT_ADD_RESULT.signal(result);
             }
             HostMgmtCmd::RemoveBond(tracker) => {
-                ble::security::forget(stack, trouble_host::prelude::BdAddr::new(tracker));
+                ble::security::forget(stack, BdAddr::new(tracker));
             }
         }
     }
