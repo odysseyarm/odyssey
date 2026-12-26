@@ -6,7 +6,7 @@
 //! register SPI for good. A stop or disconnect then ends reception, and only a reboot or power
 //! cycle restores tracking.
 //!
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -133,10 +133,12 @@ pub async fn object_mode<'a, P: Platform>(
         ctx.data_mode,
     );
     let motion_clock = odyssey_protocol::MotionClock::default();
+    let motion = RefCell::default();
     let c = imu_loop::<P>(
         &mut ctx.imu,
         &mut ctx.imu_int,
         &motion_clock,
+        &motion,
         pkt_channel.sender(),
         &stream_infos,
         &impact_settings,
@@ -147,6 +149,7 @@ pub async fn object_mode<'a, P: Platform>(
         ctx.fod,
         &motion_clock,
         &near_exposure_us,
+        &motion,
         pkt_channel.sender(),
         &stream_infos,
     );
@@ -442,8 +445,7 @@ async fn usb_snd_loop<L: L2capChannels>(
             };
             match transport::queued_transport(&msg, data_mode(), usb::is_active()) {
                 Some(TransportMode::Usb) => {
-                    let merge = matches!(&msg, UnitMsg::ImuBatch(_));
-                    let queued = || merge.then(|| reports.try_receive().ok()).flatten();
+                    let queued = || reports.try_receive().ok();
                     let (used, unsent) =
                         match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
                             Ok(packed) => packed,
@@ -515,6 +517,7 @@ async fn imu_loop<P: Platform>(
     imu: &mut P::Imu,
     imu_int: &mut P::ImuInterrupt,
     motion_clock: &odyssey_protocol::MotionClock,
+    motion: &RefCell<ImuBatcher>,
     pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
     impact_settings: &ImpactSettings,
@@ -524,7 +527,6 @@ async fn imu_loop<P: Platform>(
 
     // Last impact time, for the suppression window.
     let mut last_impact_ts_micros: Option<u32> = None;
-    let mut batcher = ImuBatcher::default();
 
     loop {
         if !imu.has_pending_data() {
@@ -535,7 +537,7 @@ async fn imu_loop<P: Platform>(
             Ok(data) => data,
             Err(_error) => {
                 defmt::error!("Failed to read IMU data");
-                batcher = ImuBatcher::default();
+                motion.replace(ImuBatcher::default());
                 continue;
             }
         };
@@ -559,7 +561,9 @@ async fn imu_loop<P: Platform>(
         let gz = (gyr_transformed[2] as f32 / P::GYRO_LSB_PER_DPS) * DEG_TO_RAD;
 
         let gyro = Vector3::new(gx, gy, gz);
-        if let Some(batch) = batcher.push(ts_micros, accel, gyro, crate::settings::imu_report_hz())
+        let report_hz = crate::settings::imu_report_hz();
+        let batch = motion.borrow_mut().push(ts_micros, accel, gyro, report_hz);
+        if let Some(batch) = batch
             && stream_infos.imu.enabled()
         {
             if pkt_snd.try_send(UnitMsg::ImuBatch(batch)).is_err() {
@@ -603,6 +607,7 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
     motion_clock: &odyssey_protocol::MotionClock,
     // Read from the sensor when it is `None`.
     near_exposure_us: &Cell<Option<u32>>,
+    motion: &RefCell<ImuBatcher>,
     pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
 ) -> Result<Infallible, Paj7025Error<DeviceError<Error, Infallible>>> {
@@ -649,6 +654,14 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
                     }),
                 },
             );
+            // Nothing awaits between the two, so the report writer finds both and packs the frame
+            // with the motion up to it.
+            if stream_infos.imu.enabled()
+                && let Some(batch) = motion.borrow_mut().take()
+                && pkt_snd.try_send(UnitMsg::ImuBatch(batch)).is_err()
+            {
+                defmt::warn!("Failed to send IMU data due to full channel");
+            }
             let r = pkt_snd.try_send(msg);
             if r.is_err() {
                 defmt::warn!("Failed to send marker data due to full channel");

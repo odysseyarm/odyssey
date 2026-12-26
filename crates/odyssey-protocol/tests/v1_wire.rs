@@ -627,7 +627,7 @@ fn pack<const N: usize>(messages: [UnitMsg; N]) -> (Vec<u8>, Option<UnitMsg>, us
     (buffer[..used].to_vec(), unsent, queue.len())
 }
 
-/// Each decoded message as the milliseconds from the start of the stream at which its IMU
+/// Each message of a transfer as the milliseconds from the start of the stream at which its IMU
 /// samples end, or the empty list for any other message.
 #[cfg(any(feature = "std", not(feature = "device")))]
 fn decode(transfer: &[u8]) -> Vec<Vec<u32>> {
@@ -672,23 +672,37 @@ fn a_merge_that_outgrows_the_transfer_is_undone() {
 
 #[cfg(any(feature = "std", not(feature = "device")))]
 #[test]
-fn a_marker_does_not_take_imu_reports_from_its_next_transfer() {
-    let (transfer, unsent, left) = pack([markers(), imu(0), imu(1)]);
-    assert_eq!(transfer.len(), 103);
-    assert!(matches!(
-        Reader::<UnitMsg>::new(Channel::Data, &transfer).next(),
-        Some(Item::Message(UnitMsg::MarkersReport(_)))
-    ));
-    assert!(matches!(unsent, Some(UnitMsg::ImuBatch(batch)) if batch.start() == IMU_START));
+fn a_frame_shares_a_transfer_with_the_motion_around_it() {
+    let (transfer, unsent, left) = pack([imu(0), markers(), imu(1), markers()]);
+    // Four samples at the longest are 72 bytes, so the second frame does not fit.
+    let (motion, frame) = (1 + 1 + 5 + 2 + 1 + 4 * 18, 103);
+    assert_eq!(transfer.len(), motion + frame);
+    assert_eq!(decode(&transfer), [(1..=4).collect(), Vec::new()]);
+    assert!(matches!(unsent, Some(UnitMsg::ImuBatch(batch)) if batch.start() == IMU_START + 4_000));
     assert_eq!(left, 1);
 }
 
 #[cfg(any(feature = "std", not(feature = "device")))]
 #[test]
-fn an_imu_batch_stops_at_a_marker_without_consuming_following_imu() {
-    let (transfer, unsent, left) = pack([imu(0), imu(1), markers(), imu(2)]);
-    assert_eq!(decode(&transfer), [(1..=8).collect::<Vec<_>>()]);
-    assert!(matches!(unsent, Some(UnitMsg::MarkersReport(_))));
+fn a_transfer_keeps_the_order_of_the_queue() {
+    let sparse = || {
+        UnitMsg::from(MarkersReport {
+            timestamp: 1,
+            points: [nalgebra::Point2::origin(); 16],
+        })
+    };
+    // Motion merges with what comes right after it, never across a frame.
+    let (transfer, unsent, left) = pack([imu(0), sparse(), imu(1), imu(2), sparse()]);
+    assert_eq!(
+        decode(&transfer),
+        [(1..=4).collect(), vec![], (5..=12).collect()]
+    );
+    assert!(matches!(unsent, Some(UnitMsg::SparseMarkersReport(_))));
+    assert_eq!(left, 0);
+    // A merge that no longer fits leaves the messages before it as they were.
+    let (transfer, unsent, left) = pack([markers(), imu(0), imu(1), sparse()]);
+    assert_eq!(decode(&transfer), [vec![], (1..=4).collect()]);
+    assert!(matches!(unsent, Some(UnitMsg::ImuBatch(batch)) if batch.start() == IMU_START + 4_000));
     assert_eq!(left, 1);
 }
 

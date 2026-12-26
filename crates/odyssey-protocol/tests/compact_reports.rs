@@ -90,6 +90,33 @@ fn a_full_batch_of_the_longest_samples_fits_a_relay() {
 }
 
 #[test]
+fn a_frame_and_its_motion_fit_one_relay() {
+    let markers = SparseMarkersReport {
+        timestamp: u32::MAX,
+        mask: 0x8421,
+        points: List(
+            [[100, 200], [300, 400], [500, 600], [700, 800]]
+                .map(Point2::from)
+                .into_iter()
+                .collect(),
+        ),
+    };
+    // Six samples at the most between two frames at 180 a second.
+    for (accel, gyro, inner, outer) in [(2_048, 8, 90, 100), (i16::MAX, i16::MAX, 144, 156)] {
+        let mut buffer = [0; BLE_SDU];
+        let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER);
+        for message in [
+            UnitMsg::ImuBatch(batch(6, accel, gyro)),
+            UnitMsg::SparseMarkersReport(markers.clone()),
+        ] {
+            writer.push(&message).expect("both fit a relay");
+        }
+        let transfer = writer.finish();
+        assert_eq!((transfer.len(), relay_size(transfer)), (inner, outer));
+    }
+}
+
+#[test]
 fn individual_sensor_frame_and_relay_outer_envelope_have_separate_budgets() {
     let messages = [
         (UnitMsg::ImuReport(report(1_000_000)), 31, 41),

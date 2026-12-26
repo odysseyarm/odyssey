@@ -8,6 +8,7 @@
 //! hints (`MARKER_HINT`) naming the spots it matched to the marker pattern. The module docs of
 //! `odyssey_cv::exposure` describe the whole loop.
 
+use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use donger_common::usb_device;
@@ -33,7 +34,8 @@ use odyssey_protocol::v1::{
     Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
 use odyssey_protocol::{
-    BatteryReport, List, MotionClock, Port, ReadRegisterResponse, SpotFeature, SpotsReport,
+    BatteryReport, ImuBatcher, List, MotionClock, Port, ReadRegisterResponse, SpotFeature,
+    SpotsReport,
 };
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
@@ -423,10 +425,12 @@ where
     );
 
     let motion_clock = MotionClock::default();
+    let motion = RefCell::default();
     let imu_task = imu_loop(
         &mut ctx.imu,
         &mut ctx.imu_int,
         &motion_clock,
+        &motion,
         REPORTS.sender(),
         &stream_infos,
     );
@@ -435,6 +439,7 @@ where
         ctx.pag,
         &mut ctx.pag_int,
         &motion_clock,
+        &motion,
         REPORTS.sender(),
         &stream_infos,
         image_requests.receiver(),
@@ -1044,10 +1049,9 @@ async fn report_loop<const N: usize>(
                 if !device_control::is_negotiated(Origin::UsbBulk { generation }) {
                     continue;
                 }
-                let merge = matches!(&pkt, UnitMsg::ImuBatch(_));
                 held_report = write_usb(
                     pkt,
-                    || merge.then(|| reports.try_receive().ok()).flatten(),
+                    || reports.try_receive().ok(),
                     &mut buf,
                     endpoint,
                     generation,
@@ -1125,11 +1129,11 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
     imu: &mut I,
     imu_int: &mut II,
     motion_clock: &MotionClock,
+    motion: &RefCell<ImuBatcher>,
     pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
 ) {
     let mut last_impact_ts_micros: Option<u32> = None;
-    let mut batcher = odyssey_protocol::ImuBatcher::default();
 
     loop {
         if !imu.has_pending_data() {
@@ -1140,7 +1144,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
             Ok(data) => data,
             Err(e) => {
                 defmt::error!("[object_mode] IMU read failed: {:?}", e);
-                batcher = odyssey_protocol::ImuBatcher::default();
+                motion.replace(ImuBatcher::default());
                 continue;
             }
         };
@@ -1153,7 +1157,8 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
         let report_hz = crate::settings::with_settings(|s| s.general.imu_config.report_hz);
-        if let Some(batch) = batcher.push(ts_micros, accel, gyro, report_hz)
+        let batch = motion.borrow_mut().push(ts_micros, accel, gyro, report_hz);
+        if let Some(batch) = batch
             && stream_infos.imu.enabled()
             && pkt_snd.try_send(UnitMsg::ImuBatch(batch)).is_err()
         {
@@ -1198,6 +1203,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     pag_int: &mut PI,
     motion_clock: &MotionClock,
+    motion: &RefCell<ImuBatcher>,
     pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
     image_requests: Receiver<'_, ImageRequest, 2>,
@@ -1377,7 +1383,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                 let exposure_us = u32::from(exposure.setting().exposure) * 100;
                 let taken_at = ready_at.wrapping_sub(OBJECT_READY_DELAY_US + exposure_us / 2);
                 let timestamp = motion_clock.at(taken_at).unwrap_or(taken_at);
-                send_markers(pkt_snd, stream_infos, timestamp, &objs[..count]);
+                send_markers(pkt_snd, stream_infos, motion, timestamp, &objs[..count]);
                 for (spot, obj) in spots.iter_mut().zip(&objs[..count]) {
                     *spot = Spot {
                         x: obj.x(),
@@ -1557,13 +1563,22 @@ async fn restore_image_settings<P: PagSensor>(
     object
 }
 
+/// Queues a frame's markers right after the motion up to them. The report writer cannot run in
+/// between, because nothing here awaits, so it finds both and packs them into one transfer.
 fn send_markers<const N: usize>(
     reports: Sender<'_, UnitMsg, N>,
     streams: &StreamInfos,
+    motion: &RefCell<ImuBatcher>,
     timestamp: u32,
     objs: &[pag7665qn::types::Object],
 ) {
     if streams.marker.enabled() {
+        if streams.imu.enabled()
+            && let Some(batch) = motion.borrow_mut().take()
+            && reports.try_send(UnitMsg::ImuBatch(batch)).is_err()
+        {
+            defmt::warn!("[object_mode] IMU channel full, dropping packet");
+        }
         let mut points = [nalgebra::Point2::origin(); 16];
         for (point, obj) in points.iter_mut().zip(objs) {
             *point = nalgebra::Point2::new(obj.x(), obj.y());

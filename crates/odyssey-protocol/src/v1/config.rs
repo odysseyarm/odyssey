@@ -20,8 +20,9 @@ pub struct AccelConfig {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImuConfig {
-    /// How often the unit sends its motion, in Hz. Each message holds every sample since the one
-    /// before it. So the rate can only be met to a whole sample, and a full message goes sooner.
+    /// The longest that motion waits before the unit sends it, as a rate in Hz. A camera frame
+    /// takes the motion up to it along, so motion usually goes sooner. Each message holds every
+    /// sample since the one before it, and a full message goes at once.
     pub report_hz: u16,
 }
 

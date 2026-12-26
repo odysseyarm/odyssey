@@ -22,9 +22,9 @@ pub type L2capDataRxChannel = Channel<CriticalSectionRawMutex, HostMsg, 16>;
 /// queries.
 pub type L2capControlTxChannel = Channel<CriticalSectionRawMutex, UnitMsg, 16>;
 
-/// Reports to send on the data L2CAP channel. Kept at 8 to save RAM. The sender drains it
-/// quickly.
-pub type L2capDataTxChannel = Channel<CriticalSectionRawMutex, UnitMsg, 8>;
+/// Reports to send on the data L2CAP channel. Room for six camera frames with their motion, 33 ms
+/// at 180 frames a second. One transfer takes as many as fit.
+pub type L2capDataTxChannel = Channel<CriticalSectionRawMutex, UnitMsg, 12>;
 
 static L2CAP_CONTROL_RX: L2capControlRxChannel = Channel::new();
 static L2CAP_DATA_RX: L2capDataRxChannel = Channel::new();

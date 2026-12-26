@@ -13,9 +13,9 @@ use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus,
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
-    BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, ConfigValue, DeviceKind, Error,
-    GyroConfig, Hello, HostMsg, PairingError, PairingResult, Prop, PropId, Request, Response,
-    Stream, StreamAction, TransportMode, UnitMsg,
+    BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, ConfigValue, DeviceKind,
+    Error, GyroConfig, Hello, HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop,
+    PropId, Request, Response, Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use super::image_stream::ImageSession;
 use super::model::{Errors, send};
 use super::plant::Sensor;
-use super::transfer::{ToHost, USB_TRANSFER, encode, relay, unit_channel};
+use super::transfer::{ToHost, USB_TRANSFER, encode, pack, relay, unit_channel};
 use super::world::World;
 use super::{SensorModel, SimError, Transport, UnitState, Uuid};
 use crate::dataset::ScenePose;
@@ -201,6 +201,8 @@ pub(crate) struct Unit {
     persisted_registers: Registers,
     /// Enabled report streams, by `stream_index`.
     streams: [bool; 5],
+    /// Reports to send, in order.
+    reports: Vec<UnitMsg>,
     last_shot: Option<u64>,
     last_imu: u64,
     imu: ImuBatcher,
@@ -283,6 +285,7 @@ impl Unit {
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
             streams: [false; 5],
+            reports: Vec::new(),
             last_shot: None,
             last_imu: 0,
             imu: running_batcher(),
@@ -358,16 +361,29 @@ impl Unit {
         ble: Option<&mpsc::Sender<ToHost>>,
         errors: &mut Errors,
     ) {
-        if self.interface_protocol == 0 {
-            return;
-        }
-        let sent = match link {
-            Link::Usb => encode(message, USB_TRANSFER)
-                .and_then(|transfer| send(self.usb.as_ref(), (unit_channel(message), transfer))),
-            Link::Ble => relay(self.uuid, message, ble),
+        let limit = match link {
+            Link::Usb => USB_TRANSFER,
+            Link::Ble => MAX_RELAYED_TRANSFER,
         };
+        let sent = encode(message, limit)
+            .and_then(|transfer| self.send_transfer((unit_channel(message), transfer), link, ble));
         if let Err(error) = sent {
             errors.report(error);
+        }
+    }
+
+    fn send_transfer(
+        &self,
+        transfer: ToHost,
+        link: Link,
+        ble: Option<&mpsc::Sender<ToHost>>,
+    ) -> Result<(), SimError> {
+        if self.interface_protocol == 0 {
+            return Ok(());
+        }
+        match link {
+            Link::Usb => send(self.usb.as_ref(), transfer),
+            Link::Ble => relay(self.uuid, transfer, ble),
         }
     }
 
@@ -541,13 +557,11 @@ impl Unit {
         {
             self.last_shot = Some(io.now_ms);
             self.shots = self.shots.wrapping_add(1);
-            self.report(
-                &UnitMsg::ImpactReport(ImpactReport {
-                    timestamp: timestamp(io.now_ms),
-                }),
-                Stream::Impact,
-                io,
-            );
+            let report = ImpactReport {
+                timestamp: timestamp(io.now_ms),
+            };
+            self.report(UnitMsg::ImpactReport(report), Stream::Impact);
+            self.send_reports(io);
         }
     }
 
@@ -564,7 +578,8 @@ impl Unit {
         }
         self.battery_percent = percent;
         self.charging = charging;
-        self.emit_battery(io);
+        self.emit_battery(io.now_ms);
+        self.send_reports(io);
         Ok(())
     }
 
@@ -668,7 +683,7 @@ impl Unit {
         if self.interface_protocol == 0 || !reachable {
             return;
         }
-        for item in Reader::<HostMsg>::new(odyssey_protocol::v1::Channel::Control, bytes) {
+        for item in Reader::<HostMsg>::new(Channel::Control, bytes) {
             match item {
                 Item::Message(HostMsg::Request { id, body }) => self.request(id, body, link, io),
                 Item::Undecodable(id) => {
@@ -1041,7 +1056,7 @@ impl Unit {
     /// Sends the periodic reports that are due.
     pub(crate) fn emit(&mut self, io: &mut Io<'_>) {
         let now_ms = io.now_ms;
-        self.sample_imu(io);
+        self.sample_imu(io.now_ms);
         if now_ms.saturating_sub(self.last_markers) >= 10 {
             self.emit_markers(io);
         }
@@ -1049,7 +1064,7 @@ impl Unit {
             .last_battery
             .is_none_or(|last| now_ms.saturating_sub(last) >= 1000)
         {
-            self.emit_battery(io);
+            self.emit_battery(now_ms);
         }
         if self.sensor_model == SensorModel::Pag7665qn
             && let Some(images) = &self.images
@@ -1070,11 +1085,20 @@ impl Unit {
         {
             self.images = None;
         }
+        self.send_reports(io);
     }
 
-    /// Sends a stream report to whichever host holds the unit: USB when plugged, else its
-    /// dongle, if the host enabled `stream`.
-    fn report(&self, message: &UnitMsg, stream: Stream, io: &mut Io<'_>) {
+    /// Queues a stream report, if the host enabled `stream`.
+    fn report(&mut self, message: UnitMsg, stream: Stream) {
+        if stream_index(stream).is_some_and(|index| self.streams[index]) {
+            self.reports.push(message);
+        }
+    }
+
+    /// Sends the queued reports to whichever host holds the unit: USB when plugged, else its
+    /// dongle.
+    fn send_reports(&mut self, io: &mut Io<'_>) {
+        let reports = std::mem::take(&mut self.reports);
         let link = if self.plugged {
             Link::Usb
         } else if self.link.is_some() {
@@ -1082,17 +1106,23 @@ impl Unit {
         } else {
             return;
         };
-        if !self.negotiated(link) || !stream_index(stream).is_some_and(|index| self.streams[index])
-        {
+        if !self.negotiated(link) {
             return;
         }
-        self.deliver(message, link, io.ble, io.errors);
+        let sent = pack(reports).and_then(|transfers| {
+            transfers.into_iter().try_for_each(|transfer| {
+                self.send_transfer((Channel::Data, transfer), link, io.ble)
+            })
+        });
+        if let Err(error) = sent {
+            io.errors.report(error);
+        }
     }
 
-    /// Samples the motion once per millisecond since the last call, and sends the batches that
+    /// Samples the motion once per millisecond since the last call, and queues the batches that
     /// are due.
-    fn sample_imu(&mut self, io: &mut Io<'_>) {
-        let elapsed_ms = io.now_ms.saturating_sub(self.last_imu);
+    fn sample_imu(&mut self, now_ms: u64) {
+        let elapsed_ms = now_ms.saturating_sub(self.last_imu);
         if elapsed_ms == 0 {
             return;
         }
@@ -1105,7 +1135,7 @@ impl Unit {
         let ConfigValue::Imu(config) = self.configs[7] else {
             unreachable!()
         };
-        for sampled_ms in self.last_imu + 1..=io.now_ms {
+        for sampled_ms in self.last_imu + 1..=now_ms {
             let batch = self.imu.push(
                 timestamp(sampled_ms),
                 self.accel.into(),
@@ -1115,10 +1145,10 @@ impl Unit {
             if let Some(batch) = batch
                 && self.image_mode_generation.is_none()
             {
-                self.report(&UnitMsg::ImuBatch(batch), Stream::Imu, io);
+                self.report(UnitMsg::ImuBatch(batch), Stream::Imu);
             }
         }
-        self.last_imu = io.now_ms;
+        self.last_imu = now_ms;
     }
 
     fn emit_markers(&mut self, io: &mut Io<'_>) {
@@ -1158,7 +1188,7 @@ impl Unit {
                             })
                             .expect("the plant limits each frame to 16 detections");
                     }
-                    self.report(&UnitMsg::SpotsReport(diagnostic), Stream::Spots, io);
+                    self.report(UnitMsg::SpotsReport(diagnostic), Stream::Spots);
                 }
                 frame.report(timestamp(io.now_ms))
             }
@@ -1169,19 +1199,22 @@ impl Unit {
                 self.sensor_model.report_grid(),
             ),
         };
-        self.report(&UnitMsg::from(report), Stream::Markers, io);
+        // As in the firmware, a frame goes out with the motion up to it.
+        if self.streams[0]
+            && let Some(batch) = self.imu.take()
+        {
+            self.report(UnitMsg::ImuBatch(batch), Stream::Imu);
+        }
+        self.report(UnitMsg::from(report), Stream::Markers);
     }
 
-    fn emit_battery(&mut self, io: &mut Io<'_>) {
-        self.last_battery = Some(io.now_ms);
-        self.report(
-            &UnitMsg::BatteryReport(BatteryReport {
-                percent: self.battery_percent,
-                charging: self.charging,
-            }),
-            Stream::Battery,
-            io,
-        );
+    fn emit_battery(&mut self, now_ms: u64) {
+        self.last_battery = Some(now_ms);
+        let report = BatteryReport {
+            percent: self.battery_percent,
+            charging: self.charging,
+        };
+        self.report(UnitMsg::BatteryReport(report), Stream::Battery);
     }
 }
 
@@ -1281,6 +1314,45 @@ mod tests {
 
     fn exposure(model: &Model) -> u8 {
         model.units[&UNIT_UUID].registers[&EXPOSURE_REGISTER] & 0x7f
+    }
+
+    #[test]
+    fn a_frame_shares_its_transfer_with_the_motion_up_to_it() {
+        let mut model = Model::new(broadcast::channel(16).0, SensorModel::Pag7665qn);
+        let plug = Command::UnitUsb { plugged: true };
+        model.command(Target::default(), plug).unwrap();
+        let (sender, mut transfers) = mpsc::channel(1024);
+        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+        unit.usb = Some(sender);
+        // Longer than the 10 ms between frames, so that only frames send motion.
+        unit.configs[7] = ConfigValue::Imu(odyssey_protocol::ImuConfig { report_hz: 80 }.into());
+        for request in [
+            Request::Hello(odyssey_protocol::v1::HostHello::CURRENT),
+            enable(Stream::Markers),
+            enable(Stream::Imu),
+        ] {
+            model.unit_transfer(UNIT_UUID, &encode_request(1, request));
+        }
+        let mut frames = 0;
+        let mut motion_end = None;
+        for time in 1..=100 {
+            model.tick(time);
+            while let Ok(transfer) = transfers.try_recv() {
+                if transfer.0 != Channel::Data {
+                    continue;
+                }
+                let messages = read_all::<UnitMsg>(&transfer);
+                let [UnitMsg::ImuBatch(motion), frame] = messages.as_slice() else {
+                    panic!("motion and a frame: {messages:?}");
+                };
+                let frame = markers_of(frame.clone()).expect("a frame");
+                assert_eq!(motion.timestamp, frame.timestamp);
+                assert!(motion_end.is_none_or(|end| end == motion.start()));
+                motion_end = Some(motion.timestamp);
+                frames += 1;
+            }
+        }
+        assert!(frames >= 9, "{frames}");
     }
 
     #[test]

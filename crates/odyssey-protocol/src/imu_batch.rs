@@ -159,6 +159,17 @@ impl ImuBatcher {
         }
         late
     }
+
+    /// Returns the samples that no batch has carried yet, or `None` if there are none. The next
+    /// sample starts a new batch.
+    ///
+    /// A tracker sends them right before a camera frame. The host can only use a frame once it
+    /// has the motion up to that frame.
+    ///
+    /// Since: Unreleased.
+    pub fn take(&mut self) -> Option<ImuBatch> {
+        (!self.batch.samples.is_empty()).then(|| core::mem::take(&mut self.batch))
+    }
 }
 
 /// Rounds a reading to the steps of `F`, together with the `error` that the sample before it
@@ -341,6 +352,30 @@ mod tests {
             .map(|batch| (batch.start(), batch.timestamp, batch.samples.len()))
             .collect();
         assert_eq!(spans, [(0, 2_000, 2), (2_000, 5_000, 1)]);
+    }
+
+    #[test]
+    fn a_frame_takes_the_motion_so_far_without_leaving_a_gap() {
+        let mut batcher = ImuBatcher::default();
+        let (accel, gyro) = still();
+        assert_eq!(batcher.take(), None);
+        let mut spans = Vec::new();
+        for ms in 0..=20 {
+            let sent = batcher.push(START.wrapping_add(ms * 1_000), accel, gyro, 100);
+            spans.extend(sent.map(|batch| (batch.start(), batch.timestamp)));
+            // Frames after 4 and 5 ms, then none until the timer sends what there is.
+            if ms == 4 || ms == 5 {
+                let taken = batcher.take().expect("samples since the last message");
+                assert_eq!(batcher.take(), None);
+                spans.push((taken.start(), taken.timestamp));
+            }
+        }
+        let at = |ms: u32| START.wrapping_add(ms * 1_000);
+        assert_eq!(
+            spans,
+            [(at(0), at(4)), (at(4), at(5)), (at(5), at(15))],
+            "ten more samples after the last frame, and no gaps"
+        );
     }
 
     #[test]
