@@ -26,6 +26,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "rt", "sync
 odyssey-cv = { workspace = true, features = ["telemetry"] }
 odyssey-common = { path = "../odyssey-common", features = ["std"] }
 odyssey-usb = { workspace = true }
+odyssey-lens-calibration = { path = "../odyssey-lens-calibration" }
 odyssey-protocol = { path = "../odyssey-protocol" }
 tokio-stream = { workspace = true }
 tracing = { workspace = true }
@@ -41,7 +42,6 @@ bevy_infinite_grid = { version = "0.17.0", optional = true }
 num-traits = { workspace = true }
 nusb = { workspace = true, features = ["tokio"] }
 odyssey-playback = { path = "../odyssey-playback" }
-viewer = { path = "../../firmware/viewer" }
 odyssey-sim = { path = "../odyssey-sim", optional = true }
 
 # For mux-cli

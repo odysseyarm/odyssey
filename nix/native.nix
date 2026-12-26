@@ -10,7 +10,6 @@ let
   ];
   nativeLibraries = [
     pkgs.openssl
-    pkgs.opencv4
   ]
   ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
     pkgs.udev
@@ -41,14 +40,6 @@ let
     LD_LIBRARY_PATH =
       lib.makeLibraryPath runtimeLibraries
       + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ":/run/opengl-driver/lib";
-  }
-  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-    OPENCV_CLANG_ARGS = builtins.concatStringsSep " " [
-      "-isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${lib.versions.major pkgs.llvmPackages.libclang.version}/include"
-      "-isystem ${pkgs.stdenv.cc.cc}/include/c++/${pkgs.stdenv.cc.cc.version}"
-      "-isystem ${pkgs.stdenv.cc.cc}/include/c++/${pkgs.stdenv.cc.cc.version}/${pkgs.stdenv.hostPlatform.config}"
-      "-isystem ${pkgs.glibc.dev}/include"
-    ];
   };
 in
 {
