@@ -11,6 +11,9 @@ To start the console, run:
 cargo run --release --offline --locked -p odyssey-cli -- devices
 ```
 
+The Linux tools ZIP of every [release](https://github.com/odysseyarm/odyssey/releases)
+has `odyssey-cli` ready to run.
+
 ## What the console shows
 
 The console shows the physical ports of one selected hub. The details for the
