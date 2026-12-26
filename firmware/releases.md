@@ -63,9 +63,15 @@ Every Desktop release carries the images built from its commit:
 
 - The Desktop packages hold the firmware pack, which updates devices and sets up dongles.
 - `Odyssey-<version>-swd.zip` holds a full factory image for ATS Lite1, legacy ATS Lite, and the marker board.
-- `Odyssey-<version>-symbols.zip` holds the ELF file of every image, in a folder per board.
 
-To decode logs or a crash address from a unit, use the ELF file from the release it runs. A different build's ELF gives wrong text and wrong lines. For example, find the source line of a crash address with `llvm-addr2line -e lite1/app-a.elf -f <address>`. A Nightly's files are deleted when the next Nightly replaces it.
+To decode logs or a crash address from a unit, you need the ELF file its firmware came from. A different build's ELF gives wrong text and wrong lines. ELF files name code from the private `odyssey-cv` repository, so do not attach them to a release, an issue, or a workflow run. Check out the commit of the release without local changes, and build the same files:
+
+```sh
+ODYSSEY_BUILD_VERSION=<version> nix build --impure .#firmware-lite1-images
+llvm-addr2line -e result/app-a.elf -f <address>
+```
+
+`<version>` is the version of the Desktop release, and a Nightly's ends with its commit. Use `firmware-legacy-atslite-images` and `firmware-marker-control-board-images` for the other boards, and `firmware-dongle-fw` and `firmware-dongle-bootloader` for the dongle. With access to the private cache, the files download instead of building.
 
 Do not delete the firmware releases published before Desktop 0.7.6. Desktop 0.7.5 and older download their firmware from them.
 
