@@ -17,6 +17,9 @@ use super::{
 /// Exposure is written in steps of 100 µs, in a 7-bit register field.
 const EXPOSURE_STEP_US: i32 = 100;
 const EXPOSURE_MAX_US: i32 = 12_700;
+/// `LED_Always_ON`, the top bit of the exposure register. Without it the sensor subtracts frames
+/// from each other, and the markers only show while the tracker moves.
+const EXPOSURE_LED_ALWAYS_ON: u8 = 0x80;
 
 /// The circle parameters are Q3.5 fixed point numbers.
 const CIRCLE_FIXED_POINT_SCALE: f32 = 32.0;
@@ -25,7 +28,6 @@ const CIRCLE_FIXED_POINT_SCALE: f32 = 32.0;
 pub(super) struct PagSensorSettingsForm {
     cid: String,
     pag7665: bool,
-    led_always_on: bool,
     auto_exposure: Option<bool>,
     fps: i32,
     exposure_us: i32,
@@ -214,14 +216,12 @@ impl PagSensorSettingsForm {
             ((0, 0, 0, 0), None)
         };
 
-        let (led_always_on, exposure_us) = split_exposure(expo);
         Ok(Self {
             cid: format!("0x{cid:04x}"),
             pag7665: is_pag7665,
-            led_always_on,
             auto_exposure,
             fps: i32::from(fps),
-            exposure_us,
+            exposure_us: exposure_us(expo),
             gain: i32::from(gain),
             area_threshold_min: i32::from(area_threshold_min),
             area_threshold_max: i32::from(area_threshold_max),
@@ -342,7 +342,7 @@ impl PagSensorSettingsForm {
     fn exposure_register(&self) -> Result<u8> {
         Ok(
             register_value::<u8>(self.exposure_us / EXPOSURE_STEP_US, "exposure time")?
-                | (u8::from(self.led_always_on) << 7),
+                | EXPOSURE_LED_ALWAYS_ON,
         )
     }
 
@@ -367,7 +367,7 @@ impl PagSensorSettingsForm {
         if let Some(enabled) = &mut self.auto_exposure {
             *enabled = false;
         }
-        (self.led_always_on, self.exposure_us) = split_exposure(pag7665::EXPOSURE);
+        self.exposure_us = exposure_us(pag7665::EXPOSURE);
         self.gain = pag7665::GAIN.into();
         self.area_threshold_min = pag7665::AREA_MIN.into();
         self.area_threshold_max = pag7665::AREA_MAX.into();
@@ -387,12 +387,9 @@ fn circle_row(ui: &mut egui::Ui, label: &str, value: &mut i32) {
     });
 }
 
-/// Splits the exposure register into `LED_Always_ON` and the exposure time in microseconds.
-fn split_exposure(register: u8) -> (bool, i32) {
-    (
-        register & (1 << 7) != 0,
-        i32::from(register & !(1 << 7)) * EXPOSURE_STEP_US,
-    )
+/// The exposure time in the exposure register, in microseconds.
+fn exposure_us(register: u8) -> i32 {
+    i32::from(register & !EXPOSURE_LED_ALWAYS_ON) * EXPOSURE_STEP_US
 }
 
 #[cfg(test)]
@@ -400,14 +397,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exposure_preserves_led_bit_at_register_boundary() {
-        let mut form = PagSensorSettingsForm {
-            exposure_us: EXPOSURE_MAX_US,
-            ..Default::default()
-        };
-        assert_eq!(form.exposure_register().unwrap(), 0x7f);
-        form.led_always_on = true;
-        assert_eq!(form.exposure_register().unwrap(), 0xff);
+    fn every_exposure_is_written_with_the_led_bit() {
+        for (time, register) in [(0, 0x80), (100, 0x81), (EXPOSURE_MAX_US, 0xff)] {
+            let form = PagSensorSettingsForm {
+                exposure_us: time,
+                ..Default::default()
+            };
+            assert_eq!(form.exposure_register().unwrap(), register);
+            assert_eq!(exposure_us(register), time);
+        }
     }
 
     #[test]

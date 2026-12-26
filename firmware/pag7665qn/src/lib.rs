@@ -501,7 +501,11 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
         Ok(())
     }
 
-    /// Writes exposure time and LED mode to SENSOR_EXPO (0x67). The sensor must be idle.
+    /// Writes the exposure time to SENSOR_EXPO (0x67), with LED_Always_ON set. The sensor must be
+    /// idle.
+    ///
+    /// Without LED_Always_ON the sensor subtracts frames from each other. Lights that are always on
+    /// cancel out, and only show while the sensor moves.
     ///
     /// # Panics
     ///
@@ -513,12 +517,11 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     /// access fails.
     pub async fn set_sensor_exposure_us(
         &mut self,
-        led_always_on: bool,
         exposure_us: u16,
     ) -> Result<(), Error<I::Error, Infallible, M::Error>> {
         assert!(exposure_us % 100 == 0);
         assert!(exposure_us <= 12700);
-        let value = (exposure_us / 100) as u8 | ((led_always_on as u8) << 7);
+        let value = (exposure_us / 100) as u8 | (1 << 7);
         self.mode.is_idle().map_err(Error::ModeError)?;
         self._set_bank(0x00).await?;
         self.write(regs::SENSOR_EXPO, &[value]).await?;
@@ -972,6 +975,7 @@ mod tests {
         second_report_poll: usize,
         status_polls: usize,
         object_reads: usize,
+        exposure: u8,
     }
 
     impl Interface for Sensor {
@@ -988,6 +992,7 @@ mod tests {
                 }
                 regs::REPORT_BUF_SEL => self.locked = data[0] != 0 && !self.refuse_lock,
                 regs::INTO_STATUS => self.frame_ready = data[0] & 2 != 0,
+                regs::SENSOR_EXPO => self.exposure = data[0],
                 _ => {}
             }
             Ok(())
@@ -1039,6 +1044,7 @@ mod tests {
                 second_report_poll: 2,
                 status_polls: 0,
                 object_reads: 0,
+                exposure: 0,
             },
             timer: ReadyDelay { polls: 0 },
             mode: active,
@@ -1052,6 +1058,15 @@ mod tests {
         match future.as_mut().poll(&mut context) {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("mock sensor unexpectedly suspended"),
+        }
+    }
+
+    #[test]
+    fn every_exposure_leaves_frame_subtraction_off() {
+        let mut driver = sensor(Mode::Idle);
+        for (time, register) in [(0, 0x80), (4_000, 0x80 | 40), (12_700, 0xff)] {
+            ready(driver.set_sensor_exposure_us(time)).unwrap();
+            assert_eq!(driver.bus.exposure, register, "{time} us");
         }
     }
 
