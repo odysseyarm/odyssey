@@ -15,7 +15,7 @@ use nusb::{DeviceId, DeviceInfo};
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
 use odyssey_protocol::wire::CameraCalibrationParams;
-use odyssey_protocol::{AccelConfig, GyroConfig, ImuConfig, Port, defaults};
+use odyssey_protocol::{AccelConfig, GyroConfig, Port, defaults};
 use odyssey_usb::device::{
     GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
 };
@@ -65,7 +65,6 @@ pub struct ConfigWindow {
     last_tracker: Option<[u8; 6]>,
     device_revision: u64,
     config_revision: u64,
-    applied_imu_config: ImuConfig,
     image_control: Option<ImageControl>,
     capture_requested: bool,
     synthetic: bool,
@@ -115,7 +114,6 @@ impl ConfigWindow {
             last_tracker: None,
             device_revision: 0,
             config_revision: 0,
-            applied_imu_config: ImuConfig::default(),
             image_control: None,
             capture_requested: false,
             synthetic: false,
@@ -150,11 +148,6 @@ impl ConfigWindow {
     /// Increments when the tracker adopts settings from a connect, reload or apply.
     pub fn config_revision(&self) -> u64 {
         self.config_revision
-    }
-
-    /// The device's accepted configuration, never an unapplied form edit.
-    pub fn applied_imu_config(&self) -> ImuConfig {
-        self.applied_imu_config
     }
 
     /// Whether async config work is pending. Recording must not start until
@@ -335,7 +328,6 @@ impl ConfigWindow {
                         flash,
                         error,
                     } => {
-                        self.applied_imu_config = config.imu_config;
                         self.runner.lock().general_config = *config;
                         self.config_revision += 1;
                         if let Some(flash) = flash {
@@ -348,7 +340,6 @@ impl ConfigWindow {
                     OperationResult::Uploaded { subject, upload } => {
                         match *upload {
                             Upload::Accel(config) => self.general.accel_config = config,
-                            Upload::Imu(config) => self.general.imu_config = config,
                             Upload::Gyro(config) => self.general.gyro_config = config,
                             Upload::NfIntrinsics(intrinsics) => {
                                 self.general.nf_intrinsics = intrinsics;
@@ -403,7 +394,6 @@ impl ConfigWindow {
     }
 
     fn install(&mut self, settings: LoadedSettings) {
-        self.applied_imu_config = settings.config.imu_config;
         self.runner.lock().general_config = settings.config;
         self.config_revision += 1;
         self.general = settings.general;
@@ -799,9 +789,6 @@ impl ConfigWindow {
             Document::Accel => self.upload_file(Subject::Configuration, |file| {
                 Ok(Upload::Accel(serde_json::from_reader(file)?))
             }),
-            Document::Imu => self.upload_file(Subject::Configuration, |file| {
-                Ok(Upload::Imu(serde_json::from_reader(file)?))
-            }),
             Document::Gyro => self.upload_file(Subject::Configuration, |file| {
                 Ok(Upload::Gyro(serde_json::from_reader(file)?))
             }),
@@ -827,12 +814,6 @@ impl ConfigWindow {
         match document {
             Document::Accel => {
                 let config = self.general.accel_config;
-                self.download_file(Subject::Configuration, move |file| {
-                    Ok(serde_json::to_writer(file, &config)?)
-                });
-            }
-            Document::Imu => {
-                let config = self.general.imu_config;
                 self.download_file(Subject::Configuration, move |file| {
                     Ok(serde_json::to_writer(file, &config)?)
                 });
@@ -1118,7 +1099,6 @@ impl Subject {
 #[derive(Clone, Copy)]
 enum Document {
     Accel,
-    Imu,
     Gyro,
     NfCalibration,
     WfCalibration,
@@ -1135,7 +1115,6 @@ enum GeneralAction {
 /// A value parsed from an uploaded file.
 enum Upload {
     Accel(AccelConfig),
-    Imu(ImuConfig),
     Gyro(GyroConfig),
     NfIntrinsics(RosOpenCvIntrinsics<f32>),
     WfIntrinsics(RosOpenCvIntrinsics<f32>),
@@ -1349,7 +1328,6 @@ struct GeneralSettingsForm {
     impact_threshold: i32,
     suppress_ms: i32,
     accel_config: AccelConfig,
-    imu_config: ImuConfig,
     gyro_config: GyroConfig,
     nf_intrinsics: RosOpenCvIntrinsics<f32>,
     wf_intrinsics: RosOpenCvIntrinsics<f32>,
@@ -1387,7 +1365,6 @@ impl Default for GeneralSettingsForm {
             impact_threshold: 0,
             suppress_ms: 0,
             accel_config: AccelConfig::default(),
-            imu_config: ImuConfig::default(),
             gyro_config: GyroConfig::default(),
             nf_intrinsics,
             wf_intrinsics,
@@ -1439,9 +1416,6 @@ impl GeneralSettingsForm {
                 form_row(ui, "Accelerometer Config", |ui| {
                     action = transfer_buttons(ui, Document::Accel).or(action.take());
                 });
-                form_row(ui, "IMU Config", |ui| {
-                    action = transfer_buttons(ui, Document::Imu).or(action.take());
-                });
                 form_row(ui, "Gyroscope Config", |ui| {
                     action = transfer_buttons(ui, Document::Gyro).or(action.take());
                 });
@@ -1480,10 +1454,6 @@ impl GeneralSettingsForm {
             }
         };
 
-        if config.imu_config.report_hz == 0 {
-            return Err(eros::error!("Device reported a zero IMU report rate"));
-        }
-
         let uuid = match retry(|| device.read_uuid(), timeout, 3).await {
             Some(Ok(uuid)) => uuid,
             Some(Err(e)) => return Err(e.into()),
@@ -1496,7 +1466,6 @@ impl GeneralSettingsForm {
             impact_threshold: i32::from(config.impact_threshold),
             suppress_ms: i32::from(config.suppress_ms),
             accel_config: config.accel_config,
-            imu_config: config.imu_config,
             gyro_config: config.gyro_config,
             nf_intrinsics: config.camera_model_nf.clone(),
             wf_intrinsics: config.camera_model_wf.clone(),
@@ -1513,9 +1482,6 @@ impl GeneralSettingsForm {
         if !(0..256).contains(&self.suppress_ms) {
             errors.push("suppress (ms): must be between 0 and 255".into());
         }
-        if self.imu_config.report_hz == 0 {
-            errors.push("IMU report rate: must be greater than zero".into());
-        }
     }
 
     fn config(&self) -> Result<GeneralSettings> {
@@ -1523,7 +1489,6 @@ impl GeneralSettingsForm {
             impact_threshold: register_value(self.impact_threshold, "impact threshold")?,
             suppress_ms: register_value(self.suppress_ms, "suppress (ms)")?,
             accel_config: self.accel_config,
-            imu_config: self.imu_config,
             gyro_config: self.gyro_config,
             camera_model_nf: self.nf_intrinsics.clone(),
             camera_model_wf: self.wf_intrinsics.clone(),
@@ -1552,9 +1517,6 @@ impl GeneralSettingsForm {
             .write_config(ConfigValue::Accel(config.accel_config.into()))
             .await?;
         device
-            .write_config(ConfigValue::Imu(config.imu_config.into()))
-            .await?;
-        device
             .write_config(ConfigValue::Gyro(config.gyro_config.into()))
             .await?;
         device
@@ -1575,7 +1537,6 @@ impl GeneralSettingsForm {
     fn clear(&mut self) {
         self.device_pid = 0;
         self.accel_config = AccelConfig::default();
-        self.imu_config = ImuConfig::default();
         self.gyro_config = GyroConfig::default();
     }
 
@@ -1583,7 +1544,6 @@ impl GeneralSettingsForm {
         self.impact_threshold = defaults::IMPACT_THRESHOLD.into();
         self.suppress_ms = defaults::SUPPRESS_MS.into();
         self.accel_config = AccelConfig::default();
-        self.imu_config = ImuConfig::default();
         self.gyro_config = GyroConfig::default();
         (self.nf_intrinsics, self.wf_intrinsics) = default_cameras(self.product());
         self.stereo_iso = nalgebra::Isometry3::identity();
@@ -1943,10 +1903,9 @@ mod tests {
         (window, runtime)
     }
 
-    fn settings(impact_threshold: i32, report_hz: u16) -> LoadedSettings {
+    fn settings(impact_threshold: i32) -> LoadedSettings {
         let general = GeneralSettingsForm {
             impact_threshold,
-            imu_config: ImuConfig { report_hz },
             ..Default::default()
         };
         let config = general.config().unwrap();
@@ -1965,7 +1924,7 @@ mod tests {
         let original = window.runner.lock().general_config.impact_threshold;
         window.sender.send(Event::Completed {
             attempt: 1,
-            result: OperationResult::Reloaded(Box::new(settings(17, 200))),
+            result: OperationResult::Reloaded(Box::new(settings(17))),
         });
         window.poll_events();
         assert_eq!(window.config_revision(), 0);
@@ -1977,14 +1936,13 @@ mod tests {
 
         window.sender.send(Event::Completed {
             attempt: 2,
-            result: OperationResult::Reloaded(Box::new(settings(17, 200))),
+            result: OperationResult::Reloaded(Box::new(settings(17))),
         });
         window.poll_events();
         assert!(!window.busy());
         assert_eq!(window.config_revision(), 1);
         assert_eq!(window.device_revision(), 0);
         assert_eq!(window.general.impact_threshold, 17);
-        assert_eq!(window.applied_imu_config().report_hz, 200);
         assert_eq!(window.runner.lock().general_config.impact_threshold, 17);
     }
 
@@ -1992,7 +1950,7 @@ mod tests {
     fn another_tracker_starts_without_the_last_ones_zero_and_realignment() {
         let (mut window, _runtime) = window();
         let connect = |window: &mut ConfigWindow, tracker: u8| {
-            let mut settings = settings(17, 200);
+            let mut settings = settings(17);
             settings.general.device_uuid = [tracker; 6];
             window.install_tracker(settings);
             let runner = window.runner.lock();
@@ -2018,14 +1976,13 @@ mod tests {
         window.sender.send(Event::Completed {
             attempt: 0,
             result: OperationResult::Applied {
-                config: Box::new(settings(19, 400).config),
+                config: Box::new(settings(19).config),
                 flash: None,
                 error: Some(Notice::error("Not saved", "Flash failed")),
             },
         });
         window.poll_events();
         assert_eq!(window.runner.lock().general_config.impact_threshold, 19);
-        assert_eq!(window.applied_imu_config().report_hz, 400);
         assert_eq!(window.config_revision(), 1);
         assert!(window.flash.is_none());
         assert!(matches!(
@@ -2039,20 +1996,23 @@ mod tests {
     }
 
     #[test]
-    fn uploaded_draft_does_not_change_applied_imu_config() {
+    fn an_uploaded_file_only_changes_the_form() {
         let (mut window, _runtime) = window();
-        let applied = window.applied_imu_config();
+        let applied = window.runner.lock().general_config.gyro_config;
+        let uploaded = GyroConfig {
+            b_x: 0.25,
+            ..applied
+        };
         window.sender.send(Event::Completed {
             attempt: 0,
             result: OperationResult::Uploaded {
                 subject: Subject::Configuration,
-                upload: Box::new(Upload::Imu(ImuConfig { report_hz: 800 })),
+                upload: Box::new(Upload::Gyro(uploaded)),
             },
         });
         window.poll_events();
-        assert_eq!(window.general.imu_config.report_hz, 800);
-        assert_eq!(window.applied_imu_config(), applied);
-        assert_eq!(window.runner.lock().general_config.imu_config, applied);
+        assert_eq!(window.general.gyro_config, uploaded);
+        assert_eq!(window.runner.lock().general_config.gyro_config, applied);
         assert_eq!(window.config_revision(), 0);
     }
 
@@ -2101,16 +2061,5 @@ mod tests {
         let config = load(ProductId::AtsPro);
         assert_eq!(camera(&config.camera_model_nf), defaults::PAG7665_CAMERA);
         assert_eq!(config.impact_threshold, defaults::IMPACT_THRESHOLD);
-    }
-
-    #[test]
-    fn zero_imu_report_rate_is_rejected_before_apply() {
-        let general = GeneralSettingsForm {
-            imu_config: ImuConfig { report_hz: 0 },
-            ..Default::default()
-        };
-        let mut errors = Vec::new();
-        general.validate(&mut errors);
-        assert!(errors.iter().any(|error| error.contains("report rate")));
     }
 }

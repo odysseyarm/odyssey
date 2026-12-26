@@ -415,9 +415,10 @@ async fn every_measurement_reaches_the_subscriber_in_order() {
         ..ImuReport::default()
     });
     let mut batcher = ImuBatcher::default();
-    let batch = (10..=12)
-        .find_map(|ms| batcher.push(ms * 1_000, [0.0; 3].into(), [0.0; 3].into(), 500))
-        .expect("two samples of 1 ms fill 2 ms");
+    for ms in 10..=12 {
+        batcher.push(ms * 1_000, [0.0; 3].into(), [0.0; 3].into());
+    }
+    let batch = batcher.take().expect("two samples");
     let mut transfer = encode(&mean, 512).unwrap();
     transfer.extend(encode(&UnitMsg::ImuBatch(batch), 512).unwrap());
     peer.send_transfer(Channel::Data, transfer).await;
@@ -429,6 +430,93 @@ async fn every_measurement_reaches_the_subscriber_in_order() {
         device.stream_imu().await,
         Err(Error::StreamOpen(StreamKind::Imu))
     ));
+}
+
+#[tokio::test]
+async fn the_reports_of_a_transfer_stay_together() {
+    let (device, mut peer) = link();
+    let opening = tokio::spawn({
+        let device = device.clone();
+        async move {
+            let battery = device.stream_battery().await.unwrap();
+            let kinds = [
+                StreamKind::Markers,
+                StreamKind::Imu,
+                StreamKind::Battery,
+                StreamKind::Imu,
+            ];
+            let (reports, failed) = device.stream_reports(&kinds).await;
+            assert!(
+                matches!(
+                    failed[..],
+                    [
+                        (StreamKind::Battery, Error::StreamOpen(StreamKind::Battery)),
+                        (StreamKind::Imu, Error::StreamOpen(StreamKind::Imu)),
+                    ]
+                ),
+                "{failed:?}"
+            );
+            (Box::pin(reports), Box::pin(battery))
+        }
+    });
+    for stream in [Stream::Battery, Stream::Markers, Stream::Imu] {
+        let (id, body) = peer.request().await;
+        assert!(matches!(
+            body,
+            Request::StreamUpdate(update)
+                if update.stream == stream && update.action == StreamAction::Enable
+        ));
+        peer.ok(id).await;
+    }
+    let motion = |timestamp| {
+        UnitMsg::ImuReport(ImuReport {
+            timestamp,
+            ..ImuReport::default()
+        })
+    };
+    let frame = |timestamp| {
+        UnitMsg::from(MarkersReport {
+            timestamp,
+            points: [nalgebra::Point2::new(0, 0); 16],
+        })
+    };
+    let battery = UnitMsg::BatteryReport(BatteryReport {
+        percent: 45,
+        charging: false,
+    });
+    for transfer in [
+        vec![motion(5), battery, frame(1), motion(10), frame(6)],
+        vec![motion(15)],
+    ] {
+        let bytes = transfer.iter().flat_map(|m| encode(m, 512).unwrap());
+        peer.send_transfer(Channel::Data, bytes.collect()).await;
+    }
+    let (mut reports, mut battery) = opening.await.unwrap();
+    assert_eq!(battery.next().await.unwrap().percent, 45);
+    for expected in [
+        vec![("motion", 5), ("frame", 1), ("motion", 10), ("frame", 6)],
+        vec![("motion", 15)],
+    ] {
+        let transfer = reports.next().await.unwrap();
+        let got: Vec<_> = transfer
+            .iter()
+            .map(|report| match report {
+                Report::Motion(MotionReport::Mean(report)) => ("motion", report.timestamp),
+                Report::Markers(MarkerReport::Current(report)) => ("frame", report.timestamp),
+                other => panic!("not subscribed: {other:?}"),
+            })
+            .collect();
+        assert_eq!(got, expected);
+    }
+    drop(reports);
+    for stream in [Stream::Markers, Stream::Imu] {
+        let (_, body) = peer.request().await;
+        assert!(matches!(
+            body,
+            Request::StreamUpdate(update)
+                if update.stream == stream && update.action == StreamAction::Disable
+        ));
+    }
 }
 
 #[tokio::test]

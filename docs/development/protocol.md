@@ -12,9 +12,9 @@ use a shared OTA protocol that can run without a compatible control version.
 | Control traffic | A request and its successful reply carry the same endpoint key and request ID in a postcard-rpc header. An event carries the key of its topic. If a device can read the request ID of a request that it does not support, it answers with `Error::Unsupported`. |
 | Report traffic | Trackers stream measurements on a separate data channel. Each report has a one-byte tag and no RPC header. |
 | Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
-| Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries exactly one length-prefixed message. A compact IMU batch counts as one message. |
+| Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries one length-prefixed message, or several reports one after the other. A sender never splits a message over two transfers. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
-| Version | Protocol 0.9.0 uses the `v1` wire family. |
+| Version | Protocol 0.10.0 uses the `v1` wire family. |
 
 The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
 
@@ -22,6 +22,7 @@ The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the t
 
 ```text
 transfer:         length │ message
+with a frame:     length │ ImuBatch │ length │ markers
 
 control message:  format (1 byte) │ key (4 bytes) │ sequence (1 or 2 bytes) │ payload
 data message:     tag (1 byte) │ measurement

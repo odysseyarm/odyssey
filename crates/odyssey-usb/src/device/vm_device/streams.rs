@@ -1,8 +1,9 @@
 //! Report subscriptions of one unit.
 //!
 //! A unit sends each report stream once, whoever listens. The host keeps at most one subscriber
-//! per [`StreamKind`], tells the unit to start sending when the first opens, and tells it to
-//! stop when the subscriber is dropped.
+//! per [`StreamKind`], tells the unit to start sending when it opens, and tells it to stop when
+//! the subscriber is dropped. One subscriber can take several kinds, and then gets the reports
+//! of a transfer together and in order.
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +24,7 @@ use tracing::{debug, warn};
 use super::Core;
 use crate::{Error, Result};
 
-/// Reports a subscriber may have queued before new ones are dropped.
+/// Transfers a subscriber may have queued before the reports of new ones are dropped.
 const STREAM_REPLY_BUFFER: usize = 100;
 const KINDS: usize = 5;
 
@@ -61,7 +62,7 @@ pub enum MarkerReport {
     Legacy(CombinedMarkersReport),
 }
 
-/// The motion over one reporting interval, in either form a unit can send.
+/// The motion in one message, in either form a unit can send.
 #[derive(Clone, Debug)]
 pub enum MotionReport {
     /// The mean over the interval.
@@ -83,9 +84,8 @@ impl MotionReport {
 
 /// One report as a unit sends it, except that sparse markers are already expanded.
 #[derive(Clone, Debug)]
-pub(super) enum Report {
-    Markers(MarkersReport),
-    Combined(CombinedMarkersReport),
+pub enum Report {
+    Markers(MarkerReport),
     Motion(MotionReport),
     Impact(ImpactReport),
     Battery(BatteryReport),
@@ -93,9 +93,9 @@ pub(super) enum Report {
 }
 
 impl Report {
-    pub(super) const fn kind(&self) -> StreamKind {
+    const fn kind(&self) -> StreamKind {
         match self {
-            Self::Markers(_) | Self::Combined(_) => StreamKind::Markers,
+            Self::Markers(_) => StreamKind::Markers,
             Self::Motion(_) => StreamKind::Imu,
             Self::Impact(_) => StreamKind::Impact,
             Self::Battery(_) => StreamKind::Battery,
@@ -104,10 +104,11 @@ impl Report {
     }
 }
 
+/// A subscriber's hold on one stream kind. The kinds of one subscriber share their generation.
 #[derive(Debug)]
 struct Subscription {
     generation: u64,
-    sender: mpsc::Sender<Report>,
+    sender: mpsc::Sender<Vec<Report>>,
 }
 
 #[derive(Debug, Default)]
@@ -119,14 +120,26 @@ pub(super) struct Streams {
 }
 
 impl Streams {
-    pub(super) fn deliver(&self, report: Report) {
-        let kind = report.kind();
+    /// Hands each subscriber its share of the `reports` of one transfer, in order.
+    pub(super) fn deliver(&self, reports: Vec<Report>) {
         let slots = self.slots.lock();
-        let Some(subscription) = &slots[kind.index()] else {
-            return;
-        };
-        if subscription.sender.try_send(report).is_err() {
-            debug!("{kind:?} report dropped: the subscriber is full or gone");
+        let mut shares: Vec<(&Subscription, Vec<Report>)> = Vec::new();
+        for report in reports {
+            let Some(subscription) = &slots[report.kind().index()] else {
+                continue;
+            };
+            let share = shares
+                .iter_mut()
+                .find(|(other, _)| other.generation == subscription.generation);
+            match share {
+                Some((_, share)) => share.push(report),
+                None => shares.push((subscription, vec![report])),
+            }
+        }
+        for (subscription, share) in shares {
+            if let Err(error) = subscription.sender.try_send(share) {
+                debug!("reports of a transfer dropped: {error}");
+            }
         }
     }
 
@@ -141,34 +154,55 @@ impl Streams {
 }
 
 impl Core {
-    /// Subscribes to `kind` and has the unit start the stream.
-    pub(super) async fn open_stream(self: &Arc<Self>, kind: StreamKind) -> Result<ReportStream> {
-        let _control = self.streams.control.lock().await;
+    /// Subscribes to `kinds` with one stream and has the unit start them. Returns the kinds that
+    /// did not open as well. The stream goes on without them, and ends at once if none opened.
+    pub(super) async fn open_streams(
+        self: &Arc<Self>,
+        kinds: &[StreamKind],
+    ) -> (ReportStream, Vec<(StreamKind, Error)>) {
         let (sender, receiver) = mpsc::channel(STREAM_REPLY_BUFFER);
-        let generation = {
-            let mut slots = self.streams.slots.lock();
-            if slots[kind.index()].is_some() {
-                return Err(Error::StreamOpen(kind));
-            }
-            let generation = self.streams.next_generation.fetch_add(1, Ordering::Relaxed);
-            slots[kind.index()] = Some(Subscription { generation, sender });
-            generation
-        };
-        // Built before the cancellable request: dropping this future releases the slot.
-        let stream = ReportStream {
+        let generation = self.streams.next_generation.fetch_add(1, Ordering::Relaxed);
+        let mut stream = ReportStream {
             receiver: ReceiverStream::new(receiver),
-            _guard: StreamGuard {
-                core: Arc::downgrade(self),
-                kind,
+            guards: Vec::new(),
+        };
+        let mut failed = Vec::new();
+        for &kind in kinds {
+            let subscription = Subscription {
                 generation,
-            },
+                sender: sender.clone(),
+            };
+            match self.subscribe(kind, subscription).await {
+                Ok(guard) => stream.guards.push(guard),
+                Err(error) => failed.push((kind, error)),
+            }
+        }
+        (stream, failed)
+    }
+
+    async fn subscribe(
+        self: &Arc<Self>,
+        kind: StreamKind,
+        subscription: Subscription,
+    ) -> Result<StreamGuard> {
+        let _control = self.streams.control.lock().await;
+        let generation = subscription.generation;
+        match &mut self.streams.slots.lock()[kind.index()] {
+            Some(_) => return Err(Error::StreamOpen(kind)),
+            free => *free = Some(subscription),
+        }
+        // Built before the cancellable request: dropping this future releases the slot.
+        let guard = StreamGuard {
+            core: Arc::downgrade(self),
+            kind,
+            generation,
         };
         self.request_ok(Request::StreamUpdate(StreamUpdate {
             stream: kind.wire(),
             action: StreamAction::Enable,
         }))
         .await?;
-        Ok(stream)
+        Ok(guard)
     }
 
     /// Stops every stream, re-sending until the unit acknowledges, and drops the subscriptions.
@@ -180,17 +214,18 @@ impl Core {
     }
 }
 
-/// The reports of one stream kind. Dropping it tells the unit to stop sending them.
+/// The reports of one subscriber, those of a transfer together. Dropping it tells the unit to
+/// stop sending them.
 #[derive(Debug)]
 pub(super) struct ReportStream {
-    receiver: ReceiverStream<Report>,
-    _guard: StreamGuard,
+    receiver: ReceiverStream<Vec<Report>>,
+    guards: Vec<StreamGuard>,
 }
 
 impl Stream for ReportStream {
-    type Item = Report;
+    type Item = Vec<Report>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Report>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Vec<Report>>> {
         Pin::new(&mut self.get_mut().receiver).poll_next(cx)
     }
 }

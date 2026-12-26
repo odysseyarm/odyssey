@@ -73,19 +73,42 @@ fn batch(samples: usize, accel: i16, gyro: i16) -> ImuBatch {
 
 #[test]
 fn a_full_batch_of_the_longest_samples_fits_a_relay() {
-    // Twelve samples are the most a batch holds.
-    for (samples, accel, gyro, inner, outer) in [
-        (12, i16::MIN, i16::MIN, 227, 239),
-        // The usual message, held still at 1 g on every axis and then shaken.
-        (10, 2_048, 8, 100, 110),
-        (10, i16::MAX, i16::MAX, 191, 203),
-    ] {
-        let message = UnitMsg::ImuBatch(batch(samples, accel, gyro));
+    // Held still at 1 g on every axis, and then shaken.
+    for (accel, gyro, inner, outer) in [(2_048, 8, 118, 128), (i16::MIN, i16::MIN, 227, 239)] {
+        // Twelve samples are the most a batch holds.
+        let message = UnitMsg::ImuBatch(batch(12, accel, gyro));
         let mut buffer = [0; BLE_SDU];
         let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER);
         writer.push(&message).expect("the batch fits a relay");
         let frame = writer.finish();
         assert_eq!((frame.len(), relay_size(frame)), (inner, outer));
+    }
+}
+
+#[test]
+fn a_frame_and_its_motion_fit_one_relay() {
+    let markers = SparseMarkersReport {
+        timestamp: u32::MAX,
+        mask: 0x8421,
+        points: List(
+            [[100, 200], [300, 400], [500, 600], [700, 800]]
+                .map(Point2::from)
+                .into_iter()
+                .collect(),
+        ),
+    };
+    // Six samples at the most between two frames at 180 a second.
+    for (accel, gyro, inner, outer) in [(2_048, 8, 90, 100), (i16::MAX, i16::MAX, 144, 156)] {
+        let mut buffer = [0; BLE_SDU];
+        let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER);
+        for message in [
+            UnitMsg::ImuBatch(batch(6, accel, gyro)),
+            UnitMsg::SparseMarkersReport(markers.clone()),
+        ] {
+            writer.push(&message).expect("both fit a relay");
+        }
+        let transfer = writer.finish();
+        assert_eq!((transfer.len(), relay_size(transfer)), (inner, outer));
     }
 }
 

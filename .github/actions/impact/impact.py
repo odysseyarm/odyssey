@@ -250,6 +250,7 @@ def build_rules(
                 "firmware/better-ota",
                 "firmware/ota-channel",
                 "firmware/dongle-link",
+                "firmware/report-queue",
                 "firmware/firmware-image",
                 "firmware/lite1-boot",
                 # The marker board's build script reads its memory map.

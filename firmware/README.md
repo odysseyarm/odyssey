@@ -127,6 +127,8 @@ unify across applications.
   declares no BLE OTA service.
 - `dongle-link` holds the dongle's rules for its Bluetooth links as plain state, with host tests.
   `dongle-fw` owns the tasks, the radio, and the flash.
+- `report-queue` holds the reports that a tracker has yet to send, with host tests. When it is
+  full, it drops the oldest camera frame or motion, and never a shot.
 - `legacy-vm` owns nRF52840 board wiring and BMI270 support, and `legacy-atslite` owns its
   nRF5340 board wiring and ICM support. Neither application implements shared protocol logic.
 

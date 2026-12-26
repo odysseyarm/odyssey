@@ -638,7 +638,7 @@ async fn control_tx_task<'a, C: Controller, P: PacketPool>(
 async fn data_tx_task<'a, C: Controller, P: PacketPool>(
     stack: &'a Stack<'_, C, P>,
     mut channel: L2capChannelWriter<'a, P>,
-    tx_queue: &'static crate::ble::l2cap_bridge::L2capDataTxChannel,
+    tx_queue: &'static crate::ble::l2cap_bridge::L2capDataTxQueue,
 ) {
     defmt::info!("[data_tx_task] started");
     let mut tx_buf = [0u8; PACKING_TARGET];
@@ -649,7 +649,7 @@ async fn data_tx_task<'a, C: Controller, P: PacketPool>(
             None => tx_queue.receive().await,
         };
         let (used, next) =
-            match crate::packing::pack_queued(first, || tx_queue.try_receive().ok(), &mut tx_buf) {
+            match crate::packing::pack_queued(first, || tx_queue.try_receive(), &mut tx_buf) {
                 Ok(packed) => packed,
                 Err(error) => {
                     defmt::error!(

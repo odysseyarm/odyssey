@@ -7,7 +7,7 @@ use core::cmp::Ordering;
 /// the same session and report formats. Individual control endpoints carry their own schema keys.
 ///
 /// Since: Unreleased.
-pub const DEVICE_PROTOCOL: [u16; 3] = [0, 9, 0];
+pub const DEVICE_PROTOCOL: [u16; 3] = [0, 10, 0];
 
 pub(crate) fn protocol_compatibility(peer: [u16; 3]) -> Ordering {
     protocol_family(peer).cmp(&protocol_family(DEVICE_PROTOCOL))

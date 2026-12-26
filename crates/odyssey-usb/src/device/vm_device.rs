@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use backon::Retryable as _;
+use futures::{Stream, StreamExt as _, stream};
 use nusb::DeviceInfo;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{
@@ -14,7 +15,6 @@ use odyssey_protocol::v1::{
 use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
-use tokio_stream::{Stream, StreamExt as _};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace, warn};
 
@@ -35,8 +35,7 @@ mod streams;
 #[cfg(test)]
 mod test_peer;
 
-use streams::Report;
-pub use streams::{MarkerReport, MotionReport, StreamKind};
+pub use streams::{MarkerReport, MotionReport, Report, StreamKind};
 #[cfg(test)]
 mod tests;
 
@@ -573,7 +572,30 @@ impl VmDevice {
         kind: StreamKind,
         extract: fn(Report) -> Option<T>,
     ) -> Result<impl Stream<Item = T> + Send + Sync + use<T>> {
-        Ok(self.core.open_stream(kind).await?.filter_map(extract))
+        let (transfers, mut failed) = self.core.open_streams(&[kind]).await;
+        if let Some((_, error)) = failed.pop() {
+            return Err(error);
+        }
+        Ok(
+            transfers
+                .flat_map(move |reports| stream::iter(reports.into_iter().filter_map(extract))),
+        )
+    }
+
+    /// Streams the reports of all `kinds` as the unit sends them: each item holds those of one
+    /// transfer, in order. A camera frame thus stays together with the motion up to it, which
+    /// separate streams would pull apart.
+    ///
+    /// Returns the kinds that did not open as well. The stream goes on without them, and ends at
+    /// once if none opened. While it is open, no other stream can take its kinds.
+    pub async fn stream_reports(
+        &self,
+        kinds: &[StreamKind],
+    ) -> (
+        impl Stream<Item = Vec<Report>> + Send + Sync + use<>,
+        Vec<(StreamKind, Error)>,
+    ) {
+        self.core.open_streams(kinds).await
     }
 
     /// Streams marker reports in the legacy combined form.
@@ -584,7 +606,7 @@ impl VmDevice {
         &self,
     ) -> Result<impl Stream<Item = CombinedMarkersReport> + Send + Sync + use<>> {
         self.stream_of(StreamKind::Markers, |report| match report {
-            Report::Combined(report) => Some(report),
+            Report::Markers(MarkerReport::Legacy(report)) => Some(report),
             _ => None,
         })
         .await
@@ -598,7 +620,7 @@ impl VmDevice {
         &self,
     ) -> Result<impl Stream<Item = MarkersReport> + Send + Sync + use<>> {
         self.stream_of(StreamKind::Markers, |report| match report {
-            Report::Markers(report) => Some(report),
+            Report::Markers(MarkerReport::Current(report)) => Some(report),
             _ => None,
         })
         .await
@@ -627,8 +649,7 @@ impl VmDevice {
         &self,
     ) -> Result<impl Stream<Item = MarkerReport> + Send + Sync + use<>> {
         self.stream_of(StreamKind::Markers, |report| match report {
-            Report::Markers(report) => Some(MarkerReport::Current(report)),
-            Report::Combined(report) => Some(MarkerReport::Legacy(report)),
+            Report::Markers(report) => Some(report),
             _ => None,
         })
         .await
@@ -643,12 +664,10 @@ impl VmDevice {
     /// Returns stream reservation or transport errors.
     pub async fn stream_imu(&self) -> Result<impl Stream<Item = ImuReport> + Send + Sync + use<>> {
         let motion = self.stream_motion().await?;
-        Ok(futures::StreamExt::flat_map(motion, |motion| {
-            futures::stream::iter(motion.into_reports())
-        }))
+        Ok(motion.flat_map(|motion| stream::iter(motion.into_reports())))
     }
 
-    /// Streams the unit's motion as it sends it, one item per reporting interval.
+    /// Streams the unit's motion as it sends it, one item per message.
     ///
     /// # Errors
     /// Returns stream reservation or transport errors.
@@ -741,6 +760,7 @@ async fn run_dispatcher(
             },
         };
         let report_support = *core.report_support.get().unwrap_or(&[false; 7]);
+        let mut reports = Vec::new();
         for item in messages::<UnitMsg>(channel, &transfer, "unit", Some(report_support)) {
             let message = match item {
                 Ok(message) => message,
@@ -749,10 +769,11 @@ async fn run_dispatcher(
                     continue;
                 }
             };
-            if !route(&core, message, &cancel).await {
+            if !route(&core, message, &mut reports, &cancel).await {
                 break 'link;
             }
         }
+        core.streams.deliver(reports);
     }
     core.requests.close();
     core.streams.clear();
@@ -760,8 +781,14 @@ async fn run_dispatcher(
     debug!("dispatcher task exits");
 }
 
-/// Hands one message to its consumer. Returns false when `cancel` fired meanwhile.
-async fn route(core: &Core, message: UnitMsg, cancel: &CancellationToken) -> bool {
+/// Hands one message to its consumer, or adds it to the `reports` of its transfer. Returns false
+/// when `cancel` fired meanwhile.
+async fn route(
+    core: &Core,
+    message: UnitMsg,
+    reports: &mut Vec<Report>,
+    cancel: &CancellationToken,
+) -> bool {
     match message {
         UnitMsg::Response { id, key, result } => {
             if !core.requests.deliver(id, key, result) {
@@ -769,25 +796,21 @@ async fn route(core: &Core, message: UnitMsg, cancel: &CancellationToken) -> boo
             }
         }
         UnitMsg::PairingResult(result) => core.pairing.report(result),
-        UnitMsg::MarkersReport(report) => core.streams.deliver(Report::Markers(report)),
-        UnitMsg::SpotsReport(report) => core.streams.deliver(Report::Spots(report)),
+        UnitMsg::MarkersReport(report) => {
+            reports.push(Report::Markers(MarkerReport::Current(report)));
+        }
+        UnitMsg::SpotsReport(report) => reports.push(Report::Spots(report)),
         UnitMsg::SparseMarkersReport(sparse) => match MarkersReport::try_from(sparse) {
-            Ok(report) => core.streams.deliver(Report::Markers(report)),
+            Ok(report) => reports.push(Report::Markers(MarkerReport::Current(report))),
             Err(error) => warn!("sparse marker report rejected: {error}"),
         },
         UnitMsg::LegacyCombinedMarkersReport(report) => {
-            core.streams.deliver(Report::Combined(report));
+            reports.push(Report::Markers(MarkerReport::Legacy(report)));
         }
-        UnitMsg::ImuReport(report) => {
-            core.streams
-                .deliver(Report::Motion(MotionReport::Mean(report)));
-        }
-        UnitMsg::ImuBatch(batch) => {
-            core.streams
-                .deliver(Report::Motion(MotionReport::Samples(batch)));
-        }
-        UnitMsg::ImpactReport(report) => core.streams.deliver(Report::Impact(report)),
-        UnitMsg::BatteryReport(report) => core.streams.deliver(Report::Battery(report)),
+        UnitMsg::ImuReport(report) => reports.push(Report::Motion(MotionReport::Mean(report))),
+        UnitMsg::ImuBatch(batch) => reports.push(Report::Motion(MotionReport::Samples(batch))),
+        UnitMsg::ImpactReport(report) => reports.push(Report::Impact(report)),
+        UnitMsg::BatteryReport(report) => reports.push(Report::Battery(report)),
         message @ (UnitMsg::ImageStatus(_) | UnitMsg::ImageChunk(_) | UnitMsg::ImageObject(_)) => {
             let sender = core.images.lock().clone();
             if let Some(sender) = sender {

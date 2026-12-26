@@ -15,6 +15,9 @@ use crate::mot_runner::Frame;
 /// Without motion for this long, tracking starts over.
 const MAX_GAP_US: u32 = 100_000;
 
+/// Madgwick filter gain (beta).
+const MADGWICK_BETA: f32 = 0.2;
+
 #[derive(Debug)]
 pub struct MotState {
     // Normalized to 0.0..=1.0.
@@ -62,7 +65,8 @@ impl Default for MotState {
             legacy_markers: true,
             screen_id: 0,
             orientation: Rotation3::identity(),
-            madgwick: ahrs::Madgwick::new(1. / 100., 0.04),
+            // Each motion report sets the sample period.
+            madgwick: ahrs::Madgwick::new(1. / 100., MADGWICK_BETA),
             rotation_mat: Matrix3::identity(),
             translation_mat: Matrix3x1::default(),
             nf_points: ArrayVec::default(),

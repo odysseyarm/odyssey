@@ -881,6 +881,11 @@ in
       pname = "dongle-link-tests";
       cargoExtraArgs = "--locked --offline";
     };
+    report-queue-tests = testArgs {
+      dir = "firmware/report-queue";
+      pname = "report-queue-tests";
+      cargoExtraArgs = "--locked --offline";
+    };
     firmware-image-tests = testArgs {
       dir = "firmware/firmware-image";
       pname = "firmware-image-tests";

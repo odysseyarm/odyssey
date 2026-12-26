@@ -113,6 +113,7 @@ odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = 
 odyssey-cv = { git = "ssh://git@github.com/odysseyarm/odyssey-cv.git", default-features = false }
 better-ota = { path = "../better-ota" }
 ota-channel = { path = "../ota-channel" }
+report-queue = { path = "../report-queue", features = ["defmt"] }
 better-boot = { path = "../better-boot" }
 bootloader-info = { path = "../bootloader-info" }
 firmware-image = { path = "../firmware-image" }

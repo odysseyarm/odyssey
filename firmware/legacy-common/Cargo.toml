@@ -60,6 +60,7 @@ embassy-embedded-hal = "0.6.0"
 embassy-futures = "0.1.2"
 embassy-nrf = "0.11.0"
 ota-channel = { path = "../ota-channel" }
+report-queue = { path = "../report-queue", features = ["defmt"] }
 # Hardware abstraction
 embedded-hal-async = "1.0.0"
 embedded-hal-bus = { version = "0.3.0", features = ["async"] }

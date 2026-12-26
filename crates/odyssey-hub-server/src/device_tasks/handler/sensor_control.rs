@@ -85,8 +85,8 @@ impl DeviceHandler {
     }
 
     /// `None` means every stream ended.
-    pub(super) async fn on_sensor_event(&mut self, event: Option<DeviceStreamEvent>) {
-        let Some(event) = event else {
+    pub(super) async fn on_sensor_reports(&mut self, reports: Option<Vec<DeviceStreamEvent>>) {
+        let Some(reports) = reports else {
             info!(
                 "Sensor streams ended for device {:02x?}, will retry in 5s",
                 self.device.uuid
@@ -97,22 +97,13 @@ impl DeviceHandler {
             self.stream_timers.delay_retry();
             return;
         };
-        let is_marker_frame = matches!(
-            event,
-            DeviceStreamEvent::Markers(_) | DeviceStreamEvent::LegacyCombinedMarkers(_)
-        );
-        self.tracker
-            .handle_event(&self.device, event, &self.context)
-            .await;
-        if is_marker_frame {
-            self.update_screen_group_detection().await;
-        }
+        self.handle_reports(reports).await;
     }
 
     /// Reports reach the standby link once the firmware has moved off USB, which can be
     /// before the USB scan sees the cable go. They are forwarded like any other.
-    pub(super) async fn on_standby_event(&mut self, event: Option<DeviceStreamEvent>) {
-        let Some(event) = event else {
+    pub(super) async fn on_standby_reports(&mut self, reports: Option<Vec<DeviceStreamEvent>>) {
+        let Some(reports) = reports else {
             info!(
                 "Standby BLE streams ended for device {:02x?}, will retry in 5s",
                 self.device.uuid
@@ -123,20 +114,18 @@ impl DeviceHandler {
             self.stream_timers.delay_retry();
             return;
         };
-        let is_marker_frame = matches!(
-            event,
-            DeviceStreamEvent::Markers(_) | DeviceStreamEvent::LegacyCombinedMarkers(_)
-        );
-        self.tracker
-            .handle_event(&self.device, event, &self.context)
-            .await;
-        if is_marker_frame {
-            self.update_screen_group_detection().await;
-        }
+        self.handle_reports(reports).await;
     }
 
-    async fn update_screen_group_detection(&mut self) {
-        self.sync_screen_groups().await;
-        self.screen_groups.verify(&self.tracker);
+    /// Processes the reports of one transfer.
+    async fn handle_reports(&mut self, reports: Vec<DeviceStreamEvent>) {
+        let has_frame = reports.iter().any(DeviceStreamEvent::is_frame);
+        self.tracker
+            .handle_reports(&self.device, reports, &self.context)
+            .await;
+        if has_frame {
+            self.sync_screen_groups().await;
+            self.screen_groups.verify(&self.tracker);
+        }
     }
 }

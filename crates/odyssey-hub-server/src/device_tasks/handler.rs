@@ -257,13 +257,13 @@ impl DeviceHandler {
                 {
                     self.on_streams_retry_due().await;
                 }
-                maybe_event = self.sensors.next_event(), if self.sensors.is_running() => {
-                    self.on_sensor_event(maybe_event).await;
+                reports = self.sensors.next_transfer(), if self.sensors.is_running() => {
+                    self.on_sensor_reports(reports).await;
                 }
-                maybe_event = next_standby_event(&mut self.standby),
+                reports = next_standby_transfer(&mut self.standby),
                     if self.standby.as_ref().is_some_and(|link| link.sensors.is_running()) =>
                 {
-                    self.on_standby_event(maybe_event).await;
+                    self.on_standby_reports(reports).await;
                 }
                 else => {
                     warn!(
@@ -724,9 +724,11 @@ where
     result
 }
 
-async fn next_standby_event(standby: &mut Option<StandbyLink>) -> Option<DeviceStreamEvent> {
+async fn next_standby_transfer(
+    standby: &mut Option<StandbyLink>,
+) -> Option<Vec<DeviceStreamEvent>> {
     match standby {
-        Some(link) => link.sensors.next_event().await,
+        Some(link) => link.sensors.next_transfer().await,
         None => std::future::pending().await,
     }
 }

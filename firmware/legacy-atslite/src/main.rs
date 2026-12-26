@@ -181,7 +181,6 @@ fn sync_and_write_general(general: &settings::GeneralSettings) {
         atslite_s.general.impact_threshold = general.impact_threshold;
         atslite_s.general.suppress_ms = general.suppress_ms;
         atslite_s.general.accel_config = general.accel_config.clone();
-        atslite_s.general.imu_config = general.imu_config;
         atslite_s.general.gyro_config = general.gyro_config.clone();
         atslite_s.general.camera_model_nf = general.camera_model_nf.clone();
         atslite_s.general.camera_model_wf = general.camera_model_wf.clone();
@@ -438,7 +437,6 @@ async fn main(spawner: Spawner) {
         settings_ref.general.impact_threshold = ag.impact_threshold;
         settings_ref.general.suppress_ms = ag.suppress_ms;
         settings_ref.general.accel_config = ag.accel_config.clone();
-        settings_ref.general.imu_config = ag.imu_config;
         settings_ref.general.gyro_config = ag.gyro_config.clone();
         settings_ref.general.camera_model_nf = ag.camera_model_nf.clone();
         settings_ref.general.camera_model_wf = ag.camera_model_wf.clone();
@@ -446,7 +444,6 @@ async fn main(spawner: Spawner) {
         settings_ref.general.name = ag.name.clone();
     }
     shared_settings::publish(atslite_settings);
-    settings::set_imu_report_hz(settings_ref.general.imu_config.report_hz);
 
     log_boot_state("after settings init");
     defmt::info!("Settings initialization complete");

@@ -1,5 +1,5 @@
-//! Calibration and report-rate types that firmware stores in flash. Their wire counterparts are
-//! [`crate::v1::AccelConfig`], [`crate::v1::GyroConfig`], and [`crate::v1::ImuConfig`].
+//! Calibration types that firmware stores in flash. Their wire counterparts are
+//! [`crate::v1::AccelConfig`] and [`crate::v1::GyroConfig`].
 
 use odyssey_protocol_macros::protocol_type;
 
@@ -36,25 +36,6 @@ impl Default for AccelConfig {
             s_y: 1.0,
             s_z: 1.0,
         }
-    }
-}
-
-/// How often the unit reports IMU data, as firmware stores it in flash.
-///
-/// Since: Unreleased.
-#[protocol_type]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ImuConfig {
-    /// How often the unit sends its motion, in Hz. Each message holds every sample since the one
-    /// before it. So the rate can only be met to a whole sample, and a full message goes sooner.
-    #[cfg_attr(feature = "minicbor", n(0))]
-    pub report_hz: u16,
-}
-
-impl Default for ImuConfig {
-    fn default() -> Self {
-        Self { report_hz: 100 }
     }
 }
 

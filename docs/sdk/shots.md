@@ -7,7 +7,7 @@ An impact event arrives a moment after the trigger breaks: the device detects
 the shot by its recoil, and by then it may already have moved. To score a shot,
 use the aimpoint from the moment the trigger broke, not the latest one.
 
-![A timeline. Tracking events arrive about every 10 ms. The trigger breaks; the impact is detected a little later, after the shot delay. Subtract the shot delay from the impact's timestamp and use the tracking event closest to that time.](./images/shot-timing.svg)
+![A timeline. Tracking events arrive every few milliseconds. The trigger breaks; the impact is detected a little later, after the shot delay. Subtract the shot delay from the impact's timestamp and use the tracking event closest to that time.](./images/shot-timing.svg)
 
 Each device has a **shot delay**: the time from the trigger break to the moment
 the device detects the recoil, in milliseconds. Users set it for each device in

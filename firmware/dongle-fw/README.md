@@ -7,7 +7,7 @@ The dongle firmware runs on the nRF52840 USB dongle. The dongle connects one tra
 | Feature | Details |
 |---|---|
 | USB | VID 0x1915, PID 0x5212 |
-| Host protocol | Numeric wire protocol `0.9.0` over bulk endpoints and EP0, with postcard messages in `HostToDongle` and `DongleToHost` |
+| Host protocol | Numeric wire protocol `0.10.0` over bulk endpoints and EP0, with postcard messages in `HostToDongle` and `DongleToHost` |
 | Relay | Opaque per-unit transfers on the L2CAP control and data channels |
 | BLE central | Four connections using trouble-host with nrf-sdc, one for the tracker and three for accessories |
 | Device management | Pairing mode, bond storage, and device connection management |
@@ -134,7 +134,7 @@ A hardware stress run is required before release. Linker bounds enforce the flas
 
 ## Host protocol
 
-The dongle speaks numeric wire protocol `0.9.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte is versioned separately from the wire protocol's semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
+The dongle speaks numeric wire protocol `0.10.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte is versioned separately from the wire protocol's semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
 
 Two links carry `HostToDongle`:
 
@@ -216,7 +216,7 @@ The dongle and its tracker talk every 7.5 ms, and the dongle and an accessory ev
 ## Current status
 
 ### Implemented
-- [x] USB device speaking wire protocol `0.9.0` (bulk and EP0)
+- [x] USB device speaking wire protocol `0.10.0` (bulk and EP0)
 - [x] BLE central role with trouble-host stack
 - [x] Independent tracker/accessory connection budgets (one tracker, three accessories)
 - [x] L2CAP credit-based flow control for data transfer
@@ -321,6 +321,6 @@ When you work with the dongle, you might encounter the following issues.
 
 ## See also
 
-- `crates/odyssey-protocol`: postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`). The wire protocol version is numeric `0.9.0`.
+- `crates/odyssey-protocol`: postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`). The wire protocol version is numeric `0.10.0`.
 - [trouble-host](https://github.com/embassy-rs/trouble): Embassy BLE host stack
 - [nrf-sdc](https://github.com/alexmoon/nrf-sdc): Nordic SoftDevice Controller bindings

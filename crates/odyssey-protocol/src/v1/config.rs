@@ -13,18 +13,6 @@ pub struct AccelConfig {
     pub scale: [f32; 3],
 }
 
-/// How often the unit reports IMU data.
-///
-/// Since: Unreleased.
-#[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ImuConfig {
-    /// How often the unit sends its motion, in Hz. Each message holds every sample since the one
-    /// before it. So the rate can only be met to a whole sample, and a full message goes sooner.
-    pub report_hz: u16,
-}
-
 /// Gyroscope bias.
 ///
 /// Since: Unreleased.
@@ -84,6 +72,4 @@ pub enum ConfigValue {
     CameraWf(CameraConfig),
     /// Rotation and translation between the cameras.
     StereoIso(StereoConfig),
-    /// IMU report rate.
-    Imu(ImuConfig),
 }
