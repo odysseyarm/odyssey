@@ -218,6 +218,30 @@ let
           | jq -Rn '{sha256: ([inputs | capture("^(?<hash>[0-9a-f]{64})  (?<file>.+)$") | {key: .file, value: .hash}] | from_entries)}' > manifest.json
       '';
 
+  # ---- developer tools ---------------------------------------------------------------
+  tools = import ./tools.nix { inherit pkgs common; };
+  toolsDeps = depsFor "odyssey-tools-windows-deps" "${cargoXwin} ${tools.packages}";
+  toolsPrograms = build {
+    pname = "odyssey-tools-windows";
+    cargoArtifacts = toolsDeps;
+    command = "${cargoXwin} ${tools.packages}";
+    install = ''
+      mkdir -p $out/bin
+      for program in ${toString tools.programs}; do
+        cp target/${target}/release/$program.exe $out/bin/
+        remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/bin/$program.exe"
+      done
+    '';
+  };
+  toolsWindows = tools.zip {
+    platform = "win-x64";
+    files = map (program: "${toolsPrograms}/bin/${program}.exe") tools.programs;
+    tools = [ pkgs.llvmPackages.llvm ];
+    check = lib.concatMapStringsSep "\n" (
+      program: xwin.checkStandalone "${program}.exe"
+    ) tools.programs;
+  };
+
   # ---- xtask (its own workspace and lockfile) ---------------------------------------
   xtaskArgs = common.cargoArgs {
     workspace = "crates/xtask";
@@ -392,6 +416,8 @@ in
     desktop-windows-deps = deps;
     desktop-windows-gui-deps = guiDeps;
     desktop-windows-full = full;
+    tools-windows = toolsWindows;
+    tools-windows-deps = toolsDeps;
     xtask-windows = xtask;
     xtask-windows-deps = xtaskDeps;
     cargo-packager-windows = cargoPackager;

@@ -444,10 +444,57 @@ jobs:
           path: odyssey-desktop-nixos-store-path.txt
           if-no-files-found: error
 
+  # The Vision Tool and odyssey-cli, for developers. They contain no firmware, so this does not
+  # wait for it.
+  tools:
+    name: Build developer tools (${{ matrix.system }})
+    needs: check-version
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        system: [windows, linux]
+    env:
+      VERSION: ${{ needs.check-version.outputs.version }}
+      ODYSSEY_BUILD_VERSION: ${{ needs.check-version.outputs.version }}
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@github.com/odysseyarm/odyssey-cv.git
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build dependency layer
+        id: layers
+        run: bash .github/actions/push-cache/build-layers.sh ".#tools-${{ matrix.system }}-deps"
+      - name: Cache new dependency layer privately
+        if: steps.layers.outputs.built != ''
+        continue-on-error: true
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: ${{ steps.layers.outputs.built }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build and verify ZIP
+        run: |
+          out=$(nix build --impure -L --no-link --print-out-paths ".#tools-${{ matrix.system }}")
+          mkdir dist
+          cp "$out/Odyssey-$VERSION-tools-"*.zip dist/
+          unzip -t dist/*.zip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: odyssey-tools-${{ matrix.system }}
+          path: dist
+          if-no-files-found: error
+
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [check-version, firmware-pack, bundle, windows-ui-smoke, appimage, nixos-prebuilt]
+    needs: [check-version, firmware-pack, bundle, windows-ui-smoke, appimage, nixos-prebuilt, tools]
     # Only master may replace the rolling Nightly release; other branches build and test without publishing.
     # always() keeps a cancelled run publishing once it has started, so a Nightly is never half replaced.
     if: >-
@@ -479,6 +526,10 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-swd
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: odyssey-tools-*
+          merge-multiple: true
       - name: Prepare release notes
         env:
           VERSION: ${{ needs.check-version.outputs.version }}
@@ -502,6 +553,12 @@ jobs:
           Neither MSI turns offline mode on. To keep a PC off the internet, install the Full MSI from a terminal with `msiexec /i "Odyssey-<version>-win-x64-full.msi" OFFLINE_MODE=1`, using the filename you downloaded. Other platforms are covered on [odysseyarm.com/downloads](https://odysseyarm.com/downloads/).
 
           WINDOWS
+          cat >> release-notes.md <<'TOOLS'
+          ### For developers
+
+          The tools ZIPs (`-tools-win-x64.zip`, `-tools-linux-x86_64.zip`) hold programs that you don't need to use Odyssey. The Vision Tool shows what a tracker's cameras and motion sensor see and calibrates its lenses. `odyssey-cli` controls trackers and dongles from a terminal. Unpack the ZIP and start them; there is nothing to install.
+
+          TOOLS
           cat changelog-notes.md >> release-notes.md
       - name: Publish release
         env:
@@ -514,6 +571,8 @@ jobs:
             "Odyssey-$VERSION-x86_64.AppImage"
             "odyssey-desktop-nixos-store-path.txt"
             "Odyssey-$VERSION-swd.zip"
+            "Odyssey-$VERSION-tools-win-x64.zip"
+            "Odyssey-$VERSION-tools-linux-x86_64.zip"
           )
           if [ "$RELEASE_TYPE" = nightly ]; then
             # A new release gets a fresh publish date, and creating the tag avoids the refusal to
