@@ -21,7 +21,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     odyssey-cv = {
-      url = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git?ref=fix/exposure-glare-acquisition&rev=456cb22c27041581852dc967aaacb16bc6ae8e5d";
+      url = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git?ref=fix/exposure-glare-acquisition&rev=56b8073ae7f8fd077c7055765c7c92dc44787537";
       flake = false;
     };
   };

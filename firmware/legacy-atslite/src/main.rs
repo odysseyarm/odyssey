@@ -448,10 +448,6 @@ async fn main(spawner: Spawner) {
     shared_settings::publish(atslite_settings);
     settings::set_imu_report_hz(settings_ref.general.imu_config.report_hz);
 
-    // Round the report rate to the nearest rate this sensor supports.
-    settings_ref.general.imu_config.report_hz =
-        imu::round_report_hz(settings_ref.general.imu_config.report_hz);
-
     log_boot_state("after settings init");
     defmt::info!("Settings initialization complete");
 

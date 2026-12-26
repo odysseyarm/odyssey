@@ -105,7 +105,7 @@ impl PairTarget {
 
     pub(super) fn clear_label(&self) -> &'static str {
         match self {
-            Self::Dongle(_) => "Forget all trackers",
+            Self::Dongle(_) => "Forget tracker",
             Self::Device(_) => "Forget all pairings",
         }
     }
@@ -114,7 +114,7 @@ impl PairTarget {
     pub(super) fn clear_prompt(&self) -> &'static str {
         match self {
             Self::Dongle(_) => {
-                "Forget all trackers paired with this dongle? After this, you'll need to pair any tracker you want to use with this dongle."
+                "Forget the tracker paired with this dongle? After this, you'll need to pair it again to use it with this dongle."
             }
             Self::Device(_) => {
                 "Forget all computers and dongles paired with this tracker? After this, you'll need to pair the tracker again to use it with any of them."
@@ -124,7 +124,7 @@ impl PairTarget {
 
     pub(super) fn cleared_message(&self) -> &'static str {
         match self {
-            Self::Dongle(_) => "All trackers forgotten",
+            Self::Dongle(_) => "Tracker forgotten",
             Self::Device(_) => "All pairings forgotten",
         }
     }

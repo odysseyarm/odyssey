@@ -11,6 +11,7 @@ use super::{
     Error, Input, MAX_INPUT_BYTES, Provenance, SCHEMA_VERSION, Sample, Screen, Source, Thresholds,
     Trace,
 };
+use crate::device_tasks::sensor_streams::mean_of_samples;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,13 +60,16 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
             .ok_or_else(|| Error::Invalid("recording timestamp overflow".into()))?;
         let inputs = match report {
             UnitMsg::ImuReport(report) => vec![imu(&report)],
-            UnitMsg::ImuBatch(batch) => batch.reports.iter().map(imu).collect(),
+            // A frame in the middle of a batch sees its mean motion here. The live hub uses the
+            // samples.
+            UnitMsg::ImuBatch(batch) => mean_of_samples(&batch).iter().map(imu).collect(),
             UnitMsg::MarkersReport(report) => vec![markers(&report)],
             UnitMsg::SparseMarkersReport(sparse) => vec![markers(
                 &MarkersReport::try_from(sparse)
                     .map_err(|error| Error::Invalid(error.to_string()))?,
             )],
             UnitMsg::LegacyCombinedMarkersReport(report) => vec![Input::Combined {
+                timestamp: Some(report.timestamp),
                 nf_points: report.nf_points.map(|point| [point.x, point.y]),
                 wf_points: report.wf_points.map(|point| [point.x, point.y]),
             }],
@@ -96,7 +100,7 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
             id: source_id,
             device_uuid: template.source.device_uuid,
             settings,
-            clock_basis: "recorder Unix milliseconds normalized to arrival elapsed_us; IMU timestamp is device microseconds; clocks unsynchronized".into(),
+            clock_basis: "recorder Unix milliseconds normalized to arrival elapsed_us; IMU and marker timestamps are device microseconds on one clock, unsynchronized with arrival".into(),
         }],
         screens: template.screens,
         samples,
@@ -117,6 +121,7 @@ fn imu(report: &odyssey_protocol::ImuReport) -> Input {
 
 fn markers(report: &MarkersReport) -> Input {
     Input::Markers {
+        timestamp: Some(report.timestamp),
         points: report.points.map(|point| [point.x, point.y]),
     }
 }
@@ -125,7 +130,7 @@ fn markers(report: &MarkersReport) -> Input {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use odyssey_protocol::{ImuBatch, ImuReport};
+    use odyssey_protocol::ImuBatcher;
     use odyssey_usb::device::GeneralSettings;
 
     use super::*;
@@ -148,6 +153,7 @@ mod tests {
                 (
                     stamp,
                     UnitMsg::MarkersReport(MarkersReport {
+                        timestamp: 0,
                         points: [nalgebra::Point2::origin(); 16],
                     }),
                 )
@@ -172,18 +178,12 @@ mod tests {
     }
 
     #[test]
-    fn import_expands_imu_batch_into_samples() {
-        let imu = ImuReport {
-            timestamp: 1,
-            accel: nalgebra::Vector3::zeros(),
-            gyro: nalgebra::Vector3::zeros(),
-            duration_us: 5,
-        };
-        let mut batch = ImuBatch {
-            reports: odyssey_protocol::List::default(),
-        };
-        batch.reports.0.push(imu).expect("fits");
-        batch.reports.0.push(imu).expect("fits");
+    fn import_sums_an_imu_batch_as_the_live_hub_does() {
+        let mut batcher = ImuBatcher::default();
+        let rate = nalgebra::Vector3::new(0.0, 0.0, 1.0);
+        let batch = (0..=10)
+            .find_map(|ms| batcher.push(ms * 1_000, rate, rate, 100))
+            .expect("ten samples of 1 ms fill 10 ms");
         let path = fixture(
             &odyssey_playback::encode_recording(
                 &GeneralSettings::default(),
@@ -193,7 +193,20 @@ mod tests {
         );
         let imported = import_recording(&path, template());
         std::fs::remove_file(path).expect("removes fixture");
-        assert_eq!(imported.expect("imports").samples.len(), 2);
+        let samples = imported.expect("imports").samples;
+        let [Sample { input, .. }] = samples.as_slice() else {
+            panic!("one report for the batch: {samples:?}");
+        };
+        let Input::Imu {
+            timestamp: 10_000,
+            duration_us: 10_000,
+            gyro,
+            ..
+        } = input
+        else {
+            panic!("{input:?}");
+        };
+        assert!((gyro[2] - 1.0).abs() < 1e-4, "{gyro:?}");
     }
 
     fn template() -> RecordingTemplate {

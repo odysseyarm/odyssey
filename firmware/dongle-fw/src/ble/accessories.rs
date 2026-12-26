@@ -24,6 +24,7 @@ use trouble_host::prelude::{
     GattClient, RequestedConnParams, ScanConfig, ServiceHandle, Stack, Uuid,
 };
 
+use super::central::ACCESSORY_INTERVAL;
 use crate::host::Link;
 
 static SCANNING: AtomicBool = AtomicBool::new(false);
@@ -558,8 +559,8 @@ async fn accessory_session(
         let mut central = stack.central();
         let config = ConnectConfig {
             connect_params: RequestedConnParams {
-                min_connection_interval: Duration::from_millis(30),
-                max_connection_interval: Duration::from_millis(50),
+                min_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL),
+                max_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL),
                 ..Default::default()
             },
             scan_config: ScanConfig {

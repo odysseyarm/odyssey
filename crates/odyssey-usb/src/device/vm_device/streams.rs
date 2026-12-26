@@ -11,7 +11,9 @@ use std::task::{Context, Poll};
 
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{HostMsg, Request, Stream as WireStream, StreamAction, StreamUpdate};
-use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, SpotsReport};
+use odyssey_protocol::{
+    BatteryReport, ImpactReport, ImuBatch, ImuReport, MarkersReport, SpotsReport,
+};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_stream::Stream;
@@ -59,12 +61,32 @@ pub enum MarkerReport {
     Legacy(CombinedMarkersReport),
 }
 
-/// One report, with compact forms already expanded to the single reports consumers read.
+/// The motion over one reporting interval, in either form a unit can send.
+#[derive(Clone, Debug)]
+pub enum MotionReport {
+    /// The mean over the interval.
+    Mean(ImuReport),
+    /// Every sample of the interval.
+    Samples(ImuBatch),
+}
+
+impl MotionReport {
+    /// Returns one report per measurement the unit sent, in order.
+    #[must_use]
+    pub fn into_reports(self) -> Vec<ImuReport> {
+        match self {
+            Self::Mean(report) => vec![report],
+            Self::Samples(batch) => batch.reports().collect(),
+        }
+    }
+}
+
+/// One report as a unit sends it, except that sparse markers are already expanded.
 #[derive(Clone, Debug)]
 pub(super) enum Report {
     Markers(MarkersReport),
     Combined(CombinedMarkersReport),
-    Imu(ImuReport),
+    Motion(MotionReport),
     Impact(ImpactReport),
     Battery(BatteryReport),
     Spots(SpotsReport),
@@ -74,7 +96,7 @@ impl Report {
     pub(super) const fn kind(&self) -> StreamKind {
         match self {
             Self::Markers(_) | Self::Combined(_) => StreamKind::Markers,
-            Self::Imu(_) => StreamKind::Imu,
+            Self::Motion(_) => StreamKind::Imu,
             Self::Impact(_) => StreamKind::Impact,
             Self::Battery(_) => StreamKind::Battery,
             Self::Spots(_) => StreamKind::Spots,

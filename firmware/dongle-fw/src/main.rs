@@ -209,10 +209,14 @@ async fn main(mut spawner: Spawner) {
         p.PPI_CH17, p.PPI_CH18, p.PPI_CH20, p.PPI_CH21, p.PPI_CH22, p.PPI_CH23, p.PPI_CH24,
         p.PPI_CH25, p.PPI_CH26, p.PPI_CH27, p.PPI_CH28, p.PPI_CH29,
     );
-    // nrf-sdc 0.4 needs about 61.9 KB for six central links with this buffer configuration,
-    // measured off target. 76,800 bytes leaves about 15 KB of headroom. A buffer larger than
-    // required only logs a warning.
-    const SDC_MEMORY_SIZE: usize = 76_800;
+    // Exactly what the controller requires for the configuration below, as
+    // `Builder::required_memory` returns it. A smaller buffer keeps the dongle from starting.
+    const SDC_MEMORY_SIZE: usize = 52_208;
+    // Transmit power in dBm, the same as the trackers' so that the link reaches equally far both ways.
+    // The nRF52840 can do 8, but more only helps the direction that carries little data.
+    const TX_POWER: i8 = 3;
+    // Packets that each link can hold in each direction.
+    const LINK_BUFFERS: u8 = 18;
     static SDC_MEM: StaticCell<sdc::Mem<SDC_MEMORY_SIZE>> = StaticCell::new();
     let sdc_mem = SDC_MEM.init(sdc::Mem::new());
 
@@ -226,22 +230,25 @@ async fn main(mut spawner: Spawner) {
         .support_scan()
         .support_ext_scan()
         .support_central()
+        .support_dle_central()
         .support_ext_central()
         .support_phy_update_central()
         .support_le_2m_phy()
+        .default_tx_power(TX_POWER)
+        .unwrap()
         .central_count(odyssey_protocol::accessory::TOTAL_CAPACITY as u8)
         .unwrap()
         .buffer_cfg(
             DefaultPacketPool::MTU as u16,
             DefaultPacketPool::MTU as u16,
-            (odyssey_protocol::accessory::TOTAL_CAPACITY * 3) as u8,
-            (odyssey_protocol::accessory::TOTAL_CAPACITY * 3) as u8,
+            LINK_BUFFERS,
+            LINK_BUFFERS,
         )
         .unwrap()
         .build(sdc_p, rng, mpsl, &mut *sdc_mem)
         .unwrap();
 
-    // Six tracker CoCs plus headroom for all six links' ATT/signalling channels.
+    // Two tracker CoCs plus headroom for all four links' ATT/signalling channels.
     usb::publish_startup("Initializing Bluetooth host");
     static RESOURCES: StaticCell<
         trouble_host::HostResources<Pool, { odyssey_protocol::accessory::TOTAL_CAPACITY }, 24>,
@@ -277,12 +284,8 @@ async fn main(mut spawner: Spawner) {
     // Preloaded bonds let reconnects encrypt without re-pairing. ClearBonds
     // purges them from the host through HOST_MGMT_CH so no stale LTK survives.
     {
-        let bonds = settings.get_all_bonds().await;
-        for opt in bonds.slots.iter() {
-            if let Some(bd) = opt {
-                let info = marker_link::bond_information(bd);
-                let _ = stack.add_bond_information(info);
-            }
+        if let Some(bond) = settings.tracker().await {
+            let _ = stack.add_bond_information(marker_link::bond_information(&bond));
         }
     }
     for bond in settings.get_accessory_bonds().await.slots.iter().flatten() {
@@ -369,12 +372,12 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
             BondCommand::Clear => {
                 // Without bonds the central starts no new task. Stop the running ones, so none
                 // can store another bond, before dropping what they had queued.
-                settings.bonds_clear().await;
+                settings.clear_tracker().await;
                 ble::task_slots::stop_all().await;
                 while BOND_COMMANDS.try_receive().is_ok() {}
                 HOST_MGMT_CH.send(HostMgmtCmd::PurgeBonds).await;
                 HOST_MGMT_DONE.wait().await;
-                settings.clear_device_names().await;
+                settings.clear_tracker_name().await;
                 BONDS_CLEARED.signal(());
                 continue;
             }
@@ -389,7 +392,7 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
             continue;
         }
         let result = match bond {
-            Some(bond) => store_bond(settings, bond, known).await,
+            Some(bond) => store_bond(settings, bond).await,
             None => Ok(()),
         };
         if paired {
@@ -410,22 +413,29 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
     }
 }
 
-/// Stores `bond` and the name its tracker advertises. A failed write leaves no new bond behind.
-async fn store_bond(settings: &Settings, bond: BondData, known: bool) -> Result<(), PairingError> {
-    if settings.add_bond(bond).await.is_err() {
-        defmt::error!("No free slot for the bond of {:02x}", bond.bd_addr);
-        return Err(PairingError::BondsFull);
+/// Stores `bond` and the name its tracker advertises. After a failed write, the tracker that was
+/// paired before stays.
+async fn store_bond(settings: &Settings, bond: BondData) -> Result<(), PairingError> {
+    if store_tracker(settings, bond).await.is_err() {
+        defmt::error!("Failed to commit the bond of {:02x}", bond.bd_addr);
+        return Err(PairingError::Cancelled);
     }
     let name = tracker_name(settings, &bond.bd_addr).await;
     if !name.is_empty() {
-        settings.set_device_name(bond.bd_addr, &name).await;
+        settings.set_tracker_name(bond.bd_addr, &name).await;
     }
-    if storage::commit_settings().await.is_err() {
-        defmt::error!("Failed to commit the bond of {:02x}", bond.bd_addr);
-        if !known {
-            let _ = settings.remove_bond(&bond.bd_addr).await;
-        }
-        return Err(PairingError::Cancelled);
+    Ok(())
+}
+
+/// Stores `bond` in place of the one before it, whose tracker the dongle forgets.
+async fn store_tracker(settings: &Settings, bond: BondData) -> Result<(), ()> {
+    let before = settings.store_tracker(bond).await?;
+    if let Some(before) = before.filter(|before| before.bd_addr != bond.bd_addr) {
+        info!(
+            "{:02x} takes the place of {:02x}",
+            bond.bd_addr, before.bd_addr
+        );
+        forget_tracker(before.bd_addr).await;
     }
     Ok(())
 }
@@ -436,7 +446,7 @@ async fn tracker_name(settings: &Settings, tracker: &[u8; 6]) -> heapless::Strin
     if !advertised.is_empty() {
         return advertised;
     }
-    settings.get_device_name(tracker).await
+    settings.tracker_name(tracker).await
 }
 
 /// Makes the host stack forget a tracker that has no stored bond, and the central drop its link.

@@ -8,7 +8,7 @@ use odyssey_protocol::v1::{MAX_RELAYED_TRANSFER, UnitMsg};
 /// same target.
 pub(crate) const PACKING_TARGET: usize = MAX_RELAYED_TRANSFER;
 
-/// Encodes one transfer and merges adjacent IMU reports. Returns the first queued message that
+/// Encodes one transfer and merges adjacent IMU batches. Returns the first queued message that
 /// starts the next transfer.
 pub(crate) fn pack_queued(
     first: UnitMsg,

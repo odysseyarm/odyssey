@@ -7,6 +7,9 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Changed
 
+- The tracker sends every sample of its motion sensor to the app, 1000 a second, instead of 100 averages a second. Units with an LSM6DSV320X sensor measure 1000 times a second too, instead of 120. This firmware needs the Odyssey app that it comes with, or a newer one.
+- Each camera frame tells the app when it was taken, so the aim trails less while you move the tracker.
+- The tracker's Bluetooth radio transmits at its full power (+3 dBm), for more range.
 - Lite1 streams spot detections with current exposure and gain when requested, independently of marker reports. Read-only virtual registers expose configured exposure and gain.
 - The status light turns green instead of red while USB is connected and the battery charger reports a full charge.
 - Adaptive exposure also adjusts the sensor gain. It raises exposure up to one frame period (5.5 ms at 180 fps) before raising gain, and it lowers gain to your setting before shortening exposure. Fresh settings start at 4000 µs exposure and gain 4.

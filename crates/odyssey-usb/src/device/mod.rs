@@ -21,4 +21,4 @@ pub use mux_device::{DeviceSnapshot, MuxDevice, PairingEvent};
 pub use odyssey_protocol::ProductId;
 pub use session::{SchemaMismatch, Session, schema_mismatch};
 pub use vm_connection_info::VmConnectionInfo;
-pub use vm_device::{MarkerReport, StreamKind, VmDevice};
+pub use vm_device::{MarkerReport, MotionReport, StreamKind, VmDevice};

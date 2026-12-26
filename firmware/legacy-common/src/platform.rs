@@ -23,6 +23,11 @@ pub trait Imu {
     fn has_pending_data(&self) -> bool {
         false
     }
+
+    /// How much later motion shows in the samples than their timestamps say, in microseconds.
+    fn latency_us(&self) -> u32 {
+        0
+    }
 }
 
 pub trait ImuInterrupt {
@@ -54,40 +59,6 @@ pub trait L2capSender {
     fn try_send(&self, msg: UnitMsg) -> Result<(), ()>;
 }
 
-/// Turns IMU samples into the reports a board sends.
-pub trait ImuReporter: Default {
-    /// Takes a sample taken at `timestamp` and returns a report when one is due.
-    fn push(
-        &mut self,
-        timestamp: u32,
-        accel: nalgebra::Vector3<f32>,
-        gyro: nalgebra::Vector3<f32>,
-        report_hz: u16,
-    ) -> Option<odyssey_protocol::ImuReport>;
-}
-
-/// One report per sample, for sensors whose own filter sets the report rate.
-#[derive(Default, Debug)]
-pub struct EverySample(Option<u32>);
-
-impl ImuReporter for EverySample {
-    fn push(
-        &mut self,
-        timestamp: u32,
-        accel: nalgebra::Vector3<f32>,
-        gyro: nalgebra::Vector3<f32>,
-        _report_hz: u16,
-    ) -> Option<odyssey_protocol::ImuReport> {
-        let duration_us = timestamp.wrapping_sub(self.0.replace(timestamp)?);
-        Some(odyssey_protocol::ImuReport {
-            timestamp,
-            duration_us,
-            accel,
-            gyro,
-        })
-    }
-}
-
 /// The link a request arrived on, and so where its answers go.
 #[derive(Clone, Copy, Debug)]
 pub enum Link {
@@ -106,7 +77,6 @@ pub enum Link {
 pub trait Platform {
     type Imu: Imu;
     type ImuInterrupt: ImuInterrupt;
-    type ImuReporter: ImuReporter;
     type L2capChannels: L2capChannels;
     type Timer: embassy_nrf::timer::Instance;
 
@@ -126,9 +96,6 @@ pub trait Platform {
 
     /// Maps raw gyro axes into the common frame.
     fn transform_gyro(raw: [i32; 3]) -> [i32; 3];
-
-    /// Rounds an IMU report rate (Hz) to the nearest rate the sensor supports.
-    fn round_report_hz(hz: u16) -> u16;
 
     /// Returns the device ID of this board.
     fn device_id() -> [u8; 8];

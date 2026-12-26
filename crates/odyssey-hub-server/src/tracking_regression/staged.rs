@@ -123,7 +123,10 @@ pub fn trace_from_scene(
         samples.push(Sample {
             elapsed_us: frame.elapsed_us,
             source_id: camera.source_id.clone(),
-            input: Input::Markers { points },
+            input: Input::Markers {
+                timestamp: Some(SENSOR_CLOCK_ORIGIN.wrapping_add(frame.elapsed_us as u32)),
+                points,
+            },
             truth: Some(truth),
             expectation: None,
             score,

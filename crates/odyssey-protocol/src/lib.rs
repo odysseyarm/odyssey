@@ -1,7 +1,7 @@
 //! Messages and framing for the protocol between a host and Odyssey trackers, dongles, and
 //! marker boards.
 //!
-//! This version of the crate speaks protocol 0.8.1 in the Postcard wire family `v1`. A protocol
+//! This version of the crate speaks protocol 0.9.0 in the Postcard wire family `v1`. A protocol
 //! version has three numeric components and no development suffix. `v1` is the name of the wire
 //! family, not protocol `SemVer` 1.0.0. Before protocol 1.0, a minor version bump may break
 //! compatibility.
@@ -29,7 +29,9 @@ extern crate std;
 mod config;
 mod device_name;
 mod firmware_version;
+mod imu_batch;
 mod list;
+mod motion_clock;
 pub mod ota;
 mod product_id;
 #[cfg(kani)]
@@ -62,12 +64,14 @@ pub mod wire;
 pub use config::{AccelConfig, GyroConfig, ImuConfig};
 pub use device_name::DeviceName;
 pub use firmware_version::{FIRMWARE_VERSION_LEN, FirmwareVersion, ParseFirmwareVersionError};
+pub use imu_batch::{ImuBatch, ImuBatcher, ImuSample};
 pub use list::List;
+pub use motion_clock::MotionClock;
 pub use product_id::ProductId;
 pub use register::{Port, ReadRegisterResponse, Register, WriteRegister};
 pub use reports::{
-    BatteryReport, ImpactReport, ImuBatch, ImuReport, MarkersReport, SparseMarkersError,
-    SparseMarkersReport, SpotFeature, SpotsReport,
+    BatteryReport, ImpactReport, ImuReport, MarkersReport, SparseMarkersError, SparseMarkersReport,
+    SpotFeature, SpotsReport,
 };
 pub use version::{
     DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MARKER_PAIRING_STATE_REVISION, OTA_PROTOCOL_REVISION,

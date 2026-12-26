@@ -119,6 +119,14 @@ const L2CAP_TXQ: u8 = 6;
 /// Incoming L2CAP buffers per link.
 const L2CAP_RXQ: u8 = 6;
 
+/// Exactly what the controller requires for the configuration in [`build_sdc`], as
+/// `Builder::required_memory` returns it. A smaller buffer keeps BLE from starting.
+const SDC_MEMORY_SIZE: usize = 11_864;
+
+/// Transmit power in dBm. This is the highest setting of the nRF5340, and the one the radio module
+/// (Fanstel BC40P) is certified with.
+const TX_POWER: i8 = 3;
+
 /// L2CAP packet size in bytes.
 const L2CAP_MTU: usize = 251;
 
@@ -131,8 +139,10 @@ fn build_sdc<'d, const N: usize>(
     sdc::Builder::new()?
         .support_adv()
         .support_peripheral()
+        .support_dle_peripheral()
         .support_phy_update_peripheral()
         .support_le_2m_phy()
+        .default_tx_power(TX_POWER)?
         .peripheral_count(2)? // the old link may still be up while the next one connects
         .buffer_cfg(L2CAP_MTU as u16, L2CAP_MTU as u16, L2CAP_TXQ, L2CAP_RXQ)?
         .build(p, rng, mpsl, mem)
@@ -244,8 +254,8 @@ async fn main(spawner: Spawner) {
     static RNG_CELL: StaticCell<Rng<'_, Async>> = StaticCell::new();
     let rng = RNG_CELL.init(Rng::new(p.RNG, Irqs));
 
-    static SDC_MEM: StaticCell<sdc::Mem<11864>> = StaticCell::new();
-    let sdc_mem = SDC_MEM.init(sdc::Mem::<11864>::new());
+    static SDC_MEM: StaticCell<sdc::Mem<SDC_MEMORY_SIZE>> = StaticCell::new();
+    let sdc_mem = SDC_MEM.init(sdc::Mem::new());
     static SDC_CELL: StaticCell<sdc::SoftdeviceController<'_>> = StaticCell::new();
     let sdc = SDC_CELL.init(unwrap!(build_sdc(sdc_p, rng, mpsl, sdc_mem)));
 

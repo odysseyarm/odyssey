@@ -433,8 +433,9 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
                 *value += bias;
             }
         }
-        // The 100 ms fixture exceeds the tracker's 10-degree attitude uncertainty gate.
-        let confidence_restart = missing_frames == 10 && index == 70;
+        // The 100 ms fixture exceeds the tracker's 10-degree attitude uncertainty gate, unless
+        // frames keep correcting it.
+        let confidence_restart = missing_frames == 10 && index == 70 && !live_optics;
         let imu_valid = !(unavailable
             || (is_loss && index == 20)
             || (reset_recovery && index == 50)
@@ -475,7 +476,10 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         samples.push(Sample {
             elapsed_us,
             source_id: SOURCE_ID.into(),
-            input: Input::Markers { points },
+            input: Input::Markers {
+                timestamp: Some(timestamp_origin.wrapping_add(elapsed_us as u32)),
+                points,
+            },
             truth: (!unavailable && !unjudged).then_some(truth),
             expectation: (!unjudged).then_some(!unavailable),
             score,
@@ -500,7 +504,7 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         sources: vec![Source {
             id: SOURCE_ID.into(),
             device_uuid: [0x53, 0x59, 0x4e, 0, 0, 1],
-            clock_basis: "Synthetic arrival microseconds from trace start; sensor IMU microseconds use separate stated offset (1000, or 4294901760 in wrap scenario), modulo 2^32; equal-time array order is IMU then optics. Optical reports have no sensor timestamp.".into(),
+            clock_basis: "Synthetic arrival microseconds from trace start; sensor IMU microseconds use separate stated offset (1000, or 4294901760 in wrap scenario), modulo 2^32; equal-time array order is IMU then optics. Optical reports use the IMU's clock.".into(),
             settings,
         }],
         screens: vec![Screen { id: 0, calibration }],
@@ -719,7 +723,7 @@ mod tests {
             assert!(report.passed, "{}: {:?}", trace.name, report.violations);
             assert_eq!(
                 report.capture.outputs[recovered].tracking.is_some(),
-                !trace.name.starts_with("imu-gap-100ms"),
+                trace.name != "imu-gap-100ms-confidence-recovery",
                 "{}",
                 trace.name,
             );
@@ -785,10 +789,10 @@ mod tests {
         let scene = loss.scene.as_ref().expect("renderer labels");
         assert_eq!(scene.frames[60].visible_marker_ids.len(), 6);
         assert!(
-            matches!(loss.samples[121].input, Input::Markers { points } if points == [[0; 2]; 16])
+            matches!(loss.samples[121].input, Input::Markers { points, .. } if points == [[0; 2]; 16])
         );
         assert!(
-            matches!(loss.samples[161].input, Input::Markers { points } if points != [[0; 2]; 16])
+            matches!(loss.samples[161].input, Input::Markers { points, .. } if points != [[0; 2]; 16])
         );
         let noisy = traces
             .iter()

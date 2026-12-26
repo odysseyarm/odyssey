@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use odyssey_protocol::v1::{
     Channel, Error as WireError, PairingError, PairingResult, Prop, PropId, Stream,
 };
-use odyssey_protocol::{Port, ReadRegisterResponse};
+use odyssey_protocol::{ImuBatcher, Port, ReadRegisterResponse};
 
 use super::test_peer::{Peer, hello, link};
 use super::*;
@@ -81,7 +81,7 @@ async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
     ));
     let (id, _) = peer.request().await;
     let mut newer = hello(512);
-    newer.protocol = [0, 9, 0];
+    newer.protocol[1] += 1;
     peer.answer(id, Ok(Response::Hello(newer))).await;
     assert!(matches!(
         connecting.await.unwrap(),
@@ -395,7 +395,7 @@ async fn clear_all_streams_resends_until_the_unit_acknowledges() {
 }
 
 #[tokio::test]
-async fn reports_reach_their_subscriber_with_compact_forms_expanded() {
+async fn every_measurement_reaches_the_subscriber_in_order() {
     let (device, mut peer) = link();
     let opening = tokio::spawn({
         let device = device.clone();
@@ -409,20 +409,21 @@ async fn reports_reach_their_subscriber_with_compact_forms_expanded() {
     ));
     peer.ok(id).await;
     let mut imu = Box::pin(opening.await.unwrap().unwrap());
-    let report = |timestamp| ImuReport {
-        timestamp,
-        accel: [0.0; 3].into(),
-        gyro: [0.0; 3].into(),
-        duration_us: 1,
-    };
-    let batch = UnitMsg::ImuReport(report(1))
-        .join_imu(&UnitMsg::ImuReport(report(2)))
-        .expect("two reports join");
-    let mut transfer = encode(&UnitMsg::ImuReport(report(0)), 512).unwrap();
-    transfer.extend(encode(&batch, 512).unwrap());
+    let mean = UnitMsg::ImuReport(ImuReport {
+        timestamp: 10_000,
+        duration_us: 10_000,
+        ..ImuReport::default()
+    });
+    let mut batcher = ImuBatcher::default();
+    let batch = (10..=12)
+        .find_map(|ms| batcher.push(ms * 1_000, [0.0; 3].into(), [0.0; 3].into(), 500))
+        .expect("two samples of 1 ms fill 2 ms");
+    let mut transfer = encode(&mean, 512).unwrap();
+    transfer.extend(encode(&UnitMsg::ImuBatch(batch), 512).unwrap());
     peer.send_transfer(Channel::Data, transfer).await;
-    for expected in 0..3 {
-        assert_eq!(imu.next().await.unwrap().timestamp, expected);
+    for expected in [(10_000, 10_000), (11_000, 1_000), (12_000, 1_000)] {
+        let report = imu.next().await.unwrap();
+        assert_eq!((report.timestamp, report.duration_us), expected);
     }
     assert!(matches!(
         device.stream_imu().await,
@@ -441,6 +442,7 @@ async fn sparse_marker_reports_arrive_as_dense_reports() {
     peer.ok(id).await;
     let mut markers = Box::pin(opening.await.unwrap().unwrap());
     let mut dense = MarkersReport {
+        timestamp: 0,
         points: [nalgebra::Point2::new(0, 0); 16],
     };
     dense.points[0] = nalgebra::Point2::new(10, 20);

@@ -39,7 +39,7 @@ fn resolve(hello: &Hello, endpoints: Option<&[WireKey]>) -> DeviceAvailability {
         }
     };
     let markers = super::connection::markers_supported(hello);
-    // Both firmware families merge queued IMU samples into a batch, so either tag can arrive.
+    // An ATS VM sends means and an ATS Lite sends batches of samples.
     let imu = hello.supports_report(2) && hello.supports_report(3);
     let streams = endpoint_state(&[key::<ep::StreamUpdateEp>()]);
     DeviceAvailability {

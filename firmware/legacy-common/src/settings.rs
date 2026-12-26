@@ -573,6 +573,22 @@ async fn paj_read_settings(
     })
 }
 
+/// How long the sensor exposes a frame, in microseconds.
+pub(crate) async fn paj_exposure_us(
+    paj: &mut Paj<'_>,
+) -> Result<u32, Paj7025Error<DeviceError<embassy_nrf::spim::Error, Infallible>>> {
+    let steps: u16 = paj
+        .ll
+        .control()
+        .bank_1()
+        .b_expo_r()
+        .read_async()
+        .await?
+        .value();
+    // In steps of 200 ns (PAJ7025R2 datasheet, section 7.5.2).
+    Ok(u32::from(steps) / 5)
+}
+
 impl PajsSettings {
     pub async fn apply(
         &self,

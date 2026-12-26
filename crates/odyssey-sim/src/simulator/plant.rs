@@ -99,12 +99,12 @@ pub(crate) struct Frame {
 
 impl Frame {
     /// What `MarkersReport` carries: report-grid positions, no brightness.
-    pub(crate) fn report(&self) -> MarkersReport {
+    pub(crate) fn report(&self, timestamp: u32) -> MarkersReport {
         let mut points = [Point2::origin(); MAX_SPOTS];
         for (slot, spot) in points.iter_mut().zip(&self.spots) {
             *slot = Point2::new(spot.px[0].round() as u16, spot.px[1].round() as u16);
         }
-        MarkersReport { points }
+        MarkersReport { timestamp, points }
     }
 }
 

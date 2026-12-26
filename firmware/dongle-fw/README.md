@@ -1,15 +1,15 @@
 # Dongle firmware
 
-The dongle firmware runs on the nRF52840 USB dongle. The dongle connects up to three trackers and three supported accessories to a computer, relaying between BLE and USB. Accessories have their own slots and never take a tracker slot.
+The dongle firmware runs on the nRF52840 USB dongle. The dongle connects one tracker and up to three supported accessories to a computer, relaying between BLE and USB. Accessories have their own slots and never take the tracker's.
 
 ## Features
 
 | Feature | Details |
 |---|---|
 | USB | VID 0x1915, PID 0x5212 |
-| Host protocol | Numeric wire protocol `0.8.0` over bulk endpoints and EP0, with postcard messages in `HostToDongle` and `DongleToHost` |
+| Host protocol | Numeric wire protocol `0.9.0` over bulk endpoints and EP0, with postcard messages in `HostToDongle` and `DongleToHost` |
 | Relay | Opaque per-unit transfers on the L2CAP control and data channels |
-| BLE central | Six connections using trouble-host with nrf-sdc, split into three tracker slots and three accessory slots |
+| BLE central | Four connections using trouble-host with nrf-sdc, one for the tracker and three for accessories |
 | Device management | Pairing mode, bond storage, and device connection management |
 | L2CAP CoC | Credit-based flow control for data transfer |
 | Accessories | Marker Control Board, DryFireMag, and MantisX, with correlated USB completions, acknowledged marker writes, and raw shot notifications |
@@ -126,15 +126,15 @@ The factory bootloader sits at a board-specific address outside these partitions
 
 RAM is 256 KiB in total. The MBR/bootloader handoff reserves the first eight bytes.
 
-The SDC reservation is 76,800 bytes, for six centrals with 18 TX and 18 RX buffers. A smaller allocation makes controller initialization fail before the USB command tasks start. nrf-sdc 0.4 needs about 61.9 KB by an off-target measurement that has not been confirmed on hardware, so the reservation keeps headroom.
+The SDC reservation is 76,800 bytes, for four centrals with 18 TX and 18 RX buffers. A smaller allocation makes controller initialization fail before the USB command tasks start. nrf-sdc 0.4 needed about 61.9 KB for six centrals by an off-target measurement that has not been confirmed on hardware, so the reservation keeps headroom.
 
-trouble-host has six connections and 24 L2CAP channels, on the existing 64-packet pool. The firmware runs three tracker task instances plus three accessory GATT session task instances.
+trouble-host has four connections and 24 L2CAP channels, on the existing 64-packet pool. The firmware runs one tracker task plus three accessory GATT session task instances.
 
 A hardware stress run is required before release. Linker bounds enforce the flash limits of the application and the update stage.
 
 ## Host protocol
 
-The dongle speaks numeric wire protocol `0.8.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte is versioned separately from the wire protocol's semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
+The dongle speaks numeric wire protocol `0.9.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte is versioned separately from the wire protocol's semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
 
 Two links carry `HostToDongle`:
 
@@ -147,9 +147,9 @@ A `Response` goes back on the link its request arrived on. Everything the dongle
 
 - `Hello` returns identity, firmware version, control protocol version, OTA relay revision, schema hash, and limits. It is the first request on each link.
 - `SupportedEndpoints` lists the command keys the dongle implements. Link permissions still apply.
-- `ListDevices`, `SubscribeDevices`, and `UnsubscribeDevices` cover connected trackers (up to three). While the host is subscribed, a `DevicesChanged` follows every connect and disconnect.
-- `ListBonds`, `ClearBonds`, `AddBond`, and `UpdateBondName` manage bonds.
-- `StartPairing` and `CancelPairing` control pairing mode. The dongle connects to the first tracker it finds in pairing mode and retries it until the requested time is up. Each pairing sends one `PairingResult`: the new bond, `BondsFull` if all three bonds belong to other trackers, `Timeout`, or `Cancelled`. `ClearBonds` cancels a pairing too. A pairing that another `StartPairing` replaces sends none, and once a bond is being saved, `CancelPairing` comes too late and the bond is the result. Only a saved bond stays: after any other result the dongle forgets the tracker.
+- `ListDevices`, `SubscribeDevices`, and `UnsubscribeDevices` cover the connected tracker. While the host is subscribed, a `DevicesChanged` follows every connect and disconnect.
+- `ListBonds`, `ClearBonds`, `AddBond`, and `UpdateBondName` manage the tracker's bond. `AddBond` replaces the one before it.
+- `StartPairing` and `CancelPairing` control pairing mode. The dongle connects to the first tracker it finds in pairing mode and retries it until the requested time is up. Once found, that tracker replaces the paired one: the dongle disconnects the paired tracker, and forgets it when the new bond is saved. Each pairing sends one `PairingResult`: the new bond, `Timeout`, or `Cancelled`. `ClearBonds` cancels a pairing too. A pairing that another `StartPairing` replaces sends none, and once a bond is being saved, `CancelPairing` comes too late and the bond is the result. Only a saved bond stays: after any other result the dongle forgets the new tracker and connects to the paired one again.
 - `Accessory(request)` is answered `Ok` once queued, or `Busy` when the queue is full. The result follows as an `AccessoryCompletion` that carries the request's own id.
 - `MarkerOta(request)` sends a marker control frame and reads its status, or queues a data write without response, or, when the frame is empty, waits for the next data notification. The host can queue up to four data writes before it collects receipts. The reply includes the negotiated frame limit. A larger frame returns `InvalidArgument`.
 
@@ -185,7 +185,7 @@ point, and existing accessory event indices are unchanged.
 
 Each of the three accessory sessions has its own bounded command queue. Connect completes after service and characteristic discovery and notification subscription. For markers, it completes after security plus an acknowledged OFF write. Disconnect cancels pending connect, security, and GATT work, and acknowledges the observed link teardown. A teardown timeout is an error. USB reset, deconfiguration, and physical disable stop all accessory sessions and invalidate pending USB replies. Tracker reconnect policy is unchanged.
 
-Markers use standard SMP and six separate persistent accessory bond slots, one per supported screen. The tracker bond record format and the three tracker bond slots are unchanged. New ownership requires explicit host enrollment plus the board's physical enrollment window. The dongle accepts enrollment only after a successful flash write (including GC retry) and the board's acknowledged OFF write. A background storage owner finishes in-flight persistence even if the caller cancels. cfg-noodle sequential records keep the previous committed record across interrupted writes. Failed persistence reports BondStorage and never reports success.
+Markers use standard SMP and six separate persistent accessory bond slots, one per supported screen. The stored tracker record keeps the format of earlier firmware, with places for three trackers. Only the first is used. New ownership requires explicit host enrollment plus the board's physical enrollment window. The dongle accepts enrollment only after a successful flash write (including GC retry) and the board's acknowledged OFF write. A background storage owner finishes in-flight persistence even if the caller cancels. cfg-noodle sequential records keep the previous committed record across interrupted writes. Failed persistence reports BondStorage and never reports success.
 
 Only host MarkerDemand commands renew the board lease. Queued demand older than two seconds is rejected. The dongle has no renewal timer. The board's six-second lease limits stale ON demand after a host failure. Just Works enrollment gives no MITM resistance inside the physical pairing window.
 
@@ -196,23 +196,29 @@ Only host MarkerDemand commands renew the board lease. Queued demand older than 
 
 ### trouble-host with nrf-sdc
 
-The dongle runs Embassy's trouble-host BLE stack on Nordic's SoftDevice Controller (nrf-sdc). It uses the central role with three tracker and three accessory connections, and L2CAP connection-oriented channels (CoC) for data transfer. It pairs and bonds with persistent bond storage, and it reconnects automatically when a connection drops.
+The dongle runs Embassy's trouble-host BLE stack on Nordic's SoftDevice Controller (nrf-sdc). It uses the central role with one tracker and three accessory connections, and L2CAP connection-oriented channels (CoC) for data transfer. It pairs and bonds with persistent bond storage, and it reconnects automatically when a connection drops.
+
+### Radio time
+
+The tracker's link runs on the 2M PHY and carries packets of up to 251 bytes (data length extension), so most messages fit in one packet. Both sides have to support long packets, and each side asks for its own direction. Both sides transmit at +3 dBm, the most that the trackers' nRF5340 can do.
+
+The dongle and its tracker talk every 7.5 ms, and the dongle and an accessory every 30 ms. Every connection has 2.5 ms for certain at its turn. A turn runs on while a side has more to send and no other connection is due. One interval of the tracker has room for its turn and those of two accessories. The constants are in `src/ble/central.rs`. Accessory intervals must stay a multiple of the tracker's, or the turns drift into each other and one of the two is dropped ([Nordic's scheduling rules](https://nrfconnectdocs.nordicsemi.com/ncs/latest/nrfxlib/softdevice_controller/doc/scheduling.html)).
 
 ### Connection flow
 
 1. The dongle enters pairing mode when the host requests it over the USB control endpoint.
 2. It scans for a tracker in pairing mode and connects to the first one it finds.
-3. It saves the bond to flash storage. The stored bonds are the list of trackers it connects to.
-4. On startup, it reconnects bonded trackers automatically. Accessories connect only when the host requests it.
+3. It saves the bond to flash storage, in place of the one before it. That is the tracker it connects to.
+4. On startup, it reconnects the paired tracker automatically. Accessories connect only when the host requests it.
 5. It opens L2CAP CoC channels for bidirectional data transfer.
 6. It routes packets between the USB bulk endpoints and the BLE L2CAP channels.
 
 ## Current status
 
 ### Implemented
-- [x] USB device speaking wire protocol `0.8.0` (bulk and EP0)
+- [x] USB device speaking wire protocol `0.9.0` (bulk and EP0)
 - [x] BLE central role with trouble-host stack
-- [x] Independent tracker/accessory connection budgets (three each, six total)
+- [x] Independent tracker/accessory connection budgets (one tracker, three accessories)
 - [x] L2CAP credit-based flow control for data transfer
 - [x] Persistent storage for device bonds (flash via cfg-noodle)
 - [x] BLE bonding and pairing with security
@@ -297,7 +303,7 @@ When you work with the dongle, you might encounter the following issues.
 - Make sure the vm-fw devices are advertising and in pairing mode.
 - Check that the devices are bonded. To reset bonds, use `ClearBonds`.
 - Make sure the pairing timeout hasn't expired.
-- Check that no more than three trackers are connected. Accessories use their own three slots.
+- Check that no other tracker was paired with the dongle since. It holds one tracker, and a new one replaces it.
 
 ### The computer doesn't detect the dongle
 
@@ -315,6 +321,6 @@ When you work with the dongle, you might encounter the following issues.
 
 ## See also
 
-- `crates/odyssey-protocol`: postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`). The wire protocol version is numeric `0.8.0`.
+- `crates/odyssey-protocol`: postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`). The wire protocol version is numeric `0.9.0`.
 - [trouble-host](https://github.com/embassy-rs/trouble): Embassy BLE host stack
 - [nrf-sdc](https://github.com/alexmoon/nrf-sdc): Nordic SoftDevice Controller bindings

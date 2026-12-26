@@ -1,5 +1,5 @@
-//! ICM-42688-P IMU on SPIM4: FIFO reads timed by a 32 kHz CLKIN that a timer generates, and the
-//! reporter that sums the 1 kHz samples into reports.
+//! ICM-42688-P IMU on SPIM4: FIFO reads timed by a 32 kHz CLKIN that a timer
+//! generates.
 
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
 use embassy_nrf::gpiote::{self, OutputChannelPolarity};
@@ -123,48 +123,6 @@ impl legacy_common::platform::ImuInterrupt for AtsliteImuInterrupt {
     }
 }
 
-/// Sums the 1 kHz samples into one report per `report_hz`.
-#[derive(Default, Debug)]
-pub struct AtsliteImuReporter(odyssey_cv::imu::Integrator);
-
-impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
-    fn push(
-        &mut self,
-        timestamp: u32,
-        accel: nalgebra::Vector3<f32>,
-        gyro: nalgebra::Vector3<f32>,
-        report_hz: u16,
-    ) -> Option<odyssey_protocol::ImuReport> {
-        let motion = self.0.push(timestamp, accel, gyro, report_hz)?;
-        Some(odyssey_protocol::ImuReport {
-            timestamp,
-            duration_us: motion.duration_us,
-            accel: motion.accel,
-            gyro: motion.gyro,
-        })
-    }
-}
-
-const VALID_ODRS_ICM42688: &[u16] = &[
-    2, 3, 6, 13, 25, 50, 100, 200, 500, 1000, 2000, 4000, 8000, 16000, 32000,
-];
-
-fn nearest_odr_index(hz: u16) -> usize {
-    let mut best = 0;
-    for (i, &val) in VALID_ODRS_ICM42688.iter().enumerate() {
-        let curr_diff = (hz as i32 - VALID_ODRS_ICM42688[best] as i32).unsigned_abs();
-        let new_diff = (hz as i32 - val as i32).unsigned_abs();
-        if new_diff < curr_diff {
-            best = i;
-        }
-    }
-    best
-}
-
-pub fn round_report_hz(hz: u16) -> u16 {
-    VALID_ODRS_ICM42688[nearest_odr_index(hz)]
-}
-
 #[allow(clippy::too_many_arguments)]
 pub async fn init<T: timer::Instance, C: gpiote::Channel>(
     spim_instance: Peri<'static, SPIM4>,
@@ -215,7 +173,7 @@ where
 
     let Ok(spi_device) = ExclusiveDevice::new(spim, cs, Delay);
     let imu = ICM42688::<_, _, Icm42688>::new(spi_device);
-    // Sampled faster than reported; object mode sums the samples into each report.
+    // Sampled faster than reported; each message carries every sample since the one before it.
     let imu_config = icm426xx::Config {
         rate: OutputDataRate::Hz1000,
         int1_polarity: InterruptPolarity::ActiveLow,

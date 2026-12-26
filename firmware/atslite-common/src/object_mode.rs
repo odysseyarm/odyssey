@@ -32,7 +32,9 @@ use odyssey_protocol::v1::rpc::ERROR_KEY;
 use odyssey_protocol::v1::{
     Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
-use odyssey_protocol::{BatteryReport, List, Port, ReadRegisterResponse, SpotFeature, SpotsReport};
+use odyssey_protocol::{
+    BatteryReport, List, MotionClock, Port, ReadRegisterResponse, SpotFeature, SpotsReport,
+};
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
 use crate::device_control::{self, Origin};
@@ -266,6 +268,11 @@ pub trait ImuSensor {
     fn has_pending_data(&self) -> bool {
         false
     }
+
+    /// How much later motion shows in the samples than their timestamps say, in microseconds.
+    fn latency_us(&self) -> u32 {
+        0
+    }
 }
 
 #[expect(
@@ -415,9 +422,11 @@ where
         ctx.usb_configured,
     );
 
+    let motion_clock = MotionClock::default();
     let imu_task = imu_loop(
         &mut ctx.imu,
         &mut ctx.imu_int,
+        &motion_clock,
         REPORTS.sender(),
         &stream_infos,
     );
@@ -425,6 +434,7 @@ where
     let obj_task = obj_loop(
         ctx.pag,
         &mut ctx.pag_int,
+        &motion_clock,
         REPORTS.sender(),
         &stream_infos,
         image_requests.receiver(),
@@ -1034,7 +1044,7 @@ async fn report_loop<const N: usize>(
                 if !device_control::is_negotiated(Origin::UsbBulk { generation }) {
                     continue;
                 }
-                let merge = matches!(&pkt, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_));
+                let merge = matches!(&pkt, UnitMsg::ImuBatch(_));
                 held_report = write_usb(
                     pkt,
                     || merge.then(|| reports.try_receive().ok()).flatten(),
@@ -1110,15 +1120,16 @@ async fn write_usb(
     unsent
 }
 
-/// Streams accel/gyro reports and raises impact reports when acceleration crosses the threshold.
+/// Streams every IMU sample and raises impact reports when acceleration crosses the threshold.
 async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
     imu: &mut I,
     imu_int: &mut II,
+    motion_clock: &MotionClock,
     pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
 ) {
     let mut last_impact_ts_micros: Option<u32> = None;
-    let mut integrator = odyssey_cv::imu::Integrator::default();
+    let mut batcher = odyssey_protocol::ImuBatcher::default();
 
     loop {
         if !imu.has_pending_data() {
@@ -1129,7 +1140,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
             Ok(data) => data,
             Err(e) => {
                 defmt::error!("[object_mode] IMU read failed: {:?}", e);
-                integrator = odyssey_cv::imu::Integrator::default();
+                batcher = odyssey_protocol::ImuBatcher::default();
                 continue;
             }
         };
@@ -1137,20 +1148,16 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         let accel = Vector3::from(imu_data.accel);
         let gyro = Vector3::from(imu_data.gyro);
         let ts_micros = imu_data.timestamp_micros;
+        // Frames get the timestamp of the samples that show the same moment.
+        let read_at = Instant::now().as_micros() as u32;
+        motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
         let report_hz = crate::settings::with_settings(|s| s.general.imu_config.report_hz);
-        if let Some(motion) = integrator.push(ts_micros, accel, gyro, report_hz)
+        if let Some(batch) = batcher.push(ts_micros, accel, gyro, report_hz)
             && stream_infos.imu.enabled()
+            && pkt_snd.try_send(UnitMsg::ImuBatch(batch)).is_err()
         {
-            let msg = UnitMsg::ImuReport(odyssey_protocol::ImuReport {
-                timestamp: ts_micros,
-                duration_us: motion.duration_us,
-                accel: motion.accel,
-                gyro: motion.gyro,
-            });
-            if pkt_snd.try_send(msg).is_err() {
-                defmt::warn!("[object_mode] IMU channel full, dropping packet");
-            }
+            defmt::warn!("[object_mode] IMU channel full, dropping packet");
         }
 
         // The threshold is in m/s². Impacts closer together than suppress_ms are dropped.
@@ -1190,6 +1197,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
 async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     pag_int: &mut PI,
+    motion_clock: &MotionClock,
     pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
     image_requests: Receiver<'_, ImageRequest, 2>,
@@ -1232,6 +1240,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
             Either::First(request) => Some(request),
             Either::Second(_) => None,
         };
+        let ready_at = Instant::now().as_micros() as u32;
         if let Some(request) = request {
             if !request.belongs_to(usb_configured.generation()) || !usb_device::is_active() {
                 continue;
@@ -1365,7 +1374,10 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                 let mut spots = [NO_SPOT; 16];
                 let count = usize::from(count).min(spots.len());
                 // Entries past `count` still hold objects of earlier frames.
-                send_markers(pkt_snd, stream_infos, &objs[..count]);
+                let exposure_us = u32::from(exposure.setting().exposure) * 100;
+                let taken_at = ready_at.wrapping_sub(OBJECT_READY_DELAY_US + exposure_us / 2);
+                let timestamp = motion_clock.at(taken_at).unwrap_or(taken_at);
+                send_markers(pkt_snd, stream_infos, timestamp, &objs[..count]);
                 for (spot, obj) in spots.iter_mut().zip(&objs[..count]) {
                     *spot = Spot {
                         x: obj.x(),
@@ -1436,6 +1448,14 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
         }
     }
 }
+
+/// From the end of a frame's exposure to the interrupt that reports its objects, in microseconds.
+///
+/// TODO: Measure this on a Lite1. The datasheets only bound it, and this is the middle. It takes
+/// at least 2.7 ms, because the sensor hands its 320x240 bytes to the PAG7665QN over 4 bits at
+/// 56.5 MHz. It takes at most a frame interval, 5.6 ms at 180 fps, going by the PAG7665QN
+/// firmware datasheet, figure 20.
+const OBJECT_READY_DELAY_US: u32 = 4_100;
 
 /// How often the tracking loop logs its spot summary; every frame would flood RTT at 180 fps.
 const SPOT_SUMMARY_MS: u32 = 500;
@@ -1540,6 +1560,7 @@ async fn restore_image_settings<P: PagSensor>(
 fn send_markers<const N: usize>(
     reports: Sender<'_, UnitMsg, N>,
     streams: &StreamInfos,
+    timestamp: u32,
     objs: &[pag7665qn::types::Object],
 ) {
     if streams.marker.enabled() {
@@ -1547,7 +1568,7 @@ fn send_markers<const N: usize>(
         for (point, obj) in points.iter_mut().zip(objs) {
             *point = nalgebra::Point2::new(obj.x(), obj.y());
         }
-        let report = odyssey_protocol::MarkersReport { points };
+        let report = odyssey_protocol::MarkersReport { timestamp, points };
         let _ = reports.try_send(report.into());
     }
 }

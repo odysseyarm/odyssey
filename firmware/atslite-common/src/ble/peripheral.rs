@@ -6,6 +6,8 @@
 //! functions at the end of this module.
 
 use backon::{ConstantBuilder, EmbassySleeper, Retryable};
+use bt_hci::cmd::le::{LeReadLocalSupportedFeatures, LeSetDataLength};
+use bt_hci::controller::ControllerCmdSync;
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either3, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -28,9 +30,13 @@ const HOST_BONDS_MAX: usize = 2 * odyssey_protocol::control::MAX_BONDS;
 const L2CAP_PSM_CTRL: u16 = 0x0080;
 const L2CAP_PSM_DATA: u16 = 0x0081;
 
-/// Largest PDU payload on the data channel: a 251-byte link-layer payload less the four-byte
-/// L2CAP header.
-const DATA_MPS: u16 = 251 - 4;
+/// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
+const LINK_PAYLOAD: u16 = 251;
+const LINK_PAYLOAD_MICROS: u16 = 2_120;
+
+/// Largest PDU payload on either channel: a whole link-layer payload less the four-byte L2CAP
+/// header.
+const L2CAP_MPS: u16 = LINK_PAYLOAD - 4;
 
 #[gatt_server]
 struct Server {}
@@ -44,8 +50,10 @@ pub async fn run<C>(
     prod_prefix: &'static [u8],
 ) where
     C: Controller
-        + bt_hci::controller::ControllerCmdSync<super::netcore::ReadNetCoreVersion>
-        + bt_hci::controller::ControllerCmdSync<super::netcore::ReadNetCoreRelease>,
+        + ControllerCmdSync<super::netcore::ReadNetCoreVersion>
+        + ControllerCmdSync<super::netcore::ReadNetCoreRelease>
+        + ControllerCmdSync<LeSetDataLength>
+        + ControllerCmdSync<LeReadLocalSupportedFeatures>,
 {
     defmt::info!("[adv] advertising task starting");
     // A name set earlier through set_device_name_initial() wins over `device_name`.
@@ -275,6 +283,17 @@ async fn gatt_events_task(
                     }
                 }
             }
+            GattConnectionEvent::DataLengthUpdated {
+                max_tx_octets,
+                max_rx_octets,
+                ..
+            } => {
+                defmt::info!(
+                    "[peripheral] packets of tx={} rx={} bytes",
+                    max_tx_octets,
+                    max_rx_octets
+                );
+            }
             GattConnectionEvent::PairingFailed(err) => {
                 defmt::warn!("[peripheral] Pairing failed: {:?}", err);
             }
@@ -452,27 +471,29 @@ async fn accept_l2cap<'a, C: Controller, P: PacketPool>(
     }
 }
 
-async fn custom_task<'a, C: Controller, P: PacketPool>(
+async fn custom_task<'a, C, P: PacketPool>(
     _server: &Server<'_>,
     conn: &GattConnection<'_, '_, P>,
     stack: &'a Stack<'_, C, P>,
-) {
+) where
+    C: Controller
+        + ControllerCmdSync<LeSetDataLength>
+        + ControllerCmdSync<LeReadLocalSupportedFeatures>,
+{
     defmt::info!("[custom_task] started");
-
-    const L2CAP_MTU_CTRL: u16 = 251;
 
     // The central sizes its SDUs to this MTU, so it never sends a transfer the unit would
     // close the link over.
     let l2cap_control_config = L2capChannelConfig {
         mtu: Some(BLE_SDU as u16),
-        mps: Some(L2CAP_MTU_CTRL - 4),
+        mps: Some(L2CAP_MPS),
         flow_policy: CreditFlowPolicy::Every(4),
         initial_credits: Some(16),
     };
 
     let l2cap_data_config = L2capChannelConfig {
         mtu: Some(BLE_SDU as u16),
-        mps: Some(DATA_MPS),
+        mps: Some(L2CAP_MPS),
         flow_policy: CreditFlowPolicy::Every(4),
         initial_credits: Some(16),
     };
@@ -521,6 +542,18 @@ async fn custom_task<'a, C: Controller, P: PacketPool>(
         return;
     }
     CONNECTED_PEER.lock(|connected| connected.set(Some(peer)));
+
+    // Each side asks for its own direction. Without it, a link carries 27 bytes a packet.
+    if let Err(e) = conn
+        .raw()
+        .update_data_length(stack, LINK_PAYLOAD, LINK_PAYLOAD_MICROS)
+        .await
+    {
+        defmt::warn!(
+            "[custom_task] long packets refused: {:?}",
+            defmt::Debug2Format(&e)
+        );
+    }
 
     // The pumps run whatever transport carries reports. While USB does, object mode queues only
     // replies to requests that came over BLE, and the link otherwise idles until USB goes away.

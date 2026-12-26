@@ -14,7 +14,7 @@ use a shared OTA protocol that can run without a compatible control version.
 | Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
 | Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries exactly one length-prefixed message. A compact IMU batch counts as one message. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
-| Version | Protocol 0.8.1 uses the `v1` wire family. |
+| Version | Protocol 0.9.0 uses the `v1` wire family. |
 
 The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
 
@@ -47,7 +47,9 @@ channels of each link.
 
 The first seven report tags are `MarkersReport`, `SparseMarkersReport`, `ImuReport`,
 `ImuBatch`, `ImpactReport`, `BatteryReport`, and `LegacyCombinedMarkersReport`,
-in that order.
+in that order. Trackers send motion as `ImuBatch`, which
+[Motion samples](report-streaming.md#motion-samples) describes. `ImuReport` stays
+for recordings from before that.
 
 An ATS Lite1 sends `SpotsReport` (tag 7) only when the host enables
 `Stream::Spots` (stream 4). The report carries the exposure, gain, and up to
@@ -543,8 +545,12 @@ continue without that operation.
 
 The schema hash does not encode the capacity of a bounded sequence. Sending
 more entries than a released receiver can store is an incompatible change even
-if the key or report hash stays the same. This includes the eight-report wire
-limit of `ImuBatch`.
+if the key or report hash stays the same. This includes the twelve-sample wire
+limit of `ImuBatch`, and `MAX_DEVICES`, the number of trackers a dongle holds.
+
+The schema hash also does not encode the scale of a fixed-point value. The
+fields of `ImuSample` name their unit, and a field name is part of the schema.
+To change a step size, change the compatibility family.
 
 Put data that decides whether a device gets an update in `Hello`. The
 `ReadProp` key hashes the whole `Prop` enum, so a device from another

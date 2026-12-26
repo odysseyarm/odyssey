@@ -6,6 +6,7 @@
 //! register SPI for good. A stop or disconnect then ends reception, and only a reboot or power
 //! cycle restores tracking.
 //!
+use core::cell::Cell;
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -32,11 +33,11 @@ use crate::odyssey_protocol::v1::{
     ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request,
     Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
-use crate::odyssey_protocol::{self, BatteryReport, ReadRegisterResponse};
+use crate::odyssey_protocol::{self, BatteryReport, ImuBatcher, ReadRegisterResponse};
 use crate::platform::{
-    Imu, ImuInterrupt, ImuReporter, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
+    Imu, ImuInterrupt, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
 };
-use crate::settings::{PajsSettings, Settings};
+use crate::settings::{PajsSettings, Settings, paj_exposure_us};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
 
 mod transport;
@@ -110,6 +111,7 @@ pub async fn object_mode<'a, P: Platform>(
         ble_negotiated: None,
     };
 
+    let near_exposure_us = Cell::new(None);
     let a = usb_rcv_loop::<P>(
         near,
         wide,
@@ -120,7 +122,7 @@ pub async fn object_mode<'a, P: Platform>(
         &mut control,
         &ctx.l2cap_channels,
         &impact_settings,
-        P::round_report_hz,
+        &near_exposure_us,
     );
     let b = usb_snd_loop(
         &mut ctx.usb_snd,
@@ -130,14 +132,24 @@ pub async fn object_mode<'a, P: Platform>(
         &ctx.l2cap_channels,
         ctx.data_mode,
     );
+    let motion_clock = odyssey_protocol::MotionClock::default();
     let c = imu_loop::<P>(
         &mut ctx.imu,
         &mut ctx.imu_int,
+        &motion_clock,
         pkt_channel.sender(),
         &stream_infos,
         &impact_settings,
     );
-    let d = obj_loop(near, wide, ctx.fod, pkt_channel.sender(), &stream_infos);
+    let d = obj_loop(
+        near,
+        wide,
+        ctx.fod,
+        &motion_clock,
+        &near_exposure_us,
+        pkt_channel.sender(),
+        &stream_infos,
+    );
     let e = battery_loop(
         pkt_channel.sender(),
         &stream_infos,
@@ -183,7 +195,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     control: &mut Control,
     l2cap_channels: &P::L2capChannels,
     impact_settings: &ImpactSettings,
-    round_report_hz: fn(u16) -> u16,
+    near_exposure_us: &Cell<Option<u32>>,
 ) -> Result<ImageStart, Paj7025Error<DeviceError<Error, Infallible>>> {
     // A cancelled USB read loses the packets the driver already copied, so the reader runs for
     // the whole loop and hands requests over through `inbox`, with the connection they arrived in.
@@ -267,6 +279,8 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                     .bank_1_sync_updated_flag()
                                     .write_async(|x| x.set_value(1))
                                     .await?;
+                                // The register may have been the exposure.
+                                near_exposure_us.set(None);
                                 Ok(Response::Ok)
                             }
                             Request::ReadRegister(register) => {
@@ -324,12 +338,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                 };
                                 Ok(Response::Ok)
                             }
-                            Request::WriteConfig(mut value) => {
-                                // Round the report rate to the nearest rate this platform's
-                                // sensor supports.
-                                if let ConfigValue::Imu(imu) = &mut value {
-                                    imu.report_hz = round_report_hz(imu.report_hz);
-                                }
+                            Request::WriteConfig(value) => {
                                 control.settings.general.set_general_config(&value);
                                 // imu_loop reads the impact settings through atomics.
                                 match value {
@@ -433,7 +442,7 @@ async fn usb_snd_loop<L: L2capChannels>(
             };
             match transport::queued_transport(&msg, data_mode(), usb::is_active()) {
                 Some(TransportMode::Usb) => {
-                    let merge = matches!(&msg, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_));
+                    let merge = matches!(&msg, UnitMsg::ImuBatch(_));
                     let queued = || merge.then(|| reports.try_receive().ok()).flatten();
                     let (used, unsent) =
                         match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
@@ -505,6 +514,7 @@ async fn battery_loop(
 async fn imu_loop<P: Platform>(
     imu: &mut P::Imu,
     imu_int: &mut P::ImuInterrupt,
+    motion_clock: &odyssey_protocol::MotionClock,
     pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
     impact_settings: &ImpactSettings,
@@ -514,7 +524,7 @@ async fn imu_loop<P: Platform>(
 
     // Last impact time, for the suppression window.
     let mut last_impact_ts_micros: Option<u32> = None;
-    let mut reporter = P::ImuReporter::default();
+    let mut batcher = ImuBatcher::default();
 
     loop {
         if !imu.has_pending_data() {
@@ -525,7 +535,7 @@ async fn imu_loop<P: Platform>(
             Ok(data) => data,
             Err(_error) => {
                 defmt::error!("Failed to read IMU data");
-                reporter = P::ImuReporter::default();
+                batcher = ImuBatcher::default();
                 continue;
             }
         };
@@ -533,6 +543,8 @@ async fn imu_loop<P: Platform>(
         let acc = imu_data.accel;
         let gyr = imu_data.gyro;
         let ts_micros = imu_data.timestamp_micros;
+        let read_at = embassy_time::Instant::now().as_micros() as u32;
+        motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
         let acc_transformed = P::transform_accel(acc);
         let gyr_transformed = P::transform_gyro(gyr);
@@ -547,11 +559,10 @@ async fn imu_loop<P: Platform>(
         let gz = (gyr_transformed[2] as f32 / P::GYRO_LSB_PER_DPS) * DEG_TO_RAD;
 
         let gyro = Vector3::new(gx, gy, gz);
-        if let Some(report) =
-            reporter.push(ts_micros, accel, gyro, crate::settings::imu_report_hz())
+        if let Some(batch) = batcher.push(ts_micros, accel, gyro, crate::settings::imu_report_hz())
             && stream_infos.imu.enabled()
         {
-            if pkt_snd.try_send(UnitMsg::ImuReport(report)).is_err() {
+            if pkt_snd.try_send(UnitMsg::ImuBatch(batch)).is_err() {
                 defmt::warn!("Failed to send IMU data due to full channel");
             }
         }
@@ -589,6 +600,9 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
     r2: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     mut trigger: FodTrigger<'_, T>,
+    motion_clock: &odyssey_protocol::MotionClock,
+    // Read from the sensor when it is `None`.
+    near_exposure_us: &Cell<Option<u32>>,
     pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
 ) -> Result<Infallible, Paj7025Error<DeviceError<Error, Infallible>>> {
@@ -597,7 +611,15 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
 
     loop {
         if stream_infos.marker.enabled() {
-            trigger.wait_tick().await;
+            let exposure_us = if let Some(exposure_us) = near_exposure_us.get() {
+                exposure_us
+            } else {
+                let exposure_us = paj_exposure_us(&mut *r2.lock().await).await?;
+                near_exposure_us.set(Some(exposure_us));
+                exposure_us
+            };
+            let exposed_at = trigger.wait_frame().await.as_micros() as u32;
+            let taken_at = exposed_at.wrapping_add(exposure_us / 2);
 
             let mut objs = [[paj7025::types::ObjectFormat1::DEFAULT; 16]; 2];
 
@@ -610,6 +632,7 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
 
             let msg = UnitMsg::LegacyCombinedMarkersReport(
                 odyssey_protocol::legacy::CombinedMarkersReport {
+                    timestamp: motion_clock.at(taken_at).unwrap_or(taken_at),
                     nf_points: objs[0].map(|o| {
                         if o.cx().value() == 4095 && o.cy().value() == 4095 {
                             nalgebra::Point2::origin()

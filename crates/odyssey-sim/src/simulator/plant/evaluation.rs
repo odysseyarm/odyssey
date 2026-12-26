@@ -424,7 +424,7 @@ fn an_ideal_sensor_reports_the_projected_markers_exactly() {
             .unwrap();
         assert_eq!(spot.px, marker.px);
     }
-    assert_eq!(frame.report(), world.markers(&pose, &camera, GRID));
+    assert_eq!(frame.report(0), world.markers(0, &pose, &camera, GRID));
 }
 
 #[test]

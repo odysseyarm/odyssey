@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::context::{DeviceTaskContext, ScreenCalibrationList};
-use super::sensor_streams::DeviceStreamEvent;
+use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
 
 pub mod marker_noise;
@@ -115,9 +115,16 @@ pub enum Input {
     // Stored traces, and the captures hashed against them, carry this tag.
     #[serde(rename = "poc")]
     Markers {
+        /// Middle of the exposure on the clock of `Imu::timestamp`. Without it, the frame counts as
+        /// taken at the latest motion.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timestamp: Option<u32>,
         points: [[u16; 2]; 16],
     },
     Combined {
+        /// As in `Markers`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timestamp: Option<u32>,
         nf_points: [[u16; 2]; 16],
         wf_points: [[u16; 2]; 16],
     },
@@ -610,20 +617,25 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
                 duration_us,
                 accel,
                 gyro,
-            } => Some(DeviceStreamEvent::Imu(ImuReport {
+            } => Some(DeviceStreamEvent::Imu(Motion::from(ImuReport {
                 timestamp: *timestamp,
                 duration_us: *duration_us,
                 accel: Vector3::from(*accel),
                 gyro: Vector3::from(*gyro),
-            })),
-            Input::Markers { points } => Some(DeviceStreamEvent::Markers(MarkersReport {
-                points: points.map(Point2::from),
-            })),
+            }))),
+            Input::Markers { timestamp, points } => {
+                Some(DeviceStreamEvent::Markers(MarkersReport {
+                    timestamp: timestamp.unwrap_or(tracker.timeline.timestamp()),
+                    points: points.map(Point2::from),
+                }))
+            }
             Input::Combined {
+                timestamp,
                 nf_points,
                 wf_points,
             } => Some(DeviceStreamEvent::LegacyCombinedMarkers(
                 CombinedMarkersReport {
+                    timestamp: timestamp.unwrap_or(tracker.timeline.timestamp()),
                     nf_points: nf_points.map(Point2::from),
                     wf_points: wf_points.map(Point2::from),
                 },

@@ -33,6 +33,9 @@ pub enum Mode {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CombinedMarkersReport {
+    /// The middle of the near-field exposure, on the clock of
+    /// [`ImuReport::timestamp`](crate::ImuReport::timestamp). Both exposures start together.
+    pub timestamp: u32,
     #[postcard_type = "[[u16; 2]; 16]"]
     pub nf_points: [Point2<u16>; 16],
     #[postcard_type = "[[u16; 2]; 16]"]
@@ -42,6 +45,7 @@ pub struct CombinedMarkersReport {
 impl From<MarkersReport> for CombinedMarkersReport {
     fn from(t: MarkersReport) -> Self {
         Self {
+            timestamp: t.timestamp,
             nf_points: t.points,
             wf_points: Default::default(),
         }

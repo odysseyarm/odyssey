@@ -63,6 +63,7 @@ fn capture_with_markers(
     });
     let mut frames = tracker.subscribe_aims();
     tracker.observe_with(
+        0,
         &report,
         &[],
         MarkersReport::UNITS_PER_PX,
@@ -122,7 +123,7 @@ fn observations_at(
             markers,
         ));
     }
-    assert!(!tracker.foveated.init());
+    assert!(!tracker.timeline.now().init());
     samples
 }
 
@@ -300,17 +301,17 @@ fn final_manual_fit_is_unusable_above_100_mm_of_aim_error() {
 fn manual_zero_from_client_pose_rotates_the_sight_origin_with_the_tracker() {
     let mut screens = ScreenCalibrationList::new();
     screens.push((0, display()));
-    let mut tracker = DeviceTracker::new(None);
+    let mut filter = FoveatedAimpointState::new();
     let target = Point2::new(0.7, 0.4);
     let zero = sight().cast::<f32>();
     for roll in [-0.55, 0.0, 0.55] {
         let orientation = UnitQuaternion::from_euler_angles(0.15, -0.1, roll);
         let position = screens[0].1.point_at_uv(target).unwrap()
             - orientation * (zero * Point3::new(0., 0., 2.5)).coords;
-        tracker.foveated.filter.orientation = orientation;
-        tracker.foveated.filter.position = position;
+        filter.filter.orientation = orientation;
+        filter.filter.position = position;
         let (rotation, translation, aim) =
-            ats_helpers::get_raycast_aimpoint(&tracker.foveated, &screens[0].1, Some(zero));
+            ats_helpers::get_raycast_aimpoint(&filter, &screens[0].1, Some(zero));
         assert!((aim.unwrap().0 - target).norm() < 1e-5);
         let pose = transform_pose_for_client(*rotation.matrix(), translation.vector);
         let aim_pose = sight_pose(*rotation.matrix(), translation.vector, Some(zero));
@@ -353,6 +354,7 @@ fn the_marker_view_reports_every_spot_as_a_fraction_of_the_image() {
         Point2::new(20480.0, 15360.0),
     ];
     tracker.observe_with(
+        0,
         &report,
         &[],
         MarkersReport::UNITS_PER_PX,

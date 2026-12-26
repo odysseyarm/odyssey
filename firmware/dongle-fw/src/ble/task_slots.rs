@@ -18,13 +18,6 @@ use super::central::Uuid;
 #[derive(Clone, Copy)]
 pub(crate) struct TaskSlot(usize);
 
-pub(crate) enum ClaimError {
-    /// A task for this address is still alive, possibly finishing a stop.
-    Running,
-    /// Every slot is held by another address.
-    Full,
-}
-
 static SLOTS: BlockingMutex<CriticalSectionRawMutex, RefCell<[Option<Uuid>; MAX_DEVICES]>> =
     BlockingMutex::new(RefCell::new([None; MAX_DEVICES]));
 static STOP: [Signal<CriticalSectionRawMutex, ()>; MAX_DEVICES] =
@@ -34,23 +27,18 @@ static RELEASED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Reserves a slot for a new task serving `addr` and clears any stop request
 /// left in it.
 ///
-/// # Errors
-///
-/// Returns [`ClaimError::Running`] while an earlier task for `addr` has not released
-/// its slot, or [`ClaimError::Full`] when no slot is free.
-pub(crate) fn claim(addr: Uuid) -> Result<TaskSlot, ClaimError> {
+/// Returns `None` while an earlier task for `addr` is alive, possibly finishing a stop, or while
+/// tasks for other addresses hold every slot.
+pub(crate) fn claim(addr: Uuid) -> Option<TaskSlot> {
     SLOTS.lock(|slots| {
         let mut slots = slots.borrow_mut();
         if slots.contains(&Some(addr)) {
-            return Err(ClaimError::Running);
+            return None;
         }
-        let index = slots
-            .iter()
-            .position(Option::is_none)
-            .ok_or(ClaimError::Full)?;
+        let index = slots.iter().position(Option::is_none)?;
         slots[index] = Some(addr);
         STOP[index].reset();
-        Ok(TaskSlot(index))
+        Some(TaskSlot(index))
     })
 }
 

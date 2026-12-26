@@ -55,7 +55,8 @@ impl TrackingHistory {
     /// history is empty. Timestamps are compared modulo 2³², because the device clock wraps
     /// about every 71 minutes.
     ///
-    /// If two events are equally near, returns the older one.
+    /// If two events are equally near, returns the older one. Of events with the same timestamp, it
+    /// returns the last one, which a later camera frame has corrected.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub fn get_closest(&self, timestamp: u32) -> Option<TrackingEvent> {
@@ -74,7 +75,9 @@ impl TrackingHistory {
             // The device clock wraps, so the nearest event can be on the other side of zero.
             let ahead = event.timestamp.wrapping_sub(timestamp);
             let diff = ahead.min(ahead.wrapping_neg());
-            if best.is_none() || diff < best_diff {
+            let replaces =
+                best.is_none_or(|best| diff < best_diff || event.timestamp == best.timestamp);
+            if replaces {
                 best_diff = diff;
                 best = Some(*event);
             }
@@ -104,6 +107,18 @@ mod tests {
             distance: 0.0,
             screen_id: 0,
         }
+    }
+
+    #[test]
+    fn the_last_event_of_a_timestamp_counts() {
+        let mut history = TrackingHistory::new(4);
+        for (timestamp, screen_id) in [(10, 0), (20, 1), (20, 2), (30, 3)] {
+            history.push(TrackingEvent {
+                screen_id,
+                ..event_at(timestamp)
+            });
+        }
+        assert_eq!(history.get_closest(19).map(|e| e.screen_id), Some(2));
     }
 
     #[test]

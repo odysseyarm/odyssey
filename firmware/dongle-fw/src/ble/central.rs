@@ -20,8 +20,7 @@ use static_cell::StaticCell;
 use trouble_host::Stack;
 
 use crate::DEVICE_LIST_SUBSCRIBED;
-use crate::ble::Transfer;
-use crate::ble::task_slots::{self, ClaimError};
+use crate::ble::{Transfer, task_slots};
 use crate::storage::Settings;
 
 // Counters read when diagnosing link drops and host backpressure.
@@ -50,6 +49,23 @@ pub(crate) fn update_device_name(addr: [u8; 6], name: Name) {
 
 // Wakes the central loop early, when a bond or the pairing changes what it connects to.
 pub(crate) static RESTART_CENTRAL: Signal<ThreadModeRawMutex, ()> = Signal::new();
+
+/// How often the dongle and its tracker talk, in microseconds.
+pub(crate) const TRACKER_INTERVAL: u64 = 7_500;
+
+/// How often the dongle and an accessory talk, in microseconds. A multiple of
+/// [`TRACKER_INTERVAL`], so their turns keep their distance instead of drifting into each other.
+pub(crate) const ACCESSORY_INTERVAL: u64 = 30_000;
+
+/// The time that each connection gets for certain when it is due, in microseconds.
+pub(crate) const TURN: u32 = 2_500;
+
+// The longest packet takes 1,064 us on the 2M PHY, and 150 us pass after each one. A turn has room
+// for one from each side.
+const _: () = assert!(TURN >= 2 * (1_064 + 150));
+// The tracker and two accessories fit in one interval of the tracker.
+const _: () = assert!(3 * TURN as u64 <= TRACKER_INTERVAL);
+const _: () = assert!(ACCESSORY_INTERVAL.is_multiple_of(TRACKER_INTERVAL));
 
 /// Shared by the background scan and every task that connects.
 pub(crate) static RADIO: Radio<ThreadModeRawMutex> = Radio::new();
@@ -255,7 +271,7 @@ impl ActiveConnections {
 
 pub(crate) static ACTIVE_CONNECTIONS: StaticCell<ActiveConnections> = StaticCell::new();
 
-/// Spawns one connection task per bonded tracker, and one for a tracker being paired.
+/// Runs the connection task of the paired tracker, or of the one being paired.
 pub(crate) struct BleManager {
     device_packets: &'static crate::ble::DevicePacketChannel,
     device_queues: &'static DeviceQueues,
@@ -285,29 +301,23 @@ impl BleManager {
         }
     }
 
-    /// Every 2 s, or on [`RESTART_CENTRAL`], works out which trackers to
-    /// connect to, stops the task of every other address, and spawns a task for
-    /// each target whose previous task, if any, has exited.
+    /// Every 2 s, or on [`RESTART_CENTRAL`], works out which tracker to connect
+    /// to, stops the task of any other one, and spawns a task for the target
+    /// once the task before it has exited.
     pub(crate) async fn run(&mut self) -> ! {
         let mut ready = false;
         info!("Starting BLE central manager");
 
         loop {
-            let mut targets = self.settings.bonded_addresses().await;
-            crate::pairing::add_target(&mut targets).await;
-            NAMES.lock(|names| names.borrow_mut().retain(&targets));
-            task_slots::stop_untargeted(&targets);
+            let target = crate::pairing::target(self.settings.bonded_address().await);
+            NAMES.lock(|names| names.borrow_mut().retain(target.as_slice()));
+            task_slots::stop_untargeted(target.as_slice());
 
-            for addr in targets.iter() {
-                let slot = match task_slots::claim(*addr) {
-                    Ok(slot) => slot,
-                    Err(ClaimError::Running) => continue,
-                    Err(ClaimError::Full) => {
-                        error!("No free device task slot for {:02x}", *addr);
-                        continue;
-                    }
-                };
-                info!("Spawning device task for {:02x}", *addr);
+            // A task that stops signals RESTART_CENTRAL once its slot is free.
+            if let Some(addr) = target
+                && let Some(slot) = task_slots::claim(addr)
+            {
+                info!("Spawning device task for {:02x}", addr);
                 match crate::ble::device_task::device_connection_task(
                     self.stack,
                     self.device_packets,
@@ -315,15 +325,15 @@ impl BleManager {
                     self.device_queues,
                     self.settings,
                     slot,
-                    trouble_host::prelude::BdAddr::new(*addr),
+                    trouble_host::prelude::BdAddr::new(addr),
                 ) {
                     Ok(token) => {
                         self.spawner.spawn(token);
-                        info!("Device task spawned for {:02x}", *addr);
+                        info!("Device task spawned for {:02x}", addr);
                     }
                     Err(_) => {
                         task_slots::release(slot);
-                        error!("Failed to spawn device task for {:02x} (pool full)", *addr);
+                        error!("Failed to spawn device task for {:02x} (pool full)", addr);
                     }
                 }
             }

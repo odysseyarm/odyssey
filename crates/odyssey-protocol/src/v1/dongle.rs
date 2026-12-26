@@ -9,10 +9,11 @@ use super::{
 };
 use crate::{DeviceName, List, accessory};
 
-/// Maximum number of trackers a dongle holds at once.
+/// Maximum number of trackers a dongle holds at once. One tracker's reports can take most of what
+/// the radio carries, and accessories share the rest.
 ///
 /// Since: Unreleased.
-pub const MAX_DEVICES: usize = 3;
+pub const MAX_DEVICES: usize = 1;
 
 /// Which of a unit's two links a relayed transfer travels on.
 ///

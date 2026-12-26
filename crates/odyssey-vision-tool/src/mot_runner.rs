@@ -15,7 +15,7 @@ use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{Capabilities, UnitMsg};
 use odyssey_protocol::{ImuReport, MarkersReport, SpotsReport};
-use odyssey_usb::device::{GeneralSettings, MarkerReport, VmDevice};
+use odyssey_usb::device::{GeneralSettings, MarkerReport, MotionReport, VmDevice};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use parking_lot::Mutex;
 use tokio::sync::watch;
@@ -101,11 +101,12 @@ impl MotRunner {
 pub async fn run(runner: Arc<Mutex<MotRunner>>) -> Result<()> {
     let device = runner.lock().device.clone().context("no device selected")?;
     runner.lock().spots_report = None;
+    runner.lock().state.start_streams();
     let (hints, hint_rx) = watch::channel(None);
     let result = tokio::select! {
         result = markers_loop(&runner, &device, &hints) => result,
         result = hint_loop(hint_rx, &device) => result,
-        result = imu_stream(&runner, &device) => result,
+        result = imu_stream(&runner, &device, &hints) => result,
         result = impact_loop(&runner, &device) => result,
         result = spots_loop(&runner, &device) => result,
     };
@@ -136,10 +137,10 @@ async fn spots_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> 
 
 fn update_raycast(runner: &mut MotRunner) {
     let screen_calibrations = &runner.screen_calibrations;
-    let fv_state = &mut runner.state.fv_state;
+    let filter = runner.state.timeline.now();
     let offset = runner.state.fv_zero_offset;
     let (pose, aimpoint_and_d) =
-        odyssey_cv::helpers::raycast_update(screen_calibrations, fv_state, Some(offset));
+        odyssey_cv::helpers::raycast_update(screen_calibrations, filter, Some(offset));
     if let Some(pose) = pose {
         let flip_yz = Matrix3::from_diagonal(&Vector3::new(1., -1., -1.));
 
@@ -156,11 +157,22 @@ fn update_raycast(runner: &mut MotRunner) {
 
 /// One camera's detected points, after dropping empty slots, undistorting
 /// and normalizing them.
+#[derive(Debug)]
 struct ProcessedPoints {
     /// `(mot_id, pixel position)` of every point that was detected.
     tuples: ArrayVec<(u8, Point2<f32>), MAX_MARKERS>,
     normalized: ArrayVec<Point2<f32>, MAX_MARKERS>,
     markers: ArrayVec<Marker, MAX_MARKERS>,
+}
+
+/// One marker report.
+#[derive(Debug)]
+pub(crate) struct Frame {
+    /// The middle of the exposure, on the clock of the motion reports.
+    taken_at: u32,
+    legacy: bool,
+    near: ProcessedPoints,
+    wide: ProcessedPoints,
 }
 
 /// Applies the camera model to a camera's raw points.
@@ -233,7 +245,7 @@ fn matched_report_points(
     near_markers: &[odyssey_cv::foveated::Marker],
     raw_points: &[(u8, Point2<f32>)],
 ) -> ArrayVec<[u16; 2], MARKER_HINT_MAX> {
-    let filter = &runner.state.fv_state;
+    let filter = runner.state.timeline.at_frame();
     if !filter.init() {
         return ArrayVec::new();
     }
@@ -296,99 +308,123 @@ async fn markers_loop(
             .next()
             .await
             .context("markers stream ended")?;
-        let (legacy, nf_points, wf_points) = match report {
-            MarkerReport::Current(report) => (false, report.points, Default::default()),
-            MarkerReport::Legacy(report) => (true, report.nf_points, report.wf_points),
+        let (legacy, timestamp, nf_points, wf_points) = match report {
+            MarkerReport::Current(report) => {
+                (false, report.timestamp, report.points, Default::default())
+            }
+            MarkerReport::Legacy(report) => {
+                (true, report.timestamp, report.nf_points, report.wf_points)
+            }
         };
 
         let mut runner = runner.lock();
-
-        runner.state.legacy_markers = legacy;
-
-        let nf = process_points(&nf_points, &runner.general_config.camera_model_nf, None);
-        let wf = process_points(
-            &wf_points,
-            &runner.general_config.camera_model_wf,
-            Some(&runner.general_config.stereo_iso.cast()),
-        );
-
-        runner.state.nf_markers2 = nf.markers;
-        runner.state.wf_markers2 = wf.markers;
-
-        let gravity_vec = UnitVector3::new_unchecked(
-            runner
-                .state
-                .orientation
-                .inverse_transform_vector(&Vector3::z_axis())
-                .xzy(),
-        );
-
-        if runner.wfnf_realign {
-            realign_stereo_rotation(&mut runner, &wf.normalized, &nf.normalized, gravity_vec);
-        }
-
-        let nf_markers_cv = runner
-            .state
-            .nf_markers2
-            .iter()
-            .map(Marker::odyssey_cv_marker)
-            .collect::<ArrayVec<_, MAX_MARKERS>>();
-        let wf_markers_cv = runner
-            .state
-            .wf_markers2
-            .iter()
-            .map(Marker::odyssey_cv_marker)
-            .collect::<ArrayVec<_, MAX_MARKERS>>();
-        let screen_calibrations = runner.screen_calibrations.clone();
-        runner.state.fv_state.observe_markers(
-            &nf_markers_cv,
-            &wf_markers_cv,
-            gravity_vec.cast(),
-            &screen_calibrations,
-        );
-        let matched = if legacy {
-            ArrayVec::new()
-        } else {
-            matched_report_points(&runner, &nf_markers_cv, &nf.tuples)
-        };
-        let brightness = ats_helpers::get_screen_calibration(
-            &runner.screen_calibrations,
-            runner.state.fv_state.screen_id,
-        )
-        .map_or(0, |calibration| {
-            odyssey_protocol::marker_hint::brightness_units(
-                calibration.marker_brightness(&runner.state.fv_state.filter.position.coords),
-            )
-        });
-        let hint = (matched.len() >= MIN_HINT_POINTS)
-            .then(|| (Instant::now(), MarkerHint::new(&matched, brightness)));
-        hints.send_replace(hint);
-
-        update_raycast(&mut runner);
-
-        // Nothing matches WF markers into the `*_markers` / `wf_reproj` lists,
-        // so every point stays unmatched and those lists stay empty. The
-        // canvases still read them.
-        runner.state.nf_points = nf.tuples;
-        runner.state.wf_points = wf.tuples;
-        runner.state.nf_markers.clear();
-        runner.state.wf_markers.clear();
-        runner.state.wf_reproj.clear();
-
-        runner.state.push_aimpoint();
-
         if runner.record_packets {
             let report = if legacy {
                 UnitMsg::LegacyCombinedMarkersReport(CombinedMarkersReport {
+                    timestamp,
                     nf_points,
                     wf_points,
                 })
             } else {
-                UnitMsg::MarkersReport(MarkersReport { points: nf_points })
+                UnitMsg::MarkersReport(MarkersReport {
+                    timestamp,
+                    points: nf_points,
+                })
             };
             runner.push_recorded_packet(report)?;
         }
+
+        let frame = Frame {
+            taken_at: timestamp,
+            legacy,
+            near: process_points(&nf_points, &runner.general_config.camera_model_nf, None),
+            wide: process_points(
+                &wf_points,
+                &runner.general_config.camera_model_wf,
+                Some(&runner.general_config.stereo_iso.cast()),
+            ),
+        };
+        runner.state.waiting.push_back(frame);
+        observe_waiting(&mut runner, hints);
     }
+}
+
+/// Corrects the filter with the frames whose motion is known.
+fn observe_waiting(runner: &mut MotRunner, hints: &watch::Sender<MarkerHintState>) {
+    while let Some(taken_at) = runner.state.waiting.front().map(|frame| frame.taken_at)
+        && let Some(time) = runner.state.frame_time(taken_at)
+        && let Some(frame) = runner.state.waiting.pop_front()
+    {
+        hints.send_replace(observe_frame(runner, frame, time));
+    }
+}
+
+/// Corrects the filter with `frame` as taken at `time`. Returns the hint for the tracker.
+fn observe_frame(runner: &mut MotRunner, frame: Frame, time: u32) -> MarkerHintState {
+    let Frame {
+        legacy, near, wide, ..
+    } = frame;
+    let down = runner
+        .state
+        .orientation
+        .inverse_transform_vector(&Vector3::z_axis())
+        .xzy();
+    let gravity = runner
+        .state
+        .timeline
+        .gravity_at(time, UnitVector3::new_unchecked(down));
+    if runner.wfnf_realign {
+        realign_stereo_rotation(runner, &wide.normalized, &near.normalized, gravity);
+    }
+
+    let cv_markers = |markers: &[Marker]| {
+        markers
+            .iter()
+            .map(Marker::odyssey_cv_marker)
+            .collect::<ArrayVec<_, MAX_MARKERS>>()
+    };
+    let near_markers = cv_markers(&near.markers);
+    let observed = runner.state.timeline.observe_markers(
+        time,
+        &near_markers,
+        &cv_markers(&wide.markers),
+        gravity,
+        &runner.screen_calibrations,
+    );
+    let matched = if legacy || observed.is_none() {
+        ArrayVec::new()
+    } else {
+        matched_report_points(runner, &near_markers, &near.tuples)
+    };
+    let filter = runner.state.timeline.at_frame();
+    let brightness = ats_helpers::get_screen_calibration(
+        &runner.screen_calibrations,
+        filter.screen_id,
+    )
+    .map_or(0, |calibration| {
+        odyssey_protocol::marker_hint::brightness_units(
+            calibration.marker_brightness(&filter.filter.position.coords),
+        )
+    });
+
+    update_raycast(runner);
+
+    // Nothing matches WF markers into the `*_markers` / `wf_reproj` lists,
+    // so every point stays unmatched and those lists stay empty. The
+    // canvases still read them.
+    runner.state.legacy_markers = legacy;
+    runner.state.nf_markers2 = near.markers;
+    runner.state.wf_markers2 = wide.markers;
+    runner.state.nf_points = near.tuples;
+    runner.state.wf_points = wide.tuples;
+    runner.state.nf_markers.clear();
+    runner.state.wf_markers.clear();
+    runner.state.wf_reproj.clear();
+
+    runner.state.push_aimpoint();
+
+    (matched.len() >= MIN_HINT_POINTS)
+        .then(|| (Instant::now(), MarkerHint::new(&matched, brightness)))
 }
 
 fn create_point_tuples(points: &[Point2<u16>]) -> ArrayVec<(u8, Point2<f32>), MAX_MARKERS> {
@@ -400,47 +436,76 @@ fn create_point_tuples(points: &[Point2<u16>]) -> ArrayVec<(u8, Point2<f32>), MA
         .collect()
 }
 
-async fn imu_stream(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {
+/// The mean motion over `samples`, summed as the hub sums it. `None` if they cover no time.
+fn mean_of_samples(samples: &[ImuReport]) -> Option<ImuReport> {
+    let first = samples.first()?;
+    let start = first.timestamp.wrapping_sub(first.duration_us);
+    let mut interval = odyssey_cv::imu::Integrator::starting_at(start);
+    for sample in samples {
+        interval.push(sample.timestamp, sample.accel, sample.gyro);
+    }
+    let motion = interval.finish()?;
+    Some(ImuReport {
+        timestamp: samples.last()?.timestamp,
+        accel: motion.accel,
+        gyro: motion.gyro,
+        duration_us: motion.duration_us,
+    })
+}
+
+async fn imu_stream(
+    runner: &Mutex<MotRunner>,
+    device: &VmDevice,
+    hints: &watch::Sender<MarkerHintState>,
+) -> Result<()> {
     let mut imu_stream = device
-        .stream_imu()
+        .stream_motion()
         .await
         .context("failed to start IMU stream")?;
-    while let Some(raw) = imu_stream.next().await {
+    while let Some(motion) = imu_stream.next().await {
         let mut runner = runner.lock();
         // Keep the raw report: playback applies the saved calibration itself.
         if runner.record_packets {
-            runner.push_recorded_packet(UnitMsg::ImuReport(raw))?;
+            runner.push_recorded_packet(match motion.clone() {
+                MotionReport::Mean(report) => UnitMsg::ImuReport(report),
+                MotionReport::Samples(batch) => UnitMsg::ImuBatch(batch),
+            })?;
         }
-
-        // Bias and scale correction from the device's stored IMU config.
-        let imu = ImuReport {
-            accel: raw.corrected_accel(&runner.general_config.accel_config.into()),
-            gyro: raw.corrected_gyro(&runner.general_config.gyro_config.into()),
-            timestamp: raw.timestamp,
-            duration_us: raw.duration_us,
-        };
-        let period = Duration::from_micros(u64::from(imu.duration_us));
-
-        if period.is_zero() {
-            continue;
-        }
-        runner
-            .state
-            .fv_state
-            .predict(-imu.accel.xzy(), -imu.gyro.xzy(), period);
-        *runner.state.madgwick.sample_period_mut() = period.as_secs_f32();
-
-        let _ = runner
-            .state
-            .madgwick
-            .update_imu(&Vector3::from(imu.gyro), &Vector3::from(imu.accel));
-        runner.state.orientation = runner.state.madgwick.quat.to_rotation_matrix();
-
-        odyssey_cv::series_add!(imu_data, (-imu.accel.xzy().cast(), -imu.gyro.xzy().cast()));
-
-        update_raycast(&mut runner);
+        on_motion(&mut runner, motion.into_reports(), hints);
     }
     bail!("IMU stream ended")
+}
+
+/// Moves the filter through the `samples` of one motion report.
+fn on_motion(
+    runner: &mut MotRunner,
+    mut samples: Vec<ImuReport>,
+    hints: &watch::Sender<MarkerHintState>,
+) {
+    // Bias and scale correction from the device's stored IMU config.
+    let accel_config = runner.general_config.accel_config.into();
+    let gyro_config = runner.general_config.gyro_config.into();
+    for sample in &mut samples {
+        sample.accel = sample.corrected_accel(&accel_config);
+        sample.gyro = sample.corrected_gyro(&gyro_config);
+    }
+    let Some(mean) = mean_of_samples(&samples) else {
+        return;
+    };
+    let state = &mut runner.state;
+    state.predict(&mean, &samples);
+    let period = Duration::from_micros(u64::from(mean.duration_us));
+    *state.madgwick.sample_period_mut() = period.as_secs_f32();
+    let _ = state.madgwick.update_imu(&mean.gyro, &mean.accel);
+    state.orientation = state.madgwick.quat.to_rotation_matrix();
+
+    odyssey_cv::series_add!(
+        imu_data,
+        (-mean.accel.xzy().cast(), -mean.gyro.xzy().cast())
+    );
+
+    observe_waiting(runner, hints);
+    update_raycast(runner);
 }
 
 async fn impact_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {
@@ -490,12 +555,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn realigned_cameras_agree_on_the_markers() {
-        let (width, height) = (1.6, 0.9);
-        let screen = ScreenCalibration {
+    const WIDTH: f32 = 1.6;
+    const HEIGHT: f32 = 0.9;
+    const DISTANCE: f32 = 2.5;
+
+    fn screen() -> ScreenCalibration<f32> {
+        ScreenCalibration {
             rotation: UnitQuaternion::identity(),
-            homography: Matrix3::from_diagonal(&Vector3::new(1.0 / width, 1.0 / height, 1.0)),
+            homography: Matrix3::from_diagonal(&Vector3::new(1.0 / WIDTH, 1.0 / HEIGHT, 1.0)),
             object_points: [
                 (0.1, 1.0),
                 (0.1, 0.0),
@@ -504,20 +571,118 @@ mod tests {
                 (0.9, 1.0),
                 (0.5, 0.0),
             ]
-            .map(|(x, y)| Point3::new(x * width, y * height, 0.0)),
+            .map(|(x, y)| Point3::new(x * WIDTH, y * HEIGHT, 0.0)),
             marker_power: MarkerPower::default(),
             surface: None,
+        }
+    }
+
+    /// The markers as seen from in front of the middle of the screen.
+    fn rays() -> [Vector3<f32>; 6] {
+        let camera = Point3::new(WIDTH / 2.0, HEIGHT / 2.0, -DISTANCE);
+        screen().object_points.map(|p| p - camera)
+    }
+
+    fn project(v: Vector3<f32>) -> Point2<f32> {
+        Point2::from(v.xy() / v.z)
+    }
+
+    /// A hand that sweeps 10° to each side twice a second: up to 126 °/s.
+    fn yaw(micros: u32) -> f32 {
+        10_f32.to_radians() * (4.0 * std::f32::consts::PI * micros as f32 * 1e-6).sin()
+    }
+
+    fn swept_frame(micros: u32) -> Frame {
+        let turn = Rotation3::from_axis_angle(&Vector3::y_axis(), yaw(micros));
+        let normalized: ArrayVec<_, MAX_MARKERS> = rays()
+            .iter()
+            .map(|ray| project(turn.inverse() * ray))
+            .collect();
+        let points = |normalized: ArrayVec<Point2<f32>, MAX_MARKERS>| ProcessedPoints {
+            tuples: (0..).zip(normalized.iter().copied()).collect(),
+            markers: (0..)
+                .zip(&normalized)
+                .map(|(mot_id, &normalized)| Marker {
+                    mot_id,
+                    pattern_id: None,
+                    normalized,
+                })
+                .collect(),
+            normalized,
         };
-        let camera = Point3::new(width / 2.0, height / 2.0, -2.5);
-        let near = screen.object_points.map(|p| p - camera);
-        let project = |v: Vector3<f32>| Point2::from(v.xy() / v.z);
+        Frame {
+            taken_at: micros,
+            legacy: false,
+            near: points(normalized),
+            wide: points(ArrayVec::new()),
+        }
+    }
+
+    fn swept_motion(end: u32) -> Vec<ImuReport> {
+        (end - 10_000..end)
+            .step_by(1_000)
+            .map(|start| ImuReport {
+                timestamp: start + 1_000,
+                duration_us: 1_000,
+                accel: Vector3::z() * 9.81,
+                gyro: -Vector3::z() * ((yaw(start + 1_000) - yaw(start)) / 1e-3),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_aim_keeps_up_when_frames_arrive_before_or_after_their_motion() {
+        for late in [1_000, 12_000, 40_000] {
+            let mut runner = runner(screen());
+            let (hints, _) = watch::channel(None);
+            let mut worst = 0_f32;
+            for now in (1_000..1_400_000).step_by(1_000) {
+                if now > late && (now - late) % 6_000 == 0 {
+                    runner.state.waiting.push_back(swept_frame(now - late));
+                    observe_waiting(&mut runner, &hints);
+                }
+                if now % 10_000 == 0 {
+                    on_motion(&mut runner, swept_motion(now), &hints);
+                    if now > 500_000 {
+                        let hit = (runner.state.fv_aimpoint.x - 0.5) * WIDTH;
+                        worst = worst.max((hit - DISTANCE * yaw(now).tan()).abs());
+                    }
+                }
+            }
+            assert!(worst < 3e-3, "{worst} m with frames {late} us late");
+            assert!(hints.borrow().is_some());
+        }
+    }
+
+    #[test]
+    fn a_frame_waits_for_its_motion_but_not_for_lost_motion() {
+        let mut state = crate::MotState::default();
+        assert_eq!(state.frame_time(5_000), Some(0), "no motion to wait for");
+        let predict = |state: &mut crate::MotState, end| {
+            let samples = swept_motion(end);
+            state.predict(&mean_of_samples(&samples).unwrap(), &samples);
+        };
+        predict(&mut state, 20_000);
+        assert_eq!(state.frame_time(15_000), Some(15_000));
+        assert_eq!(state.frame_time(29_999), None, "its motion is on the way");
+        assert_eq!(state.frame_time(30_000), Some(20_000), "it is overdue");
+        // One lost report is bridged. The clock of a tracker that restarted is picked up.
+        predict(&mut state, 40_000);
+        assert_eq!(state.timeline.timestamp(), 40_000);
+        predict(&mut state, 10_000);
+        assert_eq!(state.timeline.timestamp(), 10_000);
+    }
+
+    #[test]
+    fn realigned_cameras_agree_on_the_markers() {
+        let near = rays();
 
         // The wide-field camera is mounted sideways and sits 2 degrees off its calibration.
         let stored = Rotation3::from_axis_angle(&Vector3::z_axis(), 90_f32.to_radians());
         let error = Rotation3::from_axis_angle(&Vector3::x_axis(), 2_f32.to_radians());
         let actual = error * stored;
 
-        let mut runner = runner(screen);
+        let mut runner = runner(screen());
         runner.general_config.stereo_iso.rotation = stored.into();
         // `process_points` hands over wide-field points turned by the stored rotation.
         let wide = near.map(|v| project(stored * (actual.inverse() * v)));

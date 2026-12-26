@@ -7,10 +7,13 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Changed
 
+- Trackers send every sample of their motion sensor to the app instead of 100 averages a second. ATS Lites take 1000 a second, and ATS VMs now take 800. The aim of an ATS VM trails less, because its sensor no longer smooths motion so much. It can also need a higher impact threshold. Trackers, dongles and marker boards need the firmware that comes with this version. Until you update one, Odyssey offers its update and nothing else.
+- The aim is steadier and trails less while you move a tracker, because Odyssey knows when each camera frame was taken. Every tracking event that apps get now carries the tracker's time. Before, those that followed a camera frame had the time 0.
+- A dongle works with one tracker and up to three accessories, so that everything the tracker sends fits. Pairing another tracker with a dongle replaces the one it has. To use several trackers at once, use a dongle for each.
 - Messages, such as warnings and errors, show as text with an icon instead of in a tinted box, so they no longer look like something to select. The **Experimental** labels lost their border for the same reason.
 - The sidebar has a new **Screens** page for calibrated screens, the trackers on them and their exposure. Setup is for choosing a display and tracker and checking your aim. Calibration history moved from Setup to Screens, and Setup still has a **Calibration history** button.
 - Pairing a tracker is part of Devices instead of a page of its own. **Pair tracker** opens the steps at the top of the page, with the buttons for each step beside it. The steps no longer tell you to press a button on the tracker, because its button only turns it on and off. The computers and dongles a tracker is paired with are in its **Advanced settings**.
-- Devices shows each dongle once, in one line with its paired trackers and accessories counted. A firmware update or a problem shows under that line, and the rest is in its **Details**. Before, they were spread over a firmware card, a connection card and the pairing page.
+- Devices shows each dongle once, in one line that says whether its tracker is connected and how many accessories are. A firmware update or a problem shows under that line, and the rest is in its **Details**. Before, they were spread over a firmware card, a connection card and the pairing page.
 - Devices lists trackers one per line with their screen, exposure, battery and connection. Trackers with a problem or a low battery come first. With more than five trackers you can search the list or show one screen. Select a tracker to open it beside the list, with its firmware update, its screen, its exposure, and its sight offset and shot delay. **Advanced settings** has the rest: camera and shot detection, the camera preview, how the tracker connects, and its pairings.
 - To change several trackers at once, tick them on Devices and choose a screen or where their exposure comes from. **Undo** puts each one back to what it had.
 - With more than five trackers, the lists in Setup and Zero tracker have a search, scroll in their own space and keep the chosen tracker at the top.
@@ -70,6 +73,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- Zero tracker uses the right aim for shot delays longer than about 0.7 seconds. Before, Odyssey didn't keep the aim for long enough and took one from too close to the shot.
 - With one screen above another, a tracker now switches between them when you aim from one to the other. Before, it stayed on the first one. When the two are close together, it also takes one for the other much less often.
 - **Set up dongle** no longer stops with "No unique factory DFU serial port was found on the selected USB port" on some Windows computers, depending on which USB port the dongle was plugged into.
 - A dongle that can't connect no longer keeps other trackers and dongles from showing up. This could happen right after **Set up dongle**, and Odyssey then found nothing more until you restarted it.

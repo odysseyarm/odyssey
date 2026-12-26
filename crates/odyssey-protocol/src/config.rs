@@ -46,7 +46,8 @@ impl Default for AccelConfig {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImuConfig {
-    /// How often the unit sends an `ImuReport`, in Hz. The sensor samples faster.
+    /// How often the unit sends its motion, in Hz. Each message holds every sample since the one
+    /// before it. So the rate can only be met to a whole sample, and a full message goes sooner.
     #[cfg_attr(feature = "minicbor", n(0))]
     pub report_hz: u16,
 }
