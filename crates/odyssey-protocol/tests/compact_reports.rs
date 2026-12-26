@@ -73,14 +73,10 @@ fn batch(samples: usize, accel: i16, gyro: i16) -> ImuBatch {
 
 #[test]
 fn a_full_batch_of_the_longest_samples_fits_a_relay() {
-    // Twelve samples are the most a batch holds.
-    for (samples, accel, gyro, inner, outer) in [
-        (12, i16::MIN, i16::MIN, 227, 239),
-        // The usual message, held still at 1 g on every axis and then shaken.
-        (10, 2_048, 8, 100, 110),
-        (10, i16::MAX, i16::MAX, 191, 203),
-    ] {
-        let message = UnitMsg::ImuBatch(batch(samples, accel, gyro));
+    // Held still at 1 g on every axis, and then shaken.
+    for (accel, gyro, inner, outer) in [(2_048, 8, 118, 128), (i16::MIN, i16::MIN, 227, 239)] {
+        // Twelve samples are the most a batch holds.
+        let message = UnitMsg::ImuBatch(batch(12, accel, gyro));
         let mut buffer = [0; BLE_SDU];
         let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER);
         writer.push(&message).expect("the batch fits a relay");

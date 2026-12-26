@@ -194,8 +194,8 @@ pub(crate) struct Unit {
     battery_percent: u8,
     charging: bool,
     shots: u64,
-    configs: [ConfigValue; 8],
-    persisted: [ConfigValue; 8],
+    configs: [ConfigValue; 7],
+    persisted: [ConfigValue; 7],
     persisted_auto_exposure: bool,
     registers: Registers,
     persisted_registers: Registers,
@@ -219,7 +219,7 @@ pub(crate) struct Unit {
 /// A batcher whose first sample starts when the clock does.
 fn running_batcher() -> ImuBatcher {
     let mut batcher = ImuBatcher::default();
-    let started = batcher.push(0, Vector3::zeros(), Vector3::zeros(), 1);
+    let started = batcher.push(0, Vector3::zeros(), Vector3::zeros());
     debug_assert!(started.is_none());
     batcher
 }
@@ -249,7 +249,6 @@ impl Unit {
             ConfigValue::CameraNf(camera),
             ConfigValue::CameraWf(camera),
             ConfigValue::StereoIso(nalgebra::Isometry3::<f32>::identity().into()),
-            ConfigValue::Imu(odyssey_protocol::ImuConfig::default().into()),
         ];
         let mut unit = Self {
             uuid,
@@ -604,7 +603,6 @@ impl Unit {
             ConfigValue::CameraNf(_) => 4,
             ConfigValue::CameraWf(_) => 5,
             ConfigValue::StereoIso(_) => 6,
-            ConfigValue::Imu(_) => 7,
         };
         self.configs[index] = config;
     }
@@ -1132,16 +1130,10 @@ impl Unit {
         if self.course.is_some() {
             self.gyro = device_axes(turned / (elapsed_ms as f64 / 1000.0));
         }
-        let ConfigValue::Imu(config) = self.configs[7] else {
-            unreachable!()
-        };
         for sampled_ms in self.last_imu + 1..=now_ms {
-            let batch = self.imu.push(
-                timestamp(sampled_ms),
-                self.accel.into(),
-                self.gyro.into(),
-                config.report_hz,
-            );
+            let batch = self
+                .imu
+                .push(timestamp(sampled_ms), self.accel.into(), self.gyro.into());
             if let Some(batch) = batch
                 && self.image_mode_generation.is_none()
             {
@@ -1324,8 +1316,6 @@ mod tests {
         let (sender, mut transfers) = mpsc::channel(1024);
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.usb = Some(sender);
-        // Longer than the 10 ms between frames, so that only frames send motion.
-        unit.configs[7] = ConfigValue::Imu(odyssey_protocol::ImuConfig { report_hz: 80 }.into());
         for request in [
             Request::Hello(odyssey_protocol::v1::HostHello::CURRENT),
             enable(Stream::Markers),

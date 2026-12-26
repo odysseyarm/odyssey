@@ -62,7 +62,7 @@ pub enum MarkerReport {
     Legacy(CombinedMarkersReport),
 }
 
-/// The motion over one reporting interval, in either form a unit can send.
+/// The motion in one message, in either form a unit can send.
 #[derive(Clone, Debug)]
 pub enum MotionReport {
     /// The mean over the interval.

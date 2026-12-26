@@ -15,7 +15,7 @@ mod settings_region {
 }
 
 use core::convert::Infallible;
-use core::sync::atomic::{AtomicPtr, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use cfg_noodle::flash::Flash;
 use cfg_noodle::minicbor::{CborLen, Decode, Encode};
@@ -82,16 +82,6 @@ static SETTINGS_FLUSH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static SETTINGS_SETTLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 static SETTINGS_CELL: StaticCell<Settings> = StaticCell::new();
-
-static IMU_REPORT_HZ: AtomicU16 = AtomicU16::new(100);
-
-pub fn imu_report_hz() -> u16 {
-    IMU_REPORT_HZ.load(Ordering::Relaxed)
-}
-
-pub fn set_imu_report_hz(hz: u16) {
-    IMU_REPORT_HZ.store(hz, Ordering::Relaxed);
-}
 
 #[embassy_executor::task]
 async fn settings_worker(
@@ -172,11 +162,7 @@ pub async fn init_settings(
     );
 
     let pajs = h_pajs.load();
-    let general = {
-        let g = h_general.load();
-        IMU_REPORT_HZ.store(g.imu_config.report_hz, Ordering::Relaxed);
-        g
-    };
+    let general = h_general.load();
     let transient = h_transient.load();
     let ble_bond = h_ble_bond.load();
 
@@ -668,9 +654,8 @@ pub struct GeneralSettings {
     #[n(8)]
     #[cbor(with = "heapless_str32_cbor")]
     pub name: heapless::String<32>,
-    #[n(9)]
-    #[cbor(default)]
-    pub imu_config: odyssey_protocol::ImuConfig,
+    // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
+    // 2026. Decoding skips it, and a new field must not use it.
 }
 
 impl Default for GeneralSettings {
@@ -685,7 +670,6 @@ impl Default for GeneralSettings {
             stereo_iso: Default::default(),
             transport_mode: odyssey_protocol::control::device::TransportMode::Ble,
             name: heapless::String::new(),
-            imu_config: Default::default(),
         }
     }
 }
@@ -697,10 +681,6 @@ impl GeneralSettings {
             CV::ImpactThreshold(v) => self.impact_threshold = v,
             CV::SuppressMs(v) => self.suppress_ms = v,
             CV::Accel(v) => self.accel_config = v.into(),
-            CV::Imu(v) => {
-                self.imu_config = v.into();
-                IMU_REPORT_HZ.store(v.report_hz, Ordering::Relaxed);
-            }
             CV::Gyro(v) => self.gyro_config = v.into(),
             CV::CameraNf(v) => self.camera_model_nf = v.into(),
             CV::CameraWf(v) => self.camera_model_wf = v.into(),

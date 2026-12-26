@@ -29,7 +29,7 @@ pub struct ImuSample {
     pub gyro_dps: [I12F4; 3],
 }
 
-/// Consecutive IMU samples that cover one reporting interval.
+/// Consecutive IMU samples in one message.
 ///
 /// The samples split `duration_us` evenly. The last one ends at `timestamp`. Both times are in
 /// microseconds of the sensor's clock, and `timestamp` wraps.
@@ -104,7 +104,7 @@ impl ImuBatch {
     }
 }
 
-/// Groups IMU samples into an [`ImuBatch`] per reporting interval.
+/// Collects IMU samples into an [`ImuBatch`] until a camera frame takes them or it is full.
 ///
 /// Rounding to the wire's steps carries each error into the next sample. The errors cancel in
 /// the sum, so integrating the samples does not drift.
@@ -122,9 +122,8 @@ impl ImuBatcher {
     /// Adds the sample that ends at `timestamp`: mean acceleration in m/s² and mean rotation
     /// rate in rad/s since the sample before it.
     ///
-    /// Returns a batch once it covers `1 / report_hz` as closely as whole samples allow, or is
-    /// full. A sample that arrives late starts a new batch, and the batch before it is returned.
-    /// The first sample only starts the clock.
+    /// Returns a batch once it is full. A sample that arrives late starts a new batch, and the
+    /// batch before it is returned. The first sample only starts the clock.
     ///
     /// Since: Unreleased.
     ///
@@ -136,7 +135,6 @@ impl ImuBatcher {
         timestamp: u32,
         accel: Vector3<f32>,
         gyro: Vector3<f32>,
-        report_hz: u16,
     ) -> Option<ImuBatch> {
         let step = timestamp.wrapping_sub(self.previous.replace(timestamp)?);
         let late = (!self.batch.has_pace(step, 1)).then(|| core::mem::take(&mut self.batch));
@@ -152,9 +150,7 @@ impl ImuBatcher {
             Ok(()) => self.batch.samples.0.is_full(),
             Err(_full) => unreachable!("a full batch is taken at once"),
         };
-        let interval = 1_000_000 / u32::from(report_hz.max(1));
-        let due = self.batch.duration_us.saturating_add(step / 2) >= interval;
-        if late.is_none() && (full || due) {
+        if full {
             return Some(core::mem::take(&mut self.batch));
         }
         late
@@ -200,13 +196,12 @@ mod tests {
         batcher: &mut ImuBatcher,
         count: u32,
         step: u32,
-        report_hz: u16,
         reading: (Vector3<f32>, Vector3<f32>),
     ) -> Vec<ImuBatch> {
         (0..=count)
             .filter_map(|i| {
                 let timestamp = START.wrapping_add(i * step);
-                batcher.push(timestamp, reading.0, reading.1, report_hz)
+                batcher.push(timestamp, reading.0, reading.1)
             })
             .collect()
     }
@@ -216,33 +211,16 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_covers_the_reporting_interval_as_closely_as_samples_allow() {
-        for (step, report_hz, samples) in [
-            (1_000, 100, 10),
-            (1_000, 200, 5),
-            (1_000, 1_000, 1),
-            (8_333, 100, 1),
-            (10_000, 100, 1),
-            // An ATS VM.
-            (1_250, 100, 8),
-            // Slower than a full batch.
-            (1_000, 50, MAX_SAMPLES),
-            (1_000, 0, MAX_SAMPLES),
-        ] {
-            let sent = batches(
-                &mut ImuBatcher::default(),
-                3 * samples as u32,
-                step,
-                report_hz,
-                still(),
-            );
-            let case = std::format!("{step} µs samples at {report_hz} Hz");
-            assert_eq!(sent.len(), 3, "{case}");
+    fn full_batches_follow_each_other_without_gaps() {
+        for step in [1_000, 1_250] {
+            let count = 3 * MAX_SAMPLES as u32;
+            let sent = batches(&mut ImuBatcher::default(), count, step, still());
+            assert_eq!(sent.len(), 3, "{step} µs");
             let mut start = START;
             for batch in &sent {
-                assert_eq!(batch.samples.len(), samples, "{case}");
-                assert_eq!(batch.start(), start, "{case}");
-                assert_eq!(batch.duration_us, samples as u32 * step, "{case}");
+                assert_eq!(batch.samples.len(), MAX_SAMPLES, "{step} µs");
+                assert_eq!(batch.start(), start, "{step} µs");
+                assert_eq!(batch.duration_us, MAX_SAMPLES as u32 * step, "{step} µs");
                 start = batch.timestamp;
             }
         }
@@ -254,9 +232,12 @@ mod tests {
             Vector3::new(9.0, -40.0, 0.5),
             Vector3::new(3.0, -0.25, 34.0),
         );
-        let [batch] = batches(&mut ImuBatcher::default(), 3, 8_333, 40, reading)
-            .try_into()
-            .expect("one batch");
+        let mut batcher = ImuBatcher::default();
+        assert_eq!(
+            batches(&mut batcher, 3, 8_333, reading),
+            [] as [ImuBatch; 0]
+        );
+        let batch = batcher.take().expect("three samples");
         // 24999 µs in three spans, plus one so that they cannot be equal.
         let batch = ImuBatch {
             duration_us: batch.duration_us + 1,
@@ -276,21 +257,21 @@ mod tests {
 
     #[test]
     fn rounding_does_not_add_up_to_drift() {
-        // Readings that sit between two steps, for 10 s.
+        // Readings that sit between two steps, for 12 s.
         let reading = (
             Vector3::new(0.000_2, 0.7, 1.000_1) * STANDARD_GRAVITY,
             Vector3::new(0.02, -0.03, 12.34).map(f32::to_radians),
         );
         let (mut speed, mut angle) = (Vector3::<f64>::zeros(), Vector3::<f64>::zeros());
-        for batch in batches(&mut ImuBatcher::default(), 10_000, 1_000, 100, reading) {
+        for batch in batches(&mut ImuBatcher::default(), 12_000, 1_000, reading) {
             for report in batch.reports() {
                 let seconds = f64::from(report.duration_us) * 1e-6;
                 speed += report.accel.cast::<f64>() * seconds;
                 angle += report.gyro.cast::<f64>() * seconds;
             }
         }
-        let speed_error = (speed - reading.0.cast::<f64>() * 10.0).amax();
-        let angle_error = (angle - reading.1.cast::<f64>() * 10.0).amax().to_degrees();
+        let speed_error = (speed - reading.0.cast::<f64>() * 12.0).amax();
+        let angle_error = (angle - reading.1.cast::<f64>() * 12.0).amax().to_degrees();
         // One step held for one sample. Without the carry, half a step for the whole time.
         assert!(speed_error < 1e-5, "{speed_error} m/s");
         assert!(angle_error < 1e-4, "{angle_error}°");
@@ -310,28 +291,22 @@ mod tests {
             for before in 0..16 {
                 let mut batcher = ImuBatcher::default();
                 let rate = Vector3::repeat(before as f32 / 256.0).map(f32::to_radians);
-                batches(&mut batcher, 1, 1_000, 1_000, (rate, rate));
+                batches(&mut batcher, 1, 1_000, (rate, rate));
+                batcher.take();
                 let clipped = (
                     Vector3::repeat(accel_g) * STANDARD_GRAVITY,
                     Vector3::repeat(gyro_dps).map(f32::to_radians),
                 );
                 for sample in 2..100 {
-                    let batch = batcher
-                        .push(
-                            START.wrapping_add(sample * 1_000),
-                            clipped.0,
-                            clipped.1,
-                            1_000,
-                        )
-                        .expect("one sample per batch");
+                    batcher.push(START.wrapping_add(sample * 1_000), clipped.0, clipped.1);
+                    let batch = batcher.take().expect("one sample");
                     let report = batch.reports().next().expect("one sample");
                     assert!(report.accel.amin() > 15.98 * STANDARD_GRAVITY);
                     assert!(report.gyro.amin() > 1999.9_f32.to_radians());
                 }
                 let (accel, gyro) = still();
-                let batch = batcher
-                    .push(START.wrapping_add(100_000), accel, gyro, 1_000)
-                    .expect("one sample per batch");
+                batcher.push(START.wrapping_add(100_000), accel, gyro);
+                let batch = batcher.take().expect("one sample");
                 let report = batch.reports().next().expect("one sample");
                 assert!((report.accel - accel).amax() <= STANDARD_GRAVITY / 2048.0);
                 assert!((report.gyro - gyro).amax() <= 0.0625_f32.to_radians());
@@ -345,7 +320,7 @@ mod tests {
         let (accel, gyro) = still();
         let mut sent = Vec::new();
         for timestamp in [0, 1_000, 2_000, 5_000, 6_000, 7_000] {
-            sent.extend(batcher.push(timestamp, accel, gyro, 100));
+            sent.extend(batcher.push(timestamp, accel, gyro));
         }
         let spans: Vec<_> = sent
             .iter()
@@ -361,9 +336,9 @@ mod tests {
         assert_eq!(batcher.take(), None);
         let mut spans = Vec::new();
         for ms in 0..=20 {
-            let sent = batcher.push(START.wrapping_add(ms * 1_000), accel, gyro, 100);
+            let sent = batcher.push(START.wrapping_add(ms * 1_000), accel, gyro);
             spans.extend(sent.map(|batch| (batch.start(), batch.timestamp)));
-            // Frames after 4 and 5 ms, then none until the timer sends what there is.
+            // Frames after 4 and 5 ms, then none until the batch is full.
             if ms == 4 || ms == 5 {
                 let taken = batcher.take().expect("samples since the last message");
                 assert_eq!(batcher.take(), None);
@@ -373,21 +348,22 @@ mod tests {
         let at = |ms: u32| START.wrapping_add(ms * 1_000);
         assert_eq!(
             spans,
-            [(at(0), at(4)), (at(4), at(5)), (at(5), at(15))],
-            "ten more samples after the last frame, and no gaps"
+            [(at(0), at(4)), (at(4), at(5)), (at(5), at(17))],
+            "a full batch after the last frame, and no gaps"
         );
     }
 
     #[test]
     fn queued_batches_join_while_they_continue_each_other_and_fit() {
-        let mut queued = batches(&mut ImuBatcher::default(), 15, 1_000, 200, still())
-            .into_iter()
-            .map(UnitMsg::ImuBatch);
-        let (first, second, third) = (
-            queued.next().expect("first"),
-            queued.next().expect("second"),
-            queued.next().expect("third"),
-        );
+        let mut batcher = ImuBatcher::default();
+        let (accel, gyro) = still();
+        batcher.push(START, accel, gyro);
+        let [first, second, third] = [0, 5, 10].map(|before| {
+            for ms in 1..=5 {
+                batcher.push(START.wrapping_add((before + ms) * 1_000), accel, gyro);
+            }
+            UnitMsg::ImuBatch(batcher.take().expect("five samples"))
+        });
         let joined = first.join_imu(&second).expect("ten samples fit");
         let UnitMsg::ImuBatch(batch) = &joined else {
             panic!("batches join into a batch");

@@ -183,6 +183,7 @@ dependencies = [
  "odyssey-protocol",
  "ota-channel",
  "pag7665qn",
+ "report-queue",
  "slot-table",
  "static_cell",
  "trouble-host",
@@ -1796,6 +1797,7 @@ dependencies = [
  "ota-channel",
  "paj7025",
  "panic-probe",
+ "report-queue",
  "static_cell",
  "trouble-host",
 ]
@@ -2521,6 +2523,16 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "report-queue"
+version = "0.0.0"
+dependencies = [
+ "defmt 1.2.0",
+ "embassy-sync",
+ "heapless 0.9.4",
+ "odyssey-protocol",
+]
 
 [[package]]
 name = "rfc6979"

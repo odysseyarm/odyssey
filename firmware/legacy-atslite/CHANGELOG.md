@@ -9,10 +9,10 @@ This file records user-visible changes in each release. The format follows [Keep
 
 - The tracker sends every sample of its motion sensor to the app, 1000 a second, instead of 100 averages a second. This firmware needs the Odyssey app that it comes with, or a newer one.
 - Each camera frame tells the app when it was taken, so the aim trails less while you move the tracker.
-- Each camera frame goes to the app together with the motion up to it, so the app can use the frame at once. It also takes less radio time.
+- Each camera frame goes to the app together with the motion up to it, so the app can use the frame at once. It also takes less radio time. Motion no longer has a report rate to set.
+- When Bluetooth cannot keep up, the tracker drops its oldest camera frames and motion instead of the newest, so the aim catches up sooner. It no longer drops a shot for them.
 - The tracker's Bluetooth radio transmits at its full power (+3 dBm), for more range.
 - The status light turns green instead of red while USB is connected and the battery charger reports a full charge.
-- The IMU report rate is a setting of its own, apart from the accelerometer calibration. It resets to the default of 100 Hz after this update.
 - Units with an ICM-42688-P motion sensor (WHO_AM_I 0x47) now start, as units with the -V (0xDB) already did.
 - A 304 ms press of the power button turns the tracker off, instead of 500 ms. Turning it on takes the same press with or without USB connected.
 - The tracker turns itself off when its battery stays below 3.1 V for 5 seconds without USB power. The light blinks red quickly first.

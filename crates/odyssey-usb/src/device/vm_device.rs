@@ -667,7 +667,7 @@ impl VmDevice {
         Ok(motion.flat_map(|motion| stream::iter(motion.into_reports())))
     }
 
-    /// Streams the unit's motion as it sends it, one item per reporting interval.
+    /// Streams the unit's motion as it sends it, one item per message.
     ///
     /// # Errors
     /// Returns stream reservation or transport errors.

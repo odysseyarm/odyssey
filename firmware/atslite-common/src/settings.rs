@@ -364,9 +364,8 @@ pub struct GeneralSettings {
     #[n(8)]
     #[cbor(with = "heapless_str32_cbor")]
     pub name: heapless::String<32>,
-    #[n(9)]
-    #[cbor(default)]
-    pub imu_config: odyssey_protocol::ImuConfig,
+    // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
+    // 2026. Decoding skips it, and a new field must not use it.
 }
 
 impl Default for GeneralSettings {
@@ -384,7 +383,6 @@ impl Default for GeneralSettings {
                 t: [0.0; 3],
             },
             name: heapless::String::new(),
-            imu_config: Default::default(),
         }
     }
 }
@@ -393,7 +391,6 @@ impl GeneralSettings {
     pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {
         use odyssey_protocol::v1::ConfigValue as CV;
         match *config {
-            CV::Imu(v) => self.imu_config = v.into(),
             CV::ImpactThreshold(v) => self.impact_threshold = v,
             CV::SuppressMs(v) => self.suppress_ms = v,
             CV::Accel(v) => self.accel_config = v.into(),

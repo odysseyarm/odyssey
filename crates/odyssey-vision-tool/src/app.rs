@@ -19,7 +19,6 @@ use eframe::egui;
 use eros::{Context as _, Result};
 use odyssey_common::ScreenCalibration;
 use odyssey_playback::encode_recording;
-use odyssey_protocol::ImuConfig;
 use odyssey_protocol::v1::UnitMsg;
 use odyssey_usb::device::GeneralSettings;
 use parking_lot::Mutex;
@@ -37,9 +36,6 @@ use crate::{MotState, TestFrame, run_canvas, test_canvas, theme};
 
 /// Every screen id up to and including `MAX_SCREEN_ID` can have a saved calibration.
 const SCREEN_SLOTS: usize = (odyssey_common::MAX_SCREEN_ID + 1) as usize;
-
-/// Madgwick filter gain (beta).
-const MADGWICK_BETA: f32 = 0.2;
 
 /// Default size of the main window, in points.
 const MAIN_WINDOW_SIZE: [f32; 2] = [760.0, 560.0];
@@ -222,8 +218,6 @@ struct VisionTool {
     simulator_generation: u64,
     /// Last device revision pushed into the runner.
     seen_device_revision: u64,
-    /// Last IMU config the Madgwick filter was built for.
-    seen_imu: Option<ImuConfig>,
     /// Failures from background work, shown in a banner until dismissed.
     notice: Option<String>,
     #[cfg(feature = "bevy")]
@@ -292,12 +286,11 @@ impl VisionTool {
             #[cfg(feature = "sim")]
             simulator,
             seen_device_revision: u64::MAX,
-            seen_imu: None,
             notice: None,
         }
     }
 
-    /// Mirrors the config window's device and accelerometer settings into the runner.
+    /// Mirrors the config window's device into the runner.
     fn sync_config(&mut self) {
         let revision = self.config.device_revision();
         if revision != self.seen_device_revision {
@@ -317,15 +310,6 @@ impl VisionTool {
                 self.runner.lock().record_packets = false;
             }
             self.runner.lock().device = device;
-        }
-
-        let imu = self.config.applied_imu_config();
-        if self.seen_imu != Some(imu) {
-            self.seen_imu = Some(imu);
-            let mut runner = self.runner.lock();
-            let quat = runner.state.madgwick.quat;
-            runner.state.madgwick =
-                ahrs::Madgwick::new_with_quat(1. / f32::from(imu.report_hz), MADGWICK_BETA, quat);
         }
     }
 

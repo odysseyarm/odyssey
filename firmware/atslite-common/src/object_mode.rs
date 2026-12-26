@@ -37,6 +37,7 @@ use odyssey_protocol::{
     BatteryReport, ImuBatcher, List, MotionClock, Port, ReadRegisterResponse, SpotFeature,
     SpotsReport,
 };
+use report_queue::ReportQueue;
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
 use crate::device_control::{self, Origin};
@@ -50,6 +51,7 @@ type Channel<T, const N: usize> = embassy_sync::channel::Channel<ThreadModeRawMu
 type Sender<'a, T, const N: usize> = embassy_sync::channel::Sender<'a, ThreadModeRawMutex, T, N>;
 type Receiver<'a, T, const N: usize> =
     embassy_sync::channel::Receiver<'a, ThreadModeRawMutex, T, N>;
+type Reports = ReportQueue<ThreadModeRawMutex, 64>;
 
 /// USB requests read but not handled yet. USB is read in its own loop so a multi-packet bulk
 /// OUT transfer is never cancelled half-way when a BLE request wins the race.
@@ -376,7 +378,7 @@ where
 
     // Message queues live in statics: built as locals they inflate main's poll frame enough
     // to overflow the startup stack once task spawns stack on top of it.
-    static REPORTS: Channel<UnitMsg, 64> = Channel::new();
+    static REPORTS: Reports = Reports::new();
     static USB_REQUESTS: Channel<UsbRequest, USB_REQUEST_QUEUE> = Channel::new();
     static IMAGE_REQUESTS: Channel<ImageRequest, 2> = Channel::new();
     static IMAGE_DATA: Channel<UnitMsg, IMAGE_QUEUE> = Channel::new();
@@ -431,7 +433,7 @@ where
         &mut ctx.imu_int,
         &motion_clock,
         &motion,
-        REPORTS.sender(),
+        &REPORTS,
         &stream_infos,
     );
 
@@ -440,7 +442,7 @@ where
         &mut ctx.pag_int,
         &motion_clock,
         &motion,
-        REPORTS.sender(),
+        &REPORTS,
         &stream_infos,
         image_requests.receiver(),
         usb_replies.sender(),
@@ -450,7 +452,7 @@ where
     );
 
     let stream_task = stream_loop(
-        REPORTS.receiver(),
+        &REPORTS,
         usb_replies.receiver(),
         image_data.receiver(),
         &image_state,
@@ -459,7 +461,7 @@ where
         ctx.usb_configured,
     );
 
-    let battery_task = battery_loop(REPORTS.sender(), &stream_infos);
+    let battery_task = battery_loop(&REPORTS, &stream_infos);
 
     let mut usb_read_task = core::pin::pin!(usb_read_task);
     let mut recv_task = core::pin::pin!(recv_task);
@@ -922,19 +924,13 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
 }
 
 /// Sends a battery report once a second while the battery stream is enabled.
-async fn battery_loop<const N: usize>(
-    pkt_snd: Sender<'_, UnitMsg, N>,
-    stream_infos: &StreamInfos,
-) -> ! {
+async fn battery_loop(reports: &Reports, stream_infos: &StreamInfos) -> ! {
     loop {
         Timer::after_secs(1).await;
         if stream_infos.battery.enabled() {
             let percent = crate::power_state::SOC_PERCENT.load(Ordering::Relaxed);
             let charging = crate::power_state::VBUS_PRESENT.load(Ordering::Relaxed);
-            let msg = UnitMsg::BatteryReport(BatteryReport { percent, charging });
-            if pkt_snd.try_send(msg).is_err() {
-                defmt::warn!("[battery_loop] channel full, dropping packet");
-            }
+            reports.push(UnitMsg::BatteryReport(BatteryReport { percent, charging }));
         }
     }
 }
@@ -944,8 +940,8 @@ async fn battery_loop<const N: usize>(
 /// progress is abandoned the moment USB goes away, so reports move to BLE without waiting for
 /// a stalled transfer. Each bulk IN endpoint has its own writer, so a report that the host
 /// does not read cannot hold back a reply.
-async fn stream_loop<const N: usize, const R: usize>(
-    reports: Receiver<'_, UnitMsg, N>,
+async fn stream_loop<const R: usize>(
+    reports: &Reports,
     usb_replies: Receiver<'_, UsbReply, R>,
     image_data: Receiver<'_, UnitMsg, IMAGE_QUEUE>,
     image_state: &ImageState,
@@ -1029,8 +1025,8 @@ async fn control_loop<const R: usize>(
 }
 
 /// Writes reports on the data endpoint, or queues them for BLE while no USB host is active.
-async fn report_loop<const N: usize>(
-    reports: Receiver<'_, UnitMsg, N>,
+async fn report_loop(
+    reports: &Reports,
     image_state: &ImageState,
     l2cap: &L2capChannels,
     endpoint: &mut Endpoint<'static, In>,
@@ -1051,7 +1047,7 @@ async fn report_loop<const N: usize>(
                 }
                 held_report = write_usb(
                     pkt,
-                    || reports.try_receive().ok(),
+                    || reports.try_receive(),
                     &mut buf,
                     endpoint,
                     generation,
@@ -1068,9 +1064,7 @@ async fn report_loop<const N: usize>(
                 if !device_control::is_negotiated(origin) {
                     continue;
                 }
-                if l2cap.try_send(pkt).is_err() {
-                    defmt::warn!("[stream_loop] Dropped packet - L2CAP queue full");
-                }
+                l2cap.data_tx.push(pkt);
             }
         }
     }
@@ -1125,12 +1119,12 @@ async fn write_usb(
 }
 
 /// Streams every IMU sample and raises impact reports when acceleration crosses the threshold.
-async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
+async fn imu_loop<I: ImuSensor, II: ImuInterrupt>(
     imu: &mut I,
     imu_int: &mut II,
     motion_clock: &MotionClock,
     motion: &RefCell<ImuBatcher>,
-    pkt_snd: Sender<'_, UnitMsg, N>,
+    reports: &Reports,
     stream_infos: &StreamInfos,
 ) {
     let mut last_impact_ts_micros: Option<u32> = None;
@@ -1156,13 +1150,11 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         let read_at = Instant::now().as_micros() as u32;
         motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
-        let report_hz = crate::settings::with_settings(|s| s.general.imu_config.report_hz);
-        let batch = motion.borrow_mut().push(ts_micros, accel, gyro, report_hz);
+        let batch = motion.borrow_mut().push(ts_micros, accel, gyro);
         if let Some(batch) = batch
             && stream_infos.imu.enabled()
-            && pkt_snd.try_send(UnitMsg::ImuBatch(batch)).is_err()
         {
-            defmt::warn!("[object_mode] IMU channel full, dropping packet");
+            reports.push(UnitMsg::ImuBatch(batch));
         }
 
         // The threshold is in m/s². Impacts closer together than suppress_ms are dropped.
@@ -1182,12 +1174,9 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
 
                 if should_send {
                     last_impact_ts_micros = Some(ts_micros);
-                    let msg = UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
+                    reports.push(UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
                         timestamp: ts_micros,
-                    });
-                    if pkt_snd.try_send(msg).is_err() {
-                        defmt::warn!("[object_mode] Impact channel full, dropping packet");
-                    }
+                    }));
                 }
             }
         }
@@ -1199,12 +1188,12 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
 /// Image transitions, capture and cleanup never block USB receive or the IMU loop. No PAG mutex
 /// guard is held across USB delivery. Outside image sessions, marker reports carry every
 /// detected centroid.
-async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
+async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     pag_int: &mut PI,
     motion_clock: &MotionClock,
     motion: &RefCell<ImuBatcher>,
-    pkt_snd: Sender<'_, UnitMsg, N>,
+    reports: &Reports,
     stream_infos: &StreamInfos,
     image_requests: Receiver<'_, ImageRequest, 2>,
     usb_replies: Sender<'_, UsbReply, USB_REPLY_QUEUE>,
@@ -1383,7 +1372,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                 let exposure_us = u32::from(exposure.setting().exposure) * 100;
                 let taken_at = ready_at.wrapping_sub(OBJECT_READY_DELAY_US + exposure_us / 2);
                 let timestamp = motion_clock.at(taken_at).unwrap_or(taken_at);
-                send_markers(pkt_snd, stream_infos, motion, timestamp, &objs[..count]);
+                send_markers(reports, stream_infos, motion, timestamp, &objs[..count]);
                 for (spot, obj) in spots.iter_mut().zip(&objs[..count]) {
                     *spot = Spot {
                         x: obj.x(),
@@ -1410,7 +1399,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                         gain: setting.gain,
                         spots: List(features),
                     };
-                    let _ = pkt_snd.try_send(UnitMsg::SpotsReport(report));
+                    reports.push(UnitMsg::SpotsReport(report));
                 }
                 let hint = MARKER_HINT.try_take();
                 let adaptive = auto_exposure_enabled();
@@ -1565,8 +1554,8 @@ async fn restore_image_settings<P: PagSensor>(
 
 /// Queues a frame's markers right after the motion up to them. The report writer cannot run in
 /// between, because nothing here awaits, so it finds both and packs them into one transfer.
-fn send_markers<const N: usize>(
-    reports: Sender<'_, UnitMsg, N>,
+fn send_markers(
+    reports: &Reports,
     streams: &StreamInfos,
     motion: &RefCell<ImuBatcher>,
     timestamp: u32,
@@ -1575,16 +1564,15 @@ fn send_markers<const N: usize>(
     if streams.marker.enabled() {
         if streams.imu.enabled()
             && let Some(batch) = motion.borrow_mut().take()
-            && reports.try_send(UnitMsg::ImuBatch(batch)).is_err()
         {
-            defmt::warn!("[object_mode] IMU channel full, dropping packet");
+            reports.push(UnitMsg::ImuBatch(batch));
         }
         let mut points = [nalgebra::Point2::origin(); 16];
         for (point, obj) in points.iter_mut().zip(objs) {
             *point = nalgebra::Point2::new(obj.x(), obj.y());
         }
         let report = odyssey_protocol::MarkersReport { timestamp, points };
-        let _ = reports.try_send(report.into());
+        reports.push(report.into());
     }
 }
 

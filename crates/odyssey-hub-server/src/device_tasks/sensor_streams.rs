@@ -30,7 +30,7 @@ pub(super) enum DeviceStreamEvent {
     Battery(BatteryReport),
 }
 
-/// The motion over one reporting interval.
+/// The motion in one message.
 pub(crate) struct Motion {
     /// The whole interval as one report, which is what clients get.
     pub(crate) mean: ImuReport,
@@ -229,31 +229,32 @@ mod tests {
         let mut batcher = ImuBatcher::default();
         let mut exact = Integrator::starting_at(0);
         let (mut speed_drift, mut angle_drift) = (Vector3::zeros(), Vector3::zeros());
-        batcher.push(0, Vector3::zeros(), Vector3::zeros(), 100);
-        for ms in 1..=10_000 {
+        batcher.push(0, Vector3::zeros(), Vector3::zeros());
+        for ms in 1..=12_000 {
             let (accel, gyro) = sample(ms);
             exact.push(ms * 1_000, accel, gyro);
-            let Some(batch) = batcher.push(ms * 1_000, accel, gyro, 100) else {
+            let Some(batch) = batcher.push(ms * 1_000, accel, gyro) else {
                 continue;
             };
-            let mean = mean_of_samples(&batch).expect("covers 10 ms");
+            let mean = mean_of_samples(&batch).expect("covers 12 ms");
             let expected = std::mem::replace(&mut exact, Integrator::starting_at(ms * 1_000))
                 .finish()
-                .expect("covers 10 ms");
-            assert_eq!((mean.timestamp, mean.duration_us), (ms * 1_000, 10_000));
-            // A tenth of a wire step for each: the carried error spreads over ten samples.
+                .expect("covers 12 ms");
+            assert_eq!((mean.timestamp, mean.duration_us), (ms * 1_000, 12_000));
+            // A tenth of a wire step for each: the carried error spreads over twelve samples.
             let (accel, gyro) = (mean.accel - expected.accel, mean.gyro - expected.gyro);
             assert!(accel.amax() < G / 2048.0 * 0.15, "{accel} at {ms} ms");
             assert!(
                 gyro.amax() < 0.0625_f32.to_radians() * 0.15,
                 "{gyro} at {ms} ms"
             );
-            speed_drift += accel * 0.01;
-            angle_drift += gyro * 0.01;
+            speed_drift += accel * 0.012;
+            angle_drift += gyro * 0.012;
         }
-        // Over 10 s without a camera: 0.02 mm/s and a ten-thousandth of a degree.
+        // Over 12 s without a camera: 0.02 mm/s and two ten-thousandths of a degree. The angle
+        // comes from the coning correction, where the rounding meets the turn. It does not grow.
         assert!(speed_drift.amax() < 2e-5, "{speed_drift}");
-        assert!(angle_drift.amax().to_degrees() < 1e-4, "{angle_drift}");
+        assert!(angle_drift.amax().to_degrees() < 2e-4, "{angle_drift}");
     }
 
     #[test]
@@ -263,13 +264,13 @@ mod tests {
             let mut batcher = ImuBatcher::default();
             // Leaves a rounding error of every size behind before the clip.
             let still = Vector3::repeat(before as f32 / 256.0).map(f32::to_radians);
-            let batch = (0..=10)
+            let batch = (0..=12)
                 .find_map(|ms| {
                     let gyro = if ms == 6 { Vector3::x() * rate } else { still };
-                    batcher.push(ms * 1_000, Vector3::y() * G, gyro, 100)
+                    batcher.push(ms * 1_000, Vector3::y() * G, gyro)
                 })
-                .expect("ten samples of 1 ms fill 10 ms");
-            let mean = mean_of_samples(&batch).expect("covers 10 ms");
+                .expect("twelve samples fill a batch");
+            let mean = mean_of_samples(&batch).expect("covers 12 ms");
             assert!(is_saturated(mean.accel, mean.gyro), "{mean:?}");
         }
     }

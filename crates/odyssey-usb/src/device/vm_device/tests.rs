@@ -415,9 +415,10 @@ async fn every_measurement_reaches_the_subscriber_in_order() {
         ..ImuReport::default()
     });
     let mut batcher = ImuBatcher::default();
-    let batch = (10..=12)
-        .find_map(|ms| batcher.push(ms * 1_000, [0.0; 3].into(), [0.0; 3].into(), 500))
-        .expect("two samples of 1 ms fill 2 ms");
+    for ms in 10..=12 {
+        batcher.push(ms * 1_000, [0.0; 3].into(), [0.0; 3].into());
+    }
+    let batch = batcher.take().expect("two samples");
     let mut transfer = encode(&mean, 512).unwrap();
     transfer.extend(encode(&UnitMsg::ImuBatch(batch), 512).unwrap());
     peer.send_transfer(Channel::Data, transfer).await;

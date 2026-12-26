@@ -284,7 +284,6 @@ impl Control {
             ConfigId::ImpactThreshold => ConfigValue::ImpactThreshold(general.impact_threshold),
             ConfigId::SuppressMs => ConfigValue::SuppressMs(general.suppress_ms),
             ConfigId::Accel => ConfigValue::Accel(general.accel_config.into()),
-            ConfigId::Imu => ConfigValue::Imu(general.imu_config.into()),
             ConfigId::Gyro => ConfigValue::Gyro(general.gyro_config.into()),
             ConfigId::CameraNf => ConfigValue::CameraNf(general.camera_model_nf.clone().into()),
             ConfigId::CameraWf => ConfigValue::CameraWf(general.camera_model_wf.clone().into()),

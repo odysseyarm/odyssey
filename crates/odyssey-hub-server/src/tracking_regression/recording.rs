@@ -181,9 +181,9 @@ mod tests {
     fn import_sums_an_imu_batch_as_the_live_hub_does() {
         let mut batcher = ImuBatcher::default();
         let rate = nalgebra::Vector3::new(0.0, 0.0, 1.0);
-        let batch = (0..=10)
-            .find_map(|ms| batcher.push(ms * 1_000, rate, rate, 100))
-            .expect("ten samples of 1 ms fill 10 ms");
+        let batch = (0..=12)
+            .find_map(|ms| batcher.push(ms * 1_000, rate, rate))
+            .expect("twelve samples fill a batch");
         let path = fixture(
             &odyssey_playback::encode_recording(
                 &GeneralSettings::default(),
@@ -198,8 +198,8 @@ mod tests {
             panic!("one report for the batch: {samples:?}");
         };
         let Input::Imu {
-            timestamp: 10_000,
-            duration_us: 10_000,
+            timestamp: 12_000,
+            duration_us: 12_000,
             gyro,
             ..
         } = input

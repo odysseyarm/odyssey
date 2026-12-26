@@ -7,7 +7,7 @@
 use nalgebra::Isometry3;
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{ConfigId, ConfigValue};
-use odyssey_protocol::{AccelConfig, GyroConfig, ImuConfig, defaults};
+use odyssey_protocol::{AccelConfig, GyroConfig, defaults};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 
 use crate::{Error, Result};
@@ -39,7 +39,6 @@ pub struct GeneralSettings {
     pub impact_threshold: u8,
     pub suppress_ms: u8,
     pub accel_config: AccelConfig,
-    pub imu_config: ImuConfig,
     pub gyro_config: GyroConfig,
     pub camera_model_nf: RosOpenCvIntrinsics<f32>,
     pub camera_model_wf: RosOpenCvIntrinsics<f32>,
@@ -52,7 +51,6 @@ impl Default for GeneralSettings {
             impact_threshold: defaults::IMPACT_THRESHOLD,
             suppress_ms: defaults::SUPPRESS_MS,
             accel_config: AccelConfig::default(),
-            imu_config: ImuConfig::default(),
             gyro_config: GyroConfig::default(),
             camera_model_nf: default_camera_intrinsics(),
             camera_model_wf: default_camera_intrinsics(),
@@ -76,7 +74,6 @@ impl GeneralSettings {
         let impact_threshold = read_config(ConfigId::ImpactThreshold).await?;
         let suppress_ms = read_config(ConfigId::SuppressMs).await?;
         let accel_config = read_config(ConfigId::Accel).await?;
-        let imu_config = read_config(ConfigId::Imu).await?;
         let gyro_config = read_config(ConfigId::Gyro).await?;
         let camera_model_nf = read_config(ConfigId::CameraNf).await?;
         let camera_model_wf = read_config(ConfigId::CameraWf).await?;
@@ -90,9 +87,6 @@ impl GeneralSettings {
         };
         let ConfigValue::Accel(accel_config) = accel_config else {
             return Err(Error::unexpected(&accel_config));
-        };
-        let ConfigValue::Imu(imu_config) = imu_config else {
-            return Err(Error::unexpected(&imu_config));
         };
         let ConfigValue::Gyro(gyro_config) = gyro_config else {
             return Err(Error::unexpected(&gyro_config));
@@ -111,7 +105,6 @@ impl GeneralSettings {
             impact_threshold,
             suppress_ms,
             accel_config: accel_config.into(),
-            imu_config: imu_config.into(),
             gyro_config: gyro_config.into(),
             camera_model_nf: camera_intrinsics_from_wire(camera_model_nf.into())?,
             camera_model_wf: camera_intrinsics_from_wire(camera_model_wf.into())?,
