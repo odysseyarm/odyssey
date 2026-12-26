@@ -21,6 +21,7 @@ use cfg_noodle::mutex::raw_impls::cs::CriticalSectionRawMutex as NoodleRawMutex;
 use cfg_noodle::sequential_storage::cache::{Cache, Uncached};
 use cfg_noodle::{NdlDataStorage, StorageList, StorageListNode};
 use defmt::{info, unwrap};
+use dongle_link::bonds;
 use embassy_executor::Spawner;
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
@@ -29,6 +30,7 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMu
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, WithTimeout};
+use odyssey_protocol::accessory::BOND_CAPACITY;
 pub(crate) use settings_region::get_settings_region;
 use static_cell::StaticCell;
 
@@ -75,20 +77,18 @@ pub async fn accessory_bond_worker(settings: &'static Settings) {
     }
 }
 
-pub(crate) const ACCESSORY_BOND_CAPACITY: usize = 6;
-
 #[derive(Debug, Clone, Encode, Decode, CborLen)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cbor(map)]
 pub(crate) struct AccessoryBondsSettings {
     #[n(0)]
-    pub slots: [Option<BondData>; ACCESSORY_BOND_CAPACITY],
+    pub slots: [Option<BondData>; BOND_CAPACITY],
 }
 
 impl Default for AccessoryBondsSettings {
     fn default() -> Self {
         Self {
-            slots: [None; ACCESSORY_BOND_CAPACITY],
+            slots: [None; BOND_CAPACITY],
         }
     }
 }
@@ -301,13 +301,31 @@ impl Settings {
     async fn store_accessory_bond(&self, bond: BondData) -> Result<(), ()> {
         let mut saved = self.accessory_bonds.lock().await;
         let mut next = saved.clone();
-        let slot = next
-            .slots
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|b| b.bd_addr == bond.bd_addr))
-            .or_else(|| next.slots.iter().position(Option::is_none))
-            .ok_or(())?;
-        next.slots[slot] = Some(bond);
+        bonds::store(&mut next.slots, bond, |known| known.bd_addr == bond.bd_addr)
+            .map_err(|bonds::Full| ())?;
+        Self::write_accessory_bonds(&mut saved, next).await
+    }
+
+    /// Removes the bond with the accessory at `address` from flash. Returns whether there was one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when the write fails. The bond stays.
+    pub(crate) async fn remove_accessory_bond(&self, address: [u8; 6]) -> Result<bool, ()> {
+        let mut saved = self.accessory_bonds.lock().await;
+        let mut next = saved.clone();
+        if !bonds::remove(&mut next.slots, |known| known.bd_addr == address) {
+            return Ok(false);
+        }
+        Self::write_accessory_bonds(&mut saved, next).await?;
+        Ok(true)
+    }
+
+    /// Writes `next` to flash in place of `saved`, which stays if that fails.
+    async fn write_accessory_bonds(
+        saved: &mut AccessoryBondsSettings,
+        next: AccessoryBondsSettings,
+    ) -> Result<(), ()> {
         let mut node = NODE_ACCESSORY_BONDS.attach(&LIST).await.map_err(|_| ())?;
         node.write(&next).await.map_err(|_| ())?;
         let result = commit_settings().await;
@@ -315,7 +333,7 @@ impl Settings {
             *saved = next;
             Ok(())
         } else {
-            node.write(&*saved).await.map_err(|_| ())?;
+            node.write(saved).await.map_err(|_| ())?;
             settings_flush_now();
             Err(())
         }

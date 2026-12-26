@@ -665,12 +665,16 @@ impl UsbDeviceManager {
 mod tests {
     use arc_swap::ArcSwap;
     use arrayvec::ArrayVec;
+    use odyssey_hub_common::accessory::{
+        AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
+    };
     use odyssey_sim::{
         Command, DONGLE_UUID, Simulator, Target, UNIT_UUID, accessory_uuid, dongle_uuid, unit_uuid,
     };
     use tokio::sync::RwLock;
 
     use super::*;
+    use crate::accessories::{AccessoryRadios, MarkerDemand, accessory_manager};
 
     async fn next(messages: &mut mpsc::Receiver<Message>) -> Message {
         tokio::time::timeout(Duration::from_secs(5), messages.recv())
@@ -946,89 +950,132 @@ mod tests {
         assert!(messages.recv().await.is_none(), "it was never listed");
     }
 
-    #[tokio::test]
-    async fn a_simulated_marker_board_pairs_through_the_dongle_and_lights_on_demand() {
-        use odyssey_hub_common::accessory::{AccessoryInfo, AccessoryRadio, AccessoryType};
+    /// A simulated dongle, plugged in, and an accessory manager that uses it.
+    struct SimulatedDongle {
+        control: odyssey_sim::SimulatorHandle,
+        radio: AccessoryRadio,
+        radios: AccessoryRadios,
+        configured: tokio::sync::watch::Sender<AccessoryInfoMap>,
+        demand: MarkerDemand,
+        _tasks: tokio::task::JoinSet<()>,
+    }
 
-        use crate::accessories::{AccessoryRadios, MarkerDemand, accessory_manager};
+    impl SimulatedDongle {
+        async fn new() -> Self {
+            let simulator = Simulator::new();
+            let control = simulator.handle();
+            let (message_channel, mut messages) = mpsc::channel(64);
+            let events = broadcast::channel(16).0;
+            let mut tasks = tokio::task::JoinSet::new();
+            let devices = device_tasks(
+                message_channel,
+                Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
+                crate::screen_group_store::ScreenGroupStore::default(),
+                Arc::new(Mutex::new(HashMap::default())),
+                Arc::new(RwLock::new(HashMap::default())),
+                Arc::new(RwLock::new(HashMap::default())),
+                events.clone(),
+                Simulation {
+                    simulator: Some(simulator),
+                    discovery: false,
+                },
+            );
+            tasks.spawn(async move {
+                let _ = devices.await;
+            });
+            control
+                .execute(Command::DongleUsb { plugged: true })
+                .await
+                .expect("the simulator runs");
+            let dongles = crate::dongle_list::DongleList::default();
+            let (dongle, commands) = loop {
+                if let Message::DongleConnect(dongle, commands) = next(&mut messages).await {
+                    break (dongle, commands);
+                }
+            };
+            let radio = AccessoryRadio::Dongle {
+                id: dongle.id.clone(),
+            };
+            dongles.upsert(dongle, commands);
 
-        const SCREEN: u8 = 2;
-        let board = accessory_uuid(0);
-        let simulator = Simulator::new();
-        let control = simulator.handle();
-        let (message_channel, mut messages) = mpsc::channel(64);
-        let events = broadcast::channel(16).0;
-        let manager = tokio::spawn(device_tasks(
-            message_channel,
-            Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
-            crate::screen_group_store::ScreenGroupStore::default(),
-            Arc::new(Mutex::new(HashMap::default())),
-            Arc::new(RwLock::new(HashMap::default())),
-            Arc::new(RwLock::new(HashMap::default())),
-            events.clone(),
-            Simulation {
-                simulator: Some(simulator),
-                discovery: false,
-            },
-        ));
-        control
-            .execute(Command::DongleUsb { plugged: true })
-            .await
-            .unwrap();
-        control
-            .execute(Command::MarkerPairing { uuid: board })
-            .await
-            .unwrap();
-        let dongles = crate::dongle_list::DongleList::default();
-        let (dongle, commands) = loop {
-            if let Message::DongleConnect(dongle, commands) = next(&mut messages).await {
-                break (dongle, commands);
+            let demand = MarkerDemand::default();
+            let (radios, commands) = AccessoryRadios::new();
+            let (configured, info) = tokio::sync::watch::channel(HashMap::default());
+            tasks.spawn(accessory_manager(
+                events,
+                info,
+                broadcast::channel(16).0,
+                crate::device_list::DeviceList::default(),
+                Arc::default(),
+                demand.subscribe(),
+                dongles,
+                radios.clone(),
+                commands,
+                false,
+                tokio_util::sync::CancellationToken::new(),
+            ));
+            Self {
+                control,
+                radio,
+                radios,
+                configured,
+                demand,
+                _tasks: tasks,
             }
-        };
-        let radio = AccessoryRadio::Dongle {
-            id: dongle.id.clone(),
-        };
-        dongles.upsert(dongle, commands);
+        }
 
-        let demand = MarkerDemand::default();
-        let (radios, commands) = AccessoryRadios::new();
-        let (configured, info) = tokio::sync::watch::channel(HashMap::default());
-        let accessories = tokio::spawn(accessory_manager(
-            events,
-            info,
-            broadcast::channel(16).0,
-            crate::device_list::DeviceList::default(),
-            Arc::default(),
-            demand.subscribe(),
-            dongles,
-            radios.clone(),
-            commands,
-            false,
-            tokio_util::sync::CancellationToken::new(),
-        ));
-        let mut nearby = radios.snapshots.subscribe();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            nearby.wait_for(|radios| {
+        async fn wait_for(&self, what: &str, ready: impl Fn(&[AccessoryRadioInfo]) -> bool) {
+            let mut radios = self.radios.snapshots.subscribe();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                radios.wait_for(|radios| ready(radios)),
+            )
+            .await
+            .unwrap_or_else(|_elapsed| panic!("{what}"))
+            .expect("the accessory manager runs");
+        }
+
+        /// Puts `board` in pairing mode, pairs it and saves it for `screen`.
+        async fn pair(&self, board: [u8; 6], screen: Option<u8>) -> Result<(), String> {
+            self.control
+                .execute(Command::MarkerPairing { uuid: board })
+                .await
+                .expect("the simulator has the board");
+            self.wait_for("the dongle finds the board", |radios| {
                 radios
                     .iter()
                     .any(|radio| radio.nearby.iter().any(|found| found.address == board))
-            }),
-        )
-        .await
-        .expect("the dongle finds the board")
-        .unwrap();
+            })
+            .await;
+            let info = AccessoryInfo {
+                screen_id: screen,
+                radio: self.radio.clone(),
+                ..AccessoryInfo::with_defaults("Board", AccessoryType::MarkerControlBoard)
+            };
+            self.radios.enroll(board, info.clone()).await?;
+            self.configured.send_modify(|configured| {
+                configured.insert(board, info);
+            });
+            self.wait_for("the board tells its version", |radios| {
+                radios
+                    .iter()
+                    .flat_map(|radio| &radio.connections)
+                    .any(|found| found.address == board && found.firmware_version.is_some())
+            })
+            .await;
+            Ok(())
+        }
+    }
 
-        let info = AccessoryInfo {
-            screen_id: Some(SCREEN),
-            radio,
-            ..AccessoryInfo::with_defaults("Board", AccessoryType::MarkerControlBoard)
-        };
-        radios.enroll(board, info.clone()).await.unwrap();
-        configured.send_replace([(board, info)].into());
-        let mut state = control.subscribe();
+    #[tokio::test]
+    async fn a_simulated_marker_board_pairs_through_the_dongle_and_lights_on_demand() {
+        const SCREEN: u8 = 2;
+        let board = accessory_uuid(0);
+        let dongle = SimulatedDongle::new().await;
+        dongle.pair(board, Some(SCREEN)).await.unwrap();
+        let mut state = dongle.control.subscribe();
         for expected in [true, false] {
-            let held = expected.then(|| demand.acquire(Some(SCREEN)));
+            let held = expected.then(|| dongle.demand.acquire(Some(SCREEN)));
             tokio::time::timeout(
                 Duration::from_secs(5),
                 state.wait_for(|state| state.accessory(board).unwrap().lit == expected),
@@ -1038,7 +1085,43 @@ mod tests {
             .unwrap();
             drop(held);
         }
-        accessories.abort();
-        manager.abort();
+    }
+
+    #[tokio::test]
+    async fn a_full_dongle_gives_the_place_of_a_forgotten_board_to_a_new_one() {
+        let dongle = SimulatedDongle::new().await;
+        let boards: Vec<_> = (10..)
+            .map(accessory_uuid)
+            .take(odyssey_protocol::accessory::BOND_CAPACITY + 1)
+            .collect();
+        for &uuid in &boards {
+            let kind = odyssey_sim::AccessoryKind::MarkerBoard;
+            dongle
+                .control
+                .execute(Command::AddAccessory { uuid, kind })
+                .await
+                .unwrap();
+        }
+        let (&new, paired) = boards.split_last().unwrap();
+        for &board in paired {
+            dongle.pair(board, None).await.unwrap();
+        }
+        // Every board is still in use, so none loses its place.
+        let error = dongle.pair(new, None).await.unwrap_err();
+        assert!(error.contains("already has 6 marker boards"), "{error}");
+
+        let saved = dongle.configured.borrow().clone();
+        let forgotten = paired[1];
+        dongle.configured.send_modify(|configured| {
+            configured.remove(&forgotten);
+        });
+        dongle.pair(new, None).await.unwrap();
+        for &board in paired {
+            assert_eq!(
+                dongle.radios.reset_marker_mode(board, &saved).await.is_ok(),
+                board != forgotten,
+                "{board:02x?}"
+            );
+        }
     }
 }

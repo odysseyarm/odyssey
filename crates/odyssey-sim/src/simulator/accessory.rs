@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 
 use odyssey_protocol::accessory::{
-    ACCESSORY_CAPACITY, Capabilities, Command, Completion, Error, Event, Profile, Reply, Request,
-    TOTAL_CAPACITY,
+    ACCESSORY_CAPACITY, BOND_CAPACITY, Capabilities, Command, Completion, Error, Event, Profile,
+    Reply, Request, TOTAL_CAPACITY,
 };
 use odyssey_protocol::marker_control::{ENROLLMENT_SECONDS, LEASE_MILLIS, Mode};
 use odyssey_protocol::ota::{self, Code, Status};
@@ -298,8 +298,13 @@ impl Dongle {
                 }
                 if accessory.kind == AccessoryKind::MarkerBoard {
                     if enroll && accessory.pairing_deadline.take().is_some() {
+                        // The board saves its new owner before the dongle saves the board.
                         accessory.owner = Some(self.uuid);
-                    } else if enroll || accessory.owner != Some(self.uuid) {
+                        self.pair_board(address)?;
+                    } else if enroll
+                        || accessory.owner != Some(self.uuid)
+                        || !self.boards.contains(&address)
+                    {
                         return Err(Error::Security);
                     }
                 }
@@ -327,6 +332,15 @@ impl Dongle {
             }
         }
         Ok(Reply::Done())
+    }
+
+    fn pair_board(&mut self, board: Uuid) -> Result<(), Error> {
+        self.boards.retain(|paired| *paired != board);
+        if self.boards.len() >= BOND_CAPACITY {
+            return Err(Error::BondStorage);
+        }
+        self.boards.push(board);
+        Ok(())
     }
 
     /// Answers a marker board update frame. The board reports its firmware but takes no image,

@@ -266,6 +266,14 @@ pub(crate) enum DongleTaskMessage {
         request: Box<odyssey_protocol::v1::MarkerOtaExchange>,
         reply: AccessoryReply<odyssey_protocol::v1::MarkerOtaReply>,
     },
+    /// Answered with `None` by firmware that can't tell.
+    ListAccessoryBonds {
+        reply: AccessoryReply<Option<Vec<[u8; 6]>>>,
+    },
+    RemoveAccessoryBond {
+        address: [u8; 6],
+        reply: AccessoryReply<()>,
+    },
     SubscribeAccessoryEvents {
         reply: Reply<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>>,
     },

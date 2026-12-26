@@ -542,6 +542,36 @@ impl MuxDevice {
         }
     }
 
+    /// Lists the marker boards the dongle is paired with, the oldest pairing first. Firmware
+    /// without the request returns `None`.
+    ///
+    /// # Errors
+    /// Returns transport errors and unexpected replies.
+    pub async fn list_accessory_bonds(&self) -> Result<Option<Vec<[u8; 6]>>> {
+        match self
+            .request_within(DongleRequest::ListAccessoryBonds, REPLY_TIMEOUT)
+            .await
+        {
+            Ok(DongleResponse::AccessoryBonds(boards)) => Ok(Some(boards.0.into_iter().collect())),
+            Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => Ok(None),
+            Ok(other) => Err(Error::unexpected(&other)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Removes the pairing with the marker board at `address` and waits for the flash write.
+    ///
+    /// # Errors
+    /// Returns [`Error::Device`] with `InvalidArgument` for a board the dongle isn't paired with,
+    /// plus transport errors.
+    pub async fn remove_accessory_bond(&self, address: [u8; 6]) -> Result<()> {
+        self.request_ok(
+            DongleRequest::RemoveAccessoryBond(address),
+            FLASH_WRITE_REPLY_TIMEOUT,
+        )
+        .await
+    }
+
     /// Updates the name of the bond identified by `unit`.
     ///
     /// # Errors
@@ -906,6 +936,41 @@ mod tests {
             connecting.await.unwrap(),
             Ok(Session::DesktopUpdateRequired)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_dongle_lists_its_marker_boards_unless_its_firmware_is_older() {
+        use odyssey_protocol::v1::Error as WireError;
+
+        let (device, mut dongle) = dongle().await;
+        let boards = [[1; 6], [2; 6]];
+        let mut listed = List::default();
+        listed.0.extend_from_slice(&boards).unwrap();
+        for (answer, expected) in [
+            (
+                Ok(DongleResponse::AccessoryBonds(listed)),
+                Some(boards.to_vec()),
+            ),
+            (Err(WireError::Unsupported), None),
+        ] {
+            let listing = tokio::spawn({
+                let device = device.clone();
+                async move { device.list_accessory_bonds().await }
+            });
+            let (id, body) = dongle.request().await;
+            assert!(matches!(body, DongleRequest::ListAccessoryBonds));
+            dongle.answer(id, answer).await;
+            assert_eq!(listing.await.unwrap().unwrap(), expected);
+        }
+
+        let removing = tokio::spawn(async move { device.remove_accessory_bond([2; 6]).await });
+        let (id, body) = dongle.request().await;
+        assert!(matches!(
+            body,
+            DongleRequest::RemoveAccessoryBond([2, 2, 2, 2, 2, 2])
+        ));
+        dongle.ok(id).await;
+        removing.await.unwrap().unwrap();
     }
 
     #[tokio::test]

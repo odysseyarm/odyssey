@@ -677,12 +677,12 @@ impl AccessoriesView {
             )
             .child(badges)
             .when_some(connection.and_then(|connection| connection.error.as_ref()), |row, error| {
-                let summary = if marker && *state == AccessoryConnectionState::Failed {
-                    error.into()
-                } else {
-                    radios::radio_error_summary(&info.radio, error).into_owned()
-                };
-                row.child(div().text_sm().text_color(p.danger).child(summary))
+                row.child(
+                    div()
+                        .text_sm()
+                        .text_color(p.danger)
+                        .child(error_summary(info, *state, error)),
+                )
             })
             .when(marker && update_available && connection.is_none_or(|link| link.error.is_none()), |row| {
                 row.child(div().text_sm().text_color(p.warning_ink).child("Marker board firmware update available."))
@@ -952,9 +952,45 @@ fn marker_bundled_version() -> Option<FirmwareVersion> {
     firmware::read_marker_ota(&entry.version, entry.files.get("app")?).ok()?;
     entry.version.parse().ok()
 }
+
+fn error_summary(info: &AccessoryInfo, state: AccessoryConnectionState, error: &str) -> String {
+    match (state, info.ty) {
+        // The hub words these for the user, and they can ask for an update.
+        (AccessoryConnectionState::Failed, AccessoryType::MarkerControlBoard) => error.into(),
+        (AccessoryConnectionState::Failed, _) => radios::connect_error_summary(error),
+        _ => radios::radio_error_summary(&info.radio, error).into_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shot_sensor_that_is_off_does_not_blame_the_radio() {
+        let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
+        info.radio = AccessoryRadio::Dongle { id: "A".into() };
+        let error = "accessory not discovered on selected dongle";
+        assert_eq!(
+            error_summary(&info, AccessoryConnectionState::Failed, error),
+            format!(
+                "Make sure the accessory is turned on and within range. Odyssey keeps trying to connect. ({error})"
+            ),
+        );
+        assert_eq!(
+            error_summary(
+                &info,
+                AccessoryConnectionState::RadioUnavailable,
+                "no reply"
+            ),
+            "Odyssey couldn't use this dongle. Unplug it, then plug it back in. (no reply)",
+        );
+        info.ty = AccessoryType::MarkerControlBoard;
+        assert_eq!(
+            error_summary(&info, AccessoryConnectionState::Failed, "Update it"),
+            "Update it",
+        );
+    }
 
     fn discovered_radio(id: &str, name: &str) -> AccessoryRadioInfo {
         AccessoryRadioInfo {

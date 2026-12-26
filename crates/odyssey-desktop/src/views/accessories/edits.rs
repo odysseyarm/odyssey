@@ -64,7 +64,8 @@ impl AccessoriesView {
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(()) => {
-                        this.infos.insert(id, info);
+                        // The hub's own copy names the radio it paired on, and can be here first.
+                        this.infos.entry(id).or_insert(info);
                         this.radio_drafts.remove(&id);
                     }
                     Err(error) => {

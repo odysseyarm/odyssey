@@ -20,6 +20,25 @@ use super::{RadioBackend, RadioDescriptor, RadioEvent, detected_type, io};
 #[cfg(target_os = "linux")]
 use crate::device_tasks::native_ble;
 
+/// What a scan on a host radio starts from.
+#[cfg(target_os = "linux")]
+pub(super) type NativeRadio = Adapter;
+/// What a scan on a host radio starts from. Each scan makes its own adapter ([`scan_adapter`]).
+#[cfg(not(target_os = "linux"))]
+pub(super) type NativeRadio = Manager;
+
+/// Makes the adapter for one scan. A scan that ended can't be started again on its adapter, and
+/// btleplug never frees what an adapter registers with the system, so none is made just to look
+/// at the radio.
+#[cfg(not(target_os = "linux"))]
+async fn scan_adapter(manager: &Manager) -> Result<Adapter, String> {
+    io(manager.adapters())
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "No Bluetooth adapter".into())
+}
+
 pub(super) struct NativeManager {
     manager: Manager,
 }
@@ -31,47 +50,73 @@ impl NativeManager {
         })
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) async fn enumerate(&self) -> Result<Vec<RadioDescriptor>, String> {
         let adapters = io(self.manager.adapters()).await?;
-        #[cfg(target_os = "linux")]
         let bluez = io(bluez().await?.get_adapters()).await?;
-        #[cfg(target_os = "linux")]
         let default = native_ble::default_adapter(&bluez).map(|adapter| &adapter.id);
         let mut radios = Vec::new();
         for adapter in adapters {
             let description = io(adapter.adapter_info()).await?;
-            #[cfg(target_os = "linux")]
-            let (radio, name, is_default, available) = {
-                let info = bluez
-                    .iter()
-                    .find(|info| {
-                        description.split_whitespace().next() == Some(info.id.to_string().as_str())
-                    })
-                    .ok_or_else(|| format!("No stable BlueZ identity for {description}"))?;
-                (
-                    AccessoryRadio::Native {
-                        id: info.mac_address.to_string(),
-                    },
-                    format!("{} ({})", info.alias, info.mac_address),
-                    default == Some(&info.id),
-                    info.powered,
-                )
-            };
-            #[cfg(not(target_os = "linux"))]
-            let (radio, name, is_default, available) =
-                (AccessoryRadio::System, description, true, true);
+            let info = bluez
+                .iter()
+                .find(|info| {
+                    description.split_whitespace().next() == Some(info.id.to_string().as_str())
+                })
+                .ok_or_else(|| format!("No stable BlueZ identity for {description}"))?;
             radios.push(RadioDescriptor {
-                radio,
-                name,
-                is_default,
-                available,
+                radio: AccessoryRadio::Native {
+                    id: info.mac_address.to_string(),
+                },
+                name: format!("{} ({})", info.alias, info.mac_address),
+                is_default: default == Some(&info.id),
+                available: info.powered,
                 backend: RadioBackend::Native(adapter),
             });
-            #[cfg(not(target_os = "linux"))]
-            break;
         }
         Ok(radios)
     }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) async fn enumerate(&self) -> Result<Vec<RadioDescriptor>, String> {
+        // Windows ends a scan for good when the radio turns off. The radio is not listed while it
+        // is off, so that turning it on starts a new one.
+        #[cfg(target_os = "windows")]
+        if !windows_radio_present().await? {
+            return Ok(Vec::new());
+        }
+        Ok(vec![RadioDescriptor {
+            radio: AccessoryRadio::System,
+            name: "System Bluetooth".into(),
+            is_default: true,
+            available: true,
+            backend: RadioBackend::Native(self.manager.clone()),
+        }])
+    }
+}
+
+/// Whether this computer has a Bluetooth radio. Fails while the radio is off.
+#[cfg(target_os = "windows")]
+async fn windows_radio_present() -> Result<bool, String> {
+    use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+
+    let radios = Radio::GetRadiosAsync()
+        .map_err(|e| e.to_string())?
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut present = false;
+    for radio in radios {
+        if radio.Kind() == Ok(RadioKind::Bluetooth) {
+            present = true;
+            if !matches!(radio.State(), Ok(RadioState::Off | RadioState::Disabled)) {
+                return Ok(true);
+            }
+        }
+    }
+    if present {
+        return Err("The Bluetooth radio is off".into());
+    }
+    Ok(false)
 }
 
 #[cfg(target_os = "linux")]
@@ -80,12 +125,25 @@ async fn bluez() -> Result<bluez_async::BluetoothSession, String> {
 }
 
 pub(super) async fn discover(
-    adapter: Adapter,
+    native: NativeRadio,
     radio: AccessoryRadio,
     nearby: watch::Sender<HashMap<[u8; 6], Peripheral>>,
     events: tokio::sync::mpsc::Sender<RadioEvent>,
     cancel: CancellationToken,
 ) {
+    #[cfg(target_os = "linux")]
+    let adapter = native;
+    #[cfg(not(target_os = "linux"))]
+    let adapter = tokio::select! {
+        () = cancel.cancelled() => return,
+        adapter = scan_adapter(&native) => match adapter {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                let _ = events.send(RadioEvent::RadioError { radio, error }).await;
+                return;
+            }
+        },
+    };
     let run = async {
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         let mut discoveries = HashMap::new();

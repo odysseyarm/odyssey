@@ -30,6 +30,8 @@ pub(crate) struct Dongle {
     pub(crate) mux: Option<mpsc::Sender<ToHost>>,
     pub(crate) bonds: BTreeMap<Uuid, BondEntry>,
     pub(crate) bond_names: BTreeMap<Uuid, DeviceName>,
+    /// Marker boards the dongle is paired with, the oldest pairing first.
+    pub(crate) boards: Vec<Uuid>,
     pub(crate) pairing_deadline: Option<u64>,
     /// Units connected over BLE, by address.
     pub(crate) connected: Vec<Uuid>,
@@ -51,6 +53,7 @@ impl Dongle {
             mux: None,
             bonds: BTreeMap::new(),
             bond_names: BTreeMap::new(),
+            boards: Vec::new(),
             pairing_deadline: None,
             connected: Vec::new(),
             list_subscribed: false,
@@ -257,6 +260,23 @@ impl Dongle {
             DongleRequest::Accessory(request) => {
                 follow_up = self.accessory(request, accessories, now_ms);
                 Ok(DongleResponse::Ok)
+            }
+            DongleRequest::ListAccessoryBonds => {
+                let mut boards = List::default();
+                for board in &self.boards {
+                    // `pair_board` keeps to the capacity, so the push cannot overflow.
+                    let _ = boards.0.push(*board);
+                }
+                Ok(DongleResponse::AccessoryBonds(boards))
+            }
+            DongleRequest::RemoveAccessoryBond(address) => {
+                let before = self.boards.len();
+                self.boards.retain(|board| *board != address);
+                if self.boards.len() < before {
+                    Ok(DongleResponse::Ok)
+                } else {
+                    Err(Error::InvalidArgument)
+                }
             }
             DongleRequest::MarkerOta(request) => self
                 .marker_ota(&request, accessories)

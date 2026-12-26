@@ -16,12 +16,12 @@ use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use btleplug::api::{Characteristic, Peripheral as _, ValueNotification, WriteType};
-use btleplug::platform::{Adapter, Peripheral};
+use btleplug::platform::Peripheral;
 use futures::{Stream, StreamExt as _};
 use odyssey_hub_common::accessory::{
-    AccessoryInfo, AccessoryRadio, AccessoryType, DiscoveredAccessory,
+    AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryType, DiscoveredAccessory,
 };
-use odyssey_protocol::accessory::{Capabilities, Command, Event, Profile, Reply};
+use odyssey_protocol::accessory::{self, Capabilities, Command, Event, Profile, Reply};
 use odyssey_protocol::marker_control::{self, Mode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::rpc::HELLO_KEY;
@@ -46,11 +46,16 @@ const SILENCE: Duration = Duration::from_secs(2);
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(28);
 /// Timeout for a single marker OTA operation.
 const OTA_IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a shot sensor's link on the host's own Bluetooth is checked.
+const LINK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// How long an accessory stays listed after a dongle last heard it. Longer than the 45 s a dongle
+/// can go without scanning while it tries devices that are off.
+const NEARBY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Which radio an accessory session talks through.
 #[derive(Clone)]
 pub(super) enum RadioBackend {
-    Native(Adapter),
+    Native(native::NativeRadio),
     Dongle(DongleList, String),
 }
 
@@ -299,7 +304,11 @@ impl Link {
                 Ok(())
             }
             Self::Dongle {
-                list, id, address, ..
+                list,
+                id,
+                address,
+                events,
+                ..
             } => {
                 let connect = Command::Connect {
                     address: *address,
@@ -320,8 +329,10 @@ impl Link {
                         other => break other.map_err(|error| error.to_string())?,
                     }
                 }
-                if info.ty == AccessoryType::MarkerControlBoard && !update_only {
-                    done(
+                if info.ty != AccessoryType::MarkerControlBoard {
+                    io(link_opened(events, *address)).await?;
+                } else if !update_only {
+                    request_done(
                         list,
                         id,
                         Command::MarkerDemand {
@@ -329,11 +340,56 @@ impl Link {
                             active: false,
                         },
                     )
-                    .await?;
+                    .await
+                    .map_err(|error| match error {
+                        // The dongle offers a board with another protocol version updates only.
+                        DongleRequestError::Usb(odyssey_usb::Error::Accessory(
+                            accessory::Error::Unsupported,
+                        )) => MARKER_MISMATCH_ADVICE.to_string(),
+                        error => error.to_string(),
+                    })?;
                 }
                 Ok(())
             }
         }
+    }
+
+    /// Makes sure that the dongle has a place for the pairing with this marker board. A full one
+    /// drops the oldest pairing that no accessory in `saved` uses, such as that of a board that
+    /// was forgotten or has moved to another radio.
+    pub(super) async fn make_room(&self, saved: &AccessoryInfoMap) -> Result<(), String> {
+        let Self::Dongle {
+            list, id, address, ..
+        } = self
+        else {
+            return Ok(());
+        };
+        let paired = list
+            .accessory_bonds(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(paired) = paired
+            .filter(|paired| paired.len() >= accessory::BOND_CAPACITY && !paired.contains(address))
+        else {
+            return Ok(());
+        };
+        let radio = AccessoryRadio::Dongle { id: id.clone() };
+        let unused = paired
+            .into_iter()
+            .find(|board| saved.get(board).is_none_or(|info| info.radio != radio))
+            .ok_or_else(|| {
+                format!(
+                    "This dongle already has {} marker boards. Forget one of them, or use another dongle.",
+                    accessory::BOND_CAPACITY
+                )
+            })?;
+        tracing::info!(
+            ?unused,
+            "Dropping an unused marker board from the full dongle"
+        );
+        list.remove_accessory_bond(id, unused)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub(super) async fn marker_window(&self) -> Result<MarkerWindow, String> {
@@ -572,6 +628,7 @@ impl Link {
     pub(super) async fn notification(&mut self, ty: AccessoryType) -> Result<Vec<u8>, String> {
         match self {
             Self::Native {
+                peripheral,
                 notifications,
                 characteristic,
                 ..
@@ -581,15 +638,21 @@ impl Link {
                     .ok_or("Accessory notifications unavailable")?
                     .get_mut()
                     .map_err(|e| e.to_string())?;
-                loop {
-                    let notification =
-                        stream.next().await.ok_or("Accessory notifications ended")?;
-                    if characteristic
-                        .as_ref()
-                        .is_some_and(|c| c.uuid == notification.uuid)
-                    {
-                        return Ok(notification.value);
+                let received = async {
+                    loop {
+                        let notification =
+                            stream.next().await.ok_or("Accessory notifications ended")?;
+                        if characteristic
+                            .as_ref()
+                            .is_some_and(|c| c.uuid == notification.uuid)
+                        {
+                            return Ok(notification.value);
+                        }
                     }
+                };
+                tokio::select! {
+                    received = received => received,
+                    error = link_lost(|| io(peripheral.is_connected())) => Err(error),
                 }
             }
             Self::Dongle {
@@ -720,6 +783,39 @@ impl MarkerWindow {
     }
 }
 
+/// Waits until the dongle reports that the link to `address` has opened. A failed connect attempt
+/// leaves its own `Error` and `Disconnected` events in the queue, and these are not about the link
+/// that opened after it.
+async fn link_opened(
+    events: &mut broadcast::Receiver<Event>,
+    address: [u8; 6],
+) -> Result<(), broadcast::error::RecvError> {
+    loop {
+        match events.recv().await {
+            Ok(Event::Connected { address: peer, .. }) if peer == address => return Ok(()),
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(closed) => return Err(closed),
+        }
+    }
+}
+
+/// Resolves once `connected` says that the link is gone. The btleplug notification stream stays
+/// open after a disconnect, so the stream alone never tells.
+async fn link_lost<F: Future<Output = Result<bool, String>>>(
+    mut connected: impl FnMut() -> F,
+) -> String {
+    let mut check = tokio::time::interval(LINK_CHECK_INTERVAL);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        check.tick().await;
+        match connected().await {
+            Ok(true) => {}
+            Ok(false) => return "Accessory disconnected".into(),
+            Err(error) => return error,
+        }
+    }
+}
+
 async fn negotiate_marker(
     peripheral: &Peripheral,
     characteristic: &Characteristic,
@@ -785,6 +881,8 @@ fn parse_marker_hello(response: &[u8]) -> Result<MarkerHello, String> {
     })
 }
 
+const MARKER_MISMATCH_ADVICE: &str = "The marker board's firmware doesn't work with this version of Odyssey. Update Odyssey and the marker board.";
+
 fn marker_update_advice(hello: &MarkerHello) -> Option<&'static str> {
     match hello.compatibility {
         Ordering::Less => Some(
@@ -836,26 +934,30 @@ pub(super) async fn discover_dongle(
         let mut notifications = list.subscribe_accessory_events(&id).await?;
         publish_capabilities(&list, &id, &radio, &events).await?;
         done(&list, &id, Command::Scan { enabled: true }).await?;
-        let mut nearby = HashMap::new();
+        let mut nearby = Nearby::default();
         let mut pairing_windows = PairingWindows::default();
         let mut poll = tokio::time::interval(Duration::from_secs(1));
         loop {
-            tokio::select! {
-                _ = poll.tick() => { publish_capabilities(&list, &id, &radio, &events).await?; }
-                event = notifications.recv() => match event.map_err(|e| e.to_string())? {
-                    Event::Discovered { address, profile, name } => {
-                        cache_discovery(&mut nearby, address, profile, &name.0);
-                        events.send(RadioEvent::Discovery { radio: radio.clone(), nearby: nearby.values().cloned().collect() }).await.map_err(|e| e.to_string())?;
-                    }
-                    Event::PairingWindow { address, seconds_remaining } => {
-                        if let Some(expires_at_ms) = pairing_windows.update(address, seconds_remaining, unix_time_ms()) {
-                            let accessory = cache_discovery(&mut nearby, address, Profile::MarkerControlBoard, b"");
-                            accessory.pairing_window_expires_at_ms = Some(expires_at_ms);
-                            events.send(RadioEvent::Discovery { radio: radio.clone(), nearby: nearby.values().cloned().collect() }).await.map_err(|e| e.to_string())?;
-                        }
-                    }
-                    _ => {}
+            let changed = tokio::select! {
+                _ = poll.tick() => {
+                    publish_capabilities(&list, &id, &radio, &events).await?;
+                    nearby.forget_unheard()
                 }
+                event = notifications.recv() => match event {
+                    Ok(event) => nearby.hear(event, &mut pairing_windows),
+                    // Every advertisement is an event, so a missed one is soon repeated.
+                    Err(broadcast::error::RecvError::Lagged(_)) => false,
+                    Err(closed) => return Err(closed.to_string()),
+                }
+            };
+            if changed {
+                events
+                    .send(RadioEvent::Discovery {
+                        radio: radio.clone(),
+                        nearby: nearby.accessories.values().cloned().collect(),
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
         }
         #[expect(
@@ -872,6 +974,81 @@ pub(super) async fn discover_dongle(
     }
     if list.task_sender(&id).is_some() {
         let _ = done(&list, &id, Command::Scan { enabled: false }).await;
+    }
+}
+
+/// The accessories a dongle hears.
+#[derive(Default)]
+struct Nearby {
+    accessories: HashMap<[u8; 6], DiscoveredAccessory>,
+    /// When each accessory was last heard, or `None` while the dongle is connected to a marker
+    /// board, which doesn't advertise then. A connected shot sensor is forgotten by every radio
+    /// alike, so that it can still be moved to any of them.
+    heard: HashMap<[u8; 6], Option<tokio::time::Instant>>,
+}
+
+impl Nearby {
+    /// Takes in `event`, and returns whether the list needs publishing again.
+    fn hear(&mut self, event: Event, pairing_windows: &mut PairingWindows) -> bool {
+        let now = Some(tokio::time::Instant::now());
+        match event {
+            Event::Discovered {
+                address,
+                profile,
+                name,
+            } => {
+                cache_discovery(&mut self.accessories, address, profile, &name.0);
+                self.heard.insert(address, now);
+                true
+            }
+            Event::PairingWindow {
+                address,
+                seconds_remaining,
+            } => {
+                let Some(expires_at_ms) =
+                    pairing_windows.update(address, seconds_remaining, unix_time_ms())
+                else {
+                    return false;
+                };
+                cache_discovery(
+                    &mut self.accessories,
+                    address,
+                    Profile::MarkerControlBoard,
+                    b"",
+                )
+                .pairing_window_expires_at_ms = Some(expires_at_ms);
+                self.heard.insert(address, now);
+                true
+            }
+            Event::Connected {
+                address,
+                profile: Profile::MarkerControlBoard,
+            } => {
+                if let Some(heard) = self.heard.get_mut(&address) {
+                    *heard = None;
+                }
+                false
+            }
+            Event::Disconnected { address } => {
+                // A connect attempt that got no answer ends with this event as well.
+                if let Some(heard @ None) = self.heard.get_mut(&address) {
+                    *heard = now;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Drops what has been silent for [`NEARBY_TIMEOUT`], and returns whether anything was.
+    fn forget_unheard(&mut self) -> bool {
+        let before = self.accessories.len();
+        self.heard
+            .retain(|_, heard| heard.is_none_or(|heard| heard.elapsed() < NEARBY_TIMEOUT));
+        let heard = &self.heard;
+        self.accessories
+            .retain(|address, _| heard.contains_key(address));
+        self.accessories.len() != before
     }
 }
 
@@ -972,7 +1149,179 @@ async fn publish_capabilities(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{listed_dongle, next_command};
     use super::*;
+
+    fn discovered(address: [u8; 6], profile: Profile) -> Event {
+        Event::Discovered {
+            address,
+            profile,
+            name: List::default(),
+        }
+    }
+
+    async fn dongle_link(list: DongleList, address: [u8; 6]) -> Link {
+        RadioBackend::Dongle(list, "test".into())
+            .link(address, &mut watch::channel(HashMap::new()).1)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_attempt_does_not_end_the_link_that_opens_after_it() {
+        let address = [1; 6];
+        let profile = Profile::DryFireMag;
+        let (list, mut incoming) = listed_dongle();
+        let events = broadcast::channel(16).0;
+        let dongle = async {
+            let (_, reply) = next_command(&mut incoming, &events).await;
+            let error = accessory::Error::Disconnected;
+            reply
+                .send(Err(odyssey_usb::Error::Accessory(error)))
+                .unwrap();
+            events.send(Event::Error { address, error }).unwrap();
+            events.send(Event::Disconnected { address }).unwrap();
+            let (_, reply) = next_command(&mut incoming, &events).await;
+            reply.send(Ok(Reply::Done())).unwrap();
+            events.send(Event::Connected { address, profile }).unwrap();
+            events
+                .send(Event::Notification {
+                    address,
+                    profile,
+                    data: List::default(),
+                })
+                .unwrap();
+            events.send(Event::Disconnected { address }).unwrap();
+        };
+        let info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
+        let session = async {
+            let mut link = dongle_link(list, address).await;
+            link.connect(&info, false).await.unwrap();
+            assert_eq!(link.notification(info.ty).await, Ok(Vec::new()));
+            assert_eq!(
+                link.notification(info.ty).await,
+                Err("Accessory disconnected".into())
+            );
+        };
+        tokio::join!(dongle, session);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_board_the_dongle_can_only_update_asks_for_the_update() {
+        let (list, mut incoming) = listed_dongle();
+        let events = broadcast::channel(16).0;
+        let dongle = async {
+            let (_, reply) = next_command(&mut incoming, &events).await;
+            reply.send(Ok(Reply::Done())).unwrap();
+            let (command, reply) = next_command(&mut incoming, &events).await;
+            assert!(matches!(command, Command::MarkerDemand { .. }));
+            reply
+                .send(Err(odyssey_usb::Error::Accessory(
+                    accessory::Error::Unsupported,
+                )))
+                .unwrap();
+        };
+        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        let session = async {
+            let mut link = dongle_link(list, [1; 6]).await;
+            link.connect(&info, false).await
+        };
+        let ((), connected) = tokio::join!(dongle, session);
+        assert_eq!(connected, Err(MARKER_MISMATCH_ADVICE.into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discovery_goes_on_after_more_advertisements_than_it_could_read() {
+        let (list, mut incoming) = listed_dongle();
+        let advertisements = broadcast::channel(2).0;
+        let (events, mut published) = mpsc::channel(64);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(discover_dongle(list, "test".into(), events, cancel.clone()));
+        for _ in 0..3 {
+            let (command, reply) = next_command(&mut incoming, &advertisements).await;
+            reply
+                .send(Ok(match command {
+                    Command::Capabilities() => Reply::Capabilities(Capabilities {
+                        total_capacity: 4,
+                        tracker_capacity: 1,
+                        accessory_capacity: 3,
+                        connected_trackers: 0,
+                        connected_accessories: 0,
+                        connecting_accessories: 0,
+                    }),
+                    _ => Reply::Done(),
+                }))
+                .unwrap();
+        }
+        // All of them arrive before the task runs again.
+        for address in 1..=5 {
+            advertisements
+                .send(discovered([address; 6], Profile::DryFireMag))
+                .unwrap();
+        }
+        let last = loop {
+            match published.recv().await.unwrap() {
+                RadioEvent::Discovery { nearby, .. } => {
+                    if nearby.len() == 2 {
+                        break nearby;
+                    }
+                }
+                RadioEvent::RadioError { error, .. } => panic!("discovery ended: {error}"),
+                _ => {}
+            }
+        };
+        assert!(last.iter().any(|accessory| accessory.address == [5; 6]));
+        cancel.cancel();
+        let (command, reply) = next_command(&mut incoming, &advertisements).await;
+        assert_eq!(command, Command::Scan { enabled: false });
+        reply.send(Ok(Reply::Done())).unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_dongle_no_longer_hears_leaves_the_list() {
+        let (mag, board) = ([1; 6], [2; 6]);
+        let profile = Profile::MarkerControlBoard;
+        let mut windows = PairingWindows::default();
+        let mut nearby = Nearby::default();
+        assert!(nearby.hear(discovered(mag, Profile::DryFireMag), &mut windows));
+        assert!(nearby.hear(discovered(board, profile), &mut windows));
+        nearby.hear(
+            Event::Connected {
+                address: board,
+                profile,
+            },
+            &mut windows,
+        );
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(!nearby.forget_unheard());
+        assert!(nearby.hear(discovered(mag, Profile::DryFireMag), &mut windows));
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(!nearby.forget_unheard());
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(nearby.forget_unheard());
+        assert_eq!(nearby.accessories.keys().collect::<Vec<_>>(), [&board]);
+
+        // A board doesn't advertise while it is connected, so its time starts at the end of that.
+        nearby.hear(Event::Disconnected { address: board }, &mut windows);
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(!nearby.forget_unheard());
+        nearby.hear(Event::Disconnected { address: board }, &mut windows);
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(nearby.forget_unheard());
+        assert!(nearby.accessories.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_that_closes_silently_is_noticed() {
+        let started = tokio::time::Instant::now();
+        let closes = started + LINK_CHECK_INTERVAL * 3;
+        let lost = link_lost(|| async { Ok(tokio::time::Instant::now() < closes) }).await;
+        assert_eq!(lost, "Accessory disconnected");
+        assert_eq!(started.elapsed(), LINK_CHECK_INTERVAL * 3);
+        let lost = link_lost(|| async { Err("no reply".into()) }).await;
+        assert_eq!(lost, "no reply");
+    }
 
     #[test]
     fn marker_agreement_checks_identity_and_protocol_but_not_the_tracker_schema() {
