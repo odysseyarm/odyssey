@@ -67,6 +67,9 @@ let
   layer = desktopDeps.withLayer args;
   desktop = layer.app {
     inherit version;
+    # nixpkgs' Cargo hook turns off the strip that ./common.nix asks for. The public cache serves
+    # this program, and its symbol table would name code from the private odyssey-cv.
+    stripAllList = [ "bin" ];
     ODYSSEY_BUILD_VERSION = version;
     meta.mainProgram = mainBinary;
     postInstall = ''
@@ -97,13 +100,20 @@ in
   checks.desktop-nixos-glibc =
     pkgs.runCommand "odyssey-desktop-nixos-check"
       {
-        nativeBuildInputs = [ pkgs.patchelf ];
+        nativeBuildInputs = [
+          pkgs.binutils
+          pkgs.patchelf
+        ];
       }
       ''
         test -s ${desktop}/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt
         test -s ${desktop}/share/odyssey/firmware/releases.json
         exe=${desktop}/bin/.${mainBinary}-wrapped
         test "$(patchelf --print-interpreter "$exe")" = "${pkgs.glibc}/lib/ld-linux-x86-64.so.2"
+        if readelf -SW "$exe" | grep -q ' \.symtab '; then
+          echo "$exe has a symbol table, which names private code" >&2
+          exit 1
+        fi
         touch $out
       '';
 }
