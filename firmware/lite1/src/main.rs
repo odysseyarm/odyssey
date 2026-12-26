@@ -268,12 +268,9 @@ async fn main(spawner: Spawner) {
     let pag_settings = &settings.pag;
     pag.set_sensor_fps(pag_settings.frame_rate).await.unwrap();
     pag.set_sensor_gain(pag_settings.gain).await.unwrap();
-    // Exposure byte: bit 7 is LED_Always_ON, bits 6:0 are the time in 100 µs units.
-    let led_always_on = pag_settings.exposure & 0x80 != 0;
+    // Bit 7 of the saved byte is not part of the time.
     let exposure_us = u16::from(pag_settings.exposure & 0x7F) * 100;
-    pag.set_sensor_exposure_us(led_always_on, exposure_us)
-        .await
-        .unwrap();
+    pag.set_sensor_exposure_us(exposure_us).await.unwrap();
     pag.set_area_lower_bound(pag_settings.area_min)
         .await
         .unwrap();

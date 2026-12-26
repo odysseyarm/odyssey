@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 
 use super::image_stream::ImageSession;
 use super::model::{Errors, send};
-use super::plant::Sensor;
+use super::plant::{LED_ALWAYS_ON, Sensor};
 use super::transfer::{ToHost, USB_TRANSFER, encode, pack, relay, unit_channel};
 use super::world::World;
 use super::{SensorModel, SimError, Transport, UnitState, Uuid};
@@ -871,10 +871,13 @@ impl Unit {
                 }
                 Response::Ok
             }
-            Request::WriteRegister(register) => {
+            Request::WriteRegister(mut register) => {
                 if self.sensor.is_some() {
                     if register.port != Port::Nf || register.bank == 0xff {
                         return Err(Error::InvalidArgument);
+                    }
+                    if (register.bank, register.address) == (0, 0x67) {
+                        register.data |= LED_ALWAYS_ON;
                     }
                     if register.bank == 0 && matches!(register.address, 0x67 | 0x68) {
                         self.registers
@@ -1436,6 +1439,22 @@ mod tests {
         let pair = |exposure, gain| {
             Request::SetTrackingExposure(odyssey_protocol::v1::TrackingExposure { exposure, gain })
         };
+        // Without bit 7 the sensor subtracts frames, and markers only show while the unit moves.
+        let (bank, address) = EXPOSURE_REGISTER;
+        let raw = Request::WriteRegister(odyssey_protocol::WriteRegister {
+            port: Port::Nf,
+            bank,
+            address,
+            data: 5,
+        });
+        assert!(matches!(
+            answered(&ask(&mut model, &mut transfers, raw)),
+            Ok(Response::Ok)
+        ));
+        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+        assert_eq!(unit.registers[&EXPOSURE_REGISTER], 0x80 | 5);
+        assert_eq!(unit.registers[&(0xff, address)], 0x80 | 5);
+        unit.registers.insert(EXPOSURE_REGISTER, 20);
         assert!(matches!(
             answered(&ask(&mut model, &mut transfers, pair(20, 4))),
             Ok(Response::Ok)

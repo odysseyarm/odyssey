@@ -65,7 +65,8 @@ draws markers and shows coordinates only for the hovered marker.
 On an ATS Lite1, `ReadRegister` on port `Wf`, bank `0xff`, returns the
 configured exposure at `0x67` and gain at `0x68`. The same addresses on
 port `Nf`, bank 0, return live values. Apply changes the configuration in
-memory. `FlashSettings` saves it across restarts.
+memory. `FlashSettings` saves it across restarts. The tracker sets bit 7 of
+`0x67` in every write, which keeps the camera's frame subtraction off.
 
 In ATS Vision Tool, the **Config** window offers experimental **Auto exposure**
 on supported ATS Lite1 firmware. It defaults to off. **Apply** enables it for

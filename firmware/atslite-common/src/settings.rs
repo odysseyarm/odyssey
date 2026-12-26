@@ -542,7 +542,8 @@ fn learn_bond_address_kind(
 /// PAG7665QN register values kept across power cycles.
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
 pub struct PagSettings {
-    /// Exposure register (0x67): bit 7 is `LED_Always_ON`, bits 6:0 are exposure time in 100 µs.
+    /// Exposure register (0x67): bits 6:0 are exposure time in 100 µs. Bit 7 is `LED_Always_ON`,
+    /// which is on whatever is saved here.
     #[n(0)]
     pub exposure: u8,
     /// Analog gain register (0x68)

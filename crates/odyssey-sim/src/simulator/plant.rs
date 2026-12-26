@@ -21,7 +21,8 @@ const FRAME_RATE: (u8, u8) = (0, 0x13);
 const LIGHT_THRESHOLD: (u8, u8) = (0, 0x6d);
 const AREA_MIN: [(u8, u8); 2] = [(0, 0x6e), (0, 0x6f)];
 const AREA_MAX: [(u8, u8); 2] = [(0, 0x70), (0, 0x71)];
-const LED_ALWAYS_ON: u8 = 0x80;
+/// Part of every write to [`EXPOSURE`], as in the firmware.
+pub(super) const LED_ALWAYS_ON: u8 = 0x80;
 const EXPOSURE_MASK: u8 = 0x7f;
 const MAX_SPOTS: usize = 16;
 
@@ -265,7 +266,7 @@ impl Sensor {
             return false;
         }
         let live = registers[&EXPOSURE];
-        let next = (live & LED_ALWAYS_ON) | exposure;
+        let next = LED_ALWAYS_ON | exposure;
         if live != next || registers[&GAIN] != gain {
             registers.insert(EXPOSURE, next);
             registers.insert(GAIN, gain);
@@ -374,8 +375,7 @@ impl Sensor {
         if let Some(controller) = &mut self.controller {
             let seen: Vec<Spot> = spots.iter().map(|spot| spot.spot).collect();
             if let Some(next) = controller.update(&seen, now_ms as u32) {
-                let led = registers.get(&EXPOSURE).copied().unwrap_or(0) & LED_ALWAYS_ON;
-                registers.insert(EXPOSURE, led | next.exposure);
+                registers.insert(EXPOSURE, LED_ALWAYS_ON | next.exposure);
                 registers.insert(GAIN, next.gain);
                 self.blind_until_ms = now_ms + FRAME_GAP_MS;
             }

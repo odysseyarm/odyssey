@@ -434,7 +434,7 @@ fn an_exposure_write_blinds_the_sensor_for_a_frame_gap() {
     let mut registers = reset_registers(SensorModel::Pag7665qn);
     // Gain 1 at 500 µs leaves the markers under the light threshold, so after a second with
     // nothing reported the search asks for more exposure.
-    registers.insert((0, 0x67), 0x80 | 5);
+    registers.insert((0, 0x67), 5);
     registers.insert((0, 0x68), 1);
     let mut sensor = Sensor::new(true);
     assert!(sensor.frame(&mut registers, 1000, &markers).is_some());
@@ -442,7 +442,7 @@ fn an_exposure_write_blinds_the_sensor_for_a_frame_gap() {
     assert_eq!(
         registers[&(0, 0x67)] & 0x80,
         0x80,
-        "LED always-on survives the write"
+        "the write turns frame subtraction off"
     );
     assert!(registers[&(0, 0x67)] & 0x7f > 5);
     assert!(sensor.frame(&mut registers, 2010, &markers).is_none());

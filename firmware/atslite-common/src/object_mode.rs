@@ -88,6 +88,15 @@ const IMAGE_SAVED_REGISTERS: [u8; 18] = [
 /// PAG exposure register (bank 0): bit 7 is LED_Always_ON, bits 6:0 are exposure in 100 µs.
 const EXPOSURE_REGISTER: u8 = 0x67;
 const EXPOSURE_LED_ALWAYS_ON: u8 = 0x80;
+
+/// The exposure register for an exposure in 100 µs. Bit 7 of `exposure` is ignored.
+///
+/// LED_Always_ON is part of every write. Without it the sensor subtracts frames from each other,
+/// and the markers, which are always lit, only show while the tracker moves.
+const fn exposure_register(exposure: u8) -> u8 {
+    EXPOSURE_LED_ALWAYS_ON | exposure
+}
+
 /// PAG analog gain register (bank 0).
 const GAIN_REGISTER: u8 = 0x68;
 /// PAG frame rate register (bank 0), in frames per second.
@@ -671,20 +680,18 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         if !image_state.ownership.settings_writable() {
                             Some(Err(Error::Busy))
                         } else {
-                            let latest = user_setting();
                             let setting = Setting {
                                 exposure: pair.exposure,
                                 gain: pair.gain,
                             };
-                            let limits = latest.limits();
+                            let limits = user_setting().limits();
                             let accepted = ExposureController::new(setting, limits).setting();
                             if accepted != setting {
                                 Some(Err(Error::InvalidArgument))
                             } else {
                                 match write_setting(&mut *sensor, setting).await {
                                     Ok(()) => {
-                                        let configured = (latest.exposure & EXPOSURE_LED_ALWAYS_ON)
-                                            | pair.exposure;
+                                        let configured = exposure_register(pair.exposure);
                                         USER_EXPOSURE.store(configured, Ordering::Relaxed);
                                         USER_GAIN.store(pair.gain, Ordering::Relaxed);
                                         crate::settings::with_settings(|s| {
@@ -714,7 +721,10 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 Request::WriteRegister(register) if register.port != Port::Nf => {
                     Some(Err(Error::InvalidArgument))
                 }
-                Request::WriteRegister(register) => {
+                Request::WriteRegister(mut register) => {
+                    if (register.bank, register.address) == (0, EXPOSURE_REGISTER) {
+                        register.data = exposure_register(register.data);
+                    }
                     let mut pag = pag.lock().await;
                     // The ownership state may have changed while this request waited on the
                     // sensor mutex. Never ACK a write that cleanup would subsequently overwrite.
@@ -1514,7 +1524,7 @@ fn auto_exposure_enabled() -> bool {
 /// restore runs even when a write fails.
 async fn write_setting<P: PagSensor>(sensor: &mut P, setting: Setting) -> Result<(), P::Error> {
     let live = sensor.read_register(0, EXPOSURE_REGISTER).await?;
-    let exposure = (live & EXPOSURE_LED_ALWAYS_ON) | setting.exposure;
+    let exposure = exposure_register(setting.exposure);
     if live == exposure && sensor.read_register(0, GAIN_REGISTER).await? == setting.gain {
         return Ok(());
     }
