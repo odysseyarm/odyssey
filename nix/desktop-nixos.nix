@@ -25,7 +25,7 @@ let
       packager.icons;
   icon = common.source + "/crates/odyssey-desktop/${iconPath}";
   notices = common.desktopNotices;
-  runtimeLibraries = (lib.filter (p: lib.getName p != "opencv") nativeLibraries) ++ [
+  runtimeLibraries = nativeLibraries ++ [
     pkgs.freetype
     pkgs.stdenv.cc.cc.lib
     pkgs.zlib
