@@ -136,3 +136,13 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker or marker control board on USB that doesn't respond no longer keeps other trackers from showing up, and unplugged trackers leave the list right away.
 - Saving the zero of one tracker no longer changes the saved zeros of your other trackers. Before, it also saved zeros you had only tried, and deleted the saved zero of a tracker whose zero you had removed.
 - Saved zeros and shot delays are no longer lost when Odyssey or the computer stops while saving. If the file with them is damaged, saving now fails instead of replacing it.
+- A shot magazine or MantisX stays connected when a dongle needs more than one try to connect to it. Before, the failed try ended the good connection, again and again.
+- A shot magazine or MantisX that you switch off no longer stays shown as **Connected** when it uses this computer's Bluetooth, and it connects again when you switch it on. Before, its shots didn't count until you restarted Odyssey.
+- Accessories on this computer's Bluetooth connect again after a brief Bluetooth fault. Before, some stayed disconnected until you restarted Odyssey.
+- Shots count when an accessory moves between the default Bluetooth connection and the same adapter chosen by name.
+- On Windows, accessories work again after you turn Bluetooth off and on, and Odyssey no longer uses a little more memory every second.
+- A dongle keeps finding accessories when many of them are around.
+- A marker board that is connecting no longer starts over when you use another screen or a second app uses the same one.
+- Accessories no longer lists what a dongle hasn't heard for a minute, and a saved marker board that is off shows as **Not within range** again.
+- When a shot accessory can't connect, Accessories asks you to check that it is on and within range. Before, it told you to unplug the dongle or turn Bluetooth off.
+- A marker board whose firmware doesn't match your version of Odyssey now says so over a dongle. Before, the message blamed the dongle's firmware.
