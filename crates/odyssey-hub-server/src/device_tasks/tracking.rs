@@ -540,21 +540,41 @@ impl DeviceTracker {
         identify_markers_from_screen_calibration(&points, frame.gravity, calibration, 0.0).is_some()
     }
 
-    /// Processes one inbound sensor report and publishes the resulting events.
-    pub(super) async fn handle_event(
+    /// Processes the reports of one transfer and publishes the resulting events. Motion and a
+    /// frame right after it give one aim, as the frame corrects the one from the motion.
+    pub(super) async fn handle_reports(
+        &mut self,
+        device: &Device,
+        reports: Vec<DeviceStreamEvent>,
+        context: &DeviceTaskContext,
+    ) {
+        self.corrected_screen = None;
+        let mut aim_changed = false;
+        let mut reports = reports.into_iter().peekable();
+        while let Some(report) = reports.next() {
+            aim_changed |= self.handle_report(device, report, context);
+            if aim_changed && !reports.peek().is_some_and(DeviceStreamEvent::is_frame) {
+                let solution = self.raycast(device, context).await;
+                self.publish_solution(device, solution, context);
+                aim_changed = false;
+            }
+        }
+    }
+
+    /// Processes one report. Returns whether it changed the aim.
+    fn handle_report(
         &mut self,
         device: &Device,
         event: DeviceStreamEvent,
         context: &DeviceTaskContext,
-    ) {
-        self.corrected_screen = None;
+    ) -> bool {
         trace!(
             "handle_stream_event for device {:02x?}: {}",
             device.uuid,
             event.name()
         );
         match event {
-            DeviceStreamEvent::Imu(report) => self.on_imu(device, &report, context).await,
+            DeviceStreamEvent::Imu(report) => return self.on_imu(device, &report, context),
             DeviceStreamEvent::Impact(report) => {
                 context.emit_device_event(
                     device,
@@ -577,12 +597,13 @@ impl DeviceTracker {
                 );
             }
             DeviceStreamEvent::LegacyCombinedMarkers(report) => {
-                self.on_frame(device, (&report).into(), context).await;
+                return self.on_frame(device, (&report).into(), context);
             }
             DeviceStreamEvent::Markers(report) => {
-                self.on_frame(device, (&report).into(), context).await;
+                return self.on_frame(device, (&report).into(), context);
             }
         }
+        false
     }
 
     fn predict_report(&mut self, motion: &Motion) -> bool {
@@ -698,9 +719,10 @@ impl DeviceTracker {
         self.timeline.gravity_at(timestamp, now)
     }
 
-    async fn on_imu(&mut self, device: &Device, motion: &Motion, context: &DeviceTaskContext) {
+    /// Moves the filter through `motion`. Returns whether it did.
+    fn on_imu(&mut self, device: &Device, motion: &Motion, context: &DeviceTaskContext) -> bool {
         if !self.predict_report(motion) {
-            return;
+            return false;
         }
         let report = &motion.mean;
 
@@ -715,17 +737,13 @@ impl DeviceTracker {
         );
 
         self.observe_waiting(device, context);
-        // Re-solve the pose from the IMU-predicted state.
-        let solution = self.raycast(device, context).await;
-        self.publish_solution(device, solution, context);
+        true
     }
 
-    async fn on_frame(&mut self, device: &Device, frame: Frame, context: &DeviceTaskContext) {
+    /// Queues `frame`. Returns whether the filter used it or one before it.
+    fn on_frame(&mut self, device: &Device, frame: Frame, context: &DeviceTaskContext) -> bool {
         self.waiting.push_back(frame);
-        if self.observe_waiting(device, context) {
-            let solution = self.raycast(device, context).await;
-            self.publish_solution(device, solution, context);
-        }
+        self.observe_waiting(device, context)
     }
 
     /// Corrects the filter with the frames whose motion is known. Returns whether there was one.
@@ -1456,7 +1474,7 @@ mod tests {
     };
     use odyssey_hub_common::events::{DeviceEvent, Event};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
-    use odyssey_protocol::ImuReport;
+    use odyssey_protocol::{ImpactReport, ImuReport};
     use tokio::sync::broadcast;
 
     use super::*;
@@ -2058,7 +2076,7 @@ mod tests {
             (motion(30_000), Some(35_000)),
             (motion(40_000), Some(40_000)),
         ] {
-            tracker.handle_event(&device, event, &context).await;
+            tracker.handle_reports(&device, vec![event], &context).await;
             let aim = next_aim(&mut events);
             assert_eq!(aim.map(|aim| aim.timestamp), aim_at);
         }
@@ -2071,12 +2089,12 @@ mod tests {
         let mut tracker = lite1_tracker();
         let (device, context, mut events) = connected(calibrations);
         tracker
-            .handle_event(&device, motion(10_000, 10_000), &context)
+            .handle_reports(&device, vec![motion(10_000, 10_000)], &context)
             .await;
         // 94 ms at 180 frames a second. The first frame still waits for its motion.
         for (timestamp, aims) in (15_556..=104_452).step_by(5_556).zip(0..) {
             let frame = DeviceStreamEvent::Markers(MarkersReport { timestamp, points });
-            tracker.handle_event(&device, frame, &context).await;
+            tracker.handle_reports(&device, vec![frame], &context).await;
             let aim = next_aim(&mut events).map(|aim| aim.timestamp);
             assert_eq!(aim, (aims > 0).then_some(timestamp));
         }
@@ -2094,13 +2112,56 @@ mod tests {
             (frame(6_000), Some(10_000)),
             // One sample, sent right after a full message.
             (motion(11_000, 1_000), Some(11_000)),
-            // The hub may see a frame before the motion of the same transfer.
             (frame(13_000), None),
             (motion(17_000, 6_000), Some(17_000)),
         ] {
-            tracker.handle_event(&device, event, &context).await;
+            tracker.handle_reports(&device, vec![event], &context).await;
             let aim = next_aim(&mut events);
             assert_eq!(aim.map(|aim| aim.timestamp), aim_at);
+        }
+    }
+
+    #[tokio::test]
+    async fn motion_and_the_frame_after_it_give_one_aim() {
+        let calibrations = edge_calibrations();
+        let points = seen_points(&calibrations);
+        let mut tracker = lite1_tracker();
+        let (device, context, mut events) = connected(calibrations);
+        let frame = |timestamp| DeviceStreamEvent::Markers(MarkersReport { timestamp, points });
+        let shot = DeviceStreamEvent::Impact(ImpactReport { timestamp: 15_000 });
+        // A link that fell behind sends two frames with their motion, and a shot, in one transfer.
+        let behind = vec![
+            motion(16_000, 6_000),
+            frame(11_500),
+            shot,
+            motion(22_000, 6_000),
+            frame(17_500),
+        ];
+        for (transfer, expected) in [
+            (
+                vec![motion(10_000, 10_000), frame(5_500)],
+                vec![("aim", 10_000)],
+            ),
+            (
+                behind,
+                vec![("aim", 16_000), ("shot", 15_000), ("aim", 22_000)],
+            ),
+            (vec![motion(27_000, 5_000)], vec![("aim", 27_000)]),
+        ] {
+            tracker.handle_reports(&device, transfer, &context).await;
+            let mut got = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    Event::DeviceEvent(DeviceEvent(_, DeviceEventKind::TrackingEvent(aim))) => {
+                        got.push(("aim", aim.timestamp));
+                    }
+                    Event::DeviceEvent(DeviceEvent(_, DeviceEventKind::ImpactEvent(shot))) => {
+                        got.push(("shot", shot.timestamp));
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(got, expected);
         }
     }
 

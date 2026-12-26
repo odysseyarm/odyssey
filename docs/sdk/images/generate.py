@@ -1252,7 +1252,7 @@ def shot_timing() -> None:
         760,
         266,
         "Finding the aimpoint at the moment of the shot",
-        "A timeline. Tracking events arrive about every 10 ms. The trigger breaks; the "
+        "A timeline. Tracking events arrive every few milliseconds. The trigger breaks; the "
         "impact is detected a little later, after the shot delay. Subtract the shot delay "
         "from the impact's timestamp and use the tracking event closest to that time.",
     )
@@ -1269,7 +1269,7 @@ def shot_timing() -> None:
             7 if near else 5,
             fill="var(--accent)" if near else "var(--muted)",
         )
-    text(s, 60, y - 22, "tracking events, about every 10 ms", "s m")
+    text(s, 60, y - 22, "tracking events, every few ms", "s m")
     line(s, (shot, y + 14), (shot, y + 56), "var(--fg)", 2)
     text(s, shot, y + 76, "trigger breaks", "s b", anchor="middle")
     line(s, (impact, y - 64), (impact, y + 56), "var(--z)", 2.5)

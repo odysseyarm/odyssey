@@ -646,7 +646,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
             }
         };
         if let Some(event) = event {
-            tracker.handle_event(&device, event, &context).await;
+            tracker.handle_reports(&device, vec![event], &context).await;
         }
         let mut output = Output {
             sample_index,

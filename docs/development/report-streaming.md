@@ -85,6 +85,10 @@ comes with a frame normally reaches past the time of the frame. If it does not,
 the frame waits for the next motion. If motion stops coming, the hub keeps using
 frames and estimates the motion between them for up to 100 ms.
 
+`VmDevice::stream_reports` gives the hub the reports of one transfer together and
+in order. Motion and the frame after it thus make one tracking event for apps, and
+not a second one for the same time once the frame has corrected the aim.
+
 The cameras do not share the motion sensor's clock. The firmware notes when it
 reads each motion sample, and [`MotionClock`](../../crates/odyssey-protocol/src/motion_clock.rs)
 converts from the chip's clock.

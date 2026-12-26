@@ -15,7 +15,7 @@ use eros::{Context as _, Result};
 use nusb::DeviceInfo;
 use odyssey_playback::encode_recording;
 use odyssey_protocol::v1::{TransportMode, UnitMsg};
-use odyssey_usb::device::{MarkerReport, MotionReport, VmDevice};
+use odyssey_usb::device::{MarkerReport, MotionReport, Report, StreamKind, VmDevice};
 use tokio::sync::mpsc::{self, Sender};
 use tokio_stream::StreamExt as _;
 
@@ -80,46 +80,44 @@ fn stdin_thread(sender: &Sender<()>) {
     }
 }
 
-/// Records reports, each stamped with the wall-clock time it arrived, until
-/// Enter is pressed again.
+/// The message that `report` came in, except that the markers are always the dense form.
+fn message(report: Report) -> UnitMsg {
+    match report {
+        Report::Markers(MarkerReport::Current(report)) => UnitMsg::MarkersReport(report),
+        Report::Markers(MarkerReport::Legacy(report)) => {
+            UnitMsg::LegacyCombinedMarkersReport(report)
+        }
+        Report::Motion(MotionReport::Mean(report)) => UnitMsg::ImuReport(report),
+        Report::Motion(MotionReport::Samples(batch)) => UnitMsg::ImuBatch(batch),
+        Report::Impact(report) => UnitMsg::ImpactReport(report),
+        Report::Battery(report) => UnitMsg::BatteryReport(report),
+        Report::Spots(report) => UnitMsg::SpotsReport(report),
+    }
+}
+
+/// Records reports in the order the device sent them, each stamped with the
+/// wall-clock time it arrived, until Enter is pressed again.
 async fn record_reports(
     device: &VmDevice,
     stdin_line: &mut mpsc::Receiver<()>,
 ) -> Result<Vec<(u128, UnitMsg)>> {
-    let imu_stream = device
-        .stream_motion()
-        .await
-        .context("failed to start IMU stream")?
-        .map(|motion| match motion {
-            MotionReport::Mean(report) => UnitMsg::ImuReport(report),
-            MotionReport::Samples(batch) => UnitMsg::ImuBatch(batch),
-        });
-    let markers_stream = device
-        .stream_marker_reports()
-        .await
-        .context("failed to start markers stream")?
-        .map(|report| match report {
-            MarkerReport::Current(report) => UnitMsg::MarkersReport(report),
-            MarkerReport::Legacy(report) => UnitMsg::LegacyCombinedMarkersReport(report),
-        });
-    let impact_stream = device
-        .stream_impact()
-        .await
-        .context("failed to start impact stream")?
-        .map(UnitMsg::ImpactReport);
-    let mut merged_stream = imu_stream.merge(markers_stream).merge(impact_stream);
+    let kinds = [StreamKind::Imu, StreamKind::Markers, StreamKind::Impact];
+    let (mut transfers, mut failed) = device.stream_reports(&kinds).await;
+    if let Some((kind, error)) = failed.pop() {
+        eros::bail!("failed to start {kind:?} stream: {error}");
+    }
 
     let mut reports = vec![];
     loop {
         tokio::select! {
             _ = stdin_line.recv() => break,
-            report = merged_stream.next() => {
-                let report = report.context("device report streams ended while recording")?;
+            transfer = transfers.next() => {
+                let transfer = transfer.context("device report streams ended while recording")?;
                 let timestamp = std::time::SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .context("cannot record reports before the Unix epoch")?
                     .as_millis();
-                reports.push((timestamp, report));
+                reports.extend(transfer.into_iter().map(|report| (timestamp, message(report))));
             }
         }
     }

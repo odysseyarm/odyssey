@@ -1,14 +1,13 @@
-//! A unit's sensor report streams, merged into one, and the timers that pause and restart
-//! them around register access.
+//! A unit's sensor reports, one transfer at a time, and the timers that pause and restart them
+//! around register access.
 
 use std::time::Duration;
 
-use futures::stream::{BoxStream, SelectAll, Stream, StreamExt as _};
+use futures::stream::{self, BoxStream, StreamExt as _};
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::Capabilities;
 use odyssey_protocol::{BatteryReport, ImpactReport, ImuBatch, ImuReport, MarkersReport};
-use odyssey_usb::Result;
-use odyssey_usb::device::{MarkerReport, MotionReport, VmDevice};
+use odyssey_usb::device::{MarkerReport, MotionReport, Report, StreamKind, VmDevice};
 use tokio::time::{Instant, Sleep, sleep};
 use tracing::{debug, info, warn};
 
@@ -58,78 +57,55 @@ impl DeviceStreamEvent {
             Self::Markers(_) => "Markers",
         }
     }
+
+    pub(super) fn is_frame(&self) -> bool {
+        matches!(self, Self::Markers(_) | Self::LegacyCombinedMarkers(_))
+    }
 }
 
-/// The sensor streams of one unit's events device, merged into one tagged stream.
+/// The sensor streams of one unit's events device.
 pub(super) struct SensorStreams {
-    streams: SelectAll<BoxStream<'static, DeviceStreamEvent>>,
-    /// Whether the merged stream should be polled. Cleared when the streams are
-    /// deliberately stopped or have all ended, and set again by [`Self::start`].
+    transfers: BoxStream<'static, Vec<DeviceStreamEvent>>,
+    /// Whether [`Self::transfers`] should be polled. Cleared when the streams are deliberately
+    /// stopped or have all ended, and set again by [`Self::start`].
     running: bool,
 }
 
 impl SensorStreams {
     pub(super) fn stopped() -> Self {
         Self {
-            streams: SelectAll::new(),
+            transfers: stream::empty().boxed(),
             running: false,
         }
     }
 
     /// Starts all sensor streams for a given events device. Streams that fail to start are
-    /// logged and skipped, so the result can be empty (check [`Self::is_running`]).
+    /// logged and skipped. If none starts, nothing is running (check [`Self::is_running`]).
     pub(super) async fn start(events_device: &VmDevice, uuid: [u8; 6]) -> Self {
         if streams_refused(events_device.hello()) {
             debug!("Not starting sensor streams for {uuid:02x?}: its data schema differs");
             return Self::stopped();
         }
         info!("start_sensor_streams for {uuid:02x?}");
-        let mut streams = SelectAll::new();
-        push_stream(
-            &mut streams,
-            uuid,
-            "markers",
-            events_device.stream_marker_reports().await,
-            |report| match report {
-                MarkerReport::Current(report) => DeviceStreamEvent::Markers(report),
-                MarkerReport::Legacy(report) => DeviceStreamEvent::LegacyCombinedMarkers(report),
-            },
-        );
-        push_stream(
-            &mut streams,
-            uuid,
-            "IMU",
-            events_device
-                .stream_motion()
-                .await
-                .map(|motion| motion.filter_map(async |motion| received(motion))),
-            DeviceStreamEvent::Imu,
-        );
-        push_stream(
-            &mut streams,
-            uuid,
-            "impact",
-            events_device.stream_impact().await,
-            DeviceStreamEvent::Impact,
-        );
+        let mut kinds = vec![StreamKind::Markers, StreamKind::Imu, StreamKind::Impact];
         if events_device
             .hello()
             .capabilities
             .contains(Capabilities::BATTERY_STREAM)
         {
-            push_stream(
-                &mut streams,
-                uuid,
-                "battery",
-                events_device.stream_battery().await,
-                DeviceStreamEvent::Battery,
-            );
+            kinds.push(StreamKind::Battery);
         } else {
             debug!("Skipping battery stream for {uuid:02x?}: the unit does not list it");
         }
+        let (transfers, failed) = events_device.stream_reports(&kinds).await;
+        for (kind, error) in &failed {
+            warn!("Failed to start {kind:?} stream for {uuid:02x?}: {error}");
+        }
         Self {
-            running: !streams.is_empty(),
-            streams,
+            transfers: transfers
+                .map(|reports| reports.into_iter().filter_map(received_event).collect())
+                .boxed(),
+            running: failed.len() < kinds.len(),
         }
     }
 
@@ -139,13 +115,26 @@ impl SensorStreams {
 
     /// Drops every stream and stops polling until the next [`Self::start`].
     pub(super) fn stop(&mut self) {
-        self.streams = SelectAll::new();
-        self.running = false;
+        *self = Self::stopped();
     }
 
-    pub(super) async fn next_event(&mut self) -> Option<DeviceStreamEvent> {
-        self.streams.next().await
+    /// The reports of the next transfer, in the order the unit sent them.
+    pub(super) async fn next_transfer(&mut self) -> Option<Vec<DeviceStreamEvent>> {
+        self.transfers.next().await
     }
+}
+
+fn received_event(report: Report) -> Option<DeviceStreamEvent> {
+    Some(match report {
+        Report::Markers(MarkerReport::Current(report)) => DeviceStreamEvent::Markers(report),
+        Report::Markers(MarkerReport::Legacy(report)) => {
+            DeviceStreamEvent::LegacyCombinedMarkers(report)
+        }
+        Report::Motion(motion) => DeviceStreamEvent::Imu(received(motion)?),
+        Report::Impact(report) => DeviceStreamEvent::Impact(report),
+        Report::Battery(report) => DeviceStreamEvent::Battery(report),
+        Report::Spots(_) => return None,
+    })
 }
 
 /// `None` if the report covers no time.
@@ -172,25 +161,6 @@ pub(crate) fn mean_of_samples(batch: &ImuBatch) -> Option<ImuReport> {
         gyro: motion.gyro,
         duration_us: motion.duration_us,
     })
-}
-
-fn push_stream<S, Report>(
-    streams: &mut SelectAll<BoxStream<'static, DeviceStreamEvent>>,
-    uuid: [u8; 6],
-    name: &str,
-    started: Result<S>,
-    wrap: fn(Report) -> DeviceStreamEvent,
-) where
-    S: Stream<Item = Report> + Send + 'static,
-    Report: 'static,
-{
-    match started {
-        Ok(stream) => {
-            info!("{name} stream started for {uuid:02x?}");
-            streams.push(stream.map(wrap).boxed());
-        }
-        Err(e) => warn!("Failed to start {name} stream for {uuid:02x?}: {e}"),
-    }
 }
 
 /// Timers that stop and restart a unit's sensor streams.
