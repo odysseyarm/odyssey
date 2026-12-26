@@ -18,3 +18,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Paired trackers keep their names when many other Bluetooth devices are nearby. Before, those devices filled the few places for names, and a tracker showed an old name or only its address.
 - Trackers and accessories that connect at the same moment each wait their turn to pair or unlock. Before, only the first got through, and the others were disconnected and had to try again.
 - The dongle finds markers and shot sensors, and pairs new trackers, while its tracker or accessories are off. Before, it could keep trying to reach missing devices and never look for anything else.
+- The dongle can drop its pairing with a single marker board. It has six places, and without this a seventh board could never pair. The desktop app drops a board you no longer use when it needs the place.

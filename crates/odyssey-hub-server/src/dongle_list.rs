@@ -82,6 +82,28 @@ impl DongleList {
             .map_err(|error| error.to_string())
     }
 
+    /// The marker boards the dongle with `id` is paired with, the oldest pairing first, or `None`
+    /// if its firmware can't tell.
+    pub(crate) async fn accessory_bonds(
+        &self,
+        id: &str,
+    ) -> Result<Option<Vec<[u8; 6]>>, DongleRequestError> {
+        self.request(id, |reply| DongleTaskMessage::ListAccessoryBonds { reply })
+            .await
+    }
+
+    pub(crate) async fn remove_accessory_bond(
+        &self,
+        id: &str,
+        address: [u8; 6],
+    ) -> Result<(), DongleRequestError> {
+        self.request(id, |reply| DongleTaskMessage::RemoveAccessoryBond {
+            address,
+            reply,
+        })
+        .await
+    }
+
     async fn request<T>(
         &self,
         id: &str,

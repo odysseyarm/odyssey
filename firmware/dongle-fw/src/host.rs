@@ -265,6 +265,25 @@ impl Host {
             DongleRequest::Accessory(request) => accessories::submit(request)
                 .map(|()| DongleResponse::Ok)
                 .map_err(|accessories::QueueFull| Error::Busy),
+            DongleRequest::ListAccessoryBonds => {
+                let mut boards = List::default();
+                for bond in self
+                    .settings
+                    .get_accessory_bonds()
+                    .await
+                    .slots
+                    .iter()
+                    .flatten()
+                {
+                    let _ = boards
+                        .0
+                        .push(accessories::host_address(BdAddr::new(bond.bd_addr)));
+                }
+                Ok(DongleResponse::AccessoryBonds(boards))
+            }
+            DongleRequest::RemoveAccessoryBond(address) => {
+                self.remove_accessory_bond(address).await
+            }
             DongleRequest::MarkerOta(request) => {
                 match accessories::submit_marker_ota(link, id, key, request) {
                     Ok(()) => return,
@@ -327,6 +346,22 @@ impl Host {
             .map_err(|()| Error::Failed)?;
         central::update_device_name(update.unit, update.name.0);
         Ok(DongleResponse::Ok)
+    }
+
+    /// Forgets the marker board at `address`, which is in display order.
+    async fn remove_accessory_bond(self, mut address: [u8; 6]) -> Result<DongleResponse, Error> {
+        info!("RemoveAccessoryBond {:02x}", address);
+        address.reverse();
+        match self.settings.remove_accessory_bond(address).await {
+            Ok(true) => {
+                crate::HOST_MGMT_CH
+                    .send(crate::HostMgmtCmd::RemoveBond(address))
+                    .await;
+                Ok(DongleResponse::Ok)
+            }
+            Ok(false) => Err(Error::InvalidArgument),
+            Err(()) => Err(Error::Failed),
+        }
     }
 
     async fn relay(self, unit: [u8; 6], channel: Channel, bytes: List<u8, MAX_RELAYED_TRANSFER>) {

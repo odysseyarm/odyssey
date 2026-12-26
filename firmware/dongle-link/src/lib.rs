@@ -3,6 +3,7 @@
 
 #![no_std]
 
+pub mod bonds;
 mod names;
 mod pairing;
 mod radio;

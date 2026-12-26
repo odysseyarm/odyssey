@@ -113,6 +113,12 @@ pub enum DongleRequest {
     Accessory(accessory::Request),
     /// Exchanges one OTA frame with a marker board.
     MarkerOta(MarkerOtaExchange),
+    /// Lists the marker boards the dongle is paired with. Answered with
+    /// [`DongleResponse::AccessoryBonds`].
+    ListAccessoryBonds,
+    /// Removes the pairing with the marker board at this address. Answered with
+    /// [`DongleResponse::Ok`], or [`Error::InvalidArgument`] if there is none.
+    RemoveAccessoryBond([u8; 6]),
 }
 
 /// Successful answer to a [`DongleRequest`].
@@ -133,6 +139,9 @@ pub enum DongleResponse {
     Bonds(List<BondedDevice, MAX_DEVICES>),
     /// Answers [`DongleRequest::MarkerOta`].
     MarkerOta(MarkerOtaReply),
+    /// Answers [`DongleRequest::ListAccessoryBonds`]: addresses in display order, the oldest
+    /// pairing first.
+    AccessoryBonds(List<[u8; 6], { accessory::BOND_CAPACITY }>),
 }
 
 /// Message from the host to the dongle.

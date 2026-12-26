@@ -19,7 +19,7 @@ use btleplug::api::{Characteristic, Peripheral as _, ValueNotification, WriteTyp
 use btleplug::platform::Peripheral;
 use futures::{Stream, StreamExt as _};
 use odyssey_hub_common::accessory::{
-    AccessoryInfo, AccessoryRadio, AccessoryType, DiscoveredAccessory,
+    AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryType, DiscoveredAccessory,
 };
 use odyssey_protocol::accessory::{self, Capabilities, Command, Event, Profile, Reply};
 use odyssey_protocol::marker_control::{self, Mode};
@@ -352,6 +352,44 @@ impl Link {
                 Ok(())
             }
         }
+    }
+
+    /// Makes sure that the dongle has a place for the pairing with this marker board. A full one
+    /// drops the oldest pairing that no accessory in `saved` uses, such as that of a board that
+    /// was forgotten or has moved to another radio.
+    pub(super) async fn make_room(&self, saved: &AccessoryInfoMap) -> Result<(), String> {
+        let Self::Dongle {
+            list, id, address, ..
+        } = self
+        else {
+            return Ok(());
+        };
+        let paired = list
+            .accessory_bonds(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(paired) = paired
+            .filter(|paired| paired.len() >= accessory::BOND_CAPACITY && !paired.contains(address))
+        else {
+            return Ok(());
+        };
+        let radio = AccessoryRadio::Dongle { id: id.clone() };
+        let unused = paired
+            .into_iter()
+            .find(|board| saved.get(board).is_none_or(|info| info.radio != radio))
+            .ok_or_else(|| {
+                format!(
+                    "This dongle already has {} marker boards. Forget one of them, or use another dongle.",
+                    accessory::BOND_CAPACITY
+                )
+            })?;
+        tracing::info!(
+            ?unused,
+            "Dropping an unused marker board from the full dongle"
+        );
+        list.remove_accessory_bond(id, unused)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub(super) async fn marker_window(&self) -> Result<MarkerWindow, String> {

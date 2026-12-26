@@ -39,7 +39,9 @@ use odyssey_hub_common::accessory::{
     AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap,
     AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
 };
+use odyssey_hub_common::device::DfuMode;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, ImpactEvent};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::{accessory as wire, marker_control};
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -348,6 +350,8 @@ struct AccessoryManager {
     native_error: Option<String>,
     marker_updates: HashMap<[u8; 6], MarkerUpdateStatus>,
     probes: HashMap<[u8; 6], Probe>,
+    /// The version each configured board last had on USB.
+    usb_versions: HashMap<[u8; 6], FirmwareVersion>,
 }
 
 /// When a marker may be probed for its version again, and the wait that set that time.
@@ -436,6 +440,7 @@ pub(crate) async fn accessory_manager(
         native_error: None,
         marker_updates: HashMap::new(),
         probes: HashMap::new(),
+        usb_versions: HashMap::new(),
     };
     manager.run().await;
     enumerator.abort();
@@ -646,8 +651,43 @@ impl AccessoryManager {
         }
     }
 
+    /// Forgets the version a board had over the radio once USB shows it with another one, so that
+    /// it is read again.
+    ///
+    /// Only a change on USB counts. The USB list can be behind for a moment after an update over
+    /// the radio.
+    fn forget_replaced_versions(&mut self, info: &AccessoryInfoMap) {
+        self.usb_versions
+            .retain(|address, _| info.contains_key(address));
+        for device in self.device_list.snapshot() {
+            // Accessory addresses start with the most significant byte.
+            let mut address = odyssey_protocol::control::ble_address(device.uuid);
+            address.reverse();
+            let Some(version) = device
+                .firmware_identity
+                .known()
+                .filter(|_| device.dfu == DfuMode::Application && info.contains_key(&address))
+            else {
+                continue;
+            };
+            if self.usb_versions.insert(address, version) == Some(version) {
+                continue;
+            }
+            let replaced = self
+                .marker_updates
+                .get(&address)
+                .and_then(|status| status.ota_version.as_ref())
+                .is_some_and(|known| *known != version.to_string());
+            if replaced {
+                self.marker_updates.remove(&address);
+                self.probes.remove(&address);
+            }
+        }
+    }
+
     fn reconcile(&mut self) {
         let info = self.info.borrow().clone();
+        self.forget_replaced_versions(&info);
         self.retired.retain(|task| !task.is_finished());
         self.states.retain(|address, state| {
             if state
@@ -1079,13 +1119,18 @@ impl SessionContext {
         };
         self.state(AccessoryConnectionState::Connecting, None, true)
             .await;
+        let marker = self.info.ty == AccessoryType::MarkerControlBoard;
+        let saved = self.info_watch.borrow().clone();
         let result = tokio::select! {
             () = self.stop.cancelled() => Err("Accessory enrollment canceled".into()),
-            result = link.connect(&self.info, true) => result,
+            result = async {
+                if marker {
+                    link.make_room(&saved).await?;
+                }
+                link.connect(&self.info, true).await
+            } => result,
         };
-        let disconnected = link
-            .disconnect(self.info.ty == AccessoryType::MarkerControlBoard)
-            .await;
+        let disconnected = link.disconnect(marker).await;
         result.and(disconnected)
     }
 
@@ -1234,6 +1279,14 @@ impl SessionContext {
         let mut renew = time::interval(MARKER_RENEW_INTERVAL);
         renew.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         renew.tick().await;
+        if marker && link.marker_update_status().is_none() {
+            // A dongle tells a board's version only along with its update status. A board that has
+            // no updater refuses, and stays without a version.
+            tokio::select! {
+                () = self.stop.cancelled() => return Ok(()),
+                _ = ota::read_status(link) => self.report_marker_update(link).await,
+            }
+        }
         let forwarder = ShotForwarder {
             device_list: self.device_list.clone(),
             event_tx: self.event_tx.clone(),
@@ -1348,8 +1401,7 @@ impl ShotForwarder {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
-    use odyssey_hub_common::firmware_version::FirmwareVersion;
+    use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
 
     use super::*;
     use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
@@ -1424,6 +1476,7 @@ mod tests {
                 native_error: None,
                 marker_updates: HashMap::new(),
                 probes: HashMap::new(),
+                usb_versions: HashMap::new(),
             },
             info_sender,
             demand,
@@ -1707,6 +1760,16 @@ mod tests {
                 _ => panic!("expected accessory command"),
             }
         }
+        // A board without an updater doesn't tell its version, and stays connected.
+        let message = time::timeout(Duration::from_millis(500), incoming.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let DongleTaskMessage::MarkerOta { reply, .. } = message else {
+            panic!("expected the version read");
+        };
+        let refusal = odyssey_usb::Error::Device(odyssey_protocol::v1::Error::Unsupported);
+        reply.send(Err(refusal)).unwrap();
         drop(guard);
         for expected in [
             wire::Command::MarkerDemand {
@@ -1824,6 +1887,105 @@ mod tests {
         assert!(manager.probes.is_empty());
         assert!(manager.marker_updates.is_empty());
         manager.stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn a_board_updated_over_usb_is_asked_for_its_version_again() {
+        let mut board = Device {
+            dfu: DfuMode::Application,
+            firmware_identity: "0.1.3".parse().unwrap(),
+            ..assigned_device()
+        };
+        let address = [0xC6, 5, 4, 3, 2, 1];
+        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        let (mut manager, _info_sender, _demand) =
+            manager_for_state_test(HashMap::from([(address, info)]));
+        let reported = |version: &str| RadioEvent::MarkerUpdate {
+            address,
+            status: MarkerUpdateStatus {
+                ota_version: Some(version.into()),
+                advice: None,
+            },
+        };
+        manager.apply(reported("0.1.3"));
+        manager.device_list.upsert(board.clone(), None);
+        manager.reconcile();
+        assert!(manager.marker_updates.contains_key(&address));
+
+        board.firmware_identity = "0.1.4".parse().unwrap();
+        manager.device_list.upsert(board, None);
+        manager.reconcile();
+        assert!(!manager.marker_updates.contains_key(&address));
+
+        // After an update over the radio, USB still shows the version before it for a moment.
+        manager.apply(reported("0.1.5"));
+        manager.reconcile();
+        assert!(manager.marker_updates.contains_key(&address));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_board_in_use_over_a_dongle_reports_its_version() {
+        let address = [1; 6];
+        let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        info.radio = AccessoryRadio::Dongle { id: "test".into() };
+        info.screen_id = Some(1);
+        let (list, mut incoming) = listed_dongle();
+        let demand = MarkerDemand::default();
+        let _guard = demand.acquire(Some(1));
+        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, info.clone())]));
+        let (updates, mut reports) = mpsc::channel(64);
+        let context = SessionContext {
+            address,
+            generation: 1,
+            info,
+            backend: RadioBackend::Dongle(list, "test".into()),
+            nearby: watch::channel(HashMap::new()).1,
+            info_watch,
+            demand: demand.subscribe(),
+            updates,
+            event_tx: broadcast::channel(4).0,
+            device_list: DeviceList::default(),
+            stop: CancellationToken::new(),
+        };
+        let task = tokio::spawn(context.run());
+        let events = broadcast::channel(4).0;
+        let mut lit = false;
+        let dongle = async {
+            loop {
+                match incoming.recv().await.expect("the dongle stays listed") {
+                    DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
+                        reply.send(Ok(events.subscribe())).unwrap();
+                    }
+                    DongleTaskMessage::Accessory { command, reply } => {
+                        lit |= matches!(command, wire::Command::MarkerDemand { active: true, .. });
+                        reply.send(Ok(wire::Reply::Done())).unwrap();
+                    }
+                    DongleTaskMessage::MarkerOta { reply, .. } => {
+                        assert!(lit, "the version doesn't hold up the markers");
+                        let answer = odyssey_protocol::v1::MarkerOtaReply {
+                            status: Some([0; odyssey_protocol::ota::STATUS_LEN]),
+                            max_frame: 20,
+                            firmware_version: "0.1.4".parse().unwrap(),
+                        };
+                        reply.send(Ok(answer)).unwrap();
+                    }
+                    _ => panic!("unexpected dongle request"),
+                }
+            }
+        };
+        let version = async {
+            loop {
+                if let Some(RadioEvent::MarkerUpdate { status, .. }) = reports.recv().await {
+                    return status.ota_version;
+                }
+            }
+        };
+        let version = tokio::select! {
+            () = dongle => unreachable!(),
+            version = time::timeout(Duration::from_secs(1), version) => version,
+        };
+        assert_eq!(version.expect("reported").as_deref(), Some("0.1.4"));
+        task.abort();
     }
 
     #[tokio::test]

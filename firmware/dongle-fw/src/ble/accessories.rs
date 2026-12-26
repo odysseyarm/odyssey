@@ -122,7 +122,7 @@ impl MarkerCommand {
     }
 }
 
-fn host_address(address: BdAddr) -> [u8; 6] {
+pub(crate) fn host_address(address: BdAddr) -> [u8; 6] {
     let mut bytes = address.into_inner();
     bytes.reverse();
     bytes

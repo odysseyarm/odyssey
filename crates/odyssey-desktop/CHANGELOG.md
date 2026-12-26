@@ -146,3 +146,5 @@ This file records user-visible changes in each release. The format follows [Keep
 - Accessories no longer lists what a dongle hasn't heard for a minute, and a saved marker board that is off shows as **Not within range** again.
 - When a shot accessory can't connect, Accessories asks you to check that it is on and within range. Before, it told you to unplug the dongle or turn Bluetooth off.
 - A marker board whose firmware doesn't match your version of Odyssey now says so over a dongle. Before, the message blamed the dongle's firmware.
+- You can pair another marker board with a dongle that has paired with six before, if you no longer use one of those with it. Odyssey then drops the oldest one you don't use. Before, the seventh board never paired, even after **Forget accessory**. The dongle needs the firmware that comes with this version.
+- A marker board that you updated over USB shows its new firmware version. Before, Accessories could keep showing the old one and offer the update again.

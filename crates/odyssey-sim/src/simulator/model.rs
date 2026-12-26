@@ -527,8 +527,8 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use odyssey_protocol::accessory::{
-        self, Command as AccessoryCommand, Error as AccessoryError, Event as AccessoryEvent,
-        Profile, Reply, Request as AccessoryRequest,
+        self, BOND_CAPACITY, Command as AccessoryCommand, Error as AccessoryError,
+        Event as AccessoryEvent, Profile, Reply, Request as AccessoryRequest,
     };
     use odyssey_protocol::image::{ImageCommand, ImageStatusCode, ImageStreamConfig};
     use odyssey_protocol::marker_control::Mode;
@@ -1075,6 +1075,51 @@ mod tests {
             let status = ota::Status::decode(&reply.status.unwrap()).unwrap();
             assert_eq!((status.error, status.supported), (expected, 0));
         }
+    }
+
+    #[test]
+    fn a_dongle_stays_paired_with_a_limited_number_of_boards() {
+        let mut host = Host::new();
+        let boards: Vec<_> = (10..).map(accessory_uuid).take(BOND_CAPACITY + 1).collect();
+        let pair = |host: &mut Host, uuid| {
+            host.run(Command::MarkerPairing { uuid });
+            host.connect(uuid, Profile::MarkerControlBoard, true)?;
+            host.accessory(AccessoryCommand::Disconnect { address: uuid })
+                .0
+        };
+        for &uuid in &boards {
+            let kind = AccessoryKind::MarkerBoard;
+            host.run(Command::AddAccessory { uuid, kind });
+        }
+        let (&new, paired) = boards.split_last().unwrap();
+        for &board in paired {
+            pair(&mut host, board).unwrap();
+        }
+        assert_eq!(pair(&mut host, new), Err(AccessoryError::BondStorage));
+
+        let removed = paired[0];
+        let remove = DongleRequest::RemoveAccessoryBond(removed);
+        for expected in [true, false] {
+            let answer = host.request(remove.clone());
+            assert!(
+                matches!(answer.as_slice(), [DongleToHost::Response { result, .. }]
+                    if result.is_ok() == expected),
+                "{answer:?}"
+            );
+        }
+        pair(&mut host, new).unwrap();
+        assert_eq!(
+            host.connect(removed, Profile::MarkerControlBoard, false),
+            Err(AccessoryError::Security)
+        );
+        let answer = host.request(DongleRequest::ListAccessoryBonds);
+        assert!(
+            matches!(answer.as_slice(), [DongleToHost::Response {
+                result: Ok(DongleResponse::AccessoryBonds(listed)),
+                ..
+            }] if listed.0[..] == boards[1..]),
+            "{answer:?}"
+        );
     }
 
     #[test]

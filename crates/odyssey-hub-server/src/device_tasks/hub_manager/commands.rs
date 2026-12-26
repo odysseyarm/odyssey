@@ -63,6 +63,20 @@ pub(super) fn dispatch(
                     });
                     continue;
                 }
+                DongleTaskMessage::ListAccessoryBonds { reply } => {
+                    let hub = hub.clone();
+                    dispatch_accessory(&mut requests, reply, async move {
+                        hub.list_accessory_bonds().await
+                    });
+                    continue;
+                }
+                DongleTaskMessage::RemoveAccessoryBond { address, reply } => {
+                    let hub = hub.clone();
+                    dispatch_accessory(&mut requests, reply, async move {
+                        hub.remove_accessory_bond(address).await
+                    });
+                    continue;
+                }
                 DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
                     let _ = reply.send(Ok(hub.subscribe_accessory_events()));
                     continue;

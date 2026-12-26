@@ -216,6 +216,8 @@ endpoints!(DongleRequest => DongleResponse in dongle_endpoints, DONGLE_ENDPOINT_
     CANCEL_PAIRING "odyssey/DongleRequest/CancelPairing" CancelPairingEp: CancelPairing => Ok;
     ACCESSORY "odyssey/DongleRequest/Accessory" AccessoryEp: Accessory(body: accessory::Request) => Ok;
     MARKER_OTA "odyssey/DongleRequest/MarkerOta" MarkerOtaEp: MarkerOta(body: MarkerOtaExchange) => MarkerOta(MarkerOtaReply);
+    LIST_ACCESSORY_BONDS "odyssey/DongleRequest/ListAccessoryBonds" ListAccessoryBondsEp: ListAccessoryBonds => AccessoryBonds(List<[u8; 6], { accessory::BOND_CAPACITY }>);
+    REMOVE_ACCESSORY_BOND "odyssey/DongleRequest/RemoveAccessoryBond" RemoveAccessoryBondEp: RemoveAccessoryBond(body: [u8; 6]) => Ok;
 });
 
 macro_rules! reply_bodies {
@@ -231,7 +233,7 @@ macro_rules! reply_bodies {
 }
 
 reply_bodies!(Response { Ok, SupportedEndpoints(body), Hello(body), Prop(body), Config(body), Bonds(body), TransportMode(body), Register(body), Ota(body), NrfDfu(body), AutoExposure(body) });
-reply_bodies!(DongleResponse { Ok, SupportedEndpoints(body), Hello(body), Devices(body), Bonds(body), MarkerOta(body) });
+reply_bodies!(DongleResponse { Ok, SupportedEndpoints(body), Hello(body), Devices(body), Bonds(body), MarkerOta(body), AccessoryBonds(body) });
 
 macro_rules! topics {
     ($message:ident in $topic_mod:ident {

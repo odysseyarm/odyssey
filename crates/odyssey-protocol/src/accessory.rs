@@ -15,6 +15,14 @@ pub const ACCESSORY_CAPACITY: usize = 3;
 ///
 /// Since: Odyssey Desktop 0.7.4.
 pub const TOTAL_CAPACITY: usize = crate::v1::MAX_DEVICES + ACCESSORY_CAPACITY;
+/// Maximum number of marker boards a dongle stays paired with. Pairing another one fails with
+/// [`Error::BondStorage`] until one of them is removed.
+///
+/// The dongle's stored record has this many places. With another number it no longer decodes, and
+/// the dongle forgets its boards.
+///
+/// Since: Unreleased.
+pub const BOND_CAPACITY: usize = 6;
 /// Largest accessory notification payload, in bytes.
 ///
 /// Since: Odyssey Desktop 0.7.4.
