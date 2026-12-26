@@ -1418,9 +1418,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "memory-spec"
-version = "0.1.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4767c908b5e30a7b5c02db73b03bbb4b7770622beeb82b7b54cdccd50f523b11"
+checksum = "67aa23140f9cdf10332dc8b700de060e0a196fd3148c1835f103df87508c6bfc"
 dependencies = [
  "kdl",
  "unicode-ident",

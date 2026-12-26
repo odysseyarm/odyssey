@@ -96,7 +96,7 @@ cfg-noodle = { version = "0.8", default-features = false, features = ["defmt"] }
 serde = { version = "1.0", default-features = false, features = ["derive"] }
 
 [build-dependencies]
-memory-spec = "0.1.0"
+memory-spec = "0.3.0"
 
 [features]
 default = ["defmt"]

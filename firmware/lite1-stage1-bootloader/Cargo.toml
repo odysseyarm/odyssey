@@ -54,7 +54,7 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
 [build-dependencies]
-memory-spec = "0.1.0"
+memory-spec = "0.3.0"
 sha2 = { version = "0.11", default-features = false }
 
 [dependencies]
