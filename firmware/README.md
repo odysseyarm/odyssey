@@ -812,8 +812,13 @@ battery-powered units may stay on after you unplug USB. Saved settings return
 at boot. Reapply any unsaved sensor edits.
 
 Calibration runs in `odyssey-vision-tool` through **Image / camera calibration**.
-It accepts paired NF/WF observations for stereo calibration. Keep captures and
-fits associated with the same device UUID.
+Print a chessboard or a grid of circles for it. Trackers with two PAJ7025 also
+need paired NF/WF captures for stereo calibration. Keep captures and fits
+associated with the same device UUID.
+
+`cargo run -p odyssey-lens-calibration -- solve --help` calibrates from saved
+pictures. With `--straighten` it also saves them without the lens distortion, so
+you can check that straight edges come out straight.
 
 ## Lite1 provisioning and image integrity
 
