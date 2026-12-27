@@ -519,7 +519,7 @@ async fn radio_update_is_refused_before_any_traffic_on_a_unit_without_the_ota_ca
         .expect("handler replies")
         .expect_err("the unit lists no OTA support");
 
-    assert!(!ble.receives(is_ota).await);
+    assert!(!ble.requests().iter().any(is_ota));
 }
 
 impl Harness {
