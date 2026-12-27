@@ -2,12 +2,12 @@
 //! tracker had.
 
 use odyssey_hub_common::config::ScreenExposurePreset;
-use odyssey_protocol::Port;
-use odyssey_protocol::pag7665::{CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER};
 use odyssey_protocol::v1::{Request, Response};
 use odyssey_usb::device::VmDevice;
 
-use super::screen_groups::{ExposureError, exposure_request, send_exposure};
+use super::screen_groups::{
+    ExposureError, exposure_request, read_configured_exposure, send_exposure,
+};
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 
 /// What the tracker had before a calibration took over its exposure.
@@ -49,21 +49,12 @@ impl DeviceHandler {
             .first()
             .ok_or("Reconnect the tracker before calibrating.")?;
         let held = call_with_timeout(CALL_TIMEOUT, "Reading tracker exposure", async {
-            let exposure = link
-                .read_register(Port::Wf, CONFIGURED_BANK, EXPOSURE_REGISTER)
-                .await?;
-            let gain = link
-                .read_register(Port::Wf, CONFIGURED_BANK, GAIN_REGISTER)
-                .await?;
+            let current = read_configured_exposure(link).await?;
             // A tracker without auto exposure refuses the question, which means it is off.
             let auto = matches!(
                 link.request(Request::GetAutoExposure).await,
                 Ok(Response::AutoExposure(true))
             );
-            let current = ScreenExposurePreset {
-                exposure_us: Exposure::from_register(exposure).micros(),
-                gain,
-            };
             Ok::<_, odyssey_usb::Error>(HeldExposure {
                 before: current,
                 current,

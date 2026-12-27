@@ -759,20 +759,29 @@ async fn read_configured(
     if let Some(before) = before_calibration {
         return Ok(before);
     }
-    // The streams go on: this bank is answered from memory, without waiting for the sensor.
-    call_with_timeout(CALL_TIMEOUT, "Reading tracker exposure", async {
-        let exposure = device
-            .read_register(Port::Wf, CONFIGURED_BANK, EXPOSURE_REGISTER)
-            .await?;
-        let gain = device
-            .read_register(Port::Wf, CONFIGURED_BANK, GAIN_REGISTER)
-            .await?;
-        Ok::<_, odyssey_usb::Error>(ScreenExposurePreset {
-            exposure_us: Exposure::from_register(exposure).micros(),
-            gain,
-        })
-    })
+    call_with_timeout(
+        CALL_TIMEOUT,
+        "Reading tracker exposure",
+        read_configured_exposure(device),
+    )
     .await
+}
+
+/// Reads the exposure and gain in the tracker's settings. Streams can go on: the tracker answers
+/// this bank from memory, without waiting for the sensor.
+pub(super) async fn read_configured_exposure(
+    device: &VmDevice,
+) -> odyssey_usb::Result<ScreenExposurePreset> {
+    let exposure = device
+        .read_register(Port::Wf, CONFIGURED_BANK, EXPOSURE_REGISTER)
+        .await?;
+    let gain = device
+        .read_register(Port::Wf, CONFIGURED_BANK, GAIN_REGISTER)
+        .await?;
+    Ok(ScreenExposurePreset {
+        exposure_us: Exposure::from_register(exposure).micros(),
+        gain,
+    })
 }
 
 async fn apply(device: &VmDevice, preset: ScreenExposurePreset) -> Result<(), ExposureError> {
