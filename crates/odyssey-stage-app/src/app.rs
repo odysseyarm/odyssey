@@ -190,6 +190,8 @@ pub(crate) struct Derived {
 
 pub(crate) struct App {
     stage: RwLock<Arc<Compiled>>,
+    /// Held during an edit, so that each one builds on the one before.
+    editing: Mutex<()>,
     clock: Mutex<Clock>,
     pub(crate) sim: tokio::sync::Mutex<SimLink>,
     sim_status: Mutex<SimStatus>,
@@ -210,6 +212,7 @@ impl App {
     ) -> Result<Arc<Self>, ApiError> {
         Ok(Arc::new(Self {
             stage: RwLock::new(Arc::new(stage.compile()?)),
+            editing: Mutex::new(()),
             clock: Mutex::new(Clock::new()),
             sim: tokio::sync::Mutex::new(SimLink::default()),
             sim_status: Mutex::new(SimStatus::default()),
@@ -248,11 +251,20 @@ impl App {
         view
     }
 
-    /// Replaces the stage. The previous one stays when the new one is invalid.
-    pub(crate) fn set_stage(&self, stage: &Stage) -> Result<Arc<Compiled>, ApiError> {
+    /// Changes the stage and saves it. The previous one stays when the new one is invalid.
+    pub(crate) fn edit_stage(
+        &self,
+        edit: impl FnOnce(&mut Stage),
+    ) -> Result<Arc<Compiled>, ApiError> {
+        let _editing = self
+            .editing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stage = self.compiled().stage().clone();
+        edit(&mut stage);
         let compiled = Arc::new(stage.compile()?);
         if let Some(path) = &self.save_path {
-            let json = serde_json::to_vec_pretty(stage)
+            let json = serde_json::to_vec_pretty(&stage)
                 .map_err(|error| ApiError::Internal(error.to_string()))?;
             let temporary = path.with_extension("tmp");
             std::fs::write(&temporary, json)
@@ -500,6 +512,34 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_waits_for_the_one_before_it() {
+        let (_hub, view) = watch::channel(HubView::default());
+        let app = App::new(&Stage::default(), view, None, None).unwrap();
+        let display = odyssey_stage::display_preset("tv-55").unwrap();
+        std::thread::scope(|scope| {
+            // While one request imports a display, the page sends a new name.
+            app.edit_stage(|stage| {
+                let (renamed, done) = std::sync::mpsc::channel();
+                scope.spawn({
+                    let app = &app;
+                    move || {
+                        app.edit_stage(|stage| "renamed".clone_into(&mut stage.name))
+                            .unwrap();
+                        let _ = renamed.send(());
+                    }
+                });
+                // Time for the name to get ahead, if nothing holds it back.
+                let early = done.recv_timeout(Duration::from_millis(100));
+                assert!(early.is_err(), "both edits ran at once");
+                stage.display = display.clone();
+            })
+            .unwrap();
+        });
+        let stage = app.compiled().stage().clone();
+        assert_eq!((stage.name.as_str(), stage.display), ("renamed", display));
+    }
+
+    #[test]
     fn a_tracker_on_another_screen_gets_a_note_instead_of_an_aim() {
         let uuid = "010203040506".to_owned();
         let mut stage = Stage::default();
@@ -514,6 +554,10 @@ mod tests {
             width_m: 1.0,
             height_m: 0.6,
             origin_m: [0.0, 0.0],
+        };
+        let bigger = HubScreen {
+            width_m: 2.0,
+            ..screen
         };
         let own_display = stage.display.clone();
         let mut hub_display = own_display.clone();
@@ -557,11 +601,13 @@ mod tests {
                     }),
                     other_screen: None,
                 }],
-                screens: [(1, screen), (2, screen)].into(),
+                screens: [(1, screen), (2, bigger)].into(),
                 ..HubView::default()
             });
             let app = App::new(&stage, view, None, None).unwrap();
             let hub = app.hub_view();
+            let page = serde_json::to_value(&hub).unwrap();
+            assert_eq!(page["screen"]["width_m"], 1.0);
             assert_eq!(hub.devices[0].other_screen, note.map(|_| screen_id));
             let frame = app.frame(&hub).unwrap();
             let shown = frame.devices.iter().find(|shown| shown.id == id).unwrap();

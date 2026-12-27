@@ -163,7 +163,7 @@ async fn put_stage(
     State(app): Shared,
     Json(stage): Json<Stage>,
 ) -> Result<Json<StageReply>, ApiError> {
-    let compiled = app.set_stage(&stage)?;
+    let compiled = app.edit_stage(|current| *current = stage)?;
     Ok(Json(stage_reply(&compiled)?))
 }
 
@@ -260,9 +260,8 @@ async fn adopt_hub_display(State(app): Shared) -> Result<Json<StageReply>, ApiEr
         .iter()
         .min_by_key(|screen| screen.id)
         .ok_or_else(|| ApiError::BadRequest("the hub has no calibrated screen".to_owned()))?;
-    let mut stage = app.compiled().stage().clone();
-    stage.display = Display::from_screen(screen, true)?;
-    let compiled = app.set_stage(&stage)?;
+    let display = Display::from_screen(screen, true)?;
+    let compiled = app.edit_stage(|stage| stage.display = display)?;
     Ok(Json(stage_reply(&compiled)?))
 }
 
