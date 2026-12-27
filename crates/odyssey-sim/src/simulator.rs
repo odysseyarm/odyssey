@@ -172,8 +172,7 @@ impl SensorModel {
     /// Near-field camera matrix a unit ships with, row-major, in report-grid units.
     const fn camera_matrix(self) -> [f32; 9] {
         match self {
-            // 78 x 62.7 degrees over the PAG7646J2's 320x240.
-            Self::Pag7665qn => [12645.0, 0.0, 10240.0, 0.0, 12601.0, 7680.0, 0.0, 0.0, 1.0],
+            Self::Pag7665qn => odyssey_protocol::defaults::PAG7665_CAMERA.camera_matrix,
             Self::Paj7025 => [500.0, 0.0, 320.0, 0.0, 500.0, 240.0, 0.0, 0.0, 1.0],
         }
     }
