@@ -87,7 +87,7 @@ pub(crate) fn send_usb(msg: UnitMsg, generation: u32) {
 }
 
 /// Where a command came from, and so where its replies go.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, defmt::Format)]
 pub enum Origin {
     /// Read from USB bulk. Replies go to the bulk IN queue of the same USB connection.
     UsbBulk {

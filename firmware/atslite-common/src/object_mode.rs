@@ -49,7 +49,7 @@ use crate::packing::PACKING_TARGET;
 use crate::settings::PagSettings;
 
 mod image_state;
-use image_state::ImageOwnership;
+use image_state::{ImageOwnership, ImageSession};
 
 type Channel<T, const N: usize> = embassy_sync::channel::Channel<ThreadModeRawMutex, T, N>;
 type Sender<'a, T, const N: usize> = embassy_sync::channel::Sender<'a, ThreadModeRawMutex, T, N>;
@@ -159,6 +159,15 @@ impl ImageState {
             ownership: ImageOwnership::new(),
             abort: Signal::new(),
             restore_complete: Signal::new(),
+        }
+    }
+
+    /// Ends one attempt to give the sensor its settings back. Settings can be written again, and a
+    /// pending reset goes on, only after one that worked.
+    fn restored(&self, ok: bool) {
+        self.ownership.finish_restore(ok);
+        if ok {
+            self.restore_complete.signal(());
         }
     }
 }
@@ -529,27 +538,29 @@ async fn usb_read_loop<const N: usize>(
     }
 }
 
-/// Queues `msg` for the transport a request arrived on. Returns `false` when the queue is full.
-/// With `blocking`, a BLE message waits for room instead.
+/// Queues `msg` for the transport and the connection a request arrived on. Returns `false` when
+/// the queue is full. With `blocking`, a BLE message waits for room instead.
 async fn reply<const R: usize>(
     msg: UnitMsg,
-    request_transport: TransportMode,
-    usb_generation: u32,
-    ble_session: u32,
+    origin: Origin,
     blocking: bool,
     usb_replies: Sender<'_, UsbReply, R>,
     l2cap: &L2capChannels,
 ) -> bool {
-    match atslite_transport::reply_transport(request_transport, usb_device::is_active()) {
+    match origin {
+        Origin::UsbBulk { .. }
+            if atslite_transport::reply_transport(TransportMode::Usb, usb_device::is_active())
+                .is_none() =>
+        {
+            defmt::debug!("[object_mode] USB went away before the reply, dropping it");
+            true
+        }
         // stream_loop owns the USB IN endpoint. try_send keeps a USB host that stopped reading
         // from stalling the BLE requests behind it.
-        Some(TransportMode::Usb) => usb_replies
-            .try_send(UsbReply {
-                msg,
-                generation: usb_generation,
-            })
-            .is_ok(),
-        Some(TransportMode::Ble) if ble_session == l2cap_bridge::session_generation() => {
+        Origin::UsbBulk { generation } => {
+            usb_replies.try_send(UsbReply { msg, generation }).is_ok()
+        }
+        Origin::Ble { session } if session == Some(l2cap_bridge::session_generation()) => {
             if blocking {
                 l2cap.control_tx.send(msg).await;
                 true
@@ -557,14 +568,10 @@ async fn reply<const R: usize>(
                 l2cap.try_send(msg).is_ok()
             }
         }
-        Some(TransportMode::Ble) => {
+        Origin::Ble { .. } => {
             // The handler awaited sensor I/O across a disconnect. Its reply belongs to the old
             // session, even if another central has already reconnected.
             defmt::debug!("[object_mode] BLE session changed before reply, dropping it");
-            true
-        }
-        None => {
-            defmt::debug!("[object_mode] USB went away before the reply, dropping it");
             true
         }
     }
@@ -584,34 +591,26 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
     usb_configured: UsbConfigHandle,
 ) {
     loop {
-        let (request_transport, msg, usb_generation) = match select3(
+        let (origin, msg) = match select3(
             usb_requests.receive(),
             l2cap.control_rx.receive(),
             l2cap.data_rx.receive(),
         )
         .await
         {
-            Either3::First(request) => (TransportMode::Usb, request.msg, request.generation),
-            Either3::Second(msg) | Either3::Third(msg) => (TransportMode::Ble, msg, 0),
-        };
-        if request_transport == TransportMode::Usb && usb_generation != usb_configured.generation()
-        {
-            continue;
-        }
-        let ble_session = match request_transport {
-            TransportMode::Usb => 0,
-            TransportMode::Ble => l2cap_bridge::session_generation(),
+            Either3::First(UsbRequest { msg, generation }) => {
+                if generation != usb_configured.generation() {
+                    continue;
+                }
+                (Origin::UsbBulk { generation }, msg)
+            }
+            Either3::Second(msg) | Either3::Third(msg) => {
+                let session = Some(l2cap_bridge::session_generation());
+                (Origin::Ble { session }, msg)
+            }
         };
         let HostMsg::Request { id, body } = msg;
         let key = body.key();
-        let origin = match request_transport {
-            TransportMode::Usb => Origin::UsbBulk {
-                generation: usb_generation,
-            },
-            TransportMode::Ble => Origin::Ble {
-                session: Some(ble_session),
-            },
-        };
 
         let mut reset_after_reply = false;
         // A status that follows the response, for commands whose outcome is an event.
@@ -792,27 +791,37 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         | ImageCommand::Stop { generation }
                         | ImageCommand::Renew { generation } => generation,
                     };
-                    let usb = request_transport == TransportMode::Usb;
-                    event = match command {
-                        ImageCommand::Renew { .. } => {
-                            if usb {
-                                let _ = image_requests.try_send(ImageRequest {
-                                    command,
-                                    usb_generation,
-                                });
-                            }
+                    event = match (command, origin) {
+                        (
+                            ImageCommand::Renew { .. },
+                            Origin::UsbBulk {
+                                generation: usb_generation,
+                            },
+                        ) => {
+                            let _ = image_requests.try_send(ImageRequest {
+                                command,
+                                usb_generation,
+                            });
                             None
                         }
-                        _ if !usb => Some(image_status(generation, ImageStatusCode::UsbRequired)),
-                        ImageCommand::Start { config, .. } if config.camera != Port::Nf => {
+                        (ImageCommand::Renew { .. }, Origin::Ble { .. }) => None,
+                        (_, Origin::Ble { .. }) => {
+                            Some(image_status(generation, ImageStatusCode::UsbRequired))
+                        }
+                        (ImageCommand::Start { config, .. }, _) if config.camera != Port::Nf => {
                             Some(image_status(generation, ImageStatusCode::UnsupportedCamera))
                         }
-                        ImageCommand::Start { config, .. }
+                        (ImageCommand::Start { config, .. }, _)
                             if !ImageStreamConfig::FPS.contains(&config.fps) =>
                         {
                             Some(image_status(generation, ImageStatusCode::CaptureError))
                         }
-                        _ => image_requests
+                        (
+                            _,
+                            Origin::UsbBulk {
+                                generation: usb_generation,
+                            },
+                        ) => image_requests
                             .try_send(ImageRequest {
                                 command,
                                 usb_generation,
@@ -842,7 +851,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     }
                     Response::Ota(status)
                 })),
-                Request::NrfDfu(step) if request_transport == TransportMode::Usb => ota
+                Request::NrfDfu(step) if matches!(origin, Origin::UsbBulk { .. }) => ota
                     .nrf_dfu(&step)
                     .await
                     .map(|reply| reply.map(Response::NrfDfu))
@@ -893,21 +902,9 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
             .chain(event);
         let mut queued = true;
         for msg in responses {
-            queued = reply(
-                msg,
-                request_transport,
-                usb_generation,
-                ble_session,
-                reset_after_reply,
-                usb_replies,
-                l2cap,
-            )
-            .await;
+            queued = reply(msg, origin, reset_after_reply, usb_replies, l2cap).await;
             if !queued {
-                defmt::warn!(
-                    "[object_mode] Dropped {:?} reply - queue full",
-                    request_transport
-                );
+                defmt::warn!("[object_mode] Dropped reply to {} - queue full", origin);
                 break;
             }
         }
@@ -992,13 +989,14 @@ async fn control_loop<const R: usize>(
                     let UnitMsg::ImageChunk(chunk) = &pkt else {
                         continue;
                     };
-                    if !image_state
-                        .ownership
-                        .accepts(chunk.generation, usb_configured.generation())
-                    {
+                    let session = ImageSession {
+                        generation: chunk.generation,
+                        usb_generation: usb_configured.generation(),
+                    };
+                    if !image_state.ownership.accepts(session) {
                         continue;
                     }
-                    (pkt, image_state.ownership.usb_generation(), true)
+                    (pkt, session.usb_generation, true)
                 }
             };
         if atslite_transport::reply_transport(TransportMode::Usb, usb_device::is_active()).is_none()
@@ -1217,10 +1215,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
             restore_pending = restore_image_settings(pag, &saved_image_settings)
                 .await
                 .is_err();
-            image_state.ownership.finish_restore(!restore_pending);
-            if !restore_pending {
-                image_state.restore_complete.signal(());
-            }
+            image_state.restored(!restore_pending);
         }
         let request = match select(image_requests.receive(), async {
             if (stream_infos.marker.enabled() || stream_infos.spots.enabled()) && !restore_pending {
@@ -1265,9 +1260,11 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
                     image_state.abort.reset();
                     image_data.clear();
                     image_state.restore_complete.reset();
-                    image_state
-                        .ownership
-                        .begin(generation, request.usb_generation);
+                    let session = ImageSession {
+                        generation,
+                        usb_generation: request.usb_generation,
+                    };
+                    image_state.ownership.begin(session);
                     let snapshot = async {
                         let mut sensor = pag.lock().await;
                         for (index, register) in IMAGE_SAVED_REGISTERS.iter().enumerate() {
@@ -1279,8 +1276,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
                     .await;
                     if let Err(e) = snapshot {
                         image_state.ownership.finish_capture();
-                        image_state.ownership.finish_restore(true);
-                        image_state.restore_complete.signal(());
+                        image_state.restored(true);
                         defmt::error!("[image] Cannot snapshot live settings: {:?}", e);
                         let _ = usb_replies
                             .try_send(image_status(generation, ImageStatusCode::CaptureError));
@@ -1290,8 +1286,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
                         pag,
                         image,
                         &mut frame_id,
-                        generation,
-                        request.usb_generation,
+                        session,
                         config,
                         image_requests,
                         usb_replies,
@@ -1304,15 +1299,12 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
                     image_data.clear();
                     let restored = restore_image_settings(pag, &saved_image_settings).await;
                     restore_pending = restored.is_err();
-                    image_state.ownership.finish_restore(!restore_pending);
-                    if !restore_pending {
-                        image_state.restore_complete.signal(());
-                    }
+                    image_state.restored(!restore_pending);
                     if let Err(e) = &restored {
                         defmt::error!("[obj_loop] Failed to restore Object: {:?}", e);
                     }
                     match end {
-                        ImageEnd::Stop { generation } => {
+                        ImageEnd::Stop => {
                             let status = if restored.is_ok() {
                                 ImageStatusCode::Stopped
                             } else {
@@ -1595,7 +1587,7 @@ fn image_status(generation: u32, status: ImageStatusCode) -> UnitMsg {
 }
 
 enum ImageEnd {
-    Stop { generation: u32 },
+    Stop,
     Disconnected,
     LeaseExpired,
     CaptureError,
@@ -1605,8 +1597,7 @@ enum ImageEnd {
 /// backpressured.
 async fn image_wait<F: Future>(
     future: F,
-    generation: u32,
-    usb_generation: u32,
+    session: ImageSession,
     lease: &mut Instant,
     requests: Receiver<'_, ImageRequest, 2>,
     replies: UsbReplies<'_, USB_REPLY_QUEUE>,
@@ -1615,7 +1606,7 @@ async fn image_wait<F: Future>(
 ) -> Result<F::Output, ImageEnd> {
     let mut future = core::pin::pin!(future);
     loop {
-        if usb.generation() != usb_generation || !usb_device::is_active() {
+        if usb.generation() != session.usb_generation || !usb_device::is_active() {
             return Err(ImageEnd::Disconnected);
         }
         // Check the epoch cancellation first. A brief deconfigure/reconfigure must win over
@@ -1625,7 +1616,7 @@ async fn image_wait<F: Future>(
         match select3(
             select3(
                 state.abort.wait(),
-                usb.wait_until_generation_changes(usb_generation),
+                usb.wait_until_generation_changes(session.usb_generation),
                 Timer::at(*lease),
             ),
             requests.receive(),
@@ -1637,21 +1628,21 @@ async fn image_wait<F: Future>(
             Either3::First(Either3::Second(())) => return Err(ImageEnd::Disconnected),
             Either3::First(Either3::Third(())) => return Err(ImageEnd::LeaseExpired),
             Either3::Second(request) => {
-                if !request.belongs_to(usb_generation) {
+                if !request.belongs_to(session.usb_generation) {
                     continue;
                 }
                 match request.command {
                     ImageCommand::Renew {
                         generation: renewed,
                     } => {
-                        if renewed == generation {
+                        if renewed == session.generation {
                             *lease = Instant::now() + Duration::from_millis(IMAGE_LEASE_TIMEOUT_MS);
                         }
                     }
                     ImageCommand::Stop {
                         generation: stopped,
-                    } if stopped == generation => {
-                        return Err(ImageEnd::Stop { generation });
+                    } if stopped == session.generation => {
+                        return Err(ImageEnd::Stop);
                     }
                     ImageCommand::Stop {
                         generation: stopped,
@@ -1675,8 +1666,7 @@ async fn image_session<P: PagSensor>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     image: &mut [u8; IMAGE_PIXELS],
     frame_id: &mut u32,
-    generation: u32,
-    usb_generation: u32,
+    session: ImageSession,
     config: ImageStreamConfig,
     requests: Receiver<'_, ImageRequest, 2>,
     replies: UsbReplies<'_, USB_REPLY_QUEUE>,
@@ -1690,11 +1680,11 @@ async fn image_session<P: PagSensor>(
         defmt::error!("[image] Image transition failed: {:?}", e);
         return ImageEnd::CaptureError;
     }
-    if usb.generation() != usb_generation || !usb_device::is_active() {
+    if usb.generation() != session.usb_generation || !usb_device::is_active() {
         return ImageEnd::Disconnected;
     }
     if replies
-        .try_send(image_status(generation, ImageStatusCode::Started))
+        .try_send(image_status(session.generation, ImageStatusCode::Started))
         .is_err()
     {
         return ImageEnd::CaptureError;
@@ -1714,8 +1704,7 @@ async fn image_session<P: PagSensor>(
             }
             if let Err(end) = image_wait(
                 Timer::after_millis(5),
-                generation,
-                usb_generation,
+                session,
                 &mut lease,
                 requests,
                 replies,
@@ -1730,7 +1719,7 @@ async fn image_session<P: PagSensor>(
         *frame_id = frame_id.wrapping_add(1);
         for (index, pixels) in image.chunks(IMAGE_CHUNK_CAPACITY).enumerate() {
             let mut chunk = ImageChunk {
-                generation,
+                generation: session.generation,
                 frame_id: *frame_id,
                 timestamp_us,
                 objects_timestamp_us: 0,
@@ -1748,8 +1737,7 @@ async fn image_session<P: PagSensor>(
                     Duration::from_millis(500),
                     data.send(UnitMsg::ImageChunk(chunk)),
                 ),
-                generation,
-                usb_generation,
+                session,
                 &mut lease,
                 requests,
                 replies,
@@ -1765,8 +1753,7 @@ async fn image_session<P: PagSensor>(
         }
         if let Err(end) = image_wait(
             Timer::at(frame_start + period),
-            generation,
-            usb_generation,
+            session,
             &mut lease,
             requests,
             replies,
