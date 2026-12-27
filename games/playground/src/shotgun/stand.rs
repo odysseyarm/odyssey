@@ -14,7 +14,7 @@ use crate::settings::Settings;
 use crate::sound::Sound;
 use crate::theme::{self, Fonts};
 use crate::ui::Popup;
-use crate::window::{Eye, WIDTH, glass_point};
+use crate::window::{Eye, WIDTH, aspect, glass_point};
 
 /// Pieces of a broken clay.
 const PIECES: u8 = 14;
@@ -122,8 +122,7 @@ fn play(
     mut sounds: MessageWriter<Sound>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    // A minimized window can have no width, and its clays would never land.
-    let aspect = (window.width() / window.height().max(1.0)).max(0.1);
+    let aspect = aspect(&window);
     let from = eye.in_scene();
     let view = View {
         eye: from,

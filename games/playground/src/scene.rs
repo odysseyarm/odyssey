@@ -16,7 +16,7 @@ use crate::players::{Hub, Shooter};
 use crate::rules::{BAFFLES, DESIGN_EYE, Kind, PILLARS, Target};
 use crate::settings::Settings;
 use crate::trace::{Frame, SUN, Supported};
-use crate::window::{Eye, WindowProjection};
+use crate::window::{Eye, WindowProjection, aspect};
 
 const TRACER_SPEED: f32 = 45.0;
 /// Seconds from the head of a tracer to its tail.
@@ -392,10 +392,9 @@ fn move_camera(
 ) {
     let (mut transform, mut projection) = camera.into_inner();
     transform.translation = eye.in_scene();
-    let aspect = window.width() / window.height().max(1.0);
     *projection = Projection::custom(WindowProjection {
         eye: eye.position,
-        aspect,
+        aspect: aspect(&window),
     });
 }
 

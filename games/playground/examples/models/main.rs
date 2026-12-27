@@ -52,7 +52,7 @@ mod rules {
 use hurtbox::Hurtbox;
 use rules::DESIGN_EYE;
 use sounds::{Bank, EARS, SOUNDS};
-use window::{WindowProjection, glass_point};
+use window::{WindowProjection, aspect, glass_point};
 
 /// These match the dungeon, so that the models look here as they do in the game.
 const FLOOR: f32 = -1.35;
@@ -599,11 +599,10 @@ fn view(
     mut rays: MeshRayCast,
     mut lean: Local<f32>,
 ) {
-    let size = Vec2::new(window.width(), window.height().max(1.0));
-    let aspect = size.x / size.y;
+    let aspect = aspect(&window);
     let cursor = window
         .cursor_position()
-        .map_or(Vec2::splat(0.5), |at| at / size);
+        .map_or(Vec2::splat(0.5), |at| at / window.size());
     let goal = f32::from(keys.pressed(KeyCode::KeyD)) - f32::from(keys.pressed(KeyCode::KeyA));
     *lean += (goal * 0.8 - *lean) * (time.delta_secs() * 6.0).min(1.0);
     let (aim, lean) = options

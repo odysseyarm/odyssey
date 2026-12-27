@@ -16,7 +16,7 @@ use crate::plates::Sight;
 use crate::range::Range;
 use crate::rules::{DESIGN_EYE, Mode, Round};
 use crate::settings::Settings;
-use crate::window::{Eye, Pane, WIDTH, within_lagoon, within_room};
+use crate::window::{Eye, Pane, WIDTH, aspect, within_lagoon, within_room};
 use crate::{Arguments, shotgun, theme};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.
@@ -755,10 +755,9 @@ fn move_eye(
         }
         Screen::Playing if steady => ((Some(DESIGN_EYE), 0.0), 1.0),
         shown => {
-            let aspect = window.width() / window.height().max(1.0);
             let eye = hub.eye(&settings, lean).map(|eye| {
                 if shown == Screen::Dungeon {
-                    within_room(eye, aspect.max(0.1))
+                    within_room(eye, aspect(&window))
                 } else {
                     within_lagoon(eye)
                 }

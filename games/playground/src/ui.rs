@@ -21,7 +21,7 @@ use crate::settings::{Setting, Settings};
 use crate::shotgun::{self, CLAYS, Clays, Load, Roster, STAGES};
 use crate::theme::{self, Fonts};
 use crate::trace::Supported;
-use crate::window::{Pane, screen_point};
+use crate::window::{Pane, aspect, screen_point};
 
 /// A button that was shot, clicked or chosen with the keyboard.
 #[derive(Message, Debug, Clone, Copy)]
@@ -591,7 +591,7 @@ fn rebuild(
         boss: played.run.as_ref().is_some_and(|run| run.room == ROOMS),
         winners: steady.map_or_else(Vec::new, Round::winners),
         closing: steady.is_some_and(|round| round.closing().is_some()),
-        aspect: window.width() / window.height().max(1.0),
+        aspect: aspect(&window),
         screen: *screen.get(),
         settings: settings.clone(),
         online: hub.online,

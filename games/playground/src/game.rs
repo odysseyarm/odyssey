@@ -12,7 +12,7 @@ use crate::shotgun::{self, Clays, Load};
 use crate::sound::Sound;
 use crate::trace::{Frame, Supported};
 use crate::ui::{self, Focus, Popup, Press};
-use crate::window::{Eye, glass_point, screen_point};
+use crate::window::{Eye, aspect, glass_point, screen_point};
 use crate::{Arguments, range};
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -241,7 +241,7 @@ fn play(
     let Some(mut round) = round else { return };
     let count = round.clock.min(0.0).floor();
     round.rules = rules(&hub, &settings, *supported);
-    let aspect = window.width() / window.height().max(1.0);
+    let aspect = aspect(&window);
     let mut events = Vec::new();
     if round.mode() == Mode::Steady {
         events = round.seat(hub.present(&settings), aspect, hub.sight());
@@ -486,7 +486,7 @@ mod tests {
 
         let mut world = World::new();
         let window = Window::default();
-        let aspect = window.width() / window.height();
+        let aspect = aspect(&window);
         world.spawn(window);
         let eye = Eye::default();
         let line = target.center - eye.position;

@@ -29,7 +29,7 @@ use crate::settings::{Setting, Settings};
 use crate::sound::Sound;
 use crate::trace::Frame;
 use crate::ui::{Choice, Popup, Press};
-use crate::window::{Eye, glass_point};
+use crate::window::{Eye, aspect, glass_point};
 
 /// Length of a shot that hits nothing, in meters.
 const FAR: f32 = 120.0;
@@ -447,7 +447,7 @@ fn shoot(
         return;
     };
     let size = window.physical_size().as_vec2();
-    let aspect = size.x / size.y.max(1.0);
+    let aspect = aspect(&window);
     for shot in shots.read() {
         let on_button = buttons
             .iter()
@@ -553,7 +553,7 @@ fn shine(
     if range.night {
         lit = playing_aims(&hub, &mouse, &settings);
     }
-    let aspect = window.width() / window.height().max(1.0);
+    let aspect = aspect(&window);
     let solid = |entity: Entity| solids.contains(entity);
     let ends = lit
         .into_iter()

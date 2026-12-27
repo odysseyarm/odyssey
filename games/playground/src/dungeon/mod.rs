@@ -47,7 +47,7 @@ use crate::settings::Settings;
 use crate::sound::Sound;
 use crate::trace::Frame;
 use crate::ui::Popup;
-use crate::window::{Eye, screen_point};
+use crate::window::{Eye, aspect, screen_point};
 
 const LAYER: usize = 2;
 /// Meters below the center of the screen.
@@ -602,7 +602,7 @@ impl Sight<'_, '_> {
     /// The points on the glass and at the end of the line, and what was there `ago` seconds before
     /// now.
     fn along(&mut self, aim: Vec2, ago: f32) -> (Vec3, Vec3, Option<Target>) {
-        let aspect = self.window.width() / self.window.height().max(1.0);
+        let aspect = aspect(&self.window);
         let walls = &self.walls;
         let solid = |entity: Entity| walls.contains(entity);
         let (glass, end, _) = look_at(&mut self.rays, &self.eye, aim, aspect, &solid);
@@ -992,7 +992,7 @@ fn show(
         });
         threats.push((sum / f32::max(count, 1.0), left));
     }
-    let aspect = window.width() / window.height().max(1.0);
+    let aspect = aspect(&window);
     for (mark, mut node, mut visibility) in marks {
         let threat = threats.get(mark.0);
         if let Some((at, _)) = threat {

@@ -24,6 +24,12 @@ const SETTLED: f32 = 0.2;
 const REACH_MIN: Vec3 = Vec3::new(-1.1, -0.2, 0.9);
 const REACH_MAX: Vec3 = Vec3::new(1.1, 0.75, 4.5);
 
+/// Width of the window as a share of its height. The scenes divide by it, and a minimized window can
+/// have no width, so it is never close to 0.
+pub(crate) fn aspect(window: &Window) -> f32 {
+    (window.width() / window.height().max(1.0)).max(0.1)
+}
+
 /// The point the scene is drawn for, in world units. It rests while the measured eye stays within
 /// a slack distance, because tracking noise would otherwise shake the whole scene. When the player
 /// moves farther, it glides after them.
@@ -243,6 +249,24 @@ mod tests {
                 let want = Vec2::new(aim.x * 2.0 - 1.0, 1.0 - aim.y * 2.0);
                 assert!(ndc.distance(want) < 1e-5, "{eye} {aim}: {ndc}");
             }
+        }
+    }
+
+    #[test]
+    fn a_minimized_window_still_has_a_shape() {
+        for (width, height, want) in [
+            (1600, 900, 16.0 / 9.0),
+            (900, 1600, 9.0 / 16.0),
+            (0, 0, 0.1),
+            (0, 900, 0.1),
+            (1600, 0, 1600.0),
+        ] {
+            let window = Window {
+                resolution: (width, height).into(),
+                ..default()
+            };
+            let shape = aspect(&window);
+            assert!((shape - want).abs() < 1e-5, "{width}x{height}: {shape}");
         }
     }
 

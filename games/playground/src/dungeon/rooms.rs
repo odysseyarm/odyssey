@@ -18,7 +18,7 @@ use crate::game::Screen;
 use crate::players::Hub;
 use crate::settings::Settings;
 use crate::ui::{Popup, tag};
-use crate::window::{Eye, screen_point};
+use crate::window::{Eye, aspect, screen_point};
 
 /// Depth at which a pedestal and its prize are below the floor.
 const BURIED: f32 = 1.5;
@@ -591,7 +591,7 @@ pub(super) fn place_tags(
     window: Single<&Window>,
     mut tags: Query<(&Tag, &mut Node, &mut Visibility)>,
 ) {
-    let aspect = window.width() / window.height().max(1.0);
+    let aspect = aspect(&window);
     for (Tag(at), mut node, mut visibility) in &mut tags {
         let at = screen_point(super::on_glass(&eye, *at), aspect);
         (node.left, node.top) = (percent(at.x * 100.0), percent(at.y * 100.0));
