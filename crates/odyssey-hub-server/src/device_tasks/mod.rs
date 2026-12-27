@@ -31,6 +31,6 @@ pub(crate) use handler::check_exposure;
 pub(crate) use manager::Simulation;
 pub(crate) use manager::device_tasks;
 pub(crate) use messages::{
-    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals, Message,
-    SystemPairingOutcome,
+    AccessoryReply, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals,
+    Message, SystemPairingOutcome,
 };

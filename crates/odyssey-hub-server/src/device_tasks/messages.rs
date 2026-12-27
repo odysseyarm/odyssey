@@ -370,7 +370,7 @@ pub(crate) enum DongleTaskMessage {
         reply: AccessoryReply<()>,
     },
     SubscribeAccessoryEvents {
-        reply: Reply<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>>,
+        reply: AccessoryReply<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>>,
     },
 }
 
