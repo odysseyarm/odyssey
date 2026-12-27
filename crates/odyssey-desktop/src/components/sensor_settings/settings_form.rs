@@ -1,24 +1,25 @@
 //! The text behind the Device Settings form, and the jobs that load it from and write it to a
 //! device through the hub.
 //!
-//! Writes validate every field first, and a save flashes the settings only after every register
+//! Writes parse every field first, and a save flashes the settings only after every register
 //! write succeeded.
 
 use std::fmt::Display;
 
 use odyssey_hub_client::client::{Client, DeviceClient};
 use odyssey_hub_common::device::Device;
+use odyssey_protocol::paj7025;
 
 use super::field_issue::{FieldIssue, invalid_status};
 use super::general_config::{
-    GeneralValues, IMPACT_THRESHOLD_CONFIG, SUPPRESS_CONFIG, general_validate, write_general_config,
+    GeneralValues, IMPACT_THRESHOLD_CONFIG, SUPPRESS_CONFIG, general_parse, write_general_config,
 };
 use super::op_status::{OpStatus, rpc_failure};
 use super::pag_state::{
-    PagState, PagValues, pag_apply_to_device, pag_load_defaults, pag_load_from_device, pag_validate,
+    PagState, PagValues, pag_apply_to_device, pag_load_defaults, pag_load_from_device, pag_parse,
 };
 use super::paj_state::{
-    PajState, PajValues, paj_apply_to_device, paj_load_defaults, paj_load_from_device, paj_validate,
+    PajState, paj_apply_to_device, paj_load_defaults, paj_load_from_device, paj_parse,
 };
 use super::product_ids::SensorFamily;
 use super::registers::{NEAR_FIELD_PORT, WIDE_FIELD_PORT};
@@ -43,20 +44,20 @@ impl LoadTarget {
     }
 }
 
-/// A complete sensor snapshot, validated before the first device write.
+/// A complete sensor snapshot, parsed before the first device write.
 ///
 /// Reading the form between RPCs would mix later edits into an in-flight save, or apply
 /// general or near-field settings before discovering an invalid wide-field value.
 enum SensorValues {
     Paj {
-        near_field: PajValues,
-        wide_field: PajValues,
+        near_field: paj7025::Settings,
+        wide_field: paj7025::Settings,
     },
     Pag(PagValues),
 }
 
 impl SensorValues {
-    fn validate(
+    fn parse(
         sensors: Option<SensorFamily>,
         near_field: &PajState,
         wide_field: &PajState,
@@ -65,10 +66,10 @@ impl SensorValues {
         match sensors {
             None => Ok(None),
             Some(SensorFamily::Paj) => Ok(Some(Self::Paj {
-                near_field: paj_validate(near_field)?,
-                wide_field: paj_validate(wide_field)?,
+                near_field: paj_parse(near_field)?,
+                wide_field: paj_parse(wide_field)?,
             })),
-            Some(SensorFamily::Pag) => Ok(Some(Self::Pag(pag_validate(pag)?))),
+            Some(SensorFamily::Pag) => Ok(Some(Self::Pag(pag_parse(pag)?))),
         }
     }
 }
@@ -137,7 +138,7 @@ pub(super) struct LoadOutcome {
     failure: Option<OpStatus>,
 }
 
-/// A validated write that is ready to run off the UI thread.
+/// A write that is ready to run off the UI thread.
 pub(super) struct WriteJob {
     client: Option<Client>,
     device: Device,
@@ -149,7 +150,7 @@ pub(super) struct WriteJob {
 impl SettingsForm {
     /// The issues in the general fields, empty when they are all valid.
     pub(super) fn general_issues(&self) -> Vec<FieldIssue> {
-        general_validate(&self.impact_threshold, &self.suppress_ms)
+        general_parse(&self.impact_threshold, &self.suppress_ms)
             .err()
             .unwrap_or_default()
     }
@@ -159,16 +160,14 @@ impl SettingsForm {
         let sensor_issue_count = match sensors {
             None => 0,
             Some(SensorFamily::Paj) => {
-                paj_validate(&self.paj_near_field)
+                paj_parse(&self.paj_near_field)
                     .err()
                     .map_or(0, |issues| issues.len())
-                    + paj_validate(&self.paj_wide_field)
+                    + paj_parse(&self.paj_wide_field)
                         .err()
                         .map_or(0, |issues| issues.len())
             }
-            Some(SensorFamily::Pag) => pag_validate(&self.pag)
-                .err()
-                .map_or(0, |issues| issues.len()),
+            Some(SensorFamily::Pag) => pag_parse(&self.pag).err().map_or(0, |issues| issues.len()),
         };
         !self.general_issues().is_empty() || sensor_issue_count > 0
     }
@@ -197,8 +196,8 @@ impl SettingsForm {
 
     /// Puts what the tracker or its group uses in the exposure and gain fields.
     pub(super) fn show_exposure(&mut self, values: ExposureGain) {
-        self.exposure_us = values.exposure_us.to_string();
-        self.gain = values.gain.to_string();
+        self.exposure_us = values.exposure.micros().to_string();
+        self.gain = values.gain.get().to_string();
         self.shown_exposure = Some(values);
     }
 
@@ -210,7 +209,8 @@ impl SettingsForm {
     /// Whether the exposure or gain was changed and not saved.
     pub(super) fn exposure_edited(&self) -> bool {
         self.shown_exposure.is_some_and(|shown| {
-            self.exposure_us != shown.exposure_us.to_string() || self.gain != shown.gain.to_string()
+            self.exposure_us != shown.exposure.micros().to_string()
+                || self.gain != shown.gain.get().to_string()
         })
     }
 
@@ -269,7 +269,7 @@ impl SettingsForm {
         self.loading = false;
     }
 
-    /// Validates the whole form into one snapshot, so later edits cannot reach
+    /// Parses the whole form into one snapshot, so later edits cannot reach
     /// an in-flight save. `persist` adds the flash step, so "Save" and "Try
     /// without saving" cannot drift apart in what they send to the device.
     /// `None` when the form is invalid, and the status then says so.
@@ -289,8 +289,8 @@ impl SettingsForm {
             .into(),
         );
         let snapshot =
-            general_validate(&self.impact_threshold, &self.suppress_ms).and_then(|general| {
-                SensorValues::validate(
+            general_parse(&self.impact_threshold, &self.suppress_ms).and_then(|general| {
+                SensorValues::parse(
                     target.tunable_sensors(),
                     &self.paj_near_field,
                     &self.paj_wide_field,
@@ -411,7 +411,7 @@ async fn read_sensors(
     }
 }
 
-/// Writes a validated snapshot to the device. Both outcomes are a status for
+/// Writes a snapshot to the device. Both outcomes are a status for
 /// the user, and the error side is the early-exit path.
 pub(super) async fn write_to_device(job: WriteJob) -> OpStatus {
     try_write(job).await.unwrap_or_else(|failed| failed)
@@ -494,7 +494,7 @@ mod tests {
         let near_field = paj_load_defaults(NEAR_FIELD_PORT);
         let mut wide_field = paj_load_defaults(WIDE_FIELD_PORT);
         wide_field.exposure_time = "65536".into();
-        let found = issues(SensorValues::validate(
+        let found = issues(SensorValues::parse(
             Some(SensorFamily::Paj),
             &near_field,
             &wide_field,
@@ -507,9 +507,9 @@ mod tests {
     }
 
     #[test]
-    fn only_active_sensor_family_is_validated() {
+    fn only_active_sensor_family_is_parsed() {
         assert!(matches!(
-            SensorValues::validate(
+            SensorValues::parse(
                 None,
                 &PajState::default(),
                 &PajState::default(),
@@ -519,7 +519,7 @@ mod tests {
         ));
         let pag = pag_load_defaults();
         assert!(matches!(
-            SensorValues::validate(
+            SensorValues::parse(
                 Some(SensorFamily::Pag),
                 &PajState::default(),
                 &PajState::default(),
@@ -530,7 +530,7 @@ mod tests {
         let mut invalid_pag = pag;
         invalid_pag.fps = "0".into();
         assert!(
-            SensorValues::validate(
+            SensorValues::parse(
                 Some(SensorFamily::Pag),
                 &PajState::default(),
                 &PajState::default(),

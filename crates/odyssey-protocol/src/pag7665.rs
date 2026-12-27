@@ -1,5 +1,5 @@
-//! Registers of the PAG7665QN that hosts and firmware both read or write, the values it tracks with,
-//! and the format of its exposure register.
+//! Registers of the PAG7665QN that hosts and firmware both read or write, and types that hold only
+//! values that it tracks with.
 //!
 //! They are in bank 0 of [`Port::Nf`](crate::Port::Nf), where the sensor uses them. The values a
 //! tracker starts with are in [`defaults::pag7665`](crate::defaults::pag7665).
@@ -8,15 +8,17 @@
 
 use core::ops::RangeInclusive;
 
+use crate::register_value::register_value;
+
 /// Exposure time and LED mode. See [`Exposure`].
 ///
 /// Since: Unreleased.
 pub const EXPOSURE_REGISTER: u8 = 0x67;
-/// Analog gain, 1 to 8. The sensor amplifies by four times the value.
+/// Analog gain. See [`Gain`].
 ///
 /// Since: Unreleased.
 pub const GAIN_REGISTER: u8 = 0x68;
-/// Frames per second.
+/// Frames per second. See [`FrameRate`].
 ///
 /// Since: Unreleased.
 pub const FRAME_RATE_REGISTER: u8 = 0x13;
@@ -33,25 +35,108 @@ pub const AREA_MIN_REGISTERS: [u8; 2] = [0x6e, 0x6f];
 /// Since: Unreleased.
 pub const AREA_MAX_REGISTERS: [u8; 2] = [0x70, 0x71];
 
-/// Values of [`FRAME_RATE_REGISTER`]. The sensor stops at 0.
-///
-/// Since: Unreleased.
-pub const FRAME_RATES: RangeInclusive<u8> = 1..=u8::MAX;
-/// Values of [`GAIN_REGISTER`].
-///
-/// Since: Unreleased.
-pub const GAINS: RangeInclusive<u8> = 1..=8;
-/// Values of [`AREA_MAX_REGISTERS`]. The sensor reports no object when it is 0, or when it is below
-/// the area of the smallest object.
-///
-/// Since: Unreleased.
-pub const LARGEST_AREAS: RangeInclusive<u16> = 1..=u16::MAX;
-
 /// Bank of [`Port::Wf`](crate::Port::Wf) where [`EXPOSURE_REGISTER`] and [`GAIN_REGISTER`] read
 /// back what the user configured. Auto exposure moves the ones that the sensor uses.
 ///
 /// Since: Unreleased.
 pub const CONFIGURED_BANK: u8 = 0xff;
+
+register_value! {
+    /// Frames per second. The sensor stops at 0.
+    ///
+    /// Since: Unreleased.
+    FrameRate(u8) = 1..=u8::MAX
+}
+register_value! {
+    /// Analog gain. The sensor amplifies by four times the value.
+    ///
+    /// Since: Unreleased.
+    Gain(u8) = 1..=8
+}
+register_value! {
+    /// Area of the largest object that is reported. The sensor reports none at 0.
+    ///
+    /// Since: Unreleased.
+    LargestArea(u16) = 1..=u16::MAX
+}
+
+/// The areas between which objects are reported.
+///
+/// Since: Unreleased.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObjectAreas {
+    smallest: u16,
+    largest: LargestArea,
+}
+
+impl ObjectAreas {
+    /// Returns `None` when the smallest area is above the largest one.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn new(smallest: u16, largest: LargestArea) -> Option<Self> {
+        if smallest <= largest.get() {
+            Some(Self { smallest, largest })
+        } else {
+            None
+        }
+    }
+
+    /// Returns the area of the smallest object that is reported.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn smallest(self) -> u16 {
+        self.smallest
+    }
+
+    /// Returns the area of the largest object that is reported.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn largest(self) -> LargestArea {
+        self.largest
+    }
+}
+
+/// Lower and upper bound of one ratio that the sensor tells circles by, in 1/32.
+///
+/// Since: Unreleased.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CircleRatio {
+    min: u8,
+    max: u8,
+}
+
+impl CircleRatio {
+    /// Returns `None` when the lower bound is above the upper one.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn new(min: u8, max: u8) -> Option<Self> {
+        if min <= max {
+            Some(Self { min, max })
+        } else {
+            None
+        }
+    }
+
+    /// Returns the lower bound.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn min(self) -> u8 {
+        self.min
+    }
+
+    /// Returns the upper bound.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn max(self) -> u8 {
+        self.max
+    }
+}
 
 const LED_ALWAYS_ON: u8 = 0x80;
 
@@ -62,6 +147,15 @@ const LED_ALWAYS_ON: u8 = 0x80;
 pub struct Exposure(u8);
 
 impl Exposure {
+    /// Microseconds of one step.
+    ///
+    /// Since: Unreleased.
+    pub const STEP_MICROS: u16 = 100;
+    /// The times that a user can set, in microseconds.
+    ///
+    /// Since: Unreleased.
+    pub const MICROS: RangeInclusive<u16> = 100..=12_700;
+
     /// Takes a time in steps of 100 µs, and ignores bit 7.
     ///
     /// Since: Unreleased.
@@ -78,12 +172,22 @@ impl Exposure {
         Self::from_steps(value)
     }
 
+    /// Returns `None` for a time that isn't one of [`MICROS`](Self::MICROS), or not a whole number
+    /// of steps.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn from_exact_micros(micros: u16) -> Option<Self> {
+        (Self::MICROS.contains(&micros) && micros.is_multiple_of(Self::STEP_MICROS))
+            .then(|| Self::from_micros(micros))
+    }
+
     /// Takes the closest time that is not longer, from 100 µs to 12.7 ms.
     ///
     /// Since: Unreleased.
     #[must_use]
     pub fn from_micros(micros: u16) -> Self {
-        Self((micros / 100).clamp(1, 127) as u8)
+        Self((micros / Self::STEP_MICROS).clamp(1, 127) as u8)
     }
 
     /// Returns the time in steps of 100 µs. The sensor exposes for 10 steps when this is 0.
@@ -101,7 +205,7 @@ impl Exposure {
     pub const fn micros(self) -> u16 {
         match self.0 {
             0 => 1000,
-            steps => steps as u16 * 100,
+            steps => steps as u16 * Self::STEP_MICROS,
         }
     }
 
@@ -147,5 +251,29 @@ mod tests {
         ] {
             assert_eq!(Exposure::from_micros(micros).register(), register);
         }
+    }
+
+    #[test]
+    fn a_time_that_the_sensor_would_change_is_refused() {
+        for micros in [100, 4000, 12_700] {
+            let exposure = Exposure::from_exact_micros(micros).unwrap();
+            assert_eq!(exposure.micros(), micros);
+        }
+        for micros in [0, 99, 150, 12_701, 12_800, u16::MAX] {
+            assert_eq!(Exposure::from_exact_micros(micros), None);
+        }
+    }
+
+    #[test]
+    fn values_that_stop_the_sensor_are_refused() {
+        assert_eq!(FrameRate::new(0), None);
+        assert_eq!((Gain::new(0), Gain::new(9)), (None, None));
+        assert_eq!(Gain::new(8).unwrap().get(), 8);
+        assert_eq!(LargestArea::new(0), None);
+        let largest = LargestArea::new(500).unwrap();
+        assert!(ObjectAreas::new(500, largest).is_some());
+        assert_eq!(ObjectAreas::new(501, largest), None);
+        assert!(CircleRatio::new(26, 26).is_some());
+        assert_eq!(CircleRatio::new(27, 26), None);
     }
 }

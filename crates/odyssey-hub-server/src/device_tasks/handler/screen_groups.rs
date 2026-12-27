@@ -9,7 +9,9 @@ use odyssey_hub_common::config::{
 };
 use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
 use odyssey_protocol::Port;
-use odyssey_protocol::pag7665::{CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER};
+use odyssey_protocol::pag7665::{
+    CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain,
+};
 use odyssey_protocol::v1::{Request, Response, TrackingExposure};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::watch;
@@ -732,16 +734,16 @@ pub(crate) fn check_exposure(preset: ScreenExposurePreset) -> Result<(), String>
     Ok(())
 }
 
+/// The request that gives a tracker this exposure and gain. A preset can hold ones that no tracker
+/// takes, because a tracker reported them or an older version saved them.
 pub(super) fn exposure_request(preset: ScreenExposurePreset) -> Result<Request, ExposureError> {
-    let exposure = Exposure::from_micros(preset.exposure_us);
-    let pair = TrackingExposure {
+    let exposure =
+        Exposure::from_exact_micros(preset.exposure_us).ok_or(ExposureError::OutOfRange)?;
+    let gain = Gain::new(preset.gain).ok_or(ExposureError::OutOfRange)?;
+    Ok(Request::SetTrackingExposure(TrackingExposure {
         exposure: exposure.steps(),
-        gain: preset.gain,
-    };
-    if exposure.micros() != preset.exposure_us || !pair.is_valid() {
-        return Err(ExposureError::OutOfRange);
-    }
-    Ok(Request::SetTrackingExposure(pair))
+        gain: gain.get(),
+    }))
 }
 
 /// The exposure and gain someone set, from the registers that auto exposure doesn't move. While a

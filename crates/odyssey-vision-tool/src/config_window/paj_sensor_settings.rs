@@ -4,32 +4,21 @@
 use std::time::Duration;
 
 use eframe::egui;
-use eros::{Context as _, Result};
+use eros::Result;
 use odyssey_protocol::Port;
 use odyssey_protocol::paj7025::{
-    FRAME_PERIODS, LARGEST_AREAS, OBJECT_COUNTS, RESOLUTIONS, exposures,
+    FramePeriod, FrameTiming, Gain, LargestArea, ObjectAreas, ObjectCount, OperationMode,
+    Resolution, Settings,
 };
 use odyssey_usb::device::VmDevice;
 
-use super::{FIELD_WIDTH, form_grid, form_row, register_value, retry_checked};
-
-/// Parses a text field that `validate()` has already checked.
-fn parse_field<T>(text: &str, name: &str) -> Result<T>
-where
-    T: std::str::FromStr,
-    T::Err: std::error::Error + Send + Sync + 'static,
-{
-    Ok(text
-        .parse::<T>()
-        .with_context(|| format!("invalid {name}"))?)
-}
+use super::{FIELD_WIDTH, FormErrors, form_grid, form_row, retry_checked};
 
 /// A single-line text field of the common form field width.
 fn text_field(ui: &mut egui::Ui, text: &mut String) {
     ui.add(egui::TextEdit::singleline(text).desired_width(FIELD_WIDTH));
 }
 
-#[derive(Clone)]
 pub(super) struct PajSensorSettingsForm {
     port: Port,
     pid: String,
@@ -43,11 +32,13 @@ pub(super) struct PajSensorSettingsForm {
     area_threshold_max: String,
     max_object_cnt: String,
 
-    operation_mode: i32,
-    frame_subtraction: i32,
-    // Retain the device's raw pair, including valid values between table
-    // entries. Loading and saving must not silently select a different gain.
-    gain: Gain,
+    /// `None` for a register value that stands for no mode.
+    operation_mode: Option<OperationMode>,
+    /// `None` for a register value that is neither on nor off.
+    frame_subtraction: Option<bool>,
+    /// The registers as the device holds them, also for no gain at all. Loading and saving must
+    /// not silently select a different one.
+    gain: (u8, u8),
 }
 
 impl PajSensorSettingsForm {
@@ -64,9 +55,9 @@ impl PajSensorSettingsForm {
             area_threshold_min: String::new(),
             area_threshold_max: String::new(),
             max_object_cnt: String::new(),
-            operation_mode: 0,
-            frame_subtraction: 0,
-            gain: Gain::new(0, 0),
+            operation_mode: None,
+            frame_subtraction: None,
+            gain: (0, 0),
         }
     }
 
@@ -111,13 +102,14 @@ impl PajSensorSettingsForm {
                 egui::ComboBox::from_id_salt("operation_mode")
                     .width(FIELD_WIDTH)
                     .selected_text(match self.operation_mode {
-                        0 => "Normal",
-                        1 => "Tracking",
-                        _ => "???",
+                        Some(OperationMode::Normal) => "Normal",
+                        Some(OperationMode::Tracking) => "Tracking",
+                        None => "???",
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.operation_mode, 0, "Normal");
-                        ui.selectable_value(&mut self.operation_mode, 1, "Tracking");
+                        let mode = &mut self.operation_mode;
+                        ui.selectable_value(mode, Some(OperationMode::Normal), "Normal");
+                        ui.selectable_value(mode, Some(OperationMode::Tracking), "Tracking");
                     });
             });
             form_row(ui, "Exposure time", |ui| {
@@ -132,22 +124,22 @@ impl PajSensorSettingsForm {
                 egui::ComboBox::from_id_salt("frame_subtraction")
                     .width(FIELD_WIDTH)
                     .selected_text(match self.frame_subtraction {
-                        0 => "Off",
-                        1 => "On",
-                        _ => "???",
+                        Some(false) => "Off",
+                        Some(true) => "On",
+                        None => "???",
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.frame_subtraction, 0, "Off");
-                        ui.selectable_value(&mut self.frame_subtraction, 1, "On");
+                        ui.selectable_value(&mut self.frame_subtraction, Some(false), "Off");
+                        ui.selectable_value(&mut self.frame_subtraction, Some(true), "On");
                     });
             });
             form_row(ui, "Gain", |ui| {
                 egui::ComboBox::from_id_salt("gain")
                     .width(FIELD_WIDTH)
-                    .selected_text(self.gain.label())
+                    .selected_text(selected_gain(self.gain))
                     .show_ui(ui, |ui| {
-                        for &(label, gain) in &GAIN_TABLE {
-                            ui.selectable_value(&mut self.gain, gain, label);
+                        for gain in Gain::all() {
+                            ui.selectable_value(&mut self.gain, gain.registers(), gain_label(gain));
                         }
                     });
             });
@@ -193,119 +185,98 @@ impl PajSensorSettingsForm {
             area_threshold_min: area_threshold_min.to_string(),
             area_threshold_max: area_threshold_max.to_string(),
             max_object_cnt: max_object_cnt.to_string(),
-            operation_mode: i32::from(operation_mode),
-            frame_subtraction: i32::from(frame_subtraction),
-            gain: Gain::new(gain_1, gain_2),
+            operation_mode: OperationMode::from_register(operation_mode),
+            frame_subtraction: match frame_subtraction {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            },
+            gain: (gain_1, gain_2),
         })
     }
 
-    pub(super) fn validate(&self, errors: &mut Vec<String>) {
-        macro_rules! validators {
-            ($($display:literal $reg:ident : $ty:ty $({ $( $check:expr_2021 ),* $(,)? })? ),* $(,)?) => {
-                $(
-                    let $reg = self.$reg.parse::<$ty>();
-                    match &$reg {
-                        Ok(_) => (),
-                        Err(e) => errors.push(format!("{}: {}", $display, e)),
-                    }
-                )*
-                if !errors.is_empty() {
-                    return
-                }
-                // Every field was parsed successfully above. Rebind the parsed values
-                // for the checks. Fields without a check are only referenced here.
-                $( let Ok($reg) = $reg else { return }; )*
-                let _ = ($(&$reg,)*);
-                $(
-                    $($(
-                        let (test_result, msg) = ($check)($reg);
-                        if !test_result {
-                            errors.push(format!("{}: {}", $display, msg));
-                        }
-                    )*)?
-                )*
-            }
-        }
-        validators! {
-            "exposure time" exposure_time: u16 {
-                |x| (exposures(frame_period).contains(&x), "must be between 20 µs and frame period − 2.7 ms"),
-            },
-            "frame period" frame_period: u32 {
-                |x| (FRAME_PERIODS.contains(&x), "must be between 4.978 ms and 104.8575 ms"),
-            },
-            "brightness threshold" brightness_threshold: u8,
-            "noise threshold" noise_threshold: u8,
-            "area threshold min" area_threshold_min: u8,
-            "area threshold max" area_threshold_max: u16 { |x| (LARGEST_AREAS.contains(&x), "must be between 1 and 16383") },
-            "max object count" max_object_cnt: u8 { |x| (OBJECT_COUNTS.contains(&x), "must be between 1 and 16") },
-            "scale resolution X" resolution_x: u16 { |x| (RESOLUTIONS.contains(&x), "must be between 1 and 4095") },
-            "scale resolution Y" resolution_y: u16 { |x| (RESOLUTIONS.contains(&x), "must be between 1 and 4095") },
-        }
-        if u16::from(area_threshold_min) > area_threshold_max {
-            errors.push("area threshold min: must not exceed area threshold max".into());
-        }
-        if !matches!(self.operation_mode, 0 | 1) {
-            errors.push("operation mode: must be Normal or Tracking".into());
-        }
-        if !matches!(self.frame_subtraction, 0 | 1) {
-            errors.push("frame subtraction: must be Off or On".into());
-        }
-        if self.gain.b_global > 16 || !matches!(self.gain.b_ggh, 0 | 2 | 3) {
-            errors.push(format!(
-                "gain: unsupported register values ({}, {}); select a supported gain",
-                self.gain.b_global, self.gain.b_ggh,
-            ));
-        }
-    }
-
-    /// Writes the form to the sensor's registers. Run `validate()` first.
-    pub(super) async fn apply(&self, device: &VmDevice) -> Result<()> {
-        let gain = self.gain;
-
-        tokio::try_join!(
-            device.set_resolution_x(self.port, parse_field(&self.resolution_x, "resolution X")?),
-            device.set_resolution_y(self.port, parse_field(&self.resolution_y, "resolution Y")?),
-            device.set_gain_1(self.port, gain.b_global),
-            device.set_gain_2(self.port, gain.b_ggh),
-            device.set_exposure_time(
-                self.port,
-                parse_field(&self.exposure_time, "exposure time")?
-            ),
-            device.set_brightness_threshold(
-                self.port,
-                parse_field(&self.brightness_threshold, "brightness threshold")?
-            ),
-            device.set_noise_threshold(
-                self.port,
-                parse_field(&self.noise_threshold, "noise threshold")?
-            ),
-            device.set_area_threshold_max(
-                self.port,
-                parse_field(&self.area_threshold_max, "area threshold max")?
-            ),
-            device.set_area_threshold_min(
-                self.port,
-                parse_field(&self.area_threshold_min, "area threshold min")?
-            ),
-            device.set_operation_mode(
-                self.port,
-                register_value(self.operation_mode, "operation mode")?
-            ),
-            device.set_max_object_cnt(
-                self.port,
-                parse_field(&self.max_object_cnt, "max object count")?
-            ),
-            device.set_frame_subtraction(
-                self.port,
-                register_value(self.frame_subtraction, "frame subtraction")?
-            ),
-            device.set_frame_period(self.port, parse_field(&self.frame_period, "frame period")?),
-        )?;
-        tokio::try_join!(
-            device.set_bank1_sync_updated(self.port, 1),
-            device.set_bank0_sync_updated(self.port, 1),
-        )?;
-        Ok(())
+    /// `None` when a field is wrong. `errors` then says which.
+    pub(super) fn parse(&self, errors: &mut FormErrors) -> Option<Settings> {
+        let brightness_threshold =
+            errors.number("brightness threshold", &self.brightness_threshold);
+        let noise_threshold = errors.number("noise threshold", &self.noise_threshold);
+        let smallest = errors.number("area threshold min", &self.area_threshold_min);
+        let largest = errors
+            .number("area threshold max", &self.area_threshold_max)
+            .and_then(|area| {
+                errors.in_range(
+                    "area threshold max",
+                    &LargestArea::RANGE,
+                    LargestArea::new(area),
+                )
+            });
+        let areas = smallest.zip(largest).and_then(|(smallest, largest)| {
+            errors.check(
+                "area threshold min",
+                ObjectAreas::new(smallest, largest),
+                "must not exceed area threshold max",
+            )
+        });
+        let object_count = errors
+            .number("max object count", &self.max_object_cnt)
+            .and_then(|count| {
+                errors.in_range(
+                    "max object count",
+                    &ObjectCount::RANGE,
+                    ObjectCount::new(count),
+                )
+            });
+        let exposure = errors.number("exposure time", &self.exposure_time);
+        let frame_period = errors
+            .number("frame period", &self.frame_period)
+            .and_then(|period| {
+                errors.check(
+                    "frame period",
+                    FramePeriod::new(period),
+                    "must be between 4.978 ms and 104.8575 ms",
+                )
+            });
+        let timing = frame_period.zip(exposure).and_then(|(period, exposure)| {
+            errors.check(
+                "exposure time",
+                FrameTiming::new(period, exposure),
+                "must be between 20 µs and frame period − 2.7 ms",
+            )
+        });
+        let mut resolution = |name, text| {
+            let value = errors.number(name, text)?;
+            errors.in_range(name, &Resolution::RANGE, Resolution::new(value))
+        };
+        let resolution_x = resolution("scale resolution X", &self.resolution_x);
+        let resolution_y = resolution("scale resolution Y", &self.resolution_y);
+        let operation_mode = errors.check(
+            "operation mode",
+            self.operation_mode,
+            "must be Normal or Tracking",
+        );
+        let frame_subtraction = errors.check(
+            "frame subtraction",
+            self.frame_subtraction,
+            "must be Off or On",
+        );
+        let (global, ggh) = self.gain;
+        let gain = errors.check(
+            "gain",
+            Gain::from_registers(global, ggh),
+            format!("unsupported register values ({global}, {ggh}); select a supported gain"),
+        );
+        Some(Settings {
+            brightness_threshold: brightness_threshold?,
+            noise_threshold: noise_threshold?,
+            areas: areas?,
+            object_count: object_count?,
+            operation_mode: operation_mode?,
+            timing: timing?,
+            frame_subtraction: frame_subtraction?,
+            gain: gain?,
+            resolution_x: resolution_x?,
+            resolution_y: resolution_y?,
+        })
     }
 
     pub(super) fn clear(&mut self) {
@@ -321,84 +292,34 @@ impl PajSensorSettingsForm {
         self.area_threshold_max = "9605".into();
         self.max_object_cnt = "16".into();
 
-        self.operation_mode = 0;
-        self.frame_subtraction = 0;
+        self.operation_mode = Some(OperationMode::Normal);
+        self.frame_subtraction = Some(false);
 
         match self.port {
             Port::Nf => {
                 self.area_threshold_min = "10".into();
                 self.exposure_time = "8192".into();
-                self.gain = Gain::new(16, 0);
+                self.gain = (16, 0);
             }
             Port::Wf => {
                 self.area_threshold_min = "5".into();
                 self.exposure_time = "11365".into();
-                self.gain = Gain::new(8, 3);
+                self.gain = (8, 3);
             }
         }
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Gain {
-    b_ggh: u8,
-    b_global: u8,
+fn gain_label(gain: Gain) -> String {
+    format!("{:.4}", gain.factor())
 }
 
-impl Gain {
-    const fn new(b_global: u8, b_ggh: u8) -> Self {
-        Self { b_ggh, b_global }
-    }
+/// The label of the gain that a pair of registers holds, if it is one of the list.
+fn selected_gain((global, ggh): (u8, u8)) -> String {
+    Gain::all()
+        .find(|gain| gain.registers() == (global, ggh))
+        .map_or_else(|| format!("Custom ({global}, {ggh})"), gain_label)
 }
-
-impl Gain {
-    fn label(self) -> std::borrow::Cow<'static, str> {
-        if let Some((label, _)) = GAIN_TABLE.iter().find(|(_, gain)| *gain == self) {
-            std::borrow::Cow::Borrowed(label)
-        } else {
-            std::borrow::Cow::Owned(format!("Custom ({}, {})", self.b_global, self.b_ggh))
-        }
-    }
-}
-
-const fn n_to_bstr(n: usize) -> [u8; 6] {
-    [
-        b'0' + (n / 10000) as u8,
-        b'.',
-        b'0' + (n / 1000 % 10) as u8,
-        b'0' + (n / 100 % 10) as u8,
-        b'0' + (n / 10 % 10) as u8,
-        b'0' + (n % 10) as u8,
-    ]
-}
-
-pub(super) static GAIN_TABLE: [(&str, Gain); 16 * 3 + 1] = {
-    const BACKING: [[u8; 6]; 16 * 3] = {
-        let mut v = [[0; 6]; 16 * 3];
-        let mut i = 0;
-        while i < 16 {
-            v[i] = n_to_bstr(10000 + i * 10000 / 16);
-            v[i + 16] = n_to_bstr((10000 + i * 10000 / 16) * 2);
-            v[i + 32] = n_to_bstr((10000 + i * 10000 / 16) * 4);
-            i += 1;
-        }
-        v
-    };
-    let mut table = [("", Gain::new(0, 0)); 16 * 3 + 1];
-    let mut i = 0;
-    while i < 16 * 3 {
-        // `n_to_bstr` yields ASCII digits, so this cannot fail. If it ever did,
-        // evaluating the table would be a compile error, not a runtime one.
-        table[i].0 = match std::str::from_utf8(&BACKING[i]) {
-            Ok(text) => text,
-            Err(_) => panic!("n_to_bstr produced bytes that are not UTF-8"),
-        };
-        table[i].1 = Gain::new((i % 16) as u8, [0, 2, 3][i / 16]);
-        i += 1;
-    }
-    table[16 * 3] = ("8.0000", Gain::new(16, 3));
-    table
-};
 
 #[cfg(test)]
 mod tests {
@@ -410,16 +331,38 @@ mod tests {
         form
     }
 
+    fn errors(form: &PajSensorSettingsForm) -> Vec<String> {
+        let mut errors = FormErrors::default();
+        assert!(form.parse(&mut errors).is_none());
+        errors.0
+    }
+
+    fn settings(form: &PajSensorSettingsForm) -> Settings {
+        let mut errors = FormErrors::default();
+        let settings = form.parse(&mut errors);
+        assert_eq!(errors.0, [""; 0]);
+        settings.unwrap()
+    }
+
+    #[test]
+    fn the_defaults_of_both_cameras_are_taken() {
+        for port in [Port::Nf, Port::Wf] {
+            let mut form = PajSensorSettingsForm::new(port);
+            form.load_defaults();
+            settings(&form);
+        }
+    }
+
     #[test]
     fn frame_period_must_fit_the_register() {
         let mut form = form();
         form.frame_period = "1048575".into();
-        let mut errors = Vec::new();
-        form.validate(&mut errors);
-        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(settings(&form).timing.period(), FramePeriod::MAX);
         form.frame_period = "1048576".into();
-        form.validate(&mut errors);
-        assert!(errors.iter().any(|error| error.starts_with("frame period")));
+        assert_eq!(
+            errors(&form),
+            ["frame period: must be between 4.978 ms and 104.8575 ms"]
+        );
     }
 
     #[test]
@@ -427,44 +370,55 @@ mod tests {
         let mut form = form();
         form.frame_period = "49780".into();
         form.exposure_time = "11390".into();
-        let mut errors = Vec::new();
-        form.validate(&mut errors);
-        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(settings(&form).timing.exposure(), 11_390);
         form.exposure_time = "11391".into();
-        form.validate(&mut errors);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.starts_with("exposure time"))
+        assert_eq!(
+            errors(&form),
+            ["exposure time: must be between 20 µs and frame period − 2.7 ms"]
         );
     }
 
     #[test]
-    fn reversed_area_thresholds_are_rejected() {
+    fn reversed_area_thresholds_are_refused() {
         let mut form = form();
         form.area_threshold_min = "101".into();
         form.area_threshold_max = "100".into();
-        let mut errors = Vec::new();
-        form.validate(&mut errors);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.starts_with("area threshold min"))
+        assert_eq!(
+            errors(&form),
+            ["area threshold min: must not exceed area threshold max"]
+        );
+    }
+
+    #[test]
+    fn every_wrong_field_is_named_at_once() {
+        let mut form = form();
+        form.brightness_threshold = "300".into();
+        form.resolution_x = "0".into();
+        form.operation_mode = None;
+        form.frame_subtraction = None;
+        assert_eq!(
+            errors(&form),
+            [
+                "brightness threshold: number too large to fit in target type",
+                "scale resolution X: must be between 1 and 4095",
+                "operation mode: must be Normal or Tracking",
+                "frame subtraction: must be Off or On",
+            ]
         );
     }
 
     #[test]
     fn unsupported_gain_registers_require_an_explicit_user_choice() {
         let mut form = form();
-        form.gain = Gain::new(255, 1);
-        let mut errors = Vec::new();
-        form.validate(&mut errors);
-        assert!(errors.iter().any(|error| error.starts_with("gain")));
-        errors.clear();
-        // A valid custom pair that a table lookup can mistake for a different
-        // entry. It must validate as-is, without the registers being normalized.
-        form.gain = Gain::new(16, 0);
-        form.validate(&mut errors);
-        assert!(errors.is_empty(), "{errors:?}");
+        form.gain = (255, 1);
+        assert_eq!(selected_gain(form.gain), "Custom (255, 1)");
+        assert_eq!(
+            errors(&form),
+            ["gain: unsupported register values (255, 1); select a supported gain"]
+        );
+        // The other pair for 2x, which the list doesn't have. It is written as it was read.
+        form.gain = (16, 0);
+        assert_eq!(selected_gain(form.gain), "Custom (16, 0)");
+        assert_eq!(settings(&form).gain.registers(), (16, 0));
     }
 }

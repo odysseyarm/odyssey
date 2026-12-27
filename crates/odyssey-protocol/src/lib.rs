@@ -39,6 +39,7 @@ mod proofs;
 #[cfg(feature = "pyo3")]
 mod py;
 mod register;
+mod register_value;
 mod reports;
 mod schema;
 mod version;

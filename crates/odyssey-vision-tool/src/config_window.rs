@@ -4,7 +4,10 @@
 mod pag_sensor_settings;
 mod paj_sensor_settings;
 
+use std::fmt::Display;
 use std::fs::File;
+use std::ops::RangeInclusive;
+use std::str::FromStr;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -15,12 +18,12 @@ use nusb::{DeviceId, DeviceInfo};
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
 use odyssey_protocol::wire::CameraCalibrationParams;
-use odyssey_protocol::{AccelConfig, GyroConfig, Port, USB_VENDOR_ID, defaults};
+use odyssey_protocol::{AccelConfig, GyroConfig, Port, USB_VENDOR_ID, defaults, paj7025};
 use odyssey_usb::device::{
     GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
 };
 use opencv_ros_camera::{RosOpenCvIntrinsics, RosOpenCvIntrinsicsPod};
-use pag_sensor_settings::{PagAction, PagSensorSettingsForm};
+use pag_sensor_settings::{PagAction, PagSensorSettingsForm, PagSettings};
 use paj_sensor_settings::PajSensorSettingsForm;
 use parking_lot::Mutex;
 
@@ -453,11 +456,6 @@ impl ConfigWindow {
         }
     }
 
-    /// A copy of the sensor forms, for the apply task that outlives this call.
-    fn sensors(&self) -> SensorSettings {
-        self.sensors.clone()
-    }
-
     fn device_bar(&mut self, ui: &mut egui::Ui) {
         let mut picked = None;
         let recording = self.runner.lock().record_packets;
@@ -702,11 +700,13 @@ impl ConfigWindow {
         let Some(device) = self.device.clone() else {
             return;
         };
-        let sensors = self.sensors();
-        if let Err(notice) = sensors.validate() {
-            self.notify(notice);
-            return;
-        }
+        let sensors = match self.sensors.parse() {
+            Ok(sensors) => sensors,
+            Err(notice) => {
+                self.notify(notice);
+                return;
+            }
+        };
 
         let general = self.general.clone();
         self.begin_operation(match commit {
@@ -1214,8 +1214,7 @@ struct LoadedSettings {
 }
 
 /// The sensor forms for the connected product, which decide the tabs
-/// (`visible_tabs`), what `commit` validates and what it writes to the device.
-#[derive(Clone)]
+/// (`visible_tabs`) and what `commit` writes to the device.
 enum SensorSettings {
     /// ATS VM and ATS Lite: one PAJ form per camera.
     Vm {
@@ -1224,8 +1223,7 @@ enum SensorSettings {
     },
     /// ATS Pro: one PAG form.
     Pro(PagSensorSettingsForm),
-    /// No device selected, or a product with no sensor tab. `validate` rejects it,
-    /// so `commit` never reaches `apply` with this variant.
+    /// No device selected, or a product with no sensor tab.
     Unsupported,
 }
 
@@ -1252,57 +1250,99 @@ impl SensorSettings {
         }
     }
 
-    fn validate(&self) -> std::result::Result<(), Notice> {
-        let mut errors = vec![];
+    /// Turns the forms into settings that the sensors can track with, or says what is wrong.
+    fn parse(&self) -> std::result::Result<ParsedSensors, Notice> {
         match self {
-            Self::Vm { wf, nf } => {
-                wf.validate(&mut errors);
-                check_validation(&errors, "Wide Field Validation Error")?;
-                nf.validate(&mut errors);
-                check_validation(&errors, "Near Field Validation Error")
-            }
-            Self::Pro(pag) => {
-                pag.validate(&mut errors);
-                check_validation(&errors, "Pag Validation Error")
-            }
+            Self::Vm { wf, nf } => Ok(ParsedSensors::Vm {
+                wf: parse_form("Wide Field Validation Error", |errors| wf.parse(errors))?,
+                nf: parse_form("Near Field Validation Error", |errors| nf.parse(errors))?,
+            }),
+            Self::Pro(pag) => parse_form("Pag Validation Error", |errors| pag.parse(errors))
+                .map(ParsedSensors::Pro),
             Self::Unsupported => Err(Notice::error(
                 "Failed to apply settings",
                 "This product has no sensor settings to apply",
             )),
         }
     }
+}
 
-    /// Writes the forms to the device. `validate` must have passed.
+/// Settings of [`SensorSettings`] that the sensors can track with.
+enum ParsedSensors {
+    Vm {
+        wf: paj7025::Settings,
+        nf: paj7025::Settings,
+    },
+    Pro(PagSettings),
+}
+
+impl ParsedSensors {
     async fn apply(&self, device: &VmDevice) -> std::result::Result<(), Notice> {
         match self {
             Self::Vm { wf, nf } => {
-                Box::pin(wf.apply(device)).await.map_err(|e| {
-                    Notice::error("Failed to apply wide field settings", format!("{e:#?}"))
-                })?;
-                Box::pin(nf.apply(device)).await.map_err(|e| {
-                    Notice::error("Failed to apply near field settings", format!("{e:#?}"))
-                })
+                Box::pin(device.set_paj_settings(Port::Wf, wf))
+                    .await
+                    .map_err(|e| {
+                        Notice::error("Failed to apply wide field settings", format!("{e:#?}"))
+                    })?;
+                Box::pin(device.set_paj_settings(Port::Nf, nf))
+                    .await
+                    .map_err(|e| {
+                        Notice::error("Failed to apply near field settings", format!("{e:#?}"))
+                    })
             }
             Self::Pro(pag) => Box::pin(pag.apply(device))
                 .await
                 .map_err(|e| Notice::error("Failed to apply PAG settings", format!("{e:#?}"))),
-            Self::Unsupported => Ok(()),
         }
     }
 }
 
-fn check_validation(errors: &[String], title: &str) -> std::result::Result<(), Notice> {
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(Notice::error(title, validation_message(errors)))
+/// What is wrong with the fields of a form, one line for each problem.
+#[derive(Default)]
+struct FormErrors(Vec<String>);
+
+impl FormErrors {
+    /// Passes `setting` on, or notes what the field has to be.
+    fn check<S>(&mut self, field: &str, setting: Option<S>, problem: impl Display) -> Option<S> {
+        if setting.is_none() {
+            self.0.push(format!("{field}: {problem}"));
+        }
+        setting
     }
+
+    /// The same for a setting that is made from a number in `range`.
+    fn in_range<T: Display, S>(
+        &mut self,
+        field: &str,
+        range: &RangeInclusive<T>,
+        setting: Option<S>,
+    ) -> Option<S> {
+        let (min, max) = (range.start(), range.end());
+        self.check(field, setting, format!("must be between {min} and {max}"))
+    }
+
+    /// The number in a text field.
+    fn number<T: FromStr<Err: Display>>(&mut self, field: &str, text: &str) -> Option<T> {
+        text.parse()
+            .map_err(|error| self.0.push(format!("{field}: {error}")))
+            .ok()
+    }
+}
+
+/// Runs the parser of a form. The notice lists everything it found.
+fn parse_form<T>(
+    title: &str,
+    parse: impl FnOnce(&mut FormErrors) -> Option<T>,
+) -> std::result::Result<T, Notice> {
+    let mut errors = FormErrors::default();
+    parse(&mut errors).ok_or_else(|| Notice::error(title, errors.0.join("\n")))
 }
 
 async fn apply_settings(
     device: &VmDevice,
     general: &GeneralSettingsForm,
-    sensors: &SensorSettings,
+    sensors: &ParsedSensors,
 ) -> std::result::Result<(), Notice> {
     Box::pin(sensors.apply(device))
         .await
@@ -1779,25 +1819,6 @@ where
             "device did not respond after {limit} attempts"
         )),
     }
-}
-
-/// Converts a UI field value to the register type it is written as.
-fn register_value<T>(value: i32, name: &str) -> Result<T>
-where
-    T: TryFrom<i32>,
-    T::Error: std::error::Error + Send + Sync + 'static,
-{
-    Ok(T::try_from(value).with_context(|| format!("{name} is out of range"))?)
-}
-
-/// One line per validation error, for display in the error banner.
-fn validation_message(errors: &[String]) -> String {
-    let mut message = String::new();
-    for msg in errors {
-        message.push_str(msg);
-        message.push('\n');
-    }
-    message
 }
 
 /// Loads the sensor tabs that apply to the connected product.

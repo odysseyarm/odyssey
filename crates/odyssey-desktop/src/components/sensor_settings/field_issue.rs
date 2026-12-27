@@ -1,5 +1,5 @@
-//! Validation of the numbers typed into the settings form, and the issues shown next to bad
-//! fields.
+//! Turns the numbers typed into the settings form into settings, and collects the issues shown next
+//! to bad fields.
 
 use std::fmt::Display;
 use std::ops::RangeInclusive;
@@ -13,11 +13,17 @@ pub(super) struct FieldIssue {
     pub(super) message: String,
 }
 
-/// Parses an unsigned field and bounds it, so a typo is reported instead of
-/// silently turning into a default that gets written to the sensor.
-fn parse_in<T>(field: &'static str, raw: &str, range: &RangeInclusive<T>) -> Result<T, FieldIssue>
+/// Turns the text of an unsigned field into the setting that `build` makes of the number, so a typo
+/// is reported instead of silently turning into a default that gets written to the sensor. `range`
+/// tells the user which numbers `build` takes.
+fn parse<T, S>(
+    field: &'static str,
+    raw: &str,
+    range: &RangeInclusive<T>,
+    build: impl FnOnce(T) -> Option<S>,
+) -> Result<S, FieldIssue>
 where
-    T: Display + PartialOrd + TryFrom<u32>,
+    T: Display + TryFrom<u32>,
 {
     let issue = |message| FieldIssue { field, message };
     let (min, max) = (range.start(), range.end());
@@ -30,7 +36,7 @@ where
     };
     T::try_from(number)
         .ok()
-        .filter(|value| range.contains(value))
+        .and_then(build)
         .ok_or_else(|| issue(format!("Enter a number from {min} to {max}.")))
 }
 
@@ -54,7 +60,7 @@ pub(super) fn visible_issue(
     issue_for(issues, field).map(str::to_string)
 }
 
-/// Validates several fields in one pass, remembering every failure so the form
+/// Parses several fields in one pass, remembering every failure so the form
 /// can mark all bad fields at once instead of one per attempt.
 #[derive(Default)]
 pub(super) struct FieldChecker {
@@ -62,19 +68,26 @@ pub(super) struct FieldChecker {
 }
 
 impl FieldChecker {
-    /// `None` means the field was invalid and an issue was recorded.
-    pub(super) fn check<T>(
+    /// The setting that `build` makes of the number in a field. `range` tells the user which
+    /// numbers it takes. `None` means the field was invalid and an issue was recorded.
+    pub(super) fn parse<T, S>(
         &mut self,
         field: &'static str,
         raw: &str,
         range: &RangeInclusive<T>,
-    ) -> Option<T>
+        build: impl FnOnce(T) -> Option<S>,
+    ) -> Option<S>
     where
-        T: Display + PartialOrd + TryFrom<u32>,
+        T: Display + TryFrom<u32>,
     {
-        parse_in(field, raw, range)
+        parse(field, raw, range, build)
             .map_err(|issue| self.issues.push(issue))
             .ok()
+    }
+
+    /// A field that takes every number of its type.
+    pub(super) fn byte(&mut self, field: &'static str, raw: &str) -> Option<u8> {
+        self.parse(field, raw, &(0..=u8::MAX), Some)
     }
 
     /// The recorded issues. Call after a failed `let ... else` on the checked
@@ -119,15 +132,18 @@ pub(super) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_protocol::pag7665::Gain;
+
     use super::*;
 
     #[test]
     fn unsigned_fields_accept_boundaries_and_reject_invalid_input() {
-        assert!(matches!(parse_in("f", "0", &(0..=u8::MAX)), Ok(0)));
-        assert!(matches!(parse_in("f", "255", &(0..=u8::MAX)), Ok(255)));
-        assert!(matches!(parse_in("f", " 40 ", &(0..=u8::MAX)), Ok(40)));
+        let byte = |raw| parse("value", raw, &(0..=u8::MAX), Some);
+        assert!(matches!(byte("0"), Ok(0)));
+        assert!(matches!(byte("255"), Ok(255)));
+        assert!(matches!(byte(" 40 "), Ok(40)));
         for raw in ["", " ", "abc", "-1", "1.5", "256", "4294967296"] {
-            match parse_in("value", raw, &(0..=u8::MAX)) {
+            match byte(raw) {
                 Ok(value) => panic!("accepted {raw:?} as {value}"),
                 Err(issue) => assert_eq!(issue.field, "value"),
             }
@@ -137,8 +153,8 @@ mod tests {
     #[test]
     fn the_message_names_the_numbers_that_a_field_takes() {
         for raw in ["0", "9", "300"] {
-            match parse_in::<u8>("value", raw, &(1..=8)) {
-                Ok(value) => panic!("accepted {raw:?} as {value}"),
+            match parse("value", raw, &Gain::RANGE, Gain::new) {
+                Ok(value) => panic!("accepted {raw:?} as {value:?}"),
                 Err(issue) => assert_eq!(issue.message, "Enter a number from 1 to 8."),
             }
         }

@@ -1,8 +1,8 @@
-//! The PAG sensor's tunable registers: reading them, validating the form's values, and writing
-//! them back. `tracker_exposure` reads and writes the exposure and gain.
+//! The PAG sensor's tunable registers: reading them, parsing the form's text, and writing them
+//! back. `tracker_exposure` reads and writes the exposure and gain.
 
 use odyssey_hub_client::client::DeviceClient;
-use odyssey_protocol::pag7665::{FRAME_RATES, LARGEST_AREAS};
+use odyssey_protocol::pag7665::{FrameRate, LargestArea, ObjectAreas};
 
 use super::field_issue::{FieldChecker, FieldIssue};
 use super::registers::{NEAR_FIELD_PORT, Register, RegisterRun, Registers};
@@ -36,37 +36,43 @@ pub(super) async fn pag_load_from_device(client: &DeviceClient) -> eros::Result<
     })
 }
 
-/// PAG sensor settings after validation.
+/// PAG sensor settings that the sensor can track with.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PagValues {
-    pub(super) fps: u8,
-    pub(super) light_threshold: u8,
-    pub(super) area_lower: u16,
-    pub(super) area_upper: u16,
+    frame_rate: FrameRate,
+    light_threshold: u8,
+    areas: ObjectAreas,
 }
 
-pub(super) fn pag_validate(state: &PagState) -> Result<PagValues, Vec<FieldIssue>> {
+pub(super) fn pag_parse(state: &PagState) -> Result<PagValues, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
-    let fps = check.check(PAG_FPS, &state.fps, &FRAME_RATES);
-    let light_threshold = check.check(PAG_LIGHT, &state.light_threshold, &(0..=u8::MAX));
-    let area_upper = check.check(PAG_AREA_MAX, &state.area_upper, &LARGEST_AREAS);
-    let area_lower = check.check(
+    let frame_rate = check.parse(PAG_FPS, &state.fps, &FrameRate::RANGE, FrameRate::new);
+    let light_threshold = check.byte(PAG_LIGHT, &state.light_threshold);
+    let largest = check.parse(
+        PAG_AREA_MAX,
+        &state.area_upper,
+        &LargestArea::RANGE,
+        LargestArea::new,
+    );
+    // While the largest area is wrong, the smallest one can be any number.
+    let limit = largest.unwrap_or(LargestArea::MAX);
+    let areas = check.parse(
         PAG_AREA_MIN,
         &state.area_lower,
-        &(0..=area_upper.unwrap_or(u16::MAX)),
+        &(0..=limit.get()),
+        |smallest| ObjectAreas::new(smallest, limit),
     );
 
-    let (Some(fps), Some(light_threshold), Some(area_lower), Some(area_upper)) =
-        (fps, light_threshold, area_lower, area_upper)
+    let (Some(frame_rate), Some(light_threshold), Some(_), Some(areas)) =
+        (frame_rate, light_threshold, largest, areas)
     else {
         return Err(check.into_issues());
     };
 
     Ok(PagValues {
-        fps,
+        frame_rate,
         light_threshold,
-        area_lower,
-        area_upper,
+        areas,
     })
 }
 
@@ -79,19 +85,21 @@ pub(super) async fn pag_apply_to_device(
     values: &PagValues,
 ) -> eros::Result<()> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
-    if registers.read(FPS).await? != values.fps {
-        registers.write(FPS, values.fps).await?;
+    let frame_rate = values.frame_rate.get();
+    if registers.read(FPS).await? != frame_rate {
+        registers.write(FPS, frame_rate).await?;
     }
     if registers.read(LIGHT_THRESHOLD).await? != values.light_threshold {
         registers
             .write(LIGHT_THRESHOLD, values.light_threshold)
             .await?;
     }
-    if registers.read_u16(AREA_LOWER).await? != values.area_lower {
-        registers.write_u16(AREA_LOWER, values.area_lower).await?;
+    let (smallest, largest) = (values.areas.smallest(), values.areas.largest().get());
+    if registers.read_u16(AREA_LOWER).await? != smallest {
+        registers.write_u16(AREA_LOWER, smallest).await?;
     }
-    if registers.read_u16(AREA_UPPER).await? != values.area_upper {
-        registers.write_u16(AREA_UPPER, values.area_upper).await?;
+    if registers.read_u16(AREA_UPPER).await? != largest {
+        registers.write_u16(AREA_UPPER, largest).await?;
     }
     Ok(())
 }
@@ -118,11 +126,11 @@ mod tests {
 
     #[test]
     fn settings_that_stop_the_sensor_are_refused() {
-        ok(pag_validate(&pag_load_defaults()));
+        ok(pag_parse(&pag_load_defaults()));
         let refused = |change: fn(&mut PagState)| {
             let mut state = pag_load_defaults();
             change(&mut state);
-            issues(pag_validate(&state))
+            issues(pag_parse(&state))
                 .iter()
                 .map(|issue| issue.field)
                 .collect::<Vec<_>>()
@@ -135,6 +143,13 @@ mod tests {
         assert_eq!(
             refused(|state| state.area_lower = "501".into()),
             [PAG_AREA_MIN]
+        );
+        assert_eq!(
+            refused(|state| {
+                state.area_upper = "0".into();
+                state.area_lower = "70000".into();
+            }),
+            [PAG_AREA_MAX, PAG_AREA_MIN]
         );
     }
 }
