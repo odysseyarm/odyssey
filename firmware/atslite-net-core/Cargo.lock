@@ -24,6 +24,7 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embedded-storage",
+ "hci-commands",
  "icmsg",
  "nrf-mpsl",
  "nrf-sdc",
@@ -575,6 +576,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
 dependencies = [
  "byteorder",
+]
+
+[[package]]
+name = "hci-commands"
+version = "0.0.0"
+dependencies = [
+ "bt-hci",
 ]
 
 [[package]]

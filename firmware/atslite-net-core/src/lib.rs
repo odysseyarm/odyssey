@@ -1,8 +1,9 @@
 //! Network core firmware of the ATSlite boards: an HCI bridge between the application core, over
 //! ICMSG, and the SoftDevice Controller. The board crates add the memory map and the version.
 //!
-//! Packets travel in H4 framing. The net core answers the vendor version command itself, and
-//! answers a command it rejects with an HCI error event so the host gets its command credit back.
+//! Packets travel in H4 framing. The SoftDevice Controller returns the outcome of a command but
+//! makes no event for it, so the net core answers every command (see `hci-commands`). It answers
+//! the vendor version command itself.
 
 #![no_std]
 #![recursion_limit = "256"]
@@ -38,7 +39,6 @@ use panic_probe as _;
 use sdc::mpsl::MultiprotocolServiceLayer;
 use static_cell::StaticCell;
 
-use crate::cmd_dispatch::exec_cmd_by_opcode;
 use crate::icmsg_config::ALIGN;
 
 /// Vendor-specific HCI command (OGF 0x3F, OCF 0x3F1) that returns the [`Version`]. The net core
@@ -269,9 +269,7 @@ pub async fn run(spawner: Spawner, version: &'static Version) {
 
     let (send, recv) = icmsg.split();
 
-    static SEND: StaticCell<
-        Mutex<NoopRawMutex, RefCell<icmsg::Sender<IpcNotify<'static>, ALIGN>>>,
-    > = StaticCell::new();
+    static SEND: StaticCell<EventSender> = StaticCell::new();
     let send = SEND.init(Mutex::new(RefCell::new(send)));
     spawner.spawn(unwrap!(receive_task(send, recv, sdc, version)));
 
@@ -336,8 +334,17 @@ macro_rules! io {
     };
 }
 
+/// The way to the application core.
+type EventSender = Mutex<NoopRawMutex, RefCell<icmsg::Sender<IpcNotify<'static>, ALIGN>>>;
+
+fn send_event(send: &EventSender, event: &[u8]) -> Result<(), CmdErr> {
+    defmt::info!("Sending {} bytes: {=[u8]:x}", event.len(), event);
+    send.lock(|sender| sender.borrow_mut().send(event))
+        .map_err(|_| cmd::Error::Io(sdc::Error::EIO))
+}
+
 async fn exec_h4_to_sdc(
-    send: &'static Mutex<NoopRawMutex, RefCell<icmsg::Sender<IpcNotify<'static>, ALIGN>>>,
+    send: &EventSender,
     sdc: &sdc::SoftdeviceController<'static>,
     version: &Version,
     pkt: &[u8],
@@ -348,29 +355,10 @@ async fn exec_h4_to_sdc(
             let (opcode, payload) = parse_cmd_after_h4(rest)?;
             defmt::debug!("opcode {}", opcode);
             if opcode.to_raw() == OPCODE_READ_VERSION {
-                return send
-                    .lock(|x| x.borrow_mut().send(&version.0))
-                    .map_err(|_| cmd::Error::Io(sdc::Error::EIO));
+                return send_event(send, &version.0);
             }
-            match exec_cmd_by_opcode::<sdc::Error>(send, sdc, opcode, payload).await {
-                Err(cmd::Error::Hci(error)) => {
-                    // The dispatcher rejects unknown opcodes and invalid parameters before the SDC
-                    // can emit an event. Return the command credit and the error so the app core
-                    // is not left waiting forever. Async success stays SDC-owned.
-                    let [lo, hi] = opcode.to_raw().to_le_bytes();
-                    let status = error.to_status().into_inner();
-                    let reply = if error == param::Error::UNKNOWN_CMD {
-                        // An unrecognized opcode uses CommandComplete with no return parameters.
-                        [0x04, 0x0E, 4, 1, lo, hi, status]
-                    } else {
-                        // Known commands rejected before execution use CommandStatus.
-                        [0x04, 0x0F, 4, status, 1, lo, hi]
-                    };
-                    send.lock(|x| x.borrow_mut().send(&reply))
-                        .map_err(|_| cmd::Error::Io(sdc::Error::EIO))
-                }
-                result => result,
-            }
+            let reply = cmd_dispatch::answer(sdc, opcode, payload).await;
+            send_event(send, reply.as_bytes())
         }
         PacketKind::AclData | PacketKind::IsoData => {
             // The SDC methods assert these lengths before calling the controller. ICMSG input
@@ -393,7 +381,7 @@ async fn exec_h4_to_sdc(
 
 #[embassy_executor::task]
 async fn receive_task(
-    send: &'static Mutex<NoopRawMutex, RefCell<icmsg::Sender<IpcNotify<'static>, ALIGN>>>,
+    send: &'static EventSender,
     mut recv: icmsg::Receiver<IpcWait<'static>, ALIGN>,
     sdc: &'static sdc::SoftdeviceController<'static>,
     version: &'static Version,
