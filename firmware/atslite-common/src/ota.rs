@@ -294,10 +294,14 @@ impl Slots for FlashSlots {
         self.layout.flash.lock(|cell| {
             let mut flash = cell.borrow_mut();
             if staged.bootloader.is_some() {
-                better_boot::request_stage1_swap(self.layout.stage1_state, &mut *flash, PAGE_SIZE)
-                    .map_err(|_| Code::Flash)?;
+                better_boot::request_stage1_swap(
+                    self.layout.stage1_state,
+                    self.layout.boot_state,
+                    &mut *flash,
+                    PAGE_SIZE,
+                )
+                .map_err(|_| Code::Flash)?;
             }
-            // Rewrites the stage2 state page, which the stage1 state erase above disturbs.
             better_boot::write_ota_state(
                 self.layout.boot_state,
                 self.layout.boot_journal,

@@ -380,13 +380,13 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
                 // SAFETY: Linker script defines the stage-one boot-state flash page.
                 unsafe extern "C" {
                     static __stage1_state_start: u32;
+                    static __bootloader_state_start: u32;
                 }
-                // SAFETY: The linker symbol points to the stage-one state partition.
-                let stage1_state_addr = unsafe { &__stage1_state_start as *const u32 as usize };
 
                 self.flash.lock(|flash_cell| {
                     better_boot::request_stage1_swap(
-                        stage1_state_addr as u32,
+                        &raw const __stage1_state_start as u32,
+                        &raw const __bootloader_state_start as u32,
                         &mut *flash_cell.borrow_mut(),
                         PAGE_SIZE as u32,
                     )
