@@ -314,7 +314,14 @@ impl ManualView {
         let Some(client) = self.hub.read(cx).client() else {
             return;
         };
-        self.sight_loaded_for = Some(device.uuid);
+        let uuid = device.uuid;
+        if self.sight_loaded_for.replace(uuid).is_some() {
+            // What is there belongs to the tracker before.
+            self.sight = SightChoice::Picatinny;
+            for field in [&self.sight_below, &self.sight_left] {
+                field.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        }
         self.sight_saved = false;
         let tracker = client.device(device);
         cx.spawn_in(window, async move |this, cx| {
@@ -324,7 +331,9 @@ impl ManualView {
                 .and_then(Result::ok)
                 .flatten();
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some([x, y]) = stored {
+                if this.sight_loaded_for == Some(uuid)
+                    && let Some([x, y]) = stored
+                {
                     let mm =
                         |meters: f32| format!("{}", (f64::from(meters) * 10_000.0).round() / 10.0);
                     this.sight_saved = true;
@@ -366,7 +375,7 @@ impl ManualView {
     }
 
     /// Follows the display chosen on the page. Another display proposes the screen it was
-    /// calibrated as, and its own size. A list refresh that leaves the choice alone changes
+    /// calibrated as, that screen's marker power, and its own size. A list refresh that leaves the choice alone changes
     /// nothing, and neither does a new choice while a calibration runs.
     fn follow_display(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.is_some() {
@@ -379,6 +388,7 @@ impl ManualView {
             self.screen_id = display
                 .and_then(|id| workspace.calibrations.get(&id).copied())
                 .unwrap_or(0);
+            self.power_choice = None;
         }
         self.read_size(selected, window, cx);
         cx.notify();
