@@ -28,9 +28,11 @@ pub static STORE: SettingsStore = SettingsStore::new();
 
 static NODE_PAJS: StorageListNode<PajsSettings> = StorageListNode::new("settings/pajs");
 static NODE_GENERAL: StorageListNode<GeneralSettings> = StorageListNode::new("settings/general");
+
+// Nothing reads or changes these two any more. They stay in the list, because a write drops what is
+// not in it, and a unit would lose what earlier firmware stored.
 static NODE_TRANSIENT: StorageListNode<TransientSettings> =
     StorageListNode::new("settings/transient");
-
 static NODE_BLE_BOND: StorageListNode<BleBondSettings> = StorageListNode::new("settings/ble_bond");
 
 static SETTINGS_CELL: StaticCell<Settings> = StaticCell::new();
@@ -197,33 +199,6 @@ impl Settings {
             });
         }
         self.storage.store.flush_now();
-    }
-
-    pub fn transient_write(&self) {
-        embassy_futures::block_on(async {
-            let mut ht = NODE_TRANSIENT
-                .attach(&self.storage.store.list)
-                .await
-                .unwrap();
-            ht.write(&self.transient).await.unwrap();
-        });
-        self.storage.store.flush_now();
-    }
-
-    pub fn ble_bond_write(&self) {
-        embassy_futures::block_on(async {
-            let mut hb = NODE_BLE_BOND
-                .attach(&self.storage.store.list)
-                .await
-                .unwrap();
-            hb.write(&self.ble_bond).await.unwrap();
-        });
-        self.storage.store.flush_now();
-    }
-
-    pub fn ble_bond_clear(&mut self) {
-        self.ble_bond = BleBondSettings::default();
-        self.ble_bond_write();
     }
 }
 
@@ -640,66 +615,5 @@ impl Default for BleBondSettings {
             irk: None,
             addr_kind: None,
         }
-    }
-}
-
-impl BleBondSettings {
-    pub fn from_bond_info(info: &trouble_host::prelude::BondInformation) -> Self {
-        let mut bd_addr = [0u8; 6];
-        bd_addr.copy_from_slice(info.identity.addr.addr.raw());
-        Self {
-            bd_addr,
-            ltk: info.ltk.to_le_bytes(),
-            security_level: match info.security_level {
-                trouble_host::prelude::SecurityLevel::NoEncryption => 0,
-                trouble_host::prelude::SecurityLevel::Encrypted => 1,
-                trouble_host::prelude::SecurityLevel::EncryptedAuthenticated => 2,
-            },
-            is_bonded: info.is_bonded,
-            irk: info.identity.irk.map(|irk| irk.to_le_bytes()),
-            addr_kind: Some(info.identity.addr.kind.as_raw()),
-        }
-    }
-
-    pub fn to_bond_infos(
-        &self,
-    ) -> impl Iterator<Item = trouble_host::prelude::BondInformation> + '_ {
-        let stored_irk = self
-            .irk
-            .and_then(trouble_host::prelude::IdentityResolvingKey::from_le_bytes);
-        let invalid_irk = self.irk.is_some() && stored_irk.is_none();
-        let address_kinds = match (self.is_bonded, invalid_irk, self.addr_kind) {
-            (false, _, _) | (true, true, _) => [(None, false), (None, false)],
-            (true, false, Some(kind)) => [(Some(kind), true), (None, false)],
-            (true, false, None) => [
-                (
-                    Some(trouble_host::prelude::AddrKind::PUBLIC.as_raw()),
-                    false,
-                ),
-                (Some(trouble_host::prelude::AddrKind::RANDOM.as_raw()), true),
-            ],
-        };
-        address_kinds
-            .into_iter()
-            .filter_map(move |(kind, include_irk)| {
-                let kind = kind?;
-                Some(trouble_host::prelude::BondInformation {
-                    identity: trouble_host::prelude::Identity {
-                        addr: trouble_host::prelude::Address::new(
-                            trouble_host::prelude::AddrKind::new(kind),
-                            trouble_host::prelude::BdAddr::new(self.bd_addr),
-                        ),
-                        irk: if include_irk { stored_irk } else { None },
-                    },
-                    security_level: match self.security_level {
-                        0 => trouble_host::prelude::SecurityLevel::NoEncryption,
-                        1 => trouble_host::prelude::SecurityLevel::Encrypted,
-                        2 => trouble_host::prelude::SecurityLevel::EncryptedAuthenticated,
-                        _ => trouble_host::prelude::SecurityLevel::NoEncryption,
-                    },
-                    is_bonded: self.is_bonded,
-                    ltk: trouble_host::prelude::LongTermKey::from_le_bytes(self.ltk),
-                })
-            })
     }
 }

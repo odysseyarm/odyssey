@@ -78,7 +78,6 @@ minicbor = { git = "https://github.com/a6b6f64a/minicbor", features = ["derive"]
 paj7025 = { path = "../paj7025" }
 odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false, features = ["minicbor", "serde-no-std", "device", "defmt"] }
 odyssey-version = { path = "../../crates/odyssey-version" }
-trouble-host = { git = "https://github.com/embassy-rs/trouble", default-features = false }
 
 # Debug
 defmt = "1.0.1"
