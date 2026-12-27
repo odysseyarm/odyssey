@@ -516,6 +516,12 @@ fn rebuild(
         let scores = round.as_ref().map(|round| round.scores.clone());
         (scores.unwrap_or_default(), Played::Round(mode))
     };
+    // The range is not a game, so what was played before it does not matter there.
+    let listed = if *screen.get() == Screen::Range {
+        &[]
+    } else {
+        &scores[..]
+    };
     let steady = round
         .as_ref()
         .filter(|round| *screen.get() == Screen::Playing && round.mode == Mode::Steady);
@@ -539,7 +545,7 @@ fn rebuild(
             .iter()
             .map(|t| (hub.name(Shooter::Tracker(t.uuid)), t.wireless, t.gate))
             .collect(),
-        players: players(&hub, &settings, &scores),
+        players: players(&hub, &settings, listed),
     };
     if built.as_ref() == Some(&layout) {
         return;
@@ -1999,6 +2005,59 @@ fn animate_popups(
         color.0.set_alpha((2.0 - 2.0 * popup.age).clamp(0.0, 1.0));
         if popup.age > 1.0 {
             commands.entity(entity).despawn();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::state::app::StatesPlugin;
+
+    use super::*;
+    use crate::rules::Rules;
+
+    const RULES: Rules = Rules {
+        reflections: false,
+        leaning: false,
+    };
+
+    /// The UI on `screen`, without a tracker and without Odyssey Desktop.
+    fn app(screen: Screen) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
+            .init_asset::<Font>()
+            .add_plugins(UiPlugin)
+            .insert_state(screen)
+            .insert_resource(Settings::default())
+            .insert_resource(Supported(false))
+            .init_resource::<Hub>()
+            .init_resource::<Mouse>()
+            .init_resource::<Range>()
+            .init_resource::<Zeroing>()
+            .init_resource::<Hits>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<Shot>();
+        app.world_mut().spawn(Window::default());
+        app
+    }
+
+    fn texts(app: &mut App) -> Vec<String> {
+        app.update();
+        let mut texts = app.world_mut().query::<&Text>();
+        texts.iter(app.world()).map(|text| text.0.clone()).collect()
+    }
+
+    #[test]
+    fn the_range_lists_only_who_is_there() {
+        let gone = Shooter::Tracker([1; 6]);
+        let mut round = Round::new(1, RULES);
+        Score::of(&mut round.scores, gone);
+        for (screen, listed) in [(Screen::Playing, true), (Screen::Range, false)] {
+            let mut app = app(screen);
+            app.insert_resource(round.clone());
+            let texts = texts(&mut app);
+            assert!(texts.contains(&"Mouse".to_owned()), "{texts:?}");
+            assert_eq!(texts.contains(&"Player 1".to_owned()), listed, "{texts:?}");
         }
     }
 }
