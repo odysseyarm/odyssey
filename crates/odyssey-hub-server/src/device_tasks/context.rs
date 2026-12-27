@@ -134,6 +134,12 @@ impl DeviceTaskContext {
         self.replaced_zeros.lock().await.remove(&uuid)
     }
 
+    /// Room for one message to the server, for a message that has to be queued under a lock, where
+    /// nothing can wait. `None` during shutdown.
+    pub(super) async fn reserve_message(&self) -> Option<mpsc::Permit<'_, Message>> {
+        self.message_channel.reserve().await.ok()
+    }
+
     /// Tells the server's device list about a change. The list outlives every task, so a
     /// failed send only happens during shutdown and is ignored.
     pub(super) async fn send_message(&self, message: Message) {

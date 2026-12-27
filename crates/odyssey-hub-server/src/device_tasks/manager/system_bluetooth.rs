@@ -265,8 +265,56 @@ async fn list_unserved(
     warn!("System Bluetooth unit {address:02x?} is {kind:?}; listing it without control");
     let name = context.remembered_name(address).await;
     let device = unserved_radio_device(address, name, kind);
-    unserved.lock().insert(address, device.clone());
-    context
-        .send_message(Message::Connect(device, DeviceChannels { commands: None }))
-        .await;
+    // Queued before a scan can find the unit here, so that its Disconnect can't come first.
+    let announcement = context.reserve_message().await;
+    let mut unserved = unserved.lock();
+    if let Some(announcement) = announcement {
+        let channels = DeviceChannels { commands: None };
+        announcement.send(Message::Connect(device.clone(), channels));
+    }
+    unserved.insert(address, device);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use futures::poll;
+    use tokio::sync::broadcast;
+
+    use super::*;
+    use crate::device_tasks::context::SavedSettings;
+
+    /// A scan takes a unit that left out of the units it finds here, and out of the device list.
+    #[tokio::test]
+    async fn a_scan_finds_a_listed_unit_only_after_it_was_announced() {
+        let address = [1; 6];
+        let (message_channel, mut messages) = mpsc::channel(1);
+        message_channel
+            .try_send(Message::DongleDisconnect("fills the channel".to_owned()))
+            .expect("the channel is empty");
+        let context = DeviceTaskContext::new(
+            message_channel,
+            broadcast::channel(1).0,
+            SavedSettings::default(),
+        );
+        let unserved = UnservedUnits::default();
+
+        let mut listing = pin!(list_unserved(
+            address,
+            Unserved::UpdateRequired,
+            &context,
+            &unserved
+        ));
+        assert!(poll!(listing.as_mut()).is_pending(), "the channel is full");
+        assert!(!unserved.lock().contains_key(&address));
+
+        messages.recv().await.expect("the message that filled it");
+        listing.await;
+        assert!(unserved.lock().contains_key(&address));
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(Message::Connect(unit, _)) if unit.uuid == address
+        ));
+    }
 }

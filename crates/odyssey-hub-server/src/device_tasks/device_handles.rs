@@ -57,40 +57,42 @@ impl DeviceHandles {
         connections: DeviceConnections,
         hub_device: Option<(MuxDevice, DeviceAddress)>,
     ) -> Result<mpsc::Sender<DeviceTaskMessage>, RunningHandler> {
-        let commands = {
-            // Check and install under one lock, so two tasks that find the same unit at once
-            // can't replace each other's handler.
-            let mut handles = self.0.lock();
-            if let Some(entry) = handles.get(&device.uuid)
-                && !entry.task.is_finished()
-            {
-                return Err(entry.handler.clone());
-            }
-            let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
-            let cable_in_use = Arc::new(AtomicBool::new(device.transport == Transport::Usb));
-            let task = DeviceHandler::spawn(DeviceHandlerInit {
-                connections,
-                device: device.clone(),
-                control_rx,
-                context: context.clone(),
-                hub_device,
-                self_tx: commands.downgrade(),
-                cable_in_use: Arc::clone(&cable_in_use),
-            });
-            let handler = RunningHandler {
-                commands: commands.clone(),
-                cable_in_use,
+        // Nothing a handler sends may come before its unit's Connect: the device list drops an
+        // update for a unit it doesn't have. So the Connect is queued before anyone can reach the
+        // handler, and its place is reserved here, because nothing can wait under the lock.
+        let announcement = context.reserve_message().await;
+        // Check and install under one lock, so two tasks that find the same unit at once can't
+        // replace each other's handler.
+        let mut handles = self.0.lock();
+        if let Some(entry) = handles.get(&device.uuid)
+            && !entry.task.is_finished()
+        {
+            return Err(entry.handler.clone());
+        }
+        let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
+        if let Some(announcement) = announcement {
+            // The handler serves commands that need events (like Zero) once events are available.
+            let channels = DeviceChannels {
+                commands: Some(commands.clone()),
             };
-            handles.insert(device.uuid, HandlerTask { handler, task });
-            commands
+            announcement.send(Message::Connect(device.clone(), channels));
+        }
+        let uuid = device.uuid;
+        let cable_in_use = Arc::new(AtomicBool::new(device.transport == Transport::Usb));
+        let task = DeviceHandler::spawn(DeviceHandlerInit {
+            connections,
+            device,
+            control_rx,
+            context: context.clone(),
+            hub_device,
+            self_tx: commands.downgrade(),
+            cable_in_use: Arc::clone(&cable_in_use),
+        });
+        let handler = RunningHandler {
+            commands: commands.clone(),
+            cable_in_use,
         };
-        // The handler serves commands that need events (like Zero) once events are available.
-        let channels = DeviceChannels {
-            commands: Some(commands.clone()),
-        };
-        context
-            .send_message(Message::Connect(device, channels))
-            .await;
+        handles.insert(uuid, HandlerTask { handler, task });
         Ok(commands)
     }
 
@@ -120,5 +122,69 @@ impl DeviceHandles {
             }
             running
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use futures::poll;
+    use tokio::sync::broadcast;
+
+    use super::*;
+    use crate::device_list::tests::device;
+    use crate::device_tasks::context::SavedSettings;
+
+    fn no_links() -> DeviceConnections {
+        DeviceConnections {
+            control_device: None,
+            events_device: None,
+        }
+    }
+
+    fn context(message_channel: mpsc::Sender<Message>) -> DeviceTaskContext {
+        DeviceTaskContext::new(
+            message_channel,
+            broadcast::channel(1).0,
+            SavedSettings::default(),
+        )
+    }
+
+    /// The device list drops an update for a unit it doesn't have yet.
+    #[tokio::test]
+    async fn nobody_reaches_a_handler_before_its_unit_is_announced() {
+        let (message_channel, mut messages) = mpsc::channel(1);
+        message_channel
+            .try_send(Message::DongleDisconnect("fills the channel".to_owned()))
+            .expect("the channel is empty");
+        let context = context(message_channel);
+        let handles = DeviceHandles::default();
+        let unit = device(1);
+
+        let mut starting = pin!(handles.start(&context, unit.clone(), no_links(), None));
+        assert!(poll!(starting.as_mut()).is_pending(), "the channel is full");
+        assert!(handles.running(unit.uuid).is_none());
+
+        messages.recv().await.expect("the message that filled it");
+        starting.await.expect("no other handler serves the unit");
+        assert!(handles.running(unit.uuid).is_some());
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(Message::Connect(announced, _)) if announced.uuid == unit.uuid
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_handler_starts_while_the_server_shuts_down() {
+        let (message_channel, messages) = mpsc::channel(1);
+        drop(messages);
+        let handles = DeviceHandles::default();
+        let unit = device(1);
+        handles
+            .start(&context(message_channel), unit.clone(), no_links(), None)
+            .await
+            .expect("no other handler serves the unit");
+        assert!(handles.running(unit.uuid).is_some());
     }
 }
