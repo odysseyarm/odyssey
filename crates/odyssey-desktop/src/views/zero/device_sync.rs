@@ -95,7 +95,7 @@ impl ZeroView {
                 && controls_state.connected
                 && controls_state.device.events_connected
                 && controls_state.delay_loaded
-                && !controls_state.pending
+                && !controls_state.settings_pending
                 && self.tracking.get(&uuid).is_some_and(|(event, received)| {
                     received.elapsed() <= TRACKING_MAX_AGE
                         && screen_id.is_some_and(|screen| u32::from(screen) == event.screen_id)
@@ -150,7 +150,7 @@ impl ZeroView {
         };
         if let Some(controls) = self.controls.get(&uuid) {
             let controls = controls.read(cx);
-            if controls.pending {
+            if controls.settings_pending {
                 return "Getting ready…";
             }
             if !controls.delay_loaded {

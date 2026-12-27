@@ -59,7 +59,7 @@ impl DeviceControls {
         apply: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.pending = true;
+        self.settings_pending = true;
         self.delay_error = None;
         self.delay_notice = Some("Updating shot delay…");
         cx.notify();
@@ -74,7 +74,7 @@ impl DeviceControls {
         cx.spawn(async move |_, cx| {
             let result = done.await.unwrap_or_else(|error| Err(error.to_string()));
             controls.update(cx, |controls, cx| {
-                controls.pending = false;
+                controls.settings_pending = false;
                 controls.delay_notice = None;
                 match result {
                     Ok(value) => apply(controls, value, cx),
@@ -90,7 +90,7 @@ impl DeviceControls {
     }
 
     pub(super) fn load_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.state.pending.is_some() {
+        if self.busy() {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -119,7 +119,7 @@ impl DeviceControls {
     }
 
     fn set_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.state.pending.is_some() || self.state.armed {
+        if self.busy() || self.state.armed {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -145,7 +145,7 @@ impl DeviceControls {
     }
 
     fn reset_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.state.pending.is_some() || self.state.armed {
+        if self.busy() || self.state.armed {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -173,7 +173,7 @@ impl DeviceControls {
     }
 
     fn set_and_save_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.state.pending.is_some() || self.state.armed {
+        if self.busy() || self.state.armed {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -204,8 +204,7 @@ impl DeviceControls {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let busy =
-            self.pending || self.state.pending.is_some() || self.state.armed || !self.connected;
+        let busy = self.busy() || self.state.armed || !self.connected;
         div()
             .flex()
             .flex_col()

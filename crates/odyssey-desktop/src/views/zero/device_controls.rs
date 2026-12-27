@@ -29,7 +29,8 @@ pub(super) struct DeviceControls {
     pub(super) connected: bool,
     pub(super) shot_delay_input: Entity<InputState>,
     pub(super) shown_revision: u64,
-    pub(super) pending: bool,
+    /// The shot delay is being read or written. `state` knows about changes of the zero.
+    pub(super) settings_pending: bool,
     pub(super) delay_loaded: bool,
     pub(super) delay_error: Option<String>,
     pub(super) delay_notice: Option<&'static str>,
@@ -61,7 +62,7 @@ impl DeviceControls {
             ready: false,
             connected: true,
             shot_delay_input,
-            pending: false,
+            settings_pending: false,
             delay_loaded: false,
             delay_error: None,
             delay_notice: None,
@@ -154,6 +155,20 @@ impl DeviceControls {
         .detach();
     }
 
+    /// Whether the tracker still answers something, so that the next command has to wait.
+    pub(super) fn busy(&self) -> bool {
+        self.settings_pending || self.state.pending.is_some()
+    }
+
+    fn alignment_unavailable(&self) -> bool {
+        self.device.availability.alignment == Availability::Unavailable
+    }
+
+    /// Whether the tracker can't take a change of its zero right now.
+    fn locked(&self) -> bool {
+        self.busy() || !self.connected || self.alignment_unavailable()
+    }
+
     pub(super) fn client(&mut self, cx: &mut Context<Self>) -> Option<Client> {
         let client = self.hub.read(cx).client().filter(|_| self.connected);
         if client.is_none() {
@@ -171,12 +186,7 @@ impl DeviceControls {
         sample: Option<TrackingEvent>,
         cx: &mut Context<Self>,
     ) {
-        if self.pending
-            || self.state.pending.is_some()
-            || !self.connected
-            || self.device.availability.alignment == Availability::Unavailable
-            || (operation == Operation::Save && self.sight_inputs.is_some())
-        {
+        if self.locked() || (operation == Operation::Save && self.sight_inputs.is_some()) {
             return;
         }
         if operation == Operation::Apply && !self.ready {
@@ -270,10 +280,10 @@ impl Render for DeviceControls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &palette(cx);
         self.show_shot_delay(window, cx);
-        let busy = self.pending || self.state.pending.is_some();
-        let alignment_unavailable = self.device.availability.alignment == Availability::Unavailable;
+        let locked = self.locked();
+        let locked_or_armed = locked || self.state.armed;
         let mut body = div().flex().flex_col().gap_3();
-        if alignment_unavailable {
+        if self.alignment_unavailable() {
             body = body.child(alert(
                 AlertKind::Warning,
                 p,
@@ -289,10 +299,9 @@ impl Render for DeviceControls {
             } else {
                 "The zero has changed but isn't saved yet. To keep it, select Save zero."
             })));
-            let locked = alignment_unavailable || busy || !self.connected || self.state.armed;
             body = body.child(
                 button("zero-save", "Save zero", ButtonKind::Primary, p)
-                    .disabled(locked || self.state.unknown || self.sight_inputs.is_some())
+                    .disabled(locked_or_armed || self.state.unknown || self.sight_inputs.is_some())
                     .on_click(cx.listener(|controls, _, _, cx| {
                         controls.start_operation(Operation::Save, None, cx);
                     })),
@@ -305,7 +314,7 @@ impl Render for DeviceControls {
                     p,
                 )
                 .small()
-                .disabled(locked)
+                .disabled(locked_or_armed)
                 .on_click(cx.listener(|controls, _, _, cx| {
                     controls.start_operation(Operation::Reset, None, cx);
                 })),
@@ -318,7 +327,7 @@ impl Render for DeviceControls {
             body = body.child(
                 button("zero-undo", "Undo", ButtonKind::Secondary, p)
                     .small()
-                    .disabled(alignment_unavailable || busy || !self.connected || self.state.armed)
+                    .disabled(locked_or_armed)
                     .on_click(cx.listener(|controls, _, _, cx| {
                         controls.start_operation(Operation::Undo, None, cx);
                     })),
@@ -338,7 +347,7 @@ impl Render for DeviceControls {
                 content = content.child(
                     button("zero-retry", "Try again", ButtonKind::Secondary, p)
                         .small()
-                        .disabled(alignment_unavailable || busy || !self.connected)
+                        .disabled(locked)
                         .on_click(cx.listener(|controls, _, _, cx| controls.retry(cx))),
                 );
             }
@@ -356,7 +365,7 @@ impl Render for DeviceControls {
                         p,
                     )
                     .small()
-                    .disabled(busy || !self.connected)
+                    .disabled(self.busy() || !self.connected)
                     .on_click(cx.listener(|controls, _, _, cx| controls.load_shot_delay(cx))),
                 ),
             ));
@@ -364,10 +373,10 @@ impl Render for DeviceControls {
         body = body.child(
             button("zero-clear", "Remove zero", ButtonKind::Ghost, p)
                 .small()
-                .disabled(alignment_unavailable || busy || !self.connected || self.state.armed)
+                .disabled(locked_or_armed)
                 .on_click(cx.listener(|controls, _, _, cx| controls.remove_zero(cx))),
         );
-        body.child(self.mount(busy, alignment_unavailable, p, cx))
+        body.child(self.mount(p, cx))
     }
 }
 
@@ -386,13 +395,8 @@ impl DeviceControls {
     }
 
     /// Where the tracker sits and when it takes a shot, which are both set once for a mount.
-    fn mount(
-        &mut self,
-        busy: bool,
-        alignment_unavailable: bool,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn mount(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let busy = self.busy();
         let mut body = div()
             .flex()
             .flex_col()
@@ -461,7 +465,7 @@ impl DeviceControls {
                         p,
                     )
                     .small()
-                    .disabled(alignment_unavailable || busy || !self.connected)
+                    .disabled(self.locked())
                     .on_click(cx.listener(|controls, _, window, cx| {
                         let default: [f32; 2] = DEFAULT_SIGHT_ORIGIN.xy().into();
                         let [left, below] = field_text(controls.sight_offset.unwrap_or(default));

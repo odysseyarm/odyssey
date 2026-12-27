@@ -276,7 +276,7 @@ impl ZeroView {
             .cloned()
         {
             controls.update(cx, |controls, cx| {
-                controls.state.arm(controls.ready && !controls.pending);
+                controls.state.arm(controls.ready);
                 cx.notify();
             });
             self.capture_selected(None, cx);
@@ -326,11 +326,7 @@ impl Render for ZeroView {
             .cloned();
         let (ready, busy, changed) = selected.as_ref().map_or((false, false, false), |controls| {
             let controls = controls.read(cx);
-            (
-                controls.ready,
-                controls.pending || controls.state.pending.is_some(),
-                controls.state.unsaved,
-            )
+            (controls.ready, controls.busy(), controls.state.unsaved)
         });
         let mut sidebar = div().id("zero-sidebar").size_full().p_4().flex().flex_col().gap_3()
             .occlude()

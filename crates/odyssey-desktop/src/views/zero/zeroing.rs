@@ -144,7 +144,7 @@ impl ZeroView {
             && let Some(controls) = self.controls.get(&device.uuid).cloned()
         {
             controls.update(cx, |controls, cx| {
-                controls.state.arm(controls.ready && !controls.pending);
+                controls.state.arm(controls.ready);
                 cx.notify();
             });
         }
