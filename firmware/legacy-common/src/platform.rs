@@ -108,9 +108,9 @@ pub trait Platform {
         .union(Capabilities::BOOTLOADER_VERSION)
         .union(Capabilities::FIRMWARE_IDENTITY);
 
-    /// Hands a control request this crate does not serve (bonds, pairing) to the board's control
-    /// task, which answers `request_id` on `link` itself. Returns `false` when the board has
-    /// none, and the host is answered `Unsupported`.
+    /// Hands a request about bonds or pairing to the board's control task, which answers
+    /// `request_id` on `link` itself. Returns `false` when its queue is full, and the host is
+    /// answered `Busy`. Only called with [`Capabilities::BOND_MANAGEMENT`].
     fn forward_control(_request_id: u16, _request: Request, _link: Link) -> bool {
         false
     }

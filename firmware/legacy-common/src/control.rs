@@ -159,13 +159,16 @@ impl Control {
             | Request::ClearBonds
             | Request::StartPairing(_)
             | Request::CancelPairing) => {
-                if (self.forward)(id, request, link) {
-                    Handled {
-                        result: None,
-                        reset: false,
-                    }
+                let result = if !self.capabilities.contains(Capabilities::BOND_MANAGEMENT) {
+                    Some(Err(Error::Unsupported))
+                } else if (self.forward)(id, request, link) {
+                    None
                 } else {
-                    Handled::answer(Err(Error::Unsupported))
+                    Some(Err(Error::Busy))
+                };
+                Handled {
+                    result,
+                    reset: false,
                 }
             }
             // Legacy sensors take no marker hints, and there are no vendor messages.
@@ -264,5 +267,57 @@ impl Control {
             ConfigId::StereoIso => ConfigValue::StereoIso(general.stereo_iso.clone().into()),
             ConfigId::Unknown(_) => return Err(Error::Unsupported),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use embassy_futures::block_on;
+    use odyssey_protocol::v1::HostHello;
+
+    use super::*;
+
+    const USB: Link = Link::Usb { generation: 1 };
+
+    fn control(capabilities: Capabilities, forward: fn(u16, Request, Link) -> bool) -> Control {
+        let mut control = Control {
+            pid: 0x5210,
+            device_id: [0; 8],
+            firmware_version_string: "1.0.0",
+            capabilities,
+            settings: Settings::for_test(),
+            netcore_version: || FirmwareVersion::Unknown,
+            bootloader_version: || FirmwareVersion::Unknown,
+            set_ble_name: |_| {},
+            data_mode: || TransportMode::Usb,
+            forward,
+            set_pending_ship_flag: || false,
+            ota: None,
+            usb_negotiated: None,
+            ble_negotiated: None,
+        };
+        let hello = answer(&mut control, Request::Hello(HostHello::CURRENT));
+        assert!(matches!(hello, Some(Ok(Response::Hello(_)))));
+        control
+    }
+
+    fn answer(control: &mut Control, request: Request) -> Option<Result<Response, Error>> {
+        block_on(control.handle(1, request, USB))
+            .unwrap_or_else(|_| panic!("not a sensor request"))
+            .result
+    }
+
+    #[test]
+    fn a_bond_request_that_the_board_cannot_take_gets_an_answer() {
+        let mut full = control(Capabilities::BOND_MANAGEMENT, |_, _, _| false);
+        let refused = answer(&mut full, Request::ListBonds);
+        assert!(matches!(refused, Some(Err(Error::Busy))));
+
+        let mut taken = control(Capabilities::BOND_MANAGEMENT, |_, _, _| true);
+        assert!(answer(&mut taken, Request::ListBonds).is_none());
+
+        let mut without_ble = control(Capabilities::BATTERY_STREAM, |_, _, _| false);
+        let refused = answer(&mut without_ble, Request::ListBonds);
+        assert!(matches!(refused, Some(Err(Error::Unsupported))));
     }
 }

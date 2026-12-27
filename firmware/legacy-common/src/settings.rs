@@ -211,6 +211,23 @@ impl core::fmt::Debug for Storage {
 }
 
 impl Settings {
+    /// Default settings that are never stored.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> &'static mut Self {
+        extern crate std;
+        std::boxed::Box::leak(std::boxed::Box::new(Self {
+            pajs: PajsSettings::default(),
+            general: GeneralSettings::default(),
+            transient: TransientSettings::default(),
+            ble_bond: BleBondSettings::default(),
+            storage: Storage {
+                list: &LIST,
+                flush: || {},
+                write_general: Some(|_| {}),
+            },
+        }))
+    }
+
     pub async fn apply(
         &self,
         pajr2: &mut Paj<'_>,

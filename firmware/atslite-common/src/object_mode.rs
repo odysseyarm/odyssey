@@ -857,8 +857,8 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 }
 
                 request => {
-                    device_control::try_send_forwarded(id, request, origin);
-                    None
+                    let forwarded = device_control::try_send_forwarded(id, request, origin);
+                    (!forwarded).then_some(Err(Error::Busy))
                 }
             }
         };

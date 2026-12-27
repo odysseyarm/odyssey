@@ -29,3 +29,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - The tracker no longer loses a motion sample that arrives while it reads the others.
 - The tracker leaves out motion samples that its sensor marks as invalid. Before, one could look like a hard shock and count as a shot.
 - A tracker that was never calibrated tells the app about its own two cameras. Before, it gave the single camera of an ATS Lite1.
+- The tracker answers that it is busy when it can't take another pairing request yet. Before, it said that it doesn't support pairing.
