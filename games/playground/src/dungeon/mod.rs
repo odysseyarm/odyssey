@@ -675,12 +675,7 @@ fn play(
             &mut commands,
             &kit,
             &mut materials,
-            scene::Flight {
-                from: shot.from,
-                eye: sight.eye.in_scene(),
-                color: hub.color(shot.shooter),
-                range: Some((sight.eye.unit, LAYER)),
-            },
+            scene::Flight::in_room(shot, &sight.eye, hub.color(shot.shooter), LAYER),
             &[scene::straight(glass, end)],
         );
         sounds.write(Sound::Shot);

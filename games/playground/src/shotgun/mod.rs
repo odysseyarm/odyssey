@@ -224,12 +224,7 @@ fn play(
             format!("+{}", pattern.on_target),
             color,
         ));
-        let flight = scene::Flight {
-            from: shot.from.map(|from| from * eye.unit),
-            eye: from,
-            color,
-            range: Some((eye.unit, LAYER)),
-        };
+        let flight = scene::Flight::in_room(shot, &eye, color, LAYER);
         let kept = pattern.paths.len().div_ceil(TRACERS);
         let tracers: Vec<_> = pattern.paths.iter().step_by(kept).collect();
         let tracers: Vec<_> = tracers

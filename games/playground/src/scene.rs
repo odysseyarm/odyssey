@@ -12,7 +12,7 @@ use bevy::solari::scene::RaytracingMesh3d;
 
 use crate::game::Screen;
 use crate::optics::{Path, SEABED_Y, WATER_Y};
-use crate::players::{Hub, Shooter};
+use crate::players::{Hub, Shooter, Shot};
 use crate::rules::{BAFFLES, DESIGN_EYE, Kind, PILLARS, Target};
 use crate::settings::Settings;
 use crate::trace::{Frame, SUN, Supported};
@@ -520,6 +520,18 @@ pub(crate) struct Flight {
     pub(crate) color: Color,
     /// Meters per world unit and the render layer, outside the lagoon.
     pub(crate) range: Option<(f32, usize)>,
+}
+
+impl Flight {
+    /// Of a shot outside the lagoon.
+    pub(crate) fn in_room(shot: &Shot, eye: &Eye, color: Color, layer: usize) -> Self {
+        Self {
+            from: shot.from.map(|from| from * eye.unit),
+            eye: eye.in_scene(),
+            color,
+            range: Some((eye.unit, layer)),
+        }
+    }
 }
 
 /// Draws a tracer along each of the `paths` of one shot, which start at the glass.

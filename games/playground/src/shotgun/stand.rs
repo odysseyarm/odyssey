@@ -179,12 +179,7 @@ fn play(
             continue;
         };
         sounds.write(Sound::Shot);
-        let flight = scene::Flight {
-            from: shot.from.map(|from| from * eye.unit),
-            eye: from,
-            color,
-            range: Some((eye.unit, LAYER)),
-        };
+        let flight = scene::Flight::in_room(shot, &eye, color, LAYER);
         let tracers: Vec<_> = fired.paths.iter().filter_map(|p| beyond_glass(p)).collect();
         scene::spawn_tracers(&mut commands, &kit, &mut materials, flight, &tracers);
         let verdict = fired.lead.as_ref().map(super::clays::Lead::verdict);
