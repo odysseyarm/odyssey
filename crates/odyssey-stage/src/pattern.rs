@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::StageError;
+use crate::{Named, StageError};
 
 /// Aim stays this far from the display edge so every sample hits the display.
 const EDGE: f64 = 0.02;
@@ -41,56 +41,50 @@ pub enum Pattern {
     },
 }
 
-pub const PATTERN_NAMES: [&str; 6] = [
-    "hold",
-    "circle",
-    "figure-eight",
-    "raster",
-    "corners",
-    "nine-point",
+/// Aim paths to start from.
+pub const PATTERNS: Named<Pattern, 6> = [
+    ("hold", || Pattern::Hold { at: [0.5, 0.5] }),
+    ("circle", || Pattern::Circle {
+        center: [0.5, 0.5],
+        radius: [0.3, 0.3],
+        period_s: 6.0,
+    }),
+    ("figure-eight", || Pattern::Lissajous {
+        center: [0.5, 0.5],
+        amplitude: [0.35, 0.3],
+        frequency: [1.0, 2.0],
+        phase_deg: 90.0,
+        period_s: 8.0,
+    }),
+    ("raster", || Pattern::Raster {
+        rows: 5,
+        margin: 0.1,
+        period_s: 12.0,
+    }),
+    ("corners", || Pattern::Tour {
+        points: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+        period_s: 8.0,
+    }),
+    ("nine-point", || Pattern::Tour {
+        points: vec![
+            [0.1, 0.1],
+            [0.5, 0.1],
+            [0.9, 0.1],
+            [0.9, 0.5],
+            [0.5, 0.5],
+            [0.1, 0.5],
+            [0.1, 0.9],
+            [0.5, 0.9],
+            [0.9, 0.9],
+        ],
+        period_s: 14.0,
+    }),
 ];
 
 impl Pattern {
     pub fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "hold" => Self::Hold { at: [0.5, 0.5] },
-            "circle" => Self::Circle {
-                center: [0.5, 0.5],
-                radius: [0.3, 0.3],
-                period_s: 6.0,
-            },
-            "figure-eight" => Self::Lissajous {
-                center: [0.5, 0.5],
-                amplitude: [0.35, 0.3],
-                frequency: [1.0, 2.0],
-                phase_deg: 90.0,
-                period_s: 8.0,
-            },
-            "raster" => Self::Raster {
-                rows: 5,
-                margin: 0.1,
-                period_s: 12.0,
-            },
-            "corners" => Self::Tour {
-                points: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
-                period_s: 8.0,
-            },
-            "nine-point" => Self::Tour {
-                points: vec![
-                    [0.1, 0.1],
-                    [0.5, 0.1],
-                    [0.9, 0.1],
-                    [0.9, 0.5],
-                    [0.5, 0.5],
-                    [0.1, 0.5],
-                    [0.1, 0.9],
-                    [0.5, 0.9],
-                    [0.9, 0.9],
-                ],
-                period_s: 14.0,
-            },
-            _ => return None,
-        })
+        let (_, pattern) = PATTERNS.iter().find(|(known, _)| *known == name)?;
+        Some(pattern())
     }
 
     /// Checks the pattern's parameters.
@@ -404,15 +398,8 @@ mod tests {
 
     #[test]
     fn every_named_pattern_stays_on_the_display() {
-        for name in [
-            "hold",
-            "circle",
-            "figure-eight",
-            "raster",
-            "corners",
-            "nine-point",
-        ] {
-            let pattern = Pattern::named(name).unwrap();
+        for (name, pattern) in PATTERNS {
+            let pattern = pattern();
             pattern.validate().unwrap();
             for step in 0..400 {
                 let [u, v] = pattern.uv(f64::from(step) * 0.07);
