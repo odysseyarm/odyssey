@@ -87,7 +87,7 @@ pub(super) async fn open(
 ) -> Result<ReadyDfu<dfu_nusb::DfuNusb>, dfu_nusb::Error> {
     let dfu = open_dfu(device, interface.clone(), alt).await?;
     if clear_unfinished_download(&dfu).await? {
-        // Stage2 resets the target to the application on both ABORT and CLRSTATUS.
+        // Older bootloaders go back to the application on both ABORT and CLRSTATUS.
         interface.set_alt_setting(alt).await?;
     }
     Ok(ReadyDfu(dfu))
