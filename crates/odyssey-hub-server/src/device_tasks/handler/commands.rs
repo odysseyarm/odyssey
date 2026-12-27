@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 use std::pin::pin;
 use std::time::Duration;
 
+use odyssey_hub_common::config::SHARED_EXPOSURE_REFUSED;
 use odyssey_hub_common::device::{Device, EventsTransport};
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_protocol::marker_hint::MarkerHint;
@@ -226,9 +227,7 @@ impl DeviceHandler {
             && matches!(address, 0x13 | EXPOSURE_REGISTER | GAIN_REGISTER)
             && self.screen_groups.has_fixed_exposure()
         {
-            let _ = reply.send(Err(
-                "This tracker uses the shared exposure. Change it on Screens, or give the tracker a custom one.".into(),
-            ));
+            let _ = reply.send(Err(SHARED_EXPOSURE_REFUSED.into()));
             return;
         }
         let links = match self.register_access_links() {
