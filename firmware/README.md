@@ -124,6 +124,8 @@ unify across applications.
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
 - `atslite-net-core` is the network-core firmware of both ATS Lite trackers. `lite1-net-core` and
   `legacy-atslite-net-core` only add their memory map and version.
+- `hci-commands` runs the Bluetooth commands of the application core on Nordic's controller and
+  answers each one, with host tests.
 - `legacy-common` shares PAJ tracking, image mode, and USB handling between legacy ATS Lite
   and VM. Its `Platform` trait delegates board-specific behavior, including which store the
   settings are in.
