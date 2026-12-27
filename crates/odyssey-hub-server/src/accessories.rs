@@ -121,6 +121,15 @@ enum OneShotAction {
     },
 }
 
+impl OneShotAction {
+    const fn kind(&self) -> SessionKind {
+        match self {
+            Self::MarkerVersion => SessionKind::VersionCheck,
+            Self::Enroll | Self::ResetMarkerMode | Self::MarkerOta { .. } => SessionKind::Requested,
+        }
+    }
+}
+
 /// Why a marker mode reset was refused before touching any radio.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ResetMarkerModeError {
@@ -279,17 +288,25 @@ struct RadioWorker {
     task: JoinHandle<()>,
 }
 
-/// A running session task for one address. `one_shot` marks sessions that
-/// `reconcile` must not cancel for being out of step with the configuration, and
-/// `version_check` those that `reconcile` started itself.
+/// What a session runs for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKind {
+    /// Keeps the accessory connected while it is configured. The only kind that `reconcile`
+    /// ends for being out of step with the configuration.
+    Resident,
+    /// Reads the version of a marker board. `reconcile` starts these itself.
+    VersionCheck,
+    /// Somebody asked for it and waits for the answer.
+    Requested,
+}
+
+/// A running session task for one address.
 struct Session {
     radio: AccessoryRadio,
-    ty: AccessoryType,
+    kind: SessionKind,
     generation: u64,
     stop: CancellationToken,
     task: JoinHandle<()>,
-    one_shot: bool,
-    version_check: bool,
     info: AccessoryInfo,
 }
 
@@ -304,16 +321,15 @@ struct AccessoryState {
 }
 
 impl AccessoryState {
-    /// Whether a requested operation is parked or running. A version check doesn't count, because
-    /// nobody asked for it.
+    /// Whether a requested operation is parked or running.
     fn operation_in_progress(&self) -> bool {
-        self.pending_one_shot
-            .as_ref()
-            .is_some_and(|command| !matches!(command.action, OneShotAction::MarkerVersion))
-            || self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.one_shot && !session.version_check)
+        let parked = self.pending_one_shot.as_ref();
+        let running = self.session.as_ref();
+        [
+            parked.map(|command| command.action.kind()),
+            running.map(|session| session.kind),
+        ]
+        .contains(&Some(SessionKind::Requested))
     }
 }
 
@@ -694,9 +710,9 @@ impl AccessoryManager {
                 state.status = None;
             }
             if let Some(session) = state.session.as_ref() {
-                let same = session.one_shot
+                let same = session.kind != SessionKind::Resident
                     || info.get(address).is_some_and(|info| {
-                        info.ty == session.ty
+                        info.ty == session.info.ty
                             && match &info.radio {
                                 AccessoryRadio::System => self
                                     .radios
@@ -779,7 +795,7 @@ impl AccessoryManager {
                         && state
                             .session
                             .as_ref()
-                            .is_some_and(|session| !session.one_shot)
+                            .is_some_and(|session| session.kind == SessionKind::Resident)
                     {
                         state.pending_one_shot = Some(OneShotCommand {
                             address,
@@ -828,8 +844,9 @@ impl AccessoryManager {
         };
         self.generation += 1;
         let generation = self.generation;
-        let one_shot_active = one_shot.is_some();
-        let version_check = matches!(one_shot, Some((OneShotAction::MarkerVersion, _)));
+        let kind = one_shot
+            .as_ref()
+            .map_or(SessionKind::Resident, |(action, _)| action.kind());
         let stop = self.stop.child_token();
         let context = SessionContext {
             address,
@@ -872,12 +889,10 @@ impl AccessoryManager {
         state.status = None;
         state.session = Some(Session {
             radio: worker.info.radio.clone(),
-            ty: info.ty,
+            kind,
             generation,
             stop,
             task,
-            one_shot: one_shot_active,
-            version_check,
             info,
         });
     }
@@ -886,7 +901,7 @@ impl AccessoryManager {
         let mut configured = self.info.borrow().clone();
         for (&address, state) in &self.states {
             if let Some(session) = &state.session
-                && session.one_shot
+                && session.kind != SessionKind::Resident
             {
                 configured.insert(address, session.info.clone());
             }
@@ -1522,12 +1537,10 @@ mod tests {
         let stop = manager.stop.child_token();
         manager.states.entry(address).or_default().session = Some(Session {
             radio,
-            ty: info.ty,
+            kind: SessionKind::Resident,
             generation,
             task: tokio::spawn(stop.clone().cancelled_owned()),
             stop,
-            one_shot: false,
-            version_check: false,
             info,
         });
         manager.apply(RadioEvent::Connection {
