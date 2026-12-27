@@ -775,22 +775,11 @@ pub fn find_netcore_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Result
 }
 
 /// The application cannot run on any bootloader this device will end up with.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Error)]
+#[error("no available bootloader meets required version {required}")]
 pub struct BootloaderTooOld {
     pub required: semver::Version,
 }
-
-impl std::fmt::Display for BootloaderTooOld {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "no available bootloader meets required version {}",
-            self.required
-        )
-    }
-}
-
-impl std::error::Error for BootloaderTooOld {}
 
 /// Decides whether to flash the published bootloader and whether the application's floor
 /// holds.
@@ -829,23 +818,14 @@ const NETCORE_ALT_LABEL: &str = "NET";
 
 /// The unit is not running the net core the application needs before it may be
 /// installed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Error)]
+#[error(
+    "this firmware needs the net core to be running version {required} or newer before it is installed; \
+     install the earlier firmware that carries it first"
+)]
 pub struct NetCoreTooOld {
     pub required: semver::Version,
 }
-
-impl std::fmt::Display for NetCoreTooOld {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "this firmware needs the net core to be running version {} or newer before it is installed; \
-             install the earlier firmware that carries it first",
-            self.required
-        )
-    }
-}
-
-impl std::error::Error for NetCoreTooOld {}
 
 /// Decides whether the net core has to be written, and whether the update is
 /// allowed at all.
