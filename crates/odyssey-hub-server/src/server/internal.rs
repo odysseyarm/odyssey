@@ -35,7 +35,7 @@ const MARKER_VIEW_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 
 use super::HubServer;
 use super::accessory_info::accept;
-use super::device_uuid::{requested_uuid, uuid_from_bytes};
+use super::device_uuid::{requested_trackers, requested_uuid, uuid_from_bytes};
 use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte, tracking_event_from_proto};
@@ -259,7 +259,7 @@ impl Internal for HubServer {
         let ((), change) = self
             .screen_groups
             .change(|groups| groups.move_all(group, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            .map_err(RpcError::ScreenGroup)?;
         Ok(Response::new(self.changed_groups(group, change).await?))
     }
 
@@ -268,19 +268,12 @@ impl Internal for HubServer {
         request: tonic::Request<MoveTrackersRequest>,
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let request = request.into_inner();
-        let trackers = request
-            .trackers
-            .iter()
-            .map(|uuid| uuid_from_bytes(uuid))
-            .collect::<Result<Vec<_>, _>>()?;
-        if trackers.is_empty() {
-            return Err(RpcError::InvalidField("trackers").into());
-        }
+        let trackers = requested_trackers(&request.trackers)?;
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
             .change(|groups| groups.move_trackers(&trackers, request.group, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            .map_err(RpcError::ScreenGroup)?;
         Ok(Response::new(
             self.changed_groups(request.group, change).await?,
         ))
@@ -291,31 +284,20 @@ impl Internal for HubServer {
         request: tonic::Request<ChooseScreensRequest>,
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let request = request.into_inner();
-        let trackers = request
-            .trackers
-            .iter()
-            .map(|uuid| uuid_from_bytes(uuid))
-            .collect::<Result<Vec<_>, _>>()?;
-        let Some(first) = trackers.first() else {
-            return Err(RpcError::InvalidField("trackers").into());
-        };
+        let trackers = requested_trackers(&request.trackers)?;
         let chosen = request
             .screen_ids
             .iter()
-            .map(|id| {
-                u8::try_from(*id)
-                    .ok()
-                    .ok_or(RpcError::InvalidField("screen_ids"))
-            })
+            .map(|id| u8::try_from(*id).map_err(|_error| RpcError::InvalidField("screen_ids")))
             .collect::<Result<Vec<_>, _>>()?;
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let (group, change) = self
             .screen_groups
             .change(|groups| {
                 groups.choose_screens(&trackers, &chosen, &screens)?;
-                Ok(groups.group_of(*first).unwrap_or_default())
+                Ok(groups.group_of(trackers[0]).unwrap_or_default())
             })
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            .map_err(RpcError::ScreenGroup)?;
         Ok(Response::new(self.changed_groups(group, change).await?))
     }
 
@@ -375,7 +357,7 @@ impl Internal for HubServer {
         let ((), change) = self
             .screen_groups
             .change(|groups| groups.remove_group(id, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            .map_err(RpcError::ScreenGroup)?;
         Ok(Response::new(self.changed_groups(id, change).await?))
     }
 
@@ -385,7 +367,7 @@ impl Internal for HubServer {
     ) -> Result<Response<EmptyReply>, Status> {
         self.screen_groups
             .undo(request.into_inner().change)
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            .map_err(RpcError::ScreenGroup)?;
         self.save_screen_groups().await?;
         self.follow_groups().await?;
         Ok(ok_empty())
@@ -435,7 +417,7 @@ impl Internal for HubServer {
         let screens = calibrated_screens(&self.screen_calibrations.load());
         self.screen_groups
             .edit(|groups| groups.set_exposure(request.group, preset, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            .map_err(RpcError::ScreenGroup)?;
         self.save_screen_groups().await?;
         self.follow_groups().await?;
         Ok(ok_empty())

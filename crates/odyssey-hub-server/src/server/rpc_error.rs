@@ -1,3 +1,4 @@
+use odyssey_hub_common::config::ScreenGroupError;
 use tonic::Status;
 
 /// Why an RPC could not be served.
@@ -24,6 +25,9 @@ pub(super) enum RpcError {
     /// The task answered with a failure.
     #[error("{0}")]
     TaskFailed(String),
+    /// The screen groups can't be changed as asked.
+    #[error(transparent)]
+    ScreenGroup(ScreenGroupError),
 }
 
 impl From<RpcError> for Status {
@@ -33,6 +37,7 @@ impl From<RpcError> for Status {
             RpcError::MissingField(_) | RpcError::InvalidField(_) => {
                 Self::invalid_argument(message)
             }
+            RpcError::ScreenGroup(_) => Self::failed_precondition(message),
             RpcError::NotFound { .. } => Self::not_found(message),
             RpcError::TaskUnavailable { .. } => Self::unavailable(message),
             RpcError::ReplyDropped { .. } | RpcError::TaskFailed(_) => Self::internal(message),
