@@ -9,7 +9,8 @@ const LOCKS: usize = 3;
 /// Hits for each player that break a lock, and that beat the jailer once its head is free.
 const LOCK_HITS: u32 = 4;
 const HEAD_HITS: u32 = 16;
-/// Shots do not count in this time, because one of them opened the game.
+/// Shots do not count in this time, so that the players see the jailer before they wake it. The
+/// screen is still dark when they enter.
 const GRACE: f32 = 1.0;
 /// Seconds after which the jailer wakes by itself, so that a fight ends when someone walks away.
 const SLEEP: f32 = 20.0;
@@ -539,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shot_that_opened_the_game_does_not_wake_the_jailer() {
+    fn a_shot_at_the_start_does_not_wake_the_jailer() {
         let (mut fight, mut group) = (Fight::new(1), Group::default());
         fight.advance(&mut group, GRACE * 0.9, 1);
         assert_eq!(fight.shoot(&mut group, ONE, Some(Part::Body), 0.0), []);
