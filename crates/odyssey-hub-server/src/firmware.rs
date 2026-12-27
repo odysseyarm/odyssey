@@ -10,8 +10,6 @@ use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
 pub use firmware_image::Component as DfuComponent;
-use firmware_image::{DFU_HEADER_LEN, dfu_header};
-use futures::io::{AsyncReadExt as _, Cursor};
 use nusb::MaybeFuture as _;
 use odyssey_firmware_manifest::asset_filename;
 pub use odyssey_firmware_manifest::{
@@ -23,6 +21,7 @@ use odyssey_version::legacy_bootloader_version;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+use self::dfu_download::Detach;
 use crate::policy;
 
 /// The manifest's device type name for each known (VID, PID).
@@ -982,131 +981,28 @@ pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), D
     let interface_num = find_dfu_interface(&device)?;
     let interface = device.claim_interface(interface_num).wait()?;
 
-    // The alt setting does not matter for detach.
-    let dfu = dfu_download::open_dfu(device, interface, 0).await?;
-
-    match dfu_download::detach(&dfu).await {
-        Ok(()) if !dfu_download::will_detach(&dfu) => {
-            // Host-reset devices acknowledge DETACH before the USB reset starts DFU.
-            let _ = dfu_download::host_reset(dfu).await;
-        }
-        Ok(()) => {}
-        Err(e) => {
-            let reset_interrupted_transfer = matches!(
-                &e,
-                dfu_nusb::Error::Transfer(
-                    nusb::transfer::TransferError::Stall
-                        | nusb::transfer::TransferError::Fault
-                        | nusb::transfer::TransferError::Disconnected
-                )
-            );
-            if !dfu_download::will_detach(&dfu)
-                || !reset_interrupted_transfer
-                || wait_for_dfu_device(uuid, vid, pid, Duration::from_secs(10))
-                    .await
-                    .is_err()
-            {
-                return Err(e.into());
-            }
-            tracing::debug!("DFU bootloader enumerated after interrupted detach transfer: {e}");
-        }
+    match dfu_download::detach(device, interface).await? {
+        Detach::Acknowledged => Ok(()),
+        Detach::Interrupted(error) => wait_for_dfu_device(uuid, vid, pid, Duration::from_secs(10))
+            .await
+            .map_err(|_absent| error.into()),
     }
-
-    Ok(())
 }
 
 /// Flashes `firmware` into `slot` on the device with `uuid`.
 ///
 /// The device must already be in its bootloader. `slot` is `APP_A` or `APP_B`,
-/// written through alt setting `alt`. Progress is logged every 10%.
+/// written through alt setting `alt`. Progress is logged every 10%, and `progress` gets the
+/// written and total bytes of the image.
 /// `metadata.component` must match the image's role, and the bootloader's format generation
 /// must match the release's floor.
 ///
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
 /// if the DFU transfer fails.
-pub async fn flash_firmware(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-    slot: &str,
-    alt: u8,
-    firmware: &[u8],
-    metadata: &DfuMetadata,
-) -> Result<(), DfuError> {
-    flash_firmware_with_progress(uuid, vid, pid, slot, alt, firmware, metadata, |_, _| {}).await
-}
-
-/// Reader that logs download progress every 10% and reports each read to `callback`.
-struct ProgressReader<R, F> {
-    inner: R,
-    total_size: usize,
-    bytes_read: usize,
-    last_logged_percent: usize,
-    callback: Option<F>,
-}
-
-impl<R, F> ProgressReader<R, F> {
-    fn new(inner: R, total_size: usize, callback: Option<F>) -> Self {
-        Self {
-            inner,
-            total_size,
-            bytes_read: 0,
-            last_logged_percent: 0,
-            callback,
-        }
-    }
-}
-
-impl<R: futures::io::AsyncRead + Unpin, F: FnMut(usize, usize) + Unpin> futures::io::AsyncRead
-    for ProgressReader<R, F>
-{
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut [u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        let inner = std::pin::Pin::new(&mut self.inner);
-        match inner.poll_read(cx, buf) {
-            std::task::Poll::Ready(Ok(n)) => {
-                self.bytes_read += n;
-                let percent = (self.bytes_read * 100)
-                    .checked_div(self.total_size)
-                    .unwrap_or(100);
-
-                let bytes_read = self.bytes_read;
-                let total_size = self.total_size;
-
-                if percent >= self.last_logged_percent + 10 || percent == 100 {
-                    tracing::info!(
-                        "DFU progress: {}/{} bytes ({}%)",
-                        bytes_read,
-                        total_size,
-                        percent
-                    );
-                    self.last_logged_percent = (percent / 10) * 10;
-                }
-
-                if let Some(ref mut cb) = self.callback {
-                    cb(bytes_read, total_size);
-                }
-
-                std::task::Poll::Ready(Ok(n))
-            }
-            other => other,
-        }
-    }
-}
-
-/// [`flash_firmware`], also calling `progress_callback` with (bytes written, total
-/// bytes) during the download.
-///
-/// # Errors
-/// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
-/// if the DFU transfer fails.
 #[expect(
     clippy::too_many_arguments,
-    reason = "Adds a progress callback to the existing flash_firmware parameters"
+    reason = "the device, the place on it, the image and who watches"
 )]
 pub async fn flash_firmware_with_progress<F>(
     uuid: &[u8; 6],
@@ -1116,42 +1012,7 @@ pub async fn flash_firmware_with_progress<F>(
     alt: u8,
     firmware: &[u8],
     metadata: &DfuMetadata,
-    progress_callback: F,
-) -> Result<(), DfuError>
-where
-    F: FnMut(usize, usize) + Unpin,
-{
-    flash_image(
-        uuid,
-        vid,
-        pid,
-        slot,
-        alt,
-        firmware,
-        metadata,
-        progress_callback,
-    )
-    .await
-}
-#[derive(Debug, Clone)]
-pub struct DfuMetadata {
-    pub component: DfuComponent,
-    pub requires_bootloader: semver::Version,
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared body of the two public flash functions, which take these separately"
-)]
-async fn flash_image<F>(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-    slot: &str,
-    alt: u8,
-    firmware: &[u8],
-    metadata: &DfuMetadata,
-    mut progress: F,
+    progress: F,
 ) -> Result<(), DfuError>
 where
     F: FnMut(usize, usize) + Unpin,
@@ -1160,38 +1021,18 @@ where
     let use_metadata = transfer_uses_header(metadata, version.as_ref())?;
     let info = find_bootloader_by_uuid(uuid, vid, pid)?;
     let device = info.open().wait()?;
-    let header = if use_metadata {
-        let hash: [u8; 32] = Sha256::digest(firmware).into();
-        Some(dfu_header(
-            metadata.component,
-            u32::try_from(firmware.len()).map_err(|_overflow| DfuError::DfuImageTooLarge)?,
-            &hash,
-        ))
-    } else {
-        None
-    };
-    let header_len = header.as_ref().map_or(0, |_| DFU_HEADER_LEN);
-    let total = firmware
-        .len()
-        .checked_add(header_len)
-        .ok_or(DfuError::DfuImageTooLarge)?;
-    let transfer = u32::try_from(total).map_err(|_overflow| DfuError::DfuImageTooLarge)?;
     let interface = find_dfu_interface(&device)?;
     let interface = device.claim_interface(interface).wait()?;
     let dfu = dfu_download::open(device, interface, alt).await?;
     tracing::info!("Flashing {} bytes to slot {slot}", firmware.len());
-    if let Some(header) = header {
-        let reader = Cursor::new(header).chain(Cursor::new(firmware));
-        let callback = move |written: usize, _total: usize| {
-            progress(written.saturating_sub(DFU_HEADER_LEN), firmware.len());
-        };
-        let cursor = ProgressReader::new(reader, total, Some(callback));
-        dfu_download::download(dfu, cursor, transfer).await?;
-    } else {
-        let cursor = ProgressReader::new(Cursor::new(firmware), total, Some(progress));
-        dfu_download::download(dfu, cursor, transfer).await?;
-    }
-    Ok(())
+    let component = use_metadata.then_some(metadata.component);
+    dfu_download::download_image(dfu, component, firmware, progress).await
+}
+
+#[derive(Debug, Clone)]
+pub struct DfuMetadata {
+    pub component: DfuComponent,
+    pub requires_bootloader: semver::Version,
 }
 
 /// Whether this transfer carries an integrity header (else raw image).

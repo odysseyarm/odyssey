@@ -6,6 +6,7 @@ use dfu_core::asynchronous::DfuAsyncIo as _;
 use dfu_nusb::DfuNusb;
 use eros::Context as _;
 use expect_test::expect;
+use firmware_image::dfu_header;
 use odyssey_protocol::v1::BondRecord;
 use odyssey_usb::device::VmDevice;
 
@@ -311,7 +312,7 @@ async fn install_inactive(
         "APP_B" => app_b,
         _ => eros::bail!("expected a dual-bank Lite1, found slot {slot}"),
     };
-    flash_firmware(uuid, VID, pid, slot, alt, payload, &metadata).await?;
+    flash_firmware_with_progress(uuid, VID, pid, slot, alt, payload, &metadata, |_, _| {}).await?;
     wait_for_application(uuid, pid).await?;
     Ok(slot)
 }

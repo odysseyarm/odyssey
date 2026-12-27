@@ -19,8 +19,6 @@ mod layout {
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use futures::io::{AsyncReadExt as _, Cursor};
-use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use self::layout::{APP_ORIGIN, APPLICATION_SIZE, RAM_END, RAM_ORIGIN};
@@ -196,21 +194,10 @@ async fn enter_bootloader(target: &DongleTarget) -> Result<DongleTarget, DongleU
             error => error.into(),
         })?;
         let interface = device.claim_interface(interface).await?;
-        let dfu = super::dfu_download::open_dfu(device, interface, 0)
+        // `wait_for_mode` finds out whether an interrupted request got through.
+        super::dfu_download::detach(device, interface)
             .await
             .map_err(super::DfuError::from)?;
-        match super::dfu_download::detach(&dfu).await {
-            Ok(()) if !super::dfu_download::will_detach(&dfu) => {
-                let _ = super::dfu_download::host_reset(dfu).await;
-            }
-            Ok(()) => {}
-            Err(dfu_nusb::Error::Transfer(
-                nusb::transfer::TransferError::Disconnected
-                | nusb::transfer::TransferError::Stall
-                | nusb::transfer::TransferError::Fault,
-            )) if super::dfu_download::will_detach(&dfu) => {}
-            Err(error) => return Err(super::DfuError::from(error).into()),
-        }
     }
     wait_for_mode(target, true, BOOTLOADER_TIMEOUT).await
 }
@@ -322,25 +309,13 @@ async fn flash_application(
     let dfu = super::dfu_download::open(device, interface, alt)
         .await
         .map_err(super::DfuError::from)?;
-    let header = firmware_image::dfu_header(
-        firmware_image::Component::DongleApp,
-        image.len() as u32,
-        &Sha256::digest(image).into(),
-    );
-    let length = image.len() + header.len();
-    let reader = Cursor::new(header).chain(Cursor::new(image));
-    let progress = |written: usize, _: usize| {
-        on_progress(DongleUpdateProgress::Flashing {
-            written: written
-                .saturating_sub(firmware_image::DFU_HEADER_LEN)
-                .min(image.len()),
-            total: image.len(),
-        });
-    };
-    let reader = super::ProgressReader::new(reader, length, Some(progress));
-    super::dfu_download::download(dfu, reader, length as u32)
-        .await
-        .map_err(super::DfuError::from)?;
+    super::dfu_download::download_image(
+        dfu,
+        Some(firmware_image::Component::DongleApp),
+        image,
+        |written, total| on_progress(DongleUpdateProgress::Flashing { written, total }),
+    )
+    .await?;
     on_progress(DongleUpdateProgress::Reconnecting);
     Ok(wait_for_mode(bootloader, false, reconnect_timeout)
         .await?

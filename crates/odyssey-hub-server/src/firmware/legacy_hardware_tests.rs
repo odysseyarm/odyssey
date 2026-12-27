@@ -50,7 +50,17 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
             component: DfuComponent::LegacyAtsliteBootloader,
             requires_bootloader: stage2_floor.clone(),
         };
-        flash_firmware(&uuid, vid, pid, "BOOT", alt, &stage2, &stage2_metadata).await?;
+        flash_firmware_with_progress(
+            &uuid,
+            vid,
+            pid,
+            "BOOT",
+            alt,
+            &stage2,
+            &stage2_metadata,
+            |_, _| {},
+        )
+        .await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             eros::ensure!(
@@ -80,7 +90,7 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
     };
     transfer_uses_header(&metadata, bootloader.as_ref())?;
     let net_alt = find_netcore_alt_for_device(&uuid, vid, pid)?;
-    flash_firmware(
+    flash_firmware_with_progress(
         &uuid,
         vid,
         pid,
@@ -91,6 +101,7 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
             component: DfuComponent::LegacyAtsliteNetCore,
             ..metadata.clone()
         },
+        |_, _| {},
     )
     .await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -120,7 +131,7 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         "APP_B" => &payloads[2],
         _ => eros::bail!("expected legacy dual-bank application slot, found {slot}"),
     };
-    flash_firmware(&uuid, vid, pid, slot, alt, payload, &metadata).await?;
+    flash_firmware_with_progress(&uuid, vid, pid, slot, alt, payload, &metadata, |_, _| {}).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while !is_device_in_app_mode(&uuid, vid, pid) {
         eros::ensure!(
