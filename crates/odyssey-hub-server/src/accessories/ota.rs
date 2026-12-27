@@ -19,17 +19,13 @@ use odyssey_protocol::ota::{self, Code, Request, Status};
 
 use super::Link;
 use super::transport::LinkPurpose;
-use crate::firmware;
 use crate::firmware::ota::{Expected, OtaError, OtaTransport, check_receipt, check_status};
+use crate::firmware::{self, MARKER_BOOTLOADER};
 
 /// How long the marker gets to reboot after the commit and reconnect
 /// reporting the new versions.
 const APP_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(500);
-
-/// The marker's bootloader version. Updating it needs SWD, and `cargo xtask
-/// firmware` only publishes marker entries that require exactly this version.
-const MARKER_BOOTLOADER: semver::Version = semver::Version::new(1, 0, 0);
 
 /// Updates the connected marker to the firmware the manifest offers it.
 ///

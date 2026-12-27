@@ -166,7 +166,11 @@ pub struct FirmwareOffer<'a> {
     pub format_blocked: Option<&'a FirmwareEntry>,
 }
 
-/// Chooses firmware for a device type.
+/// The bootloader version of every marker board. Updating it needs SWD, and `cargo xtask
+/// firmware` only publishes marker entries that require exactly this version.
+pub(crate) const MARKER_BOOTLOADER: semver::Version = semver::Version::new(1, 0, 0);
+
+/// Chooses firmware for a device whose bootloader version isn't at hand.
 ///
 /// Entries are published newest-first. Cross-major and cross-minor updates are
 /// allowed: the manifest says what a device should run, and refusing to cross
@@ -183,7 +187,14 @@ pub fn select_firmware<'a>(
     desktop: &semver::Version,
     running_netcore: &semver::Version,
 ) -> FirmwareOffer<'a> {
-    select_firmware_with_bootloader(manifest, device_type, desktop, running_netcore, None)
+    let bootloader = (device_type == "marker-control-board").then_some(MARKER_BOOTLOADER);
+    select_firmware_with_bootloader(
+        manifest,
+        device_type,
+        desktop,
+        running_netcore,
+        bootloader.as_ref(),
+    )
 }
 
 /// Selects firmware while enforcing the device's oldest updatable bootloader.
@@ -1427,6 +1438,27 @@ mod tests {
             Some("2.0.0")
         );
     }
+
+    #[test]
+    fn marker_boards_meet_the_floor_of_their_only_bootloader() {
+        let mut manifest = manifest_with(&[("2.0.0", "0.1.0")]);
+        let mut device = manifest.devices.remove("atslite1").unwrap();
+        device.oldest_updatable_bootloader = MARKER_BOOTLOADER;
+        device.firmwares[0].requires_bootloader = MARKER_BOOTLOADER;
+        manifest
+            .devices
+            .insert("marker-control-board".into(), device);
+        assert_eq!(
+            selected(select_firmware(
+                &manifest,
+                "marker-control-board",
+                &semver::Version::new(9, 0, 0),
+                &nc(0)
+            )),
+            (Some("2.0.0"), None)
+        );
+    }
+
     #[test]
     fn nightly_desktop_is_below_matching_stable_firmware_floor() {
         let manifest = manifest_with(&[("0.3.0", "0.7.6")]);
