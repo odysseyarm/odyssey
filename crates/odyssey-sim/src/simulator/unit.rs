@@ -1465,6 +1465,7 @@ mod tests {
         let response = ask(&mut old_model, &mut old_transfers, pair(20, 4));
         assert!(matches!(answered(&response), Err(Error::Unsupported)));
     }
+
     #[test]
     fn hello_names_the_protocol_and_claims_no_ota() {
         let (mut model, mut transfers) = unit_on_usb();
@@ -1656,6 +1657,29 @@ mod tests {
         }
         model.tick(model.time_ms + 50);
         assert_eq!(model.units[&UNIT_UUID].registers[&(0, 0x68)], 3);
+    }
+
+    #[test]
+    fn a_pair_that_auto_exposure_already_reached_is_kept_too() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+        unit.registers
+            .insert(EXPOSURE, Exposure::from_steps(20).register());
+        unit.registers.insert(GAIN, 8);
+        for request in [
+            Request::SetTrackingExposure(TrackingExposure {
+                exposure: 20,
+                gain: 8,
+            }),
+            Request::FlashSettings,
+            Request::Reboot,
+        ] {
+            let messages = ask(&mut model, &mut transfers, request);
+            assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        }
+        model.tick(model.time_ms + 50);
+        assert_eq!(exposure(&model), 20);
+        assert_eq!(model.units[&UNIT_UUID].registers[&GAIN], 8);
     }
 
     #[test]

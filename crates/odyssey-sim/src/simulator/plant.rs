@@ -273,13 +273,12 @@ impl Sensor {
         if ExposureController::new(setting, limits).setting() != setting {
             return false;
         }
-        let live = registers[&EXPOSURE];
-        let next = Exposure::from_steps(exposure).register();
-        if live != next || registers[&GAIN] != gain {
-            registers.insert(EXPOSURE, next);
-            registers.insert(GAIN, gain);
-            registers.insert(USER_EXPOSURE, next);
-            registers.insert(USER_GAIN, gain);
+        let register = Exposure::from_steps(exposure).register();
+        for address in [EXPOSURE, USER_EXPOSURE] {
+            registers.insert(address, register);
+        }
+        for address in [GAIN, USER_GAIN] {
+            registers.insert(address, gain);
         }
         self.adaptive = false;
         self.controller = None;
