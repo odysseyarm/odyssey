@@ -20,7 +20,7 @@ use tracing::{debug, trace};
 
 use super::control_transfer::{QUICK_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
 use super::mux_accessory::AccessoryDispatcher;
-use super::mux_transport::{MuxTransport, UnitRoutes, lock_routes};
+use super::mux_transport::{MuxTransport, UnitRoutes};
 use super::pairing::Pairing;
 use super::request_table::RequestTable;
 use super::session::{Session, Updates, judge, refuse_generation};
@@ -350,7 +350,7 @@ impl MuxDevice {
             .reserve()
             .await
             .map_err(|_closed| Error::Closed)?;
-        let _routes = lock_routes(&self.core.routes);
+        let _routes = self.core.routes.lock();
         if cancel.is_cancelled() {
             return Err(Error::Closed);
         }
@@ -588,7 +588,8 @@ async fn dispatch(
                 } => {
                     // A full replaced route must not pin the reader or keep the old
                     // transport's incoming stream open.
-                    let route = lock_routes(&routes)
+                    let route = routes
+                        .lock()
                         .get(&unit)
                         .map(|route| (route.sender.clone(), route.cancel.clone()));
                     let Some((sender, route_cancel)) = route else {
@@ -608,7 +609,7 @@ async fn dispatch(
     requests.close();
     pairing.close();
     accessories.close();
-    for (_, route) in lock_routes(&routes).drain() {
+    for (_, route) in routes.lock().drain() {
         route.cancel.cancel();
     }
     debug!("mux dispatcher exits");
