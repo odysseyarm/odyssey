@@ -49,8 +49,8 @@ mod simulator;
 
 /// Simulator commands, handles and state snapshots.
 pub use simulator::{
-    AccessoryKind, AccessoryState, ClockMode, Command, DONGLE_UUID, DongleState, ScenarioStep,
-    SensorModel, SimError, Simulator, SimulatorHandle, Snapshot, Target, Transport, UNIT_UUID,
-    UnitState, Uuid, accessory_uuid, dongle_uuid, is_simulated, synthetic_screen_calibration,
-    unit_uuid, uuid_text,
+    AccessoryKind, AccessoryState, ClockMode, Command, DONGLE_UUID, DongleState, MAX_DONGLES,
+    ScenarioStep, SensorModel, SimError, Simulator, SimulatorHandle, Snapshot, Target, Transport,
+    UNIT_UUID, UnitState, Uuid, accessory_uuid, dongle_uuid, is_simulated,
+    synthetic_screen_calibration, unit_uuid, uuid_text,
 };

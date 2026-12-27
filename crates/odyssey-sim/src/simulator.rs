@@ -13,6 +13,7 @@ mod world;
 
 use std::sync::{Arc, Mutex};
 
+pub use model::MAX_DONGLES;
 use odyssey_protocol::MarkersReport;
 use odyssey_usb::device::{MuxDevice, Session, VmDevice};
 use serde::{Deserialize, Serialize};

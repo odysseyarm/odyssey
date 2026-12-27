@@ -204,14 +204,10 @@ async fn press(
         .hub_devices()
         .find(|(_, bound)| bound.id == request.device);
     if let Some((unit, _)) = bound {
-        let command = match request.button {
-            Button::Trigger => Command::Shot,
-            Button::Pair => Command::Pair { timeout_ms: 30_000 },
-        };
         let mut simulator = app.sim.lock().await;
         let target = simulator.target(unit);
         simulator
-            .execute(target, command)
+            .execute(target, request.button.command())
             .await
             .map_err(ApiError::BadRequest)?;
     }

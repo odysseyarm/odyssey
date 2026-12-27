@@ -20,6 +20,18 @@ const PAIRING_TIMEOUT_MS: u32 = 30_000;
 /// more than zero keeps a marginal link from flapping.
 const REJOIN_MARGIN_DB: f64 = 3.0;
 
+impl Button {
+    /// What pressing it does to a simulated tracker.
+    pub fn command(self) -> Command {
+        match self {
+            Self::Trigger => Command::Shot,
+            Self::Pair => Command::Pair {
+                timeout_ms: PAIRING_TIMEOUT_MS,
+            },
+        }
+    }
+}
+
 /// The staged moment the simulator should show at its own time `at_ms`
 /// ([`Snapshot::time_ms`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -191,12 +203,7 @@ impl SimFeed {
             if let (None, Some(dongle)) = (paired, strongest) {
                 free.retain(|(uuid, _)| *uuid != dongle);
                 self.dongle_of.insert(*uuid, dongle);
-                out.push((
-                    self.target(*uuid),
-                    Command::Pair {
-                        timeout_ms: PAIRING_TIMEOUT_MS,
-                    },
-                ));
+                out.push((self.target(*uuid), Button::Pair.command()));
             }
         }
     }
@@ -239,15 +246,7 @@ fn track(
     ));
     for press in &tracker.presses {
         if played.iter().any(|stretch| stretch.contains(&press.at_s)) {
-            out.push((
-                target,
-                match press.button {
-                    Button::Trigger => Command::Shot,
-                    Button::Pair => Command::Pair {
-                        timeout_ms: PAIRING_TIMEOUT_MS,
-                    },
-                },
-            ));
+            out.push((target, press.button.command()));
         }
     }
     let link = radio.and_then(|(links, dongle)| {

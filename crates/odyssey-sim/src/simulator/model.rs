@@ -24,7 +24,8 @@ use super::{
 use crate::dataset::ScenePose;
 
 const MAX_UNITS: usize = 32;
-const MAX_DONGLES: usize = 8;
+/// Most dongles that can exist at once.
+pub const MAX_DONGLES: usize = 8;
 const MAX_ACCESSORIES: usize = 16;
 const BOND_KEY: [u8; 16] = [0x53; 16];
 

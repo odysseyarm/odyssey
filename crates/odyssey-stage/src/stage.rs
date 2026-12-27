@@ -13,7 +13,6 @@ use crate::{Named, StageError};
 
 pub const SCHEMA: u32 = 1;
 const MAX_DEVICES: usize = 32;
-const MAX_HUB_DONGLES: usize = 8;
 const MAX_DURATION_S: f64 = 600.0;
 
 /// Which software owns a device's behavior.
@@ -226,9 +225,10 @@ impl Stage {
                 device.binding == Binding::HubSim && matches!(device.kind, DeviceKind::Dongle)
             })
             .count();
-        if hub_dongles > MAX_HUB_DONGLES {
+        if hub_dongles > odyssey_sim::MAX_DONGLES {
             return Err(StageError::invalid(format!(
-                "the hub simulator has at most {MAX_HUB_DONGLES} dongles"
+                "the hub simulator has at most {} dongles",
+                odyssey_sim::MAX_DONGLES
             )));
         }
         Ok(())
