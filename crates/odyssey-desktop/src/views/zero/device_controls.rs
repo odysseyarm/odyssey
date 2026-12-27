@@ -214,6 +214,7 @@ impl DeviceControls {
             operation,
             sample,
             origin,
+            self.state.unsaved,
             self.disconnected.clone(),
         ));
         // Keep acknowledgement handling alive even if the user explicitly leaves mid-operation.

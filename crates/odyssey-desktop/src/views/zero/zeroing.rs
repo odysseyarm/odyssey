@@ -24,6 +24,7 @@ pub(super) async fn run_operation(
     operation: Operation,
     sample: Option<TrackingEvent>,
     origin: Option<[f32; 2]>,
+    unsaved: bool,
     disconnected: CancellationToken,
 ) -> Result<(), Failure> {
     let mut dispatched = false;
@@ -61,13 +62,7 @@ pub(super) async fn run_operation(
     match result {
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Failure {
-            message: match operation {
-                Operation::Apply => "Couldn't zero. Make sure the tracker can see the screen's markers, then zero again.",
-                Operation::Save => "Couldn't save the zero. Stay on this screen and select Try again.",
-                Operation::Reset => "Couldn't go back to the saved zero. Make sure the tracker is connected, then select Try again.",
-                Operation::Undo => "Couldn't put the zero back. Zero again, or select Go back to saved zero.",
-                Operation::Clear => "Couldn't remove the zero. Make sure the tracker is connected, then select Try again.",
-            }.to_owned(),
+            message: refused(operation, unsaved).to_owned(),
             unknown: false,
         }),
         Ok(Err(message)) => Err(Failure { message, unknown: dispatched }),
@@ -75,6 +70,27 @@ pub(super) async fn run_operation(
             message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.".to_owned(),
             unknown: dispatched,
         }),
+    }
+}
+
+/// What to do when the hub says that `operation` didn't work. **Go back to saved zero** is only
+/// there while the zero in use is `unsaved`.
+fn refused(operation: Operation, unsaved: bool) -> &'static str {
+    match operation {
+        Operation::Apply => {
+            "Couldn't zero. Make sure the tracker can see the screen's markers, then zero again."
+        }
+        Operation::Save => "Couldn't save the zero. Stay on this screen and select Try again.",
+        Operation::Reset => {
+            "Couldn't go back to the saved zero. Make sure the tracker is connected, then select Try again."
+        }
+        Operation::Undo if unsaved => {
+            "Couldn't put the zero back. Zero again, or select Go back to saved zero."
+        }
+        Operation::Undo => "Couldn't put the zero back. Zero again.",
+        Operation::Clear => {
+            "Couldn't remove the zero. Make sure the tracker is connected, then select Try again."
+        }
     }
 }
 
@@ -159,6 +175,14 @@ pub(super) fn zero_on_impact(hub: &Entity<Hub>, cx: &mut Context<ZeroView>) -> T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_undo_names_only_a_button_that_is_there() {
+        for unsaved in [true, false] {
+            let message = refused(Operation::Undo, unsaved);
+            assert_eq!(message.contains("Go back to saved zero"), unsaved);
+        }
+    }
 
     #[test]
     fn queue_acceptance_cannot_stand_in_for_device_result() {
