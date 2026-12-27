@@ -597,15 +597,20 @@ impl Unit {
 
     /// Features the simulated firmware has. No OTA: the simulator has no update slot to stage
     /// an image in.
-    const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
-        .union(Capabilities::NETCORE_VERSION)
-        .union(Capabilities::AUTO_TRANSPORT)
-        .union(Capabilities::BOOTLOADER_VERSION)
-        .union(Capabilities::BOND_MANAGEMENT)
-        .union(Capabilities::DERIVED_BLE_ADDRESS)
-        .union(Capabilities::MARKER_HINT)
-        .union(Capabilities::DEVICE_CONTROL)
-        .union(Capabilities::FIRMWARE_IDENTITY);
+    fn capabilities(&self) -> Capabilities {
+        let common = Capabilities::BATTERY_STREAM
+            | Capabilities::NETCORE_VERSION
+            | Capabilities::AUTO_TRANSPORT
+            | Capabilities::BOOTLOADER_VERSION
+            | Capabilities::BOND_MANAGEMENT
+            | Capabilities::DERIVED_BLE_ADDRESS
+            | Capabilities::DEVICE_CONTROL
+            | Capabilities::FIRMWARE_IDENTITY;
+        match self.sensor_model {
+            SensorModel::Pag7665qn => common | Capabilities::MARKER_HINT,
+            SensorModel::Paj7025 => common,
+        }
+    }
 
     fn hello(&self, link: Link) -> Hello {
         let max_message = match link {
@@ -617,7 +622,7 @@ impl Unit {
             self.product_id() as u16,
             self.uuid,
             self.firmware_version(),
-            Self::CAPABILITIES,
+            self.capabilities(),
             max_message as u16,
         );
         hello.netcore_version = NETCORE;
@@ -1204,8 +1209,11 @@ fn timestamp(now_ms: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use odyssey_protocol::marker_hint::MarkerHint;
-    use odyssey_protocol::v1::{BondRecord, BondRef, ConfigId, StreamUpdate};
-    use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MarkersReport};
+    use odyssey_protocol::v1::{
+        BondRecord, BondRef, ConfigId, ConfigValue, HostHello, OtaRequest, PairingStart,
+        StreamUpdate, TrackingExposure, Vendor, VendorData,
+    };
+    use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MarkersReport, WriteRegister};
     use tokio::sync::broadcast;
 
     use super::super::model::Model;
@@ -1254,7 +1262,7 @@ mod tests {
             });
         model.unit_transfer(
             UNIT_UUID,
-            &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
+            &encode_request(1, Request::Hello(HostHello::CURRENT)),
         );
         while transfers.try_recv().is_ok() {}
         let messages = ask(
@@ -1302,7 +1310,7 @@ mod tests {
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.usb = Some(sender);
         for request in [
-            Request::Hello(odyssey_protocol::v1::HostHello::CURRENT),
+            Request::Hello(HostHello::CURRENT),
             enable(Stream::Markers),
             enable(Stream::Imu),
         ] {
@@ -1373,7 +1381,11 @@ mod tests {
     }
 
     fn unit_on_usb() -> (Model, mpsc::Receiver<ToHost>) {
-        let mut model = Model::new(broadcast::channel(16).0, SensorModel::Pag7665qn);
+        usb_unit(SensorModel::Pag7665qn)
+    }
+
+    fn usb_unit(sensor_model: SensorModel) -> (Model, mpsc::Receiver<ToHost>) {
+        let mut model = Model::new(broadcast::channel(16).0, sensor_model);
         let (sender, transfers) = mpsc::channel(16);
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.usb = Some(sender);
@@ -1391,7 +1403,7 @@ mod tests {
         if !model.units[&UNIT_UUID].usb_negotiated && !matches!(&request, Request::Hello(_)) {
             model.unit_transfer(
                 UNIT_UUID,
-                &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
+                &encode_request(1, Request::Hello(HostHello::CURRENT)),
             );
             while transfers.try_recv().is_ok() {}
         }
@@ -1418,12 +1430,11 @@ mod tests {
     #[test]
     fn tracking_exposure_validates_and_old_sensor_reports_unsupported() {
         let (mut model, mut transfers) = unit_on_usb();
-        let pair = |exposure, gain| {
-            Request::SetTrackingExposure(odyssey_protocol::v1::TrackingExposure { exposure, gain })
-        };
+        let pair =
+            |exposure, gain| Request::SetTrackingExposure(TrackingExposure { exposure, gain });
         // Without bit 7 the sensor subtracts frames, and markers only show while the unit moves.
         let (bank, address) = EXPOSURE;
-        let raw = Request::WriteRegister(odyssey_protocol::WriteRegister {
+        let raw = Request::WriteRegister(WriteRegister {
             port: Port::Nf,
             bank,
             address,
@@ -1468,7 +1479,7 @@ mod tests {
     #[test]
     fn hello_names_the_protocol_and_claims_no_ota() {
         let (mut model, mut transfers) = unit_on_usb();
-        let request = Request::Hello(odyssey_protocol::v1::HostHello::CURRENT);
+        let request = Request::Hello(HostHello::CURRENT);
         let messages = ask(&mut model, &mut transfers, request);
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
@@ -1488,7 +1499,7 @@ mod tests {
         let messages = ask(
             &mut model,
             &mut transfers,
-            Request::Hello(odyssey_protocol::v1::HostHello {
+            Request::Hello(HostHello {
                 protocol: [1, 0, 0],
             }),
         );
@@ -1524,7 +1535,7 @@ mod tests {
         let messages = ask(
             &mut model,
             &mut transfers,
-            Request::Hello(odyssey_protocol::v1::HostHello::CURRENT),
+            Request::Hello(HostHello::CURRENT),
         );
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
@@ -1566,7 +1577,7 @@ mod tests {
         model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
         model.unit_transfer(
             UNIT_UUID,
-            &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
+            &encode_request(1, Request::Hello(HostHello::CURRENT)),
         );
         model.tick(2000);
         silent.try_recv().unwrap_err();
@@ -1670,7 +1681,7 @@ mod tests {
         let messages = ask(
             &mut model,
             &mut transfers,
-            Request::StartPairing(odyssey_protocol::v1::PairingStart { timeout_ms: 1000 }),
+            Request::StartPairing(PairingStart { timeout_ms: 1000 }),
         );
         assert!(matches!(answered(&messages), Ok(Response::Ok)));
         assert!(
@@ -1704,8 +1715,7 @@ mod tests {
     #[test]
     fn starting_pairing_again_only_restarts_its_timeout() {
         let (mut model, mut transfers) = unit_on_usb();
-        let start =
-            |timeout_ms| Request::StartPairing(odyssey_protocol::v1::PairingStart { timeout_ms });
+        let start = |timeout_ms| Request::StartPairing(PairingStart { timeout_ms });
         ask(&mut model, &mut transfers, start(1000));
         for last in 0..MAX_BONDS as u8 {
             ask(&mut model, &mut transfers, add_bond(last));
@@ -1736,6 +1746,90 @@ mod tests {
             assert!(
                 matches!(answered(&messages), Err(Error::Unsupported)),
                 "{messages:?}"
+            );
+        }
+    }
+
+    /// One request for each endpoint of a tracker.
+    fn every_request() -> Vec<Request> {
+        let register = odyssey_protocol::Register {
+            port: Port::Nf,
+            bank: 0,
+            address: 0,
+        };
+        let requests = vec![
+            Request::SupportedEndpoints,
+            Request::Hello(HostHello::CURRENT),
+            Request::ReadProp(PropId::Uuid),
+            Request::ReadConfig(ConfigId::SuppressMs),
+            Request::WriteConfig(ConfigValue::SuppressMs(1)),
+            Request::FlashSettings,
+            Request::SetName(DeviceName::default()),
+            Request::ListBonds,
+            add_bond(1),
+            Request::RemoveBond(BondRef { addr: [0; 6] }),
+            Request::ClearBonds,
+            Request::StartPairing(PairingStart { timeout_ms: 1 }),
+            Request::CancelPairing,
+            Request::GetTransportMode,
+            Request::SetTransportMode(TransportMode::Usb),
+            Request::Reboot,
+            enable(Stream::Markers),
+            Request::ReadRegister(register),
+            Request::WriteRegister(WriteRegister {
+                port: Port::Nf,
+                bank: 0,
+                address: 0,
+                data: 0,
+            }),
+            Request::MarkerHint(MarkerHint::new(&[], 0)),
+            Request::Vendor(Vendor {
+                tag: 0,
+                data: VendorData {
+                    len: 0,
+                    data: [0; VendorData::CAPACITY],
+                },
+            }),
+            Request::ImageCommand(ImageCommand::Stop { generation: 1 }),
+            Request::Ota(OtaRequest::default()),
+            Request::PowerOff,
+            Request::NrfDfu(OtaRequest::default()),
+            Request::GetAutoExposure,
+            Request::SetAutoExposure(false),
+            Request::SetTrackingExposure(TrackingExposure {
+                exposure: 10,
+                gain: 1,
+            }),
+        ];
+        for key in rpc::TRACKER_ENDPOINT_KEYS {
+            assert!(requests.iter().any(|request| request.key() == *key));
+        }
+        requests
+    }
+
+    #[test]
+    fn a_unit_answers_exactly_the_requests_it_lists() {
+        for sensor_model in [SensorModel::Pag7665qn, SensorModel::Paj7025] {
+            let (mut model, mut transfers) = usb_unit(sensor_model);
+            let messages = ask(&mut model, &mut transfers, Request::SupportedEndpoints);
+            let Ok(Response::SupportedEndpoints(listed)) = answered(&messages) else {
+                panic!("no endpoint list: {messages:?}");
+            };
+            for request in every_request() {
+                let (mut model, mut transfers) = usb_unit(sensor_model);
+                let key = request.key();
+                let name = format!("{sensor_model:?} {request:?}");
+                let messages = ask(&mut model, &mut transfers, request);
+                let refused = matches!(answered(&messages), Err(Error::Unsupported));
+                assert_eq!(listed.contains(&key), !refused, "{name}");
+            }
+
+            let hello = model.units[&UNIT_UUID].hello(Link::Usb);
+            let hint_key = rpc::endpoint_key::<rpc::tracker_endpoints::MarkerHintEp>();
+            assert_eq!(
+                hello.capabilities.contains(Capabilities::MARKER_HINT),
+                listed.contains(&hint_key),
+                "{sensor_model:?}"
             );
         }
     }
