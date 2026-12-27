@@ -53,6 +53,7 @@ use trouble_host::prelude::{
 use crate::security::{BondStore, OwnerAddressKind, OwnerBond};
 use crate::valid_vectors;
 
+// The flash and RAM layout from `firmware/memory/memory-marker-control-board.kdl`.
 include!(concat!(env!("OUT_DIR"), "/layout.rs"));
 
 /// Why [`run`] stopped. Every case is fatal, and the board resets.
@@ -198,12 +199,9 @@ struct MarkerService {
     hello: heapless::Vec<u8, { MAX_MESSAGE + 2 }>,
 }
 
-/// Start of the DFU partition, from `firmware/memory/memory-marker-control-board.kdl`.
-const DFU_START: u32 = 0x48000;
-/// DFU partition size: the application area plus the one page embassy-boot uses as scratch.
-const DFU_LEN: u32 = 224 * 1024;
-/// Largest application image, the size of the `app_flash` region in the memory map.
-const APP_CAPACITY: u32 = 220 * 1024;
+/// Largest application image. The DFU partition is one page larger, which embassy-boot uses as
+/// scratch.
+const APP_CAPACITY: u32 = ACTIVE_END - ACTIVE_START;
 /// nRF52 flash erase granule.
 const ERASE_PAGE: u32 = 4096;
 /// The board is reached over BLE only and has no USB product id.

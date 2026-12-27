@@ -48,7 +48,7 @@ use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_s
 #[cfg(feature = "dev-ble")]
 use marker_control_board::link::{
     ADVERTISED, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING, OTA_CONFIRM_REQUEST,
-    OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL,
+    OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL, OWNER_BONDS,
 };
 #[cfg(feature = "dev-ble")]
 use nrf_sdc::{self as sdc, mpsl};
@@ -59,8 +59,6 @@ use odyssey_protocol::usb_diagnostics::{
 use static_cell::StaticCell;
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
-#[cfg(feature = "dev-ble")]
-include!(concat!(env!("OUT_DIR"), "/owner_bonds.rs"));
 const FIRMWARE_BCD_DEVICE: u16 = odyssey_version::firmware_bcd_device(FIRMWARE_VERSION[0]);
 
 static STARTUP: AtomicU8 = AtomicU8::new(0);
@@ -387,7 +385,11 @@ async fn main(spawner: Spawner) {
             embassy_futures::join::join3(
                 ble::run(
                     controller,
-                    Partition::new(&flash, OWNER_BONDS_START, 8192),
+                    Partition::new(
+                        &flash,
+                        OWNER_BONDS.start,
+                        OWNER_BONDS.end - OWNER_BONDS.start,
+                    ),
                     &flash,
                     seed,
                 ),
