@@ -172,17 +172,10 @@ fn usb_serial() -> &'static str {
     static SERIAL: StaticCell<[u8; 16]> = StaticCell::new();
     let low = embassy_nrf::pac::FICR.deviceid(0).read().to_le_bytes();
     let high = embassy_nrf::pac::FICR.deviceid(1).read().to_le_bytes();
-    let bytes = [
+    let id = [
         low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
     ];
-    let output = SERIAL.init([0; 16]);
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    for (i, byte) in bytes.into_iter().enumerate() {
-        output[i * 2] = HEX[(byte >> 4) as usize];
-        output[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
-    }
-    // SAFETY: output contains only ASCII hexadecimal bytes.
-    unsafe { core::str::from_utf8_unchecked(output) }
+    better_dfu::serial_number(id, better_dfu::Digits::Uppercase, SERIAL.init([0; 16]))
 }
 
 fn valid_vectors(active_start: u32, active_end: u32, ram_start: u32, ram_end: u32) -> bool {

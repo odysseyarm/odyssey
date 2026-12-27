@@ -44,8 +44,8 @@ struct Args {
     #[arg(long, conflicts_with = "accel")]
     gyro: Option<String>,
 
-    /// Positive number of samples per calibration orientation
-    #[arg(short = 'n', value_name = "N", default_value_t = 400)]
+    /// Positive number of samples per calibration orientation. A tracker takes 800 or 1000 a second
+    #[arg(short = 'n', value_name = "N", default_value_t = 4000)]
     num_samples: usize,
 
     /// Finite, positive gravity value to use for accelerometer calibration

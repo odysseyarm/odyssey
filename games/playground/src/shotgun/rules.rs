@@ -7,7 +7,7 @@ use bevy::prelude::Resource;
 use super::roster::Roster;
 use crate::dice::Dice;
 use crate::players::Shooter;
-use crate::range::{FLOOR, INCH, YARD};
+use crate::range::{FLOOR, FOOT, INCH, YARD, group};
 use crate::rules::Score;
 
 const GRAVITY: f32 = 9.806_65;
@@ -100,7 +100,7 @@ const BUCKSHOT: Shell = Shell {
     pellets: 9,
     diameter: 0.33 * INCH,
     mass: lead(0.33 * INCH),
-    speed: 1325.0 * 0.3048,
+    speed: 1325.0 * FOOT,
     form: 1.0,
     spread: 0.0103,
     bands: [(15, 20), (30, 35), (48, 55), (70, 80)],
@@ -112,7 +112,7 @@ const BIRDSHOT: Shell = Shell {
     pellets: 394,
     diameter: 0.095 * INCH,
     mass: lead(0.095 * INCH),
-    speed: 1200.0 * 0.3048,
+    speed: 1200.0 * FOOT,
     form: 1.0,
     spread: 0.0077,
     bands: [(12, 16), (22, 28), (35, 42), (52, 60)],
@@ -125,7 +125,7 @@ const SLUG: Shell = Shell {
     pellets: 1,
     diameter: 0.729 * INCH,
     mass: 438.0 * 64.798_91e-6,
-    speed: 1610.0 * 0.3048,
+    speed: 1610.0 * FOOT,
     form: 0.7,
     spread: 0.001,
     bands: [(25, 35), (50, 65), (85, 100), (130, 150)],
@@ -425,7 +425,7 @@ impl Round {
             on_target: 0,
             width: None,
             drop: straight.reached.then_some((aim.y - straight.at.y) / INCH),
-            speed: straight.speed / 0.3048,
+            speed: straight.speed / FOOT,
             short: 0,
         };
         for _ in 0..shell.pellets {
@@ -441,14 +441,7 @@ impl Round {
             pattern.on_target += u32::from(hole.length() <= TARGET);
             pattern.holes.push(hole);
         }
-        let holes = &pattern.holes;
-        let pairs = holes
-            .iter()
-            .enumerate()
-            .flat_map(|(i, a)| holes[i + 1..].iter().map(move |b| a.distance_squared(*b)));
-        pattern.width = pairs
-            .max_by(f32::total_cmp)
-            .map(|square| square.sqrt() / INCH);
+        pattern.width = group(&pattern.holes);
 
         let score = Score::of(&mut self.roster.scores, by);
         score.shots += 1;

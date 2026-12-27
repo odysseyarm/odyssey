@@ -1,29 +1,26 @@
 //! `HubServer`, the state the RPCs share with the device tasks, and the helpers that build
 //! list replies and subscription streams from it.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
 use odyssey_hub_server_interface::{DeviceListReply, Dongle, DongleListReply, FirmwareVersion};
-use parking_lot::{Mutex, MutexGuard};
-use tokio::sync::{RwLock, broadcast, mpsc, watch};
-use tokio_stream::wrappers::ReceiverStream;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::WatchStream;
 use tonic::Status;
 
 use super::rpc_error::RpcError;
+use super::shot_delays::ShotDelays;
 use super::task_sender::TaskSender;
 use crate::device_list::DeviceList;
 use crate::device_tasks::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage};
 use crate::dongle_list::DongleList;
 use crate::screen_group_store::ScreenGroupStore;
 use crate::screen_watch::Calibrations;
-
-/// Capacity of the channel that feeds one streaming RPC. A client that falls further
-/// behind makes the producing task wait.
-pub(super) const SUBSCRIPTION_BUFFER: usize = 16;
 
 /// The gRPC service and the hub state it shares with the device tasks.
 #[derive(Clone)]
@@ -36,18 +33,16 @@ pub(crate) struct HubServer {
     pub marker_demand: crate::accessories::MarkerDemand,
 
     /// Fires on every device list change (connect, disconnect, update).
-    pub device_list_change_sender: broadcast::Sender<()>,
+    pub device_list_change_sender: watch::Sender<()>,
 
     pub screen_calibrations: Arc<ArcSwap<Calibrations>>,
     pub screen_groups: ScreenGroupStore,
 
-    /// Shot delay per uuid, and the per-uuid watches behind `SubscribeShotDelay`.
-    pub device_shot_delays: Arc<RwLock<HashMap<[u8; 6], u16>>>,
-    pub shot_delay_watch: Arc<RwLock<HashMap<[u8; 6], watch::Sender<u32>>>>,
+    pub shot_delays: ShotDelays,
 
-    /// Accessory state, and the broadcast of the whole map to subscribers.
-    pub accessory_map: Arc<Mutex<AccessoryMap>>,
-    pub accessory_map_sender: broadcast::Sender<AccessoryMap>,
+    /// The configured accessories and whether each is connected. The accessory manager changes it
+    /// too, and every subscriber gets it whole.
+    pub accessory_map: watch::Sender<AccessoryMap>,
     pub accessory_radios: crate::accessories::AccessoryRadios,
     pub accessory_config_lock: Arc<tokio::sync::Mutex<()>>,
 
@@ -55,7 +50,7 @@ pub(crate) struct HubServer {
     pub dongle_list: DongleList,
 
     /// Fires on every dongle list change.
-    pub dongle_list_change_sender: broadcast::Sender<()>,
+    pub dongle_list_change_sender: watch::Sender<()>,
 
     /// Messages to the desktop app.
     pub app_message_sender: mpsc::UnboundedSender<crate::Message>,
@@ -90,130 +85,70 @@ impl HubServer {
         device_list_reply_from(&self.device_list)
     }
 
-    /// Sends the device list at once and again after every change.
-    pub(super) fn device_list_updates(&self) -> ReceiverStream<Result<DeviceListReply, Status>> {
+    pub(super) fn device_list_updates(
+        &self,
+    ) -> BoxStream<'static, Result<DeviceListReply, Status>> {
         let device_list = self.device_list.clone();
-        stream_replies(&self.device_list_change_sender, "device list", move || {
+        reply_stream(self.device_list_change_sender.subscribe(), move |()| {
             device_list_reply_from(&device_list)
         })
     }
 
-    /// Sends the dongle list at once and again after every change.
-    pub(super) fn dongle_list_updates(&self) -> ReceiverStream<Result<DongleListReply, Status>> {
+    pub(super) fn dongle_list_updates(
+        &self,
+    ) -> BoxStream<'static, Result<DongleListReply, Status>> {
         let dongle_list = self.dongle_list.clone();
-        stream_replies(&self.dongle_list_change_sender, "dongle list", move || {
+        reply_stream(self.dongle_list_change_sender.subscribe(), move |()| {
             dongle_list_reply_from(&dongle_list.snapshot())
         })
     }
 
     pub(super) async fn shot_delay_or_default(&self, uuid: [u8; 6]) -> u16 {
-        if let Some(v) = self.device_shot_delays.read().await.get(&uuid).copied() {
-            return v;
+        if let Some(ms) = self.shot_delays.get(uuid) {
+            return ms;
         }
-        common::config::device_shot_delays_async()
+        crate::tracker_settings::saved_shot_delay(uuid)
             .await
-            .into_value()
-            .get(&uuid)
-            .copied()
             .unwrap_or(0)
     }
 
-    pub(super) async fn set_shot_delay_live(&self, uuid: [u8; 6], ms: u16) {
-        let mut watchers = self.shot_delay_watch.write().await;
-        self.device_shot_delays.write().await.insert(uuid, ms);
-        if let Some(tx) = watchers.get(&uuid) {
-            tx.send_replace(u32::from(ms));
-        } else {
-            let (tx, _rx) = watch::channel(u32::from(ms));
-            watchers.insert(uuid, tx);
-        }
-    }
-
-    pub(super) async fn subscribe_shot_delay_watch(&self, uuid: [u8; 6]) -> watch::Receiver<u32> {
-        let mut watchers = self.shot_delay_watch.write().await;
-        if let Some(tx) = watchers.get(&uuid) {
-            tx.subscribe()
-        } else {
-            let current = u32::from(self.shot_delay_or_default(uuid).await);
-            let (tx, rx) = watch::channel(current);
-            watchers.insert(uuid, tx);
-            rx
-        }
-    }
-
-    /// Tells the running device task, if any, about a shot delay change. `change`
-    /// names the change in the warning when the task cannot take it.
-    pub(super) fn push_shot_delay_to_task(&self, uuid: [u8; 6], ms: u16, change: &str) {
-        let Some(sender) = self.device_list.task_sender(uuid) else {
-            return;
-        };
-        if sender
-            .try_send(DeviceTaskMessage::SetShotDelay(ms))
-            .is_err()
-        {
-            tracing::warn!("Device task not available to receive {change} for {uuid:02x?}");
-        }
-    }
-
-    fn lock_accessory_map(&self) -> MutexGuard<'_, AccessoryMap> {
-        self.accessory_map.lock()
-    }
-
-    pub(super) fn accessory_map_snapshot(&self) -> AccessoryMap {
-        self.lock_accessory_map().clone()
+    /// Saves the configured accessories, then tells the clients and the accessory manager.
+    /// `_editing` is the lock on `accessory_config_lock`, held since `accessories` was read.
+    pub(super) async fn store_accessory_info(
+        &self,
+        _editing: &tokio::sync::MutexGuard<'_, ()>,
+        accessories: AccessoryInfoMap,
+    ) -> Result<(), RpcError> {
+        save_accessory_info(&accessories).await.map_err(|error| {
+            RpcError::TaskFailed(format!("failed to save accessory info map: {error}"))
+        })?;
+        self.merge_accessory_info(accessories.clone());
+        self.accessory_info_sender.send_replace(accessories);
+        Ok(())
     }
 
     /// Takes new accessory info into the shared map. A changed accessory type needs a
     /// new notification subscription, so it does not keep its connected flag.
-    pub(super) fn merge_accessory_info(&self, info: AccessoryInfoMap) {
-        let mut map = self.lock_accessory_map();
-        map.retain(|id, _| info.contains_key(id));
-        for (id, info) in info {
-            let connected = map.get(&id).is_some_and(|(previous, connected)| {
-                previous.ty == info.ty && previous.radio == info.radio && *connected
-            });
-            map.insert(id, (info, connected));
-        }
+    fn merge_accessory_info(&self, info: AccessoryInfoMap) {
+        self.accessory_map.send_modify(|map| {
+            map.retain(|id, _| info.contains_key(id));
+            for (id, info) in info {
+                let connected = map.get(&id).is_some_and(|(previous, connected)| {
+                    previous.ty == info.ty && previous.radio == info.radio && *connected
+                });
+                map.insert(id, (info, connected));
+            }
+        });
     }
 }
 
-/// Feeds a client the reply built by `reply`, once right away and again after
-/// every notification on `changes`.
-///
-/// The producing task is detached on purpose: it ends by itself when the client
-/// goes away or the notification channel closes, and has no result to report.
-fn stream_replies<Reply: Send + 'static>(
-    changes: &broadcast::Sender<()>,
-    list_name: &'static str,
-    reply: impl Fn() -> Reply + Send + 'static,
-) -> ReceiverStream<Result<Reply, Status>> {
-    let mut change_rx = changes.subscribe();
-    let (tx, rx) = mpsc::channel(SUBSCRIPTION_BUFFER);
-
-    let _ = tx.try_send(Ok(reply()));
-
-    tokio::spawn(async move {
-        loop {
-            let change = tokio::select! {
-                () = tx.closed() => break,
-                change = change_rx.recv() => change,
-            };
-            match change {
-                Ok(()) => {}
-                // Lagging means notifications were dropped while this task was busy.
-                // The next reply is rebuilt from the live list and is current anyway.
-                // Ending the subscription would freeze the client on a stale list.
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::debug!("{list_name} subscriber lagged {n} notifications");
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-            if tx.send(Ok(reply())).await.is_err() {
-                break;
-            }
-        }
-    });
-    ReceiverStream::new(rx)
+/// Sends a client the reply built from the current value of `state`, and again after every change.
+/// A client that falls behind gets the newest value next.
+pub(super) fn reply_stream<T: Clone + Send + Sync + 'static, Reply: 'static>(
+    state: watch::Receiver<T>,
+    reply: impl Fn(T) -> Reply + Send + 'static,
+) -> BoxStream<'static, Result<Reply, Status>> {
+    Box::pin(WatchStream::new(state).map(reply).map(Ok))
 }
 
 fn device_list_reply_from(device_list: &DeviceList) -> DeviceListReply {
@@ -273,9 +208,7 @@ fn dongle_list_reply_from(dongles: &[DongleInfo]) -> DongleListReply {
 }
 
 /// Saves the configured accessories, leaving simulated ones out of the user's own files.
-pub(super) async fn save_accessory_info(
-    info: &AccessoryInfoMap,
-) -> Result<(), common::config::ConfigError> {
+async fn save_accessory_info(info: &AccessoryInfoMap) -> Result<(), common::config::ConfigError> {
     #[cfg(feature = "sim")]
     let info = &info
         .iter()
@@ -294,17 +227,15 @@ mod tests {
             device_list: DeviceList::default(),
             event_sender: broadcast::channel(1).0,
             marker_demand: crate::accessories::MarkerDemand::default(),
-            device_list_change_sender: broadcast::channel(1).0,
+            device_list_change_sender: watch::Sender::default(),
             screen_calibrations: Arc::new(ArcSwap::from_pointee(Calibrations::default())),
             screen_groups: ScreenGroupStore::default(),
-            device_shot_delays: Arc::default(),
-            shot_delay_watch: Arc::default(),
-            accessory_map: Arc::default(),
-            accessory_map_sender: broadcast::channel(1).0,
+            shot_delays: ShotDelays::default(),
+            accessory_map: watch::Sender::default(),
             accessory_radios: crate::accessories::AccessoryRadios::new().0,
             accessory_config_lock: Arc::default(),
             dongle_list: DongleList::default(),
-            dongle_list_change_sender: broadcast::channel(1).0,
+            dongle_list_change_sender: watch::Sender::default(),
             app_message_sender: mpsc::unbounded_channel().0,
             accessory_info_sender: watch::channel(AccessoryInfoMap::new()).0,
         }
@@ -442,7 +373,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument);
-        assert!(server.device_shot_delays.read().await.is_empty());
+        assert_eq!(server.shot_delays.get([1; 6]), None);
         server
             .set_shot_delay(Request::new(SetShotDelayRequest {
                 device: device(),
@@ -450,10 +381,7 @@ mod tests {
             }))
             .await
             .unwrap();
-        assert_eq!(
-            server.device_shot_delays.read().await.get(&[1; 6]),
-            Some(&u16::MAX)
-        );
+        assert_eq!(server.shot_delays.get([1; 6]), Some(u16::MAX));
 
         let error = server
             .get_screen_info_by_id(Request::new(ScreenInfoByIdRequest { id: 256 }))
@@ -530,18 +458,33 @@ mod tests {
         assert_eq!(error.code(), Code::InvalidArgument);
     }
 
+    /// A tracker's task can be seconds behind with its messages. A delay sent through them would
+    /// then replace the one that was set after it.
     #[tokio::test]
-    async fn shot_delay_retains_updates_between_subscribers() {
-        let server = server();
-        let uuid = [1; 6];
-        server.set_shot_delay_live(uuid, 10).await;
-        let subscription = server.subscribe_shot_delay_watch(uuid).await;
-        assert_eq!(*subscription.borrow(), 10);
-        drop(subscription);
+    async fn a_shot_delay_never_waits_for_the_trackers_task() {
+        use odyssey_hub_server_interface::service_server::Service as _;
+        use odyssey_hub_server_interface::{Device, SetShotDelayRequest};
+        use tonic::Request;
 
-        server.set_shot_delay_live(uuid, 20).await;
-        let subscription = server.subscribe_shot_delay_watch(uuid).await;
-        assert_eq!(*subscription.borrow(), 20);
+        let server = server();
+        let tracker = crate::device_list::tests::device(1);
+        let uuid = tracker.uuid;
+        let (commands, mut tracker_task) = mpsc::channel(4);
+        server.device_list.upsert(tracker, Some(commands));
+        for delay_ms in [10, 20] {
+            server
+                .set_shot_delay(Request::new(SetShotDelayRequest {
+                    device: Some(Device {
+                        uuid: uuid.to_vec(),
+                        ..Default::default()
+                    }),
+                    delay_ms,
+                }))
+                .await
+                .unwrap();
+        }
+        assert_eq!(server.shot_delay_or_default(uuid).await, 20);
+        assert!(tracker_task.try_recv().is_err(), "nothing can set 10 again");
     }
 
     #[tokio::test]
@@ -668,19 +611,30 @@ mod tests {
         assert_eq!(*demand.borrow(), [0; 6]);
     }
 
-    #[tokio::test]
-    async fn idle_list_subscription_releases_its_state_on_drop() {
-        let (changes, _) = broadcast::channel(1);
-        let (lifetime, mut released) = mpsc::unbounded_channel::<()>();
-        let stream = stream_replies(&changes, "test", move || {
-            let _ = &lifetime;
-        });
-        drop(stream);
+    #[test]
+    fn a_subscriber_gets_the_current_state_and_then_the_newest() {
+        use futures::FutureExt as _;
 
-        let result = tokio::time::timeout(std::time::Duration::from_secs(1), released.recv())
-            .await
-            .expect("idle subscription must release its snapshot state");
-        assert_eq!(result, None);
+        let state = watch::Sender::new(1);
+        let mut replies = reply_stream(state.subscribe(), |value| value * 10);
+        let mut next = || {
+            replies
+                .next()
+                .now_or_never()
+                .map(|reply| reply.transpose().unwrap())
+        };
+        state.send_replace(2);
+        assert_eq!(
+            next(),
+            Some(Some(20)),
+            "a change before the first reply counts"
+        );
+        assert_eq!(next(), None);
+        state.send_replace(3);
+        state.send_replace(4);
+        drop(state);
+        assert_eq!(next(), Some(Some(40)));
+        assert_eq!(next(), Some(None), "the hub is gone");
     }
 
     #[test]
@@ -690,14 +644,47 @@ mod tests {
         let server = server();
         let old = AccessoryInfo::with_defaults("old", AccessoryType::DryFireMag);
         let updated = AccessoryInfo::with_defaults("updated", AccessoryType::MantisX);
-        *server.lock_accessory_map() =
-            [([1; 6], (old.clone(), true)), ([2; 6], (old, false))].into();
+        server
+            .accessory_map
+            .send_replace([([1; 6], (old.clone(), true)), ([2; 6], (old, false))].into());
 
         server.merge_accessory_info([([1; 6], updated.clone())].into());
         assert_eq!(
-            server.accessory_map_snapshot(),
+            *server.accessory_map.borrow(),
             [([1; 6], (updated, false))].into()
         );
+    }
+
+    /// The accessory manager can see a connection come up while a change to the settings goes out.
+    #[tokio::test]
+    async fn subscribers_end_on_the_newest_accessory_map() {
+        use common::accessory::{AccessoryInfo, AccessoryType};
+        use futures::FutureExt as _;
+        use odyssey_hub_server_interface::SubscribeAccessoryMapRequest;
+        use odyssey_hub_server_interface::service_server::Service as _;
+
+        let server = server();
+        let info = AccessoryInfo::with_defaults("magazine", AccessoryType::DryFireMag);
+        let mut maps = server
+            .subscribe_accessory_map(tonic::Request::new(SubscribeAccessoryMapRequest {}))
+            .await
+            .unwrap()
+            .into_inner();
+        let mut sent = || -> Option<AccessoryMap> {
+            let reply = maps.next().now_or_never()?.unwrap().unwrap();
+            Some(reply.try_into().unwrap())
+        };
+        assert_eq!(sent(), Some(AccessoryMap::new()));
+
+        server.merge_accessory_info([([1; 6], info.clone())].into());
+        assert_eq!(sent(), Some([([1; 6], (info.clone(), false))].into()));
+
+        server.merge_accessory_info([([1; 6], info.clone())].into());
+        server.accessory_map.send_modify(|map| {
+            map.insert([1; 6], (info.clone(), true));
+        });
+        assert_eq!(sent(), Some([([1; 6], (info, true))].into()));
+        assert_eq!(sent(), None, "nothing older follows");
     }
 
     #[test]

@@ -48,6 +48,22 @@ fn main() {
     let icmsg_rx = &regions["ram"]["high_ram"]["icmsg_rx"];
     let icmsg_tx = &regions["ram"]["high_ram"]["icmsg_tx"];
 
+    let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    fs::write(
+        out.join("layout.rs"),
+        format!(
+            "const LOCKED_RAM_START: u32 = {:#x};\n\
+             const ICMSG_RX: core::ops::Range<u32> = {:#x}..{:#x};\n\
+             const ICMSG_TX: core::ops::Range<u32> = {:#x}..{:#x};\n",
+            locked_ram.origin(),
+            icmsg_rx.origin(),
+            icmsg_rx.end(),
+            icmsg_tx.origin(),
+            icmsg_tx.end(),
+        ),
+    )
+    .expect("write layout.rs");
+
     // Dual-bank: ACTIVE and DFU point at bank_a and bank_b. DFU is unused but
     // one page larger than ACTIVE to satisfy embassy-boot's size assertion.
     let active_len = bank_a.length();

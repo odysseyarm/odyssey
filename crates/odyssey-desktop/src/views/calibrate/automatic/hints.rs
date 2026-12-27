@@ -237,7 +237,14 @@ pub(crate) fn sides_words(sides: SideSet) -> String {
 pub(crate) fn retry_label(kind: FailureKind) -> &'static str {
     match kind {
         FailureKind::SizeInvalid | FailureKind::SizeShape => "Change the size",
-        _ => "Try again",
+        FailureKind::CameraOpen
+        | FailureKind::CameraLost
+        | FailureKind::ScreenDots
+        | FailureKind::ScreenDepth
+        | FailureKind::ScreenGeometry
+        | FailureKind::Markers
+        | FailureKind::EdgesCropped(_)
+        | FailureKind::Internal => "Try again",
     }
 }
 

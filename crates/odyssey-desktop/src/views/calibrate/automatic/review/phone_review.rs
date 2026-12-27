@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::{AnyElement, App, Div, Entity, IntoElement as _, ParentElement as _, Styled as _, div};
 
-use super::notices::{replaces_notice, save_error, undone_notice};
+use super::notices::save_notices;
 use super::result_overlay::{outline_color, result_overlay};
 use super::review_step::{saved_as_card, size_card};
 use crate::components::ui::{ButtonKind, button};
@@ -13,24 +13,19 @@ use crate::components::wizard::{Icon, Tone, status_banner};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::source_label;
 use crate::views::calibrate::automatic::quality::Verdict;
-use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::calibrate::automatic::ui::{act, details, fact, step_page};
-use crate::views::calibrate::automatic::wizard::{PhoneResult, Wizard};
+use crate::views::calibrate::automatic::wizard::{PhoneResult, Review, Wizard};
 
-/// Up to this expected error of the least certain marker, in meters, a calibration is good.
-/// The solver refuses anything above 4 mm.
-const GOOD_M: f64 = 0.003;
-
-pub(in crate::views::calibrate::automatic) fn phone_review(
+pub(super) fn phone_review(
     p: &Palette,
     wizard: &Entity<Wizard>,
+    review: &Review,
     result: &PhoneResult,
     details_open: &Entity<bool>,
     cx: &App,
 ) -> Div {
     let state = wizard.read(cx);
-    let good = result.accuracy.is_none_or(|a| a.error_m <= GOOD_M);
-    let screen = screen_label(state.screen_id());
+    let verdict = result.verdict();
     let saving = state.saving;
     let check = "Check that every numbered circle is on a marker. If one is on something else, cover that light and take the photos again, or choose the markers yourself on your phone.";
     let banner = if result.photo.is_none() {
@@ -41,7 +36,7 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
             "The code is right",
             "On your phone, check that every circle is on a marker before you save.",
         )
-    } else if good {
+    } else if verdict == Verdict::Good {
         status_banner(p, Tone::Good, Icon::Check, "Calibration looks good", check)
     } else {
         status_banner(
@@ -54,7 +49,6 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
             ),
         )
     };
-    let verdict = if good { Verdict::Good } else { Verdict::Fair };
     let mut content: Vec<AnyElement> = vec![banner.into_any_element()];
     content.extend(result.photo.as_ref().map(|photo| {
         result_overlay(
@@ -85,14 +79,7 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
             .child(saved_as_card(p, state))
             .into_any_element(),
     );
-    if let Some(undone) = state.undone {
-        content.push(undone_notice(p, undone).into_any_element());
-    } else if state.replaces() {
-        content.push(replaces_notice(p, &screen).into_any_element());
-    }
-    if let Some(error) = state.save_error.as_deref() {
-        content.push(save_error(p, error).into_any_element());
-    }
+    content.extend(save_notices(p, state, review, cx));
     if let Some(accuracy) = result.accuracy {
         let facts = vec![
             fact(
@@ -137,7 +124,7 @@ pub(in crate::views::calibrate::automatic) fn phone_review(
                 ButtonKind::Primary,
                 p,
             )
-            .disabled(saving)
+            .disabled(saving || !state.can_save())
             .on_click(act(wizard, Wizard::save))
             .into_any_element(),
         ],

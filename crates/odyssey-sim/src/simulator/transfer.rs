@@ -1,7 +1,7 @@
 //! Encoding of simulated device messages into `v1` transfers, directly or relayed by a dongle.
 
 use odyssey_protocol::List;
-use odyssey_protocol::v1::frame::{Message, Writer};
+use odyssey_protocol::v1::frame::{Message, Writer, pack_queued};
 use odyssey_protocol::v1::{
     Channel, DONGLE_TX, DongleToHost, MAX_RELAYED_TRANSFER, UNIT_USB_RX, UnitMsg,
 };
@@ -35,23 +35,37 @@ pub(crate) fn encode<M: Message>(message: &M, limit: usize) -> Result<Vec<u8>, S
     Ok(writer.finish().to_vec())
 }
 
-/// Wraps `message` as a unit transfer in a `Relay` and sends it to the host through the dongle's
-/// endpoint. Reports travel on the data channel, everything else on the control channel.
+/// Packs `reports` into transfers as the firmware does, in order and with as many in each as fit.
+pub(crate) fn pack(reports: Vec<UnitMsg>) -> Result<Vec<Vec<u8>>, SimError> {
+    let mut transfers = Vec::new();
+    let mut reports = reports.into_iter();
+    let mut held = None;
+    while let Some(first) = held.take().or_else(|| reports.next()) {
+        let mut buffer = [0; MAX_RELAYED_TRANSFER];
+        let (used, unsent) =
+            pack_queued(first, || reports.next(), &mut buffer, MAX_RELAYED_TRANSFER)
+                .map_err(|_unwritable| SimError::InvalidInput("report does not fit a transfer"))?;
+        transfers.push(buffer[..used].to_vec());
+        held = unsent;
+    }
+    Ok(transfers)
+}
+
+/// Wraps a unit's `transfer` on `channel` in a `Relay` and sends it to the host through the
+/// dongle's endpoint.
 pub(crate) fn relay(
     unit: Uuid,
-    message: &UnitMsg,
+    (channel, transfer): ToHost,
     mux: Option<&mpsc::Sender<ToHost>>,
 ) -> Result<(), SimError> {
     if mux.is_none() {
         return Ok(());
     }
-    let transfer = encode(message, MAX_RELAYED_TRANSFER)?;
     let mut bytes = List::default();
     bytes
         .0
         .extend_from_slice(&transfer)
         .map_err(|_overflow| SimError::InvalidInput("relayed transfer exceeds the dongle limit"))?;
-    let channel = unit_channel(message);
     let relayed = DongleToHost::Relay {
         unit,
         channel,

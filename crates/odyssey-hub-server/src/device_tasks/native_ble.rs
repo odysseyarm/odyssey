@@ -10,8 +10,8 @@ mod bluez {
     use std::time::Duration;
 
     use bluez_async::{
-        AdapterInfo, AddressType, BluetoothError, BluetoothEvent, BluetoothSession, DeviceEvent,
-        DeviceInfo, MacAddress,
+        AdapterId, AdapterInfo, AddressType, BluetoothError, BluetoothEvent, BluetoothSession,
+        DeviceEvent, DeviceInfo, MacAddress,
     };
     use futures::StreamExt as _;
     use tokio::sync::Mutex;
@@ -50,6 +50,21 @@ mod bluez {
         }
     }
 
+    /// The adapters that are on. Discovery would turn on the others, which isn't for the hub to do.
+    async fn adapters_in_use(session: &BluetoothSession) -> eros::Result<Vec<AdapterId>> {
+        let adapters = call(
+            "BlueZ adapter list",
+            BLUEZ_CALL_TIMEOUT,
+            session.get_adapters(),
+        )
+        .await?;
+        Ok(adapters
+            .into_iter()
+            .filter(|adapter| adapter.powered)
+            .map(|adapter| adapter.id)
+            .collect())
+    }
+
     /// Starts discovery, clearing a stale session when `BlueZ` answers `InProgress`.
     ///
     /// FIXME: `BlueZ` can stop scanning without telling anyone and then refuses every new
@@ -58,11 +73,11 @@ mod bluez {
     ///
     /// The wedge could not be reproduced on demand, so this recovery is untested.
     /// Stopping discovery may not clear it, and restarting the adapter might.
-    async fn start_discovery(session: &BluetoothSession) -> eros::Result<()> {
+    async fn start_discovery(session: &BluetoothSession, adapter: &AdapterId) -> eros::Result<()> {
         let first = call(
             "BlueZ discovery",
             BLUEZ_CALL_TIMEOUT,
-            session.start_discovery(),
+            session.start_discovery_on_adapter(adapter),
         )
         .await;
         match first {
@@ -71,13 +86,13 @@ mod bluez {
                 let _ = call(
                     "BlueZ stop discovery",
                     BLUEZ_CALL_TIMEOUT,
-                    session.stop_discovery(),
+                    session.stop_discovery_on_adapter(adapter),
                 )
                 .await;
                 call(
                     "BlueZ discovery",
                     BLUEZ_CALL_TIMEOUT,
-                    session.start_discovery(),
+                    session.start_discovery_on_adapter(adapter),
                 )
                 .await
             }
@@ -172,7 +187,11 @@ mod bluez {
             .await
             .map_err(|e| eros::error!("BlueZ events: {e}"))?;
         let mut events = pin!(events);
-        start_discovery(&session).await?;
+        let adapters = adapters_in_use(&session).await?;
+        eros::ensure!(!adapters.is_empty(), "Bluetooth is off");
+        for adapter in &adapters {
+            start_discovery(&session, adapter).await?;
+        }
         let known = call(
             "BlueZ device list",
             BLUEZ_CALL_TIMEOUT,
@@ -237,14 +256,15 @@ mod bluez {
     /// A `BlueZ` session that lists the units bonded to this host.
     pub(crate) struct BondedUnits {
         session: BluetoothSession,
-        discovering: bool,
+        /// The adapters that look for units. Turning one off ends its discovery.
+        discovering: Vec<AdapterId>,
     }
 
     impl BondedUnits {
         pub(crate) async fn connect() -> eros::Result<Self> {
             Ok(Self {
                 session: session().await?,
-                discovering: false,
+                discovering: Vec::new(),
             })
         }
 
@@ -258,13 +278,18 @@ mod bluez {
                 self.session.get_devices(),
             )
             .await?;
-            if !self.discovering
-                && devices
-                    .iter()
-                    .any(|device| device.paired && device.address_type == AddressType::Random)
+            if devices
+                .iter()
+                .any(|device| device.paired && device.address_type == AddressType::Random)
             {
-                start_discovery(&self.session).await?;
-                self.discovering = true;
+                let adapters = adapters_in_use(&self.session).await?;
+                self.discovering.retain(|id| adapters.contains(id));
+                for adapter in adapters {
+                    if !self.discovering.contains(&adapter) {
+                        start_discovery(&self.session, &adapter).await?;
+                        self.discovering.push(adapter);
+                    }
+                }
             }
             Ok(devices
                 .iter()

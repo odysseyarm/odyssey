@@ -4,19 +4,22 @@
 //! which saved screen calibration belongs to which display, as read from the hub's config files.
 //! The shell makes it a GPUI global through [`WorkspaceHandle`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, DisplayId, Entity, Global, Subscription, Task};
 use odyssey_autocalib::session::{Correction, Restored, corrections, restore, undo_restore};
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{MarkerPower, ScreenCalibration};
 use odyssey_hub_common::config::{self, MonitorKey, MonitorScreen};
+use odyssey_hub_server::lock_calibrations_blocking;
+use odyssey_hub_server_interface::ScreenGroupListReply;
 
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
-use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Alignment {
@@ -24,6 +27,46 @@ pub(crate) enum Alignment {
     NotVerified,
     Applied,
     Saved,
+}
+
+/// What the hub's config files say about the calibrated screens.
+#[derive(Default)]
+struct SavedCalibrations {
+    links: Vec<MonitorScreen>,
+    ids: Vec<u8>,
+    existing: [bool; SCREEN_COUNT],
+    high_power: HashSet<u8>,
+    picture_aspects: HashMap<u8, f64>,
+    corrections: HashMap<u8, Vec<Correction>>,
+    error: Option<String>,
+}
+
+impl SavedCalibrations {
+    /// Everything but the corrections, which are in files of their own.
+    fn new(links: Vec<MonitorScreen>, read: &config::ScreenCalibrationsResult) -> Self {
+        let mut saved = Self {
+            links,
+            ..Self::default()
+        };
+        for (id, calibration) in &read.calibrations {
+            saved.ids.push(*id);
+            saved.existing[usize::from(*id)] = true;
+            if calibration.marker_power == MarkerPower::High {
+                saved.high_power.insert(*id);
+            }
+            if let Some(aspect) = picture_aspect(calibration) {
+                saved.picture_aspects.insert(*id, aspect);
+            }
+        }
+        for (id, _, _) in &read.corrupted_screens {
+            saved.existing[usize::from(*id)] = true;
+            saved.error = Some(
+                "Couldn't read one of the saved screen calibrations. Calibrate the screen again."
+                    .to_owned(),
+            );
+        }
+        saved
+    }
 }
 
 /// The last link the user made on Setup, kept while it can be undone.
@@ -41,6 +84,9 @@ pub(crate) struct Workspace {
     /// The screen each attached display is linked to.
     pub(crate) calibrations: HashMap<DisplayId, u8>,
     pub(crate) saved_calibration_ids: Vec<u8>,
+    /// For each screen id, whether a new calibration would replace one. That includes a damaged
+    /// file, which `saved_calibration_ids` leaves out.
+    pub(crate) existing_screens: [bool; SCREEN_COUNT],
     /// The hub's automatic corrections per calibrated screen id, newest first.
     pub(crate) corrections: HashMap<u8, Vec<Correction>>,
     pub(crate) calibration_loading: bool,
@@ -52,10 +98,16 @@ pub(crate) struct Workspace {
     pub(crate) linked: Option<Linked>,
     /// The saved links between displays and screens.
     links: Vec<MonitorScreen>,
+    /// The screens that were calibrated with high-power markers.
+    high_power: HashSet<u8>,
     /// Width over height of the picture each screen was calibrated on.
     picture_aspects: HashMap<u8, f64>,
     calibration_task: Option<Task<()>>,
     alignments: HashMap<[u8; 6], Alignment>,
+    /// What the hub last said about the calibrated screens.
+    hub_screens: Option<Arc<ScreenGroupListReply>>,
+    /// The hub changed its calibrations while they were being read or changed here.
+    calibrations_outdated: bool,
     _hub: Subscription,
     _monitors: Subscription,
 }
@@ -77,6 +129,7 @@ impl Workspace {
                 this.selected_device = only_device;
                 cx.notify();
             }
+            this.follow_screens(cx);
         });
         let selected_device = match hub.read(cx).devices.as_slice() {
             [device] => Some(device.uuid),
@@ -89,6 +142,7 @@ impl Workspace {
             selected_device,
             calibrations: HashMap::new(),
             saved_calibration_ids: Vec::new(),
+            existing_screens: [false; SCREEN_COUNT],
             corrections: HashMap::new(),
             calibration_loading: true,
             calibration_error: None,
@@ -96,9 +150,12 @@ impl Workspace {
             restored: None,
             linked: None,
             links: Vec::new(),
+            high_power: HashSet::new(),
             picture_aspects: HashMap::new(),
             calibration_task: None,
             alignments: HashMap::new(),
+            hub_screens: None,
+            calibrations_outdated: false,
             _hub: subscription,
             _monitors: monitors_changed,
         };
@@ -125,6 +182,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The marker power a new calibration of screen `id` starts with. Recalibrating a screen keeps
+    /// its high power. Its low power isn't kept for a projector, because calibrations from before
+    /// the question was asked all say low.
+    pub(crate) fn suggested_power(&self, id: u8, projector: bool) -> MarkerPower {
+        MarkerPower::suggested(projector || self.high_power.contains(&id))
+    }
+
     /// The attached display linked to screen `id`, with its index in the display list.
     pub(crate) fn display_of_screen<'a>(
         &self,
@@ -142,11 +206,38 @@ impl Workspace {
         }
     }
 
+    /// Reads the calibrations again when the hub has others, because it saves automatic corrections
+    /// by itself.
+    fn follow_screens(&mut self, cx: &mut Context<Self>) {
+        let hub = cx.global::<HubHandle>().0.clone();
+        let Some(now) = hub.read(cx).screens.clone() else {
+            return;
+        };
+        let changed = self
+            .hub_screens
+            .as_ref()
+            .is_some_and(|before| before.screens != now.screens);
+        self.hub_screens = Some(now);
+        if !changed {
+            return;
+        }
+        if self.calibration_loading {
+            self.calibrations_outdated = true;
+        } else {
+            self.read_calibrations(cx);
+        }
+    }
+
     pub(crate) fn refresh_calibrations(&mut self, cx: &mut Context<Self>) {
-        self.calibration_loading = true;
-        self.calibration_error = None;
         // A calibration or restore since then would be lost if the earlier links came back.
         self.linked = None;
+        self.read_calibrations(cx);
+    }
+
+    fn read_calibrations(&mut self, cx: &mut Context<Self>) {
+        self.calibration_loading = true;
+        self.calibrations_outdated = false;
+        self.calibration_error = None;
         let load = runtime::spawn(async {
             let state = config::ui_state_async().await;
             let error = state.corruption_info().map(|(path, error)| {
@@ -156,54 +247,34 @@ impl Workspace {
                 )
             });
             let links = state.into_value().calibration_screens;
-            let saved = config::screen_calibrations_async().await;
-            let corrupt = !saved.corrupted_screens.is_empty();
-            let saved_calibration_ids: Vec<_> =
-                saved.calibrations.iter().map(|(id, _)| *id).collect();
-            let picture_aspects: HashMap<u8, f64> = saved
-                .calibrations
-                .iter()
-                .filter_map(|(id, calibration)| Some((*id, picture_aspect(calibration)?)))
-                .collect();
-            let (saved_calibration_ids, found) = tokio::task::spawn_blocking(move || {
-                let found = config::screens_dir().map_or_else(
-                    |_| HashMap::new(),
-                    |dir| {
-                        saved_calibration_ids
-                            .iter()
-                            .copied()
-                            .filter_map(|id| Some((id, corrections(&dir, id).ok()?)))
-                            .filter(|(_, list)| !list.is_empty())
-                            .collect()
-                    },
-                );
-                (saved_calibration_ids, found)
+            let read = config::screen_calibrations_async().await;
+            let mut saved = SavedCalibrations::new(links, &read);
+            saved.error = error.or(saved.error);
+            tokio::task::spawn_blocking(move || {
+                if let Ok(dir) = config::screens_dir() {
+                    saved.corrections = (0u8..)
+                        .zip(saved.existing)
+                        .filter(|(_, exists)| *exists)
+                        .filter_map(|(id, _)| Some((id, corrections(&dir, id).ok()?)))
+                        .filter(|(_, list)| !list.is_empty())
+                        .collect();
+                }
+                saved
             })
-            .await?;
-            let error = error.or_else(|| {
-                corrupt.then(|| {
-                    "Couldn't read one of the saved screen calibrations. Calibrate the screen again."
-                        .to_owned()
-                })
-            });
-            Ok::<_, tokio::task::JoinError>((
-                links,
-                saved_calibration_ids,
-                picture_aspects,
-                found,
-                error,
-            ))
+            .await
         });
         self.calibration_task = Some(cx.spawn(async move |this, cx| {
             let result = load.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(Ok((links, saved_calibration_ids, picture_aspects, found, error))) => {
-                        this.links = links;
-                        this.saved_calibration_ids = saved_calibration_ids;
-                        this.picture_aspects = picture_aspects;
-                        this.corrections = found;
-                        this.calibration_error = error;
+                    Ok(Ok(saved)) => {
+                        this.links = saved.links;
+                        this.saved_calibration_ids = saved.ids;
+                        this.existing_screens = saved.existing;
+                        this.high_power = saved.high_power;
+                        this.picture_aspects = saved.picture_aspects;
+                        this.corrections = saved.corrections;
+                        this.calibration_error = saved.error;
                         this.relink(cx);
                     }
                     Err(error) | Ok(Err(error)) => {
@@ -213,6 +284,9 @@ impl Workspace {
                     }
                 }
                 this.calibration_loading = false;
+                if this.calibrations_outdated {
+                    this.read_calibrations(cx);
+                }
                 cx.notify();
             });
         }));
@@ -360,6 +434,7 @@ impl Workspace {
         cx.notify();
         let done = runtime::spawn(async move {
             tokio::task::spawn_blocking(move || {
+                let _guard = lock_calibrations_blocking();
                 change(&config::screens_dir().map_err(std::io::Error::other)?)
             })
             .await

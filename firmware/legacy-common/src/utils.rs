@@ -6,16 +6,6 @@ use embassy_nrf::spim::{self, Spim};
 use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 
-macro_rules! static_byte_buffer {
-    ($size:expr) => {{
-        static BUFFER: static_cell::ConstStaticCell<[u8; $size]> =
-            static_cell::ConstStaticCell::new([0; $size]);
-        BUFFER.take()
-    }};
-}
-
-pub(crate) use static_byte_buffer;
-
 #[expect(
     clippy::too_many_arguments,
     reason = "Each peripheral and pin is a distinct typed resource"

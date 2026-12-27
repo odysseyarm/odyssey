@@ -9,6 +9,7 @@ use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_time::Timer;
 use legacy_common::fodtrigger::FodTrigger;
 use legacy_common::object_mode::{ObjectModeContext, object_mode};
+use legacy_common::platform::Platform as _;
 use legacy_common::{settings, usb};
 
 use crate::l2cap::VmL2capChannels;
@@ -40,8 +41,7 @@ impl interrupt::typelevel::Handler<<peripherals::TIMER1 as embassy_nrf::timer::I
     for TimerIrq
 {
     unsafe fn on_interrupt() {
-        embassy_nrf::pac::TIMER1.events_compare(1).write_value(0);
-        legacy_common::fodtrigger::FOD_TICK_SIG.signal(());
+        legacy_common::fodtrigger::on_interrupt(embassy_nrf::pac::TIMER1);
     }
 }
 
@@ -53,7 +53,7 @@ pub async fn run(spawner: Spawner) -> ! {
     let board = split_board!(p);
     let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
     let (usb_dev, usb_snd, usb_rcv, usb_signal) = usb::usb_device(
-        0x520F,
+        VmPlatform::PRODUCT as u16,
         utils::device_id(),
         utils::FIRMWARE_VERSION,
         odyssey_version::cargo_semver!(),
@@ -138,9 +138,7 @@ pub async fn run(spawner: Spawner) -> ! {
     )
     .await
     .unwrap();
-    settings_ref.general.imu_config.report_hz =
-        imu::round_report_hz(settings_ref.general.imu_config.report_hz);
-    let (imu, imu_int) = imu::init::<_, _, _, _, _, _, _, 2048, 256>(
+    let (imu, imu_int) = imu::init(
         p.SPI2,
         Irqs,
         board.bmi270.sck,
@@ -148,7 +146,6 @@ pub async fn run(spawner: Spawner) -> ! {
         board.bmi270.miso,
         board.bmi270.cs,
         board.bmi270.irq,
-        settings_ref.general.imu_config.report_hz,
     )
     .await
     .unwrap();
@@ -179,7 +176,7 @@ pub async fn run(spawner: Spawner) -> ! {
         battery_soc: &BATTERY_SOC,
         battery_charging: &BATTERY_CHARGING,
     };
-    let handoff = match object_mode(0x520F, ctx).await {
+    let handoff = match object_mode(ctx).await {
         Ok(handoff) => handoff,
         Err(error) => {
             defmt::error!(

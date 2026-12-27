@@ -145,7 +145,12 @@ impl DeviceState {
                     self.unsaved = true;
                 }
                 self.error = Some(failure.message);
-                self.retry = Some(operation);
+                if operation == Operation::Undo {
+                    // The hub has nothing left to put back, so another try would fail too.
+                    self.replaced = None;
+                } else {
+                    self.retry = Some(operation);
+                }
             }
         }
     }
@@ -298,6 +303,25 @@ mod tests {
             assert_eq!((state.alignment, state.unsaved), (start, unsaved));
             assert!(!state.can_undo());
         }
+    }
+
+    #[test]
+    fn an_undo_that_failed_is_not_offered_again() {
+        let mut state = DeviceState::new(Alignment::Saved);
+        state.begin(Operation::Clear);
+        state.finish(Operation::Clear, Ok(()));
+        state.begin(Operation::Undo);
+        state.finish(
+            Operation::Undo,
+            Err(Failure {
+                message: "Nothing to put back".into(),
+                unknown: false,
+            }),
+        );
+        assert!(!state.can_undo());
+        assert_eq!(state.retry, None);
+        assert!(state.error.is_some());
+        assert!(state.unsaved, "the zero is still removed");
     }
 
     #[test]

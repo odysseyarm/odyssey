@@ -7,8 +7,12 @@ use std::time::Duration;
 use dfu_core::DfuProtocol;
 use dfu_core::asynchronous::{DfuAsync, DfuAsyncIo};
 use dfu_core::functional_descriptor::FunctionalDescriptor;
-use futures::io::AsyncRead;
+use firmware_image::{Component, dfu_header};
+use futures::io::{AsyncRead, AsyncReadExt as _, Cursor};
 use nusb::transfer::TransferError;
+use sha2::{Digest as _, Sha256};
+
+use super::DfuError;
 
 const CLASS_INTERFACE_OUT: u8 = 0x21;
 const DFU_DNLOAD: u8 = 1;
@@ -32,19 +36,42 @@ pub(super) async fn open_dfu(
     .map_err(std::io::Error::other)?
 }
 
-// `DfuAsync` holds a non-`Sync` progress callback, so borrowing it across an await is not `Send`.
-pub(super) async fn detach(dfu: &dfu_nusb::DfuNusb) -> Result<(), dfu_nusb::Error> {
-    dfu.write_control(CLASS_INTERFACE_OUT, DFU_DETACH, 1000, &[])
+/// What came of asking an application to restart in its bootloader.
+pub(super) enum Detach {
+    Acknowledged,
+    /// The transfer broke off the way it also does when a device restarts at once. Only the
+    /// bootloader turning up shows that it did.
+    Interrupted(dfu_nusb::Error),
+}
+
+/// Asks the application that serves `interface` to restart in its bootloader.
+pub(super) async fn detach(
+    device: nusb::Device,
+    interface: nusb::Interface,
+) -> Result<Detach, dfu_nusb::Error> {
+    // The alt setting does not matter for detach.
+    let dfu = open_dfu(device, interface, 0).await?;
+    let will_detach = dfu.functional_descriptor().will_detach;
+    // `DfuAsync` holds a non-`Sync` progress callback, so borrowing it across an await is not
+    // `Send`.
+    match dfu
+        .write_control(CLASS_INTERFACE_OUT, DFU_DETACH, 1000, &[])
         .await
-        .map(drop)
-}
-
-pub(super) fn will_detach(dfu: &dfu_nusb::DfuNusb) -> bool {
-    dfu.functional_descriptor().will_detach
-}
-
-pub(super) async fn host_reset(dfu: dfu_nusb::DfuNusb) -> Result<(), dfu_nusb::Error> {
-    dfu.usb_reset().await
+    {
+        Ok(_) => {
+            if !will_detach {
+                // Host-reset devices acknowledge DETACH before the USB reset starts DFU.
+                let _ = dfu.usb_reset().await;
+            }
+            Ok(Detach::Acknowledged)
+        }
+        Err(
+            error @ dfu_nusb::Error::Transfer(
+                TransferError::Stall | TransferError::Fault | TransferError::Disconnected,
+            ),
+        ) if will_detach => Ok(Detach::Interrupted(error)),
+        Err(error) => Err(error),
+    }
 }
 
 /// A DFU interface with no unfinished download. [`download`] needs one, because a device refuses
@@ -60,7 +87,7 @@ pub(super) async fn open(
 ) -> Result<ReadyDfu<dfu_nusb::DfuNusb>, dfu_nusb::Error> {
     let dfu = open_dfu(device, interface.clone(), alt).await?;
     if clear_unfinished_download(&dfu).await? {
-        // Stage2 resets the target to the application on both ABORT and CLRSTATUS.
+        // Older bootloaders go back to the application on both ABORT and CLRSTATUS.
         interface.set_alt_setting(alt).await?;
     }
     Ok(ReadyDfu(dfu))
@@ -150,7 +177,7 @@ where
 // Reader progress reaches 100% before the final data block is acknowledged, so it cannot
 // mark the end of the download. Only after the zero-length DNLOAD is acknowledged does a
 // transfer error count as the device resetting during manifestation.
-pub(super) async fn download<IO, R>(
+async fn download<IO, R>(
     ReadyDfu(io): ReadyDfu<IO>,
     reader: R,
     length: u32,
@@ -190,13 +217,93 @@ where
     Ok(())
 }
 
+/// Reader that logs download progress every 10% and reports each read to `callback`.
+struct ProgressReader<R, F> {
+    inner: R,
+    total_size: usize,
+    bytes_read: usize,
+    last_logged_percent: usize,
+    callback: F,
+}
+
+impl<R, F> ProgressReader<R, F> {
+    fn new(inner: R, total_size: usize, callback: F) -> Self {
+        Self {
+            inner,
+            total_size,
+            bytes_read: 0,
+            last_logged_percent: 0,
+            callback,
+        }
+    }
+}
+
+impl<R: AsyncRead + Unpin, F: FnMut(usize, usize) + Unpin> AsyncRead for ProgressReader<R, F> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let inner = std::pin::Pin::new(&mut self.inner);
+        match inner.poll_read(cx, buf) {
+            std::task::Poll::Ready(Ok(n)) => {
+                self.bytes_read += n;
+                let percent = (self.bytes_read * 100)
+                    .checked_div(self.total_size)
+                    .unwrap_or(100);
+
+                let bytes_read = self.bytes_read;
+                let total_size = self.total_size;
+
+                if percent >= self.last_logged_percent + 10 || percent == 100 {
+                    tracing::info!(
+                        "DFU progress: {}/{} bytes ({}%)",
+                        bytes_read,
+                        total_size,
+                        percent
+                    );
+                    self.last_logged_percent = (percent / 10) * 10;
+                }
+
+                (self.callback)(bytes_read, total_size);
+
+                std::task::Poll::Ready(Ok(n))
+            }
+            other => other,
+        }
+    }
+}
+
+/// Writes `image`, behind an integrity header for `component` if the bootloader expects one.
+///
+/// `progress` gets the written and total bytes of the image, without the header.
+pub(super) async fn download_image<IO>(
+    dfu: ReadyDfu<IO>,
+    component: Option<Component>,
+    image: &[u8],
+    progress: impl FnMut(usize, usize) + Unpin,
+) -> Result<(), DfuError>
+where
+    IO: DfuAsyncIo<Read = usize, Write = usize, Reset = (), Error = dfu_nusb::Error> + Send + Sync,
+    IO::MemoryLayout: Send + Sync,
+{
+    let too_large = |_overflow| DfuError::DfuImageTooLarge;
+    let size = u32::try_from(image.len()).map_err(too_large)?;
+    let header = component.map_or_default(|component| {
+        dfu_header(component, size, &Sha256::digest(image).into()).to_vec()
+    });
+    let length = u32::try_from(header.len() + image.len()).map_err(too_large)?;
+    let image = ProgressReader::new(Cursor::new(image), image.len(), progress);
+    download(dfu, Cursor::new(header).chain(image), length).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use dfu_core::State;
     use dfu_core::memory_layout::MemoryLayout;
-    use futures::io::{AsyncReadExt as _, Cursor};
 
     use super::*;
 
@@ -502,34 +609,35 @@ mod tests {
             .expect("host-reset DFU download");
         assert!(device.reset_seen.load(Ordering::Relaxed));
     }
+
     #[tokio::test]
-    async fn chained_unsigned_header_and_image_reach_dfu_as_complete_payload() {
+    async fn an_image_arrives_whole_with_the_header_the_bootloader_expects() {
         let image = b"image bytes cross several DFU blocks";
-        let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(image).into();
-        let header = firmware_image::dfu_header(
-            firmware_image::Component::Lite1App,
+        let header = dfu_header(
+            Component::Lite1App,
             image.len() as u32,
-            &digest,
+            &Sha256::digest(image).into(),
         );
-        let expected = header
-            .iter()
-            .copied()
-            .chain(image.iter().copied())
-            .collect::<Vec<_>>();
-        let device = Device::expecting(expected.clone());
-        let reader = Cursor::new(header).chain(Cursor::new(image));
-
-        download(ReadyDfu(&device), reader, expected.len() as u32)
+        for (component, header) in [(Some(Component::Lite1App), &header[..]), (None, &[])] {
+            let expected = [header, image].concat();
+            let device = Device::expecting(expected.clone());
+            let mut progress = Vec::new();
+            download_image(ReadyDfu(&device), component, image, |written, total| {
+                progress.push((written, total));
+            })
             .await
-            .expect("unsigned DFU payload transfer");
+            .expect("DFU payload transfer");
 
-        assert_eq!(
-            *device.payload_offset.lock().expect("test device lock"),
-            expected.len()
-        );
-        assert!(
-            *device.manifest_started.lock().expect("test device lock"),
-            "complete image and header must precede manifestation"
-        );
+            assert_eq!(
+                *device.payload_offset.lock().expect("test device lock"),
+                expected.len()
+            );
+            assert!(
+                *device.manifest_started.lock().expect("test device lock"),
+                "complete image and header must precede manifestation"
+            );
+            assert!(progress.is_sorted(), "{progress:?}");
+            assert_eq!(progress.last(), Some(&(image.len(), image.len())));
+        }
     }
 }

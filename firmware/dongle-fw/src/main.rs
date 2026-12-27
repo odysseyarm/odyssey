@@ -26,6 +26,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use cortex_m_rt::{ExceptionFrame, exception};
 use defmt::{info, unwrap, warn};
+use dongle_link::advertisement::{is_pairing_tracker, local_name};
 use embassy_executor::Spawner;
 use embassy_nrf::peripherals::RNG as NRF_RNG;
 #[cfg(dongle_stage)]
@@ -43,6 +44,10 @@ pub static HOST_RESPONSES: HostResponseChannel = Channel::new();
 
 // Set while the host wants a DevicesChanged on every connect and disconnect.
 pub static DEVICE_LIST_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
+
+// Raised when a tracker connects or disconnects. The host then gets the list as it is when it is
+// sent, so a full queue can't lose a change.
+pub static DEVICE_LIST_CHANGED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 use embassy_usb::driver::{EndpointDisabledError, EndpointError, EndpointIn, EndpointOut};
 use nrf_sdc::{self as sdc, mpsl};
 use odyssey_protocol::v1::frame::Writer;
@@ -56,21 +61,12 @@ type Pool = DefaultPacketPool;
 
 use crate::ble::{ACTIVE_CONNECTIONS, ActiveConnections, BleManager, DevicePacketChannel};
 use crate::host::Host;
-use crate::storage::{BondData, Settings};
+use crate::storage::{BondData, DeviceNameEntry, Settings};
 
-// Commands for the task that owns the host's bond database, which is preloaded
-// at boot. ClearBonds sends PurgeBonds here and waits on HOST_MGMT_DONE before
-// replying, so the host never keeps an LTK the dongle has forgotten.
-enum HostMgmtCmd {
-    PurgeBonds,
-    AddBond(BondData),
-    RemoveBond(ble::central::Uuid),
-}
+/// The Bluetooth host stack, which holds a copy of the stored bonds.
+type HostStack = &'static trouble_host::Stack<'static, Controller, Pool>;
 
-static HOST_MGMT_CH: Channel<ThreadModeRawMutex, HostMgmtCmd, 2> = Channel::new();
-static HOST_MGMT_DONE: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
-static HOST_MGMT_ADD_RESULT: SyncSignal<ThreadModeRawMutex, Result<(), ()>> = SyncSignal::new();
-static BONDS_CLEARED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
+static BONDS_CLEARED: SyncSignal<ThreadModeRawMutex, Result<(), ()>> = SyncSignal::new();
 static MPSL_STARTED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 static BLE_STARTED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 struct HostEventHandler;
@@ -91,11 +87,11 @@ impl trouble_host::prelude::EventHandler for HostEventHandler {
 fn advertisement(kind: AddrKind, addr: BdAddr, data: &[u8]) {
     ble::accessories::advertisement(trouble_host::Address { kind, addr }, data);
     let addr = addr.into_inner();
-    if pairing::is_searching() && ble::central::adv_matches(data) {
+    if pairing::is_searching() && is_pairing_tracker(data) {
         ble::central::report_scan_address(addr);
     }
     // After the match above, which makes room for a new tracker's name.
-    let name = ble::central::extract_local_name(data);
+    let name = local_name(data);
     if !name.is_empty() {
         ble::central::update_device_name(addr, name);
     }
@@ -209,10 +205,14 @@ async fn main(mut spawner: Spawner) {
         p.PPI_CH17, p.PPI_CH18, p.PPI_CH20, p.PPI_CH21, p.PPI_CH22, p.PPI_CH23, p.PPI_CH24,
         p.PPI_CH25, p.PPI_CH26, p.PPI_CH27, p.PPI_CH28, p.PPI_CH29,
     );
-    // nrf-sdc 0.4 needs about 61.9 KB for six central links with this buffer configuration,
-    // measured off target. 76,800 bytes leaves about 15 KB of headroom. A buffer larger than
-    // required only logs a warning.
-    const SDC_MEMORY_SIZE: usize = 76_800;
+    // Exactly what the controller requires for the configuration below, as
+    // `Builder::required_memory` returns it. A smaller buffer keeps the dongle from starting.
+    const SDC_MEMORY_SIZE: usize = 52_208;
+    // Transmit power in dBm, the same as the trackers' so that the link reaches equally far both ways.
+    // The nRF52840 can do 8, but more only helps the direction that carries little data.
+    const TX_POWER: i8 = 3;
+    // Packets that each link can hold in each direction.
+    const LINK_BUFFERS: u8 = 18;
     static SDC_MEM: StaticCell<sdc::Mem<SDC_MEMORY_SIZE>> = StaticCell::new();
     let sdc_mem = SDC_MEM.init(sdc::Mem::new());
 
@@ -226,22 +226,25 @@ async fn main(mut spawner: Spawner) {
         .support_scan()
         .support_ext_scan()
         .support_central()
+        .support_dle_central()
         .support_ext_central()
         .support_phy_update_central()
         .support_le_2m_phy()
+        .default_tx_power(TX_POWER)
+        .unwrap()
         .central_count(odyssey_protocol::accessory::TOTAL_CAPACITY as u8)
         .unwrap()
         .buffer_cfg(
             DefaultPacketPool::MTU as u16,
             DefaultPacketPool::MTU as u16,
-            (odyssey_protocol::accessory::TOTAL_CAPACITY * 3) as u8,
-            (odyssey_protocol::accessory::TOTAL_CAPACITY * 3) as u8,
+            LINK_BUFFERS,
+            LINK_BUFFERS,
         )
         .unwrap()
         .build(sdc_p, rng, mpsl, &mut *sdc_mem)
         .unwrap();
 
-    // Six tracker CoCs plus headroom for all six links' ATT/signalling channels.
+    // Two tracker CoCs plus headroom for all four links' ATT/signalling channels.
     usb::publish_startup("Initializing Bluetooth host");
     static RESOURCES: StaticCell<
         trouble_host::HostResources<Pool, { odyssey_protocol::accessory::TOTAL_CAPACITY }, 24>,
@@ -252,7 +255,7 @@ async fn main(mut spawner: Spawner) {
     ble_crypto::init(seed);
     let address =
         trouble_host::Address::random(odyssey_protocol::control::ble_address(usb::device_serial()));
-    let stack: &'static trouble_host::Stack<'static, Controller, Pool> = STACK_CELL.init(
+    let stack: HostStack = STACK_CELL.init(
         trouble_host::new(sdc, resources)
             .set_random_address(address)
             .build(),
@@ -274,15 +277,10 @@ async fn main(mut spawner: Spawner) {
 
     let active_connections = ACTIVE_CONNECTIONS.init(ActiveConnections::new());
 
-    // Preloaded bonds let reconnects encrypt without re-pairing. ClearBonds
-    // purges them from the host through HOST_MGMT_CH so no stale LTK survives.
+    // Preloaded bonds let reconnects encrypt without re-pairing.
     {
-        let bonds = settings.get_all_bonds().await;
-        for opt in bonds.slots.iter() {
-            if let Some(bd) = opt {
-                let info = marker_link::bond_information(bd);
-                let _ = stack.add_bond_information(info);
-            }
+        if let Some(bond) = settings.tracker().await {
+            let _ = stack.add_bond_information(marker_link::bond_information(&bond));
         }
     }
     for bond in settings.get_accessory_bonds().await.slots.iter().flatten() {
@@ -302,8 +300,6 @@ async fn main(mut spawner: Spawner) {
     spawner.spawn(unwrap!(host_ctrl_task(control)));
     info!("Spawning host_tx_task");
     spawner.spawn(unwrap!(host_tx_task(tx)));
-    info!("Spawning host_mgmt_task");
-    spawner.spawn(unwrap!(host_mgmt_task(stack, settings)));
 
     static DEVICE_PACKETS: StaticCell<DevicePacketChannel> = StaticCell::new();
     let device_packets = DEVICE_PACKETS.init(DevicePacketChannel::new());
@@ -312,6 +308,7 @@ async fn main(mut spawner: Spawner) {
     let device_queues = DEVICE_QUEUES.init(ble::central::DeviceQueues::new());
 
     let host = Host {
+        stack,
         settings,
         active_connections,
         device_queues,
@@ -319,8 +316,11 @@ async fn main(mut spawner: Spawner) {
     spawner.spawn(unwrap!(usb_rx_task(ep_out, host)));
     // Both TX tasks share the bulk IN endpoint `ep_in` through EP_MUTEX. It carries host
     // responses and relayed control packets. Relayed data packets go on `ep_data`.
-    let ep_mutex = EP_MUTEX.init(embassy_sync::mutex::Mutex::new(Some(ep_in)));
-    spawner.spawn(unwrap!(host_responses_tx_task(ep_mutex)));
+    let ep_mutex = EP_MUTEX.init(SharedEndpoint::new(ep_in));
+    spawner.spawn(unwrap!(host_responses_tx_task(
+        ep_mutex,
+        active_connections
+    )));
     spawner.spawn(unwrap!(device_packets_tx_task(
         ep_mutex,
         ep_data,
@@ -349,7 +349,7 @@ async fn main(mut spawner: Spawner) {
         stack
     )));
 
-    spawner.spawn(unwrap!(bond_storage_task(settings)));
+    spawner.spawn(unwrap!(bond_storage_task(stack, settings)));
     #[cfg(dongle_stage)]
     spawner.spawn(unwrap!(boot_confirmation_task(
         flash,
@@ -360,7 +360,7 @@ async fn main(mut spawner: Spawner) {
 }
 
 #[embassy_executor::task]
-async fn bond_storage_task(settings: &'static Settings) -> ! {
+async fn bond_storage_task(stack: HostStack, settings: &'static Settings) -> ! {
     use ble::security::{BOND_COMMANDS, BondCommand};
 
     loop {
@@ -369,13 +369,12 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
             BondCommand::Clear => {
                 // Without bonds the central starts no new task. Stop the running ones, so none
                 // can store another bond, before dropping what they had queued.
-                settings.bonds_clear().await;
+                let tracker = settings.clear_tracker().await;
                 ble::task_slots::stop_all().await;
                 while BOND_COMMANDS.try_receive().is_ok() {}
-                HOST_MGMT_CH.send(HostMgmtCmd::PurgeBonds).await;
-                HOST_MGMT_DONE.wait().await;
-                settings.clear_device_names().await;
-                BONDS_CLEARED.signal(());
+                ble::security::forget_trackers(stack, settings).await;
+                let name = settings.set_tracker_name(None).await;
+                BONDS_CLEARED.signal(tracker.and(name));
                 continue;
             }
         };
@@ -385,11 +384,11 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
         if !paired && !known {
             // The pairing was cancelled or ran out of time just before the tracker was done.
             info!("Dropping the bond of {:02x}, pairing is over", tracker);
-            forget_tracker(tracker).await;
+            forget_tracker(stack, tracker);
             continue;
         }
         let result = match bond {
-            Some(bond) => store_bond(settings, bond, known).await,
+            Some(bond) => store_bond(stack, settings, bond).await,
             None => Ok(()),
         };
         if paired {
@@ -404,28 +403,42 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
             )
             .await;
             if failed && !known {
-                forget_tracker(tracker).await;
+                forget_tracker(stack, tracker);
             }
         }
     }
 }
 
-/// Stores `bond` and the name its tracker advertises. A failed write leaves no new bond behind.
-async fn store_bond(settings: &Settings, bond: BondData, known: bool) -> Result<(), PairingError> {
-    if settings.add_bond(bond).await.is_err() {
-        defmt::error!("No free slot for the bond of {:02x}", bond.bd_addr);
-        return Err(PairingError::BondsFull);
+/// Stores `bond` and the name its tracker advertises. After a failed write, the tracker that was
+/// paired before stays.
+async fn store_bond(
+    stack: HostStack,
+    settings: &Settings,
+    bond: BondData,
+) -> Result<(), PairingError> {
+    if store_tracker(stack, settings, bond).await.is_err() {
+        defmt::error!("Failed to commit the bond of {:02x}", bond.bd_addr);
+        return Err(PairingError::Cancelled);
     }
     let name = tracker_name(settings, &bond.bd_addr).await;
     if !name.is_empty() {
-        settings.set_device_name(bond.bd_addr, &name).await;
-    }
-    if storage::commit_settings().await.is_err() {
-        defmt::error!("Failed to commit the bond of {:02x}", bond.bd_addr);
-        if !known {
-            let _ = settings.remove_bond(&bond.bd_addr).await;
+        let entry = DeviceNameEntry::new(bond.bd_addr, &name);
+        if settings.set_tracker_name(Some(entry)).await.is_err() {
+            warn!("Failed to store the name of {:02x}", bond.bd_addr);
         }
-        return Err(PairingError::Cancelled);
+    }
+    Ok(())
+}
+
+/// Stores `bond` in place of the one before it, whose tracker the dongle forgets.
+async fn store_tracker(stack: HostStack, settings: &Settings, bond: BondData) -> Result<(), ()> {
+    let before = settings.store_tracker(bond).await?;
+    if let Some(before) = before.filter(|before| before.bd_addr != bond.bd_addr) {
+        info!(
+            "{:02x} takes the place of {:02x}",
+            bond.bd_addr, before.bd_addr
+        );
+        forget_tracker(stack, before.bd_addr);
     }
     Ok(())
 }
@@ -436,12 +449,12 @@ async fn tracker_name(settings: &Settings, tracker: &[u8; 6]) -> heapless::Strin
     if !advertised.is_empty() {
         return advertised;
     }
-    settings.get_device_name(tracker).await
+    settings.tracker_name(tracker).await
 }
 
 /// Makes the host stack forget a tracker that has no stored bond, and the central drop its link.
-async fn forget_tracker(tracker: ble::central::Uuid) {
-    HOST_MGMT_CH.send(HostMgmtCmd::RemoveBond(tracker)).await;
+fn forget_tracker(stack: HostStack, tracker: ble::central::Uuid) {
+    let _ = marker_link::forget(stack, BdAddr::new(tracker));
     ble::central::RESTART_CENTRAL.signal(());
 }
 
@@ -565,44 +578,6 @@ async fn host_ctrl_task(
 }
 
 #[embassy_executor::task]
-async fn host_mgmt_task(
-    stack: &'static trouble_host::Stack<'static, Controller, Pool>,
-    settings: &'static Settings,
-) -> ! {
-    defmt::info!("host_mgmt_task: starting");
-    loop {
-        match HOST_MGMT_CH.receive().await {
-            HostMgmtCmd::PurgeBonds => {
-                // Include bonds paired just before cancellation, even if their
-                // persistence notification was still queued or was cancelled.
-                let mut purged = 0_u32;
-                while let Some(identity) =
-                    stack.with_bond_information(|bonds| bonds.first().map(|bond| bond.identity))
-                {
-                    if stack.remove_bond_information(identity).is_err() {
-                        break;
-                    }
-                    purged += 1;
-                }
-                defmt::info!("host_mgmt: purged {} bond(s) from host DB", purged);
-                for bond in settings.get_accessory_bonds().await.slots.iter().flatten() {
-                    let _ = stack.add_bond_information(marker_link::bond_information(bond));
-                }
-                HOST_MGMT_DONE.signal(());
-            }
-            HostMgmtCmd::AddBond(bd) => {
-                let info = marker_link::bond_information(&bd);
-                let result = stack.add_bond_information(info).map_err(|_| ());
-                HOST_MGMT_ADD_RESULT.signal(result);
-            }
-            HostMgmtCmd::RemoveBond(tracker) => {
-                ble::security::forget(stack, BdAddr::new(tracker));
-            }
-        }
-    }
-}
-
-#[embassy_executor::task]
 async fn host_tx_task(mut tx: trouble_host::prelude::TxRunner<'static, Controller, Pool>) -> ! {
     defmt::info!("host_tx_task: starting");
     loop {
@@ -645,11 +620,7 @@ async fn usb_rx_task(
 ) {
     loop {
         info!("USB RX task: waiting for USB configuration");
-        let mut cfg = usb::usb_config_receiver();
-        if cfg.try_get().unwrap_or(false) {
-        } else {
-            cfg.changed_and(|&v| v).await;
-        }
+        usb::usb_config_receiver().get_and(|&active| active).await;
 
         let mut read_buf = [0u8; DONGLE_RX];
 
@@ -670,46 +641,47 @@ async fn usb_rx_task(
     }
 }
 
-// The bulk IN endpoint, shared by both USB TX tasks.
-static EP_MUTEX: StaticCell<
-    embassy_sync::mutex::Mutex<
-        ThreadModeRawMutex,
-        Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
-    >,
-> = StaticCell::new();
+/// The bulk IN endpoint, shared by both USB TX tasks.
+type SharedEndpoint = embassy_sync::mutex::Mutex<
+    ThreadModeRawMutex,
+    embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>,
+>;
+static EP_MUTEX: StaticCell<SharedEndpoint> = StaticCell::new();
 
 // Sends HOST_RESPONSES (responses, device list changes, accessory messages) on the IN endpoint.
 #[embassy_executor::task]
 async fn host_responses_tx_task(
-    ep_mutex: &'static embassy_sync::mutex::Mutex<
-        ThreadModeRawMutex,
-        Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
-    >,
+    ep_mutex: &'static SharedEndpoint,
+    active_connections: &'static ActiveConnections,
 ) {
     let mut write_buf = [0u8; DONGLE_TX];
 
     loop {
         let mut cfg = usb::usb_config_receiver();
-        if cfg.try_get().unwrap_or(false) {
-        } else {
-            cfg.changed_and(|&v| v).await;
-        }
+        cfg.get_and(|&active| active).await;
         info!("USB TX host task: configured");
 
         loop {
-            let generation = ble::accessories::EPOCH.load(Ordering::Acquire);
+            let generation = usb::generation();
             // Bounded wait so a deconfigure is noticed while idle.
             let response = match embassy_time::with_timeout(
                 embassy_time::Duration::from_millis(250),
-                embassy_futures::select::select(
-                    ble::accessories::TX_RESET.wait(),
+                embassy_futures::select::select3(
+                    usb::TX_RESET.wait(),
                     HOST_RESPONSES.receive(),
+                    DEVICE_LIST_CHANGED.wait(),
                 ),
             )
             .await
             {
-                Ok(embassy_futures::select::Either::First(())) => break,
-                Ok(embassy_futures::select::Either::Second(msg)) => msg,
+                Ok(embassy_futures::select::Either3::First(())) => break,
+                Ok(embassy_futures::select::Either3::Second(msg)) => msg,
+                Ok(embassy_futures::select::Either3::Third(())) => {
+                    if !DEVICE_LIST_SUBSCRIBED.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    DongleToHost::DevicesChanged(active_connections.get_all().await.into())
+                }
                 Err(_) => {
                     if let Some(v) = cfg.try_get() {
                         if !v {
@@ -729,10 +701,8 @@ async fn host_responses_tx_task(
             }
             let data = writer.finish();
 
-            // Hold the lock across the write. The other task then waits for the
-            // endpoint instead of finding None and dropping its message.
-            let mut ep_guard = match embassy_futures::select::select(
-                ble::accessories::TX_RESET.wait(),
+            let mut endpoint = match embassy_futures::select::select(
+                usb::TX_RESET.wait(),
                 ep_mutex.lock(),
             )
             .await
@@ -740,22 +710,17 @@ async fn host_responses_tx_task(
                 embassy_futures::select::Either::First(()) => break,
                 embassy_futures::select::Either::Second(guard) => guard,
             };
-            if ble::accessories::EPOCH.load(Ordering::Acquire) != generation {
+            if usb::generation() != generation {
                 continue;
             }
-            if let Some(endpoint) = &mut *ep_guard {
-                let result = EndpointIn::write_transfer(endpoint, data, true).await;
-                drop(ep_guard);
-                if let Err(e) = result {
-                    warn!(
-                        "USB TX: error sending host response: {:?}",
-                        defmt::Debug2Format(&e)
-                    );
-                    break;
-                }
-            } else {
-                drop(ep_guard);
-                warn!("USB TX host: endpoint not initialized");
+            let result = EndpointIn::write_transfer(&mut *endpoint, data, true).await;
+            drop(endpoint);
+            if let Err(e) = result {
+                warn!(
+                    "USB TX: error sending host response: {:?}",
+                    defmt::Debug2Format(&e)
+                );
+                break;
             }
         }
         warn!("USB TX host task: deconfigured");
@@ -764,17 +729,12 @@ async fn host_responses_tx_task(
 
 #[embassy_executor::task]
 async fn device_packets_tx_task(
-    ep_mutex: &'static embassy_sync::mutex::Mutex<
-        ThreadModeRawMutex,
-        Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
-    >,
+    ep_mutex: &'static SharedEndpoint,
     mut ep_data: nrf_usb::Endpoint<'static, nrf_usb::In>,
     packets: &'static DevicePacketChannel,
 ) {
     let control = relay_loop(&packets.control, async |data| {
-        let mut guard = ep_mutex.lock().await;
-        let endpoint = guard.as_mut().ok_or(EndpointDisabledError)?;
-        EndpointIn::write_transfer(endpoint, data, true).await
+        EndpointIn::write_transfer(&mut *ep_mutex.lock().await, data, true).await
     });
     let reports = relay_loop(&packets.data, async |data| {
         EndpointIn::write_transfer(&mut ep_data, data, true).await

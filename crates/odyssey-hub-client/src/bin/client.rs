@@ -11,7 +11,7 @@ use odyssey_hub_client::client;
 /// # Panics
 /// Panics if Tokio runtime initialization fails.
 pub async fn main() -> eros::Result<()> {
-    let _ = tracing_subscriber::fmt();
+    tracing_subscriber::fmt().init();
     let client = client::Client::connect().await?;
     let device_list = client.get_device_list().await?;
     println!("{device_list:?}");

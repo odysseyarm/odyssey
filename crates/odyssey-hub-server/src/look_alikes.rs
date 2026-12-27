@@ -6,13 +6,13 @@
 //! the screen. The size of a screen doesn't help: a larger one farther away gives the same picture.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
 
 use nalgebra::{Matrix3, Point2, Rotation3, UnitVector3, Vector3};
 use odyssey_autocalib::placement::tracker_order;
 use odyssey_common::ScreenCalibration;
 use odyssey_cv::foveated::identify_markers_from_screen_calibration;
 use odyssey_hub_common::config::{CalibratedScreens, ScreenGroups};
+use parking_lot::Mutex;
 
 use crate::screen_watch::Calibrations;
 
@@ -85,9 +85,7 @@ pub(crate) fn look_alikes(groups: &ScreenGroups, calibrations: &Calibrations) ->
     if pairs.is_empty() {
         return Vec::new();
     }
-    let mut last = LAST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut last = LAST.lock();
     if let Some((known, screens, answer)) = &*last
         && *known == pairs
         && screens == calibrations
@@ -129,16 +127,11 @@ fn look_alike(a: &Screen, b: &Screen) -> bool {
     static KNOWN: Mutex<VecDeque<([Layout; 2], bool)>> = Mutex::new(VecDeque::new());
 
     let key = [Layout::of(a), Layout::of(b)];
-    let known = || {
-        KNOWN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    if let Some((_, alike)) = known().iter().find(|(other, _)| *other == key) {
+    if let Some((_, alike)) = KNOWN.lock().iter().find(|(other, _)| *other == key) {
         return *alike;
     }
     let alike = key[0] == key[1] || can_mistake(a, b) || can_mistake(b, a);
-    let mut known = known();
+    let mut known = KNOWN.lock();
     if known.len() == REMEMBERED {
         known.pop_front();
     }
@@ -244,8 +237,10 @@ fn find_move(screen: &Screen, others: &[&Screen]) -> Option<(MarkerMove, Screen)
 
 /// Which markers can slide where: along the nearest edge of the picture, in both directions.
 fn slides(screen: &Screen) -> Option<Vec<(usize, nalgebra::Vector2<f64>)>> {
-    let [top_left, top_right, bottom_left, _] = screen.bounds()?.map(nalgebra::OPoint::cast::<f64>);
-    let (across, down) = (top_right - top_left, bottom_left - top_left);
+    let corners = screen.bounds()?;
+    let top_left = corners.top_left.cast::<f64>();
+    let across = corners.top_right.cast() - top_left;
+    let down = corners.bottom_left.cast() - top_left;
     let (width, height) = (across.norm(), down.norm());
     let mut slides = Vec::new();
     for (marker, point) in screen.object_points.iter().enumerate() {
@@ -276,7 +271,7 @@ fn moved(screen: &Screen, marker: usize, by: nalgebra::Vector2<f64>, width: f64)
     let [low, high] = [f64::min, f64::max].map(|pick| {
         let start = screen
             .bounds()
-            .map(|corners| corners.map(nalgebra::OPoint::cast::<f64>));
+            .map(|corners| corners.points().map(nalgebra::OPoint::cast::<f64>));
         let corners = start.into_iter().flatten();
         corners
             .chain(markers)

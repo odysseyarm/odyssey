@@ -5,7 +5,7 @@ use crate::rules::Score;
 
 const HEARTS: u32 = 5;
 /// Seconds in which the mark of a lost heart fades.
-const WOUND: f32 = 0.6;
+pub(super) const WOUND: f32 = 0.6;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Group {
@@ -65,15 +65,6 @@ impl Group {
 
     /// Counts a shot. One without points is a miss.
     pub(super) fn count(&mut self, by: Shooter, points: u32) {
-        let score = Score::of(&mut self.scores, by);
-        score.shots += 1;
-        if points > 0 {
-            score.points += points;
-            score.hits += 1;
-            score.streak += 1;
-            score.best_streak = score.best_streak.max(score.streak);
-        } else {
-            score.streak = 0;
-        }
+        Score::of(&mut self.scores, by).count(points);
     }
 }

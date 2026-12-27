@@ -89,10 +89,22 @@ pub(crate) fn radio_error_summary<'a>(
     } else {
         "Odyssey couldn't use this computer's Bluetooth. Turn Bluetooth off, then turn it back on."
     };
+    with_detail(advice, error).into()
+}
+
+/// What to do about an accessory that didn't connect, although its radio works.
+pub(super) fn connect_error_summary(error: &str) -> String {
+    with_detail(
+        "Make sure the accessory is turned on and within range. Odyssey keeps trying to connect.",
+        error,
+    )
+}
+
+fn with_detail(advice: &str, error: &str) -> String {
     let first = error.lines().next().unwrap_or_default();
     match first.char_indices().nth(120) {
-        Some((end, _)) => format!("{advice} ({}…)", &first[..end]).into(),
-        None => format!("{advice} ({first})").into(),
+        Some((end, _)) => format!("{advice} ({}…)", &first[..end]),
+        None => format!("{advice} ({first})"),
     }
 }
 

@@ -15,26 +15,26 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use btleplug::api::{Characteristic, Peripheral as _, ValueNotification, WriteType};
-use btleplug::platform::{Adapter, Peripheral};
+use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, ValueNotification, WriteType};
+use btleplug::platform::Peripheral;
 use futures::{Stream, StreamExt as _};
 use odyssey_hub_common::accessory::{
-    AccessoryInfo, AccessoryRadio, AccessoryType, DiscoveredAccessory,
+    AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryType, DiscoveredAccessory,
 };
-use odyssey_protocol::accessory::{Capabilities, Command, Event, Profile, Reply};
+use odyssey_protocol::accessory::{self, Capabilities, Command, Event, Profile, Reply};
 use odyssey_protocol::marker_control::{self, Mode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::rpc::HELLO_KEY;
 use odyssey_protocol::v1::{
-    Channel, DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MarkerOtaExchange, Request,
-    Response, UnitMsg,
+    Channel, DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MarkerOtaExchange, MarkerOtaReply,
+    Request, Response, UnitMsg,
 };
 use odyssey_protocol::{FirmwareVersion, List, ota};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{RadioEvent, io, native};
+use super::{RadioEvent, io, native, timed};
 use crate::dongle_list::{DongleList, DongleRequestError};
 
 const CONNECT_ATTEMPTS: usize = 4;
@@ -46,12 +46,29 @@ const SILENCE: Duration = Duration::from_secs(2);
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(28);
 /// Timeout for a single marker OTA operation.
 const OTA_IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a shot sensor's link on the host's own Bluetooth is checked.
+const LINK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// How long an accessory stays listed after a radio last heard it. Longer than the 45 s a dongle
+/// can go without scanning while it tries devices that are off.
+pub(super) const NEARBY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Which radio an accessory session talks through.
 #[derive(Clone)]
 pub(super) enum RadioBackend {
-    Native(Adapter),
+    Native(native::NativeRadio),
     Dongle(DongleList, String),
+}
+
+/// What a [`Link`] is opened for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinkPurpose {
+    /// Shots from a sensor, or control of a marker board.
+    Use,
+    /// Pairs a marker board first.
+    Enroll,
+    /// Firmware updates and the version of a marker board. Works with a board that has another
+    /// protocol version, and never pairs.
+    Update,
 }
 
 /// A connection to one accessory over a [`RadioBackend`].
@@ -63,6 +80,8 @@ pub(super) enum Link {
         notifications:
             Option<std::sync::Mutex<Pin<Box<dyn Stream<Item = ValueNotification> + Send>>>>,
         marker_hello: Option<MarkerHello>,
+        /// The board takes demand on this link, so it has to be told to stop before the end.
+        demand_open: bool,
     },
     Dongle {
         list: DongleList,
@@ -73,6 +92,8 @@ pub(super) enum Link {
         ota_frame: usize,
         /// Firmware identity the dongle relayed with the last OTA reply.
         firmware_version: FirmwareVersion,
+        /// The board takes demand on this link, so it has to be told to stop before the end.
+        demand_open: bool,
     },
 }
 
@@ -132,6 +153,7 @@ impl RadioBackend {
                                 characteristic: None,
                                 notifications: None,
                                 marker_hello: None,
+                                demand_open: false,
                             });
                         }
                         nearby.changed().await.map_err(|e| e.to_string())?;
@@ -148,6 +170,7 @@ impl RadioBackend {
                 events: list.subscribe_accessory_events(id).await?,
                 ota_frame: marker_control::MAX_OTA_WRITE,
                 firmware_version: FirmwareVersion::Unknown,
+                demand_open: false,
             }),
         }
     }
@@ -182,36 +205,25 @@ impl Link {
     pub(super) async fn connect(
         &mut self,
         info: &AccessoryInfo,
-        enroll: bool,
+        purpose: LinkPurpose,
     ) -> Result<(), String> {
-        self.connect_inner(info, enroll, false).await
-    }
-
-    pub(super) async fn connect_for_update(&mut self, info: &AccessoryInfo) -> Result<(), String> {
-        self.connect_inner(info, false, true).await
-    }
-
-    async fn connect_inner(
-        &mut self,
-        info: &AccessoryInfo,
-        enroll: bool,
-        update_only: bool,
-    ) -> Result<(), String> {
+        let enroll = purpose == LinkPurpose::Enroll;
         match self {
             Self::Native {
                 peripheral,
                 characteristic,
                 notifications,
                 marker_hello,
+                demand_open,
             } => {
                 *marker_hello = None;
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if enroll && info.ty == AccessoryType::MarkerControlBoard {
                     native::forget_bond(peripheral).await?;
                 }
                 // Dropping a pending BlueZ Connect leaves it running. Retry completed
                 // failures (e.g. HCI 0x3E), not an in-flight connection.
-                tokio::time::timeout(Duration::from_secs(30), async {
+                timed(Duration::from_secs(30), "Bluetooth connect", async {
                     let mut connected = peripheral.connect().await;
                     for _ in 1..CONNECT_ATTEMPTS {
                         let Err(error) = &connected else { break };
@@ -220,13 +232,15 @@ impl Link {
                     }
                     connected.map_err(|error| error.to_string())
                 })
-                .await
-                .map_err(|_elapsed| "Bluetooth connect timed out".to_string())??;
+                .await?;
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if enroll && info.ty == AccessoryType::MarkerControlBoard {
-                    tokio::time::timeout(ENROLL_TIMEOUT, native::pair(peripheral))
-                        .await
-                        .map_err(|_elapsed| "Bluetooth pairing timed out".to_string())??;
+                    timed(
+                        ENROLL_TIMEOUT,
+                        "Bluetooth pairing",
+                        native::pair(peripheral),
+                    )
+                    .await?;
                 }
                 io(peripheral.discover_services()).await?;
                 let uuid = Uuid::from_bytes(profile(info.ty).characteristic_uuid());
@@ -237,9 +251,7 @@ impl Link {
                     .ok_or_else(|| format!("Accessory characteristic {uuid} unavailable"))?;
                 if info.ty == AccessoryType::MarkerControlBoard {
                     if found.service_uuid != Uuid::from_bytes(marker_control::SERVICE_UUID)
-                        || !found
-                            .properties
-                            .contains(btleplug::api::CharPropFlags::WRITE)
+                        || !found.properties.contains(CharPropFlags::WRITE)
                     {
                         return Err(
                             "Marker demand characteristic does not support acknowledged writes"
@@ -251,23 +263,11 @@ impl Link {
                     } else {
                         Duration::from_secs(1)
                     };
-                    let hello_uuid = Uuid::from_bytes(marker_control::HELLO_UUID);
-                    let hello_characteristic = peripheral
-                        .characteristics()
-                        .into_iter()
-                        .find(|c| {
-                            c.uuid == hello_uuid
-                                && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
-                        })
-                        .ok_or_else(|| {
-                            format!("Marker Hello characteristic {hello_uuid} unavailable")
-                        })?;
+                    let hello_characteristic =
+                        marker_characteristic(peripheral, marker_control::HELLO_UUID, "Hello")?;
                     if !hello_characteristic
                         .properties
-                        .contains(btleplug::api::CharPropFlags::WRITE)
-                        || !hello_characteristic
-                            .properties
-                            .contains(btleplug::api::CharPropFlags::READ)
+                        .contains(CharPropFlags::READ | CharPropFlags::WRITE)
                     {
                         return Err(
                             "Marker Hello characteristic must support read and acknowledged write"
@@ -277,19 +277,18 @@ impl Link {
                     let hello =
                         negotiate_marker(peripheral, &hello_characteristic, timeout).await?;
                     let hello = marker_hello.insert(hello);
-                    check_marker_protocol(hello, update_only)?;
-                    if update_only {
+                    check_marker_protocol(hello, purpose)?;
+                    if purpose == LinkPurpose::Update {
                         return Ok(());
                     }
-                    let accepted = tokio::time::timeout(
+                    timed(
                         timeout,
+                        "Marker secure access",
                         peripheral.write(&found, &[0], WriteType::WithResponse),
                     )
-                    .await
-                    .map_err(|_elapsed| "Marker secure access timed out".to_string())?
-                    .map_err(|e| e.to_string());
+                    .await?;
                     *characteristic = Some(found);
-                    accepted?;
+                    *demand_open = true;
                 } else {
                     io(peripheral.subscribe(&found)).await?;
                     *notifications =
@@ -299,7 +298,12 @@ impl Link {
                 Ok(())
             }
             Self::Dongle {
-                list, id, address, ..
+                list,
+                id,
+                address,
+                events,
+                demand_open,
+                ..
             } => {
                 let connect = Command::Connect {
                     address: *address,
@@ -320,8 +324,10 @@ impl Link {
                         other => break other.map_err(|error| error.to_string())?,
                     }
                 }
-                if info.ty == AccessoryType::MarkerControlBoard && !update_only {
-                    done(
+                if info.ty != AccessoryType::MarkerControlBoard {
+                    io(link_opened(events, *address)).await?;
+                } else if purpose != LinkPurpose::Update {
+                    request_done(
                         list,
                         id,
                         Command::MarkerDemand {
@@ -329,45 +335,85 @@ impl Link {
                             active: false,
                         },
                     )
-                    .await?;
+                    .await
+                    .map_err(|error| match error {
+                        // The dongle offers a board with another protocol version updates only.
+                        DongleRequestError::Usb(odyssey_usb::Error::Accessory(
+                            accessory::Error::Unsupported,
+                        )) => MARKER_MISMATCH_ADVICE.to_string(),
+                        error => error.to_string(),
+                    })?;
+                    *demand_open = true;
                 }
                 Ok(())
             }
         }
     }
 
+    /// Makes sure that the dongle has a place for the pairing with this marker board. A full one
+    /// drops the oldest pairing that no accessory in `saved` uses, such as that of a board that
+    /// was forgotten or has moved to another radio.
+    pub(super) async fn make_room(&self, saved: &AccessoryInfoMap) -> Result<(), String> {
+        let Self::Dongle {
+            list, id, address, ..
+        } = self
+        else {
+            return Ok(());
+        };
+        let paired = list
+            .accessory_bonds(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(paired) = paired
+            .filter(|paired| paired.len() >= accessory::BOND_CAPACITY && !paired.contains(address))
+        else {
+            return Ok(());
+        };
+        let radio = AccessoryRadio::Dongle { id: id.clone() };
+        let unused = paired
+            .into_iter()
+            .find(|board| saved.get(board).is_none_or(|info| info.radio != radio))
+            .ok_or_else(|| {
+                format!(
+                    "This dongle already has {} marker boards. Forget one of them, or use another dongle.",
+                    accessory::BOND_CAPACITY
+                )
+            })?;
+        tracing::info!(
+            ?unused,
+            "Dropping an unused marker board from the full dongle"
+        );
+        list.remove_accessory_bond(id, unused)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub(super) async fn marker_window(&self) -> Result<MarkerWindow, String> {
         match self {
             Self::Native { peripheral, .. } => {
-                let uuid = Uuid::from_bytes(marker_control::OTA_UUID);
-                let characteristic = peripheral
-                    .characteristics()
-                    .into_iter()
-                    .find(|c| {
-                        c.uuid == uuid
-                            && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
-                    })
-                    .ok_or_else(|| format!("Marker OTA characteristic {uuid} unavailable"))?;
-                if !characteristic.properties.contains(
-                    btleplug::api::CharPropFlags::WRITE_WITHOUT_RESPONSE
-                        | btleplug::api::CharPropFlags::NOTIFY,
-                ) {
+                let characteristic =
+                    marker_characteristic(peripheral, marker_control::OTA_UUID, "OTA")?;
+                if !characteristic
+                    .properties
+                    .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE | CharPropFlags::NOTIFY)
+                {
                     return Err(
                         "Marker OTA characteristic lacks write-without-response/notify support"
                             .into(),
                     );
                 }
-                tokio::time::timeout(OTA_IO_TIMEOUT, peripheral.subscribe(&characteristic))
-                    .await
-                    .map_err(|_elapsed| {
-                        "Marker OTA notification subscription timed out".to_string()
-                    })?
-                    .map_err(|error| error.to_string())?;
-                let notifications =
-                    tokio::time::timeout(OTA_IO_TIMEOUT, peripheral.notifications())
-                        .await
-                        .map_err(|_elapsed| "Marker OTA notification stream timed out".to_string())?
-                        .map_err(|error| error.to_string())?;
+                timed(
+                    OTA_IO_TIMEOUT,
+                    "Marker OTA notification subscription",
+                    peripheral.subscribe(&characteristic),
+                )
+                .await?;
+                let notifications = timed(
+                    OTA_IO_TIMEOUT,
+                    "Marker OTA notification stream",
+                    peripheral.notifications(),
+                )
+                .await?;
                 Ok(MarkerWindow::Native {
                     peripheral: peripheral.clone(),
                     characteristic,
@@ -394,33 +440,28 @@ impl Link {
         }
         match self {
             Self::Native { peripheral, .. } => {
-                let uuid = Uuid::from_bytes(marker_control::OTA_UUID);
-                let characteristic = peripheral
-                    .characteristics()
-                    .into_iter()
-                    .find(|c| {
-                        c.uuid == uuid
-                            && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
-                    })
-                    .ok_or_else(|| format!("Marker OTA characteristic {uuid} unavailable"))?;
-                if !characteristic.properties.contains(
-                    btleplug::api::CharPropFlags::READ | btleplug::api::CharPropFlags::WRITE,
-                ) {
+                let characteristic =
+                    marker_characteristic(peripheral, marker_control::OTA_UUID, "OTA")?;
+                if !characteristic
+                    .properties
+                    .contains(CharPropFlags::READ | CharPropFlags::WRITE)
+                {
                     return Err(
                         "Marker OTA characteristic lacks acknowledged read/write support".into(),
                     );
                 }
-                tokio::time::timeout(
+                timed(
                     OTA_IO_TIMEOUT,
+                    "Marker OTA write",
                     peripheral.write(&characteristic, frame, WriteType::WithResponse),
                 )
-                .await
-                .map_err(|_elapsed| "Marker OTA write timed out".to_string())?
-                .map_err(|error| error.to_string())?;
-                let status = tokio::time::timeout(OTA_IO_TIMEOUT, peripheral.read(&characteristic))
-                    .await
-                    .map_err(|_elapsed| "Marker OTA status read timed out".to_string())?
-                    .map_err(|error| error.to_string())?;
+                .await?;
+                let status = timed(
+                    OTA_IO_TIMEOUT,
+                    "Marker OTA status read",
+                    peripheral.read(&characteristic),
+                )
+                .await?;
                 status.try_into().map_err(|_length_error| {
                     "Marker OTA returned status with invalid length".to_string()
                 })
@@ -433,19 +474,7 @@ impl Link {
                 firmware_version,
                 ..
             } => {
-                let mut data = List::default();
-                data.0
-                    .extend_from_slice(frame)
-                    .map_err(|_capacity| "Marker OTA frame exceeds transport capacity")?;
-                let reply = list
-                    .marker_ota_exchange(
-                        id,
-                        MarkerOtaExchange {
-                            address: *address,
-                            frame: data,
-                        },
-                    )
-                    .await?;
+                let reply = dongle_ota_exchange(list, id, *address, frame).await?;
                 *ota_frame = clamp_ota_frame(reply.max_frame);
                 *firmware_version = reply.firmware_version;
                 reply
@@ -509,13 +538,12 @@ impl Link {
                 let characteristic = characteristic
                     .as_ref()
                     .ok_or("Marker characteristic unavailable")?;
-                tokio::time::timeout(
+                timed(
                     Duration::from_secs(1),
+                    "Marker demand write",
                     peripheral.write(characteristic, &[u8::from(active)], WriteType::WithResponse),
                 )
                 .await
-                .map_err(|_elapsed| "Marker demand write timed out".to_string())?
-                .map_err(|e| e.to_string())
             }
             Self::Dongle {
                 list, id, address, ..
@@ -536,22 +564,14 @@ impl Link {
     pub(super) async fn marker_mode(&self, mode: Mode) -> Result<(), String> {
         match self {
             Self::Native { peripheral, .. } => {
-                let uuid = Uuid::from_bytes(marker_control::MODE_UUID);
-                let characteristic = peripheral
-                    .characteristics()
-                    .into_iter()
-                    .find(|c| {
-                        c.uuid == uuid
-                            && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
-                    })
-                    .ok_or("Marker mode characteristic unavailable")?;
-                tokio::time::timeout(
+                let characteristic =
+                    marker_characteristic(peripheral, marker_control::MODE_UUID, "mode")?;
+                timed(
                     Duration::from_secs(3),
+                    "Marker mode write",
                     peripheral.write(&characteristic, &[mode as u8], WriteType::WithResponse),
                 )
                 .await
-                .map_err(|_elapsed| "Marker mode write timed out".to_string())?
-                .map_err(|e| e.to_string())
             }
             Self::Dongle {
                 list, id, address, ..
@@ -572,6 +592,7 @@ impl Link {
     pub(super) async fn notification(&mut self, ty: AccessoryType) -> Result<Vec<u8>, String> {
         match self {
             Self::Native {
+                peripheral,
                 notifications,
                 characteristic,
                 ..
@@ -581,15 +602,21 @@ impl Link {
                     .ok_or("Accessory notifications unavailable")?
                     .get_mut()
                     .map_err(|e| e.to_string())?;
-                loop {
-                    let notification =
-                        stream.next().await.ok_or("Accessory notifications ended")?;
-                    if characteristic
-                        .as_ref()
-                        .is_some_and(|c| c.uuid == notification.uuid)
-                    {
-                        return Ok(notification.value);
+                let received = async {
+                    loop {
+                        let notification =
+                            stream.next().await.ok_or("Accessory notifications ended")?;
+                        if characteristic
+                            .as_ref()
+                            .is_some_and(|c| c.uuid == notification.uuid)
+                        {
+                            return Ok(notification.value);
+                        }
                     }
+                };
+                tokio::select! {
+                    received = received => received,
+                    error = link_lost(|| io(peripheral.is_connected())) => Err(error),
                 }
             }
             Self::Dongle {
@@ -616,8 +643,10 @@ impl Link {
         }
     }
 
-    pub(super) async fn disconnect(&self, marker: bool) -> Result<(), String> {
-        let off = if marker {
+    /// Closes the link, after telling a marker board that takes demand on it to stop.
+    pub(super) async fn disconnect(&mut self) -> Result<(), String> {
+        let (Self::Native { demand_open, .. } | Self::Dongle { demand_open, .. }) = self;
+        let off = if std::mem::take(demand_open) {
             self.marker_demand(false).await
         } else {
             Ok(())
@@ -639,32 +668,19 @@ impl MarkerWindow {
                 peripheral,
                 characteristic,
                 ..
-            } => tokio::time::timeout(
-                OTA_IO_TIMEOUT,
-                peripheral.write(characteristic, frame, WriteType::WithoutResponse),
-            )
-            .await
-            .map_err(|_elapsed| "Marker OTA window write timed out".to_string())?
-            .map_err(|error| error.to_string()),
+            } => {
+                timed(
+                    OTA_IO_TIMEOUT,
+                    "Marker OTA window write",
+                    peripheral.write(characteristic, frame, WriteType::WithoutResponse),
+                )
+                .await
+            }
             Self::Dongle {
                 list, id, address, ..
             } => {
-                let mut data = List::default();
-                data.0
-                    .extend_from_slice(frame)
-                    .map_err(|_capacity| "Marker OTA frame exceeds transport capacity")?;
-                let reply = tokio::time::timeout(
-                    OTA_IO_TIMEOUT,
-                    list.marker_ota_exchange(
-                        id,
-                        MarkerOtaExchange {
-                            address: *address,
-                            frame: data,
-                        },
-                    ),
-                )
-                .await
-                .map_err(|_elapsed| "Marker OTA window write timed out".to_string())??;
+                let exchange = dongle_ota_exchange(list, id, *address, frame);
+                let reply = timed(OTA_IO_TIMEOUT, "Marker OTA window write", exchange).await?;
                 if reply.status.is_some() {
                     return Err("Marker OTA data write returned unexpected status".into());
                 }
@@ -680,7 +696,7 @@ impl MarkerWindow {
                 notifications,
                 ..
             } => {
-                let notification = tokio::time::timeout(OTA_IO_TIMEOUT, async {
+                let notification = timed(OTA_IO_TIMEOUT, "Marker OTA notification", async {
                     loop {
                         let notification = notifications
                             .next()
@@ -691,8 +707,7 @@ impl MarkerWindow {
                         }
                     }
                 })
-                .await
-                .map_err(|_elapsed| "Marker OTA notification timed out".to_string())??;
+                .await?;
                 notification.value.try_into().map_err(|_length_error| {
                     "Marker OTA returned status with invalid length".to_string()
                 })
@@ -700,22 +715,79 @@ impl MarkerWindow {
             Self::Dongle {
                 list, id, address, ..
             } => {
-                let reply = tokio::time::timeout(
-                    OTA_IO_TIMEOUT,
-                    list.marker_ota_exchange(
-                        id,
-                        MarkerOtaExchange {
-                            address: *address,
-                            frame: List::default(),
-                        },
-                    ),
-                )
-                .await
-                .map_err(|_elapsed| "Marker OTA window status timed out".to_string())??;
+                let exchange = dongle_ota_exchange(list, id, *address, &[]);
+                let reply = timed(OTA_IO_TIMEOUT, "Marker OTA window status", exchange).await?;
                 reply
                     .status
                     .ok_or_else(|| "Marker OTA status reply unavailable".to_string())
             }
+        }
+    }
+}
+
+/// Finds a characteristic of the marker service. `name` says in the error which one is missing.
+fn marker_characteristic(
+    peripheral: &Peripheral,
+    uuid: [u8; 16],
+    name: &str,
+) -> Result<Characteristic, String> {
+    let uuid = Uuid::from_bytes(uuid);
+    let service = Uuid::from_bytes(marker_control::SERVICE_UUID);
+    peripheral
+        .characteristics()
+        .into_iter()
+        .find(|c| c.uuid == uuid && c.service_uuid == service)
+        .ok_or_else(|| format!("Marker {name} characteristic {uuid} unavailable"))
+}
+
+/// Has the dongle pass an OTA frame to the board at `address`. An empty one only asks for the
+/// next status.
+async fn dongle_ota_exchange(
+    list: &DongleList,
+    id: &str,
+    address: [u8; 6],
+    frame: &[u8],
+) -> Result<MarkerOtaReply, String> {
+    let mut data = List::default();
+    data.0
+        .extend_from_slice(frame)
+        .map_err(|_capacity| "Marker OTA frame exceeds transport capacity")?;
+    let request = MarkerOtaExchange {
+        address,
+        frame: data,
+    };
+    list.marker_ota_exchange(id, request).await
+}
+
+/// Waits until the dongle reports that the link to `address` has opened. A failed connect attempt
+/// leaves its own `Error` and `Disconnected` events in the queue, and these are not about the link
+/// that opened after it.
+async fn link_opened(
+    events: &mut broadcast::Receiver<Event>,
+    address: [u8; 6],
+) -> Result<(), broadcast::error::RecvError> {
+    loop {
+        match events.recv().await {
+            Ok(Event::Connected { address: peer, .. }) if peer == address => return Ok(()),
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(closed) => return Err(closed),
+        }
+    }
+}
+
+/// Resolves once `connected` says that the link is gone. The btleplug notification stream stays
+/// open after a disconnect, so the stream alone never tells.
+async fn link_lost<F: Future<Output = Result<bool, String>>>(
+    mut connected: impl FnMut() -> F,
+) -> String {
+    let mut check = tokio::time::interval(LINK_CHECK_INTERVAL);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        check.tick().await;
+        match connected().await {
+            Ok(true) => {}
+            Ok(false) => return "Accessory disconnected".into(),
+            Err(error) => return error,
         }
     }
 }
@@ -733,17 +805,18 @@ async fn negotiate_marker(
             body: Request::Hello(HostHello::CURRENT),
         })
         .map_err(|error| error.to_string())?;
-    tokio::time::timeout(
+    timed(
         timeout,
+        "Marker Hello write",
         peripheral.write(characteristic, writer.finish(), WriteType::WithResponse),
     )
-    .await
-    .map_err(|_elapsed| "Marker Hello write timed out".to_string())?
-    .map_err(|error| error.to_string())?;
-    let response = tokio::time::timeout(timeout, peripheral.read(characteristic))
-        .await
-        .map_err(|_elapsed| "Marker Hello read timed out".to_string())?
-        .map_err(|error| error.to_string())?;
+    .await?;
+    let response = timed(
+        timeout,
+        "Marker Hello read",
+        peripheral.read(characteristic),
+    )
+    .await?;
     parse_marker_hello(&response)
 }
 
@@ -785,6 +858,8 @@ fn parse_marker_hello(response: &[u8]) -> Result<MarkerHello, String> {
     })
 }
 
+const MARKER_MISMATCH_ADVICE: &str = "The marker board's firmware doesn't work with this version of Odyssey. Update Odyssey and the marker board.";
+
 fn marker_update_advice(hello: &MarkerHello) -> Option<&'static str> {
     match hello.compatibility {
         Ordering::Less => Some(
@@ -795,8 +870,8 @@ fn marker_update_advice(hello: &MarkerHello) -> Option<&'static str> {
     }
 }
 
-fn check_marker_protocol(hello: &MarkerHello, update_only: bool) -> Result<(), String> {
-    if update_only {
+fn check_marker_protocol(hello: &MarkerHello, purpose: LinkPurpose) -> Result<(), String> {
+    if purpose == LinkPurpose::Update {
         if !hello.ota_supported {
             return Err("Marker firmware has no supported OTA revision".into());
         }
@@ -836,26 +911,30 @@ pub(super) async fn discover_dongle(
         let mut notifications = list.subscribe_accessory_events(&id).await?;
         publish_capabilities(&list, &id, &radio, &events).await?;
         done(&list, &id, Command::Scan { enabled: true }).await?;
-        let mut nearby = HashMap::new();
+        let mut nearby = Nearby::default();
         let mut pairing_windows = PairingWindows::default();
         let mut poll = tokio::time::interval(Duration::from_secs(1));
         loop {
-            tokio::select! {
-                _ = poll.tick() => { publish_capabilities(&list, &id, &radio, &events).await?; }
-                event = notifications.recv() => match event.map_err(|e| e.to_string())? {
-                    Event::Discovered { address, profile, name } => {
-                        cache_discovery(&mut nearby, address, profile, &name.0);
-                        events.send(RadioEvent::Discovery { radio: radio.clone(), nearby: nearby.values().cloned().collect() }).await.map_err(|e| e.to_string())?;
-                    }
-                    Event::PairingWindow { address, seconds_remaining } => {
-                        if let Some(expires_at_ms) = pairing_windows.update(address, seconds_remaining, unix_time_ms()) {
-                            let accessory = cache_discovery(&mut nearby, address, Profile::MarkerControlBoard, b"");
-                            accessory.pairing_window_expires_at_ms = Some(expires_at_ms);
-                            events.send(RadioEvent::Discovery { radio: radio.clone(), nearby: nearby.values().cloned().collect() }).await.map_err(|e| e.to_string())?;
-                        }
-                    }
-                    _ => {}
+            let changed = tokio::select! {
+                _ = poll.tick() => {
+                    publish_capabilities(&list, &id, &radio, &events).await?;
+                    nearby.forget_unheard()
                 }
+                event = notifications.recv() => match event {
+                    Ok(event) => nearby.hear(event, &mut pairing_windows),
+                    // Every advertisement is an event, so a missed one is soon repeated.
+                    Err(broadcast::error::RecvError::Lagged(_)) => false,
+                    Err(closed) => return Err(closed.to_string()),
+                }
+            };
+            if changed {
+                events
+                    .send(RadioEvent::Discovery {
+                        radio: radio.clone(),
+                        nearby: nearby.accessories.values().cloned().collect(),
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
         }
         #[expect(
@@ -872,6 +951,81 @@ pub(super) async fn discover_dongle(
     }
     if list.task_sender(&id).is_some() {
         let _ = done(&list, &id, Command::Scan { enabled: false }).await;
+    }
+}
+
+/// The accessories a dongle hears.
+#[derive(Default)]
+struct Nearby {
+    accessories: HashMap<[u8; 6], DiscoveredAccessory>,
+    /// When each accessory was last heard, or `None` while the dongle is connected to a marker
+    /// board, which doesn't advertise then. A connected shot sensor is forgotten by every radio
+    /// alike, so that it can still be moved to any of them.
+    heard: HashMap<[u8; 6], Option<tokio::time::Instant>>,
+}
+
+impl Nearby {
+    /// Takes in `event`, and returns whether the list needs publishing again.
+    fn hear(&mut self, event: Event, pairing_windows: &mut PairingWindows) -> bool {
+        let now = Some(tokio::time::Instant::now());
+        match event {
+            Event::Discovered {
+                address,
+                profile,
+                name,
+            } => {
+                cache_discovery(&mut self.accessories, address, profile, &name.0);
+                self.heard.insert(address, now);
+                true
+            }
+            Event::PairingWindow {
+                address,
+                seconds_remaining,
+            } => {
+                let Some(expires_at_ms) =
+                    pairing_windows.update(address, seconds_remaining, unix_time_ms())
+                else {
+                    return false;
+                };
+                cache_discovery(
+                    &mut self.accessories,
+                    address,
+                    Profile::MarkerControlBoard,
+                    b"",
+                )
+                .pairing_window_expires_at_ms = Some(expires_at_ms);
+                self.heard.insert(address, now);
+                true
+            }
+            Event::Connected {
+                address,
+                profile: Profile::MarkerControlBoard,
+            } => {
+                if let Some(heard) = self.heard.get_mut(&address) {
+                    *heard = None;
+                }
+                false
+            }
+            Event::Disconnected { address } => {
+                // A connect attempt that got no answer ends with this event as well.
+                if let Some(heard @ None) = self.heard.get_mut(&address) {
+                    *heard = now;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Drops what has been silent for [`NEARBY_TIMEOUT`], and returns whether anything was.
+    fn forget_unheard(&mut self) -> bool {
+        let before = self.accessories.len();
+        self.heard
+            .retain(|_, heard| heard.is_none_or(|heard| heard.elapsed() < NEARBY_TIMEOUT));
+        let heard = &self.heard;
+        self.accessories
+            .retain(|address, _| heard.contains_key(address));
+        self.accessories.len() != before
     }
 }
 
@@ -972,7 +1126,179 @@ async fn publish_capabilities(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{listed_dongle, next_command};
     use super::*;
+
+    fn discovered(address: [u8; 6], profile: Profile) -> Event {
+        Event::Discovered {
+            address,
+            profile,
+            name: List::default(),
+        }
+    }
+
+    async fn dongle_link(list: DongleList, address: [u8; 6]) -> Link {
+        RadioBackend::Dongle(list, "test".into())
+            .link(address, &mut watch::channel(HashMap::new()).1)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_attempt_does_not_end_the_link_that_opens_after_it() {
+        let address = [1; 6];
+        let profile = Profile::DryFireMag;
+        let (list, mut incoming) = listed_dongle();
+        let events = broadcast::channel(16).0;
+        let dongle = async {
+            let (_, reply) = next_command(&mut incoming, &events).await;
+            let error = accessory::Error::Disconnected;
+            reply
+                .send(Err(odyssey_usb::Error::Accessory(error)))
+                .unwrap();
+            events.send(Event::Error { address, error }).unwrap();
+            events.send(Event::Disconnected { address }).unwrap();
+            let (_, reply) = next_command(&mut incoming, &events).await;
+            reply.send(Ok(Reply::Done())).unwrap();
+            events.send(Event::Connected { address, profile }).unwrap();
+            events
+                .send(Event::Notification {
+                    address,
+                    profile,
+                    data: List::default(),
+                })
+                .unwrap();
+            events.send(Event::Disconnected { address }).unwrap();
+        };
+        let info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
+        let session = async {
+            let mut link = dongle_link(list, address).await;
+            link.connect(&info, LinkPurpose::Use).await.unwrap();
+            assert_eq!(link.notification(info.ty).await, Ok(Vec::new()));
+            assert_eq!(
+                link.notification(info.ty).await,
+                Err("Accessory disconnected".into())
+            );
+        };
+        tokio::join!(dongle, session);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_board_the_dongle_can_only_update_asks_for_the_update() {
+        let (list, mut incoming) = listed_dongle();
+        let events = broadcast::channel(16).0;
+        let dongle = async {
+            let (_, reply) = next_command(&mut incoming, &events).await;
+            reply.send(Ok(Reply::Done())).unwrap();
+            let (command, reply) = next_command(&mut incoming, &events).await;
+            assert!(matches!(command, Command::MarkerDemand { .. }));
+            reply
+                .send(Err(odyssey_usb::Error::Accessory(
+                    accessory::Error::Unsupported,
+                )))
+                .unwrap();
+        };
+        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        let session = async {
+            let mut link = dongle_link(list, [1; 6]).await;
+            link.connect(&info, LinkPurpose::Use).await
+        };
+        let ((), connected) = tokio::join!(dongle, session);
+        assert_eq!(connected, Err(MARKER_MISMATCH_ADVICE.into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discovery_goes_on_after_more_advertisements_than_it_could_read() {
+        let (list, mut incoming) = listed_dongle();
+        let advertisements = broadcast::channel(2).0;
+        let (events, mut published) = mpsc::channel(64);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(discover_dongle(list, "test".into(), events, cancel.clone()));
+        for _ in 0..3 {
+            let (command, reply) = next_command(&mut incoming, &advertisements).await;
+            reply
+                .send(Ok(match command {
+                    Command::Capabilities() => Reply::Capabilities(Capabilities {
+                        total_capacity: 4,
+                        tracker_capacity: 1,
+                        accessory_capacity: 3,
+                        connected_trackers: 0,
+                        connected_accessories: 0,
+                        connecting_accessories: 0,
+                    }),
+                    _ => Reply::Done(),
+                }))
+                .unwrap();
+        }
+        // All of them arrive before the task runs again.
+        for address in 1..=5 {
+            advertisements
+                .send(discovered([address; 6], Profile::DryFireMag))
+                .unwrap();
+        }
+        let last = loop {
+            match published.recv().await.unwrap() {
+                RadioEvent::Discovery { nearby, .. } => {
+                    if nearby.len() == 2 {
+                        break nearby;
+                    }
+                }
+                RadioEvent::RadioError { error, .. } => panic!("discovery ended: {error}"),
+                _ => {}
+            }
+        };
+        assert!(last.iter().any(|accessory| accessory.address == [5; 6]));
+        cancel.cancel();
+        let (command, reply) = next_command(&mut incoming, &advertisements).await;
+        assert_eq!(command, Command::Scan { enabled: false });
+        reply.send(Ok(Reply::Done())).unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_dongle_no_longer_hears_leaves_the_list() {
+        let (mag, board) = ([1; 6], [2; 6]);
+        let profile = Profile::MarkerControlBoard;
+        let mut windows = PairingWindows::default();
+        let mut nearby = Nearby::default();
+        assert!(nearby.hear(discovered(mag, Profile::DryFireMag), &mut windows));
+        assert!(nearby.hear(discovered(board, profile), &mut windows));
+        nearby.hear(
+            Event::Connected {
+                address: board,
+                profile,
+            },
+            &mut windows,
+        );
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(!nearby.forget_unheard());
+        assert!(nearby.hear(discovered(mag, Profile::DryFireMag), &mut windows));
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(!nearby.forget_unheard());
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(nearby.forget_unheard());
+        assert_eq!(nearby.accessories.keys().collect::<Vec<_>>(), [&board]);
+
+        // A board doesn't advertise while it is connected, so its time starts at the end of that.
+        nearby.hear(Event::Disconnected { address: board }, &mut windows);
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(!nearby.forget_unheard());
+        nearby.hear(Event::Disconnected { address: board }, &mut windows);
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(nearby.forget_unheard());
+        assert!(nearby.accessories.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_that_closes_silently_is_noticed() {
+        let started = tokio::time::Instant::now();
+        let closes = started + LINK_CHECK_INTERVAL * 3;
+        let lost = link_lost(|| async { Ok(tokio::time::Instant::now() < closes) }).await;
+        assert_eq!(lost, "Accessory disconnected");
+        assert_eq!(started.elapsed(), LINK_CHECK_INTERVAL * 3);
+        let lost = link_lost(|| async { Err("no reply".into()) }).await;
+        assert_eq!(lost, "no reply");
+    }
 
     #[test]
     fn marker_agreement_checks_identity_and_protocol_but_not_the_tracker_schema() {
@@ -1004,12 +1330,12 @@ mod tests {
         let response = encode(hello.clone(), HELLO_KEY);
         let parsed = parse_marker_hello(&response).unwrap();
         assert_eq!(parsed.firmware_version, identity);
-        check_marker_protocol(&parsed, false).unwrap();
+        check_marker_protocol(&parsed, LinkPurpose::Use).unwrap();
         parse_marker_hello(&encode(hello.clone(), [0; 4])).unwrap_err();
         let mut different_tracker_layout = hello.clone();
         different_tracker_layout.data_schema_hash[0] ^= 1;
         let parsed = parse_marker_hello(&encode(different_tracker_layout, HELLO_KEY)).unwrap();
-        check_marker_protocol(&parsed, false).unwrap();
+        check_marker_protocol(&parsed, LinkPurpose::Use).unwrap();
         let mut tracker = hello.clone();
         tracker.kind = DeviceKind::Tracker;
         parse_marker_hello(&encode(tracker, HELLO_KEY)).unwrap_err();
@@ -1021,12 +1347,12 @@ mod tests {
         older.protocol = [0, 5, 9];
         let parsed = parse_marker_hello(&encode(older.clone(), HELLO_KEY)).unwrap();
         assert_eq!(parsed.firmware_version, identity);
-        check_marker_protocol(&parsed, true).unwrap_err();
-        check_marker_protocol(&parsed, false).unwrap_err();
+        check_marker_protocol(&parsed, LinkPurpose::Update).unwrap_err();
+        check_marker_protocol(&parsed, LinkPurpose::Use).unwrap_err();
         older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
         let ota = parse_marker_hello(&encode(older, HELLO_KEY)).unwrap();
-        check_marker_protocol(&ota, true).unwrap();
-        check_marker_protocol(&ota, false).unwrap_err();
+        check_marker_protocol(&ota, LinkPurpose::Update).unwrap();
+        check_marker_protocol(&ota, LinkPurpose::Use).unwrap_err();
         assert!(marker_update_advice(&ota).is_some());
         let mut newer = hello;
         newer.protocol = [u16::MAX, 0, 0];

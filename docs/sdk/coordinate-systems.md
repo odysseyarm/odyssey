@@ -122,9 +122,8 @@ downward**, unlike the pose. To use a corner in the pose's frame, negate its y:
 corner in the pose's frame = (corner.x, -corner.y, 0)
 ```
 
-For a screen calibrated with Odyssey Desktop's automatic calibration, `tl` is
-`(0, 0)` and `br` is `(width, height)`. Don't rely on this. Read the corners
-instead.
+For a screen calibrated with Odyssey Desktop, `tl` is `(0, 0)` and `br` is
+`(width, height)`. Don't rely on this. Read the corners instead.
 
 ## Converting to your engine
 

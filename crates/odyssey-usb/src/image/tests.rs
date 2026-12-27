@@ -4,6 +4,10 @@ use super::*;
 
 fn chunks(generation: u32, frame_id: u32) -> Vec<ImageChunk> {
     let pixels: Vec<_> = (0..98 * 98).map(|i| (i % 251) as u8).collect();
+    chunks_of(&pixels, Port::Nf, generation, frame_id)
+}
+
+fn chunks_of(pixels: &[u8], camera: Port, generation: u32, frame_id: u32) -> Vec<ImageChunk> {
     pixels
         .chunks(IMAGE_CHUNK_CAPACITY)
         .enumerate()
@@ -15,7 +19,7 @@ fn chunks(generation: u32, frame_id: u32) -> Vec<ImageChunk> {
                 frame_id,
                 timestamp_us: 500,
                 objects_timestamp_us: 400,
-                camera: Port::Nf,
+                camera,
                 width: 98,
                 height: 98,
                 object_count: 0,
@@ -35,9 +39,12 @@ fn publishes_exact_complete_pixels_and_rejects_replays() {
         assert_eq!(assembler.chunk(packet).unwrap(), None);
     }
     let frame = assembler.chunk(packets.last().unwrap()).unwrap().unwrap();
+    let rows_from_the_last = (0u32..98).rev().flat_map(|row| row * 98..(row + 1) * 98);
     assert_eq!(
         frame.pixels,
-        (0u32..98 * 98).map(|i| (i % 251) as u8).collect::<Vec<_>>()
+        rows_from_the_last
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>()
     );
     assert_eq!(frame.timestamp_us, 500);
     assert_eq!(frame.objects_timestamp_us, 400);
@@ -50,6 +57,30 @@ fn publishes_exact_complete_pixels_and_rejects_replays() {
         next = assembler.chunk(&chunk).unwrap().or(next);
     }
     assert_eq!(next.unwrap().frame_id, 0);
+}
+
+/// A lens calibration comes from pictures and is used on reports.
+#[test]
+fn a_paj7025_picture_is_turned_like_the_points_in_the_reports() {
+    const UNITS_PER_PX: f64 = 4094.0 / 97.0;
+    let (column, row) = (20_u32, 5_u32);
+    let mut pixels = vec![0; 98 * 98];
+    pixels[(row * 98 + column) as usize] = 255;
+    // For the reports the sensor flips its rows, and the firmware turns the wide camera's points.
+    let x = f64::from(column) * UNITS_PER_PX;
+    let y = f64::from(97 - row) * UNITS_PER_PX;
+    for (camera, reported) in [(Port::Nf, [x, y]), (Port::Wf, [4095.0 - x, 4095.0 - y])] {
+        let mut assembler = Reassembler::new(7, camera);
+        let frame = chunks_of(&pixels, camera, 7, 1)
+            .iter()
+            .find_map(|chunk| assembler.chunk(chunk).unwrap())
+            .unwrap();
+        let lit = frame.pixels.iter().position(|pixel| *pixel == 255).unwrap() as u32;
+        for (pixel, reported) in [lit % 98, lit / 98].into_iter().zip(reported) {
+            let off = f64::from(pixel) * UNITS_PER_PX - reported;
+            assert!(off.abs() < 1.5, "{camera:?}: {off} units");
+        }
+    }
 }
 
 #[test]

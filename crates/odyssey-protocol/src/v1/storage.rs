@@ -6,8 +6,7 @@ use nalgebra::Isometry3;
 use opencv_ros_camera::RosOpenCvIntrinsicsPod;
 
 use super::{
-    AccelConfig, BondRecord, CameraConfig, Error, GyroConfig, ImuConfig, StereoConfig,
-    TransportMode,
+    AccelConfig, BondRecord, CameraConfig, Error, GyroConfig, StereoConfig, TransportMode,
 };
 use crate::control::BondEntry;
 use crate::control::device::TransportMode as StoredTransportMode;
@@ -31,22 +30,6 @@ impl From<AccelConfig> for crate::AccelConfig {
             s_x: wire.scale[0],
             s_y: wire.scale[1],
             s_z: wire.scale[2],
-        }
-    }
-}
-
-impl From<crate::ImuConfig> for ImuConfig {
-    fn from(stored: crate::ImuConfig) -> Self {
-        Self {
-            report_hz: stored.report_hz,
-        }
-    }
-}
-
-impl From<ImuConfig> for crate::ImuConfig {
-    fn from(wire: ImuConfig) -> Self {
-        Self {
-            report_hz: wire.report_hz,
         }
     }
 }

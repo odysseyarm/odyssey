@@ -1,12 +1,16 @@
 //! What the hub makes of a connection attempt: a unit to serve, or one it can only list.
 
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
+use odyssey_hub_common::device::{
+    Device, DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
+};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
-use odyssey_protocol::v1::Hello;
+use odyssey_protocol::v1::{Hello, ReportKind};
 use odyssey_usb::device::{Session, VmDevice, schema_mismatch};
 use odyssey_usb::{Error, Result};
 use tracing::{info, warn};
+
+use super::transport_selection::TransportSelection;
 
 /// Why the hub lists a unit it reached without giving it a handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,8 +57,51 @@ pub(super) fn unserved_radio_device(
         netcore_known: false,
         netcore_version: FirmwareVersion::default(),
         bootloader_version: FirmwareVersion::default(),
-        availability: odyssey_hub_common::device::DeviceAvailability::default(),
+        availability: DeviceAvailability::default(),
     }
+}
+
+/// The device-list entry of a unit behind Bluetooth that a handler serves, before it gets a link:
+/// it has no control and no events yet. `update_only` units speak an older protocol.
+pub(super) fn radio_device(
+    hello: &Hello,
+    update_only: bool,
+    name: [u8; 33],
+    availability: DeviceAvailability,
+) -> Device {
+    let netcore_version = FirmwareVersion::from(hello.netcore_version);
+    Device {
+        uuid: hello.serial,
+        // No value names the computer's own adapter: OTA and the device list go by `UsbMux` for
+        // every unit that only Bluetooth reaches.
+        transport: Transport::UsbMux,
+        control: false,
+        dfu: DfuMode::None,
+        auto_transport: TransportSelection::for_hello(hello) == TransportSelection::Automatic,
+        gate: if update_only {
+            DeviceGate::UpdateRequired
+        } else {
+            schema_gate(hello.serial, hello)
+        },
+        firmware_identity: firmware_identity(hello).unwrap_or_default(),
+        firmware_version: hello.firmware_version.core(),
+        events_transport: EventsTransport::Bluetooth,
+        events_connected: false,
+        product_id: hello.product_id,
+        name,
+        netcore_known: netcore_version.known().is_some(),
+        netcore_version,
+        bootloader_version: hello.bootloader_version.into(),
+        availability,
+    }
+}
+
+/// Whether a new Bluetooth link to a unit still has the streams of a previous session, which have
+/// to be stopped before anything else is read. Old firmware keeps a separate set of streams per
+/// link. Firmware that picks its own transport shares one set between USB and Bluetooth, so a
+/// reset would cut off the reports a plugged-in unit is sending over USB.
+pub(super) fn keeps_streams_per_link(hello: &Hello) -> bool {
+    TransportSelection::for_hello(hello) == TransportSelection::Manual
 }
 
 /// A unit that answered, or the reason it will not be served.
@@ -84,18 +131,25 @@ pub(super) fn classify(attempt: Result<Session>) -> Result<Connection> {
 
 /// A partial match keeps the link usable. The reader skips incompatible reports.
 pub(super) fn streams_refused(hello: &Hello) -> bool {
-    schema_mismatch(hello).is_some() && !(0..7).any(|tag| hello.supports_report(tag))
+    schema_mismatch(hello).is_some()
+        && !ReportKind::ALL
+            .into_iter()
+            .any(|kind| hello.supports_report(kind))
 }
 
 /// Whether every marker report the unit's firmware sends decodes here.
 pub(super) fn markers_supported(hello: &Hello) -> bool {
     // Lite1 picks dense or sparse per frame; legacy firmware sends combined frames.
-    let tags: &[u8] = match ProductId::from_u16(hello.product_id) {
-        Some(ProductId::AtsPro) => &[0, 1],
-        Some(ProductId::AtsVm | ProductId::AtsLite) => &[6],
-        Some(ProductId::Mux) | None => &[0, 1, 6],
+    let kinds: &[ReportKind] = match ProductId::from_u16(hello.product_id) {
+        Some(ProductId::AtsPro) => &[ReportKind::Markers, ReportKind::SparseMarkers],
+        Some(ProductId::AtsVm | ProductId::AtsLite) => &[ReportKind::LegacyMarkers],
+        Some(ProductId::Mux) | None => &[
+            ReportKind::Markers,
+            ReportKind::SparseMarkers,
+            ReportKind::LegacyMarkers,
+        ],
     };
-    tags.iter().all(|&tag| hello.supports_report(tag))
+    kinds.iter().all(|&kind| hello.supports_report(kind))
 }
 
 /// The device-list gate for a unit that answered `Hello`.
@@ -195,6 +249,33 @@ mod tests {
     fn firmware_identity_skips_an_empty_stamp() {
         assert_eq!(firmware_identity(&hello("", [0; 8])), None);
         assert!(firmware_identity(&hello("1.2.3", [0; 8])).is_some());
+    }
+
+    #[test]
+    fn a_radio_unit_is_listed_with_what_its_hello_says() {
+        let mut automatic = hello("1.2.3", odyssey_protocol::DATA_SCHEMA_HASH);
+        automatic.capabilities = Capabilities::AUTO_TRANSPORT;
+        let manual = hello("1.2.3", odyssey_protocol::DATA_SCHEMA_HASH);
+        let mut unreadable = hello("1.2.3", [0xAA; 8]);
+        unreadable.extensions.0.clear();
+        for (hello, update_only, gate, auto_transport) in [
+            (&automatic, false, DeviceGate::None, true),
+            (&manual, false, DeviceGate::None, false),
+            (&unreadable, false, DeviceGate::SchemaMismatch, false),
+            (&unreadable, true, DeviceGate::UpdateRequired, false),
+        ] {
+            let device = radio_device(
+                hello,
+                update_only,
+                Device::name_bytes("unit"),
+                DeviceAvailability::default(),
+            );
+            assert_eq!(device.gate, gate);
+            assert_eq!(device.auto_transport, auto_transport);
+            assert_eq!(keeps_streams_per_link(hello), !auto_transport);
+            assert_eq!(device.firmware_version, [1, 2, 3]);
+            assert!(!device.control && !device.events_connected);
+        }
     }
 
     #[test]

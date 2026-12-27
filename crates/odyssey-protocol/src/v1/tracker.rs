@@ -30,6 +30,17 @@ pub struct TrackingExposure {
     pub gain: u8,
 }
 
+impl TrackingExposure {
+    /// Returns whether both values are in range. A tracker can still refuse an exposure that is too
+    /// long for its frame rate.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        (1..=127).contains(&self.exposure) && (1..=8).contains(&self.gain)
+    }
+}
+
 /// Enables or disables one report stream, or disables all of them.
 ///
 /// Since: Unreleased.
@@ -206,9 +217,10 @@ pub enum UnitMsg {
     MarkersReport(MarkersReport),
     /// Marker positions without the empty slots.
     SparseMarkersReport(SparseMarkersReport),
-    /// One IMU report.
+    /// Mean motion over one interval. Trackers send [`Self::ImuBatch`] instead, but recordings from
+    /// before that hold these.
     ImuReport(ImuReport),
-    /// IMU reports that were queued together.
+    /// Every IMU sample of one interval.
     ImuBatch(ImuBatch),
     /// An impact was detected.
     ImpactReport(ImpactReport),
@@ -262,41 +274,35 @@ impl UnitMsg {
     /// Since: Unreleased.
     #[must_use]
     pub const fn is_report(&self) -> bool {
-        matches!(
-            self,
-            Self::MarkersReport(_)
-                | Self::SparseMarkersReport(_)
-                | Self::ImuReport(_)
-                | Self::ImuBatch(_)
-                | Self::ImpactReport(_)
-                | Self::BatteryReport(_)
-                | Self::SpotsReport(_)
-                | Self::LegacyCombinedMarkersReport(_)
-        )
-    }
-
-    pub(crate) fn imu_reports(&self) -> Option<&[ImuReport]> {
         match self {
-            Self::ImuReport(report) => Some(core::slice::from_ref(report)),
-            Self::ImuBatch(batch) => Some(&batch.reports),
-            _ => None,
+            Self::MarkersReport(_)
+            | Self::SparseMarkersReport(_)
+            | Self::ImuReport(_)
+            | Self::ImuBatch(_)
+            | Self::ImpactReport(_)
+            | Self::BatteryReport(_)
+            | Self::LegacyCombinedMarkersReport(_)
+            | Self::SpotsReport(_) => true,
+            Self::Response { .. }
+            | Self::PairingResult(_)
+            | Self::ImageStatus(_)
+            | Self::ImageChunk(_)
+            | Self::ImageObject(_)
+            | Self::Vendor(_) => false,
         }
     }
 
-    /// Returns the IMU reports of `self` followed by those of `next`, as one `ImuBatch`.
+    /// Returns the samples of `self` followed by those of `next`, as one `ImuBatch`.
     ///
-    /// Returns `None` unless both carry IMU reports and the reports fit in one batch. A sender
-    /// uses this to merge reports that are queued back to back. A receiver splits the batch into
-    /// single reports again.
+    /// Returns `None` unless both are batches, `next` continues where `self` ends, and the samples
+    /// fit in one batch. A sender uses this to merge batches that are queued back to back.
     ///
     /// Since: Unreleased.
     #[must_use]
     pub fn join_imu(&self, next: &Self) -> Option<Self> {
-        let mut reports = heapless::Vec::new();
-        reports.extend_from_slice(self.imu_reports()?).ok()?;
-        reports.extend_from_slice(next.imu_reports()?).ok()?;
-        Some(Self::ImuBatch(ImuBatch {
-            reports: reports.into(),
-        }))
+        match (self, next) {
+            (Self::ImuBatch(batch), Self::ImuBatch(next)) => batch.join(next).map(Self::ImuBatch),
+            _ => None,
+        }
     }
 }

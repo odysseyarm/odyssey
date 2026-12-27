@@ -4,26 +4,25 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
     AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, Device, DeviceListReply,
     DeviceListRequest, EmptyReply, Event, FlashSettingsRequest, GetShotDelayReply,
-    HoldMarkersRequest, ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply, ScreenBounds,
+    HoldMarkersRequest, ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply,
     ScreenInfoByIdRequest, ScreenInfoReply, SetShotDelayRequest, SubscribeAccessoryMapRequest,
-    SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest, Vector2,
-    WriteRegisterRequest, WriteVendorRequest, ZeroRequest, device_event,
+    SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest,
+    WriteRegisterRequest, WriteVendorRequest, ZeroRequest, camera_from_wire,
 };
 use tokio::sync::{broadcast, mpsc};
-use tokio_stream::StreamExt as _;
-use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
-use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Response, Status};
 
 use super::HubServer;
 use super::accessory_info::accept_map;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
-use super::hub_server::{SUBSCRIPTION_BUFFER, save_accessory_info};
+use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
 use crate::device_tasks::DeviceTaskMessage;
 
@@ -62,49 +61,13 @@ pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Resu
         .ok_or(RpcError::InvalidField(field))
 }
 
-pub(super) fn tracking_event_from_proto(
-    event: device_event::TrackingEvent,
-) -> Result<common::events::TrackingEvent, RpcError> {
-    let pose = event
-        .pose
-        .ok_or(RpcError::MissingField("tracking_event.pose"))?;
-    let pose = common::events::Pose {
-        rotation: pose
-            .rotation
-            .ok_or(RpcError::MissingField("tracking_event.pose.rotation"))?
-            .into(),
-        translation: pose
-            .translation
-            .ok_or(RpcError::MissingField("tracking_event.pose.translation"))?
-            .into(),
-    };
-    let aim_pose = match event.aim_pose {
-        Some(aim_pose) => aim_pose
-            .try_into()
-            .map_err(|()| RpcError::MissingField("tracking_event.aim_pose"))?,
-        None => pose,
-    };
-    Ok(common::events::TrackingEvent {
-        timestamp: event.timestamp,
-        aimpoint: event
-            .aimpoint
-            .ok_or(RpcError::MissingField("tracking_event.aimpoint"))?
-            .into(),
-        pose,
-        aim_pose,
-        distance: event.distance,
-        screen_id: event.screen_id,
-    })
-}
-
 #[tonic::async_trait]
 impl Service for HubServer {
-    // Concrete tokio_stream wrappers, so the crate needs no futures_core.
-    type SubscribeDeviceListStream = ReceiverStream<Result<DeviceListReply, Status>>;
-    type SubscribeAccessoryMapStream = ReceiverStream<Result<AccessoryMapReply, Status>>;
+    type SubscribeDeviceListStream = BoxStream<'static, Result<DeviceListReply, Status>>;
+    type SubscribeAccessoryMapStream = BoxStream<'static, Result<AccessoryMapReply, Status>>;
     type SubscribeEventsStream = EventSubscription;
     type HoldMarkersStream = ReceiverStream<Result<EmptyReply, Status>>;
-    type SubscribeShotDelayStream = ReceiverStream<Result<GetShotDelayReply, Status>>;
+    type SubscribeShotDelayStream = BoxStream<'static, Result<GetShotDelayReply, Status>>;
     async fn get_device_list(
         &self,
         request: tonic::Request<DeviceListRequest>,
@@ -127,7 +90,7 @@ impl Service for HubServer {
     ) -> Result<Response<AccessoryMapReply>, Status> {
         let _ = request;
         Ok(Response::new(AccessoryMapReply::from(
-            self.accessory_map_snapshot(),
+            self.accessory_map.borrow().clone(),
         )))
     }
 
@@ -136,38 +99,10 @@ impl Service for HubServer {
         request: tonic::Request<SubscribeAccessoryMapRequest>,
     ) -> Result<Response<Self::SubscribeAccessoryMapStream>, Status> {
         let _ = request;
-        // The current map first, then every map the broadcast carries.
-        let mut bcast = BroadcastStream::new(self.accessory_map_sender.subscribe());
-        let init = self.accessory_map_snapshot();
-
-        let (tx, rx) = mpsc::channel::<Result<AccessoryMapReply, Status>>(SUBSCRIPTION_BUFFER);
-        let _ = tx.try_send(Ok(AccessoryMapReply::from(init)));
-
-        // Detached on purpose: ends by itself when the client goes away.
-        tokio::spawn(async move {
-            loop {
-                let item = tokio::select! {
-                    () = tx.closed() => break,
-                    item = bcast.next() => item,
-                };
-                let Some(item) = item else { break };
-                match item {
-                    Ok(map) => {
-                        if tx.send(Ok(AccessoryMapReply::from(map))).await.is_err() {
-                            break;
-                        }
-                    }
-                    // The map is sent whole, so the next update supersedes anything
-                    // missed. Dropping the subscription would freeze the accessory
-                    // list for the rest of the session.
-                    Err(BroadcastStreamRecvError::Lagged(n)) => {
-                        tracing::debug!("accessory map subscriber lagged {n} updates");
-                    }
-                }
-            }
-        });
-
-        Ok(Response::new(ReceiverStream::new(rx)))
+        Ok(Response::new(reply_stream(
+            self.accessory_map.subscribe(),
+            AccessoryMapReply::from,
+        )))
     }
 
     async fn update_accessory_info_map(
@@ -178,41 +113,10 @@ impl Service for HubServer {
             .into_inner()
             .try_into()
             .map_err(Status::invalid_argument)?;
-        let _guard = self.accessory_config_lock.lock().await;
+        let editing = self.accessory_config_lock.lock().await;
         accept_map(&mut incoming, &self.accessory_info_sender.borrow())
             .map_err(Status::invalid_argument)?;
-
-        save_accessory_info(&incoming)
-            .await
-            .map_err(|e| Status::internal(format!("failed to save accessory info map: {e}")))?;
-
-        // Reloading gives the canonical form of what was saved.
-        let fresh_result = common::config::accessory_map_async().await;
-        let fresh = if fresh_result.is_corrupted() {
-            tracing::warn!("Saved but file is corrupted on reload; using incoming");
-            incoming
-        } else {
-            let saved = fresh_result.into_value();
-            #[cfg(feature = "sim")]
-            let saved = saved
-                .into_iter()
-                .chain(
-                    incoming
-                        .into_iter()
-                        .filter(|(address, _)| !crate::sim::persists(*address)),
-                )
-                .collect();
-            saved
-        };
-
-        // Publish canonical state before waking the accessory manager.
-        self.merge_accessory_info(fresh.clone());
-        self.accessory_info_sender.send_replace(fresh);
-        // The whole status map goes out so the UI refreshes.
-        let _ = self
-            .accessory_map_sender
-            .send(self.accessory_map_snapshot());
-
+        self.store_accessory_info(&editing, incoming).await?;
         Ok(ok_empty())
     }
 
@@ -231,30 +135,13 @@ impl Service for HubServer {
     ) -> Result<Response<Self::SubscribeShotDelayStream>, Status> {
         let uuid = requested_uuid(request.into_inner().device)?;
 
-        let mut rx = self.subscribe_shot_delay_watch(uuid).await;
-        let (tx, out) = mpsc::channel::<Result<GetShotDelayReply, Status>>(SUBSCRIPTION_BUFFER);
-
-        let _ = tx.try_send(Ok(GetShotDelayReply {
-            delay_ms: *rx.borrow_and_update(),
-        }));
-        // Detached on purpose: ends by itself when the client goes away.
-        tokio::spawn(async move {
-            loop {
-                let changed = tokio::select! {
-                    () = tx.closed() => break,
-                    changed = rx.changed() => changed,
-                };
-                if changed.is_err() {
-                    break;
-                }
-                let delay_ms = *rx.borrow_and_update();
-                if tx.send(Ok(GetShotDelayReply { delay_ms })).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        Ok(Response::new(ReceiverStream::new(out)))
+        let current = self.shot_delay_or_default(uuid).await;
+        Ok(Response::new(reply_stream(
+            self.shot_delays.subscribe(uuid, current),
+            |ms| GetShotDelayReply {
+                delay_ms: u32::from(ms),
+            },
+        )))
     }
 
     async fn set_shot_delay(
@@ -266,10 +153,7 @@ impl Service for HubServer {
         let ms = u16::try_from(delay_ms)
             .map_err(|_conversion_error| RpcError::InvalidField("delay_ms"))?;
 
-        self.set_shot_delay_live(uuid, ms).await;
-        // Also reaches a running device task, so the delay applies live.
-        self.push_shot_delay_to_task(uuid, ms, "shot delay");
-
+        self.shot_delays.set(uuid, ms);
         Ok(ok_empty())
     }
 
@@ -279,9 +163,7 @@ impl Service for HubServer {
     ) -> Result<Response<ResetShotDelayReply>, Status> {
         let uuid = uuid_from_bytes(&request.into_inner().uuid)?;
 
-        self.set_shot_delay_live(uuid, DEFAULT_SHOT_DELAY_MS).await;
-        self.push_shot_delay_to_task(uuid, DEFAULT_SHOT_DELAY_MS, "shot delay reset");
-
+        self.shot_delays.set(uuid, DEFAULT_SHOT_DELAY_MS);
         Ok(Response::new(ResetShotDelayReply {
             delay_ms: u32::from(DEFAULT_SHOT_DELAY_MS),
         }))
@@ -292,12 +174,8 @@ impl Service for HubServer {
         request: tonic::Request<Device>,
     ) -> Result<Response<EmptyReply>, Status> {
         let uuid = uuid_from_bytes(&request.into_inner().uuid)?;
-        #[cfg(feature = "sim")]
-        if !crate::sim::persists(uuid) {
-            return Ok(ok_empty());
-        }
         let current = self.shot_delay_or_default(uuid).await;
-        common::config::device_shot_delay_save_async(uuid, current)
+        crate::tracker_settings::save_shot_delay(uuid, current)
             .await
             .map_err(|e| Status::internal(format!("failed to save delay: {e}")))?;
         Ok(ok_empty())
@@ -316,19 +194,20 @@ impl Service for HubServer {
         let (_, calibration) = calibrations
             .iter()
             .find(|(screen_id, _)| *screen_id == id)
-            .ok_or_else(|| Status::not_found("screen id"))?;
+            .ok_or_else(|| Status::not_found(format!("screen {id} is not calibrated")))?;
         let bounds = calibration
             .bounds()
             .ok_or_else(|| Status::failed_precondition("screen calibration has invalid bounds"))?;
-        Ok(Response::new(ScreenInfoReply {
-            id: u32::from(id),
-            bounds: Some(ScreenBounds {
-                tl: Some(Vector2::from(bounds[0].coords)),
-                tr: Some(Vector2::from(bounds[1].coords)),
-                bl: Some(Vector2::from(bounds[2].coords)),
-                br: Some(Vector2::from(bounds[3].coords)),
-            }),
-        }))
+        let info = common::ScreenInfo {
+            id,
+            bounds: [
+                bounds.top_left.coords,
+                bounds.top_right.coords,
+                bounds.bottom_left.coords,
+                bounds.bottom_right.coords,
+            ],
+        };
+        Ok(Response::new(info.into()))
     }
 
     async fn subscribe_events(
@@ -419,7 +298,7 @@ impl Service for HubServer {
         request: tonic::Request<ReadRegisterRequest>,
     ) -> Result<Response<ReadRegisterReply>, Status> {
         let inner = request.into_inner();
-        let port = request_byte(inner.port, 1, "port")?;
+        let port = camera_from_wire(inner.port).ok_or(RpcError::InvalidField("port"))?;
         let bank = request_byte(inner.bank, u8::MAX, "bank")?;
         let address = request_byte(inner.address, u8::MAX, "address")?;
         let task = self.device_task("read_register", requested_uuid(inner.device)?)?;
@@ -441,7 +320,7 @@ impl Service for HubServer {
         request: tonic::Request<WriteRegisterRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let inner = request.into_inner();
-        let port = request_byte(inner.port, 1, "port")?;
+        let port = camera_from_wire(inner.port).ok_or(RpcError::InvalidField("port"))?;
         let bank = request_byte(inner.bank, u8::MAX, "bank")?;
         let address = request_byte(inner.address, u8::MAX, "address")?;
         let data = request_byte(inner.data, u8::MAX, "data")?;
@@ -514,7 +393,10 @@ impl Service for HubServer {
             .ok_or(RpcError::MissingField("translation"))?
             .into();
         let target: nalgebra::Vector2<f32> = target.ok_or(RpcError::MissingField("target"))?.into();
-        let tracking_event = tracking_event.map(tracking_event_from_proto).transpose()?;
+        let tracking_event = tracking_event
+            .map(TryInto::try_into)
+            .transpose()
+            .map_err(RpcError::MissingField)?;
 
         let task = self.device_task("zero", uuid)?;
         task.send_now(DeviceTaskMessage::Zero(

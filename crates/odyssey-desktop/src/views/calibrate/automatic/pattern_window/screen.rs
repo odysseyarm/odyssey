@@ -10,11 +10,9 @@ use gpui::{
 use odyssey_autocalib::pattern::Pattern;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::guide::Guide;
 use super::mode::{CARD_BIG_STEPS, PatternEvent, PatternLoss, PatternMode};
 use super::pictures::{
-    Scale, card_picture, countdown, manual_aim_picture, pattern_picture, phone_picture,
-    ruler_picture,
+    Scale, card_picture, countdown, pattern_picture, phone_picture, ruler_picture,
 };
 use crate::theme;
 
@@ -22,12 +20,11 @@ pub(crate) struct PatternView {
     pattern: Rc<Pattern>,
     /// The display's size in the units the ruler and card are drawn in.
     pixels: (u32, u32),
-    mode: PatternMode,
+    pub(super) mode: PatternMode,
     events: UnboundedSender<PatternEvent>,
     /// Set by the wizard when it closes this window, so that is not reported.
     wizard_closed: Rc<Cell<bool>>,
     focus: FocusHandle,
-    pub(super) guide: Option<Box<Guide>>,
 }
 
 impl PatternView {
@@ -52,7 +49,6 @@ impl PatternView {
             pattern: Rc::new(pattern),
             pixels,
             mode,
-            guide: None,
             events,
             wizard_closed,
             focus,
@@ -63,34 +59,19 @@ impl PatternView {
         self.mode = mode;
     }
 
-    /// Escape closes the window. Enter dismisses helpers or starts aiming after placement.
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Escape closes the window, and so does Enter while it shows a helper.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, _: &mut Context<Self>) {
         let helper_picture = matches!(
             self.mode,
             PatternMode::Ruler { .. } | PatternMode::Card { .. }
         );
-        if matches!(self.mode, PatternMode::ManualPlacement) && event.keystroke.key != "escape" {
-            if let Some(guide) = self.guide.as_mut()
-                && guide.key(event, window, cx)
-            {
-                let _ = self.events.send(PatternEvent::Capture);
-            }
-            return;
-        }
         let card = matches!(self.mode, PatternMode::Card { .. });
-        let manual_aim = matches!(self.mode, PatternMode::ManualAim { .. });
         let nudge = |steps: i32| {
             let _ = self.events.send(PatternEvent::Nudge(steps));
         };
         match event.keystroke.key.as_str() {
             "escape" => window.remove_window(),
             "enter" if helper_picture => window.remove_window(),
-            "up" if manual_aim => {
-                let _ = self.events.send(PatternEvent::Brightness(1));
-            }
-            "down" if manual_aim => {
-                let _ = self.events.send(PatternEvent::Brightness(-1));
-            }
             "up" | "right" if card => nudge(1),
             "down" | "left" if card => nudge(-1),
             "pageup" if card => nudge(CARD_BIG_STEPS),
@@ -115,26 +96,6 @@ impl Render for PatternView {
         let picture = match self.mode {
             PatternMode::Pattern => pattern_picture(Rc::clone(&self.pattern)),
             PatternMode::Phone { ref url } => phone_picture(scale, &self.pattern, url),
-            PatternMode::ManualPlacement => self
-                .guide
-                .get_or_insert_with(|| Box::new(Guide::new()))
-                .render(window, cx, self.events.clone()),
-            PatternMode::ManualAim {
-                index,
-                ref status,
-                progress,
-                ref spots,
-                ref guide,
-                ref brightness,
-            } => manual_aim_picture(
-                scale,
-                index,
-                status.clone(),
-                progress,
-                spots,
-                guide.clone(),
-                brightness.as_ref(),
-            ),
             PatternMode::Black => div().into_any_element(),
             PatternMode::Ruler {
                 line_px,

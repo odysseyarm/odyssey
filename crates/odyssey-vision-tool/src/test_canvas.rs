@@ -47,7 +47,7 @@ fn handle_keys(ui: &egui::Ui, runner: &Arc<Mutex<MotRunner>>) -> Outcome {
             t,
             Point2::new(0.5, 0.5),
             &runner.screen_calibrations,
-            &runner.state.fv_state,
+            runner.state.timeline.now(),
         );
         if let Some(quat) = quat {
             runner.state.fv_zero_offset = Isometry3::from_parts(t, quat);
@@ -73,7 +73,7 @@ fn draw(painter: &egui::Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>) {
         (
             runner.state.fv_aimpoint,
             runner.state.distance,
-            runner.state.fv_state.screen_id,
+            runner.state.timeline.now().screen_id,
         )
     };
 

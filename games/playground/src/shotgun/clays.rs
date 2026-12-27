@@ -8,7 +8,7 @@ use super::roster::Roster;
 use super::rules::{Load, PATH_STEP, STEP, across, step};
 use crate::dice::Dice;
 use crate::players::Shooter;
-use crate::range::FLOOR;
+use crate::range::{FLOOR, FOOT};
 use crate::rules::Score;
 
 /// Radius of a standard clay, 108 mm wide: <https://www.rrandgc.com/sporting-clays-faqs>
@@ -42,7 +42,6 @@ const LONGEST: f32 = 0.6;
 const BEYOND: f32 = 4.0;
 /// Most pellet paths kept for one shell.
 const PATHS: usize = 9;
-const FOOT: f32 = 0.3048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Flight {
@@ -462,8 +461,6 @@ impl Clays {
             a_missed.cmp(&b_missed).then(a.total_cmp(&b))
         });
 
-        let score = Score::of(&mut self.roster.scores, by);
-        score.shots += 1;
         let mut broke = 0;
         for (index, passed) in flying.into_iter().zip(&pellets) {
             let touched = passed.iter().filter(|pass| pass.touched);
@@ -481,10 +478,7 @@ impl Clays {
                 broke += 1;
             }
         }
-        score.points += broke;
-        score.hits += u32::from(broke > 0);
-        score.streak = if broke > 0 { score.streak + 1 } else { 0 };
-        score.best_streak = score.best_streak.max(score.streak);
+        Score::of(&mut self.roster.scores, by).count(broke);
         Some(Fired { lead, paths })
     }
 }

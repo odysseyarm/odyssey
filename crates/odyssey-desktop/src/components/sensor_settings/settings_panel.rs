@@ -17,7 +17,8 @@ use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server_interface::ExposureMode;
 
-use super::exposure_rows::{exposure_preset, exposure_rows};
+use super::brightness::stepped;
+use super::exposure_rows::{exposure_rows, parse_exposure_gain};
 use super::field_issue::{FieldIssue, visible_issue};
 use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
 use super::number_field::{bind_text, number_row, push_text, row};
@@ -190,13 +191,9 @@ impl SensorSettings {
     /// Moves the form's exposure and gain `step` rungs along the brightness scale. Empty or
     /// invalid fields start from the setting a tracker ships with.
     fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::views::calibrate::manual::brightness::{LADDER, nearest};
         let exposure = self.form.exposure_us.trim().parse::<u16>();
         let gain = self.form.gain.trim().parse::<u8>();
-        let next = nearest(exposure.unwrap_or(4000), gain.unwrap_or(4))
-            .saturating_add_signed(step)
-            .min(LADDER.len() - 1);
-        let (exposure_us, gain) = LADDER[next];
+        let (exposure_us, gain) = stepped((exposure.unwrap_or(4000), gain.unwrap_or(4)), step);
         self.form.exposure_us = exposure_us.to_string();
         self.form.gain = gain.to_string();
         self.push_exposure(window, cx);
@@ -294,7 +291,7 @@ impl SensorSettings {
             || "Save for this tracker".to_owned(),
             |group| format!("Save for every tracker on {}", group.name),
         );
-        let valid = exposure_preset(&self.form.exposure_us, &self.form.gain).is_ok();
+        let valid = parse_exposure_gain(&self.form.exposure_us, &self.form.gain).is_ok();
         let tools = div()
             .flex()
             .flex_wrap()
@@ -713,26 +710,27 @@ async fn run_operation(
             let job = this
                 .update(cx, |this, cx| {
                     let source = this.source.clone()?;
-                    let preset = exposure_preset(&this.form.exposure_us, &this.form.gain).ok()?;
+                    let typed =
+                        parse_exposure_gain(&this.form.exposure_us, &this.form.gain).ok()?;
                     this.form.loading = true;
                     this.exposure_status = OpStatus::Busy("Saving the exposure…".into());
                     cx.notify();
                     let client = SensorSettings::hub_client(cx);
-                    Some((client, this.target.device.clone(), source, preset))
+                    Some((client, this.target.device.clone(), source, typed))
                 })
                 .ok()?;
-            let Some((client, device, source, preset)) = job else {
+            let Some((client, device, source, typed)) = job else {
                 return Some(());
             };
             let saved = match client {
                 Some(client) => runtime::spawn(async move {
                     match source.shared_with() {
                         Some(group) => client
-                            .set_group_exposure(group.id, preset)
+                            .set_group_exposure(group.id, typed.into())
                             .await
                             .map_err(|error| error.to_string()),
                         None => source
-                            .save_own(&client.device(device), preset)
+                            .save_own(&client.device(device), typed)
                             .await
                             .map_err(|error| error.to_string()),
                     }
@@ -790,7 +788,7 @@ async fn run_operation(
                     Err(error) => {
                         tracing::error!("reading settings task failed: {error}");
                         this.form
-                            .finish_write(rpc_failure("read the settings", &error), None);
+                            .finish_write(rpc_failure("read the settings", &error));
                     }
                 }
                 cx.notify();
@@ -810,7 +808,6 @@ async fn run_operation(
             let Some(job) = job else {
                 return Some(());
             };
-            let written = job.pag_values();
             let status = runtime::spawn(write_to_device(job))
                 .await
                 .unwrap_or_else(|error| {
@@ -818,7 +815,7 @@ async fn run_operation(
                     rpc_failure("change the settings", &error)
                 });
             this.update_in(cx, |this, _, cx| {
-                this.form.finish_write(status, written);
+                this.form.finish_write(status);
                 cx.notify();
             })
             .ok()

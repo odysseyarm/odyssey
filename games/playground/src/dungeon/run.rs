@@ -12,8 +12,8 @@ use super::rules::Fight;
 use super::{FLOOR, sewer};
 use crate::dice::Dice;
 use crate::players::Shooter;
-use crate::rules::{DESIGN_EYE, Score};
-use crate::window::WIDTH;
+use crate::rules::Score;
+use crate::window::{DESIGN_EYE, WIDTH};
 
 /// Rooms before the last one.
 pub(crate) const ROOMS: usize = 4;
@@ -556,7 +556,7 @@ pub(crate) enum Theme {
 
 impl Theme {
     /// The rooms before the last one.
-    const fn all(site: Site) -> &'static [Self] {
+    pub(super) const fn all(site: Site) -> &'static [Self] {
         match site {
             Site::Dungeon => &[Self::Nest, Self::Cellar, Self::Crypt, Self::Treasury],
             Site::Sewer => &[Self::Warren, Self::Swarm, Self::Pool],
@@ -606,7 +606,7 @@ const POTION: u32 = 3;
 const COIN: u32 = 300;
 
 impl Prize {
-    const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Heart,
         Self::Potion,
         Self::Key,
@@ -719,18 +719,14 @@ pub(crate) enum Event {
     Finished,
 }
 
-#[derive(Resource, Debug, Clone)]
-pub(crate) struct Run {
-    pub(crate) site: Site,
-    pub(crate) stage: Stage,
-    /// Seconds in this stage.
-    since: f32,
-    clock: f32,
+/// What belongs to one room. A run replaces it as a whole, so nothing goes on into the next room.
+#[derive(Debug, Clone)]
+pub(crate) struct Room {
     /// Counts from 0. The last one is `ROOMS`.
-    pub(crate) room: usize,
+    pub(crate) number: usize,
+    pub(crate) theme: Theme,
     /// Time has passed in this room. Before that, the scene can still be loading.
     pub(crate) started: bool,
-    pub(crate) theme: Theme,
     /// Distance of the far columns from the middle of the room.
     pub(crate) columns: f32,
     /// The pieces of the sewer that are different in every tunnel.
@@ -741,46 +737,185 @@ pub(crate) struct Run {
     pub(crate) prizes: Vec<Prize>,
     /// The rooms behind the doors. The jailer has no theme.
     pub(crate) doors: Vec<Option<Theme>>,
-    group: Group,
-    pub(crate) fight: Option<Fight>,
     /// Hits that the whole room takes.
     effort: u32,
+    /// Seconds until the next attack.
     rest: f32,
-    dice: Dice,
 }
 
-impl Run {
-    pub(crate) fn new(site: Site, seed: u32, players: usize) -> Self {
-        let themes = Theme::all(site);
-        let mut run = Self {
-            site,
-            stage: Stage::Fighting,
-            since: 0.0,
-            clock: 0.0,
-            room: 0,
+impl Room {
+    /// A room without creatures, prizes and doors, like the jailer's.
+    const fn bare(number: usize, theme: Theme) -> Self {
+        Self {
+            number,
+            theme,
             started: false,
-            theme: themes[0],
             columns: 0.0,
             tunnel: [sewer::Piece::Straight; 2],
             creatures: Vec::new(),
             broken: Vec::new(),
             prizes: Vec::new(),
             doors: Vec::new(),
-            group: Group::default(),
-            fight: None,
             effort: 0,
             rest: 0.0,
-            dice: Dice::new(seed),
-        };
-        let theme = themes[run.dice.roll(themes.len() as u32) as usize];
-        run.fill(theme, players);
-        run
+        }
     }
 
-    pub(crate) fn group(&self) -> &Group {
-        self.fight
-            .as_ref()
-            .map_or(&self.group, |fight| &fight.group)
+    pub(super) fn new(
+        site: Site,
+        number: usize,
+        theme: Theme,
+        players: usize,
+        dice: &mut Dice,
+    ) -> Self {
+        let mut room = Self::bare(number, theme);
+        let left = match site {
+            Site::Dungeon => room.fill(players, dice),
+            Site::Sewer => room.fill_tunnel(players, dice),
+        };
+        dice.shuffle(&mut room.creatures);
+        let gap = 3.2 - 0.4 * number as f32;
+        let sleepers = room.creatures.iter_mut();
+        let sleepers = sleepers.filter(|creature| creature.kind != Kind::Chest);
+        for (index, creature) in sleepers.enumerate() {
+            creature.wakes = match creature.kind {
+                Kind::Giant => 1.0,
+                _ => 3.0 + gap * index as f32,
+            };
+        }
+        // A large group fills the room, and then its creatures take more hits.
+        let fighters = room.creatures.iter_mut();
+        let mut fighters: Vec<_> = fighters.filter(|creature| creature.alive()).collect();
+        let count = fighters.len();
+        for extra in 0..left as usize {
+            fighters[extra % count].hits += 1;
+        }
+        room.effort = room.creatures.iter().map(Creature::effort).sum();
+        room.doors = match (number + 1).cmp(&ROOMS) {
+            Ordering::Greater => Vec::new(),
+            Ordering::Equal if site == Site::Sewer => vec![Some(Theme::Lair)],
+            Ordering::Equal => vec![None],
+            Ordering::Less => {
+                let mut themes = Theme::all(site).to_vec();
+                themes.retain(|other| *other != theme);
+                dice.shuffle(&mut themes);
+                themes.into_iter().take(2).map(Some).collect()
+            }
+        };
+        room
+    }
+
+    /// Puts creatures into a tunnel, and returns the hits that found no place.
+    fn fill_tunnel(&mut self, players: usize, dice: &mut Dice) -> u32 {
+        self.tunnel = sewer::dig(self.theme, dice);
+        let mut left = strength(self.number, players);
+        if self.theme == Theme::Lair {
+            let (path, home) = sewer::pools(Kind::Giant)[1];
+            let mut giant = Creature::new(Kind::Giant, path, home);
+            giant.hits = left;
+            self.creatures.push(giant);
+            left /= 3;
+        }
+        let mut beds = sewer::beds(self.tunnel);
+        let mut cracks = sewer::cracks(self.tunnel);
+        let mut pools = sewer::pools(Kind::Worm);
+        for places in [&mut beds, &mut cracks, &mut pools] {
+            dice.shuffle(places);
+        }
+        pools.truncate(WORMS);
+        while left > 0 && self.creatures.len() < CROWD {
+            let kind = self.theme.draw(dice);
+            let place = match kind {
+                Kind::Rat => beds.pop(),
+                Kind::Worm => pools.pop(),
+                _ => None,
+            };
+            // The walls have room for everyone else.
+            let place = place.map(|place| (kind, place));
+            let place = place.or_else(|| Some((Kind::Roach, cracks.pop()?)));
+            let Some((kind, (path, home))) = place else {
+                break;
+            };
+            self.creatures.push(Creature::new(kind, path, home));
+            left = left.saturating_sub(kind.effort());
+        }
+        left
+    }
+
+    /// Puts creatures into a room, and returns the hits that found no place.
+    fn fill(&mut self, players: usize, dice: &mut Dice) -> u32 {
+        let theme = self.theme;
+        self.columns = COLUMNS[dice.roll(2) as usize];
+        let beside = |side: &f32| side.abs() * SIGHT * (COLUMN + DESIGN_EYE.z);
+        let mut lanes = LANES.to_vec();
+        lanes.retain(|side| (beside(side) - self.columns).abs() >= CLEARANCE);
+        dice.shuffle(&mut lanes);
+        let mut left = strength(self.number, players);
+        if theme == Theme::Treasury {
+            // Nothing else stands on the lane of a chest, because it would walk through it.
+            let third = [Kind::Mimic, Kind::Chest][dice.roll(2) as usize];
+            for kind in [Kind::Mimic, Kind::Chest, third] {
+                let side = lanes.pop().expect("columns leave five lanes");
+                self.creatures
+                    .push(Creature::new(kind, Path::Lane(side), CHEST));
+                left = left.saturating_sub(kind.effort());
+            }
+        }
+        let mut places: Vec<_> = lanes
+            .iter()
+            .flat_map(|side| [(*side, 0), (*side, 1)])
+            .collect();
+        dice.shuffle(&mut places);
+        while left > 0 && self.creatures.len() < CROWD {
+            let kind = theme.draw(dice);
+            let place = if kind == Kind::Bat {
+                // Bats fly above the others.
+                let lane = LANES[dice.roll(LANES.len() as u32) as usize];
+                Some((lane, 8.0 + dice.roll(3) as f32))
+            } else {
+                let homes = if kind == Kind::Spider { WEBS } else { HOMES };
+                places.pop().map(|(side, row)| (side, homes[row]))
+            };
+            let Some((side, home)) = place else { break };
+            self.creatures
+                .push(Creature::new(kind, Path::Lane(side), home));
+            left = left.saturating_sub(kind.effort());
+        }
+        left
+    }
+}
+
+#[derive(Resource, Debug, Clone)]
+pub(crate) struct Run {
+    pub(crate) site: Site,
+    pub(crate) stage: Stage,
+    /// Seconds in this stage.
+    since: f32,
+    /// Seconds in this stage without a shot.
+    quiet: f32,
+    clock: f32,
+    pub(crate) room: Room,
+    pub(crate) group: Group,
+    pub(crate) fight: Option<Fight>,
+    dice: Dice,
+}
+
+impl Run {
+    pub(crate) fn new(site: Site, seed: u32, players: usize) -> Self {
+        let mut dice = Dice::new(seed);
+        let themes = Theme::all(site);
+        let theme = themes[dice.roll(themes.len() as u32) as usize];
+        Self {
+            site,
+            stage: Stage::Fighting,
+            since: 0.0,
+            quiet: 0.0,
+            clock: 0.0,
+            room: Room::new(site, 0, theme, players, &mut dice),
+            group: Group::default(),
+            fight: None,
+            dice,
+        }
     }
 
     pub(crate) fn won(&self) -> bool {
@@ -794,7 +929,7 @@ impl Run {
             Site::Dungeon => "The jailer",
             Site::Sewer => "The giant worm",
         };
-        match (self.won(), self.room) {
+        match (self.won(), self.room.number) {
             (true, _) => format!("{boss} is beaten"),
             (_, ROOMS) => format!("{boss} wins"),
             (_, room) => {
@@ -809,14 +944,18 @@ impl Run {
         if let Some(fight) = &self.fight {
             return Some(fight.strength());
         }
-        let alive = self.creatures.iter().filter(|creature| creature.alive());
+        let alive = self
+            .room
+            .creatures
+            .iter()
+            .filter(|creature| creature.alive());
         let left: u32 = alive.map(Creature::effort).sum();
-        (self.stage == Stage::Fighting).then(|| left as f32 / self.effort.max(1) as f32)
+        (self.stage == Stage::Fighting).then(|| left as f32 / self.room.effort.max(1) as f32)
     }
 
     /// The middle of each attacker, and the share of the time that is left to stop it.
     pub(crate) fn threats(&self) -> impl Iterator<Item = (Vec3, f32)> {
-        self.creatures.iter().filter_map(|creature| {
+        self.room.creatures.iter().filter_map(|creature| {
             let middle = creature.at() + Vec3::Y * creature.middle();
             Some((middle, creature.warning()?))
         })
@@ -826,17 +965,24 @@ impl Run {
     pub(crate) fn tense(&self) -> bool {
         match &self.fight {
             Some(fight) => fight.fierce(),
-            None => self.stage == Stage::Fighting && self.creatures.iter().any(Creature::awake),
+            None => {
+                self.stage == Stage::Fighting && self.room.creatures.iter().any(Creature::awake)
+            }
         }
     }
 
     pub(crate) fn place(&self) -> String {
         let place = self.site.room();
-        if self.room == ROOMS {
+        if self.room.number == ROOMS {
             return format!("Last {place}");
         }
         let start = place[..1].to_uppercase();
-        format!("{start}{} {} of {}", &place[1..], self.room + 1, ROOMS + 1)
+        format!(
+            "{start}{} {} of {}",
+            &place[1..],
+            self.room.number + 1,
+            ROOMS + 1
+        )
     }
 
     /// What the players should do now.
@@ -850,6 +996,7 @@ impl Run {
             }
             Stage::Fighting
                 if self
+                    .room
                     .creatures
                     .iter()
                     .any(|c| c.kind == Kind::Giant && c.alive()) =>
@@ -908,136 +1055,19 @@ impl Run {
     const fn begin(&mut self, stage: Stage) {
         self.stage = stage;
         self.since = 0.0;
-    }
-
-    fn fill(&mut self, theme: Theme, players: usize) {
-        self.theme = theme;
-        self.creatures.clear();
-        self.broken.clear();
-        self.prizes.clear();
-        let left = match self.site {
-            Site::Dungeon => self.fill_room(players),
-            Site::Sewer => self.fill_tunnel(players),
-        };
-        self.dice.shuffle(&mut self.creatures);
-        let gap = 3.2 - 0.4 * self.room as f32;
-        let sleepers = self.creatures.iter_mut();
-        let sleepers = sleepers.filter(|creature| creature.kind != Kind::Chest);
-        for (index, creature) in sleepers.enumerate() {
-            creature.wakes = match creature.kind {
-                Kind::Giant => 1.0,
-                _ => 3.0 + gap * index as f32,
-            };
-        }
-        // A large group fills the room, and then its creatures take more hits.
-        let fighters = self.creatures.iter_mut();
-        let mut fighters: Vec<_> = fighters.filter(|creature| creature.alive()).collect();
-        let count = fighters.len();
-        for extra in 0..left as usize {
-            fighters[extra % count].hits += 1;
-        }
-        self.effort = self.creatures.iter().map(Creature::effort).sum();
-        self.rest = 0.0;
-        self.doors = match (self.room + 1).cmp(&ROOMS) {
-            Ordering::Greater => Vec::new(),
-            Ordering::Equal if self.site == Site::Sewer => vec![Some(Theme::Lair)],
-            Ordering::Equal => vec![None],
-            Ordering::Less => {
-                let mut themes = Theme::all(self.site).to_vec();
-                themes.retain(|other| *other != theme);
-                self.dice.shuffle(&mut themes);
-                themes.into_iter().take(2).map(Some).collect()
-            }
-        };
-    }
-
-    /// Puts creatures into a tunnel, and returns the hits that found no place.
-    fn fill_tunnel(&mut self, players: usize) -> u32 {
-        self.tunnel = sewer::dig(self.theme, &mut self.dice);
-        let mut left = strength(self.room, players);
-        if self.theme == Theme::Lair {
-            let (path, home) = sewer::pools(Kind::Giant)[1];
-            let mut giant = Creature::new(Kind::Giant, path, home);
-            giant.hits = left;
-            self.creatures.push(giant);
-            left /= 3;
-        }
-        let mut beds = sewer::beds(self.tunnel);
-        let mut cracks = sewer::cracks(self.tunnel);
-        let mut pools = sewer::pools(Kind::Worm);
-        for places in [&mut beds, &mut cracks, &mut pools] {
-            self.dice.shuffle(places);
-        }
-        pools.truncate(WORMS);
-        while left > 0 && self.creatures.len() < CROWD {
-            let kind = self.theme.draw(&mut self.dice);
-            let place = match kind {
-                Kind::Rat => beds.pop(),
-                Kind::Worm => pools.pop(),
-                _ => None,
-            };
-            // The walls have room for everyone else.
-            let place = place.map(|place| (kind, place));
-            let place = place.or_else(|| Some((Kind::Roach, cracks.pop()?)));
-            let Some((kind, (path, home))) = place else {
-                break;
-            };
-            self.creatures.push(Creature::new(kind, path, home));
-            left = left.saturating_sub(kind.effort());
-        }
-        left
-    }
-
-    /// Puts creatures into a room, and returns the hits that found no place.
-    fn fill_room(&mut self, players: usize) -> u32 {
-        let theme = self.theme;
-        self.columns = COLUMNS[self.dice.roll(2) as usize];
-        let beside = |side: &f32| side.abs() * SIGHT * (COLUMN + DESIGN_EYE.z);
-        let mut lanes = LANES.to_vec();
-        lanes.retain(|side| (beside(side) - self.columns).abs() >= CLEARANCE);
-        self.dice.shuffle(&mut lanes);
-        let mut left = strength(self.room, players);
-        if theme == Theme::Treasury {
-            // Nothing else stands on the lane of a chest, because it would walk through it.
-            let third = [Kind::Mimic, Kind::Chest][self.dice.roll(2) as usize];
-            for kind in [Kind::Mimic, Kind::Chest, third] {
-                let side = lanes.pop().expect("columns leave five lanes");
-                self.creatures
-                    .push(Creature::new(kind, Path::Lane(side), CHEST));
-                left = left.saturating_sub(kind.effort());
-            }
-        }
-        let mut places: Vec<_> = lanes
-            .iter()
-            .flat_map(|side| [(*side, 0), (*side, 1)])
-            .collect();
-        self.dice.shuffle(&mut places);
-        while left > 0 && self.creatures.len() < CROWD {
-            let kind = theme.draw(&mut self.dice);
-            let place = if kind == Kind::Bat {
-                // Bats fly above the others.
-                let lane = LANES[self.dice.roll(LANES.len() as u32) as usize];
-                Some((lane, 8.0 + self.dice.roll(3) as f32))
-            } else {
-                let homes = if kind == Kind::Spider { WEBS } else { HOMES };
-                places.pop().map(|(side, row)| (side, homes[row]))
-            };
-            let Some((side, home)) = place else { break };
-            self.creatures
-                .push(Creature::new(kind, Path::Lane(side), home));
-            left = left.saturating_sub(kind.effort());
-        }
-        left
+        self.quiet = 0.0;
     }
 
     /// `players` is the number of people who can shoot now. The rooms ahead follow it.
     pub(crate) fn advance(&mut self, seconds: f32, players: usize) -> Vec<Event> {
         let mut events = Vec::new();
-        self.started = true;
+        self.room.started = true;
         self.since += seconds;
+        self.quiet += seconds;
         self.clock += seconds;
+        // During the fight too, which leaves this to the run.
         self.group.heal(seconds);
-        for creature in &mut self.creatures {
+        for creature in &mut self.room.creatures {
             creature.since += seconds;
         }
         match self.stage {
@@ -1048,38 +1078,36 @@ impl Run {
                 if self.group.fallen() {
                     self.begin(Stage::Lost);
                     events.push(Event::Lost);
-                } else if self.creatures.iter().all(calm) && self.room == ROOMS {
+                } else if self.room.creatures.iter().all(calm) && self.room.number == ROOMS {
                     self.begin(Stage::Won);
                     events.push(Event::Won);
-                } else if self.creatures.iter().all(calm) {
+                } else if self.room.creatures.iter().all(calm) {
                     let mut prizes = Prize::ALL.to_vec();
                     prizes.retain(|prize| prize.helps(self.site, &self.group));
                     self.dice.shuffle(&mut prizes);
                     prizes.truncate(3);
-                    self.prizes = prizes;
+                    self.room.prizes = prizes;
                     self.begin(Stage::Prizes);
                     events.push(Event::Cleared);
                 }
             }
-            Stage::Prizes if self.since >= IDLE => {
-                self.take(None, self.prizes[0]);
+            Stage::Prizes if self.quiet >= IDLE => {
+                self.take(None, self.room.prizes[0]);
                 self.begin(Stage::Doors);
                 events.push(Event::Took(0));
             }
-            Stage::Doors if self.since >= IDLE => {
+            Stage::Doors if self.quiet >= IDLE => {
                 self.begin(Stage::Leaving(0));
                 events.push(Event::Chose(0));
             }
             Stage::Leaving(door) if self.since >= OPEN + GLIDE => {
-                self.room += 1;
-                self.started = false;
-                if let Some(theme) = self.doors[door] {
-                    self.fill(theme, players);
+                let number = self.room.number + 1;
+                if let Some(theme) = self.room.doors[door] {
+                    self.room = Room::new(self.site, number, theme, players, &mut self.dice);
                     self.begin(Stage::Fighting);
                 } else {
-                    self.creatures.clear();
-                    let group = std::mem::take(&mut self.group);
-                    self.fight = Some(Fight::new(self.dice.roll(u32::MAX), group));
+                    self.room = Room::bare(number, self.room.theme);
+                    self.fight = Some(Fight::new(self.dice.roll(u32::MAX)));
                     self.begin(Stage::Jailer);
                 }
                 events.push(Event::Entered);
@@ -1095,9 +1123,10 @@ impl Run {
 
     /// Moves the creatures, and lets them attack one after another.
     fn stir(&mut self, seconds: f32, players: usize, events: &mut Vec<Event>) {
-        if !self.creatures.iter().any(Creature::awake) {
+        if !self.room.creatures.iter().any(Creature::awake) {
             // Nobody waits for the next one in an empty room.
             let next = self
+                .room
                 .creatures
                 .iter_mut()
                 .filter(|creature| creature.alive())
@@ -1107,14 +1136,14 @@ impl Run {
             }
         }
         let pause = self.pause();
-        self.rest -= seconds;
-        for id in 0..self.creatures.len() {
+        self.room.rest -= seconds;
+        for id in 0..self.room.creatures.len() {
             let blocked = self.blocked(id);
-            if self.creatures[id].act == Act::Diving && self.creatures[id].since >= DIVE {
+            if self.room.creatures[id].act == Act::Diving && self.room.creatures[id].since >= DIVE {
                 self.surface(id);
                 events.push(Event::Rippled(id));
             }
-            let creature = &mut self.creatures[id];
+            let creature = &mut self.room.creatures[id];
             let waits = matches!(creature.kind, Kind::Rat | Kind::Roach) && blocked;
             if creature.act == Act::Coming && creature.held != waits {
                 creature.held = waits;
@@ -1149,7 +1178,7 @@ impl Run {
                 }
                 Act::Striking if !creature.struck && creature.since >= attack.hit => {
                     creature.struck = true;
-                    self.rest = pause;
+                    self.room.rest = pause;
                     if self.group.hearts > 0 {
                         self.group.hurt();
                         events.push(Event::Hurt(id));
@@ -1170,8 +1199,8 @@ impl Run {
                 _ => {}
             }
         }
-        if self.rest <= 0.0 && self.threats().count() < players.clamp(1, THREATS) {
-            let creatures = self.creatures.iter_mut().enumerate();
+        if self.room.rest <= 0.0 && self.threats().count() < players.clamp(1, THREATS) {
+            let creatures = self.room.creatures.iter_mut().enumerate();
             let ready = creatures.filter(|(_, c)| c.act == Act::Ready);
             if let Some((id, next)) = ready.max_by(|a, b| a.1.since.total_cmp(&b.1.since)) {
                 next.begin(Act::Threatening);
@@ -1180,34 +1209,34 @@ impl Run {
                     Kind::Giant => players.max(1) as u32 + 1,
                     _ => 1,
                 };
-                self.rest = pause;
+                self.room.rest = pause;
             }
         }
     }
 
     /// Lets a worm rise at a place where no other worm is.
     fn surface(&mut self, id: usize) {
-        let mut free = sewer::pools(self.creatures[id].kind);
+        let mut free = sewer::pools(self.room.creatures[id].kind);
         free.retain(|(path, away)| {
             let taken = |c: &Creature| c.path == *path && (c.away - *away).abs() < 0.1 && c.alive();
-            !self.creatures.iter().any(taken)
+            !self.room.creatures.iter().any(taken)
         });
         let (path, away) = free[self.dice.roll(free.len() as u32) as usize];
-        let worm = &mut self.creatures[id];
+        let worm = &mut self.room.creatures[id];
         (worm.path, worm.away, worm.home) = (path, away, away);
         worm.begin(Act::Rippling);
     }
 
     /// Seconds between two attacks.
     fn pause(&self) -> f32 {
-        REST - HURRY * self.room as f32
+        REST - HURRY * self.room.number as f32
     }
 
     /// Another creature stands in the way.
     fn blocked(&self, id: usize) -> bool {
-        let me = &self.creatures[id];
+        let me = &self.room.creatures[id];
         me.kind != Kind::Bat
-            && self.creatures.iter().any(|other| {
+            && self.room.creatures.iter().any(|other| {
                 let (ahead, apart) = (me.away - other.away, me.at() - other.at());
                 let stands = other.alive() && other.kind != Kind::Bat && other.perched() < 1.0;
                 stands && ahead > 0.0 && ahead < 1.1 && apart.xy().length() < 0.5
@@ -1219,8 +1248,9 @@ impl Run {
         if self.clock < GRACE || self.group.fallen() {
             return Vec::new();
         }
+        self.quiet = 0.0;
         if let Some(Aimed::Creature { id, .. }) = aimed
-            && let chest = &mut self.creatures[id]
+            && let chest = &mut self.room.creatures[id]
             && (chest.kind, chest.act) == (Kind::Chest, Act::Dormant)
         {
             chest.begin(Act::Opened);
@@ -1228,9 +1258,9 @@ impl Run {
             return vec![Event::Opened { by, points: 200 }];
         }
         if let Some(Aimed::Prop(prop)) = aimed
-            && !self.broken.contains(&prop)
+            && !self.room.broken.contains(&prop)
         {
-            self.broken.push(prop);
+            self.room.broken.push(prop);
             self.group.count(by, SCRAP);
             return vec![Event::Broke {
                 by,
@@ -1241,7 +1271,7 @@ impl Run {
         match (self.stage, aimed) {
             (Stage::Fighting, aimed) => self.hit(by, aimed, ago),
             (Stage::Prizes, Some(Aimed::Prize(index))) if self.offers() => {
-                self.take(Some(by), self.prizes[index]);
+                self.take(Some(by), self.room.prizes[index]);
                 self.begin(Stage::Doors);
                 vec![Event::Took(index)]
             }
@@ -1257,13 +1287,13 @@ impl Run {
     fn hit(&mut self, by: Shooter, aimed: Option<Aimed>, ago: f32) -> Vec<Event> {
         let target = match aimed {
             Some(Aimed::Creature { id, shield })
-                if self.creatures[id].alive() && !self.creatures[id].hidden() =>
+                if self.room.creatures[id].alive() && !self.room.creatures[id].hidden() =>
             {
                 (id, shield)
             }
             _ => {
                 // The last creature can fall just before another player's shot at it.
-                if self.creatures.iter().any(Creature::alive) {
+                if self.room.creatures.iter().any(Creature::alive) {
                     self.group.count(by, 0);
                 }
                 return vec![Event::Missed];
@@ -1271,7 +1301,7 @@ impl Run {
         };
         let (id, shield) = target;
         let pause = self.pause();
-        let creature = &mut self.creatures[id];
+        let creature = &mut self.room.creatures[id];
         if creature.act == Act::Dormant {
             creature.begin(Act::Waking);
         }
@@ -1288,7 +1318,7 @@ impl Run {
         let stopped = threatened && (creature.guard == 0 || killed);
         if stopped {
             events.push(Event::Stopped { by });
-            self.rest = pause;
+            self.room.rest = pause;
             if creature.struck {
                 self.group.spare();
             }
@@ -1309,7 +1339,7 @@ impl Run {
                     // Room to step back.
                     half.home = away + 1.0;
                     half.begin(Act::Coming);
-                    self.creatures.push(half);
+                    self.room.creatures.push(half);
                 }
             }
         } else if stopped {
@@ -1363,6 +1393,7 @@ mod tests {
 
     use expect_test::expect;
 
+    use super::super::group::WOUND;
     use super::super::sounds::tests::clips;
     use super::*;
     use crate::players::LATEST;
@@ -1395,8 +1426,10 @@ mod tests {
             check(&run);
             for event in events {
                 let line = match event {
-                    Event::Hurt(id) => format!("{:?} hurts", run.creatures[id].kind),
-                    Event::Took(index) => format!("{:?} of {:?}", run.prizes[index], run.prizes),
+                    Event::Hurt(id) => format!("{:?} hurts", run.room.creatures[id].kind),
+                    Event::Took(index) => {
+                        format!("{:?} of {:?}", run.room.prizes[index], run.room.prizes)
+                    }
                     Event::Entered if run.stage == Stage::Fighting => room(&run),
                     Event::Cleared | Event::Entered | Event::Won | Event::Lost => {
                         format!("{event:?}")
@@ -1406,7 +1439,7 @@ mod tests {
                 let _ = writeln!(log, "{:5.1} {line}", run.clock);
             }
         }
-        let group = run.group();
+        let group = &run.group;
         let points: u32 = group.scores.iter().map(|score| score.points).sum();
         let _ = writeln!(
             log,
@@ -1416,14 +1449,41 @@ mod tests {
         (run, log)
     }
 
+    #[test]
+    fn nobody_chooses_for_a_group_that_shoots() {
+        for stage in [Stage::Prizes, Stage::Doors] {
+            let mut run = Run::new(Site::Dungeon, 1, 1);
+            run.room.prizes = vec![Prize::ALL[0]];
+            run.begin(stage);
+            let seconds = |run: &mut Run, seconds: f32| {
+                for _ in 0..(seconds / FRAME) as u32 {
+                    run.advance(FRAME, 1);
+                }
+            };
+            for _ in 0..4 {
+                seconds(&mut run, IDLE - 1.0);
+                assert_eq!(run.stage, stage);
+                run.shoot(ONE, None, 0.0);
+            }
+            seconds(&mut run, IDLE + 1.0);
+            assert_ne!(run.stage, stage);
+        }
+    }
+
     fn room(run: &Run) -> String {
-        let kinds: Vec<_> = run.creatures.iter().map(|creature| creature.kind).collect();
-        format!("{:?} {kinds:?}", run.theme)
+        let kinds: Vec<_> = run
+            .room
+            .creatures
+            .iter()
+            .map(|creature| creature.kind)
+            .collect();
+        format!("{:?} {kinds:?}", run.room.theme)
     }
 
     /// Stops attacks, then shoots the nearest creature, and takes the first prize and door.
     fn careful(run: &Run) -> Option<Aimed> {
         let nearest = run
+            .room
             .creatures
             .iter()
             .enumerate()
@@ -1443,7 +1503,7 @@ mod tests {
     #[test]
     fn a_careful_player_reaches_the_jailer() {
         let (run, log) = play(Site::Dungeon, 7, 1, 0.9, careful, |_| {});
-        assert_eq!((run.stage, run.room), (Stage::Jailer, ROOMS));
+        assert_eq!((run.stage, run.room.number), (Stage::Jailer, ROOMS));
         expect![[r#"
               0.0 Cellar [Slime, Slime, Bat, Bat]
              11.1 Cleared
@@ -1465,7 +1525,7 @@ mod tests {
     #[test]
     fn a_run_ends_when_nobody_shoots() {
         let (run, log) = play(Site::Dungeon, 3, 1, f32::INFINITY, |_| None, |_| {});
-        assert_eq!((run.stage, run.room), (Stage::Over, 0));
+        assert_eq!((run.stage, run.room.number), (Stage::Over, 0));
         expect![[r#"
               0.0 Crypt [Skeleton, Skeleton]
              11.1 Skeleton hurts
@@ -1485,14 +1545,14 @@ mod tests {
             for players in [1, 2, 4, 9] {
                 let check = |run: &Run| {
                     assert!(run.threats().count() <= players.min(THREATS), "seed {seed}");
-                    for creature in run.creatures.iter().filter(|c| c.alive()) {
+                    for creature in run.room.creatures.iter().filter(|c| c.alive()) {
                         let at = creature.at();
                         let context = format!("{site:?} {seed}, {players} players: {creature:?}");
                         let edge = SIGHT * (DESIGN_EYE.z - at.z);
                         let inside = at.x.abs() < edge * 0.9 || creature.out < 1.0;
                         assert!(inside, "off the screen: {context}");
                         if site == Site::Dungeon && creature.kind != Kind::Bat {
-                            let column = Vec3::new(run.columns, at.y, -COLUMN);
+                            let column = Vec3::new(run.room.columns, at.y, -COLUMN);
                             let beside = Vec3::new(at.x.abs(), at.y, at.z);
                             let far = column.distance(beside);
                             // Half the width of a column, and of the creature.
@@ -1524,15 +1584,15 @@ mod tests {
         for (site, seed) in seeds() {
             for players in [1, 2, 4, 9] {
                 let mut run = Run::new(site, seed, players);
-                run.room = ROOMS - 1;
-                run.fill(run.theme, players);
-                let (got, want) = (run.effort, strength(run.room, players));
-                let context = format!("{seed}, {players} players, {:?}", run.theme);
+                let theme = run.room.theme;
+                run.room = Room::new(site, ROOMS - 1, theme, players, &mut run.dice);
+                let (got, want) = (run.room.effort, strength(run.room.number, players));
+                let context = format!("{seed}, {players} players, {:?}", run.room.theme);
                 assert!(
                     (want..want + 4).contains(&got),
                     "{got}, not {want}: {context}"
                 );
-                assert!(run.creatures.len() <= CROWD, "{context}");
+                assert!(run.room.creatures.len() <= CROWD, "{context}");
             }
         }
     }
@@ -1542,10 +1602,10 @@ mod tests {
         for (site, seed) in seeds() {
             let mut run = Run::new(site, seed, 1);
             for _ in 0..ROOMS {
-                run.creatures.clear();
+                run.room.creatures.clear();
                 run.advance(FRAME, 1);
                 assert_eq!(run.stage, Stage::Prizes);
-                let prizes = run.prizes.clone();
+                let prizes = run.room.prizes.clone();
                 assert_eq!(prizes.len(), 3, "seed {seed}: {prizes:?}");
                 for (index, prize) in prizes.iter().enumerate() {
                     assert!(prize.helps(site, &run.group), "seed {seed}: {prize:?}");
@@ -1561,7 +1621,7 @@ mod tests {
                 run.shoot(ONE, Some(Aimed::Door(0)), 0.0);
                 run.advance(OPEN + GLIDE, 1);
             }
-            assert_eq!(run.room, ROOMS);
+            assert_eq!(run.room.number, ROOMS);
         }
     }
 
@@ -1600,25 +1660,25 @@ mod tests {
     #[test]
     fn a_stopped_worm_rises_at_another_place() {
         let mut run = facing(Kind::Worm);
-        let before = run.creatures[0].at();
+        let before = run.room.creatures[0].at();
         run.shoot(ONE, BODY, 0.0);
-        assert_eq!(run.creatures[0].act, Act::Diving);
+        assert_eq!(run.room.creatures[0].act, Act::Diving);
         run.advance(SUNK, 1);
-        assert!(run.creatures[0].hidden());
+        assert!(run.room.creatures[0].hidden());
         assert_eq!(run.shoot(ONE, BODY, 0.0), [Event::Missed]);
         assert_eq!(run.advance(DIVE - SUNK, 1), [Event::Rippled(0)]);
-        let pool = run.creatures[0].pool();
+        let pool = run.room.creatures[0].pool();
         assert_eq!(run.shoot(ONE, BODY, 0.0), [Event::Missed]);
         assert_eq!(run.advance(RIPPLE, 1), [Event::Splashed(0)]);
-        assert_eq!(run.creatures[0].act, Act::Waking);
-        assert_eq!(Some(run.creatures[0].at()), pool);
-        assert!(run.creatures[0].at().distance(before) > 1.0);
+        assert_eq!(run.room.creatures[0].act, Act::Waking);
+        assert_eq!(Some(run.room.creatures[0].at()), pool);
+        assert!(run.room.creatures[0].at().distance(before) > 1.0);
     }
 
     #[test]
     fn the_giant_worm_takes_more_than_one_hit_to_stop() {
         let mut run = facing(Kind::Giant);
-        (run.creatures[0].hits, run.creatures[0].guard) = (9, 2);
+        (run.room.creatures[0].hits, run.room.creatures[0].guard) = (9, 2);
         assert!(
             !run.shoot(ONE, BODY, 0.0)
                 .contains(&Event::Stopped { by: ONE })
@@ -1634,12 +1694,12 @@ mod tests {
         for tunnel in [[sewer::Piece::Pipes; 2], [sewer::Piece::Passage; 2]] {
             for (path, home) in sewer::beds(tunnel) {
                 let mut run = facing(Kind::Rat);
-                run.creatures = vec![Creature::new(Kind::Rat, path, home)];
-                run.creatures[0].wakes = 0.0;
-                let mut last = run.creatures[0].at();
-                while run.creatures[0].act != Act::Ready {
+                run.room.creatures = vec![Creature::new(Kind::Rat, path, home)];
+                run.room.creatures[0].wakes = 0.0;
+                let mut last = run.room.creatures[0].at();
+                while run.room.creatures[0].act != Act::Ready {
                     run.advance(FRAME, 1);
-                    let at = run.creatures[0].at();
+                    let at = run.room.creatures[0].at();
                     let step = at.distance(last);
                     assert!(step < 0.12, "{step} m in one frame from {last} on {path:?}");
                     last = at;
@@ -1662,8 +1722,8 @@ mod tests {
         } else {
             place
         };
-        run.creatures = vec![Creature::new(kind, path, home)];
-        run.creatures[0].begin(Act::Threatening);
+        run.room.creatures = vec![Creature::new(kind, path, home)];
+        run.room.creatures[0].begin(Act::Threatening);
         run
     }
 
@@ -1684,7 +1744,7 @@ mod tests {
             assert_eq!(hurt, late);
             let events = run.shoot(ONE, BODY, 0.0);
             assert_eq!(events.contains(&Event::Stopped { by: ONE }), !late);
-            assert_eq!(run.creatures[0].act == Act::Reeling, !late);
+            assert_eq!(run.room.creatures[0].act == Act::Reeling, !late);
         }
     }
 
@@ -1709,12 +1769,12 @@ mod tests {
     fn a_run_goes_on_and_ends_when_everyone_leaves_after_a_room() {
         for site in [Site::Dungeon, Site::Sewer] {
             let mut run = Run::new(site, 1, 1);
-            run.creatures.clear();
+            run.room.creatures.clear();
             while run.stage != Stage::Over {
                 run.advance(FRAME, 1);
                 assert!(run.clock < 150.0, "{:?} never ends", run.stage);
             }
-            assert_eq!((run.room, run.won()), (1, false));
+            assert_eq!((run.room.number, run.won()), (1, false));
         }
     }
 
@@ -1782,8 +1842,8 @@ mod tests {
             shield: true,
         });
         assert_eq!(run.shoot(ONE, shield, 0.0), [Event::Clang(0)]);
-        assert_eq!(run.creatures[0].act, Act::Threatening);
-        assert_eq!(run.creatures[0].hits, Kind::Skeleton.hits());
+        assert_eq!(run.room.creatures[0].act, Act::Threatening);
+        assert_eq!(run.room.creatures[0].hits, Kind::Skeleton.hits());
     }
 
     #[test]
@@ -1791,7 +1851,7 @@ mod tests {
         let mut run = facing(Kind::Slime);
         run.shoot(ONE, BODY, 0.0);
         run.shoot(ONE, BODY, 0.0);
-        assert_eq!(run.creatures.len(), 3);
+        assert_eq!(run.room.creatures.len(), 3);
         for id in [1, 2] {
             run.advance(2.0, 1);
             assert_eq!(run.stage, Stage::Fighting);
@@ -1803,7 +1863,7 @@ mod tests {
     #[test]
     fn a_chest_opens_once_and_does_not_hold_up_the_group() {
         let mut run = facing(Kind::Chest);
-        run.creatures[0] = Creature::new(Kind::Chest, Path::Lane(0.0), CHEST);
+        run.room.creatures[0] = Creature::new(Kind::Chest, Path::Lane(0.0), CHEST);
         assert_eq!(run.advance(FRAME, 1), [Event::Cleared]);
         let opened = Event::Opened {
             by: ONE,
@@ -1826,7 +1886,7 @@ mod tests {
         assert_eq!(run.shoot(ONE, prop, 0.0), [broke]);
         assert_eq!(run.group.scores[0].streak, 2);
         assert_eq!(run.shoot(ONE, prop, 0.0), [Event::Missed]);
-        run.fill(run.theme, 1);
+        run.room = Room::new(run.site, 1, run.room.theme, 1, &mut run.dice);
         assert_eq!(run.shoot(ONE, prop, 0.0), [broke]);
     }
 
@@ -1847,15 +1907,33 @@ mod tests {
     fn the_jailer_meets_what_the_group_carries() {
         let mut run = facing(Kind::Bat);
         run.group.hearts = 2;
-        run.doors = vec![None];
+        run.room.doors = vec![None];
         for prize in [Prize::Heart, Prize::Key, Prize::Scroll] {
             run.take(Some(ONE), prize);
         }
         run.begin(Stage::Leaving(0));
         assert_eq!(run.advance(OPEN + GLIDE, 1), [Event::Entered]);
-        let group = run.group();
+        let Run { fight, group, .. } = &mut run;
+        let fight = fight.as_mut().unwrap();
+        fight.advance(group, GRACE, 1);
+        let opened = super::super::rules::Event::LockBroke(0);
+        assert!(fight.shoot(group, ONE, None, 0.0).contains(&opened));
         assert_eq!((group.hearts, group.most), (3, 6));
         assert_eq!((group.keys, group.power), (1, 2));
+    }
+
+    #[test]
+    fn the_mark_of_a_lost_heart_fades_as_fast_in_front_of_the_jailer() {
+        let mut run = facing(Kind::Bat);
+        for fight in [None, Some(Fight::new(1))] {
+            run.fight = fight;
+            run.group.hurt();
+            run.advance(WOUND / 4.0, 1);
+            if let Some(fight) = &mut run.fight {
+                fight.advance(&mut run.group, WOUND / 4.0, 1);
+            }
+            assert!((run.group.wound - 0.75).abs() < 1e-6, "{}", run.group.wound);
+        }
     }
 
     #[test]

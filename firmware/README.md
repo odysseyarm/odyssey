@@ -91,9 +91,12 @@ application core stalls and stops answering USB requests. Those failures still
 need SWD debugging where probe access is available.
 
 The Lite1 and legacy ATS Lite network cores configure two peripheral links with
-six 251-byte TX buffers and six RX buffers per link. The controller requires
-11,864 bytes of static memory with this configuration, measured on Lite1.
-A smaller allocation returns `EINVAL` before BLE starts. USB startup can still complete.
+six 251-byte TX buffers and six RX buffers per link, and long packets (data
+length extension). The controller required 11,864 bytes of static memory with
+this configuration before long packets, measured on Lite1. The allocation is
+16 KiB, because the need with long packets is not measured. The controller logs
+it at startup. A smaller allocation than required returns `EINVAL` before BLE
+starts. USB startup can still complete.
 
 The shared ATS settings worker retries a failed write after garbage collection before
 it reports a completed flush.
@@ -114,16 +117,23 @@ Board applications wire peripherals and start tasks. Drivers and protocol state 
 libraries. Each board resolves its own Cargo graph, so nRF52840 and nRF5340 HAL features never
 unify across applications.
 
+- `donger-common` holds what every tracker does the same way: the USB connection state, the host's
+  `Hello`, the report streams, and how settings are stored. Its `atslite` feature is for nRF5340
+  boards only.
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
+- `atslite-net-core` is the network-core firmware of both ATS Lite trackers. `lite1-net-core` and
+  `legacy-atslite-net-core` only add their memory map and version.
 - `legacy-common` shares PAJ tracking, image mode, and USB handling between legacy ATS Lite
-  and VM. Its `Platform` trait delegates board-specific behavior, including settings flush
-  before reset.
+  and VM. Its `Platform` trait delegates board-specific behavior, including which store the
+  settings are in.
 - `ota-channel` owns the HAL-independent OTA request/reply service. Chip libraries supply
   `better_ota::Slots`. Applications only start the task and wire its handle. VM's `Platform`
   declares no BLE OTA service.
 - `dongle-link` holds the dongle's rules for its Bluetooth links as plain state, with host tests.
   `dongle-fw` owns the tasks, the radio, and the flash.
+- `report-queue` holds the reports that a tracker has yet to send, with host tests. When it is
+  full, it drops the oldest camera frame or motion, and never a shot.
 - `legacy-vm` owns nRF52840 board wiring and BMI270 support, and `legacy-atslite` owns its
   nRF5340 board wiring and ICM support. Neither application implements shared protocol logic.
 
@@ -807,8 +817,13 @@ battery-powered units may stay on after you unplug USB. Saved settings return
 at boot. Reapply any unsaved sensor edits.
 
 Calibration runs in `odyssey-vision-tool` through **Image / camera calibration**.
-It accepts paired NF/WF observations for stereo calibration. Keep captures and
-fits associated with the same device UUID.
+Print a chessboard or a grid of circles for it. Trackers with two PAJ7025 also
+need paired NF/WF captures for stereo calibration. Keep captures and fits
+associated with the same device UUID.
+
+`cargo run -p odyssey-lens-calibration -- solve --help` calibrates from saved
+pictures. With `--straighten` it also saves them without the lens distortion, so
+you can check that straight edges come out straight.
 
 ## Lite1 provisioning and image integrity
 

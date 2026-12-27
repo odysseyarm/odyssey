@@ -13,11 +13,12 @@ use embassy_time::{Instant, Timer};
 use embedded_storage_async::nor_flash::NorFlash;
 pub(crate) use marker_control_board::link::CHANGED;
 use marker_control_board::link::{self, OTA_ACTIVE, OTA_TRIAL, state};
-use marker_control_board::{ButtonAction, Led, OutputState, PowerButton};
+use marker_control_board::{ButtonAction, Led, PowerButton};
 use nrf_sdc::mpsl;
+use odyssey_protocol::marker_control::OutputState;
 use trouble_host::prelude::Controller;
 
-use crate::hardware::{Markers, reset_safe};
+use crate::hardware::{Markers, device_id, reset_safe};
 
 /// Colour the button task forces over the normal status: the clear warning and confirmation.
 static LED_OVERRIDE: Mutex<CriticalSectionRawMutex, RefCell<Option<Led>>> =
@@ -33,13 +34,6 @@ fn set_led_override(led: Option<Led>) {
     }
 }
 
-/// Hardware uuid from FICR DEVICEID, least significant byte first.
-fn device_serial() -> [u8; 6] {
-    let low = embassy_nrf::pac::FICR.deviceid(0).read().to_le_bytes();
-    let high = embassy_nrf::pac::FICR.deviceid(1).read().to_le_bytes();
-    [low[0], low[1], low[2], low[3], high[0], high[1]]
-}
-
 /// Runs the BLE peripheral and resets the board if it stops.
 pub(crate) async fn run<C: Controller, F: NorFlash>(
     controller: C,
@@ -49,7 +43,7 @@ pub(crate) async fn run<C: Controller, F: NorFlash>(
 ) {
     ble_crypto::init(seed);
     if let Ok(table) = link::Table::new() {
-        link::run(controller, &table, flash, ota_flash, device_serial()).await;
+        link::run(controller, &table, flash, ota_flash, device_id()).await;
     }
     reset_safe();
 }
@@ -73,7 +67,7 @@ pub(crate) async fn outputs(mut markers: Markers<'_>) {
                     LED_OVERRIDE
                         .lock(|cell| *cell.borrow())
                         .map(|led| (led, None))
-                        .unwrap_or_else(|| s.led(pairing, now))
+                        .unwrap_or_else(|| Led::status(s, pairing, now))
                 },
             )
         });

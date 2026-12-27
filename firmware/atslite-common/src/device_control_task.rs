@@ -192,11 +192,7 @@ async fn handle_request(
                 }
                 PropId::ProductId => Prop::ProductId(product_id),
                 PropId::Name => {
-                    let name = if settings::is_initialized() {
-                        settings::with_settings(|s| s.general.name.clone())
-                    } else {
-                        heapless::String::new()
-                    };
+                    let name = settings::with_settings(|s| s.general.name.clone());
                     Prop::Name(DeviceName::from(name))
                 }
                 PropId::NetCoreVersion => {
@@ -227,7 +223,6 @@ async fn handle_request(
                     }
                     ConfigId::SuppressMs => Some(ConfigValue::SuppressMs(g.suppress_ms)),
                     ConfigId::Accel => Some(ConfigValue::Accel(g.accel_config.into())),
-                    ConfigId::Imu => Some(ConfigValue::Imu(g.imu_config.into())),
                     ConfigId::Gyro => Some(ConfigValue::Gyro(g.gyro_config.into())),
                     ConfigId::CameraNf => {
                         Some(ConfigValue::CameraNf(g.camera_model_nf.clone().into()))
@@ -257,12 +252,10 @@ async fn handle_request(
 
         Request::SetName(name) => {
             info!("SetName: {:?}", name.as_str());
-            if settings::is_initialized() {
-                settings::with_settings(|s| {
-                    s.general.name = name.0.clone();
-                    s.general_write();
-                });
-            }
+            settings::with_settings(|s| {
+                s.general.name = name.0.clone();
+                s.general_write();
+            });
             // No ADV_RESTART_SIGNAL: the dongle may be connected, and a restart would drop it.
             peripheral::set_device_name_initial(name.as_str());
             respond(origin, id, key, Ok(Response::Ok), false).await;
@@ -270,21 +263,11 @@ async fn handle_request(
 
         Request::ClearBonds => {
             info!("Clearing every bond...");
-            let initialized = settings::is_initialized();
-            if initialized {
-                settings::with_settings(settings::Settings::bonds_clear);
-            }
-            let response = if initialized {
-                Ok(Response::Ok)
-            } else {
-                Err(Error::Failed)
-            };
+            settings::with_settings(settings::Settings::bonds_clear);
             // A BLE requester is dropped next, so its answer must leave first.
-            respond(origin, id, key, response, true).await;
-            if initialized {
-                // The next advertising cycle removes the old bonds from the BLE host too.
-                peripheral::request_disconnect();
-            }
+            respond(origin, id, key, Ok(Response::Ok), true).await;
+            // The next advertising cycle removes the old bonds from the BLE host too.
+            peripheral::request_disconnect();
         }
 
         Request::ListBonds => {
@@ -301,12 +284,11 @@ async fn handle_request(
         Request::RemoveBond(bond) => {
             let bd_addr = bond.addr;
             info!("RemoveBond for {:02x}", bd_addr);
-            let (response, removed) = if !settings::is_initialized() {
-                (Err(Error::Failed), false)
-            } else if settings::with_settings(|s| s.bond_remove(bd_addr)) {
-                (Ok(Response::Ok), true)
+            let removed = settings::with_settings(|s| s.bond_remove(bd_addr));
+            let response = if removed {
+                Ok(Response::Ok)
             } else {
-                (Err(Error::InvalidArgument), false)
+                Err(Error::InvalidArgument)
             };
             let drops_link = removed && peripheral::is_connected_peer(bd_addr);
             respond(origin, id, key, response, drops_link).await;
@@ -320,8 +302,7 @@ async fn handle_request(
         Request::AddBond(bond) => {
             let entry = BondEntry::from(bond);
             info!("AddBond received for {:02x}", entry.bd_addr);
-            let stored = settings::is_initialized()
-                && settings::with_settings(|s| s.bond_store(entry)).is_ok();
+            let stored = settings::with_settings(|s| s.bond_store(entry)).is_ok();
             let response = if stored {
                 // The BLE loop loads bonds from settings into the host before it advertises
                 // again, so the new bond is live from the next connection on.
@@ -345,7 +326,7 @@ async fn handle_request(
                 respond(origin, id, key, Ok(Response::Ok), false).await;
                 return;
             }
-            if settings::is_initialized() && settings::with_settings(|s| s.bonds_full()) {
+            if settings::with_settings(|s| s.bonds_full()) {
                 respond(origin, id, key, Ok(Response::Ok), true).await;
                 end_pairing(
                     pairing,
@@ -419,14 +400,7 @@ async fn handle_request(
             }
             info!("Power/reboot request, sending ack then resetting");
             respond(origin, id, key, Ok(Response::Ok), false).await;
-            // Give the host time to poll the answer.
-            Timer::after_millis(50).await;
-            // The host reboots straight after changing a setting, and the
-            // settings worker writes asynchronously. Resetting through a page
-            // erase loses the change and can leave the node undecodable, which
-            // costs the device its next boot.
-            settings::settings_wait_settled(Duration::from_millis(500)).await;
-            cortex_m::peripheral::SCB::sys_reset();
+            settings::store_and_reset(Duration::from_millis(50)).await;
         }
 
         // Object mode owns the sensor, the streams, image capture, the image state OTA must abort

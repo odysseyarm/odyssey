@@ -147,10 +147,10 @@ pub struct TrackerGroups {
     /// The group's exposure and gain that replaced `own`. A tracker that stayed on still has them.
     #[serde(default)]
     pub replaced_by: Option<ScreenExposurePreset>,
-    /// What the tracker had before a calibration changed it, until that is put back. A tracker that
-    /// disconnected in between and stayed on still has the calibration's.
+    /// An exposure and gain that were sent to the tracker and not confirmed. It may have taken
+    /// them all the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before_calibration: Option<ScreenExposurePreset>,
+    pub unconfirmed: Option<ScreenExposurePreset>,
     /// Files from when each tracker chose its group and saved an exposure for it have this.
     /// Reading one moves it to the groups.
     #[serde(default, rename = "presets", skip_serializing)]
@@ -183,15 +183,16 @@ impl TrackerGroups {
             exposure: ExposureMode::default(),
             own: None,
             replaced_by: None,
-            before_calibration: None,
+            unconfirmed: None,
             old_presets: None,
         }
     }
 
     /// Takes in what the tracker reports before a group's exposure is applied. A tracker that
-    /// stayed on still reports the group's from last time, which says nothing about its own.
+    /// stayed on still reports the group's from last time, which says nothing about its own. So
+    /// does what was sent to it without an answer.
     pub fn note_own(&mut self, reported: ScreenExposurePreset) {
-        if self.own.is_none() || self.replaced_by != Some(reported) {
+        if self.own.is_none() || ![self.replaced_by, self.unconfirmed].contains(&Some(reported)) {
             self.own = Some(reported);
         }
     }
@@ -199,12 +200,12 @@ impl TrackerGroups {
     /// Takes in that the tracker now has this exposure of a group, or its own.
     pub fn note_replaced_by(&mut self, group: Option<ScreenExposurePreset>) {
         self.replaced_by = group;
-        self.before_calibration = None;
+        self.unconfirmed = None;
     }
 
     /// Whether the tracker can have an exposure that isn't its own.
     pub const fn is_replaced(&self) -> bool {
-        self.replaced_by.is_some() || self.before_calibration.is_some()
+        self.replaced_by.is_some() || self.unconfirmed.is_some()
     }
 }
 
@@ -606,13 +607,10 @@ impl ScreenGroups {
         self.keep_up(screens);
         self.check_usable(id, screens)?;
         for uuid in uuids {
-            let mut tracker = self
-                .tracker(*uuid)
-                .cloned()
-                .unwrap_or_else(|| TrackerGroups::new(*uuid));
-            tracker.group = Some(id);
-            tracker.screens.clear();
-            self.set_tracker(tracker);
+            self.edit_tracker(*uuid, |tracker| {
+                tracker.group = Some(id);
+                tracker.screens.clear();
+            });
         }
         if self
             .trackers
@@ -654,13 +652,10 @@ impl ScreenGroups {
         // It stays near its screens when it goes back to all of them.
         let near = chosen.first().and_then(|id| self.group_with(*id, screens));
         for uuid in uuids {
-            let mut tracker = self
-                .tracker(*uuid)
-                .cloned()
-                .unwrap_or_else(|| TrackerGroups::new(*uuid));
-            tracker.group = near.or(tracker.group);
-            tracker.screens.clone_from(&chosen);
-            self.set_tracker(tracker);
+            self.edit_tracker(*uuid, |tracker| {
+                tracker.group = near.or(tracker.group);
+                tracker.screens.clone_from(&chosen);
+            });
         }
         Ok(())
     }
@@ -798,6 +793,17 @@ impl ScreenGroups {
     pub fn set_tracker(&mut self, tracker: TrackerGroups) {
         self.trackers.retain(|saved| saved.uuid != tracker.uuid);
         self.trackers.push(tracker);
+    }
+
+    /// Changes what is remembered about a tracker, also one that never was here.
+    pub fn edit_tracker(&mut self, uuid: [u8; 6], edit: impl FnOnce(&mut TrackerGroups)) {
+        if let Some(tracker) = self.trackers.iter_mut().find(|saved| saved.uuid == uuid) {
+            edit(tracker);
+        } else {
+            let mut tracker = TrackerGroups::new(uuid);
+            edit(&mut tracker);
+            self.trackers.push(tracker);
+        }
     }
 
     pub fn retain_trackers(&mut self, keep: impl Fn([u8; 6]) -> bool) {

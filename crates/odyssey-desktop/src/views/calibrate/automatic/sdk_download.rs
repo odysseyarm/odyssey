@@ -21,7 +21,8 @@ mod online {
     use gpui::component::Disableable as _;
     use gpui::component::checkbox::Checkbox;
     use gpui::{
-        Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+        AppContext as _, Context, Entity, EventEmitter, Global, IntoElement, ParentElement as _,
+        Render, Styled as _, Subscription, Window, div, px,
     };
 
     use super::super::ui::{link_button, working_row};
@@ -51,22 +52,36 @@ mod online {
         }
     }
 
-    pub(in super::super) struct DownloadSdk {
-        wizard: Entity<Wizard>,
-        accepted: bool,
+    /// The download of the camera software. The app has only one, which goes on when the page that
+    /// started it closes. A second one would delete the folder that the first one unpacks into.
+    struct Download {
         state: State,
     }
 
-    impl DownloadSdk {
-        pub(in super::super) fn new(wizard: Entity<Wizard>, _: &mut Context<Self>) -> Self {
-            Self {
-                wizard,
-                accepted: false,
-                state: State::Ready,
+    struct DownloadHandle(Entity<Download>);
+
+    impl Global for DownloadHandle {}
+
+    /// The new camera software can be used now.
+    struct SdkReady;
+
+    impl EventEmitter<SdkReady> for Download {}
+
+    impl Download {
+        fn global<T>(cx: &mut Context<T>) -> Entity<Self> {
+            if !cx.has_global::<DownloadHandle>() {
+                let download = cx.new(|_| Self {
+                    state: State::Ready,
+                });
+                cx.set_global(DownloadHandle(download));
             }
+            cx.global::<DownloadHandle>().0.clone()
         }
 
         fn start(&mut self, cx: &mut Context<Self>) {
+            if matches!(self.state, State::Working(_)) {
+                return;
+            }
             self.state = State::Working(Phase::Downloading {
                 received: 0,
                 total: 0,
@@ -97,7 +112,7 @@ mod online {
                 let _ = this.update(cx, |this, cx| {
                     this.state = match result {
                         Ok(Installed::Ready) => {
-                            this.wizard.update(cx, Wizard::request_camera_list);
+                            cx.emit(SdkReady);
                             State::Ready
                         }
                         Ok(Installed::AfterRestart) => State::Waiting,
@@ -110,15 +125,38 @@ mod online {
         }
     }
 
+    pub(in super::super) struct DownloadSdk {
+        accepted: bool,
+        download: Entity<Download>,
+        _subscriptions: [Subscription; 2],
+    }
+
+    impl DownloadSdk {
+        pub(in super::super) fn new(wizard: Entity<Wizard>, cx: &mut Context<Self>) -> Self {
+            let download = Download::global(cx);
+            Self {
+                accepted: false,
+                _subscriptions: [
+                    cx.observe(&download, |_, _, cx| cx.notify()),
+                    cx.subscribe(&download, move |_, _, SdkReady, cx| {
+                        wizard.update(cx, Wizard::request_camera_list);
+                    }),
+                ],
+                download,
+            }
+        }
+    }
+
     impl Render for DownloadSdk {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let p = &palette(cx);
             let pin = sdk_install::pin();
             let megabytes = pin.windows_x64.size / 1_000_000;
-            let working = matches!(self.state, State::Working(_));
+            let state = &self.download.read(cx).state;
+            let working = matches!(state, State::Working(_));
             let url = pin.eula.url.clone();
 
-            let status = match &self.state {
+            let status = match state {
                 State::Working(phase) => Some(working_row(p, describe(*phase)).into_any_element()),
                 State::Waiting => Some(
                     div()
@@ -174,8 +212,34 @@ mod online {
                         p,
                     )
                     .disabled(!self.accepted || working)
-                    .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.download.update(cx, Download::start);
+                    })),
                 )
+        }
+    }
+
+    #[cfg(all(test, feature = "ui-automation"))]
+    mod tests {
+        use gpui::{AppContext as _, TestAppContext};
+
+        use super::{Download, Phase, State};
+
+        #[gpui::test]
+        fn a_page_that_opens_again_shows_the_running_download(cx: &mut TestAppContext) {
+            struct Page(gpui::Entity<Download>);
+            let first = cx.new(|cx| Page(Download::global(cx)));
+            first.update(cx, |page, cx| {
+                page.0.update(cx, |download, _| {
+                    download.state = State::Working(Phase::Verifying);
+                });
+            });
+            drop(first);
+            let second = cx.new(|cx| Page(Download::global(cx)));
+            let working = |cx: &gpui::App| {
+                second.read(cx).0.read(cx).state == State::Working(Phase::Verifying)
+            };
+            assert!(cx.read(working));
         }
     }
 }

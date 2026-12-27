@@ -3,7 +3,6 @@
 //! The phone can connect until the result is saved, so that a photo can be taken again.
 
 use std::net::Ipv4Addr;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,11 +15,13 @@ use odyssey_phone_capture::{Accuracy, Event, Reach, Report, Screen, Solved};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
-use super::{CameraList, Stage, Wizard};
+use super::{CameraList, Found, Review, Stage, Wizard};
+use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
 use crate::views::calibrate::automatic::kind::SizeOrigin;
 use crate::views::calibrate::automatic::method::{Method, Network, networks};
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
+use crate::views::calibrate::automatic::quality::Verdict;
 use crate::views::calibrate::automatic::worker::{PREVIEW_MAX_WIDTH, encode_rgb};
 
 /// The connection to the phone, and what it did so far.
@@ -71,6 +72,18 @@ impl PhoneResult {
             size_m: solved.size_m,
             size_origin,
             accuracy: solved.accuracy,
+        }
+    }
+
+    /// Never poor, because the solver gives no result then. The phone judged a typed code.
+    pub(crate) fn verdict(&self) -> Verdict {
+        /// Up to this expected error of the least certain marker, in meters, a calibration is
+        /// good. The solver refuses anything above 4 mm.
+        const GOOD_M: f64 = 0.003;
+        if self.accuracy.is_none_or(|a| a.error_m <= GOOD_M) {
+            Verdict::Good
+        } else {
+            Verdict::Fair
         }
     }
 }
@@ -184,7 +197,8 @@ impl Wizard {
     /// Returns the solver's error if the size doesn't have the picture's shape.
     pub(crate) fn picture_size(&self) -> Result<Option<[f64; 2]>, SolveError> {
         let known = self.size_plan().and_then(|plan| plan.known_size);
-        let (Some(known), Some(aspect)) = (known, self.aspect()) else {
+        let aspect = self.selected.as_ref().and_then(MonitorInfo::aspect);
+        let (Some(known), Some(aspect)) = (known, aspect) else {
             return Ok(None);
         };
         known.size_for_aspect(aspect).map(Some)
@@ -192,19 +206,21 @@ impl Wizard {
 
     /// Waits for a phone and shows it the way on the screen that is calibrated.
     pub(crate) fn begin_phone(&mut self, cx: &mut Context<Self>) {
+        let aspect = self.selected.as_ref().and_then(MonitorInfo::aspect);
         let (Some(aspect), Some(plan), Ok(Some(size_m))) =
-            (self.aspect(), self.size_plan(), self.picture_size())
+            (aspect, self.size_plan(), self.picture_size())
         else {
             return;
         };
+        if self.saving {
+            return;
+        }
         self.cancel_flow();
         self.close_pattern(cx);
         self.notes.clear();
         // The list of cameras can still arrive, and must not change the steps.
         self.method_choice = Some(Method::Phone);
-        self.phone_result = None;
-        self.save_error = None;
-        self.undone = None;
+        self.review = None;
         self.session += 1;
         self.same_monitor = self.pattern_covers_host(cx);
 
@@ -264,9 +280,11 @@ impl Wizard {
             self.begin_phone(cx);
             return;
         };
-        self.save_error = None;
-        self.undone = None;
-        if self.pattern.is_none() {
+        if let Some(review) = &mut self.review {
+            review.save_error = None;
+            review.undone = None;
+        }
+        if !self.shows_dots() {
             self.show_phone_pattern(url, cx);
         }
         if self.phone.is_some() {
@@ -287,28 +305,20 @@ impl Wizard {
         Ok(())
     }
 
-    fn take_solved(&mut self, solved: &Solved, cx: &mut Context<Self>) {
+    pub(super) fn take_solved(&mut self, solved: &Solved, cx: &mut Context<Self>) {
         let origin = self.size_plan().and_then(|plan| plan.origin);
-        self.phone_result = Some(Rc::new(PhoneResult::new(solved, origin)));
-        self.save_error = None;
-        self.undone = None;
+        let result = Box::new(PhoneResult::new(solved, origin));
+        self.review = Some(Review::new(Found::Phone(result)));
         self.show_phone_result(cx);
     }
 
-    /// The dots were closed before there was a result. The phone may show a code to type in.
-    pub(super) fn leave_dots(&mut self, cx: &mut Context<Self>) {
-        self.pattern = None;
-        self.restore_window(cx);
-        cx.notify();
-    }
-
     pub(crate) fn shows_dots(&self) -> bool {
-        self.pattern.is_some()
+        self.pattern.window().is_some()
     }
 
     /// Leaves the photos: for the result there already is, else for Setup.
     pub(crate) fn leave_photos(&mut self, cx: &mut Context<Self>) {
-        if self.phone_result.is_none() {
+        if self.review.is_none() {
             self.back_to_setup(cx);
             return;
         }
@@ -316,7 +326,6 @@ impl Wizard {
     }
 
     fn show_phone_result(&mut self, cx: &mut Context<Self>) {
-        self.restore_window(cx);
         if self.same_monitor {
             // It would cover the review.
             self.close_pattern(cx);
@@ -326,7 +335,6 @@ impl Wizard {
 
     fn show_phone_pattern(&mut self, url: SharedString, cx: &mut Context<Self>) {
         if self.open_pattern(PatternMode::Phone { url }, cx) {
-            self.hidden = self.same_monitor;
             return;
         }
         self.back_to_setup(cx);
@@ -356,7 +364,7 @@ impl Wizard {
                     self.show_phone_pattern(url, cx);
                 } else {
                     // The computer joined or left a network. The dots stay the same.
-                    self.show(PatternMode::Phone { url }, cx);
+                    self.pattern.show(PatternMode::Phone { url }, cx);
                 }
             }
             Event::Opened => phone.opened = true,
@@ -384,7 +392,6 @@ impl Wizard {
             return;
         }
         self.close_pattern(cx);
-        self.restore_window(cx);
         if let Some(phone) = self.phone.as_mut() {
             phone.problem = Some(problem.into());
             phone.url = None;

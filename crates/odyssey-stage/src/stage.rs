@@ -5,15 +5,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::StageError;
-use crate::display::Display;
+use crate::display::{Display, Keystone, Waviness};
 use crate::light::Lighting;
 use crate::pattern::{Handling, Movement, Pattern, Press};
 use crate::radio::Radio;
+use crate::{Named, StageError};
 
 pub const SCHEMA: u32 = 1;
 const MAX_DEVICES: usize = 32;
-const MAX_HUB_DONGLES: usize = 8;
 const MAX_DURATION_S: f64 = 600.0;
 
 /// Which software owns a device's behavior.
@@ -226,76 +225,70 @@ impl Stage {
                 device.binding == Binding::HubSim && matches!(device.kind, DeviceKind::Dongle)
             })
             .count();
-        if hub_dongles > MAX_HUB_DONGLES {
+        if hub_dongles > odyssey_sim::MAX_DONGLES {
             return Err(StageError::invalid(format!(
-                "the hub simulator has at most {MAX_HUB_DONGLES} dongles"
+                "the hub simulator has at most {} dongles",
+                odyssey_sim::MAX_DONGLES
             )));
         }
         Ok(())
     }
 }
 
-pub const DISPLAY_PRESET_NAMES: [&str; 5] = [
-    "monitor",
-    "tv-55",
-    "projector-wall",
-    "pull-down-screen",
-    "tarp-on-a-wall",
+/// Starting points for the display, named for the setups people have.
+pub const DISPLAY_PRESETS: Named<Display, 5> = [
+    ("monitor", Display::default),
+    ("tv-55", || Display {
+        width_m: 1.22,
+        height_m: 0.69,
+        ..Display::default()
+    }),
+    ("projector-wall", || Display {
+        width_m: 2.0,
+        height_m: 1.125,
+        keystone: Keystone {
+            horizontal: 0.06,
+            vertical: 0.02,
+        },
+        barrel: 0.04,
+        ..Display::default()
+    }),
+    ("pull-down-screen", || Display {
+        width_m: 2.0,
+        height_m: 1.125,
+        waviness: Waviness {
+            amplitude_m: 0.025,
+            waves_u: 2.5,
+            waves_v: 1.0,
+            phase_deg: 20.0,
+        },
+        keystone: Keystone {
+            horizontal: 0.04,
+            vertical: 0.0,
+        },
+        ..Display::default()
+    }),
+    ("tarp-on-a-wall", || Display {
+        width_m: 2.4,
+        height_m: 1.35,
+        waviness: Waviness {
+            amplitude_m: 0.06,
+            waves_u: 3.0,
+            waves_v: 2.0,
+            phase_deg: 60.0,
+        },
+        keystone: Keystone {
+            horizontal: 0.08,
+            vertical: -0.03,
+        },
+        barrel: 0.08,
+        imported: None,
+    }),
 ];
 
-/// Starting points for the display, named for the setups people have.
 pub fn display_preset(name: &str) -> Option<Display> {
-    use crate::display::{Keystone, Waviness};
-    Some(match name {
-        "monitor" => Display::default(),
-        "tv-55" => Display {
-            width_m: 1.22,
-            height_m: 0.69,
-            ..Display::default()
-        },
-        "projector-wall" => Display {
-            width_m: 2.0,
-            height_m: 1.125,
-            keystone: Keystone {
-                horizontal: 0.06,
-                vertical: 0.02,
-            },
-            barrel: 0.04,
-            ..Display::default()
-        },
-        "pull-down-screen" => Display {
-            width_m: 2.0,
-            height_m: 1.125,
-            waviness: Waviness {
-                amplitude_m: 0.025,
-                waves_u: 2.5,
-                waves_v: 1.0,
-                phase_deg: 20.0,
-            },
-            keystone: Keystone {
-                horizontal: 0.04,
-                vertical: 0.0,
-            },
-            ..Display::default()
-        },
-        "tarp-on-a-wall" => Display {
-            width_m: 2.4,
-            height_m: 1.35,
-            waviness: Waviness {
-                amplitude_m: 0.06,
-                waves_u: 3.0,
-                waves_v: 2.0,
-                phase_deg: 60.0,
-            },
-            keystone: Keystone {
-                horizontal: 0.08,
-                vertical: -0.03,
-            },
-            barrel: 0.08,
-            imported: None,
-        },
-        _ => return None,
-    })
+    let (_, display) = DISPLAY_PRESETS.iter().find(|(known, _)| *known == name)?;
+    Some(display())
 }
 
 #[cfg(test)]
@@ -319,17 +312,8 @@ mod tests {
 
     #[test]
     fn presets_all_build_a_valid_display() {
-        for name in [
-            "monitor",
-            "tv-55",
-            "projector-wall",
-            "pull-down-screen",
-            "tarp-on-a-wall",
-        ] {
-            display_preset(name)
-                .unwrap()
-                .screen()
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        for (name, display) in DISPLAY_PRESETS {
+            display().screen().unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
 

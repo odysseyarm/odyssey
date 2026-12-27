@@ -1,10 +1,14 @@
-//! The PAJ sensor's tunable registers: reading them, validating the form's values, and writing
-//! them back.
+//! The PAJ sensor's tunable registers: reading them, parsing the form's text, and writing them
+//! back.
 
 use odyssey_hub_client::client::DeviceClient;
+use odyssey_protocol::paj7025::{
+    FramePeriod, FrameTiming, Gain, LargestArea, ObjectAreas, ObjectCount, OperationMode,
+    Resolution, Settings,
+};
 
 use super::field_issue::{FieldChecker, FieldIssue};
-use super::gain_table::{GAIN_TABLE, gain_index_from_reg};
+use super::gain_table::gain_index_from_reg;
 use super::registers::{Register, RegisterRun, Registers};
 
 // PAJ sensor register map. Exposure and gain are read back from different
@@ -28,11 +32,6 @@ const RESOLUTION_Y: RegisterRun<2> = RegisterRun::new(0x0C, [0x62, 0x63]);
 /// Latch registers. Writing 1 to both applies the staged values.
 const SYNC_BANK_1: Register = Register::new(0x01, 0x01);
 const SYNC_BANK_0: Register = Register::new(0x00, 0x01);
-
-const MAX_OBJECT_COUNT_LIMIT: u8 = 16;
-const RESOLUTION_LIMIT: u16 = 4095;
-/// The frame period register is 24 bits wide.
-const FRAME_PERIOD_LIMIT: u32 = 0xFF_FFFF;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct PajState {
@@ -107,87 +106,110 @@ pub(super) async fn paj_load_from_device(
     })
 }
 
-/// PAJ sensor settings after validation, in the units the registers expect.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct PajValues {
-    pub(super) brightness_threshold: u8,
-    pub(super) noise_threshold: u8,
-    pub(super) area_threshold_min: u8,
-    pub(super) area_threshold_max: u16,
-    pub(super) max_object_cnt: u8,
-    pub(super) operation_mode: u8,
-    pub(super) exposure_time: u16,
-    pub(super) frame_period: u32,
-    pub(super) frame_subtraction: u8,
-    pub(super) gain_index: usize,
-    pub(super) resolution_x: u16,
-    pub(super) resolution_y: u16,
-}
-
-pub(super) fn paj_validate(state: &PajState) -> Result<PajValues, Vec<FieldIssue>> {
+pub(super) fn paj_parse(state: &PajState) -> Result<Settings, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
-    let brightness = check.check_u8(PAJ_BRIGHTNESS, &state.brightness_threshold);
-    let noise = check.check_u8(PAJ_NOISE, &state.noise_threshold);
-    let area_min = check.check_u8(PAJ_AREA_MIN, &state.area_threshold_min);
-    let area_max = check.check_u16(PAJ_AREA_MAX, &state.area_threshold_max);
-    let max_objects = check.check_u8_up_to(
+    let brightness_threshold = check.byte(PAJ_BRIGHTNESS, &state.brightness_threshold);
+    let noise_threshold = check.byte(PAJ_NOISE, &state.noise_threshold);
+    let largest = check.parse(
+        PAJ_AREA_MAX,
+        &state.area_threshold_max,
+        &LargestArea::RANGE,
+        LargestArea::new,
+    );
+    // While the largest area or the frame period is wrong, what depends on it is only refused if
+    // no other one would make it right.
+    let limit = largest.unwrap_or(LargestArea::MAX);
+    let areas = check.parse(
+        PAJ_AREA_MIN,
+        &state.area_threshold_min,
+        &(0..=u8::try_from(limit.get()).unwrap_or(u8::MAX)),
+        |smallest| ObjectAreas::new(smallest, limit),
+    );
+    let object_count = check.parse(
         PAJ_MAX_OBJECTS,
         &state.max_object_cnt,
-        MAX_OBJECT_COUNT_LIMIT,
+        &ObjectCount::RANGE,
+        ObjectCount::new,
     );
-    let exposure = check.check_u16(PAJ_EXPOSURE, &state.exposure_time);
-    let frame_period = check.check(PAJ_FRAME_PERIOD, &state.frame_period, FRAME_PERIOD_LIMIT);
-    let resolution_x =
-        check.check_u16_up_to(PAJ_RESOLUTION_X, &state.resolution_x, RESOLUTION_LIMIT);
-    let resolution_y =
-        check.check_u16_up_to(PAJ_RESOLUTION_Y, &state.resolution_y, RESOLUTION_LIMIT);
-    let operation_mode = check.check_u8_up_to(PAJ_OPERATION_MODE, &state.operation_mode, 1);
-    let frame_subtraction =
-        check.check_u8_up_to(PAJ_FRAME_SUBTRACTION, &state.frame_subtraction, 1);
-    let gain_index = check.check(PAJ_GAIN, &state.gain_index, (GAIN_TABLE.len() - 1) as u32);
+    let frame_period = check.parse(
+        PAJ_FRAME_PERIOD,
+        &state.frame_period,
+        &FramePeriod::RANGE,
+        FramePeriod::new,
+    );
+    let period = frame_period.unwrap_or(FramePeriod::MAX);
+    let timing = check.parse(
+        PAJ_EXPOSURE,
+        &state.exposure_time,
+        &FrameTiming::exposures(period),
+        |exposure| FrameTiming::new(period, exposure),
+    );
+    let mut resolution = |field, raw| check.parse(field, raw, &Resolution::RANGE, Resolution::new);
+    let resolution_x = resolution(PAJ_RESOLUTION_X, &state.resolution_x);
+    let resolution_y = resolution(PAJ_RESOLUTION_Y, &state.resolution_y);
+    let operation_mode = check.parse(
+        PAJ_OPERATION_MODE,
+        &state.operation_mode,
+        &(0..=1),
+        OperationMode::from_register,
+    );
+    let frame_subtraction = check.parse(
+        PAJ_FRAME_SUBTRACTION,
+        &state.frame_subtraction,
+        &(0..=1),
+        |choice| match choice {
+            0_u8 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+    );
+    let gain = check.parse(
+        PAJ_GAIN,
+        &state.gain_index,
+        &(0..=Gain::all().count() - 1),
+        |index| Gain::all().nth(index),
+    );
 
     let (
         Some(brightness_threshold),
         Some(noise_threshold),
-        Some(area_threshold_min),
-        Some(area_threshold_max),
-        Some(max_object_cnt),
-        Some(exposure_time),
-        Some(frame_period),
+        Some(_),
+        Some(areas),
+        Some(object_count),
+        Some(_),
+        Some(timing),
         Some(resolution_x),
         Some(resolution_y),
         Some(operation_mode),
         Some(frame_subtraction),
-        Some(gain_index),
+        Some(gain),
     ) = (
-        brightness,
-        noise,
-        area_min,
-        area_max,
-        max_objects,
-        exposure,
+        brightness_threshold,
+        noise_threshold,
+        largest,
+        areas,
+        object_count,
         frame_period,
+        timing,
         resolution_x,
         resolution_y,
         operation_mode,
         frame_subtraction,
-        gain_index,
+        gain,
     )
     else {
         return Err(check.into_issues());
     };
 
-    Ok(PajValues {
+    Ok(Settings {
         brightness_threshold,
         noise_threshold,
-        area_threshold_min,
-        area_threshold_max,
-        max_object_cnt,
+        areas,
+        object_count,
         operation_mode,
-        exposure_time,
-        frame_period,
+        timing,
         frame_subtraction,
-        gain_index: gain_index as usize,
+        gain,
         resolution_x,
         resolution_y,
     })
@@ -196,45 +218,45 @@ pub(super) fn paj_validate(state: &PajState) -> Result<PajValues, Vec<FieldIssue
 pub(super) async fn paj_apply_to_device(
     client: &DeviceClient,
     port: u8,
-    values: &PajValues,
+    settings: &Settings,
 ) -> eros::Result<()> {
     let registers = Registers::new(client, port);
-    let gain = &GAIN_TABLE[values.gain_index];
+    let (gain_global, gain_ggh) = settings.gain.registers();
 
     registers
-        .write(BRIGHTNESS_THRESHOLD, values.brightness_threshold)
+        .write(BRIGHTNESS_THRESHOLD, settings.brightness_threshold)
         .await?;
     registers
-        .write(NOISE_THRESHOLD, values.noise_threshold)
+        .write(NOISE_THRESHOLD, settings.noise_threshold)
         .await?;
     registers
-        .write(AREA_THRESHOLD_MIN, values.area_threshold_min)
+        .write(AREA_THRESHOLD_MIN, settings.areas.smallest())
         .await?;
     registers
-        .write_u16(AREA_THRESHOLD_MAX, values.area_threshold_max)
+        .write_u16(AREA_THRESHOLD_MAX, settings.areas.largest().get())
         .await?;
     registers
-        .write(MAX_OBJECT_COUNT, values.max_object_cnt)
+        .write(MAX_OBJECT_COUNT, settings.object_count.get())
         .await?;
     registers
-        .write(OPERATION_MODE, values.operation_mode)
+        .write(OPERATION_MODE, settings.operation_mode.register())
         .await?;
     registers
-        .write_u16(EXPOSURE_TIME_WRITE, values.exposure_time)
+        .write_u16(EXPOSURE_TIME_WRITE, settings.timing.exposure())
         .await?;
     registers
-        .write_u24(FRAME_PERIOD, values.frame_period)
+        .write_u24(FRAME_PERIOD, settings.timing.period().get())
         .await?;
     registers
-        .write(FRAME_SUBTRACTION, values.frame_subtraction)
+        .write(FRAME_SUBTRACTION, settings.frame_subtraction.into())
         .await?;
-    registers.write(GAIN_GLOBAL_WRITE, gain.b_global).await?;
-    registers.write(GAIN_GGH_WRITE, gain.b_ggh).await?;
+    registers.write(GAIN_GLOBAL_WRITE, gain_global).await?;
+    registers.write(GAIN_GGH_WRITE, gain_ggh).await?;
     registers
-        .write_u16(RESOLUTION_X, values.resolution_x)
+        .write_u16(RESOLUTION_X, settings.resolution_x.get())
         .await?;
     registers
-        .write_u16(RESOLUTION_Y, values.resolution_y)
+        .write_u16(RESOLUTION_Y, settings.resolution_y.get())
         .await?;
     registers.write(SYNC_BANK_1, 1).await?;
     registers.write(SYNC_BANK_0, 1).await?;
@@ -286,7 +308,7 @@ pub(super) fn paj_load_defaults(port: u8) -> PajState {
     }
 }
 
-// Field names are shared between the validator and the panel so an issue can be
+// Field names are shared between the parser and the panel so an issue can be
 // routed back to the input that produced it.
 pub(super) const PAJ_BRIGHTNESS: &str = "Brightness threshold";
 pub(super) const PAJ_NOISE: &str = "Noise threshold";
@@ -307,21 +329,61 @@ mod tests {
     use crate::components::sensor_settings::field_issue::test_support::{issues, ok};
 
     #[test]
-    fn paj_validation_rejects_out_of_range_fields() {
+    fn out_of_range_fields_are_refused() {
         let mut bad = paj_load_defaults(0);
         bad.brightness_threshold = "300".into();
         bad.resolution_y = "9000".into();
-        let fields: Vec<_> = issues(paj_validate(&bad)).iter().map(|i| i.field).collect();
+        let fields: Vec<_> = issues(paj_parse(&bad)).iter().map(|i| i.field).collect();
         assert_eq!(fields, vec![PAJ_BRIGHTNESS, PAJ_RESOLUTION_Y]);
     }
 
     #[test]
-    fn dropdown_values_are_validated_instead_of_defaulted_or_clamped() {
+    fn settings_that_stop_the_sensor_are_refused() {
+        for port in [0, 1] {
+            ok(paj_parse(&paj_load_defaults(port)));
+        }
+        let refused = |change: fn(&mut PajState)| {
+            let mut state = paj_load_defaults(0);
+            change(&mut state);
+            issues(paj_parse(&state))
+                .iter()
+                .map(|issue| issue.field)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            refused(|state| state.max_object_cnt = "0".into()),
+            [PAJ_MAX_OBJECTS]
+        );
+        assert_eq!(
+            refused(|state| state.area_threshold_max = "0".into()),
+            [PAJ_AREA_MAX]
+        );
+        // The smallest area is 10.
+        assert_eq!(
+            refused(|state| state.area_threshold_max = "9".into()),
+            [PAJ_AREA_MIN]
+        );
+        assert_eq!(
+            refused(|state| state.resolution_x = "0".into()),
+            [PAJ_RESOLUTION_X]
+        );
+        assert_eq!(
+            refused(|state| state.frame_period = "0".into()),
+            [PAJ_FRAME_PERIOD]
+        );
+        assert_eq!(
+            refused(|state| state.exposure_time = "11391".into()),
+            [PAJ_EXPOSURE]
+        );
+    }
+
+    #[test]
+    fn dropdown_values_are_refused_instead_of_defaulted_or_clamped() {
         let mut state = paj_load_defaults(0);
         state.operation_mode = "2".into();
         state.frame_subtraction = "invalid".into();
-        state.gain_index = GAIN_TABLE.len().to_string();
-        let found = issues(paj_validate(&state));
+        state.gain_index = Gain::all().count().to_string();
+        let found = issues(paj_parse(&state));
         let fields: Vec<_> = found.iter().map(|issue| issue.field).collect();
         assert_eq!(
             fields,
@@ -330,11 +392,11 @@ mod tests {
 
         state.operation_mode = "1".into();
         state.frame_subtraction = "1".into();
-        state.gain_index = (GAIN_TABLE.len() - 1).to_string();
-        let values = ok(paj_validate(&state));
-        assert_eq!(values.operation_mode, 1);
-        assert_eq!(values.frame_subtraction, 1);
-        assert_eq!(values.gain_index, GAIN_TABLE.len() - 1);
+        state.gain_index = (Gain::all().count() - 1).to_string();
+        let settings = ok(paj_parse(&state));
+        assert_eq!(settings.operation_mode, OperationMode::Tracking);
+        assert!(settings.frame_subtraction);
+        assert_eq!(Some(settings.gain), Gain::all().last());
     }
 
     #[test]

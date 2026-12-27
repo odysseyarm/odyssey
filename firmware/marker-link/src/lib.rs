@@ -22,10 +22,19 @@ use odyssey_protocol::v1::{
     DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MAX_OTA_FRAME, Request,
 };
 use trouble_host::prelude::{
-    Address, BleHostError, BondInformation, Characteristic, Connection, ConnectionEvent,
+    Address, BdAddr, BleHostError, BondInformation, Characteristic, Connection, ConnectionEvent,
     Controller, GattClient, Identity, IdentityResolvingKey, LongTermKey, PacketPool, ScanConfig,
-    Scanner, SecurityLevel, ServiceHandle, Uuid,
+    Scanner, SecurityLevel, ServiceHandle, Stack, Uuid,
 };
+
+/// How long one attempt to connect may take.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Pause between two attempts to connect to a tracker.
+pub const RETRY_PAUSE: Duration = Duration::from_secs(5);
+/// How long a marker board may take to pair or encrypt, once it is its turn.
+pub const SECURITY_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long to wait for [`close`].
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What the host stack needs to put a scan or connect command it was told to cancel through to the
 /// controller, which refuses to scan and connect at the same time.
@@ -233,6 +242,44 @@ pub async fn negotiate<C: Controller, P: PacketPool, const MAX: usize>(
             .clamp(MAX_OTA_WRITE as u16, MAX_OTA_FRAME as u16),
         firmware_version: hello.firmware_version,
     })
+}
+
+/// Makes the host stack forget every bond with `address`.
+///
+/// # Errors
+///
+/// When the stack does not remove a bond it has.
+pub fn forget<C: Controller, P: PacketPool>(
+    stack: &Stack<'_, C, P>,
+    address: BdAddr,
+) -> Result<(), trouble_host::Error> {
+    while let Some(identity) = stack.with_bond_information(|bonds| {
+        bonds
+            .iter()
+            .find(|bond| bond.identity.addr.addr == address)
+            .map(|bond| bond.identity)
+    }) {
+        stack.remove_bond_information(identity)?;
+    }
+    Ok(())
+}
+
+/// Puts the stored bond with `address` back in the host stack, or none. A session can leave
+/// another one there, such as the bond of a pairing that was refused.
+///
+/// # Errors
+///
+/// When the stack does not remove a bond it has, or has no room for `saved`.
+pub fn restore_bond<C: Controller, P: PacketPool>(
+    stack: &Stack<'_, C, P>,
+    address: BdAddr,
+    saved: Option<&BondEntry>,
+) -> Result<(), trouble_host::Error> {
+    forget(stack, address)?;
+    if let Some(bond) = saved {
+        stack.add_bond_information(bond_information(bond))?;
+    }
+    Ok(())
 }
 
 /// Converts a trouble-host bond into the form persisted in flash.

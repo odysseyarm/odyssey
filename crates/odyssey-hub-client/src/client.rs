@@ -11,6 +11,7 @@ use odyssey_hub_server_interface as proto;
 pub use odyssey_hub_server_interface::SystemPairingResult;
 use odyssey_hub_server_interface::internal_client::InternalClient;
 use odyssey_hub_server_interface::service_client::ServiceClient;
+use odyssey_hub_server_interface::{SOCKET_NAME, SOCKET_PATH};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
@@ -45,20 +46,17 @@ pub struct DeviceClient {
 ///
 /// Since: Unreleased.
 #[derive(Debug)]
-pub struct MarkerHold(
-    #[expect(dead_code, reason = "dropping the stream ends the hold")]
-    tonic::Streaming<proto::EmptyReply>,
-);
+pub struct MarkerHold(tonic::Streaming<proto::EmptyReply>);
 
-/// Lets a calibration tune a tracker's exposure while it lives. See
-/// [`DeviceClient::hold_calibration_exposure`].
-///
-/// Since: Unreleased.
-#[derive(Debug)]
-pub struct ExposureHold(
-    #[expect(dead_code, reason = "dropping the stream ends the hold")]
-    tonic::Streaming<proto::ExposureState>,
-);
+impl MarkerHold {
+    /// Waits until the hub stops keeping the markers lit, for example because the connection to
+    /// it is lost. To light them again, call [`Client::hold_markers`] again.
+    ///
+    /// Since: Unreleased.
+    pub async fn ended(&mut self) {
+        while let Ok(Some(_)) = self.0.message().await {}
+    }
+}
 
 /// One stored BLE bond of a unit.
 ///
@@ -91,7 +89,7 @@ async fn dial(_name: Name<'static>) -> std::io::Result<LocalSocketStream> {
     const ACCEPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     let pipe = DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
-        r"\\.\pipe\@odyhub.sock",
+        format!(r"\\.\pipe\{SOCKET_NAME}"),
         ConnectWaitMode::Timeout(ACCEPT_TIMEOUT),
     )
     .await?;
@@ -174,9 +172,9 @@ impl Client {
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn connect() -> Result<Self, ClientError> {
         let name = if GenericNamespaced::is_supported() {
-            "@odyhub.sock".to_ns_name::<GenericNamespaced>()?
+            SOCKET_NAME.to_ns_name::<GenericNamespaced>()?
         } else {
-            "/tmp/odyhub.sock".to_fs_name::<GenericFilePath>()?
+            SOCKET_PATH.to_fs_name::<GenericFilePath>()?
         };
 
         // Connect eagerly rather than lazily: no RPC works without the socket. The
@@ -512,14 +510,9 @@ impl Client {
         address: [u8; 6],
         info: common::accessory::AccessoryInfo,
     ) -> Result<(), ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
         self.internal
             .clone()
-            .enroll_accessory(proto::EnrollAccessoryRequest {
-                address: u64::from_le_bytes(bytes),
-                info: Some(info.into()),
-            })
+            .enroll_accessory(proto::EnrollAccessoryRequest::from((address, info)))
             .await?;
         Ok(())
     }
@@ -532,13 +525,9 @@ impl Client {
     ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn reset_marker_mode(&self, address: [u8; 6]) -> Result<(), ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
         self.internal
             .clone()
-            .reset_marker_mode(proto::ResetMarkerModeRequest {
-                address: u64::from_le_bytes(bytes),
-            })
+            .reset_marker_mode(proto::ResetMarkerModeRequest::from(address))
             .await?;
         Ok(())
     }
@@ -552,15 +541,11 @@ impl Client {
         address: [u8; 6],
         desktop_version: &str,
     ) -> Result<String, ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
+        let request = proto::MarkerOtaRequest::from((address, desktop_version.to_owned()));
         let reply = self
             .internal
             .clone()
-            .update_marker_ota(proto::MarkerOtaRequest {
-                address: u64::from_le_bytes(bytes),
-                desktop_version: desktop_version.into(),
-            })
+            .update_marker_ota(request)
             .await?
             .into_inner();
         Ok(reply.version)
@@ -813,10 +798,7 @@ impl DeviceClient {
         renewals
             .try_send(proto::StreamImagesRequest {
                 device: Some(self.device.clone()),
-                camera: match config.camera {
-                    odyssey_protocol::Port::Nf => 0,
-                    odyssey_protocol::Port::Wf => 1,
-                },
+                camera: proto::camera_to_wire(config.camera),
                 fps: config.fps.into(),
             })
             .expect("a new channel has room for its first message");
@@ -1219,87 +1201,6 @@ impl DeviceClient {
         Ok(())
     }
 
-    /// Streams unordered near-field rays before screen calibration. A missing view yields `None`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the subscription fails or a frame is malformed.
-    ///
-    /// Since: Unreleased.
-    pub async fn subscribe_aims(
-        &self,
-    ) -> Result<
-        impl futures::Stream<Item = Result<Option<[[f64; 2]; 6]>, RpcError>> + Unpin + use<>,
-        RpcError,
-    > {
-        let stream = self
-            .internal
-            .clone()
-            .subscribe_aims(self.device.clone())
-            .await?
-            .into_inner();
-        Ok(stream.map(|frame| {
-            let rays = frame?.rays;
-            if rays.is_empty() {
-                return Ok(None);
-            }
-            let rays: [proto::Vector2; 6] = rays
-                .try_into()
-                .map_err(|_rays| invalid_reply("expected six marker rays"))?;
-            Ok(Some(rays.map(|p| [f64::from(p.x), f64::from(p.y)])))
-        }))
-    }
-
-    /// Streams every spot the tracker sees, as fractions of its image width and height from the
-    /// top left, at most ten times a second.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the subscription cannot open or is interrupted.
-    ///
-    /// Since: Unreleased.
-    pub async fn subscribe_marker_view(
-        &self,
-    ) -> Result<
-        impl futures::Stream<Item = Result<Vec<[f32; 2]>, RpcError>> + Unpin + use<>,
-        RpcError,
-    > {
-        let stream = self
-            .internal
-            .clone()
-            .subscribe_marker_view(self.device.clone())
-            .await?
-            .into_inner();
-        Ok(stream.map(|view| Ok(view?.spots.iter().map(|p| [p.x, p.y]).collect())))
-    }
-
-    /// Lets a calibration tune this tracker's exposure through
-    /// [`Self::set_calibration_exposure`] until the returned hold is dropped, which restores the
-    /// setting the tracker had. Also returns that setting as microseconds and a gain register
-    /// value.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the tracker can't be read or is busy.
-    ///
-    /// Since: Unreleased.
-    pub async fn hold_calibration_exposure(&self) -> Result<(ExposureHold, u16, u8), RpcError> {
-        let mut stream = self
-            .internal
-            .clone()
-            .hold_calibration_exposure(self.device.clone())
-            .await?
-            .into_inner();
-        let start = stream
-            .message()
-            .await?
-            .ok_or_else(|| invalid_reply("the exposure hold sent no setting"))?;
-        let exposure_us = u16::try_from(start.exposure_us)
-            .map_err(|_error| invalid_reply("exposure out of range"))?;
-        let gain = u8::try_from(start.gain).map_err(|_error| invalid_reply("gain out of range"))?;
-        Ok((ExposureHold(stream), exposure_us, gain))
-    }
-
     /// Whether the tracker's experimental auto exposure is on.
     ///
     /// # Errors
@@ -1331,29 +1232,6 @@ impl DeviceClient {
             .set_auto_exposure(proto::SetAutoExposureRequest {
                 device: Some(self.device.clone()),
                 enabled,
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Writes exposure and gain while a hold from [`Self::hold_calibration_exposure`] is open.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if there is no hold or the tracker refuses the setting.
-    ///
-    /// Since: Unreleased.
-    pub async fn set_calibration_exposure(
-        &self,
-        exposure_us: u16,
-        gain: u8,
-    ) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .set_calibration_exposure(proto::SetCalibrationExposureRequest {
-                device: Some(self.device.clone()),
-                exposure_us: exposure_us.into(),
-                gain: gain.into(),
             })
             .await?;
         Ok(())
@@ -1434,49 +1312,6 @@ impl DeviceClient {
                 mode: mode.into(),
             })
             .await?;
-        Ok(())
-    }
-
-    /// Saves a flat, upright screen, and this tracker's zero too when `zero` is given.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub rejects the geometry or cannot save it.
-    ///
-    /// Since: Unreleased.
-    pub async fn save_aim_calibration(
-        &self,
-        screen_id: u8,
-        screen: &odyssey_common::ScreenCalibration<f32>,
-        zero: Option<&nalgebra::Isometry3<f32>>,
-    ) -> Result<(), RpcError> {
-        let h = &screen.homography;
-        #[expect(
-            deprecated,
-            reason = "the hub ignores sight_only; the field stays so its number is not reused"
-        )]
-        let request = proto::AimCalibrationRequest {
-            device: Some(self.device.clone()),
-            screen_id: screen_id.into(),
-            size_m: Some(proto::Vector2 {
-                x: h.m11.recip(),
-                y: h.m22.recip(),
-            }),
-            markers_m: screen
-                .object_points
-                .iter()
-                .map(|p| p.coords.xy().into())
-                .collect(),
-            sight_origin_m: zero.map(|zero| zero.translation.vector.xy().into()),
-            sight_direction: zero.map(|zero| (zero.rotation * nalgebra::Vector3::z()).into()),
-            marker_power: match screen.marker_power {
-                odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
-                odyssey_common::MarkerPower::High => proto::MarkerPower::High,
-            }
-            .into(),
-            sight_only: false,
-        };
-        self.internal.clone().save_aim_calibration(request).await?;
         Ok(())
     }
 
@@ -1717,7 +1552,22 @@ impl DeviceClient {
 
 #[cfg(test)]
 mod tests {
+    use tonic::codec::{Codec as _, ProstCodec};
+
     use super::*;
+
+    #[tokio::test]
+    async fn a_marker_hold_ends_with_its_stream() {
+        let mut hold = MarkerHold(tonic::Streaming::new_request(
+            ProstCodec::<proto::EmptyReply, proto::EmptyReply>::default().decoder(),
+            tonic::body::empty_body(),
+            None,
+            None,
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(5), hold.ended())
+            .await
+            .expect("the hub closed the stream");
+    }
 
     #[tokio::test]
     async fn malformed_events_are_skipped_without_losing_subsequent_events_or_rpc_errors() {

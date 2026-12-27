@@ -9,10 +9,11 @@ use super::{
 };
 use crate::{DeviceName, List, accessory};
 
-/// Maximum number of trackers a dongle holds at once.
+/// Maximum number of trackers a dongle holds at once. One tracker's reports can take most of what
+/// the radio carries, and accessories share the rest.
 ///
 /// Since: Unreleased.
-pub const MAX_DEVICES: usize = 3;
+pub const MAX_DEVICES: usize = 1;
 
 /// Which of a unit's two links a relayed transfer travels on.
 ///
@@ -24,9 +25,9 @@ pub const MAX_DEVICES: usize = 3;
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(eq, eq_int))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
-    /// Requests, responses and events.
+    /// Requests, responses, events and images.
     Control,
-    /// Streamed reports and image data.
+    /// Streamed reports.
     Data,
 }
 
@@ -112,6 +113,12 @@ pub enum DongleRequest {
     Accessory(accessory::Request),
     /// Exchanges one OTA frame with a marker board.
     MarkerOta(MarkerOtaExchange),
+    /// Lists the marker boards the dongle is paired with. Answered with
+    /// [`DongleResponse::AccessoryBonds`].
+    ListAccessoryBonds,
+    /// Removes the pairing with the marker board at this address. Answered with
+    /// [`DongleResponse::Ok`], or [`Error::InvalidArgument`] if there is none.
+    RemoveAccessoryBond([u8; 6]),
 }
 
 /// Successful answer to a [`DongleRequest`].
@@ -132,6 +139,9 @@ pub enum DongleResponse {
     Bonds(List<BondedDevice, MAX_DEVICES>),
     /// Answers [`DongleRequest::MarkerOta`].
     MarkerOta(MarkerOtaReply),
+    /// Answers [`DongleRequest::ListAccessoryBonds`]: addresses in display order, the oldest
+    /// pairing first.
+    AccessoryBonds(List<[u8; 6], { accessory::BOND_CAPACITY }>),
 }
 
 /// Message from the host to the dongle.

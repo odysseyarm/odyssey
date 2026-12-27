@@ -5,14 +5,13 @@
 //! publishes a snapshot after every event. Dropping the task marks the snapshot stopped.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 use super::model::Model;
-use super::{ClockMode, Pending, Request, Snapshot, Uuid, mark_stopped};
+use super::{ClockMode, Pending, Request, STEP_MS, Snapshot, Uuid, mark_stopped};
 
 struct Publication(watch::Sender<Snapshot>);
 
@@ -43,13 +42,12 @@ pub(crate) async fn run(
     mut model: Model,
     mut commands: mpsc::Receiver<Request>,
     snapshots: watch::Sender<Snapshot>,
-    pending_connections: Arc<Mutex<Vec<Pending>>>,
-    notify: Arc<Notify>,
+    mut opened: mpsc::UnboundedReceiver<Pending>,
 ) {
     let publication = Publication(snapshots);
     let mut units: BTreeMap<Uuid, mpsc::Receiver<Vec<u8>>> = BTreeMap::new();
     let mut dongles: BTreeMap<Uuid, mpsc::Receiver<Vec<u8>>> = BTreeMap::new();
-    let mut ticker = tokio::time::interval(Duration::from_millis(10));
+    let mut ticker = tokio::time::interval(Duration::from_millis(STEP_MS));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker.tick().await;
     // A late tick advances by the time that passed, so simulator time keeps
@@ -59,23 +57,20 @@ pub(crate) async fn run(
         tokio::select! {
             // A newly opened endpoint is installed before requests queued on it.
             biased;
-            () = notify.notified() => {
-                let opened = std::mem::take(&mut *pending_connections.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-                for connection in opened {
-                    match connection {
-                        Pending::Unit(uuid, connection) => {
-                            if let Some(unit) = model.units.get_mut(&uuid) && unit.plugged {
-                                unit.disconnect_usb();
-                                unit.usb = Some(connection.replies);
-                                units.insert(uuid, connection.transfers);
-                            }
+            Some(connection) = opened.recv() => {
+                match connection {
+                    Pending::Unit(uuid, connection) => {
+                        if let Some(unit) = model.units.get_mut(&uuid) && unit.plugged {
+                            unit.disconnect_usb();
+                            unit.usb = Some(connection.replies);
+                            units.insert(uuid, connection.transfers);
                         }
-                        Pending::Dongle(uuid, connection) => {
-                            if let Some(dongle) = model.dongles.get_mut(&uuid) && dongle.plugged {
-                                dongle.disconnect_mux();
-                                dongle.mux = Some(connection.replies);
-                                dongles.insert(uuid, connection.transfers);
-                            }
+                    }
+                    Pending::Dongle(uuid, connection) => {
+                        if let Some(dongle) = model.dongles.get_mut(&uuid) && dongle.plugged {
+                            dongle.disconnect_mux();
+                            dongle.mux = Some(connection.replies);
+                            dongles.insert(uuid, connection.transfers);
                         }
                     }
                 }

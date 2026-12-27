@@ -9,6 +9,12 @@ impl Dice {
         Self(seed.wrapping_mul(0x9e37_79b9) | 1)
     }
 
+    /// Starts from the seed itself, as Skim and the steel targets always have, so that a seed still
+    /// gives the same targets. Seeds next to each other begin alike.
+    pub(crate) const fn unmixed(seed: u32) -> Self {
+        Self(seed | 1)
+    }
+
     const fn next(&mut self) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;

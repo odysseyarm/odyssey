@@ -8,6 +8,7 @@
 mod availability;
 mod connection;
 mod context;
+mod device_handles;
 mod handler;
 mod hub_manager;
 pub(crate) mod image_stream;
@@ -24,11 +25,12 @@ pub mod tracking_regression;
 mod transport_selection;
 mod usb_probe;
 
+pub(crate) use context::SavedSettings;
 pub(crate) use handler::check_exposure;
 #[cfg(feature = "sim")]
 pub(crate) use manager::Simulation;
 pub(crate) use manager::device_tasks;
 pub(crate) use messages::{
-    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals, Message,
-    SystemPairingOutcome,
+    AccessoryReply, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals,
+    Message, SystemPairingOutcome,
 };

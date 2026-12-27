@@ -82,7 +82,7 @@ embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "execu
 embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime-tms"] }
 static_cell = "2.1.1"
 
-lite1-pcd = { path = "../lite1-pcd" }
+nrf5340-pcd = { path = "../nrf5340-pcd" }
 
 [features]
 default = ["defmt"]

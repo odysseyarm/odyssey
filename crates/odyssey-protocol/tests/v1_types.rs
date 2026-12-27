@@ -2,7 +2,7 @@ use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::control::device::TransportMode as StoredTransportMode;
 use odyssey_protocol::v1::{
     AccelConfig, BondRecord, CameraConfig, Capabilities, ConfigId, DeviceKind, Error, GyroConfig,
-    ImuConfig, PropId, StereoConfig, TransportMode,
+    PropId, StereoConfig, TransportMode,
 };
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use opencv_ros_camera::{RosOpenCvIntrinsics, RosOpenCvIntrinsicsPod};
@@ -23,7 +23,6 @@ fn code_enums_round_trip_known_codes_and_keep_unknown_ones() {
     assert_eq!(u16::from(Error::Busy), 2);
     assert_eq!(PropId::from_code(5), PropId::FirmwareVersion);
     assert_eq!(ConfigId::from_code(6), ConfigId::StereoIso);
-    assert_eq!(ConfigId::from_code(7), ConfigId::Imu);
     assert_eq!(TransportMode::from_code(1), TransportMode::Ble);
 }
 
@@ -86,11 +85,6 @@ fn wire_configs_convert_to_and_from_the_stored_types() {
     assert_eq!(wire.bias, [0.5, 1.5, 2.5]);
     assert_eq!(wire.scale, [1.1, 1.2, 1.3]);
     assert_eq!(odyssey_protocol::AccelConfig::from(wire), accel);
-
-    let imu = odyssey_protocol::ImuConfig { report_hz: 150 };
-    let wire = ImuConfig::from(imu);
-    assert_eq!(wire.report_hz, 150);
-    assert_eq!(odyssey_protocol::ImuConfig::from(wire), imu);
 
     let gyro = odyssey_protocol::GyroConfig {
         b_x: 1.0,

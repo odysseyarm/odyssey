@@ -198,6 +198,10 @@ opt-level = 3
 # Backtraces through dependencies, without full debug info in every artifact.
 debug = "line-tables-only"
 
+# Searches live pictures for calibration targets, and its tests render hundreds.
+[profile.dev.package.odyssey-lens-calibration]
+opt-level = 3
+
 # Optimized like release, with runtime checks and line tables for HITL hosts.
 [profile.hitl]
 inherits = "release"

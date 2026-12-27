@@ -2,7 +2,7 @@
 
 use chrono::Local;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 
@@ -19,7 +19,7 @@ use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::reference_helper::ReferenceHelper;
 use crate::views::calibrate::automatic::scale_board_info::ScaleBoardInfo;
-use crate::views::calibrate::automatic::screens::{date_label, screen_label};
+use crate::views::calibrate::automatic::screens::{SAVING_REPLACES, date_label, screen_label};
 use crate::views::calibrate::automatic::sdk_download::{
     DownloadSdk, DownloadedSdkRow, SdkVersionNote,
 };
@@ -89,11 +89,12 @@ impl SetupStep {
 }
 
 /// What saving over the chosen screen means, when it already has a calibration.
-fn replace_note(state: &Wizard) -> Option<String> {
-    let id = usize::from(state.screen_id());
-    let label = screen_label(state.screen_id());
-    let note = if let Some(newest) = state.corrections[id].first() {
-        let how = if newest.moved.is_empty() {
+fn replace_note(state: &Wizard, cx: &App) -> Option<String> {
+    let id = state.screen_id();
+    let label = screen_label(id);
+    let history = state.workspace.read(cx).corrections.get(&id);
+    let note = if let Some(newest) = history.and_then(|history| history.first()) {
+        let how = if newest.is_recalibration() {
             "recalibrated"
         } else {
             "updated automatically"
@@ -105,7 +106,9 @@ fn replace_note(state: &Wizard) -> Option<String> {
     } else {
         format!("{label} already has a calibration.")
     };
-    state.saved[id].then(|| format!("{note} Saving replaces it, and you can undo that."))
+    state
+        .replaces(cx)
+        .then(|| format!("{note} {SAVING_REPLACES}"))
 }
 
 /// Asks whether to go on, because the calibration that is there may be a technician's.
@@ -157,7 +160,7 @@ impl Render for SetupStep {
             .iter()
             .map(|note| amber_alert(p, note.clone()))
             .collect();
-        if state.replaces() {
+        if state.replaces(cx) {
             content.push(already_calibrated(p, &wizard, state));
         }
         content.push(
@@ -177,7 +180,7 @@ impl Render for SetupStep {
         );
         content.push(
             Self::section(p, "3. How are the markers powered?", true)
-                .child(marker_power_choice(p, state.marker_power(), {
+                .child(marker_power_choice(p, state.marker_power(cx), {
                     let wizard = wizard.clone();
                     move |power, cx| wizard.update(cx, |w, cx| w.set_marker_power(power, cx))
                 }))
@@ -190,8 +193,8 @@ impl Render for SetupStep {
                 .child(screen_number_picker(
                     p,
                     state.screen_id(),
-                    state.saved,
-                    replace_note(state).map(Into::into),
+                    state.workspace.read(cx).existing_screens,
+                    replace_note(state, cx).map(Into::into),
                     {
                         let wizard = wizard.clone();
                         move |id, cx| {

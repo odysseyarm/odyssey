@@ -5,13 +5,13 @@ use bevy::camera::{CameraProjection, SubCameraView};
 use bevy::math::Vec3A;
 use bevy::prelude::*;
 
-use crate::rules::DESIGN_EYE;
-
 /// Every scene is laid out for a screen this wide. Real screens are scaled to it, so the
 /// composition is the same on a monitor and on a projector.
 pub(crate) const WIDTH: f32 = 1.6;
 pub(crate) const NEAR: f32 = 0.05;
 const FAR: f32 = 400.0;
+/// The eye the scene is composed for: two screen heights back, looking slightly down.
+pub(crate) const DESIGN_EYE: Vec3 = Vec3::new(0.0, 0.08, 2.0);
 
 /// Rate at which the average of the measured eye follows it.
 const FOLLOW: f32 = 7.0;
@@ -23,6 +23,12 @@ const SETTLED: f32 = 0.2;
 /// Limits of the view in the lagoon. Past them the scene would show its edges.
 const REACH_MIN: Vec3 = Vec3::new(-1.1, -0.2, 0.9);
 const REACH_MAX: Vec3 = Vec3::new(1.1, 0.75, 4.5);
+
+/// Width of the window as a share of its height. The scenes divide by it, and a minimized window can
+/// have no width, so it is never close to 0.
+pub(crate) fn aspect(window: &Window) -> f32 {
+    (window.width() / window.height().max(1.0)).max(0.1)
+}
 
 /// The point the scene is drawn for, in world units. It rests while the measured eye stays within
 /// a slack distance, because tracking noise would otherwise shake the whole scene. When the player
@@ -57,6 +63,14 @@ impl Eye {
     /// The same point in scene units.
     pub(crate) fn in_scene(&self) -> Vec3 {
         self.position * self.unit
+    }
+
+    /// Where the point `at` of the scene shows, as a fraction of the screen from its top-left
+    /// corner.
+    pub(crate) fn sees(&self, at: Vec3, aspect: f32) -> Vec2 {
+        let from = self.in_scene();
+        let glass = from + (at - from) * (from.z / (from.z - at.z));
+        screen_point(glass / self.unit, aspect)
     }
 
     pub(crate) fn follow(&mut self, goal: Vec3, slack: f32, seconds: f32) {
@@ -103,6 +117,47 @@ pub(crate) fn within_room(eye: Vec3, aspect: f32) -> Vec3 {
         .max(-reach(half.y, ROOM_FLOOR))
         .min(reach(half.y, ROOM_TOP));
     Vec3::new(eye.x.clamp(-side, side), y, z)
+}
+
+/// The part of the screen that the window covers. Trackers aim at the screen, and the game is laid
+/// out in the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) enum Pane {
+    #[default]
+    Whole,
+    /// In fractions of the screen from its top-left corner.
+    Part(Rect),
+    /// Wayland doesn't tell where a window is, so nobody knows where in it a tracker aims.
+    Unknown,
+}
+
+impl Pane {
+    /// Both in physical pixels of the desktop.
+    pub(crate) fn new(window: Rect, screen: Rect) -> Self {
+        if window.is_empty() || screen.is_empty() {
+            return Self::Unknown;
+        }
+        let part = |corner: Vec2| (corner - screen.min) / screen.size();
+        Self::Part(Rect::from_corners(part(window.min), part(window.max)))
+    }
+
+    /// An aim at the screen as a fraction of the window.
+    pub(crate) fn aim(self, aim: Vec2) -> Option<Vec2> {
+        match self {
+            Self::Whole => Some(aim),
+            Self::Part(part) => Some((aim - part.min) / part.size()),
+            Self::Unknown => None,
+        }
+    }
+
+    /// The center of the window as an aim at the screen.
+    pub(crate) fn center(self) -> Option<Vec2> {
+        match self {
+            Self::Whole => Some(Vec2::splat(0.5)),
+            Self::Part(part) => Some(part.center()),
+            Self::Unknown => None,
+        }
+    }
 }
 
 /// The point on the glass at `aim`, a fraction of the screen from its top-left corner.
@@ -203,6 +258,58 @@ mod tests {
                 assert!(ndc.distance(want) < 1e-5, "{eye} {aim}: {ndc}");
             }
         }
+    }
+
+    #[test]
+    fn a_point_shows_where_the_eye_sees_it_through_the_glass() {
+        let aspect = 16.0 / 9.0;
+        for unit in [1.0, 2.5] {
+            let eye = Eye::at(Vec3::new(-0.4, 0.3, 1.5), unit);
+            for aim in [Vec2::new(0.2, 0.9), Vec2::splat(0.5), Vec2::new(1.3, -0.2)] {
+                let glass = glass_point(aim, aspect) * unit;
+                for along in [0.5, 1.0, 4.0] {
+                    let at = eye.in_scene().lerp(glass, along);
+                    let shown = eye.sees(at, aspect);
+                    assert!(shown.distance(aim) < 1e-4, "{unit} {aim} {along}: {shown}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_minimized_window_still_has_a_shape() {
+        for (width, height, want) in [
+            (1600, 900, 16.0 / 9.0),
+            (900, 1600, 9.0 / 16.0),
+            (0, 0, 0.1),
+            (0, 900, 0.1),
+            (1600, 0, 1600.0),
+        ] {
+            let window = Window {
+                resolution: (width, height).into(),
+                ..default()
+            };
+            let shape = aspect(&window);
+            assert!((shape - want).abs() < 1e-5, "{width}x{height}: {shape}");
+        }
+    }
+
+    #[test]
+    fn an_aim_at_the_screen_lands_in_the_window() {
+        let screen = Rect::new(1920.0, 0.0, 3840.0, 1080.0);
+        let pane = Pane::new(Rect::new(2400.0, 270.0, 3360.0, 810.0), screen);
+        for (aim, at) in [
+            (Vec2::new(0.25, 0.25), Vec2::ZERO),
+            (Vec2::new(0.75, 0.75), Vec2::ONE),
+            (Vec2::ZERO, Vec2::splat(-0.5)),
+        ] {
+            assert!(pane.aim(aim).unwrap().distance(at) < 1e-5, "{aim}");
+        }
+        let corner = Pane::new(Rect::new(1920.0, 0.0, 2880.0, 540.0), screen);
+        let center = corner.center().unwrap();
+        assert!(center.distance(Vec2::splat(0.25)) < 1e-5, "{center}");
+        assert!(corner.aim(center).unwrap().distance(Vec2::splat(0.5)) < 1e-5);
+        assert_eq!(Pane::new(Rect::default(), screen), Pane::Unknown);
     }
 
     #[test]

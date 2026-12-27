@@ -9,10 +9,8 @@ use gpui::{
 };
 use odyssey_autocalib::session::{EdgeCheck, SizeCheck, SizeSource};
 
-use super::notices::{
-    disagreement_notice, overscan_notice, replaces_notice, save_error, undone_notice,
-    using_measured_notice,
-};
+use super::notices::{disagreement_notice, overscan_notice, save_notices, using_measured_notice};
+use super::phone_review::phone_review;
 use super::result_overlay::{outline_color, result_overlay};
 use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{Icon, Tone, status_banner};
@@ -23,7 +21,7 @@ use crate::views::calibrate::automatic::kind::source_label;
 use crate::views::calibrate::automatic::quality::{Verdict, assess};
 use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::calibrate::automatic::ui::{act, details, fact, step_page};
-use crate::views::calibrate::automatic::wizard::Wizard;
+use crate::views::calibrate::automatic::wizard::{Found, Wizard};
 
 fn tone(verdict: Verdict) -> Tone {
     match verdict {
@@ -48,6 +46,7 @@ fn review_footer(
     wizard: &Entity<Wizard>,
     poor: bool,
     saving: bool,
+    can_save: bool,
 ) -> Vec<AnyElement> {
     let (save_kind, redo_kind) = if poor {
         (ButtonKind::Secondary, ButtonKind::Primary)
@@ -62,7 +61,7 @@ fn review_footer(
         "Save calibration"
     };
     let save_button = button("save", save_label, save_kind, p)
-        .disabled(saving)
+        .disabled(saving || !can_save)
         .on_click(act(wizard, Wizard::save))
         .into_any_element();
     let redo_button = button("redo", "Recalibrate", redo_kind, p)
@@ -142,18 +141,21 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     cx: &App,
 ) -> Div {
     let state = wizard.read(cx);
-    let Some(finished) = state.finished.clone() else {
+    let Some(review) = &state.review else {
         return div();
     };
-    let use_measured = state.use_measured;
-    let outcome = finished.outcome(use_measured);
+    let result = match &review.found {
+        Found::Camera(result) => result,
+        Found::Phone(result) => return phone_review(p, wizard, review, result, details_open, cx),
+    };
+    let finished = &result.finished;
+    let outcome = result.outcome();
     let quality = assess(&outcome.measures);
     let disagreement = outcome.size_check.filter(SizeCheck::disagrees);
     let can_use_measured = finished.measured.is_some();
     let source = source_label(outcome.size_source, finished.size_origin);
     let (glyph, title) = headline(quality.verdict);
     let poor = quality.verdict == Verdict::Poor;
-    let screen = screen_label(state.screen_id());
     let saving = state.saving;
     let camera_sized_and_cropped = outcome.size_source == SizeSource::Measured
         && matches!(outcome.edges, EdgeCheck::Cropped { .. });
@@ -175,7 +177,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     if camera_sized_and_cropped {
         content.push(overscan_notice(p));
     }
-    if use_measured && can_use_measured {
+    if result.use_measured && can_use_measured {
         content.push(using_measured_notice(p, wizard, cx));
     }
 
@@ -202,19 +204,12 @@ pub(in crate::views::calibrate::automatic) fn review_step(
             .into_any_element(),
     );
 
-    if let Some(undone) = state.undone {
-        content.push(undone_notice(p, undone).into_any_element());
-    } else if state.replaces() {
-        content.push(replaces_notice(p, &screen).into_any_element());
-    }
-    if let Some(error) = state.save_error.as_deref() {
-        content.push(save_error(p, error).into_any_element());
-    }
+    content.extend(save_notices(p, state, review, cx));
 
     let mut facts: Vec<AnyElement> = quality
         .checks
         .iter()
-        .map(|check| fact(p, check.label, check.value.clone()))
+        .map(|check| fact(p, check.kind.label(), check.value.clone()))
         .collect();
     facts.push(fact(
         p,
@@ -241,6 +236,6 @@ pub(in crate::views::calibrate::automatic) fn review_step(
         "Check the result",
         Some("This is what the camera measured.".into()),
         content,
-        review_footer(p, wizard, poor, saving),
+        review_footer(p, wizard, poor, saving, state.can_save()),
     )
 }

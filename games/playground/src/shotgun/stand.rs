@@ -7,14 +7,14 @@ use bevy::prelude::*;
 use super::clays::{CALL, Clays, DISC, Event, Phase, THICK, View};
 use super::{beyond_glass, diagram, on_screen};
 use crate::game::Screen;
-use crate::players::{Hub, Shooter, Shot};
+use crate::players::{Hub, Shot};
 use crate::range::{FLOOR, LAYER};
 use crate::scene::{self, Kit};
 use crate::settings::Settings;
 use crate::sound::Sound;
 use crate::theme::{self, Fonts};
 use crate::ui::Popup;
-use crate::window::{Eye, WIDTH, glass_point};
+use crate::window::{Eye, WIDTH, aspect, glass_point};
 
 /// Pieces of a broken clay.
 const PIECES: u8 = 14;
@@ -122,8 +122,7 @@ fn play(
     mut sounds: MessageWriter<Sound>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    // A minimized window can have no width, and its clays would never land.
-    let aspect = (window.width() / window.height().max(1.0)).max(0.1);
+    let aspect = aspect(&window);
     let from = eye.in_scene();
     let view = View {
         eye: from,
@@ -162,10 +161,7 @@ fn play(
 
     // Only the last shell of a frame has its drawing on screen.
     let mut last = None;
-    for shot in shots.read() {
-        if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
-            continue;
-        }
+    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
         let color = hub.color(shot.shooter);
         let dir = glass_point(shot.aim, aspect) * eye.unit - from;
         let Some(fired) = round.shoot(shot.shooter, from, dir, shot.ago) else {
@@ -180,12 +176,7 @@ fn play(
             continue;
         };
         sounds.write(Sound::Shot);
-        let flight = scene::Flight {
-            from: shot.from.map(|from| from * eye.unit),
-            eye: from,
-            color,
-            range: Some((eye.unit, LAYER)),
-        };
+        let flight = scene::Flight::in_room(shot, &eye, color, LAYER);
         let tracers: Vec<_> = fired.paths.iter().filter_map(|p| beyond_glass(p)).collect();
         scene::spawn_tracers(&mut commands, &kit, &mut materials, flight, &tracers);
         let verdict = fired.lead.as_ref().map(super::clays::Lead::verdict);

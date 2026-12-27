@@ -2,13 +2,12 @@
 
 use gpui::component::input::InputState;
 use gpui::{App, Entity, IntoElement, ParentElement as _, Styled as _, div};
-use odyssey_hub_server_interface::TrackingExposurePreset;
+use odyssey_protocol::pag7665::{Exposure, Gain};
 
 use super::number_field::limited_row;
-use super::tracker_exposure::{PAG_GAIN_RANGE, PAG_MAX_EXPOSURE_US};
+use super::tracker_exposure::ExposureGain;
 use crate::theme::Palette;
 
-const EXPOSURE_STEP_US: u32 = 100;
 const EXPOSURE_ISSUE: &str = "Enter 100 to 12,700 microseconds in steps of 100.";
 const GAIN_MULTIPLIER_PER_STEP: u8 = 4;
 const GAIN_ISSUE: &str = "Enter a whole number from 1 to 8.";
@@ -21,32 +20,29 @@ fn exposure_hint(raw: &str) -> String {
 
 /// The amplification a gain register value gives, for display next to the field.
 fn gain_hint(raw: &str) -> String {
-    match raw.trim().parse::<u8>() {
-        Ok(value) if PAG_GAIN_RANGE.contains(&value) => {
-            format!("1 to 8 ({}x)", value * GAIN_MULTIPLIER_PER_STEP)
-        }
-        _ => "1 to 8 (4x to 32x)".into(),
+    match parse_gain(raw) {
+        Some(gain) => format!("1 to 8 ({}x)", gain.get() * GAIN_MULTIPLIER_PER_STEP),
+        None => "1 to 8 (4x to 32x)".into(),
     }
 }
 
-/// The exposure and gain a group can hold, or what is wrong with each typed value.
-pub(crate) fn exposure_preset(
+fn parse_exposure(raw: &str) -> Option<Exposure> {
+    Exposure::from_exact_micros(raw.trim().parse().ok()?)
+}
+
+fn parse_gain(raw: &str) -> Option<Gain> {
+    Gain::new(raw.trim().parse().ok()?)
+}
+
+/// The exposure and gain that were typed, or what is wrong with each of them.
+pub(crate) fn parse_exposure_gain(
     exposure: &str,
     gain: &str,
-) -> Result<TrackingExposurePreset, [Option<&'static str>; 2]> {
-    let exposure_us = exposure.trim().parse::<u32>().ok().filter(|us| {
-        (EXPOSURE_STEP_US..=u32::from(PAG_MAX_EXPOSURE_US)).contains(us)
-            && us.is_multiple_of(EXPOSURE_STEP_US)
-    });
-    let gain = gain
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|gain| PAG_GAIN_RANGE.contains(&u8::try_from(*gain).unwrap_or(0)));
-    match (exposure_us, gain) {
-        (Some(exposure_us), Some(gain)) => Ok(TrackingExposurePreset { exposure_us, gain }),
-        _ => Err([
-            exposure_us.is_none().then_some(EXPOSURE_ISSUE),
+) -> Result<ExposureGain, [Option<&'static str>; 2]> {
+    match (parse_exposure(exposure), parse_gain(gain)) {
+        (Some(exposure), Some(gain)) => Ok(ExposureGain { exposure, gain }),
+        (exposure, gain) => Err([
+            exposure.is_none().then_some(EXPOSURE_ISSUE),
             gain.is_none().then_some(GAIN_ISSUE),
         ]),
     }
@@ -66,7 +62,7 @@ pub(crate) fn exposure_rows(
         exposure.read(cx).value().to_string(),
         gain.read(cx).value().to_string(),
     );
-    let [exposure_issue, gain_issue] = exposure_preset(&exposure_text, &gain_text)
+    let [exposure_issue, gain_issue] = parse_exposure_gain(&exposure_text, &gain_text)
         .err()
         .filter(|_| show_issues)
         .unwrap_or_default();
@@ -102,33 +98,31 @@ mod tests {
     }
 
     #[test]
-    fn a_group_takes_whole_hundreds_of_microseconds_and_gain_one_to_eight() {
+    fn whole_hundreds_of_microseconds_and_a_gain_of_one_to_eight_are_taken() {
+        let values = |exposure, gain| {
+            let typed = parse_exposure_gain(exposure, gain).unwrap();
+            (typed.exposure.micros(), typed.gain.get())
+        };
+        assert_eq!(values("4000", "4"), (4000, 4));
+        assert_eq!(values(" 12700 ", "8"), (12_700, 8));
         assert_eq!(
-            exposure_preset("4000", "4"),
-            Ok(TrackingExposurePreset {
-                exposure_us: 4000,
-                gain: 4
-            })
-        );
-        assert_eq!(exposure_preset(" 12700 ", "8").unwrap().exposure_us, 12_700);
-        assert_eq!(
-            exposure_preset("4050", "4").err().unwrap()[0],
+            parse_exposure_gain("4050", "4").err().unwrap()[0],
             Some(EXPOSURE_ISSUE)
         );
         assert_eq!(
-            exposure_preset("12800", "4").err().unwrap()[0],
+            parse_exposure_gain("12800", "4").err().unwrap()[0],
             Some(EXPOSURE_ISSUE)
         );
         assert_eq!(
-            exposure_preset("4000", "0").err().unwrap()[1],
+            parse_exposure_gain("4000", "0").err().unwrap()[1],
             Some(GAIN_ISSUE)
         );
         assert_eq!(
-            exposure_preset("4000", "9").err().unwrap()[1],
+            parse_exposure_gain("4000", "9").err().unwrap()[1],
             Some(GAIN_ISSUE)
         );
         assert_eq!(
-            exposure_preset("", "").err().unwrap(),
+            parse_exposure_gain("", "").err().unwrap(),
             [Some(EXPOSURE_ISSUE), Some(GAIN_ISSUE)]
         );
     }

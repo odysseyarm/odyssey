@@ -67,13 +67,12 @@ log = { version = "0.4.17", optional = true }
 
 bitflags = "2.4.1"
 cortex-m = { version = "0.7.7", features = ["inline-asm"], optional = true }
-embassy-boot = { version = ">=0.6.1, <0.8", optional = true }
+embassy-boot = { version = "0.7.0", optional = true }
 embassy-futures = "0.1.2"
 embassy-sync = ">=0.7.2, <0.9"
 embassy-time = { version = "0.5.0", optional = true }
 embassy-usb = { version = ">=0.5.1, <0.7", default-features = false }
 embedded-storage = { version = "0.3.1", optional = true }
-esp32c3-hal = { version = "0.13.0", optional = true, default-features = false }
 firmware-image = { path = "../firmware-image", optional = true }
 
 [dev-dependencies]
@@ -91,5 +90,6 @@ application = ["dep:embassy-time"]
 defmt = ["dep:defmt", "embassy-boot?/defmt", "embassy-usb/defmt"]
 log = ["dep:log"]
 cortex-m = ["dep:cortex-m", "dep:embassy-time"]
-esp32c3-hal = ["dep:esp32c3-hal"]
 
+[patch.crates-io]
+embassy-boot = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }

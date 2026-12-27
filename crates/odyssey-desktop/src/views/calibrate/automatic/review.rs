@@ -10,6 +10,5 @@ mod result_overlay;
 mod review_step;
 mod saved_step;
 
-pub(super) use phone_review::phone_review;
 pub(super) use review_step::review_step;
 pub(super) use saved_step::saved_step;

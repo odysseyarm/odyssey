@@ -137,7 +137,7 @@ impl Render for PhoneStep {
             }
             if phone.url.is_some() {
                 content.push(
-                    connect(p, phone, state.phone_result.is_some(), state.shows_dots())
+                    connect(p, phone, state.review.is_some(), state.shows_dots())
                         .into_any_element(),
                 );
                 if phone.opened {

@@ -42,6 +42,33 @@ pub(crate) enum FailureKind {
     Internal,
 }
 
+/// Where the button on the problem page leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NextStep {
+    Setup,
+    Position,
+    Markers,
+}
+
+impl Failure {
+    pub(crate) fn next_step(&self) -> NextStep {
+        match self.kind {
+            FailureKind::Markers if self.camera_open => NextStep::Markers,
+            FailureKind::CameraOpen
+            | FailureKind::CameraLost
+            | FailureKind::ScreenDots
+            | FailureKind::ScreenDepth
+            | FailureKind::ScreenGeometry
+            | FailureKind::Markers
+            | FailureKind::EdgesCropped(_) => NextStep::Position,
+            // The size lives in Setup. Trying again would meet the same error.
+            FailureKind::SizeInvalid | FailureKind::SizeShape | FailureKind::Internal => {
+                NextStep::Setup
+            }
+        }
+    }
+}
+
 impl FailureKind {
     pub(super) fn of_solve(error: &SolveError) -> Self {
         match error {

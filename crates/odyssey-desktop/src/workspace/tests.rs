@@ -239,3 +239,89 @@ fn a_link_to_a_screen_that_is_no_longer_saved_does_not_give_way_to_an_older_one(
     let links = [old(1, legacy), old(5, key(0, 1920, 1080))];
     assert_eq!(screens(&links, &[unnamed(1)]), [None]);
 }
+
+#[test]
+fn a_damaged_calibration_can_only_be_replaced() {
+    let calibration = |marker_power| ScreenCalibration {
+        marker_power,
+        surface: None,
+        rotation: nalgebra::UnitQuaternion::identity(),
+        homography: nalgebra::Matrix3::identity(),
+        object_points: std::array::from_fn(|_| nalgebra::Point3::origin()),
+    };
+    let saved = SavedCalibrations::new(
+        Vec::new(),
+        &config::ScreenCalibrationsResult {
+            calibrations: [
+                (0, calibration(MarkerPower::Low)),
+                (1, calibration(MarkerPower::High)),
+            ]
+            .into_iter()
+            .collect(),
+            corrupted_screens: vec![(4, "screen_4.json".into(), "damaged".into())],
+        },
+    );
+    assert_eq!(saved.ids, [0, 1]);
+    assert_eq!(saved.existing, [true, true, false, false, true, false]);
+    assert_eq!(saved.high_power, [1].into());
+    assert!(saved.error.is_some());
+}
+
+/// The hub saves automatic corrections by itself, and the history has to show them.
+#[cfg(feature = "ui-automation")]
+#[gpui::test]
+fn calibrations_are_read_again_when_the_hub_has_others(cx: &mut gpui::TestAppContext) {
+    use odyssey_hub_server_interface::CalibratedScreen;
+
+    crate::test_app::start(cx);
+    let hub = cx.read(|cx| cx.global::<HubHandle>().0.clone());
+    let workspace = cx.read(|cx| cx.global::<WorkspaceHandle>().0.clone());
+    let mut hears = |width_m, start_group, loading| {
+        workspace.update(cx, |workspace, _| {
+            workspace.calibration_loading = loading;
+            workspace.linked = Some(Linked {
+                monitor: DisplayId::new(1),
+                screen: 0,
+                taken_from: None,
+                before: Vec::new(),
+            });
+        });
+        hub.update(cx, |hub, cx| {
+            hub.screens = Some(Arc::new(ScreenGroupListReply {
+                screens: vec![CalibratedScreen {
+                    width_m,
+                    ..CalibratedScreen::default()
+                }],
+                start_group,
+                ..ScreenGroupListReply::default()
+            }));
+            cx.notify();
+        });
+        workspace.update(cx, |workspace, _| {
+            assert!(workspace.linked.is_some(), "the link can still be undone");
+            workspace.calibration_loading
+        })
+    };
+    assert!(
+        !hears(1.0, None, false),
+        "that is what the start read already"
+    );
+    assert!(!hears(1.0, Some(1), false), "only the groups changed");
+    assert!(hears(1.1, Some(1), false));
+
+    // This read may have passed what changes now, so another one follows it.
+    hears(1.2, Some(1), true);
+    let outdated = |cx: &gpui::TestAppContext| {
+        workspace.read_with(cx, |workspace, _| workspace.calibrations_outdated)
+    };
+    assert!(outdated(cx));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while outdated(cx) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "it was not read again"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+}

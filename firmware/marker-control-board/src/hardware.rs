@@ -46,12 +46,16 @@ pub(crate) fn clear_reset_reason() {
     pac::POWER.resetreas().write_value(reason);
 }
 
-pub(crate) fn serial_number() -> [u8; 12] {
+/// The board's id, made from the chip's. Hosts know the board by it over USB and Bluetooth.
+pub(crate) fn device_id() -> [u8; 6] {
     let low = pac::FICR.deviceid(0).read().to_le_bytes();
     let high = pac::FICR.deviceid(1).read().to_le_bytes();
-    let bytes = [low[0], low[1], low[2], low[3], high[0], high[1]];
+    [low[0], low[1], low[2], low[3], high[0], high[1]]
+}
+
+pub(crate) fn serial_number() -> [u8; 12] {
     let mut serial = [0; 12];
-    for (i, byte) in bytes.into_iter().enumerate() {
+    for (i, byte) in device_id().into_iter().enumerate() {
         serial[i * 2] = b"0123456789ABCDEF"[(byte >> 4) as usize];
         serial[i * 2 + 1] = b"0123456789ABCDEF"[(byte & 15) as usize];
     }

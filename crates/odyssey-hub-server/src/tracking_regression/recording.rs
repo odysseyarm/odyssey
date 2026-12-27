@@ -11,6 +11,7 @@ use super::{
     Error, Input, MAX_INPUT_BYTES, Provenance, SCHEMA_VERSION, Sample, Screen, Source, Thresholds,
     Trace,
 };
+use crate::device_tasks::sensor_streams::mean_of_samples;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,13 +60,16 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
             .ok_or_else(|| Error::Invalid("recording timestamp overflow".into()))?;
         let inputs = match report {
             UnitMsg::ImuReport(report) => vec![imu(&report)],
-            UnitMsg::ImuBatch(batch) => batch.reports.iter().map(imu).collect(),
+            // A frame in the middle of a batch sees its mean motion here. The live hub uses the
+            // samples.
+            UnitMsg::ImuBatch(batch) => mean_of_samples(&batch).iter().map(imu).collect(),
             UnitMsg::MarkersReport(report) => vec![markers(&report)],
             UnitMsg::SparseMarkersReport(sparse) => vec![markers(
                 &MarkersReport::try_from(sparse)
                     .map_err(|error| Error::Invalid(error.to_string()))?,
             )],
             UnitMsg::LegacyCombinedMarkersReport(report) => vec![Input::Combined {
+                timestamp: Some(report.timestamp),
                 nf_points: report.nf_points.map(|point| [point.x, point.y]),
                 wf_points: report.wf_points.map(|point| [point.x, point.y]),
             }],
@@ -96,7 +100,7 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
             id: source_id,
             device_uuid: template.source.device_uuid,
             settings,
-            clock_basis: "recorder Unix milliseconds normalized to arrival elapsed_us; IMU timestamp is device microseconds; clocks unsynchronized".into(),
+            clock_basis: "recorder Unix milliseconds normalized to arrival elapsed_us; IMU and marker timestamps are device microseconds on one clock, unsynchronized with arrival".into(),
         }],
         screens: template.screens,
         samples,
@@ -117,37 +121,32 @@ fn imu(report: &odyssey_protocol::ImuReport) -> Input {
 
 fn markers(report: &MarkersReport) -> Input {
     Input::Markers {
+        timestamp: Some(report.timestamp),
         points: report.points.map(|point| [point.x, point.y]),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use odyssey_protocol::{ImuBatch, ImuReport};
+    use odyssey_protocol::ImuBatcher;
     use odyssey_usb::device::GeneralSettings;
 
     use super::*;
 
-    fn fixture(bytes: &[u8]) -> std::path::PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "tracking-recording-{}-{}.bin",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::write(&path, bytes).expect("writes fixture");
-        path
+    fn fixture(bytes: &[u8]) -> tempfile::TempPath {
+        let file = tempfile::NamedTempFile::new().expect("creates fixture");
+        std::fs::write(file.path(), bytes).expect("writes fixture");
+        file.into_temp_path()
     }
 
-    fn recording(stamps: &[u128]) -> std::path::PathBuf {
+    fn recording(stamps: &[u128]) -> tempfile::TempPath {
         let reports: Vec<_> = stamps
             .iter()
             .map(|&stamp| {
                 (
                     stamp,
                     UnitMsg::MarkersReport(MarkersReport {
+                        timestamp: 0,
                         points: [nalgebra::Point2::origin(); 16],
                     }),
                 )
@@ -164,7 +163,6 @@ mod tests {
         let bytes = postcard::to_stdvec(&GeneralSettings::default()).expect("settings encode");
         let path = fixture(&bytes);
         let imported = import_recording(&path, template());
-        std::fs::remove_file(path).expect("removes fixture");
         assert!(matches!(
             imported,
             Err(Error::Playback(odyssey_playback::Error::MissingMagic))
@@ -172,18 +170,12 @@ mod tests {
     }
 
     #[test]
-    fn import_expands_imu_batch_into_samples() {
-        let imu = ImuReport {
-            timestamp: 1,
-            accel: nalgebra::Vector3::zeros(),
-            gyro: nalgebra::Vector3::zeros(),
-            duration_us: 5,
-        };
-        let mut batch = ImuBatch {
-            reports: odyssey_protocol::List::default(),
-        };
-        batch.reports.0.push(imu).expect("fits");
-        batch.reports.0.push(imu).expect("fits");
+    fn import_makes_one_report_of_an_imu_batch() {
+        let mut batcher = ImuBatcher::default();
+        let rate = nalgebra::Vector3::new(0.0, 0.0, 1.0);
+        let batch = (0..=12)
+            .find_map(|ms| batcher.push(ms * 1_000, rate, rate))
+            .expect("twelve samples fill a batch");
         let path = fixture(
             &odyssey_playback::encode_recording(
                 &GeneralSettings::default(),
@@ -192,8 +184,20 @@ mod tests {
             .expect("recording encodes"),
         );
         let imported = import_recording(&path, template());
-        std::fs::remove_file(path).expect("removes fixture");
-        assert_eq!(imported.expect("imports").samples.len(), 2);
+        let samples = imported.expect("imports").samples;
+        let [Sample { input, .. }] = samples.as_slice() else {
+            panic!("one report for the batch: {samples:?}");
+        };
+        let Input::Imu {
+            timestamp: 12_000,
+            duration_us: 12_000,
+            gyro,
+            ..
+        } = input
+        else {
+            panic!("{input:?}");
+        };
+        assert!((gyro[2] - 1.0).abs() < 1e-4, "{gyro:?}");
     }
 
     fn template() -> RecordingTemplate {
@@ -215,7 +219,6 @@ mod tests {
             super::super::read_json(serde_json::to_vec(&template()).unwrap().as_slice()).unwrap();
         let path = recording(&[1_000, 1_000, 1_007]);
         let imported = import_recording(&path, template).expect("imports recording");
-        std::fs::remove_file(path).expect("removes fixture");
         assert_eq!(
             imported
                 .samples
@@ -257,7 +260,6 @@ mod tests {
         let template = template();
         let path = recording(&[1_000, 999]);
         let imported = import_recording(&path, template);
-        std::fs::remove_file(path).expect("removes fixture");
         assert!(matches!(imported, Err(Error::Invalid(_))));
     }
 }

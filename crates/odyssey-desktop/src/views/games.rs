@@ -187,10 +187,8 @@ impl GamesView {
     }
 
     fn add_button(&self, games: &Games, kind: ButtonKind, p: &Palette) -> Button {
-        let busy = games.installed.is_none()
-            || matches!(games.file, FileStep::Checking | FileStep::Confirm(_));
         self.on_click(
-            button("add-from-file", "Add from file", kind, p).disabled(busy),
+            button("add-from-file", "Add from file", kind, p).disabled(!games.can_add_file()),
             Games::add_from_file,
         )
     }

@@ -3,8 +3,9 @@
 //! Marker OTA control frames use write/read. Data writes and their notifications travel
 //! separately so the host can keep several writes in flight.
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use dongle_link::advertisement::{accessory_profile, local_name, pairing_window};
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
@@ -14,25 +15,25 @@ use embassy_time::{Duration, Instant, with_timeout};
 use odyssey_protocol::accessory::{
     self as wire, ACCESSORY_CAPACITY, Command, Completion, Error, Event, Profile, Reply, Request,
 };
-use odyssey_protocol::marker_control;
 use odyssey_protocol::v1::rpc::WireKey;
 use odyssey_protocol::v1::{
     DongleResponse, DongleToHost, Error as WireError, MarkerOtaExchange, MarkerOtaReply,
 };
+use odyssey_protocol::{marker_control, ota};
 use trouble_host::prelude::{
     Address, BdAddr, BleHostError, Characteristic, ConnectConfig, Connection, ConnectionEvent,
-    GattClient, RequestedConnParams, ScanConfig, ServiceHandle, Stack, Uuid,
+    GattClient, NotificationListener, RequestedConnParams, ScanConfig, ServiceHandle, Stack, Uuid,
 };
 
+use super::central::ACCESSORY_INTERVAL;
 use crate::host::Link;
+use crate::usb;
 
 static SCANNING: AtomicBool = AtomicBool::new(false);
-pub(crate) static EPOCH: AtomicU32 = AtomicU32::new(0);
-pub(crate) static TX_RESET: Signal<ThreadModeRawMutex, ()> = Signal::new();
 struct Queued<T> {
     request: T,
     received: Instant,
-    epoch: u32,
+    generation: u32,
 }
 static REQUESTS: Channel<ThreadModeRawMutex, Queued<Request>, { wire::MAX_PENDING_REQUESTS }> =
     Channel::new();
@@ -78,7 +79,7 @@ struct OtaReply {
 }
 
 impl OtaReply {
-    async fn send(self, result: Result<MarkerOtaReply, WireError>, epoch: u32) {
+    async fn send(self, result: Result<MarkerOtaReply, WireError>, generation: u32) {
         let result = result.map(DongleResponse::MarkerOta);
         match self.link {
             Link::Bulk => {
@@ -88,7 +89,7 @@ impl OtaReply {
                         key: self.key,
                         result,
                     },
-                    epoch,
+                    generation,
                 )
                 .await;
             }
@@ -104,10 +105,10 @@ enum Pending {
 }
 
 impl Pending {
-    async fn disconnected(self, epoch: u32) {
+    async fn disconnected(self, generation: u32) {
         match self {
-            Self::Control(id) => complete(id, Err(Error::Disconnected), epoch).await,
-            Self::Ota(reply) => reply.send(Err(WireError::Failed), epoch).await,
+            Self::Control(id) => complete(id, Err(Error::Disconnected), generation).await,
+            Self::Ota(reply) => reply.send(Err(WireError::Failed), generation).await,
         }
     }
 }
@@ -121,7 +122,7 @@ impl MarkerCommand {
     }
 }
 
-fn host_address(address: BdAddr) -> [u8; 6] {
+pub(crate) fn host_address(address: BdAddr) -> [u8; 6] {
     let mut bytes = address.into_inner();
     bytes.reverse();
     bytes
@@ -149,75 +150,8 @@ fn reserve(
     Ok(slot)
 }
 
-fn advertised_profile(data: &[u8]) -> Option<Profile> {
-    let mut rest = data;
-    while let Some((&len, bytes)) = rest.split_first() {
-        let len = len as usize;
-        if len == 0 || len > bytes.len() {
-            break;
-        }
-        let (field, next) = bytes.split_at(len);
-        rest = next;
-        if matches!(field[0], 0x06 | 0x07 | 0x21) {
-            let values = if field[0] == 0x21 {
-                &field[1..field.len().min(17)]
-            } else {
-                &field[1..]
-            };
-            for value in values.chunks_exact(16) {
-                for profile in [
-                    Profile::MarkerControlBoard,
-                    Profile::DryFireMag,
-                    Profile::MantisX,
-                ] {
-                    let mut uuid = profile.service_uuid();
-                    uuid.reverse();
-                    if value == uuid {
-                        return Some(profile);
-                    }
-                }
-            }
-        }
-    }
-    let name = super::central::extract_local_name(data);
-    let name = name.as_bytes();
-    if name
-        .get(..6)
-        .is_some_and(|n| n.eq_ignore_ascii_case(b"mantis"))
-    {
-        Some(Profile::MantisX)
-    } else if name
-        .windows(10)
-        .any(|n| n.eq_ignore_ascii_case(b"dryfiremag"))
-    {
-        Some(Profile::DryFireMag)
-    } else if name.starts_with(b"Odyssey Marker") {
-        Some(Profile::MarkerControlBoard)
-    } else {
-        None
-    }
-}
-
-fn advertised_pairing_window(data: &[u8]) -> Option<u8> {
-    let mut rest = data;
-    let mut uuid = marker_control::SERVICE_UUID;
-    uuid.reverse();
-    while let Some((&len, bytes)) = rest.split_first() {
-        let len = usize::from(len);
-        if len == 0 || len > bytes.len() {
-            return None;
-        }
-        let (field, next) = bytes.split_at(len);
-        rest = next;
-        if field[0] == 0x21 && field.get(1..17) == Some(uuid.as_slice()) {
-            return marker_control::parse_pairing_state(&field[17..]);
-        }
-    }
-    None
-}
-
 pub(crate) fn advertisement(address: Address, data: &[u8]) {
-    let Some(profile) = advertised_profile(data) else {
+    let Some(profile) = accessory_profile(data) else {
         return;
     };
     PEERS.lock(|peers| {
@@ -232,7 +166,7 @@ pub(crate) fn advertisement(address: Address, data: &[u8]) {
         }
     });
     if SCANNING.load(Ordering::Acquire) {
-        let name = super::central::extract_local_name(data);
+        let name = local_name(data);
         let mut bytes = heapless::Vec::new();
         let _ = bytes.extend_from_slice(name.as_bytes());
         event(Event::Discovered {
@@ -240,13 +174,13 @@ pub(crate) fn advertisement(address: Address, data: &[u8]) {
             profile,
             name: bytes.into(),
         });
-        if profile == Profile::MarkerControlBoard {
-            if let Some(seconds_remaining) = advertised_pairing_window(data) {
-                event(Event::PairingWindow {
-                    address: host_address(address.addr),
-                    seconds_remaining,
-                });
-            }
+        if profile == Profile::MarkerControlBoard
+            && let Some(seconds_remaining) = pairing_window(data)
+        {
+            event(Event::PairingWindow {
+                address: host_address(address.addr),
+                seconds_remaining,
+            });
         }
     }
 }
@@ -260,16 +194,16 @@ fn event(value: Event) {
     }
 }
 
-async fn complete(id: u32, result: Result<Reply, Error>, epoch: u32) {
+async fn complete(id: u32, result: Result<Reply, Error>, generation: u32) {
     send(
         DongleToHost::AccessoryCompletion(Completion { id, result }),
-        epoch,
+        generation,
     )
     .await;
 }
 
-async fn send(mut message: DongleToHost, epoch: u32) {
-    while EPOCH.load(Ordering::Acquire) == epoch {
+async fn send(mut message: DongleToHost, generation: u32) {
+    while usb::generation() == generation {
         match crate::HOST_RESPONSES.try_send(message) {
             Ok(()) => return,
             Err(embassy_sync::channel::TrySendError::Full(returned)) => message = returned,
@@ -288,7 +222,7 @@ pub(crate) fn submit(request: Request) -> Result<(), QueueFull> {
         .try_send(Queued {
             request,
             received: Instant::now(),
-            epoch: EPOCH.load(Ordering::Acquire),
+            generation: usb::generation(),
         })
         .map_err(|_| QueueFull)
 }
@@ -304,7 +238,7 @@ pub(crate) fn submit_marker_ota(
         Queued {
             request: MarkerCommand::Ota(OtaReply { link, id, key }, request),
             received: Instant::now(),
-            epoch: EPOCH.load(Ordering::Acquire),
+            generation: usb::generation(),
         },
     )
     .map_err(|error| match error {
@@ -339,11 +273,9 @@ fn queue_marker_command(address: [u8; 6], queued: Queued<MarkerCommand>) -> Resu
     }
 }
 
+/// Stops every session and drops the requests of the host that is gone.
 pub(crate) fn usb_lost() {
-    EPOCH.fetch_add(1, Ordering::AcqRel);
-    TX_RESET.signal(());
     SCANNING.store(false, Ordering::Release);
-    crate::HOST_RESPONSES.clear();
     REQUESTS.clear();
     SESSIONS.lock(|sessions| {
         for session in sessions.borrow_mut().iter_mut().flatten() {
@@ -366,12 +298,16 @@ pub async fn dispatcher(
 ) {
     loop {
         let queued = REQUESTS.receive().await;
-        let Queued { request, epoch, .. } = queued;
-        if EPOCH.load(Ordering::Acquire) != epoch {
+        let Queued {
+            request,
+            generation,
+            ..
+        } = queued;
+        if usb::generation() != generation {
             continue;
         }
         if queued.received.elapsed() > Duration::from_millis(wire::REQUEST_TIMEOUT_MILLIS) {
-            complete(request.id, Err(Error::Timeout), epoch).await;
+            complete(request.id, Err(Error::Timeout), generation).await;
             continue;
         }
         let result = match request.command {
@@ -416,15 +352,20 @@ pub async fn dispatcher(
                         .copied()
                 });
                 let Some(peer) = peer else {
-                    complete(request.id, Err(Error::UnknownPeer), epoch).await;
+                    complete(request.id, Err(Error::UnknownPeer), generation).await;
                     continue;
                 };
                 if peer.profile != profile {
-                    complete(request.id, Err(Error::InvalidProfile), epoch).await;
+                    complete(request.id, Err(Error::InvalidProfile), generation).await;
                     continue;
                 }
                 if settings.get_bond(peer.address.addr).await.is_some() {
-                    complete(request.id, Err(Error::InvalidProfile), epoch).await;
+                    complete(request.id, Err(Error::InvalidProfile), generation).await;
+                    continue;
+                }
+                // The host can leave while this waits for the settings, which are locked during
+                // a flash write. `usb_lost` couldn't stop this session, which has no slot yet.
+                if usb::generation() != generation {
                     continue;
                 }
                 let slot = SESSIONS.lock(|s| {
@@ -443,7 +384,7 @@ pub async fn dispatcher(
                             peer,
                             enroll,
                             request.id,
-                            epoch,
+                            generation,
                             queued.received,
                         ) {
                             Ok(token) => {
@@ -472,7 +413,7 @@ pub async fn dispatcher(
                     if state.disconnect.is_some() {
                         return Err(Error::Busy);
                     }
-                    state.disconnect = Some((request.id, epoch));
+                    state.disconnect = Some((request.id, generation));
                     STOP[i].signal(());
                     Ok(())
                 });
@@ -487,7 +428,7 @@ pub async fn dispatcher(
                     Queued {
                         request: MarkerCommand::Control(request),
                         received: queued.received,
-                        epoch,
+                        generation,
                     },
                 ) {
                     Ok(()) => continue,
@@ -495,7 +436,7 @@ pub async fn dispatcher(
                 }
             }
         };
-        complete(request.id, result, epoch).await;
+        complete(request.id, result, generation).await;
     }
 }
 
@@ -511,8 +452,9 @@ async fn secure_marker(
         .get_accessory_bond(peer.address.addr.into_inner())
         .await
         .filter(|b| b.is_bonded && b.security_level > 0);
-    let timeout = Duration::from_secs(15);
-    if let Some(bond) = marker_link::secure(conn, enroll, known.as_ref(), timeout).await? {
+    if let Some(bond) =
+        marker_link::secure(conn, enroll, known.as_ref(), marker_link::SECURITY_TIMEOUT).await?
+    {
         crate::storage::persist_accessory_bond(bond, slot, token)
             .await
             .map_err(|_| Error::BondStorage)?;
@@ -520,9 +462,171 @@ async fn secure_marker(
     Ok(())
 }
 
+type Client = GattClient<'static, crate::Controller, crate::Pool, 4>;
+
+/// What a session does once the accessory is set up.
+enum Accessory<'c> {
+    Marker(Marker<'c>),
+    /// Passes the shot notifications on.
+    Sensor(NotificationListener<'c, 512>),
+}
+
+/// A marker board that is ready for commands.
+struct Marker<'c> {
+    client: &'c Client,
+    service: ServiceHandle,
+    demand: Characteristic<u8>,
+    hello: marker_link::Negotiated,
+    /// The OTA characteristic, looked up on the first OTA command.
+    ota: Option<Characteristic<u8>>,
+    /// Notifications that confirm data writes, from the first of them on.
+    receipts: Option<NotificationListener<'c, 512>>,
+    /// Data writes that aren't confirmed yet.
+    outstanding: usize,
+}
+
+/// The answer to an OTA command, and why the link ends after it, if it does.
+type OtaAnswer = (Result<MarkerOtaReply, WireError>, Result<(), Error>);
+
+impl Marker<'_> {
+    /// Carries out a demand or a mode change. The link ends after any error other than
+    /// [`Error::Unsupported`].
+    async fn control(&self, command: &Command, received: Instant) -> Result<Reply, Error> {
+        if self.hello.update_only {
+            return Err(Error::Unsupported);
+        }
+        match command {
+            Command::MarkerDemand { active, .. } => {
+                if received.elapsed() > Duration::from_millis(marker_control::RENEW_MILLIS) {
+                    return Err(Error::Timeout);
+                }
+                with_timeout(
+                    Duration::from_secs(3),
+                    self.client
+                        .write_characteristic(&self.demand, &[u8::from(*active)]),
+                )
+                .await
+                .map_err(|_| Error::Timeout)?
+                .map_err(|_| Error::Gatt)?;
+            }
+            Command::MarkerMode { mode, .. } => {
+                let write = async {
+                    let characteristic: Characteristic<u8> = self
+                        .client
+                        .characteristic_by_uuid(
+                            &self.service,
+                            &Uuid::from(u128::from_be_bytes(marker_control::MODE_UUID)),
+                        )
+                        .await?;
+                    self.client
+                        .write_characteristic(&characteristic, &[*mode as u8])
+                        .await
+                };
+                with_timeout(Duration::from_secs(5), write)
+                    .await
+                    .map_err(|_| Error::Timeout)?
+                    .map_err(|_| Error::Gatt)?;
+            }
+            _ => return Err(Error::Unsupported),
+        }
+        Ok(Reply::Done())
+    }
+
+    /// Carries out one step of an update: a data write, a wait for the board to confirm one
+    /// (an empty `frame`), or any other OTA request with its status.
+    ///
+    /// # Errors
+    ///
+    /// The link has to end, and the host has no answer yet.
+    async fn ota(&mut self, frame: &[u8]) -> Result<OtaAnswer, Error> {
+        let characteristic = match &self.ota {
+            Some(characteristic) => characteristic,
+            None => match find_ota_characteristic(self.client, &self.service).await? {
+                Some(characteristic) => self.ota.insert(characteristic),
+                None => return Ok((Err(WireError::Unsupported), Ok(()))),
+            },
+        };
+        if frame.len() > usize::from(self.hello.ota_frame) {
+            return Ok((Err(WireError::InvalidArgument), Ok(())));
+        }
+        let data = matches!(ota::Request::decode(frame), Ok(ota::Request::Data { .. }));
+        let status = if data || frame.is_empty() {
+            if (data && self.outstanding == marker_control::OTA_WINDOW)
+                || (!data && self.outstanding == 0)
+            {
+                return Ok((Err(WireError::InvalidArgument), Ok(())));
+            }
+            let operation = async {
+                if self.receipts.is_none() {
+                    self.receipts = Some(
+                        self.client
+                            .subscribe(characteristic, false)
+                            .await
+                            .map_err(|_| Error::Gatt)?,
+                    );
+                }
+                if data {
+                    self.client
+                        .write_characteristic_without_response(characteristic, frame)
+                        .await
+                        .map_err(|_| Error::Gatt)?;
+                    self.outstanding += 1;
+                    Ok::<_, Error>(None)
+                } else {
+                    let receipt = self.receipts.as_mut().ok_or(Error::Gatt)?.next().await;
+                    self.outstanding -= 1;
+                    Ok(Some(receipt.as_ref().try_into().map_err(|_| Error::Gatt)?))
+                }
+            };
+            with_timeout(Duration::from_secs(5), operation)
+                .await
+                .map_err(|_| Error::Timeout)??
+        } else {
+            if self.outstanding != 0 {
+                // Disconnect rather than carry stale notifications into another upload.
+                return Err(Error::Gatt);
+            }
+            match request_status(self.client, characteristic, frame).await {
+                Ok(Some(status)) => Some(status),
+                Ok(None) => return Ok((Err(WireError::Failed), Ok(()))),
+                Err(error) => return Ok((Err(WireError::Failed), Err(error))),
+            }
+        };
+        let answer = MarkerOtaReply {
+            status,
+            max_frame: self.hello.ota_frame,
+            firmware_version: self.hello.firmware_version,
+        };
+        Ok((Ok(answer), Ok(())))
+    }
+}
+
+/// Writes `frame` and reads the board's status. Returns `Ok(None)` if the board refuses the frame,
+/// which leaves the link intact.
+async fn request_status(
+    client: &Client,
+    characteristic: &Characteristic<u8>,
+    frame: &[u8],
+) -> Result<Option<[u8; ota::STATUS_LEN]>, Error> {
+    let write = client.write_characteristic(characteristic, frame);
+    match with_timeout(Duration::from_secs(5), write).await {
+        Err(_) => return Err(Error::Timeout),
+        Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => return Ok(None),
+        Ok(Err(_)) => return Err(Error::Gatt),
+        Ok(Ok(())) => {}
+    }
+    let mut status = [0; ota::STATUS_LEN];
+    let read = client.read_characteristic(characteristic, &mut status);
+    match with_timeout(Duration::from_secs(5), read).await {
+        Err(_) => Err(Error::Timeout),
+        Ok(Ok(len)) if len == status.len() => Ok(Some(status)),
+        Ok(_) => Err(Error::Gatt),
+    }
+}
+
 /// Finds the marker board's OTA characteristic. `Ok(None)` means the board predates radio OTA.
 async fn find_ota_characteristic(
-    client: &GattClient<'_, crate::Controller, crate::Pool, 4>,
+    client: &Client,
     service: &ServiceHandle,
 ) -> Result<Option<Characteristic<u8>>, Error> {
     match client
@@ -546,20 +650,18 @@ async fn accessory_session(
     peer: Peer,
     enroll: bool,
     connect_id: u32,
-    epoch: u32,
+    generation: u32,
     received: Instant,
 ) {
     let conn = RefCell::new(None::<Connection<'static, crate::Pool>>);
     let connected = Cell::new(false);
     let pending = Cell::new(None::<Pending>);
-    // Looked up on the first OTA command. `Some(None)`: the board has no OTA characteristic.
-    let mut ota_characteristic: Option<Option<Characteristic<u8>>> = None;
     let run = async {
         let mut central = stack.central();
         let config = ConnectConfig {
             connect_params: RequestedConnParams {
-                min_connection_interval: Duration::from_millis(30),
-                max_connection_interval: Duration::from_millis(50),
+                min_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL),
+                max_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL),
                 ..Default::default()
             },
             scan_config: ScanConfig {
@@ -568,7 +670,7 @@ async fn accessory_session(
             },
         };
         let turn = super::central::RADIO.turn(true).await;
-        let connection = with_timeout(Duration::from_secs(10), central.connect(&config))
+        let connection = with_timeout(marker_link::CONNECT_TIMEOUT, central.connect(&config))
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Disconnected)?;
@@ -582,7 +684,7 @@ async fn accessory_session(
                 peer,
                 enroll,
                 slot,
-                (u64::from(epoch) << 32) | u64::from(connect_id),
+                (u64::from(generation) << 32) | u64::from(connect_id),
             )
             .await?;
         } else {
@@ -590,16 +692,10 @@ async fn accessory_session(
                 .set_bondable(false)
                 .map_err(|_| Error::Security)?;
         }
-        let client = with_timeout(
-            Duration::from_secs(5),
-            GattClient::<_, _, 4>::new(stack, connection),
-        )
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::Gatt)?;
-        let mut marker_update_only = false;
-        let mut ota_frame = marker_control::MAX_OTA_WRITE as u16;
-        let mut marker_version = odyssey_protocol::FirmwareVersion::Unknown;
+        let client = with_timeout(Duration::from_secs(5), Client::new(stack, connection))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Gatt)?;
         let operations = async {
             let setup = async {
                 let services = client
@@ -621,18 +717,14 @@ async fn accessory_session(
             let (service, characteristic) = with_timeout(Duration::from_secs(5), setup)
                 .await
                 .map_err(|_| Error::Timeout)??;
-            let mut listener = if peer.profile == Profile::MarkerControlBoard {
-                marker_link::Negotiated {
-                    update_only: marker_update_only,
-                    ota_frame,
-                    firmware_version: marker_version,
-                } = with_timeout(
+            let mut accessory = if peer.profile == Profile::MarkerControlBoard {
+                let hello = with_timeout(
                     Duration::from_secs(5),
                     marker_link::negotiate(&client, &service),
                 )
                 .await
                 .map_err(|_| Error::Timeout)??;
-                if !marker_update_only {
+                if !hello.update_only {
                     with_timeout(
                         Duration::from_secs(5),
                         client.write_characteristic(&characteristic, &[0]),
@@ -641,9 +733,17 @@ async fn accessory_session(
                     .map_err(|_| Error::Timeout)?
                     .map_err(|_| Error::Security)?;
                 }
-                None
+                Accessory::Marker(Marker {
+                    client: &client,
+                    service,
+                    demand: characteristic,
+                    hello,
+                    ota: None,
+                    receipts: None,
+                    outstanding: 0,
+                })
             } else {
-                Some(
+                Accessory::Sensor(
                     with_timeout(
                         Duration::from_secs(5),
                         client.subscribe(&characteristic, false),
@@ -658,18 +758,19 @@ async fn accessory_session(
                     s.connected = true;
                 }
             });
-            complete(connect_id, Ok(Reply::Done()), epoch).await;
+            complete(connect_id, Ok(Reply::Done()), generation).await;
             connected.set(true);
             send(
                 DongleToHost::AccessoryEvent(Event::Connected {
                     address: host_address(peer.address.addr),
                     profile: peer.profile,
                 }),
-                epoch,
+                generation,
             )
             .await;
-            if let Some(listener) = listener.as_mut() {
-                loop {
+            let marker = match &mut accessory {
+                Accessory::Marker(marker) => marker,
+                Accessory::Sensor(listener) => loop {
                     let notification = listener.next().await;
                     let mut data = heapless::Vec::new();
                     if data.extend_from_slice(notification.as_ref()).is_err() {
@@ -686,189 +787,32 @@ async fn accessory_session(
                     {
                         return Err(Error::Busy);
                     }
-                }
-            }
-            let mut receipts = None;
-            let mut outstanding = 0;
+                },
+            };
             loop {
                 let queued = COMMANDS[slot].receive().await;
-                if queued.epoch != epoch {
+                if queued.generation != generation {
                     continue;
                 }
                 pending.set(Some(queued.request.pending()));
-                let request = match queued.request {
-                    MarkerCommand::Control(request) => request,
+                let link = match queued.request {
+                    MarkerCommand::Control(request) => {
+                        let result = marker.control(&request.command, queued.received).await;
+                        complete(request.id, result, generation).await;
+                        match result {
+                            Ok(_) | Err(Error::Unsupported) => Ok(()),
+                            Err(error) => Err(error),
+                        }
+                    }
                     MarkerCommand::Ota(reply, request) => {
-                        if ota_characteristic.is_none() {
-                            ota_characteristic =
-                                Some(find_ota_characteristic(&client, &service).await?);
-                        }
-                        let Some(characteristic) =
-                            ota_characteristic.as_ref().and_then(Option::as_ref)
-                        else {
-                            reply.send(Err(WireError::Unsupported), epoch).await;
-                            pending.set(None);
-                            continue;
-                        };
-                        if request.frame.len() > usize::from(ota_frame) {
-                            reply.send(Err(WireError::InvalidArgument), epoch).await;
-                            pending.set(None);
-                            continue;
-                        }
-                        let data = matches!(
-                            odyssey_protocol::ota::Request::decode(&request.frame),
-                            Ok(odyssey_protocol::ota::Request::Data { .. })
-                        );
-                        if request.frame.is_empty() || data {
-                            if (data && outstanding == marker_control::OTA_WINDOW)
-                                || (!data && outstanding == 0)
-                            {
-                                reply.send(Err(WireError::InvalidArgument), epoch).await;
-                                pending.set(None);
-                                continue;
-                            }
-                            let operation = async {
-                                if receipts.is_none() {
-                                    receipts = Some(
-                                        client
-                                            .subscribe(characteristic, false)
-                                            .await
-                                            .map_err(|_| Error::Gatt)?,
-                                    );
-                                }
-                                if data {
-                                    client
-                                        .write_characteristic_without_response(
-                                            characteristic,
-                                            &request.frame,
-                                        )
-                                        .await
-                                        .map_err(|_| Error::Gatt)?;
-                                    outstanding += 1;
-                                    Ok::<_, Error>(None)
-                                } else {
-                                    let receipt =
-                                        receipts.as_mut().ok_or(Error::Gatt)?.next().await;
-                                    outstanding -= 1;
-                                    Ok(Some(receipt.as_ref().try_into().map_err(|_| Error::Gatt)?))
-                                }
-                            };
-                            let status = with_timeout(Duration::from_secs(5), operation)
-                                .await
-                                .map_err(|_| Error::Timeout)??;
-                            reply
-                                .send(
-                                    Ok(MarkerOtaReply {
-                                        status,
-                                        max_frame: ota_frame,
-                                        firmware_version: marker_version.clone(),
-                                    }),
-                                    epoch,
-                                )
-                                .await;
-                            pending.set(None);
-                            continue;
-                        }
-                        if outstanding != 0 {
-                            // Disconnect rather than carry stale notifications into another upload.
-                            return Err(Error::Gatt);
-                        }
-                        let write = with_timeout(
-                            Duration::from_secs(5),
-                            client.write_characteristic(characteristic, &request.frame),
-                        )
-                        .await;
-                        let result = match write {
-                            Err(_) => Err(Error::Timeout),
-                            // An ATT refusal rejects the frame, not the link.
-                            Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => {
-                                reply.send(Err(WireError::Failed), epoch).await;
-                                pending.set(None);
-                                continue;
-                            }
-                            Ok(Err(_)) => Err(Error::Gatt),
-                            Ok(Ok(())) => {
-                                let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
-                                match with_timeout(
-                                    Duration::from_secs(5),
-                                    client.read_characteristic(characteristic, &mut status),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(len)) if len == status.len() => Ok(Some(status)),
-                                    Ok(_) => Err(Error::Gatt),
-                                    Err(_) => Err(Error::Timeout),
-                                }
-                            }
-                        };
-                        let answer = result.map(|status| MarkerOtaReply {
-                            status,
-                            max_frame: ota_frame,
-                            firmware_version: marker_version.clone(),
-                        });
-                        reply
-                            .send(answer.map_err(|_| WireError::Failed), epoch)
-                            .await;
-                        pending.set(None);
-                        result?;
-                        continue;
+                        // An error leaves the answer to the clean-up, once the link has closed.
+                        let (answer, link) = marker.ota(&request.frame).await?;
+                        reply.send(answer, generation).await;
+                        link
                     }
                 };
-                let result = if marker_update_only {
-                    Err(Error::Unsupported)
-                } else {
-                    match request.command {
-                        Command::MarkerDemand { active, .. } => {
-                            if queued.received.elapsed()
-                                > Duration::from_millis(marker_control::RENEW_MILLIS)
-                            {
-                                Err(Error::Timeout)
-                            } else {
-                                with_timeout(
-                                    Duration::from_secs(3),
-                                    client
-                                        .write_characteristic(&characteristic, &[u8::from(active)]),
-                                )
-                                .await
-                                .map_err(|_| Error::Timeout)
-                                .and_then(|result| {
-                                    result.map(|()| Reply::Done()).map_err(|_| Error::Gatt)
-                                })
-                            }
-                        }
-                        Command::MarkerMode { mode, .. } => {
-                            let write = async {
-                                let mode_characteristic: Characteristic<u8> = client
-                                    .characteristic_by_uuid(
-                                        &service,
-                                        &Uuid::from(u128::from_be_bytes(marker_control::MODE_UUID)),
-                                    )
-                                    .await
-                                    .map_err(|_| Error::Gatt)?;
-                                client
-                                    .write_characteristic(&mode_characteristic, &[mode as u8])
-                                    .await
-                                    .map(|()| Reply::Done())
-                                    .map_err(|_| Error::Gatt)
-                            };
-                            with_timeout(Duration::from_secs(5), write)
-                                .await
-                                .map_err(|_| Error::Timeout)
-                                .and_then(|result| result)
-                        }
-                        _ => Err(Error::Unsupported),
-                    }
-                };
-                if matches!(result, Err(Error::Unsupported)) {
-                    complete(request.id, result, epoch).await;
-                    pending.set(None);
-                    continue;
-                }
-                complete(request.id, result, epoch).await;
                 pending.set(None);
-                if let Err(e) = result {
-                    return Err(e);
-                }
+                link?;
             }
         };
         let connection_events = async {
@@ -906,7 +850,7 @@ async fn accessory_session(
         }
     });
     let disconnect_result = if let Some(connection) = conn.borrow_mut().take() {
-        with_timeout(Duration::from_secs(3), marker_link::close(&connection))
+        with_timeout(marker_link::CLOSE_TIMEOUT, marker_link::close(&connection))
             .await
             .map(|()| Reply::Done())
             .map_err(|_| Error::Timeout)
@@ -917,10 +861,7 @@ async fn accessory_session(
         let saved = settings
             .get_accessory_bond(peer.address.addr.into_inner())
             .await;
-        super::security::forget(stack, peer.address.addr);
-        if let Some(bond) = saved {
-            let _ = stack.add_bond_information(marker_link::bond_information(&bond));
-        }
+        let _ = marker_link::restore_bond(stack, peer.address.addr, saved.as_ref());
     }
     SESSIONS.lock(|s| {
         if let Some(s) = &mut s.borrow_mut()[slot] {
@@ -928,22 +869,26 @@ async fn accessory_session(
         }
     });
     if !connected.get() {
-        complete(connect_id, result, epoch).await;
+        complete(connect_id, result, generation).await;
     }
     if let Some(request) = pending.get() {
-        request.disconnected(epoch).await;
+        request.disconnected(generation).await;
     }
     while let Ok(queued) = COMMANDS[slot].try_receive() {
-        queued.request.pending().disconnected(queued.epoch).await;
+        queued
+            .request
+            .pending()
+            .disconnected(queued.generation)
+            .await;
     }
-    if EPOCH.load(Ordering::Acquire) == epoch {
+    if usb::generation() == generation {
         if let Err(error) = result {
             send(
                 DongleToHost::AccessoryEvent(Event::Error {
                     address: host_address(peer.address.addr),
                     error,
                 }),
-                epoch,
+                generation,
             )
             .await;
         }
@@ -951,7 +896,7 @@ async fn accessory_session(
             DongleToHost::AccessoryEvent(Event::Disconnected {
                 address: host_address(peer.address.addr),
             }),
-            epoch,
+            generation,
         )
         .await;
     }
@@ -991,73 +936,10 @@ mod tests {
     }
 
     #[test]
-    fn name_only_discovery_and_host_address_order() {
-        assert_eq!(
-            advertised_profile(b"\x08\x09mAnTiSx"),
-            Some(Profile::MantisX)
-        );
-        assert_eq!(
-            advertised_profile(b"\x0b\x09DryFireMag"),
-            Some(Profile::DryFireMag)
-        );
-        assert_eq!(advertised_profile(b"\x08\x09not-a-peer"), None);
+    fn host_address_is_in_display_order() {
         assert_eq!(
             host_address(BdAddr::new([1, 2, 3, 4, 5, 6])),
             [6, 5, 4, 3, 2, 1]
         );
-    }
-
-    #[test]
-    fn advertisements_require_whole_matching_uuid() {
-        for profile in [
-            Profile::MarkerControlBoard,
-            Profile::DryFireMag,
-            Profile::MantisX,
-        ] {
-            let mut data = [0; 18];
-            data[0] = 17;
-            data[1] = 7;
-            let mut uuid = profile.service_uuid();
-            uuid.reverse();
-            data[2..].copy_from_slice(&uuid);
-            assert_eq!(advertised_profile(&data), Some(profile));
-            assert_eq!(advertised_profile(&data[..17]), None);
-            data[0] = 255;
-            assert_eq!(advertised_profile(&data), None);
-        }
-    }
-
-    #[test]
-    fn pairing_window_requires_marker_service_data_and_valid_payload() {
-        let mut data = [0; 21];
-        data[0] = 19;
-        data[1] = 0x21;
-        let mut uuid = marker_control::SERVICE_UUID;
-        uuid.reverse();
-        data[2..18].copy_from_slice(&uuid);
-        data[18] = odyssey_protocol::MARKER_PAIRING_STATE_REVISION;
-        data[19] = marker_control::ENROLLMENT_SECONDS;
-        assert_eq!(advertised_pairing_window(&data), Some(180));
-        assert_eq!(advertised_profile(&data), Some(Profile::MarkerControlBoard));
-        data[19] = 0;
-        assert_eq!(advertised_pairing_window(&data), Some(0));
-        data[19] = 181;
-        assert_eq!(advertised_pairing_window(&data), None);
-        data[19] = 1;
-        data[18] += 1;
-        assert_eq!(advertised_pairing_window(&data), None);
-        data[18] = odyssey_protocol::MARKER_PAIRING_STATE_REVISION;
-        for end in 0..20 {
-            assert_eq!(advertised_pairing_window(&data[..end]), None);
-        }
-        data[0] = 20;
-        assert_eq!(advertised_pairing_window(&data), None);
-        data[0] = 19;
-        data[2] ^= 1;
-        assert_eq!(advertised_pairing_window(&data), None);
-        data[2] ^= 1;
-        data[1] = 7;
-        assert_eq!(advertised_pairing_window(&data), None);
-        assert_eq!(advertised_pairing_window(b"\x0f\x09Odyssey Marker"), None);
     }
 }

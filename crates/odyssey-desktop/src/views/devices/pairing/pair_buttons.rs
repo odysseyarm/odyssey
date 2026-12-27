@@ -77,11 +77,11 @@ impl PairingControls {
                     Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => break,
                 };
-                let Some(status) = watched.result_of(&event) else {
+                let Some(result) = watched.result_of(&event) else {
                     continue;
                 };
                 let applied = this.update(cx, |this, cx| {
-                    this.state.finished(status);
+                    this.state.finished(result);
                     cx.emit(BondsChanged);
                     cx.notify();
                 });
@@ -168,7 +168,7 @@ impl PairingControls {
         if !self.reserve(cx) {
             return;
         }
-        self.state.status = "Cancelling pairing…".into();
+        self.state.cancelling();
         let client = self.hub.read(cx).client();
         let target = self.target.clone();
         cx.spawn(async move |this, cx| {
@@ -183,9 +183,7 @@ impl PairingControls {
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(()) => this.state.cancelled(),
-                    Err(error) => this.state.error(format_args!(
-                        "Couldn't cancel pairing. To try again, select Cancel pairing. ({error})"
-                    )),
+                    Err(error) => this.state.cancel_failed(error),
                 }
                 this.release(cx);
             });

@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use nusb::hotplug::{HotplugEvent, HotplugWatch};
+use nusb::hotplug::HotplugEvent;
+use odyssey_protocol::USB_VENDOR_ID;
 use serialport::{SerialPort, SerialPortType};
 
 use super::layout::{
@@ -16,8 +17,8 @@ use super::layout::{
 use super::nordic::{self, Link, Package, Query};
 use super::{
     DongleTarget, DongleUpdateError, DongleUpdateProgress, FACTORY_BOOTLOADER_PID, FirmwareEntry,
-    VID, connected_targets, download_application, enter_bootloader, flash_application, package,
-    read_asset,
+    download_application, enter_bootloader, flash_application, is_dongle, package, read_asset,
+    wait_for_port,
 };
 
 const SERIAL_PORT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -79,8 +80,7 @@ pub async fn provision_dongle(
     }
     let factory = target.device().await?;
     if factory.product_id() != FACTORY_BOOTLOADER_PID
-        || !matches!(target.id.len(), 12 | 16)
-        || !target.id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !is_dongle(factory.product_id(), &target.id)
     {
         return Err(DongleUpdateError::IdentityChanged);
     }
@@ -170,25 +170,6 @@ pub async fn provision_dongle(
     .await
 }
 
-async fn wait_for_port(
-    target: &DongleTarget,
-    watch: &mut HotplugWatch,
-    matches_mode: impl Fn(&DongleTarget) -> bool,
-) -> Result<DongleTarget, DongleUpdateError> {
-    loop {
-        if let Some(found) = connected_targets()
-            .await?
-            .into_iter()
-            .find(|found| found.same_port(target) && matches_mode(found))
-        {
-            return Ok(found);
-        }
-        if watch.next().await.is_none() {
-            return Err(DongleUpdateError::IdentityChanged);
-        }
-    }
-}
-
 async fn query_factory(
     target: DongleTarget,
 ) -> Result<(Link<Box<dyn SerialPort>>, Query), DongleUpdateError> {
@@ -219,7 +200,7 @@ fn serial_port(target: &DongleTarget) -> Result<Option<String>, DongleUpdateErro
             return false;
         }
         matches!(&port.port_type, SerialPortType::UsbPort(info)
-        if info.vid == VID && info.pid == FACTORY_BOOTLOADER_PID
+        if info.vid == USB_VENDOR_ID && info.pid == FACTORY_BOOTLOADER_PID
         && info.location.as_ref().is_some_and(|location| {
             let bus = location.bus_id();
             // nusb pads Linux bus numbers and formats macOS bus numbers in hexadecimal.

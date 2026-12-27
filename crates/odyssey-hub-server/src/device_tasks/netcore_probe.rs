@@ -214,8 +214,8 @@ pub(super) fn spawn_bootloader_probe(link: ProbeLink, handler: mpsc::Sender<Devi
 }
 
 /// Starts the net core and bootloader probes over the packet stream for a unit whose only link is
-/// Bluetooth. The handler passes a weak sender so holding it does not keep
-/// its own channel open after every other owner has dropped theirs.
+/// Bluetooth. The handler only has a weak sender for its own channel, so that it doesn't keep
+/// the channel open itself. The probes do, until they have an answer or give up.
 pub(super) fn spawn_packet_probes(
     handler: &mpsc::WeakSender<DeviceTaskMessage>,
     events: &VmDevice,

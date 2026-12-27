@@ -35,8 +35,8 @@ async fn lite1_pairing_relay_and_dongle_update_preserve_bond() -> eros::Result<(
             "Lite1 bond slots full; refusing pairing"
         );
         eros::ensure!(
-            before.len() < odyssey_protocol::v1::MAX_DEVICES,
-            "dongle bond slots full; refusing pairing"
+            before.is_empty(),
+            "pairing would replace the dongle's tracker; refusing"
         );
         let pairing_result: eros::Result<()> = async {
             dongle
@@ -195,7 +195,7 @@ async fn dongle_device(serial: &str) -> eros::Result<MuxDevice> {
     let info = nusb::list_devices()
         .await?
         .find(|info| {
-            info.vendor_id() == VID
+            info.vendor_id() == USB_VENDOR_ID
                 && info.product_id() == APP_PID
                 && info
                     .serial_number()

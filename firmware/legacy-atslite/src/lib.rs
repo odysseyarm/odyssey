@@ -1,10 +1,6 @@
 //! Board support for the legacy ATSlite: pin map, ICM-42688-P IMU, L2CAP channel adapters and
 //! the `legacy_common` platform, plus re-exports of the atslite-common modules the firmware uses.
 
-#![expect(
-    unsafe_code,
-    reason = "timer interrupt handler accesses the TIMER0 peripheral registers"
-)]
 #![no_std]
 
 pub mod battery_model;
@@ -41,16 +37,14 @@ bind_interrupts!(pub struct Irqs {
 #[derive(Debug)]
 pub struct TimerIrq;
 
+#[expect(
+    unsafe_code,
+    reason = "interrupt Handler requires an unsafe callback signature"
+)]
 impl interrupt::typelevel::Handler<<peripherals::TIMER0 as embassy_nrf::timer::Instance>::Interrupt>
     for TimerIrq
 {
-    // SAFETY: interrupt handler contract grants exclusive access to this timer interrupt.
     unsafe fn on_interrupt() {
-        // SAFETY: TIMER0 is owned by this interrupt handler and address comes from PAC.
-        unsafe {
-            let regs = pac::timer::Timer::from_ptr(pac::TIMER0.as_ptr());
-            regs.events_compare(1).write(|w| *w = 0);
-        }
-        legacy_common::fodtrigger::FOD_TICK_SIG.signal(());
+        legacy_common::fodtrigger::on_interrupt(pac::TIMER0);
     }
 }

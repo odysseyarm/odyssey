@@ -1,7 +1,5 @@
 //! The route: the wizard's frame, its header and the step that matches its stage.
 
-use std::sync::Arc;
-
 use gpui::component::tooltip::Tooltip;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
@@ -10,7 +8,6 @@ use gpui::{
 };
 
 use super::method::Method;
-use super::quality::{Verdict, assess};
 use super::wizard::{Stage, Wizard};
 use super::{markers, measuring, phone, position, problem, review, setup};
 use crate::components::scroll::scroll_area;
@@ -67,22 +64,6 @@ impl CalibrateAutomaticView {
         }
     }
 
-    /// Whether the step's main button would be enabled and is the one Enter
-    /// should press.
-    fn primary_ready(&self, cx: &gpui::App) -> bool {
-        let state = self.wizard.read(cx);
-        match state.stage {
-            Stage::Position if state.same_monitor => state.preview.is_some(),
-            Stage::Position => state.position_ready(),
-            Stage::Review if state.phone_result.is_some() => true,
-            Stage::Review => state.finished.as_ref().is_some_and(|f| {
-                let verdict = assess(&f.outcome(state.use_measured).measures).verdict;
-                matches!(verdict, Verdict::Good | Verdict::Poor)
-            }),
-            _ => false,
-        }
-    }
-
     /// Whether Enter means the step's main button. A button with the focus has its own meaning.
     pub(super) fn enter_is_free(&self, window: &Window, cx: &gpui::App) -> bool {
         self.focus.is_focused(window) || self.position.read(cx).slider_focused(window, cx)
@@ -96,32 +77,15 @@ impl CalibrateAutomaticView {
                 Stage::Phone => w.leave_photos(cx),
                 _ => w.back_to_setup(cx),
             }),
-            "enter" if self.armed && self.enter_is_free(window, cx) => self.press_primary(cx),
-            _ => {}
-        }
-    }
-
-    fn press_primary(&self, cx: &mut Context<Self>) {
-        if !self.primary_ready(cx) {
-            return;
-        }
-        self.wizard.update(cx, |w, cx| match w.stage {
-            Stage::Position if w.same_monitor => w.start_countdown(cx),
-            Stage::Position => w.measure_screen(cx),
-            Stage::Review if w.phone_result.is_some() => w.save(cx),
-            Stage::Review => {
-                let verdict = w
-                    .finished
-                    .as_ref()
-                    .map(|f| assess(&f.outcome(w.use_measured).measures).verdict);
-                if verdict == Some(Verdict::Poor) {
-                    w.begin_position(cx);
-                } else if !w.saving {
-                    w.save(cx);
-                }
+            "enter" if self.armed && self.enter_is_free(window, cx) => {
+                self.wizard.update(cx, |wizard, cx| {
+                    if let Some(action) = wizard.main_action() {
+                        wizard.run(action, cx);
+                    }
+                });
             }
             _ => {}
-        });
+        }
     }
 }
 
@@ -148,13 +112,11 @@ impl Render for CalibrateAutomaticView {
             return div().into_any_element();
         }
 
-        let review_image = {
-            let state = wizard.read(cx);
-            let phone = state.phone_result.as_ref().and_then(|r| r.photo.as_ref());
-            phone
-                .map(|photo| Arc::clone(&photo.image))
-                .or_else(|| state.finished.as_ref().map(|f| Arc::clone(&f.image)))
-        };
+        let review_image = wizard
+            .read(cx)
+            .review
+            .as_ref()
+            .and_then(|review| review.image().cloned());
         self.review_frame.show(review_image.as_ref(), window);
         if stage != self.shown_stage {
             self.shown_stage = stage;
@@ -162,7 +124,7 @@ impl Render for CalibrateAutomaticView {
         }
         // The main button becomes available while the tech holds the camera, so
         // Enter is the natural next move.
-        if self.primary_ready(cx) && !self.armed {
+        if !self.armed && wizard.read(cx).main_action().is_some() {
             self.armed = true;
             window.focus(&self.focus, cx);
         }
@@ -224,13 +186,10 @@ impl CalibrateAutomaticView {
                 "Keep the camera still and leave the markers turned on.",
             )
             .into_any_element(),
-            Stage::Review => match &wizard.read(cx).phone_result {
-                Some(result) => review::phone_review(p, wizard, result, &self.opens.review, cx),
-                None => {
-                    review::review_step(p, wizard, &self.opens.review, &self.opens.difference, cx)
-                }
+            Stage::Review => {
+                review::review_step(p, wizard, &self.opens.review, &self.opens.difference, cx)
+                    .into_any_element()
             }
-            .into_any_element(),
             Stage::Saved => review::saved_step(p, wizard, &self.opens.saved, cx).into_any_element(),
             Stage::Problem => {
                 problem::problem_step(p, wizard, wizard.read(cx), &self.opens.problem, cx)
@@ -246,7 +205,7 @@ fn header(p: &Palette, wizard: &Entity<Wizard>, demo: bool) -> impl IntoElement 
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.fg_muted)
-            .child("CALIBRATE SCREEN · AUTOMATIC"),
+            .child("CALIBRATE SCREEN"),
     );
     if demo {
         title = title.child(

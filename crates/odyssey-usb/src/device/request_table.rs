@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use odyssey_protocol::v1;
 use parking_lot::Mutex;
@@ -15,12 +16,25 @@ use crate::{Error, Result};
 /// Requests that may wait for an answer at once.
 const MAX_IN_FLIGHT: usize = 64;
 
-pub(super) type Answer<T> = Result<T>;
+type Answer<T> = Result<T>;
 
 struct Inner<T> {
     next: u16,
     closed: bool,
     waiting: HashMap<u16, (v1::rpc::WireKey, oneshot::Sender<Answer<T>>)>,
+}
+
+impl<T> Inner<T> {
+    /// The next id that is not 0 and not in flight.
+    fn next_id(&mut self) -> u16 {
+        loop {
+            let id = self.next;
+            self.next = self.next.wrapping_add(1);
+            if id != 0 && !self.waiting.contains_key(&id) {
+                return id;
+            }
+        }
+    }
 }
 
 pub(super) struct RequestTable<T> {
@@ -44,12 +58,31 @@ impl<T> RequestTable<T> {
         }
     }
 
-    /// Reserves an id for a request that expects one answer.
+    /// Reserves an id, sends the request under it with `send`, and waits for the answer.
+    ///
+    /// `timeout` covers both: a peer that stops reading its transfers fills the queue that `send`
+    /// waits on.
     ///
     /// # Errors
-    /// Returns [`Error::Closed`] once the link is gone, or [`Error::Busy`] while too many
-    /// requests wait.
-    pub(super) fn reserve(
+    /// Returns [`Error::Closed`] once the link is gone, [`Error::Busy`] while too many requests
+    /// wait, [`Error::Timeout`], or the error of `send` or of the peer.
+    pub(super) async fn exchange(
+        self: &Arc<Self>,
+        key: v1::rpc::WireKey,
+        timeout: Duration,
+        send: impl AsyncFnOnce(u16) -> Result<()>,
+    ) -> Result<T> {
+        let (slot, answer) = self.reserve(key)?;
+        tokio::time::timeout(timeout, async {
+            send(slot.id).await?;
+            answer.await.map_err(|_closed| Error::Closed)?
+        })
+        .await
+        .map_err(|_elapsed| Error::Timeout(timeout))?
+    }
+
+    /// Reserves an id for a request that expects one answer.
+    fn reserve(
         self: &Arc<Self>,
         key: v1::rpc::WireKey,
     ) -> Result<(Slot<T>, oneshot::Receiver<Answer<T>>)> {
@@ -60,13 +93,7 @@ impl<T> RequestTable<T> {
         if inner.waiting.len() >= MAX_IN_FLIGHT {
             return Err(Error::Busy);
         }
-        let id = loop {
-            let id = inner.next;
-            inner.next = inner.next.wrapping_add(1);
-            if id != 0 && !inner.waiting.contains_key(&id) {
-                break id;
-            }
-        };
+        let id = inner.next_id();
         let (sender, receiver) = oneshot::channel();
         inner.waiting.insert(id, (key, sender));
         Ok((
@@ -80,14 +107,7 @@ impl<T> RequestTable<T> {
 
     /// An id for a request nobody waits on. Its answer is dropped on arrival.
     pub(super) fn detached_id(&self) -> u16 {
-        let mut inner = self.inner.lock();
-        loop {
-            let id = inner.next;
-            inner.next = inner.next.wrapping_add(1);
-            if id != 0 && !inner.waiting.contains_key(&id) {
-                return id;
-            }
-        }
+        self.inner.lock().next_id()
     }
 
     /// Hands `answer` to the request with `id`. Returns whether one was waiting.
@@ -124,9 +144,9 @@ impl<T> RequestTable<T> {
 }
 
 /// A reserved id. Dropping it releases the id, so a cancelled request leaks nothing.
-pub(super) struct Slot<T> {
+struct Slot<T> {
     table: Arc<RequestTable<T>>,
-    pub(super) id: u16,
+    id: u16,
 }
 
 impl<T> Drop for Slot<T> {

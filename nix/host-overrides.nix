@@ -49,14 +49,6 @@ in
 pkgs.defaultCrateOverrides
 // localOverrides
 // {
-  opencv =
-    _:
-    native.nativeEnvironment
-    // {
-      nativeBuildInputs = native.nativeInputs;
-      buildInputs = native.nativeLibraries;
-    };
-  clang-sys = _: { LIBCLANG_PATH = native.nativeEnvironment.LIBCLANG_PATH; };
   yeslogic-fontconfig-sys = _: {
     nativeBuildInputs = [ pkgs.pkg-config ];
     buildInputs = [ pkgs.fontconfig ];
