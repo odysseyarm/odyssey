@@ -77,12 +77,18 @@ macro_rules! static_byte_buffer {
     }};
 }
 
+/// The 64-bit FICR DEVICEID.
+fn device_id() -> [u8; 8] {
+    let ficr = embassy_nrf::pac::FICR;
+    let [a, b, c, d] = ficr.deviceid(0).read().to_le_bytes();
+    let [e, f, g, h] = ficr.deviceid(1).read().to_le_bytes();
+    [a, b, c, d, e, f, g, h]
+}
+
 /// First six FICR DEVICEID bytes, used in `Hello` and to derive the static-random BLE address.
 pub(crate) fn device_serial() -> [u8; 6] {
-    let ficr = embassy_nrf::pac::FICR;
-    let low = ficr.deviceid(0).read().to_le_bytes();
-    let high = ficr.deviceid(1).read().to_le_bytes();
-    [low[0], low[1], low[2], low[3], high[0], high[1]]
+    let [a, b, c, d, e, f, ..] = device_id();
+    [a, b, c, d, e, f]
 }
 
 /// Builds the USB device: the vendor interface and the DFU runtime interface.
@@ -100,22 +106,12 @@ pub(crate) fn usb_device(
     let vbus = HardwareVbusDetect::new(Irqs);
     let driver = UsbDriver::new(usbd, Irqs, vbus);
 
-    // Serial number is the 64-bit FICR DEVICEID as 16 hex digits.
     static SERIAL_BUF: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; 16]);
-    let serial_buf = SERIAL_BUF.take();
-    let ficr = embassy_nrf::pac::FICR;
-    let low = ficr.deviceid(0).read().to_le_bytes();
-    let high = ficr.deviceid(1).read().to_le_bytes();
-    let id_bytes: [u8; 8] = [
-        low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
-    ];
-    for (i, &b) in id_bytes.iter().enumerate() {
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
-        serial_buf[i * 2] = HEX[(b >> 4) as usize];
-        serial_buf[i * 2 + 1] = HEX[(b & 0xf) as usize];
-    }
-    // SAFETY: serial_buf holds only ASCII hex digits, which are valid UTF-8.
-    let serial = unsafe { core::str::from_utf8_unchecked(serial_buf) };
+    let serial = better_dfu::serial_number(
+        device_id(),
+        better_dfu::Digits::Uppercase,
+        SERIAL_BUF.take(),
+    );
 
     let mut config = UsbConfig::new(VID, PID);
     config.manufacturer = Some("Odyssey Arm");

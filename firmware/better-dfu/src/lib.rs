@@ -15,6 +15,9 @@ pub mod application;
 #[cfg(all(feature = "application", not(feature = "dfu")))]
 pub use self::application::*;
 
+mod serial;
+pub use self::serial::{Digits, serial_number};
+
 /// Schedules a system reset after DETACH or manifestation.
 ///
 /// Implementations must let the USB status stage run before resetting.
