@@ -4,6 +4,28 @@
 /// holds invalid samples (DS-000347 §14.34), so flush it after this wait.
 pub const GYRO_START_UP: embassy_time::Duration = embassy_time::Duration::from_millis(30);
 
+/// Bytes of a packet with 20-bit samples.
+const PACKET_BYTES: usize = 20;
+/// Packets that one read takes at most.
+const READ_PACKETS: usize = 16;
+/// Words that the largest read needs.
+pub const READ_WORDS: usize = read_words(READ_PACKETS);
+
+/// A read starts with a word for the status and count.
+const fn read_words(packets: usize) -> usize {
+    1 + packets * PACKET_BYTES / 4
+}
+
+/// How many packets to read from a FIFO that holds `bytes`, and how many words that takes.
+///
+/// A longer read could take a packet that arrives meanwhile out of the FIFO, and nobody would
+/// look at it. It is one packet at least, because only reading data clears the interrupt.
+#[must_use]
+pub fn next_read(bytes: u16) -> (usize, usize) {
+    let packets = (usize::from(bytes) / PACKET_BYTES).clamp(1, READ_PACKETS);
+    (packets, read_words(packets))
+}
+
 #[derive(Debug)]
 pub struct Recovery {
     timestamp_micros: u32,
@@ -47,7 +69,20 @@ impl Recovery {
 
 #[cfg(test)]
 mod tests {
-    use super::Recovery;
+    use super::{READ_WORDS, Recovery, next_read};
+
+    #[test]
+    fn a_read_takes_what_the_fifo_held_and_no_more() {
+        for (bytes, want) in [
+            (0, (1, 6)),
+            (20, (1, 6)),
+            (60, (3, 16)),
+            (320, (16, READ_WORDS)),
+            (2048, (16, READ_WORDS)),
+        ] {
+            assert_eq!(next_read(bytes), want, "{bytes}");
+        }
+    }
 
     #[test]
     fn full_status_stays_latched_until_flush_succeeds() {
