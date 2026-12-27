@@ -80,7 +80,7 @@ pub(crate) async fn device_tasks(
     event_sender: broadcast::Sender<Event>,
     saved: SavedSettings,
     #[cfg(feature = "sim")] simulation: Simulation,
-) -> Result<(), std::convert::Infallible> {
+) -> ! {
     tracing::info!("device_tasks starting");
     let manager =
         UsbDeviceManager::new(DeviceTaskContext::new(message_channel, event_sender, saved));

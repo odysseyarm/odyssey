@@ -31,7 +31,6 @@ const ACCESSORY_MAP_CAPACITY: usize = 12;
 /// Which of the hub's long-running parts ended, as seen by the supervising loop.
 #[derive(Debug)]
 enum ServerEvent {
-    DeviceTasks(Result<(), std::convert::Infallible>),
     /// A device task message was applied to the device and dongle lists.
     MessageForwarded,
     TonicServer(Result<(), tonic::transport::Error>),
@@ -51,8 +50,7 @@ pub struct ServerOptions {
 /// Runs the hub: the gRPC server on the local socket, the device tasks, the accessory
 /// manager and the forwarding of device task messages into the shared lists.
 ///
-/// Returns once the gRPC server or the device tasks end, or `cancel_token` fires.
-/// Critical task failures come back as errors instead of a clean shutdown.
+/// Returns once the gRPC server ends or `cancel_token` fires.
 /// Cancellation does not wait for clients to close their streaming RPCs. Bluetooth
 /// readers are stopped and the manager disconnects its accessories before returning.
 ///
@@ -60,8 +58,7 @@ pub struct ServerOptions {
 ///
 /// Returns `ServerError::SocketAlreadyInUse` or `ServerError::IoError` when binding the
 /// local socket fails, `ServerError::Simulator` when simulator startup fails,
-/// `ServerError::Transport` when the gRPC server fails, or `ServerError::DeviceTasksExited`
-/// when the device task supervisor exits unexpectedly.
+/// or `ServerError::Transport` when the gRPC server fails.
 #[cfg_attr(
     not(feature = "sim"),
     expect(
@@ -134,7 +131,8 @@ pub async fn run_server(
         accessory_info_sender,
     };
 
-    // The message forwarder is the only writer of the lists the server reads.
+    // Writes the lists the server reads. The one other change to them is a new name, which
+    // `set_device_name` puts there.
     let forwarder = MessageForwarder {
         device_list: server.device_list.clone(),
         dongle_list: server.dongle_list.clone(),
@@ -182,21 +180,17 @@ pub async fn run_server(
             .ok()
             .map(Arc::from),
     };
-    let device_tasks_stream = stream::once(async move {
-        tracing::info!("device_tasks_stream: starting");
-        let result = device_tasks(
-            device_sender,
-            device_task_events,
-            saved,
-            #[cfg(feature = "sim")]
-            device_tasks::Simulation {
-                simulator,
-                discovery: !options.no_discovery,
-            },
-        )
-        .await;
-        ServerEvent::DeviceTasks(result)
-    });
+    let device_tasks = device_tasks(
+        device_sender,
+        device_task_events,
+        saved,
+        #[cfg(feature = "sim")]
+        device_tasks::Simulation {
+            simulator,
+            discovery: !options.no_discovery,
+        },
+    );
+    tokio::pin!(device_tasks);
 
     let message_stream = stream::unfold(
         (device_messages, forwarder),
@@ -218,13 +212,14 @@ pub async fn run_server(
     });
 
     tracing::info!("run_server: merging streams");
-    let merged = (device_tasks_stream, message_stream, tonic_stream).merge();
+    let merged = (message_stream, tonic_stream).merge();
     tokio::pin!(merged);
     tracing::info!("run_server: entering main loop");
 
     let result = loop {
         let event = tokio::select! {
             () = cancel_token.cancelled() => break Ok(()),
+            never = &mut device_tasks => never,
             event = merged.next() => match event {
                 Some(event) => event,
                 None => break Ok(()),
@@ -232,12 +227,6 @@ pub async fn run_server(
         };
         tracing::debug!("Server loop event: {:?}", event);
         match event {
-            ServerEvent::DeviceTasks(result) => {
-                break Err(match result {
-                    Ok(()) => ServerError::DeviceTasksExited,
-                    Err(never) => match never {},
-                });
-            }
             ServerEvent::MessageForwarded => tracing::trace!("Event forwarded"),
             ServerEvent::TonicServer(result) => {
                 break result.map_err(ServerError::Transport);

@@ -21,7 +21,8 @@ use crate::look_alikes::calibrated_screens;
 
 pub(crate) static CALIBRATION_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
 
-const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
+/// One slot per screen id, `0..=MAX_SCREEN_ID`.
+pub(crate) const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
 
 /// Time between scans. A change has to look identical on two consecutive scans
 /// before it loads, so a write takes between one and two intervals to apply.

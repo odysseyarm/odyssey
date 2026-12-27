@@ -221,7 +221,8 @@ pub(crate) enum DeviceTaskMessage {
         timeout_ms: u32,
         reply: Reply<SystemPairingOutcome>,
     },
-    /// Clear every bond of an ATS or a dongle.
+    /// Clear every bond of the tracker. A dongle's are cleared with
+    /// [`DongleTaskMessage::ClearBonds`].
     ClearBond {
         reply: Reply<()>,
     },

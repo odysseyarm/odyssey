@@ -22,6 +22,7 @@ use tokio::sync::{broadcast, mpsc};
 use super::context::{DeviceTaskContext, SavedSettings, ScreenCalibrationList};
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
+use crate::screen_watch::SLOTS;
 
 pub mod marker_noise;
 pub mod recording;
@@ -368,8 +369,8 @@ impl Trace {
             "need 1..=100000 samples",
         )?;
         require(
-            !self.screens.is_empty() && self.screens.len() <= 6,
-            "need 1..=6 screen calibrations",
+            !self.screens.is_empty() && self.screens.len() <= SLOTS,
+            format!("need 1..={SLOTS} screen calibrations"),
         )?;
         let mut ids = HashSet::new();
         let mut settings_by_device = HashMap::new();

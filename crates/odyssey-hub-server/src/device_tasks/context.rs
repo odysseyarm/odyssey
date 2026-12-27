@@ -6,9 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use arrayvec::ArrayVec;
 use nalgebra::{Isometry3, Translation3};
-use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use odyssey_protocol::DeviceName;
@@ -19,14 +17,10 @@ use tokio::sync::{Mutex, broadcast, mpsc};
 use super::messages::Message;
 use super::tracking::{ReplacedZero, ZeroBasis};
 use crate::screen_group_store::ScreenGroupStore;
+pub(super) use crate::screen_watch::Calibrations as ScreenCalibrationList;
 
 /// BLE address (or, for wired units, the device UUID that stands in for it).
 pub(super) type DeviceAddress = [u8; 6];
-
-/// One slot per screen id, `0..=MAX_SCREEN_ID`.
-const SCREEN_SLOTS: usize = (odyssey_common::MAX_SCREEN_ID + 1) as usize;
-
-pub(super) type ScreenCalibrationList = ArrayVec<(u8, ScreenCalibration<f32>), SCREEN_SLOTS>;
 
 /// Screen calibrations, swapped atomically by the server when the user recalibrates.
 pub(super) type ScreenCalibrations = Arc<ArcSwap<ScreenCalibrationList>>;

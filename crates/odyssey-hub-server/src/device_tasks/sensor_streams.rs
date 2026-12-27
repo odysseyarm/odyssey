@@ -84,7 +84,7 @@ impl SensorStreams {
             debug!("Not starting sensor streams for {uuid:02x?}: its data schema differs");
             return Self::stopped();
         }
-        info!("start_sensor_streams for {uuid:02x?}");
+        info!("Starting sensor streams for {uuid:02x?}");
         let mut kinds = vec![StreamKind::Markers, StreamKind::Imu, StreamKind::Impact];
         if events_device
             .hello()

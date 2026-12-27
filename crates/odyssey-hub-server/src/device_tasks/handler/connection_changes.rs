@@ -267,7 +267,7 @@ impl DeviceHandler {
     /// after a read that failed.
     pub(super) async fn read_cameras(&mut self, link: &VmDevice) {
         let read = tokio::time::timeout(SLOW_CALL_TIMEOUT, link.read_all_config()).await;
-        if let Some(settings) = log_config_read(read, self.device.uuid, "", "read_all_config") {
+        if let Some(settings) = log_config_read(read, self.device.uuid, "") {
             self.tracker
                 .set_cameras(CameraModels::from_settings(&settings));
         }

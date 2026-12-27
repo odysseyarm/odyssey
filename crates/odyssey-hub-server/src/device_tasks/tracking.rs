@@ -200,7 +200,6 @@ pub(super) struct DeviceTracker {
     screen_scope: ScreenScope,
     corrected_screen: Option<u8>,
     aim_frames: watch::Sender<AimView>,
-    /// The latest matched near-field frame, kept so a zero can record what the camera saw.
     /// The frames that gave a pose, for a zero that is taken from one of them. The newest is last.
     seen_frames: VecDeque<SeenFrame>,
     zero_anchor: Option<ZeroAnchor>,
@@ -1982,8 +1981,6 @@ mod tests {
         }
     }
 
-    /// A zero taken with the stored pattern absorbs part of its error. Once a refinement corrects
-    /// the marker, the zero must follow, or the zero point drifts off target.
     #[test]
     fn a_correction_is_dropped_once_another_calibration_is_saved() {
         let stored = edge_calibrations();
@@ -2004,6 +2001,8 @@ mod tests {
         assert!(!corrects_current(dir.path(), &stored, &correction));
     }
 
+    /// A zero taken with the stored pattern absorbs part of its error. Once a refinement corrects
+    /// the marker, the zero must follow, or the zero point drifts off target.
     #[test]
     fn a_refinement_keeps_the_zero_point_on_target() {
         let screen = MovedMarker4::new();

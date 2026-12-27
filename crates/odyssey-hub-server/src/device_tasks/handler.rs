@@ -3,7 +3,9 @@
 //!
 //! The submodules split the work: attaching and detaching links (`connection_changes`),
 //! commands that act on the unit (`commands`), the sensor streams (`sensor_control`),
-//! zeroing (`zero_offset`) and image capture (`images`).
+//! zeroing (`zero_offset`), the exposure of the unit's screen group (`screen_groups`), of a
+//! calibration (`calibration_exposure`) or chosen by the unit (`auto_exposure`), and image
+//! capture (`images`).
 
 mod auto_exposure;
 mod calibration_exposure;
@@ -575,7 +577,7 @@ async fn read_initial_settings(
     if let Some(events_device) = connections.events_device.as_ref() {
         info!("Reading config for device {uuid:02x?} from events device");
         let read = tokio::time::timeout(SLOW_CALL_TIMEOUT, events_device.read_all_config()).await;
-        return log_config_read(read, uuid, "", "read_all_config");
+        return log_config_read(read, uuid, "");
     }
     if let Some(control_device) = connections.control_device.as_ref() {
         info!("Reading config for device {uuid:02x?} via control plane (no events device)");
@@ -584,7 +586,7 @@ async fn read_initial_settings(
             control_device.read_all_config(),
         )
         .await;
-        return log_config_read(read, uuid, " via control plane", "read_all_config");
+        return log_config_read(read, uuid, " via control plane");
     }
     info!("Skipping config for device {uuid:02x?} (no events or control device)");
     None
@@ -594,7 +596,6 @@ fn log_config_read(
     read: Result<odyssey_usb::Result<GeneralSettings>, tokio::time::error::Elapsed>,
     uuid: [u8; 6],
     via: &str,
-    call_name: &str,
 ) -> Option<GeneralSettings> {
     match read {
         Ok(Ok(settings)) => {
@@ -606,7 +607,7 @@ fn log_config_read(
             None
         }
         Err(_) => {
-            warn!("{call_name} timed out for device {uuid:02x?}, proceeding with defaults");
+            warn!("Reading config for device {uuid:02x?}{via} timed out, proceeding with defaults");
             None
         }
     }
