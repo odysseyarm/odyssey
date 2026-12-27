@@ -17,6 +17,7 @@
 //! (PAJ7025) provide. Hint positions are in report units as received, not converted.
 
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -26,7 +27,7 @@ use nalgebra::{
     Isometry3, Matrix2, Matrix3, Matrix3x1, Point2, Point3, Rotation3, Translation3,
     UnitQuaternion, UnitVector3, Vector2, Vector3,
 };
-use odyssey_autocalib::session::{Correction, MovedMarker, save_correction};
+use odyssey_autocalib::session::{Correction, MovedMarker, load_calibration, save_correction};
 use odyssey_common::{MarkerPower, ros_opencv_intrinsics_type_convert};
 use odyssey_cv::dynamic_calibration::{CalibrationEstimator, Intrinsics, MARKERS, Refinement};
 use odyssey_cv::foveated::{
@@ -875,9 +876,7 @@ impl DeviceTracker {
         let screens = Arc::clone(&context.screen_calibrations);
         tokio::task::spawn_blocking(move || {
             let _guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.blocking_lock();
-            if ats_helpers::get_screen_calibration(&screens.load(), correction.screen_id)
-                != Some(&correction.previous)
-            {
+            if !corrects_current(&dir, &screens.load(), &correction) {
                 return;
             }
             match save_correction(&dir, &corrected, &correction) {
@@ -1348,6 +1347,14 @@ impl ZeroAnchor {
     }
 }
 
+/// Whether `correction` is for the calibration that is saved now. The hub takes a second or two to
+/// notice that Odyssey Desktop has saved another one, so the file counts too.
+fn corrects_current(dir: &Path, screens: &ScreenCalibrationList, correction: &Correction) -> bool {
+    let previous = Some(&correction.previous);
+    ats_helpers::get_screen_calibration(screens, correction.screen_id) == previous
+        && load_calibration(dir, correction.screen_id).ok().as_ref() == previous
+}
+
 /// Gravity direction in the frame the marker pipeline expects (y and z swapped).
 fn gravity_in_sensor_frame(orientation: &Rotation3<f32>) -> UnitVector3<f32> {
     let global_down = Vector3::z_axis().into_inner();
@@ -1506,6 +1513,7 @@ fn refined_near_field(
 
 #[cfg(test)]
 mod tests {
+    use odyssey_autocalib::session::save_calibration;
     use odyssey_hub_common::device::{
         DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
     };
@@ -1927,6 +1935,26 @@ mod tests {
 
     /// A zero taken with the stored pattern absorbs part of its error. Once a refinement corrects
     /// the marker, the zero must follow, or the zero point drifts off target.
+    #[test]
+    fn a_correction_is_dropped_once_another_calibration_is_saved() {
+        let stored = edge_calibrations();
+        let (id, previous) = stored[0].clone();
+        let correction = Correction {
+            screen_id: id,
+            at_unix_ms: 1,
+            moved: Vec::new(),
+            previous: previous.clone(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        save_calibration(dir.path(), id, &previous).unwrap();
+        assert!(corrects_current(dir.path(), &stored, &correction));
+
+        let mut newer = previous;
+        newer.marker_power = MarkerPower::High;
+        save_calibration(dir.path(), id, &newer).unwrap();
+        assert!(!corrects_current(dir.path(), &stored, &correction));
+    }
+
     #[test]
     fn a_refinement_keeps_the_zero_point_on_target() {
         let screen = MovedMarker4::new();
