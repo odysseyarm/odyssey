@@ -65,8 +65,9 @@ impl DeviceHandler {
         self.stream_timers.delay_retry();
     }
 
-    /// Subscribes again on every attached link whose streams are not running. The events
-    /// device goes first: it is the link the reports come over.
+    /// Subscribes again on every attached link whose streams are not running, and reads the camera
+    /// calibration if it is missing. The events device goes first: it is the link the reports come
+    /// over.
     async fn start_stopped_streams(&mut self) {
         if self.image_reboot_required {
             return;
@@ -76,6 +77,11 @@ impl DeviceHandler {
             && let Some(events_device) = self.connections.events_device.as_ref()
         {
             self.sensors = SensorStreams::start(events_device, uuid).await;
+        }
+        if !self.tracker.has_cameras()
+            && let Some(events_device) = self.connections.events_device.clone()
+        {
+            self.read_cameras(&events_device).await;
         }
         if let Some(link) = &mut self.standby
             && !link.sensors.is_running()

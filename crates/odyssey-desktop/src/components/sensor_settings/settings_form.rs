@@ -81,7 +81,6 @@ pub(super) struct SettingsForm {
     pub(super) paj_near_field: PajState,
     pub(super) paj_wide_field: PajState,
     pub(super) pag: PagState,
-    pag_loaded: Option<PagValues>,
     /// The exposure and gain have their own save, because they can be the group's.
     pub(super) exposure_us: String,
     pub(super) gain: String,
@@ -144,17 +143,7 @@ pub(super) struct WriteJob {
     device: Device,
     general: GeneralValues,
     sensors: Option<SensorValues>,
-    pag_loaded: Option<PagValues>,
     persist: bool,
-}
-
-impl WriteJob {
-    pub(super) fn pag_values(&self) -> Option<PagValues> {
-        match &self.sensors {
-            Some(SensorValues::Pag(values)) => Some(*values),
-            _ => None,
-        }
-    }
 }
 
 impl SettingsForm {
@@ -257,7 +246,6 @@ impl SettingsForm {
                 self.paj_wide_field = *wide_field;
             }
             Some(Ok(SensorFields::Pag(state))) => {
-                self.pag_loaded = pag_validate(&state).ok();
                 self.pag = state;
             }
             // A failed reload must not leave an apparently valid stale sensor
@@ -269,7 +257,6 @@ impl SettingsForm {
                 }
                 Some(SensorFamily::Pag) => {
                     self.pag = PagState::default();
-                    self.pag_loaded = None;
                 }
                 None => {}
             },
@@ -317,7 +304,6 @@ impl SettingsForm {
                 device: target.device.clone(),
                 general,
                 sensors,
-                pag_loaded: self.pag_loaded,
                 persist,
             }),
             Err(issues) => {
@@ -328,10 +314,7 @@ impl SettingsForm {
         }
     }
 
-    pub(super) fn finish_write(&mut self, status: OpStatus, written: Option<PagValues>) {
-        if matches!(status, OpStatus::Done(_)) && written.is_some() {
-            self.pag_loaded = written;
-        }
+    pub(super) fn finish_write(&mut self, status: OpStatus) {
         self.status = status;
         self.loading = false;
     }
@@ -442,7 +425,7 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
         .ok_or_else(|| not_connected("writing general config", "change the general settings"))?
         .device(job.device);
     // The hub rejects group-controlled registers before any other PAG or general setting changes.
-    write_sensors(&client, job.sensors, job.pag_loaded.as_ref()).await?;
+    write_sensors(&client, job.sensors).await?;
 
     write_general_config(&client, job.general)
         .await
@@ -471,7 +454,6 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
 async fn write_sensors(
     client: &DeviceClient,
     sensors: Option<SensorValues>,
-    pag_loaded: Option<&PagValues>,
 ) -> Result<(), OpStatus> {
     let sensor_failure = |error: eros::ErrorUnion| {
         write_failure(
@@ -493,7 +475,7 @@ async fn write_sensors(
             }
         }
         Some(SensorValues::Pag(values)) => {
-            pag_apply_to_device(client, &values, pag_loaded)
+            pag_apply_to_device(client, &values)
                 .await
                 .map_err(sensor_failure)?;
         }

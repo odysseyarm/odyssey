@@ -69,10 +69,16 @@ impl std::fmt::Debug for MotRunner {
 }
 
 impl MotRunner {
-    /// Runs once the settings of a tracker that connected are in use. They hold its stored camera
-    /// rotation, which has to be realigned again. The zero stays only for the same tracker.
-    pub(crate) fn on_tracker_connected(&mut self, same_as_before: bool) {
+    /// Uses the settings that the tracker has now. They hold its stored camera rotation, which has
+    /// to be realigned again.
+    pub(crate) fn set_config(&mut self, config: GeneralSettings) {
+        self.general_config = config;
         self.wfnf_realign = true;
+    }
+
+    /// Runs once the settings of a tracker that connected are in use. The zero stays only for the
+    /// same tracker.
+    pub(crate) fn on_tracker_connected(&mut self, same_as_before: bool) {
         if !same_as_before {
             self.state.fv_zero_offset = Isometry3::identity();
         }
@@ -149,9 +155,14 @@ fn update_raycast(runner: &mut MotRunner) {
         runner.state.rotation_mat = *rot.matrix();
         runner.state.translation_mat = trans.vector;
     }
-    if let Some(aimpoint_and_d) = aimpoint_and_d {
-        runner.state.fv_aimpoint = aimpoint_and_d.0;
-        runner.state.distance = aimpoint_and_d.1;
+    // Turned away from the screen, the line of sight meets its plane behind the tracker. As in the
+    // hub, that is no aim, and the last one stays.
+    if let Some((aimpoint, distance)) = aimpoint_and_d
+        && distance.is_finite()
+        && distance > 0.0
+    {
+        runner.state.fv_aimpoint = aimpoint;
+        runner.state.distance = distance;
     }
 }
 

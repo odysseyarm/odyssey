@@ -80,7 +80,8 @@ impl SensorStreams {
     }
 
     /// Starts all sensor streams for a given events device. Streams that fail to start are
-    /// logged and skipped. If none starts, nothing is running (check [`Self::is_running`]).
+    /// logged and skipped. Without markers or motion there is no aim, so nothing runs then (check
+    /// [`Self::is_running`]) and all of them have to be started again.
     pub(super) async fn start(events_device: &VmDevice, uuid: [u8; 6]) -> Self {
         if streams_refused(events_device.hello()) {
             debug!("Not starting sensor streams for {uuid:02x?}: its data schema differs");
@@ -101,11 +102,17 @@ impl SensorStreams {
         for (kind, error) in &failed {
             warn!("Failed to start {kind:?} stream for {uuid:02x?}: {error}");
         }
+        if failed
+            .iter()
+            .any(|(kind, _)| matches!(kind, StreamKind::Markers | StreamKind::Imu))
+        {
+            return Self::stopped();
+        }
         Self {
             transfers: transfers
                 .map(|reports| reports.into_iter().filter_map(received_event).collect())
                 .boxed(),
-            running: failed.len() < kinds.len(),
+            running: true,
         }
     }
 

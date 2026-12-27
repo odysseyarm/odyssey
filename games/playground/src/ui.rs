@@ -13,14 +13,14 @@ use crate::dungeon::{
 use crate::game::{Action, Screen};
 use crate::hub::SCREENS;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
-use crate::players::{Hub, Mouse, Shooter, Shot, Target, aims};
+use crate::players::{Hub, Mouse, Shooter, Shot, Target, Tracker, aims};
 use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
 use crate::shotgun::{self, CLAYS, Clays, Load, Roster, STAGES};
 use crate::theme::{self, Fonts};
 use crate::trace::Supported;
-use crate::window::screen_point;
+use crate::window::{Pane, screen_point};
 
 /// A button that was shot, clicked or chosen with the keyboard.
 #[derive(Message, Debug, Clone, Copy)]
@@ -68,7 +68,10 @@ enum Live {
 }
 
 #[derive(Component)]
-struct Crosshair(Shooter);
+struct Crosshair {
+    shooter: Shooter,
+    color: Color,
+}
 
 /// A dot that travels along a link of the connection picture.
 #[derive(Component)]
@@ -256,6 +259,8 @@ struct Layout {
     settings: Settings,
     online: bool,
     target: Target,
+    /// The game knows where its window is.
+    placed: bool,
     screens: [bool; SCREENS],
     trackers: Vec<(String, bool, DeviceGate)>,
     players: Vec<Shooter>,
@@ -517,7 +522,7 @@ fn rebuild(
     let layout = Layout {
         plates: steady.map_or_else(Vec::new, |round| round.plates()),
         range: range.clone(),
-        zeroing: zeroing.0.is_some(),
+        zeroing: !zeroing.0.is_empty(),
         standing: hub.standing().is_some(),
         boss: run.as_ref().is_some_and(|run| run.room == ROOMS),
         winners: steady.map_or_else(Vec::new, |round| round.winners()),
@@ -527,6 +532,7 @@ fn rebuild(
         settings: settings.clone(),
         online: hub.online,
         target: hub.target,
+        placed: hub.pane != Pane::Unknown,
         screens: hub.calibrated(),
         trackers: hub
             .trackers
@@ -598,11 +604,33 @@ fn screen_label(id: u8) -> String {
 }
 
 fn status(hub: &Hub) -> (Cow<'static, str>, Color) {
-    match (hub.online, hub.glass, hub.trackers.is_empty()) {
+    match (hub.online, hub.glass, no_tracker(hub)) {
         (false, ..) => ("Looking for Odyssey Desktop…".into(), theme::WARNING_INK),
         (true, None, _) => (not_calibrated(hub).0, theme::WARNING_INK),
-        (true, _, true) => ("No trackers connected".into(), theme::WARNING_INK),
+        (true, _, Some((why, _))) => (why.into(), theme::WARNING_INK),
         _ => ("Connected".into(), theme::SUCCESS_INK),
+    }
+}
+
+/// What keeps every tracker from playing, or `None` when one can. A heading and a step.
+fn no_tracker(hub: &Hub) -> Option<(&'static str, &'static str)> {
+    if hub.trackers.is_empty() {
+        Some((
+            "No trackers connected",
+            "Turn on a tracker, or plug it in. Until then, play with the mouse.",
+        ))
+    } else if !hub.trackers.iter().any(Tracker::ready) {
+        Some((
+            "Tracker needs attention",
+            "Open Odyssey Desktop to see what to do. Until then, play with the mouse.",
+        ))
+    } else if hub.pane == Pane::Unknown {
+        Some((
+            "Trackers need full screen",
+            "Turn on Full screen in the settings. Until then, play with the mouse.",
+        ))
+    } else {
+        None
     }
 }
 
@@ -875,7 +903,7 @@ fn connection(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
 
 /// Tracker, Odyssey Desktop and the game, with dots moving along the links that carry data.
 fn picture(card: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub) {
-    let tracked = !hub.trackers.is_empty();
+    let tracked = no_tracker(hub).is_none();
     let node = |parent: &mut ChildSpawnerCommands, label: &str, on: bool| {
         parent
             .spawn(Node {
@@ -961,15 +989,12 @@ fn picture(card: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub) {
 }
 
 fn next_step(hub: &Hub) -> (Cow<'static, str>, Cow<'static, str>) {
-    match (hub.online, hub.trackers.is_empty(), hub.glass) {
+    match (hub.online, no_tracker(hub), hub.glass) {
         (false, ..) => (
             "Looking for Odyssey Desktop…".into(),
             "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
         ),
-        (true, true, _) => (
-            "No trackers connected".into(),
-            "Turn on a tracker, or plug it in. Until then, play with the mouse.".into(),
-        ),
+        (true, Some((why, step)), _) => (why.into(), step.into()),
         (true, _, None) => not_calibrated(hub),
         _ => (
             "Ready to play".into(),
@@ -1538,7 +1563,7 @@ fn range_controls(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, 
         ..column(1.6)
     }))
     .with_children(|panel| {
-        if hub.trackers.is_empty() {
+        if no_tracker(hub).is_some() {
             let (heading, step) = next_step(hub);
             panel.spawn(ui.text(heading, theme::CAPTION, theme::FG_STRONG, true));
             panel.spawn(ui.text(step, theme::CAPTION, theme::FG_MUTED, false));
@@ -1642,7 +1667,7 @@ fn gap(bar: &mut ChildSpawnerCommands) {
     ));
 }
 
-/// Rings at the center of the screen, where a zero expects the aim.
+/// Rings at the center of the window, where a zero expects the aim.
 fn zero_target(root: &mut ChildSpawnerCommands) {
     for (size, fill) in [
         (26.0, theme::FG_STRONG),
@@ -1698,10 +1723,7 @@ fn refresh(
                 .find(|tracker| Shooter::Tracker(tracker.uuid) == shooter)
                 .map(|tracker| {
                     let link = if tracker.wireless { "Bluetooth" } else { "USB" };
-                    match (
-                        tracker.gate,
-                        tracker.latest.filter(|_| tracker.aim().is_some()),
-                    ) {
+                    match (tracker.gate, tracker.aimed()) {
                         (DeviceGate::None, Some(latest)) => format!(
                             "{link}, {:.1} m away, {:.0} updates/s, {}",
                             latest.distance,
@@ -1757,20 +1779,19 @@ fn refresh(
                 .trackers
                 .iter()
                 .find(|tracker| Shooter::Tracker(tracker.uuid) == shooter)
-                .map(|tracker| {
-                    let zeroing = zeroing.0.filter(|(uuid, _)| *uuid == tracker.uuid);
-                    match (zeroing, tracker.zeroed) {
-                        (Some((_, left)), _) => {
+                .map(
+                    |tracker| match (zeroing.0.get(&tracker.uuid), tracker.zeroed) {
+                        (Some(left), _) => {
                             format!("Aim at the center. Zeroing in {:.0}", left.ceil())
                         }
                         (None, Some((true, since))) if since < 5.0 => "Zero updated".into(),
                         (None, Some((false, since))) if since < 5.0 => {
                             "Zero failed. Aim at the screen and try again.".into()
                         }
-                        _ if tracker.aim().is_some() => "Tracking".into(),
+                        _ if hub.aim(tracker).is_some() => "Tracking".into(),
                         _ => "Not aimed at the screen".into(),
-                    }
-                }),
+                    },
+                ),
             _ => round.as_ref().map(|round| match *live {
                 Live::Clock => {
                     let left = (ROUND_SECONDS - round.clock.max(0.0)).ceil() as u32;
@@ -1866,7 +1887,12 @@ fn place_crosshairs(
         (settings.crosshairs || !playing) && (*shooter != Shooter::Mouse || !playing || mouse_plays)
     });
     for (entity, crosshair, mut node) in &mut crosshairs {
-        let Some(index) = aims.iter().position(|(shooter, _)| *shooter == crosshair.0) else {
+        let index = aims
+            .iter()
+            .position(|(shooter, _)| *shooter == crosshair.shooter);
+        // A player's color can change, and then the crosshair is made again.
+        let same = crosshair.color == hub.color(crosshair.shooter);
+        let Some(index) = index.filter(|_| same) else {
             commands.entity(entity).despawn();
             continue;
         };
@@ -1874,9 +1900,10 @@ fn place_crosshairs(
         (node.left, node.top) = (percent(aim.x * 100.0), percent(aim.y * 100.0));
     }
     for (shooter, aim) in aims {
+        let color = hub.color(shooter);
         commands
             .spawn((
-                Crosshair(shooter),
+                Crosshair { shooter, color },
                 GlobalZIndex(10),
                 Node {
                     position_type: PositionType::Absolute,
@@ -1886,10 +1913,9 @@ fn place_crosshairs(
                 },
             ))
             .with_children(|center| {
-                for (size, border, color) in [
-                    (4.2, 1.1, Color::BLACK.with_alpha(0.6)),
-                    (3.8, 0.45, hub.color(shooter)),
-                ] {
+                for (size, border, color) in
+                    [(4.2, 1.1, Color::BLACK.with_alpha(0.6)), (3.8, 0.45, color)]
+                {
                     center.spawn((
                         Node {
                             position_type: PositionType::Absolute,
@@ -1916,7 +1942,7 @@ fn place_crosshairs(
                         font_size: FontSize::Vh(theme::CAPTION),
                         ..default()
                     },
-                    TextColor(hub.color(shooter)),
+                    TextColor(color),
                     TextShadow {
                         offset: Vec2::ONE,
                         ..default()
@@ -1934,7 +1960,7 @@ fn animate_link(
     mut packets: Query<(&Packet, &mut Node, &mut Visibility)>,
     mut pulses: Query<&mut BorderColor, With<Pulse>>,
 ) {
-    let flowing = hub.trackers.iter().any(|tracker| tracker.aim().is_some());
+    let flowing = hub.trackers.iter().any(|tracker| tracker.aimed().is_some());
     for (packet, mut node, mut visibility) in &mut packets {
         let on = flowing && (packet.link == Hop::TrackerToDesktop || hub.online);
         *visibility = if on {

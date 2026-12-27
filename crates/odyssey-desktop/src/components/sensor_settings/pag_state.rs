@@ -65,25 +65,27 @@ pub(super) fn pag_validate(state: &PagState) -> Result<PagValues, Vec<FieldIssue
     })
 }
 
+/// Writes the values the tracker doesn't hold yet. The hub refuses the frame rate of a tracker that
+/// uses a shared exposure, so an unchanged one must not be written.
+///
+/// What the tracker holds is read each time. A save that failed halfway changed some of it.
 pub(super) async fn pag_apply_to_device(
     client: &DeviceClient,
     values: &PagValues,
-    loaded: Option<&PagValues>,
 ) -> eros::Result<()> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
-    let changed = |field: fn(&PagValues) -> u32| loaded.is_none_or(|l| field(l) != field(values));
-    if changed(|v| u32::from(v.fps)) {
+    if registers.read(FPS).await? != values.fps {
         registers.write(FPS, values.fps).await?;
     }
-    if changed(|v| u32::from(v.light_threshold)) {
+    if registers.read(LIGHT_THRESHOLD).await? != values.light_threshold {
         registers
             .write(LIGHT_THRESHOLD, values.light_threshold)
             .await?;
     }
-    if changed(|v| u32::from(v.area_lower)) {
+    if registers.read_u16(AREA_LOWER).await? != values.area_lower {
         registers.write_u16(AREA_LOWER, values.area_lower).await?;
     }
-    if changed(|v| u32::from(v.area_upper)) {
+    if registers.read_u16(AREA_UPPER).await? != values.area_upper {
         registers.write_u16(AREA_UPPER, values.area_upper).await?;
     }
     Ok(())

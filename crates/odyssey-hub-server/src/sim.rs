@@ -96,10 +96,15 @@ impl Flags {
 
 static TEMP_CONFIG: AtomicBool = AtomicBool::new(false);
 
+/// Whether all settings are temporary, see [`use_temp_config`].
+pub fn uses_temp_config() -> bool {
+    TEMP_CONFIG.load(Ordering::Relaxed)
+}
+
 /// Whether a device's settings may be written to the configuration. Simulated
 /// devices leave the user's own files alone.
 pub(crate) fn persists(uuid: [u8; 6]) -> bool {
-    !is_simulated(&uuid) || TEMP_CONFIG.load(Ordering::Relaxed)
+    !is_simulated(&uuid) || uses_temp_config()
 }
 
 /// Isolates all hub and desktop settings, and seeds the synthetic tracker screen.

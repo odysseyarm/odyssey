@@ -35,7 +35,8 @@ anything left out):
   --diagonal <inches>    Screen diagonal, if known (otherwise the TV's own size or
                          the camera's measurement is used)
   --rgb-exposure <us>    Starting color exposure in microseconds
-  --demo                 Use a simulated camera instead of hardware
+  --demo                 Use a simulated camera and screen instead of hardware,
+                         without saving the result
   --demo-overscan <percent>
                          With --demo: make the simulated TV crop its picture by this
                          much (0-15), to try the 'picture is cropped' advice

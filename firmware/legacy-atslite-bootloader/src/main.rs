@@ -353,13 +353,13 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
 
                 unsafe extern "C" {
                     static __stage1_state_start: u32;
+                    static __bootloader_state_start: u32;
                 }
-                // SAFETY: linker symbol identifies writable stage-one state page.
-                let stage1_state_addr = unsafe { &__stage1_state_start as *const u32 as usize };
 
                 self.flash.lock(|flash_cell| {
                     better_boot::request_stage1_swap(
-                        stage1_state_addr as u32,
+                        &raw const __stage1_state_start as u32,
+                        &raw const __bootloader_state_start as u32,
                         &mut *flash_cell.borrow_mut(),
                         PAGE_SIZE as u32,
                     )
@@ -1048,6 +1048,17 @@ async fn main(spawner: Spawner) -> ! {
         netcore_dfu_pending
     );
 
+    // A session that writes firmware starts from the confirmed application. An update still
+    // waiting for its trial would use it up here, and its bank could not be written.
+    if should_enter_dfu
+        && flash
+            .lock(|cell| {
+                get_boot_state_manager().cancel_update(&mut *cell.borrow_mut(), PAGE_SIZE as u32)
+            })
+            .is_err()
+    {
+        defmt::warn!("Failed to cancel the pending application update");
+    }
     let (boot_offset, boot_bank_name, _, boot_failure) = select_boot_bank(&flash);
     if boot_offset.is_none() {
         should_enter_dfu = true;

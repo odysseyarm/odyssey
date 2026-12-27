@@ -166,6 +166,10 @@ pub struct ImageStatus {
 
 /// A bounded pixel payload. Only the first `len` bytes of `data` are valid.
 ///
+/// The pixels come in the order in which the sensor sends them. A PAJ7025 sends its picture
+/// mirrored, compared to the points in the marker reports: the near camera's upside down, and the
+/// wide camera's from left to right.
+///
 /// A frame is at most 320 by 240 pixels, holds at most 16 objects, and never spans generations.
 ///
 /// Since: Odyssey Desktop 0.7.0.
@@ -204,7 +208,8 @@ pub struct ImageObject {
 /// A complete, validated frame that owns its data.
 ///
 /// Objects can be acquired before or after the pixels, so compare the wrapping device timestamps
-/// before drawing overlays. Host code never sees a partially received image.
+/// before drawing overlays. Host code never sees a partially received image. The picture is turned
+/// the way the points in the camera's marker reports are.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[cfg(feature = "std")]

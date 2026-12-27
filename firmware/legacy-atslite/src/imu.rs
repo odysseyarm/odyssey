@@ -1,6 +1,7 @@
 //! ICM-42688-P IMU on SPIM4: FIFO reads timed by a 32 kHz CLKIN that a timer
 //! generates.
 
+use atslite_common::icm_fifo::{READ_WORDS, Recovery, next_read};
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
 use embassy_nrf::gpiote::{self, OutputChannelPolarity};
 use embassy_nrf::mode::Async;
@@ -12,9 +13,6 @@ use embassy_time::{Delay, Instant};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use icm426xx::{ICM42688, Icm42688, InterruptPolarity, OutputDataRate, Pin9Function, Ready};
 
-/// FIFO read header word, then room for 16 packets of 20 bytes.
-const FIFO_WORDS: usize = 1 + 16 * 5;
-
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -25,12 +23,12 @@ pub struct AtsliteImu {
         Ready,
         Icm42688,
     >,
-    buffer: [u32; FIFO_WORDS],
+    buffer: [u32; READ_WORDS],
     packet_count: usize,
     next_packet: usize,
     // Sum of FIFO timestamp deltas, in microseconds.
     ts_micros: u32,
-    recovery: atslite_common::icm_fifo::Recovery,
+    recovery: Recovery,
 }
 
 #[expect(
@@ -53,13 +51,15 @@ impl legacy_common::platform::Imu for AtsliteImu {
     ) -> impl Future<Output = Result<legacy_common::platform::ImuData, Self::Error>> {
         async move {
             if self.next_packet >= self.packet_count && !self.recovery.pending() {
-                // Packets beyond the buffer stay in the FIFO for the next read.
+                let held = self.inner.read_fifo_count().await.map_err(|_| ImuError)?;
+                // Later packets stay in the FIFO for the next read.
+                let (packets, words) = next_read(held);
                 self.packet_count = self
                     .inner
-                    .read_fifo(&mut self.buffer)
+                    .read_fifo(&mut self.buffer[..words])
                     .await
                     .map_err(|_| ImuError)?
-                    .min((FIFO_WORDS - 1) / 5);
+                    .min(packets);
                 self.next_packet = 0;
                 self.recovery
                     .observe_status(bytemuck::cast_slice::<u32, u8>(&self.buffer)[1]);
@@ -191,11 +191,11 @@ where
     (
         AtsliteImu {
             inner: imu,
-            buffer: [0; FIFO_WORDS],
+            buffer: [0; READ_WORDS],
             packet_count: 0,
             next_packet: 0,
             ts_micros: 0,
-            recovery: atslite_common::icm_fifo::Recovery::new(Instant::now().as_micros()),
+            recovery: Recovery::new(Instant::now().as_micros()),
         },
         AtsliteImuInterrupt { int1 },
     )

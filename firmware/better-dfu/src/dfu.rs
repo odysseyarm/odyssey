@@ -85,6 +85,11 @@ impl<DFU: NorFlash, STATE: NorFlash> FirmwareWriter for BlockingFirmwareUpdater<
         offset: usize,
         data: &[u8],
     ) -> Result<(), Self::Error> {
+        if offset == 0 {
+            // The updater doesn't erase the sector it erased last. That is this one if the
+            // download before was aborted in it.
+            self.erase_dfu(0, DFU::ERASE_SIZE as u32)?;
+        }
         self.write_firmware(offset, data)
     }
 

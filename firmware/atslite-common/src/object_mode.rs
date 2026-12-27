@@ -731,10 +731,8 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     if !image_state.ownership.settings_writable() {
                         Some(Err(Error::Busy))
                     } else {
-                        match pag
-                            .write_register(register.bank, register.address, register.data)
-                            .await
-                        {
+                        let write = (register.bank, register.address, register.data);
+                        match write_in_idle(&mut *pag, &[write]).await {
                             Ok(()) => {
                                 let user = match (register.bank, register.address) {
                                     (0, EXPOSURE_REGISTER) => Some(&USER_EXPOSURE),
@@ -873,22 +871,24 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         read_pag_settings(&mut *pag).await
                     };
 
-                    crate::settings::with_settings(|settings| {
-                        if let Ok(mut pag_settings) = pag_settings {
-                            pag_settings.exposure = USER_EXPOSURE.load(Ordering::Relaxed);
-                            pag_settings.gain = USER_GAIN.load(Ordering::Relaxed);
-                            pag_settings.auto_exposure = settings.pag.auto_exposure;
-                            settings.pag = pag_settings;
-                            settings.pag_write();
-                        } else {
-                            defmt::error!(
-                                "[object_mode] Failed to read PAG settings, saving general only"
-                            );
-                        }
+                    let result = crate::settings::with_settings(|settings| {
                         settings.general_write();
+                        let mut pag_settings = pag_settings?;
+                        pag_settings.exposure = USER_EXPOSURE.load(Ordering::Relaxed);
+                        pag_settings.gain = USER_GAIN.load(Ordering::Relaxed);
+                        pag_settings.auto_exposure = settings.pag.auto_exposure;
+                        settings.pag = pag_settings;
+                        settings.pag_write();
+                        Ok(Response::Ok)
                     });
-                    defmt::info!("[object_mode] Settings queued for flash");
-                    Some(Ok(Response::Ok))
+                    match &result {
+                        Ok(_) => defmt::info!("[object_mode] Settings queued for flash"),
+                        Err(e) => defmt::error!(
+                            "[object_mode] PAG settings not read, so only the general ones are saved: {:?}",
+                            e
+                        ),
+                    }
+                    Some(result.map_err(|_: P::Error| Error::Failed))
                 }
 
                 request => {
@@ -1519,21 +1519,36 @@ fn auto_exposure_enabled() -> bool {
 }
 
 /// Writes an exposure and gain setting to the PAG.
-///
-/// Registers only accept writes in Idle, so this costs the sensor a frame gap. The Object
-/// restore runs even when a write fails.
 async fn write_setting<P: PagSensor>(sensor: &mut P, setting: Setting) -> Result<(), P::Error> {
-    let live = sensor.read_register(0, EXPOSURE_REGISTER).await?;
     let exposure = exposure_register(setting.exposure);
-    if live == exposure && sensor.read_register(0, GAIN_REGISTER).await? == setting.gain {
+    let writes = [
+        (0, EXPOSURE_REGISTER, exposure),
+        (0, GAIN_REGISTER, setting.gain),
+    ];
+    write_in_idle(sensor, &writes).await
+}
+
+/// Writes registers, each given as its bank, its address and the value.
+///
+/// The PAG only takes settings in Idle, so this costs the sensor a frame gap, unless the
+/// registers have the values already. The Object restore runs even when a write fails.
+async fn write_in_idle<P: PagSensor>(
+    sensor: &mut P,
+    writes: &[(u8, u8, u8)],
+) -> Result<(), P::Error> {
+    let mut same = true;
+    for &(bank, address, data) in writes {
+        same = same && sensor.read_register(bank, address).await? == data;
+    }
+    if same {
         return Ok(());
     }
     let write = async {
         sensor.switch_to_idle().await?;
-        sensor
-            .write_register(0, EXPOSURE_REGISTER, exposure)
-            .await?;
-        sensor.write_register(0, GAIN_REGISTER, setting.gain).await
+        for &(bank, address, data) in writes {
+            sensor.write_register(bank, address, data).await?;
+        }
+        Ok(())
     }
     .await;
     let object = sensor.restore_object().await;

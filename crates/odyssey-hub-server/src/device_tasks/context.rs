@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use arrayvec::ArrayVec;
-use nalgebra::Isometry3;
+use nalgebra::{Isometry3, Translation3};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
@@ -29,6 +29,9 @@ pub(super) type ScreenCalibrations = Arc<ArcSwap<ScreenCalibrationList>>;
 
 /// Saved zero offsets keyed by device UUID.
 pub(super) type DeviceOffsets = Arc<Mutex<HashMap<DeviceAddress, Isometry3<f32>>>>;
+
+/// The sight offset of each tracker whose zero was removed, for its next zero. A zero has its own.
+pub(super) type SightOffsets = Arc<Mutex<HashMap<DeviceAddress, Translation3<f32>>>>;
 
 /// How the zero of each tracker that disconnected was taken, for when it comes back.
 pub(super) type ZeroBases = Arc<Mutex<HashMap<DeviceAddress, ZeroBasis>>>;
@@ -55,6 +58,7 @@ pub(super) struct DeviceTaskContext {
     pub(super) screen_calibrations: ScreenCalibrations,
     pub(super) screen_groups: ScreenGroupStore,
     pub(super) device_offsets: DeviceOffsets,
+    pub(super) sight_offsets: SightOffsets,
     pub(super) zero_bases: ZeroBases,
     pub(super) device_shot_delays: ShotDelays,
     pub(super) shot_delay_watch: ShotDelayWatchers,

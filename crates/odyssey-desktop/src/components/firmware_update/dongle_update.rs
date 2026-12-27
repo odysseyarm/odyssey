@@ -144,6 +144,46 @@ fn supports_setup(entry: &FirmwareEntry) -> bool {
         .all(|key| entry.files.contains_key(*key))
 }
 
+/// Each dongle that is plugged in or has a job: where it is, its job, and whether it is
+/// plugged in.
+///
+/// A dongle is found again by its serial number, so one whose update ended may move to another
+/// port. The factory bootloader has a serial number of its own, and a running update waits at its
+/// port, so what is left goes by the port.
+fn rows<'a>(
+    jobs: impl Iterator<Item = &'a DongleJob>,
+    targets: &[DongleTarget],
+) -> Vec<(DongleTarget, Option<DongleJob>, bool)> {
+    let mut rows: Vec<_> = jobs
+        .map(|job| (job.target.clone(), Some(job.clone()), false))
+        .collect();
+    let mut left: Vec<_> = targets.iter().collect();
+    for by_id in [true, false] {
+        left.retain(|target| {
+            let row = rows.iter_mut().find(|(listed, job, connected)| {
+                !connected
+                    && if by_id {
+                        job.as_ref().is_some_and(|job| !job.active)
+                            && listed.id.eq_ignore_ascii_case(&target.id)
+                    } else {
+                        listed.same_port(target)
+                    }
+            });
+            let Some((listed, job, connected)) = row else {
+                return true;
+            };
+            if job.as_ref().is_none_or(|job| !job.active) {
+                *listed = (*target).clone();
+            }
+            *connected = true;
+            false
+        });
+    }
+    rows.extend(left.into_iter().map(|target| (target.clone(), None, true)));
+    rows.sort_by(|(left, _, _), (right, _, _)| left.id.cmp(&right.id));
+    rows
+}
+
 /// The update offered to, needed by or running on one dongle.
 pub(crate) struct DongleUpdate {
     pub(crate) id: String,
@@ -161,25 +201,7 @@ pub(crate) fn dongle_updates(
     p: &Palette,
 ) -> Vec<DongleUpdate> {
     let updates = manager.dongles.lock();
-    let mut rows: Vec<_> = updates
-        .jobs
-        .values()
-        .map(|job| (job.target.clone(), Some(job.clone()), false))
-        .collect();
-    for target in &updates.targets {
-        if let Some((listed, job, connected)) = rows
-            .iter_mut()
-            .find(|(listed, _, _)| listed.same_port(target))
-        {
-            if job.as_ref().is_none_or(|job| !job.active) {
-                *listed = target.clone();
-            }
-            *connected = true;
-        } else {
-            rows.push((target.clone(), None, true));
-        }
-    }
-    rows.sort_by(|(left, _, _), (right, _, _)| left.id.cmp(&right.id));
+    let rows = rows(updates.jobs.values(), &updates.targets);
     let versions = updates.versions.borrow().dongles.clone();
     drop(updates);
     let mut shown = Vec::new();

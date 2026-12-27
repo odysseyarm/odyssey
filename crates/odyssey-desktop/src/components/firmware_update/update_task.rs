@@ -436,11 +436,11 @@ async fn run_firmware_update(
             }
             firmware::UpdateStep::VerifyNetCore if netcore_deferred => {}
             firmware::UpdateStep::VerifyNetCore => {
-                let image = downloads.netcore.as_ref().ok_or_else(|| {
-                    eros::error!("The Bluetooth firmware wasn't installed. Leave it plugged in and try again.")
-                })?;
+                // A resumed update that wrote the net core before has no image of it here.
+                let version =
+                    published_version.context("The update names no Bluetooth firmware version")?;
                 session.set_state(FirmwareUpdateState::VerifyingNetCore);
-                wait_for_netcore_version(manager, session.uuid, &image.version).await?;
+                wait_for_netcore_version(manager, session.uuid, version).await?;
             }
             firmware::UpdateStep::WriteApplication => {
                 session

@@ -97,12 +97,9 @@ impl Wizard {
         Self::refresh_saved_screens(cx);
     }
 
-    /// Goes back to Setup to calibrate another screen, with the screen number chosen afresh
-    /// and the size cleared, since it described the last screen.
+    /// Goes back to Setup to calibrate another screen.
     pub(crate) fn calibrate_another(&mut self, cx: &mut Context<Self>) {
-        self.screen_choice = None;
-        self.size_text.clear();
-        self.manual_size = false;
+        self.forget_answers();
         self.back_to_setup(cx);
     }
 
@@ -171,10 +168,12 @@ impl Wizard {
 #[cfg(all(test, feature = "ui-automation"))]
 mod tests {
     use gpui::{AppContext as _, Entity, TestAppContext, WindowHandle};
+    use odyssey_common::MarkerPower;
 
     use super::{Stage, Wizard};
     use crate::cli::CalibrateArgs;
     use crate::views::calibrate::automatic::calibrate_automatic::CalibrateAutomaticView;
+    use crate::views::calibrate::automatic::kind::DisplayKind;
 
     /// The calibration page with a wizard in demo mode.
     fn open_wizard(
@@ -256,6 +255,51 @@ mod tests {
             wizard.back_to_setup(cx);
             assert_eq!(wizard.selected, Some(attached));
             assert_eq!(wizard.screen_id(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn another_display_does_not_get_the_answers_for_the_last_one(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            let attached = wizard.selected.clone().expect("the test display");
+            let answer = |wizard: &mut Wizard| {
+                wizard.screen_choice = Some(3);
+                wizard.size_text = "65".into();
+                wizard.kind_choice = Some(DisplayKind::Projector);
+                wizard.power_choice = Some(MarkerPower::High);
+            };
+            let blank = |wizard: &Wizard| {
+                assert_eq!(wizard.screen_id(), 0);
+                assert!(wizard.entered().is_ok_and(|size| size.is_none()));
+                assert_eq!(wizard.kind(), DisplayKind::Flat);
+                assert_eq!(wizard.marker_power(), MarkerPower::Low);
+            };
+
+            // The command line gives its answers before it chooses the display.
+            let mut other = attached.clone();
+            other.id = gpui::DisplayId::new(77);
+            wizard.selected = Some(other.clone());
+            wizard.setup_ready = false;
+            answer(wizard);
+            wizard.sync_selection(cx);
+            assert_eq!(wizard.selected, Some(attached.clone()));
+            assert_eq!(wizard.screen_id(), 3);
+
+            wizard.setup_ready = true;
+            let mut resized = attached;
+            resized.key.width /= 2;
+            wizard.selected = Some(resized);
+            wizard.sync_selection(cx);
+            assert_eq!(wizard.screen_id(), 3, "it is the same display");
+
+            wizard.selected = Some(other);
+            wizard.sync_selection(cx);
+            blank(wizard);
+
+            answer(wizard);
+            wizard.calibrate_another(cx);
+            blank(wizard);
         });
     }
 

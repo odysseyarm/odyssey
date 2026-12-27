@@ -248,25 +248,20 @@ pub fn write_ota_state<F: NorFlash>(
 }
 
 /// Writes [`SWAP_MAGIC`] into the stage1 state page so stage1 swaps the image staged in the DFU
-/// area into the stage2 region on the next reset, and reverts it if stage2 never confirms.
-///
-/// Erasing the stage1 state page has disturbed the neighbouring stage2 state page on nRF5340, so
-/// the caller must rewrite the stage2 state page (for example with [`write_ota_state`]) after
-/// this returns.
+/// area into the stage2 region on the next reset, and reverts it if stage2 never confirms. The
+/// stage2 state page at `state_addr` keeps its content.
 ///
 /// # Errors
 ///
-/// Returns the flash driver's error if the erase or the write fails.
-#[cfg(feature = "direct-xip")]
+/// Returns the flash driver's error if a read, an erase or a write fails.
+#[cfg(any(feature = "direct-xip", test))]
 pub fn request_stage1_swap<F: NorFlash>(
     stage1_state: u32,
+    state_addr: u32,
     flash: &mut F,
     page_size: u32,
 ) -> Result<(), F::Error> {
-    let page_start = stage1_state & !(page_size - 1);
-    flash.erase(page_start, page_start + page_size)?;
-    let magic = AlignedMagic(SWAP_MAGIC.to_le_bytes());
-    flash.write(stage1_state, &magic.0)
+    write_stage1_state(stage1_state, SWAP_MAGIC, state_addr, flash, page_size)
 }
 
 /// True if the stage1 state word means stage1 has no trial pending: [`BOOT_MAGIC`] or erased.
@@ -300,15 +295,11 @@ pub fn stage1_state_confirmed<F: NorFlash>(
 /// runs. Without it, stage1 reverts the swap at the next reset. The application calls this once
 /// per boot, before it accepts any OTA frame (which could queue a new swap), so a stage2 that
 /// cannot get an application running is reverted by stage1 at the next reset. Returns whether it
-/// wrote.
-///
-/// Erasing the stage1 state page has disturbed the neighbouring stage2 state page on nRF5340, so
-/// the stage2 page at `state_addr` is read beforehand and rewritten afterwards, net-core version
-/// record included, even when the stage1 write fails.
+/// wrote. The stage2 state page at `state_addr` keeps its content.
 ///
 /// # Errors
 ///
-/// Returns the flash driver's error if a read, the erase or a write fails.
+/// Returns the flash driver's error if a read, an erase or a write fails.
 #[cfg(any(feature = "direct-xip", test))]
 pub fn confirm_stage1<F: NorFlash>(
     stage1_state: u32,
@@ -322,7 +313,22 @@ pub fn confirm_stage1<F: NorFlash>(
     if stage1_confirmed(word) {
         return Ok(false);
     }
+    write_stage1_state(stage1_state, BOOT_MAGIC, state_addr, flash, page_size).map(|()| true)
+}
 
+/// Rewrites the stage1 state page to hold only `magic`.
+///
+/// Erasing it has disturbed the neighbouring stage2 state page on nRF5340, so the stage2 page at
+/// `state_addr` is read beforehand and rewritten afterwards, net-core version record included,
+/// even when the stage1 write fails.
+#[cfg(any(feature = "direct-xip", test))]
+fn write_stage1_state<F: NorFlash>(
+    stage1_state: u32,
+    magic: u32,
+    state_addr: u32,
+    flash: &mut F,
+    page_size: u32,
+) -> Result<(), F::Error> {
     #[repr(align(4))]
     struct Head([u8; netcore_version::OFFSET as usize]);
     let mut head = Head([0xff; netcore_version::OFFSET as usize]);
@@ -330,9 +336,9 @@ pub fn confirm_stage1<F: NorFlash>(
     let version = NetcoreVersionRecord::load(flash, state_addr)?;
 
     let stage1_page = stage1_state & !(page_size - 1);
-    let confirmed = flash
+    let written = flash
         .erase(stage1_page, stage1_page + page_size)
-        .and_then(|()| flash.write(stage1_state, &AlignedMagic(BOOT_MAGIC.to_le_bytes()).0));
+        .and_then(|()| flash.write(stage1_state, &AlignedMagic(magic.to_le_bytes()).0));
 
     // The magic goes last so a power cut mid-refresh leaves the page unreadable as a swap request.
     let stage2_page = state_addr & !(page_size - 1);
@@ -341,7 +347,7 @@ pub fn confirm_stage1<F: NorFlash>(
         .and_then(|()| flash.write(state_addr + 4, &head.0[4..]))
         .and_then(|()| version.restore(flash, state_addr))
         .and_then(|()| flash.write(state_addr, &head.0[..4]));
-    confirmed.and(refreshed).map(|()| true)
+    written.and(refreshed)
 }
 
 #[cfg(any(feature = "direct-xip", test))]
@@ -611,6 +617,8 @@ mod tests {
     struct TwoPages {
         bytes: [u8; 8192],
         erases: usize,
+        /// Erasing the stage1 page changes a word of the stage2 page, as seen on nRF5340.
+        disturbs: bool,
     }
 
     impl TwoPages {
@@ -618,6 +626,7 @@ mod tests {
             Self {
                 bytes: [0xff; 8192],
                 erases: 0,
+                disturbs: false,
             }
         }
 
@@ -651,6 +660,9 @@ mod tests {
         fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
             self.erases += 1;
             self.bytes[from as usize - 0x1000..to as usize - 0x1000].fill(0xff);
+            if self.disturbs && from == 0x1000 {
+                self.bytes[0x1004] = 0;
+            }
             Ok(())
         }
 
@@ -661,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn confirm_stage1_writes_boot_magic_and_keeps_stage2_page() {
+    fn stage1_state_writes_keep_the_stage2_page() {
         let mut flash = TwoPages::new();
         flash.put(0x1000, &0xC0C0_C0C0_u32.to_le_bytes());
         flash.put(0x2000, &SWAP_MAGIC.to_le_bytes());
@@ -674,6 +686,15 @@ mod tests {
 
         assert_eq!(confirm_stage1(0x1000, 0x2000, &mut flash, 4096), Ok(true));
         assert_eq!(&flash.bytes[..4], &BOOT_MAGIC.to_le_bytes());
+        assert_eq!(&flash.bytes[4..4096], &[0xff; 4092][..]);
+        assert_eq!(flash.bytes[4096..], before[..]);
+
+        flash.disturbs = true;
+        assert_eq!(
+            request_stage1_swap(0x1000, 0x2000, &mut flash, 4096),
+            Ok(())
+        );
+        assert_eq!(&flash.bytes[..4], &SWAP_MAGIC.to_le_bytes());
         assert_eq!(&flash.bytes[4..4096], &[0xff; 4092][..]);
         assert_eq!(flash.bytes[4096..], before[..]);
     }

@@ -105,6 +105,47 @@ pub(crate) fn within_room(eye: Vec3, aspect: f32) -> Vec3 {
     Vec3::new(eye.x.clamp(-side, side), y, z)
 }
 
+/// The part of the screen that the window covers. Trackers aim at the screen, and the game is laid
+/// out in the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) enum Pane {
+    #[default]
+    Whole,
+    /// In fractions of the screen from its top-left corner.
+    Part(Rect),
+    /// Wayland doesn't tell where a window is, so nobody knows where in it a tracker aims.
+    Unknown,
+}
+
+impl Pane {
+    /// Both in physical pixels of the desktop.
+    pub(crate) fn new(window: Rect, screen: Rect) -> Self {
+        if window.is_empty() || screen.is_empty() {
+            return Self::Unknown;
+        }
+        let part = |corner: Vec2| (corner - screen.min) / screen.size();
+        Self::Part(Rect::from_corners(part(window.min), part(window.max)))
+    }
+
+    /// An aim at the screen as a fraction of the window.
+    pub(crate) fn aim(self, aim: Vec2) -> Option<Vec2> {
+        match self {
+            Self::Whole => Some(aim),
+            Self::Part(part) => Some((aim - part.min) / part.size()),
+            Self::Unknown => None,
+        }
+    }
+
+    /// The center of the window as an aim at the screen.
+    pub(crate) fn center(self) -> Option<Vec2> {
+        match self {
+            Self::Whole => Some(Vec2::splat(0.5)),
+            Self::Part(part) => Some(part.center()),
+            Self::Unknown => None,
+        }
+    }
+}
+
 /// The point on the glass at `aim`, a fraction of the screen from its top-left corner.
 pub(crate) fn glass_point(aim: Vec2, aspect: f32) -> Vec3 {
     Vec3::new((aim.x - 0.5) * WIDTH, (0.5 - aim.y) * WIDTH / aspect, 0.0)
@@ -203,6 +244,24 @@ mod tests {
                 assert!(ndc.distance(want) < 1e-5, "{eye} {aim}: {ndc}");
             }
         }
+    }
+
+    #[test]
+    fn an_aim_at_the_screen_lands_in_the_window() {
+        let screen = Rect::new(1920.0, 0.0, 3840.0, 1080.0);
+        let pane = Pane::new(Rect::new(2400.0, 270.0, 3360.0, 810.0), screen);
+        for (aim, at) in [
+            (Vec2::new(0.25, 0.25), Vec2::ZERO),
+            (Vec2::new(0.75, 0.75), Vec2::ONE),
+            (Vec2::ZERO, Vec2::splat(-0.5)),
+        ] {
+            assert!(pane.aim(aim).unwrap().distance(at) < 1e-5, "{aim}");
+        }
+        let corner = Pane::new(Rect::new(1920.0, 0.0, 2880.0, 540.0), screen);
+        let center = corner.center().unwrap();
+        assert!(center.distance(Vec2::splat(0.25)) < 1e-5, "{center}");
+        assert!(corner.aim(center).unwrap().distance(Vec2::splat(0.5)) < 1e-5);
+        assert_eq!(Pane::new(Rect::default(), screen), Pane::Unknown);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
+use odyssey_hub_common::config::SHARED_EXPOSURE_REFUSED;
 
 use crate::theme::Palette;
 
@@ -30,7 +31,7 @@ pub(super) enum OpStatus {
 /// alone does not imply that sensor data is connected.
 pub(super) fn rpc_failure(context: &str, err: &dyn std::fmt::Display) -> OpStatus {
     let raw = format!("{err:#}");
-    if raw.contains("Edit exposure and gain on the Screens page") {
+    if raw.contains(SHARED_EXPOSURE_REFUSED) {
         return OpStatus::Failed {
             summary: "The frame rate can't change while the exposure is shared. Choose Custom under Exposure mode, then try again.".into(),
             detail: None,
@@ -113,5 +114,20 @@ pub(super) fn status_line(
             }
             failure.into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_exposure_explains_why_the_frame_rate_stays() {
+        let refused = eros::error!("The hub refused: {SHARED_EXPOSURE_REFUSED}");
+        let OpStatus::Failed { summary, .. } = rpc_failure("change the camera settings", &refused)
+        else {
+            panic!("a refusal is a failure");
+        };
+        assert!(summary.contains("frame rate"), "{summary}");
     }
 }

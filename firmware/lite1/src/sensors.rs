@@ -1,6 +1,7 @@
 //! Object mode sensor traits implemented for the lite1 vision sensor and its interchangeable
 //! IMUs.
 
+use atslite_common::icm_fifo::{READ_WORDS, Recovery, next_read};
 use bytemuck::{cast_slice, from_bytes};
 use defmt::Format;
 use embassy_nrf::gpio::Input;
@@ -200,9 +201,6 @@ impl ImuSensor for Imu {
     }
 }
 
-/// FIFO read header word, then room for 16 packets of 20 bytes.
-const ICM_FIFO_WORDS: usize = 1 + 16 * 5;
-
 /// The ICM-42688-P with buffered FIFO samples and its 32 kHz timestamp.
 #[expect(
     missing_debug_implementations,
@@ -210,18 +208,17 @@ const ICM_FIFO_WORDS: usize = 1 + 16 * 5;
 )]
 pub struct Icm42688Sensor {
     driver: crate::imu::IcmDriver,
-    buffer: &'static mut [u32; ICM_FIFO_WORDS],
+    buffer: &'static mut [u32; READ_WORDS],
     packet_count: usize,
     next_packet: usize,
     ts_micros: u32,
     ts_quarters: u32,
-    recovery: atslite_common::icm_fifo::Recovery,
+    recovery: Recovery,
 }
 
 impl Icm42688Sensor {
     pub fn new(driver: crate::imu::IcmDriver) -> Self {
-        static BUFFER: ConstStaticCell<[u32; ICM_FIFO_WORDS]> =
-            ConstStaticCell::new([0; ICM_FIFO_WORDS]);
+        static BUFFER: ConstStaticCell<[u32; READ_WORDS]> = ConstStaticCell::new([0; READ_WORDS]);
         Self {
             driver,
             buffer: BUFFER.take(),
@@ -229,7 +226,7 @@ impl Icm42688Sensor {
             next_packet: 0,
             ts_micros: 0,
             ts_quarters: 0,
-            recovery: atslite_common::icm_fifo::Recovery::new(Instant::now().as_micros()),
+            recovery: Recovery::new(Instant::now().as_micros()),
         }
     }
 }
@@ -239,13 +236,19 @@ impl ImuSensor for Icm42688Sensor {
 
     async fn read_data(&mut self) -> Result<ImuData, Self::Error> {
         if self.next_packet >= self.packet_count && !self.recovery.pending() {
-            // Packets beyond the buffer stay in the FIFO for the next read.
+            let held = self
+                .driver
+                .read_fifo_count()
+                .await
+                .map_err(|_| SensorError::Spi)?;
+            // Later packets stay in the FIFO for the next read.
+            let (packets, words) = next_read(held);
             self.packet_count = self
                 .driver
-                .read_fifo(self.buffer)
+                .read_fifo(&mut self.buffer[..words])
                 .await
                 .map_err(|_| SensorError::Spi)?
-                .min((ICM_FIFO_WORDS - 1) / 5);
+                .min(packets);
             self.next_packet = 0;
             self.recovery
                 .observe_status(cast_slice::<u32, u8>(self.buffer)[1]);

@@ -533,7 +533,13 @@ async fn update_application<T: OtaTransport>(
     .await
 }
 
-async fn confirm_application<T: OtaTransport>(
+/// Tells an application on trial that it works, so that it stays after the next reset.
+///
+/// # Errors
+///
+/// Returns the transport or status error, or `VersionMismatch` if another slot runs or nothing
+/// waits for a confirmation.
+pub(crate) async fn confirm_application<T: OtaTransport>(
     transport: &mut T,
     previous_slot: u8,
 ) -> Result<(), OtaError> {
@@ -835,6 +841,18 @@ mod tests {
             Err(OtaError::VersionMismatch)
         ));
         assert!(device.trial);
+    }
+
+    /// A marker board has one slot, so the new firmware runs where the old one did.
+    #[tokio::test]
+    async fn a_board_with_one_slot_is_confirmed_by_a_later_session() {
+        let mut device = Device::new(false);
+        device.slot = 0;
+        device.trial = true;
+        confirm_application(&mut device, 0)
+            .await
+            .expect("confirmed");
+        assert!(!device.trial);
     }
 
     impl OtaTransport for Device {

@@ -17,7 +17,6 @@ use futures::stream::{self, BoxStream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
-use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Result;
 use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent};
 use tokio::sync::{mpsc, oneshot};
@@ -28,7 +27,9 @@ use tracing::{debug, error, info, warn};
 use self::commands::ControlCommand;
 use self::dongle::DongleIdentity;
 use super::context::{DeviceAddress, DeviceHandles, DeviceTaskContext};
-use super::messages::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message};
+use super::messages::{
+    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, pairing_failure,
+};
 
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
 /// manager waits for a fresh snapshot instead of retrying on its own.
@@ -256,15 +257,20 @@ impl HubManager {
         (snapshots, retry_ticks, command_events).merge().boxed()
     }
 
-    /// A tick only matters while some device failed to connect and still has attempts
-    /// left. Then the last snapshot runs again so the device is retried even though the
-    /// dongle sends no new snapshot.
+    /// A tick only matters while some device failed to connect and still has attempts left, or
+    /// lost its handler while the dongle kept the link. Then the last snapshot runs again so the
+    /// device is retried even though the dongle sends no new snapshot.
     async fn on_retry_tick(&mut self) {
-        if !self
+        let failed = self
             .failed_adds
             .values()
-            .any(|attempts| *attempts < MAX_HUB_CONNECT_ATTEMPTS)
-        {
+            .any(|attempts| *attempts < MAX_HUB_CONNECT_ATTEMPTS);
+        // A handler that ends drops the messages it hasn't read, this dongle's link among them.
+        let lost_handler = self
+            .managed_devices
+            .values()
+            .any(|device| device.commands.is_closed());
+        if !failed && !lost_handler {
             return;
         }
         let snapshot = self.last_snapshot.clone();
@@ -336,7 +342,7 @@ impl HubManager {
                     (true, device.addr, device.name.to_string(), String::new())
                 }
                 Ok(PairingEvent::Failed(error)) => {
-                    (false, [0; 6], String::new(), pairing_failure(error))
+                    (false, [0; 6], String::new(), pairing_failure(error).into())
                 }
                 // The newer attempt has a watcher of its own.
                 Err(odyssey_usb::Error::PairingReplaced) => return,
@@ -433,14 +439,6 @@ pub(super) async fn list_unserved_dongle(
     context.send_message(Message::DongleDisconnect(id)).await;
 }
 
-fn pairing_failure(error: PairingError) -> String {
-    match error {
-        PairingError::Timeout => "Pairing timed out".into(),
-        PairingError::Cancelled => "Pairing cancelled".into(),
-        other => format!("Pairing failed: {other:?}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -460,6 +458,7 @@ mod tests {
             screen_calibrations: Arc::new(ArcSwap::from_pointee(arrayvec::ArrayVec::default())),
             screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
             device_offsets: Arc::new(Mutex::new(HashMap::new())),
+            sight_offsets: Arc::default(),
             zero_bases: Arc::default(),
             device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
             shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),

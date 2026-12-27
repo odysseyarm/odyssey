@@ -42,13 +42,34 @@ struct Shown {
     night: bool,
 }
 
-/// Hits on the paper since the holes were cleared, from its center.
+/// A player's hits on one of the papers, from its center.
+struct Shots {
+    paper: Entity,
+    hits: Vec<Vec2>,
+}
+
+/// Hits on paper since the holes were cleared. The paper that each player hit last comes last.
 #[derive(Resource, Default)]
-pub(crate) struct Hits(HashMap<Shooter, Vec<Vec2>>);
+pub(crate) struct Hits(HashMap<Shooter, Vec<Shots>>);
 
 impl Hits {
+    fn add(&mut self, shooter: Shooter, paper: Entity, at: Vec2) {
+        let papers = self.0.entry(shooter).or_default();
+        let known = papers.iter().position(|shots| shots.paper == paper);
+        let mut shots = known.map_or_else(
+            || Shots {
+                paper,
+                hits: Vec::new(),
+            },
+            |known| papers.remove(known),
+        );
+        shots.hits.push(at);
+        papers.push(shots);
+    }
+
+    /// The hits on the paper that the player hit last. A group is only one on a single paper.
     pub(crate) fn text(&self, shooter: Shooter) -> String {
-        let Some(hits) = self.0.get(&shooter) else {
+        let Some(Shots { hits, .. }) = self.0.get(&shooter).and_then(|papers| papers.last()) else {
             return String::new();
         };
         let count = hits.len();
@@ -59,9 +80,9 @@ impl Hits {
     }
 }
 
-/// The tracker that is about to be zeroed, and the seconds left to aim.
+/// The trackers that are about to be zeroed, and the seconds each has left to aim.
 #[derive(Resource, Default)]
-pub(crate) struct Zeroing(pub(crate) Option<(Uuid, f32)>);
+pub(crate) struct Zeroing(pub(crate) HashMap<Uuid, f32>);
 
 #[derive(Component)]
 struct Hole;
@@ -114,7 +135,7 @@ fn leave(
     commands.remove_resource::<Look>();
     scene::leave_room(&mut commands.entity(*camera));
     *ambient = scene::ambient();
-    zeroing.0 = None;
+    zeroing.0.clear();
 }
 
 /// Every control has a key too.
@@ -152,7 +173,10 @@ fn keys(
         }
     }
     if keys.just_pressed(KeyCode::Period) {
-        let tracker = hub.trackers.iter().find_map(|t| Some((t.uuid, t.aim()?)));
+        let tracker = hub
+            .trackers
+            .iter()
+            .find_map(|t| Some((t.uuid, hub.aim(t)?)));
         let (shooter, aim) = tracker.map_or((Shooter::Mouse, Vec2::splat(0.5)), |(uuid, aim)| {
             (Shooter::Tracker(uuid), aim)
         });
@@ -172,7 +196,7 @@ fn control(
     mut settings: ResMut<Settings>,
     mut hits: ResMut<Hits>,
     mut zeroing: ResMut<Zeroing>,
-    hub: Res<Hub>,
+    mut hub: ResMut<Hub>,
     link: Option<Res<Link>>,
     holes: Query<Entity, With<Hole>>,
 ) {
@@ -208,9 +232,12 @@ fn control(
                     *settings = changed;
                 }
             }
-            Command::Zero(uuid) => zeroing.0 = Some((uuid, ZERO_DELAY)),
+            Command::Zero(uuid) => {
+                hub.zeroed(uuid, None);
+                zeroing.0.insert(uuid, ZERO_DELAY);
+            }
             Command::ResetZero(uuid) => {
-                zeroing.0 = None;
+                zeroing.0.remove(&uuid);
                 if let Some(link) = &link {
                     link.request(Request::ResetZero(uuid));
                 }
@@ -286,21 +313,28 @@ fn relight(
     commands.insert_resource(wanted);
 }
 
-fn zero(time: Res<Time>, hub: Res<Hub>, link: Option<Res<Link>>, mut zeroing: ResMut<Zeroing>) {
-    let Some((uuid, left)) = &mut zeroing.0 else {
-        return;
-    };
-    *left -= time.delta_secs();
-    if *left > 0.0 {
-        return;
-    }
-    // The hub solves the zero from this report, because by the time the request arrives the
-    // tracker may be aimed at another screen.
-    let tracker = hub.trackers.iter().find(|tracker| tracker.uuid == *uuid);
-    if let Some((link, aimed)) = link.zip(tracker.and_then(Tracker::aimed)) {
-        link.request(Request::Zero(*uuid, aimed));
-    }
-    zeroing.0 = None;
+fn zero(
+    time: Res<Time>,
+    mut hub: ResMut<Hub>,
+    link: Option<Res<Link>>,
+    mut zeroing: ResMut<Zeroing>,
+) {
+    zeroing.0.retain(|uuid, left| {
+        *left -= time.delta_secs();
+        if *left > 0.0 {
+            return true;
+        }
+        // The hub solves the zero from this report, because by the time the request arrives the
+        // tracker may be aimed at another screen.
+        let tracker = hub.trackers.iter().find(|tracker| tracker.uuid == *uuid);
+        let aimed = tracker.and_then(Tracker::aimed);
+        if let Some(((link, aimed), center)) = link.as_ref().zip(aimed).zip(hub.pane.center()) {
+            link.request(Request::Zero(*uuid, aimed, center));
+        } else {
+            hub.zeroed(*uuid, Some(false));
+        }
+        false
+    });
 }
 
 /// Keeps the paper at the chosen distance from the eye.
@@ -492,7 +526,7 @@ fn shoot(
         };
         if sheet {
             let at = base.affine().inverse().transform_point3(hit.point);
-            hits.0.entry(shot.shooter).or_default().push(at.truncate());
+            hits.add(shot.shooter, parent.unwrap_or(entity), at.truncate());
             match mark(at.truncate()) {
                 Mark::X => say("X"),
                 Mark::Ring(points) => say(&points.to_string()),
@@ -556,6 +590,22 @@ mod tests {
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
     use super::*;
+
+    #[test]
+    fn a_group_is_the_hits_on_one_paper() {
+        let [near, far] = [1, 2].map(|id| Entity::from_raw_u32(id).unwrap());
+        let mut hits = Hits::default();
+        let inch = Vec2::X * 0.0254;
+        for (paper, at, text) in [
+            (near, Vec2::ZERO, "1 hit"),
+            (near, inch, "2 hits, 1.0 in group"),
+            (far, inch * 9.0, "1 hit"),
+            (near, inch * 2.0, "3 hits, 2.0 in group"),
+        ] {
+            hits.add(Shooter::Mouse, paper, at);
+            assert_eq!(hits.text(Shooter::Mouse), text);
+        }
+    }
 
     #[test]
     fn a_shot_reaches_the_paper_from_wherever_the_player_stands() {

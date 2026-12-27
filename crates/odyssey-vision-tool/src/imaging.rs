@@ -896,12 +896,14 @@ impl ImageWindow {
                     } else {
                         "widefield"
                     };
+                    let path = path.join(format!("{camera}_{index:03}.png"));
                     save_image(
-                        &path.join(format!("{camera}_{index:03}.png")),
+                        &path,
                         capture.frame.width,
                         capture.frame.height,
                         &capture.frame.pixels,
-                    )?;
+                    )
+                    .with_context(|| format!("Unable to save {}", path.display()))?;
                 }
                 Ok(())
             })

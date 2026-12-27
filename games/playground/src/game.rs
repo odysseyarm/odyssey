@@ -1,7 +1,7 @@
 //! The flow between screens, and the shots of a round.
 
 use bevy::prelude::*;
-use bevy::window::{Monitor, MonitorSelection, OnMonitor, WindowMode};
+use bevy::window::{Monitor, MonitorSelection, WindowMode};
 
 use crate::dungeon::{Run, Site};
 use crate::players::{Hub, Shooter, Shot, Target, View};
@@ -207,8 +207,7 @@ fn play(
     settings: Res<Settings>,
     kit: Res<Kit>,
     supported: Res<Supported>,
-    window: Single<(&Window, Option<&OnMonitor>)>,
-    monitors: Query<&Monitor>,
+    window: Single<&Window>,
     mut frame: ResMut<Frame>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bodies: Query<(Entity, &mut TargetBody)>,
@@ -219,15 +218,10 @@ fn play(
     let Some(mut round) = round else { return };
     let count = round.clock.min(0.0).floor();
     round.rules = rules(&hub, &settings, *supported);
-    let (window, monitor) = window.into_inner();
     let aspect = window.width() / window.height().max(1.0);
     let mut events = Vec::new();
     if round.mode == Mode::Steady {
-        let monitor = monitor.and_then(|on| monitors.get(on.0).ok());
-        let share = monitor.map_or(1.0, |monitor| {
-            window.physical_width() as f32 / monitor.physical_width.max(1) as f32
-        });
-        events = round.seat(hub.present(&settings), aspect, hub.sight(share));
+        events = round.seat(hub.present(&settings), aspect, hub.sight());
     }
     for shot in shots.read() {
         if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {

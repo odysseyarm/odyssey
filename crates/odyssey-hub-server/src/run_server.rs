@@ -183,6 +183,7 @@ pub async fn run_server(
             config.screen_calibrations,
             config.screen_groups,
             config.device_offsets,
+            config.sight_offsets,
             config.device_shot_delays,
             shot_delay_watch,
             device_task_events,

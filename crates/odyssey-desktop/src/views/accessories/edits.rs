@@ -70,7 +70,14 @@ impl AccessoriesView {
                     }
                     Err(error) => {
                         let hint = if info.ty == AccessoryType::MarkerControlBoard {
-                            " Press and hold the marker board's power button for 3 seconds, until its light turns blue, then try again."
+                            let radios = &this.hub.read(cx).accessory_radios;
+                            let expiry = pairing_expiry(radios, &info.radio, id);
+                            // A board that is still ready to pair failed for another reason,
+                            // which follows in the message.
+                            match pairing_window(expiry, unix_time_ms()) {
+                                PairingWindow::Open => "",
+                                _ => " Press and hold the marker board's power button for 3 seconds, until its light turns blue, then try again.",
+                            }
                         } else {
                             " Make sure the accessory is turned on and within range, then try again."
                         };
@@ -120,40 +127,6 @@ impl AccessoriesView {
                 }
                 this.edit_pending = false;
                 this.resetting = None;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn update_marker_ota(&mut self, id: [u8; 6], cx: &mut Context<'_, Self>) {
-        if self.marker_ota_busy.is_some() {
-            return;
-        }
-        let Some(client) = self.hub.read(cx).client() else {
-            self.marker_ota_result = Some((
-                id,
-                Err("Odyssey isn't ready yet. Wait a moment and try again.".into()),
-            ));
-            cx.notify();
-            return;
-        };
-        self.marker_ota_busy = Some(id);
-        self.marker_ota_result = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let outcome = runtime::spawn(async move {
-                client
-                    .update_marker_ota(id, env!("ODYSSEY_BUILD_VERSION"))
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(std::convert::identity);
-            let _ = this.update(cx, |this, cx| {
-                this.marker_ota_result = Some((id, outcome));
-                this.marker_ota_busy = None;
                 cx.notify();
             });
         })

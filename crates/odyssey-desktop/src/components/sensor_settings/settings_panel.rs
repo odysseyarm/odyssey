@@ -790,7 +790,7 @@ async fn run_operation(
                     Err(error) => {
                         tracing::error!("reading settings task failed: {error}");
                         this.form
-                            .finish_write(rpc_failure("read the settings", &error), None);
+                            .finish_write(rpc_failure("read the settings", &error));
                     }
                 }
                 cx.notify();
@@ -810,7 +810,6 @@ async fn run_operation(
             let Some(job) = job else {
                 return Some(());
             };
-            let written = job.pag_values();
             let status = runtime::spawn(write_to_device(job))
                 .await
                 .unwrap_or_else(|error| {
@@ -818,7 +817,7 @@ async fn run_operation(
                     rpc_failure("change the settings", &error)
                 });
             this.update_in(cx, |this, _, cx| {
-                this.form.finish_write(status, written);
+                this.form.finish_write(status);
                 cx.notify();
             })
             .ok()

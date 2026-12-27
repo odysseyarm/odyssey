@@ -15,7 +15,8 @@ use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
     BondedDevice, Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg,
-    PairingResult, Request, Response, StreamAction, TrackingExposure, TransportMode, UnitMsg,
+    PairingResult, Request, Response, Stream, StreamAction, TrackingExposure, TransportMode,
+    UnitMsg,
 };
 use odyssey_protocol::{DeviceName, ImpactReport};
 use odyssey_usb::device::VmDevice;
@@ -24,6 +25,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::context::{DeviceTaskContext, ScreenCalibrationList};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
+use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
 use crate::device_tasks::tracking::ZeroBasis;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::screen_group_store::ScreenGroupStore;
@@ -118,6 +120,12 @@ struct FakeUnit {
     presets: bool,
     /// The one exposure it doesn't take, and what it answers.
     refuses: Option<(u8, WireError)>,
+    /// The one stream it doesn't start.
+    refuses_stream: Option<Stream>,
+    /// The one exposure it takes without its answer getting through.
+    loses: Option<u8>,
+    /// Its answer about what it supports never gets through.
+    loses_features: bool,
     /// The exposure and gain registers it still has from last time. Otherwise it was set to
     /// 100 us at gain 5, which is a drifted setting.
     kept: Option<(u8, u8)>,
@@ -130,6 +138,12 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
         && set.exposure == exposure
     {
         return Err(error);
+    }
+    if let Request::StreamUpdate(update) = request
+        && update.action == StreamAction::Enable
+        && Some(update.stream) == unit.refuses_stream
+    {
+        return Err(WireError::Failed);
     }
     match request {
         Request::Ota(_) => Ok(Response::Ota(
@@ -276,8 +290,13 @@ impl FakeLink {
                     let Item::Message(HostMsg::Request { id, body }) = item else {
                         continue;
                     };
+                    let lost = matches!(&body, Request::SetTrackingExposure(set)
+                        if Some(set.exposure) == unit.loses)
+                        || (unit.loses_features && matches!(&body, Request::SupportedEndpoints));
                     for message in respond(id, &body, unit) {
-                        let _ = replies.send(encode(&message)).await;
+                        if !lost {
+                            let _ = replies.send(encode(&message)).await;
+                        }
                     }
                     let _ = log.send(body);
                 }
@@ -384,6 +403,7 @@ fn start_handler_with_screens(
         screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
         screen_groups,
         device_offsets: Arc::new(Mutex::new(HashMap::new())),
+        sight_offsets: Arc::default(),
         zero_bases: Arc::default(),
         device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
         shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
@@ -993,6 +1013,47 @@ async fn zero_scenarios() {
         .into_value();
     assert_eq!(disk[&UUID].translation, Translation3::identity());
     assert_eq!(disk[&other], saved, "the other tracker's zero wasn't saved");
+
+    // The sight offset belongs to the mount, so it stays for the next zero.
+    harness
+        .context
+        .device_offsets
+        .lock()
+        .await
+        .insert(UUID, fitted);
+    let sight_offset = [fitted.translation.x, fitted.translation.y];
+    for command in [
+        DeviceTaskMessage::ClearZero,
+        DeviceTaskMessage::SaveZero,
+        DeviceTaskMessage::ResetZero,
+    ] {
+        harness.send(command).await;
+        assert!(matches!(
+            harness.next_device_event().await,
+            DeviceEventKind::ZeroResult(true) | DeviceEventKind::SaveZeroResult(true)
+        ));
+        assert_eq!(offset(&harness).await, None);
+        let (reply, answer) = oneshot::channel();
+        harness.send(DeviceTaskMessage::GetSightOffset(reply)).await;
+        assert_eq!(answer.await.unwrap().unwrap(), Some(sight_offset));
+    }
+    let disk = odyssey_hub_common::config::sight_offsets_async()
+        .await
+        .into_value();
+    assert_eq!(disk, HashMap::from([(UUID, fitted.translation)]));
+    harness
+        .send(DeviceTaskMessage::Zero(
+            None,
+            Point2::new(0.5, 0.5),
+            Some(event),
+        ))
+        .await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::ZeroResult(true)
+    ));
+    let zero = offset(&harness).await.unwrap();
+    assert_eq!(zero.translation, fitted.translation);
 }
 
 /// The next connection starts with other optics, so it has to know how the zero was taken.
@@ -1010,6 +1071,48 @@ async fn a_tracker_that_comes_back_knows_how_its_zero_was_taken() {
     drop(harness.commands);
     harness.task.await.expect("the handler ends");
     assert_eq!(format!("{:?}", bases.lock().await[&UUID]), expected);
+}
+
+fn reads_config(request: &Request) -> bool {
+    matches!(request, Request::ReadConfig(_))
+}
+
+/// Without the camera calibration there is no aim, and nothing else would ask for it.
+#[tokio::test(start_paused = true)]
+async fn a_camera_calibration_that_could_not_be_read_is_asked_for_again() {
+    let mut link = FakeLink::new();
+    let harness = start_handler_with_links(device(false), None, None, Some(link.device.clone()));
+    for _ in 0..3 {
+        assert!(link.receives(reads_config).await);
+        tokio::time::sleep(STREAMS_RETRY_INTERVAL).await;
+    }
+    let mut cable = FakeLink::new();
+    harness
+        .plug_usb(&cable, TransportSelection::Automatic)
+        .await;
+    assert!(cable.receives(reads_config).await);
+}
+
+/// The battery stream alone gives no aim.
+#[tokio::test(start_paused = true)]
+async fn streams_start_again_when_the_markers_did_not() {
+    let unit = FakeUnit {
+        refuses_stream: Some(Stream::Markers),
+        ..FakeUnit::default()
+    };
+    let mut link = FakeLink::spawn(unit, hello(ALL_CAPABILITIES, IDENTITY));
+    let _harness = start_handler_with_links(device(false), None, None, Some(link.device.clone()));
+    for _ in 0..3 {
+        assert!(
+            link.receives(|request| matches!(
+                request,
+                Request::StreamUpdate(update)
+                    if update.stream == Stream::Markers && update.action == StreamAction::Enable
+            ))
+            .await
+        );
+        tokio::time::sleep(STREAMS_RETRY_INTERVAL).await;
+    }
 }
 
 fn stops_a_stream(action: StreamAction) -> bool {

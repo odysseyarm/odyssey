@@ -23,7 +23,7 @@ use odyssey_hub_server_interface::{
     SystemPairingResult, TransportModeReply, UndoScreenGroupChangeRequest, Vector2,
     WriteConfigRequest, ZeroRequest,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 use tonic::{Response, Status};
@@ -37,6 +37,7 @@ use super::device_uuid::{requested_uuid, uuid_from_bytes};
 use super::hub_server::{SUBSCRIPTION_BUFFER, save_accessory_info};
 use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte, tracking_event_from_proto};
+use super::task_sender::TaskSender;
 use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{
     DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome, check_exposure,
@@ -52,6 +53,44 @@ fn exposure_preset(
             .map_err(|_error| RpcError::InvalidField("exposure"))?,
         gain: u8::try_from(wire.gain).map_err(|_error| RpcError::InvalidField("gain"))?,
     })
+}
+
+/// Lets a calibration tune a tracker's exposure until the returned channel closes. Then the
+/// tracker gets its own back.
+///
+/// The client can go away at any moment, also before the tracker has answered, so the task that
+/// asks for the hold is the one that ends it.
+async fn hold_exposure(
+    task: TaskSender<DeviceTaskMessage>,
+) -> Result<mpsc::Receiver<Result<ExposureState, Status>>, RpcError> {
+    let (tx, out) = mpsc::channel(1);
+    let (held, answer) = oneshot::channel();
+    tokio::spawn(async move {
+        let start = match task
+            .request(|reply| DeviceTaskMessage::HoldExposure { reply })
+            .await
+        {
+            Ok(start) => start,
+            Err(error) => {
+                let _ = held.send(Err(error));
+                return;
+            }
+        };
+        let state = ExposureState {
+            exposure_us: u32::from(start.exposure_us),
+            gain: u32::from(start.gain),
+        };
+        if held.send(Ok(())).is_ok() && tx.send(Ok(state)).await.is_ok() {
+            tx.closed().await;
+        }
+        let _ = task
+            .request(|reply| DeviceTaskMessage::ReleaseExposure { reply })
+            .await;
+    });
+    answer
+        .await
+        .map_err(|_closed| RpcError::ReplyDropped { task: "device" })??;
+    Ok(out)
 }
 
 fn exposure_mode(wire: i32) -> Result<common::config::ExposureMode, RpcError> {
@@ -410,25 +449,9 @@ impl Internal for HubServer {
             "hold_calibration_exposure",
             requested_uuid(Some(request.into_inner()))?,
         )?;
-        let start = task
-            .request(|reply| DeviceTaskMessage::HoldExposure { reply })
-            .await?;
-        let (tx, out) = mpsc::channel(1);
-        // Detached on purpose: ends by itself when the client goes away, and then restores
-        // the tracker's exposure.
-        tokio::spawn(async move {
-            let state = ExposureState {
-                exposure_us: u32::from(start.exposure_us),
-                gain: u32::from(start.gain),
-            };
-            if tx.send(Ok(state)).await.is_ok() {
-                tx.closed().await;
-            }
-            let _ = task
-                .request(|reply| DeviceTaskMessage::ReleaseExposure { reply })
-                .await;
-        });
-        Ok(Response::new(ReceiverStream::new(out)))
+        Ok(Response::new(ReceiverStream::new(
+            hold_exposure(task).await?,
+        )))
     }
 
     async fn get_auto_exposure(
@@ -977,5 +1000,52 @@ impl Internal for HubServer {
         let _ = self.device_list_change_sender.send(());
 
         Ok(ok_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_hub_common::config::ScreenExposurePreset;
+
+    use super::*;
+
+    const START: ScreenExposurePreset = ScreenExposurePreset {
+        exposure_us: 100,
+        gain: 5,
+    };
+
+    #[tokio::test]
+    async fn a_calibration_that_is_cancelled_as_it_starts_gives_the_exposure_back() {
+        let (commands, mut tracker) = mpsc::channel(1);
+        let hold = tokio::spawn(hold_exposure(TaskSender::new("device", commands)));
+        let Some(DeviceTaskMessage::HoldExposure { reply }) = tracker.recv().await else {
+            panic!("the calibration holds the exposure first");
+        };
+        hold.abort();
+        let _ = hold.await;
+        reply.send(Ok(START)).expect("someone waits for the answer");
+        assert!(matches!(
+            tracker.recv().await,
+            Some(DeviceTaskMessage::ReleaseExposure { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_calibration_holds_the_exposure_until_it_ends() {
+        let (commands, mut tracker) = mpsc::channel(1);
+        let hold = tokio::spawn(hold_exposure(TaskSender::new("device", commands)));
+        let Some(DeviceTaskMessage::HoldExposure { reply }) = tracker.recv().await else {
+            panic!("the calibration holds the exposure first");
+        };
+        reply.send(Ok(START)).expect("someone waits for the answer");
+        let mut held = hold.await.unwrap().expect("held");
+        let state = held.recv().await.unwrap().unwrap();
+        assert_eq!((state.exposure_us, state.gain), (100, 5));
+        assert!(tracker.try_recv().is_err(), "nothing ends it yet");
+        drop(held);
+        assert!(matches!(
+            tracker.recv().await,
+            Some(DeviceTaskMessage::ReleaseExposure { .. })
+        ));
     }
 }

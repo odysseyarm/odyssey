@@ -295,6 +295,12 @@ impl MuxDevice {
         self.core.cancel.cancelled().await;
     }
 
+    /// Whether the link to the dongle has closed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.core.cancel.is_cancelled()
+    }
+
     pub(super) fn routes(&self) -> &Arc<UnitRoutes> {
         &self.core.routes
     }

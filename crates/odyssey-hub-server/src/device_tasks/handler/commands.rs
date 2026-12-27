@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 use std::pin::pin;
 use std::time::Duration;
 
+use odyssey_hub_common::config::SHARED_EXPOSURE_REFUSED;
 use odyssey_hub_common::device::{Device, EventsTransport};
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_protocol::marker_hint::MarkerHint;
@@ -18,7 +19,9 @@ use super::screen_groups::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, GAIN_REGISTER, exposure_register, exposure_us,
 };
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
-use crate::device_tasks::messages::{BondInfo, Message, Reply, SystemPairingOutcome};
+use crate::device_tasks::messages::{
+    BondInfo, Message, Reply, SystemPairingOutcome, pairing_failure,
+};
 use crate::device_tasks::native_ble;
 use crate::device_tasks::transport_selection::TransportSelection;
 
@@ -224,9 +227,7 @@ impl DeviceHandler {
             && matches!(address, 0x13 | EXPOSURE_REGISTER | GAIN_REGISTER)
             && self.screen_groups.has_fixed_exposure()
         {
-            let _ = reply.send(Err(
-                "This tracker uses the shared exposure. Change it on Screens, or give the tracker a custom one.".into(),
-            ));
+            let _ = reply.send(Err(SHARED_EXPOSURE_REFUSED.into()));
             return;
         }
         let links = match self.register_access_links() {
@@ -385,6 +386,9 @@ impl DeviceHandler {
                     Ok(bonded) => (true, bonded.addr, bonded.name.to_string(), String::new()),
                     // The newer attempt has a watcher of its own.
                     Err(UsbError::PairingReplaced) => return,
+                    Err(UsbError::Pairing(error)) => {
+                        (false, [0; 6], String::new(), pairing_failure(error).into())
+                    }
                     Err(e) => (false, [0; 6], String::new(), e.to_string()),
                 };
             context.emit_device_event(

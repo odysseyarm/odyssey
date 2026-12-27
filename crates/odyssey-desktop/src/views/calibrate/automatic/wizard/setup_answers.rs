@@ -71,6 +71,16 @@ impl Wizard {
             .unwrap_or_else(|| default_power(was_high, self.kind() == DisplayKind::Projector))
     }
 
+    /// Forgets what was answered about the last display.
+    pub(super) fn forget_answers(&mut self) {
+        self.screen_choice = None;
+        self.size_text.clear();
+        self.manual_size = false;
+        self.size_field = SizeField::Diagonal;
+        self.kind_choice = None;
+        self.power_choice = None;
+    }
+
     /// Answers "How are the markers powered?".
     pub(crate) fn set_marker_power(&mut self, power: MarkerPower, cx: &mut Context<Self>) {
         self.power_choice = Some(power);

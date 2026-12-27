@@ -17,7 +17,7 @@ use odyssey_protocol::v1::{Hello, TransportMode};
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tracing::{info, warn};
 
-use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, StandbyLink};
+use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, StandbyLink, log_config_read};
 use crate::device_tasks::connection::{firmware_identity, gate, streams_refused};
 use crate::device_tasks::messages::Message;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
@@ -110,32 +110,12 @@ impl DeviceHandler {
         self.events_owner = Some(owner);
         self.stream_timers.paused = false;
         self.stream_timers.resume_armed = false;
-        self.sensors = if self.image_reboot_required {
-            SensorStreams::stopped()
-        } else {
-            self.screen_groups
-                .restore(
-                    Some(&events_device),
-                    self.held_exposure.is_some(),
-                    &mut self.tracker,
-                    &self.context.screen_groups,
-                )
-                .await;
-            SensorStreams::start(&events_device, uuid).await
-        };
-
-        // A unit that started in BLE mode has no config yet, so this is where it gets one.
-        info!("Reading device config from BLE mux device for {uuid:02x?}");
+        self.sensors = SensorStreams::stopped();
         if !self.image_reboot_required {
-            match tokio::time::timeout(SLOW_CALL_TIMEOUT, events_device.read_all_config()).await {
-                Ok(Ok(settings)) => {
-                    info!("Updating device config for {uuid:02x?} from BLE mux");
-                    self.tracker
-                        .set_cameras(CameraModels::from_settings(&settings));
-                }
-                Ok(Err(e)) => warn!("Failed to read device config from BLE mux {uuid:02x?}: {e}"),
-                Err(_) => warn!("read_all_config timed out for BLE mux {uuid:02x?}"),
-            }
+            self.restore_exposure(&events_device).await;
+            self.sensors = SensorStreams::start(&events_device, uuid).await;
+            // It may have been calibrated while it was away.
+            self.read_cameras(&events_device).await;
         }
 
         self.device.events_transport = EventsTransport::Bluetooth;
@@ -220,19 +200,7 @@ impl DeviceHandler {
                         // current.
                         self.sensors.stop();
                         self.connections.events_device = Some(control_device.clone());
-                        self.sensors = if self.image_reboot_required {
-                            SensorStreams::stopped()
-                        } else {
-                            self.screen_groups
-                                .restore(
-                                    Some(&control_device),
-                                    self.held_exposure.is_some(),
-                                    &mut self.tracker,
-                                    &self.context.screen_groups,
-                                )
-                                .await;
-                            SensorStreams::start(&control_device, uuid).await
-                        };
+                        self.follow_usb(&control_device).await;
                     }
                 }
             }
@@ -285,21 +253,32 @@ impl DeviceHandler {
             None => {}
         }
         self.connections.events_device = Some(usb.clone());
-        self.sensors = if self.image_reboot_required {
-            SensorStreams::stopped()
-        } else {
-            self.screen_groups
-                .restore(
-                    Some(usb),
-                    self.held_exposure.is_some(),
-                    &mut self.tracker,
-                    &self.context.screen_groups,
-                )
-                .await;
-            SensorStreams::start(usb, uuid).await
-        };
+        self.follow_usb(usb).await;
         self.device.events_transport = EventsTransport::Wired;
         self.device.events_connected = true;
+    }
+
+    /// Follows the reports of a cable that just became the events device.
+    async fn follow_usb(&mut self, usb: &VmDevice) {
+        self.sensors = SensorStreams::stopped();
+        if self.image_reboot_required {
+            return;
+        }
+        self.restore_exposure(usb).await;
+        self.sensors = SensorStreams::start(usb, self.device.uuid).await;
+        if !self.tracker.has_cameras() {
+            self.read_cameras(usb).await;
+        }
+    }
+
+    /// Reads the camera calibration. Without one there is no aim, so the retry timer asks again
+    /// after a read that failed.
+    pub(super) async fn read_cameras(&mut self, link: &VmDevice) {
+        let read = tokio::time::timeout(SLOW_CALL_TIMEOUT, link.read_all_config()).await;
+        if let Some(settings) = log_config_read(read, self.device.uuid, "", "read_all_config") {
+            self.tracker
+                .set_cameras(CameraModels::from_settings(&settings));
+        }
     }
 
     /// The cable came out: the standby BLE link, if any, becomes the events device. Its

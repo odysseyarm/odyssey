@@ -1,9 +1,12 @@
 //! Grayscale pictures from a tracker's camera.
 
+use std::fs::File;
+use std::io::{BufWriter, Write as _};
 use std::path::Path;
 
+use image::codecs::png::PngEncoder;
 use image::imageops::{FilterType, resize};
-use image::{ColorType, GrayImage, ImageFormat, ImageReader};
+use image::{ExtendedColorType, GrayImage, ImageEncoder as _, ImageReader};
 use nalgebra::Vector2;
 
 use crate::{CalibrationError, Camera};
@@ -105,11 +108,11 @@ pub fn load_image(path: &Path) -> Result<(u16, u16, Vec<u8>), CalibrationError> 
     }
 }
 
-/// Saves a grayscale picture as PNG, for reproducible calibration datasets.
+/// Saves a grayscale picture as a new PNG file, for reproducible calibration datasets.
 ///
 /// # Errors
 ///
-/// Returns an error if the size does not match or the file cannot be written.
+/// Returns an error if the size does not match, the file exists already or it cannot be written.
 pub fn save_image(
     path: &Path,
     width: u16,
@@ -119,13 +122,13 @@ pub fn save_image(
     if pixels.len() != usize::from(width) * usize::from(height) {
         return Err(CalibrationError::InvalidImageBuffer);
     }
-    image::save_buffer_with_format(
-        path,
+    let mut file = BufWriter::new(File::create_new(path)?);
+    PngEncoder::new(&mut file).write_image(
         pixels,
         width.into(),
         height.into(),
-        ColorType::L8,
-        ImageFormat::Png,
+        ExtendedColorType::L8,
     )?;
+    file.flush()?;
     Ok(())
 }

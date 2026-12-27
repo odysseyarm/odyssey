@@ -8,7 +8,7 @@
 //! awaits its response, in short slices, and sends between slices.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nusb::Interface;
 use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient, TransferError};
@@ -25,6 +25,11 @@ const REQUEST_SEND: u8 = 0x30;
 const REQUEST_RECV: u8 = 0x31;
 /// A device that cannot take a transfer within this has stalled.
 const SEND_TIMEOUT: Duration = Duration::from_millis(1000);
+/// How long a dongle may refuse a transfer because its queue is full. It answers its requests one
+/// by one, and some of them write flash.
+const BUSY_TIMEOUT: Duration = FLASH_WRITE_REPLY_TIMEOUT;
+/// Pause before a refused transfer is sent again.
+const BUSY_BACKOFF: Duration = Duration::from_millis(20);
 /// Length of one poll. A send waits at most this long behind a poll that found nothing.
 const POLL_SLICE: Duration = Duration::from_millis(100);
 /// Pause after a poll answered with no data, so a device that answers an empty queue at once
@@ -105,21 +110,27 @@ async fn step(
     Ok(true)
 }
 
+/// Sends one transfer. The dongle stalls the request while its queue is full, which is no reason to
+/// give up the endpoint.
 async fn send(iface: &Interface, index: u16, transfer: &[u8]) -> Result<(), TransferError> {
-    iface
-        .control_out(
-            ControlOut {
-                control_type: ControlType::Vendor,
-                recipient: Recipient::Interface,
-                request: REQUEST_SEND,
-                value: 0,
-                index,
-                data: transfer,
-            },
-            SEND_TIMEOUT,
-        )
-        .await?;
-    Ok(())
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        let request = ControlOut {
+            control_type: ControlType::Vendor,
+            recipient: Recipient::Interface,
+            request: REQUEST_SEND,
+            value: 0,
+            index,
+            data: transfer,
+        };
+        match iface.control_out(request, SEND_TIMEOUT).await {
+            Err(TransferError::Stall) if Instant::now() < deadline => {
+                debug!("the dongle's request queue is full");
+                tokio::time::sleep(BUSY_BACKOFF).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// One poll slice. `None` when nothing arrived.

@@ -7,6 +7,7 @@ use nalgebra::{Point2, Translation3};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_protocol::v1::PairingError;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -47,6 +48,21 @@ pub(crate) enum SystemPairingOutcome {
     Timeout,
     Cancelled,
     NotBleMode,
+}
+
+/// Why a pairing made no bond, as text for the user.
+pub(super) fn pairing_failure(error: PairingError) -> &'static str {
+    match error {
+        PairingError::Timeout => "Pairing timed out",
+        PairingError::Cancelled => "Pairing cancelled",
+        PairingError::NotBleMode => "The tracker isn't using Bluetooth",
+        PairingError::BondsFull => {
+            "The tracker can't keep any more pairings. Forget one of them first"
+        }
+        PairingError::Unknown(_) => {
+            "The tracker gave a reason this version of Odyssey doesn't know"
+        }
+    }
 }
 
 /// Commands for one device's handler task.

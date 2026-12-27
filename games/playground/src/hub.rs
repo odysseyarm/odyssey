@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bevy::prelude::Resource;
+use bevy::prelude::{Resource, Vec2};
 use futures::StreamExt as _;
 use odyssey_common::MAX_SCREEN_ID;
 use odyssey_hub_client::client::{Client, ClientError};
@@ -30,6 +30,9 @@ const ACCESSORY_TIMESTAMP: u32 = u32::MAX;
 /// More than the longest shot delay, 1023 ms. A tracker makes an event for each motion message, up
 /// to 1000 a second, and for each camera frame, 180 a second.
 const HISTORY: usize = 2048;
+/// Farther from a shot than this, an aim says nothing about it. Without an aim the hub sends
+/// nothing, so the last one can be from any time.
+const NEAREST_AIM: Duration = Duration::from_millis(500);
 const RETRY: Duration = Duration::from_secs(1);
 /// The SDK does not announce a new screen calibration, so ask for it.
 const SCREEN_POLL: Duration = Duration::from_secs(2);
@@ -50,8 +53,9 @@ pub(crate) enum Update {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Request {
-    /// Zeroes a tracker from its report of aiming at the center of the screen.
-    Zero(Uuid, TrackingEvent),
+    /// Zeroes a tracker from its report of aiming at a point of the screen, given as a fraction of
+    /// the screen.
+    Zero(Uuid, TrackingEvent, Vec2),
     ResetZero(Uuid),
 }
 
@@ -106,6 +110,8 @@ async fn run(updates: Sender<Update>, mut requests: mpsc::UnboundedReceiver<Requ
 struct Track {
     device: Device,
     history: TrackingHistory,
+    /// When the latest aim came.
+    aimed: Instant,
     delay_ms: u16,
     /// Dropping it ends the shot delay subscription.
     _delay: JoinSet<()>,
@@ -131,6 +137,7 @@ async fn session(
                     tracks.entry(device.uuid).or_insert_with(|| Track {
                         device: device.clone(),
                         history: TrackingHistory::new(HISTORY),
+                        aimed: Instant::now(),
                         delay_ms: 0,
                         _delay: follow_delay(&client, device, &delay_sender),
                     });
@@ -146,13 +153,22 @@ async fn session(
                         // Some events carry no time and would match a lookup near zero.
                         if tracking.timestamp != 0 {
                             track.history.push(tracking);
+                            track.aimed = Instant::now();
                         }
                         Update::Tracking(device.uuid, tracking)
                     }
                     DeviceEventKind::ImpactEvent(impact) => {
                         let latest = track.history.latest().map(|event| event.timestamp);
                         let at = shot_timestamp(latest, impact.timestamp, track.delay_ms);
-                        let Some(aimed) = track.history.get_closest(at) else { continue };
+                        // An accessory's shot has the time of the latest aim, however old that is.
+                        let stale = impact.timestamp == ACCESSORY_TIMESTAMP
+                            && track.aimed.elapsed() > NEAREST_AIM;
+                        let aimed = track.history.get_closest(at);
+                        let Some(aimed) = aimed.filter(|aimed| !stale && is_near(aimed.timestamp, at))
+                        else {
+                            bevy::log::debug!("a shot without an aim from {:02x?}", device.uuid);
+                            continue;
+                        };
                         Update::Shot(device.uuid, aimed)
                     }
                     DeviceEventKind::ZeroResult(worked) => Update::Zeroed(device.uuid, worked),
@@ -166,12 +182,12 @@ async fn session(
                 continue;
             }
             Some(request) = requests.recv() => {
-                let (Request::Zero(uuid, _) | Request::ResetZero(uuid)) = request;
+                let (Request::Zero(uuid, ..) | Request::ResetZero(uuid)) = request;
                 let Some(track) = tracks.get(&uuid) else { continue };
                 let device = client.device(track.device.clone());
                 let sent = match request {
-                    Request::Zero(_, aimed) => {
-                        device.rezero(Vector2 { x: 0.5, y: 0.5 }, Some(aimed)).await
+                    Request::Zero(_, aimed, at) => {
+                        device.rezero(Vector2 { x: at.x, y: at.y }, Some(aimed)).await
                     }
                     Request::ResetZero(_) => device.reset_zero().await,
                 };
@@ -242,9 +258,29 @@ fn shot_timestamp(latest: Option<u32>, impact: u32, delay_ms: u16) -> u32 {
     impact.wrapping_sub(u32::from(delay_ms) * 1000)
 }
 
+/// Whether an aim and a shot belong together. Both are times of the device clock.
+fn is_near(aimed: u32, fired: u32) -> bool {
+    let apart = fired.wrapping_sub(aimed).cast_signed().unsigned_abs();
+    Duration::from_micros(apart.into()) <= NEAREST_AIM
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shot_needs_an_aim_from_about_the_same_time() {
+        for (aimed, fired, near) in [
+            (100_000, 100_000, true),
+            (100_000, 600_000, true),
+            (600_000, 100_000, true),
+            (100_000, 600_001, false),
+            (u32::MAX - 9_999, 10_000, true),
+            (10_000, u32::MAX - 9_999, true),
+        ] {
+            assert_eq!(is_near(aimed, fired), near, "{aimed} {fired}");
+        }
+    }
 
     #[test]
     fn a_shot_is_scored_at_the_trigger_break() {

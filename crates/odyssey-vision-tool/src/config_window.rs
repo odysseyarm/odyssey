@@ -307,6 +307,11 @@ impl ConfigWindow {
                     )),
                 }
             }
+            Event::Closed { attempt } => {
+                if attempt == self.connection_attempt && self.device.is_some() {
+                    self.disconnected();
+                }
+            }
             Event::Completed { attempt, result } => {
                 if attempt != self.connection_attempt {
                     return;
@@ -315,6 +320,7 @@ impl ConfigWindow {
                 match result {
                     OperationResult::Connected { device, settings } => {
                         self.install_tracker(*settings);
+                        self.watch_link(&device);
                         self.set_device(Some(device));
                         if let Some(control) = &self.image_control {
                             control.recovered();
@@ -328,7 +334,7 @@ impl ConfigWindow {
                         flash,
                         error,
                     } => {
-                        self.runner.lock().general_config = *config;
+                        self.runner.lock().set_config(*config);
                         self.config_revision += 1;
                         if let Some(flash) = flash {
                             self.flash = Some((flash, Instant::now() + FLASH_DURATION));
@@ -385,6 +391,37 @@ impl ConfigWindow {
         std::mem::replace(&mut self.device, device)
     }
 
+    /// Reports when the link of `device` ends. After that the device never answers again.
+    fn watch_link(&self, device: &VmDevice) {
+        let attempt = self.connection_attempt;
+        let sender = Arc::clone(&self.sender);
+        let closed = device.closed();
+        self.runtime.spawn(async move {
+            closed.await;
+            sender.send(Event::Closed { attempt });
+        });
+    }
+
+    /// Lets go of a device whose link ended, so that it can be selected again.
+    fn disconnected(&mut self) {
+        // A scan doesn't use the device.
+        if !matches!(self.operation, Some(Operation::Refresh)) {
+            if let Some(task) = self.task.take() {
+                task.abort();
+            }
+            self.operation = None;
+        }
+        // Drops what the aborted task sent just before.
+        self.connection_attempt += 1;
+        self.general.clear();
+        self.sensors.clear();
+        self.set_device(None);
+        self.notify(Notice::error(
+            "Disconnected",
+            "The connection to the tracker ended. Press Refresh, then select it again.",
+        ));
+    }
+
     /// Installs the settings of a tracker that just connected.
     fn install_tracker(&mut self, settings: LoadedSettings) {
         let tracker = settings.general.device_uuid;
@@ -394,7 +431,7 @@ impl ConfigWindow {
     }
 
     fn install(&mut self, settings: LoadedSettings) {
-        self.runner.lock().general_config = settings.config;
+        self.runner.lock().set_config(settings.config);
         self.config_revision += 1;
         self.general = settings.general;
         self.sensors = settings.sensors;
@@ -1124,6 +1161,10 @@ enum Upload {
 /// Results of background work, applied by [`ConfigWindow::poll_events`].
 enum Event {
     Devices(Result<ScannedDevices>),
+    /// The link of the device from this connection attempt ended.
+    Closed {
+        attempt: u64,
+    },
     Completed {
         attempt: u64,
         result: OperationResult,
@@ -1708,7 +1749,7 @@ async fn scan_devices(
     for hub_info in hub_devices {
         let mut existing = if let Some(index) = existing_muxes
             .iter()
-            .position(|mux| mux.id == hub_info.id())
+            .position(|mux| mux.id == hub_info.id() && !mux.mux.is_closed())
         {
             existing_muxes.swap_remove(index)
         } else {
@@ -1877,8 +1918,9 @@ mod tests {
     use super::*;
 
     fn window() -> (ConfigWindow, tokio::runtime::Runtime) {
-        // This runtime is deliberately never driven: no USB scan is performed.
+        // Only the tests that need a device drive this runtime. No USB scan is performed.
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .unwrap();
         let runner = Arc::new(Mutex::new(MotRunner {
@@ -1970,9 +2012,65 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_realigns_the_stored_camera_rotation() {
+        let (mut window, _runtime) = window();
+        window.runner.lock().wfnf_realign = false;
+        window.sender.send(Event::Completed {
+            attempt: 0,
+            result: OperationResult::Reloaded(Box::new(settings(17))),
+        });
+        window.poll_events();
+        assert!(window.runner.lock().wfnf_realign);
+    }
+
+    /// Handles what comes in until `done`.
+    #[cfg(feature = "sim")]
+    async fn poll_until(window: &mut ConfigWindow, done: impl Fn(&ConfigWindow) -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !done(window) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                window.poll_events();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(feature = "sim")]
+    #[test]
+    fn a_tracker_whose_link_ended_is_let_go() {
+        use odyssey_sim::{Command, Simulator};
+
+        let (mut window, runtime) = window();
+        runtime.block_on(async {
+            let simulator = Arc::new(Simulator::new());
+            let plug = |plugged| Command::UnitUsb { plugged };
+            simulator.handle().execute(plug(true)).await.unwrap();
+            window.connect_simulated(Arc::clone(&simulator));
+            poll_until(&mut window, |window| !window.busy()).await;
+            assert!(window.device.is_some());
+            let revision = window.device_revision();
+
+            simulator.handle().execute(plug(false)).await.unwrap();
+            poll_until(&mut window, |window| window.device.is_none()).await;
+            assert!(window.device_revision() > revision);
+            assert_eq!(window.notice.as_ref().unwrap().title, "Disconnected");
+
+            // The end of the first link says nothing about the second one.
+            simulator.handle().execute(plug(true)).await.unwrap();
+            window.connect_simulated(Arc::clone(&simulator));
+            poll_until(&mut window, |window| !window.busy()).await;
+            window.sender.send(Event::Closed { attempt: 0 });
+            window.poll_events();
+            assert!(window.device.is_some());
+        });
+    }
+
+    #[test]
     fn save_failure_keeps_successfully_applied_runtime_settings() {
         let (mut window, _runtime) = window();
         window.operation = Some(Operation::Save);
+        window.runner.lock().wfnf_realign = false;
         window.sender.send(Event::Completed {
             attempt: 0,
             result: OperationResult::Applied {
@@ -1983,6 +2081,7 @@ mod tests {
         });
         window.poll_events();
         assert_eq!(window.runner.lock().general_config.impact_threshold, 19);
+        assert!(window.runner.lock().wfnf_realign);
         assert_eq!(window.config_revision(), 1);
         assert!(window.flash.is_none());
         assert!(matches!(

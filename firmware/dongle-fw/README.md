@@ -139,7 +139,7 @@ The dongle speaks numeric wire protocol `0.10.0`. The vendor interface has class
 Two links carry `HostToDongle`:
 
 - Bulk OUT (up to 512 bytes per transfer). Responses, events, and relayed control transfers come back on bulk IN endpoint `0x81`, at most 265 bytes per transfer. Relayed reports come back on bulk IN endpoint `0x82`.
-- EP0 vendor requests on interface 0: SEND = bmRequestType Vendor|Interface|OUT, bRequest 0x30, wIndex 0, payload up to 256 bytes. RECV = Vendor|Interface|IN, bRequest 0x31, wIndex 0, one `Response` per read, zero length while the response is not ready.
+- EP0 vendor requests on interface 0: SEND = bmRequestType Vendor|Interface|OUT, bRequest 0x30, wIndex 0, payload up to 256 bytes. RECV = Vendor|Interface|IN, bRequest 0x31, wIndex 0, one `Response` per read, zero length while the response is not ready. The dongle stalls a SEND while its request queue is full. The host then sends it again.
 
 A `Response` goes back on the link its request arrived on. Everything the dongle sends unprompted (`DevicesChanged`, `PairingResult`, `AccessoryCompletion`, `AccessoryEvent`, and `Relay`) uses only the bulk IN endpoints. A host therefore reads both bulk IN endpoints before it starts pairing and never polls EP0 for events. To enter Odyssey DFU, a host sends a standard USB DFU `DETACH` on the DFU runtime interface.
 
@@ -147,7 +147,7 @@ A `Response` goes back on the link its request arrived on. Everything the dongle
 
 - `Hello` returns identity, firmware version, control protocol version, OTA relay revision, schema hash, and limits. It is the first request on each link.
 - `SupportedEndpoints` lists the command keys the dongle implements. Link permissions still apply.
-- `ListDevices`, `SubscribeDevices`, and `UnsubscribeDevices` cover the connected tracker. While the host is subscribed, a `DevicesChanged` follows every connect and disconnect.
+- `ListDevices`, `SubscribeDevices`, and `UnsubscribeDevices` cover the connected tracker. While the host is subscribed, a `DevicesChanged` follows every connect and disconnect. It has the list as it is when it is sent, so one can stand for several changes.
 - `ListBonds`, `ClearBonds`, `AddBond`, and `UpdateBondName` manage the tracker's bond. `AddBond` replaces the one before it.
 - `ListAccessoryBonds` and `RemoveAccessoryBond` manage the pairings with marker boards. The dongle keeps up to six, and pairing another board fails while all six places are taken. Before it pairs a board, the desktop app removes the oldest pairing it has no use for.
 - `StartPairing` and `CancelPairing` control pairing mode. The dongle connects to the first tracker it finds in pairing mode and retries it until the requested time is up. Once found, that tracker replaces the paired one: the dongle disconnects the paired tracker, and forgets it when the new bond is saved. Each pairing sends one `PairingResult`: the new bond, `Timeout`, or `Cancelled`. `ClearBonds` cancels a pairing too. A pairing that another `StartPairing` replaces sends none, and once a bond is being saved, `CancelPairing` comes too late and the bond is the result. Only a saved bond stays: after any other result the dongle forgets the new tracker and connects to the paired one again.

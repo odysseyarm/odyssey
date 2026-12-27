@@ -345,6 +345,7 @@ pub(crate) fn usb_lost() {
     TX_RESET.signal(());
     SCANNING.store(false, Ordering::Release);
     crate::HOST_RESPONSES.clear();
+    crate::DEVICE_LIST_CHANGED.reset();
     REQUESTS.clear();
     SESSIONS.lock(|sessions| {
         for session in sessions.borrow_mut().iter_mut().flatten() {

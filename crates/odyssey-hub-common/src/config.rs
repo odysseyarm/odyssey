@@ -18,10 +18,18 @@ use crate::hexkeymap::HexKeyMapN;
 
 mod screen_groups;
 
+/// Why the hub refuses to write the exposure, gain or frame rate of a tracker that uses the
+/// exposure of its screens. Desktop looks for this text to explain what to do.
+pub const SHARED_EXPOSURE_REFUSED: &str = "This tracker uses the shared exposure. Change it on Screens, or give the tracker a custom one.";
+
 pub use screen_groups::{
     Arrangement, CalibratedScreens, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
     TrackerGroups, screens_label,
 };
+
+const ZEROS_FILE: &str = "device_offsets.json";
+const SIGHT_OFFSETS_FILE: &str = "sight_offsets.json";
+const SHOT_DELAYS_FILE: &str = "device_shot_delays.json";
 
 pub const APP_INFO: AppInfo = AppInfo {
     name: "odyssey",
@@ -88,6 +96,8 @@ pub enum ConfigFileType {
     DeviceOffsets,
     ScreenCalibration,
     AccessoryMap,
+    /// Desktop's own choices, such as which display a calibration belongs to.
+    UiState,
 }
 
 #[derive(Debug, Clone)]
@@ -466,55 +476,39 @@ fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<tempfile::NamedTe
 }
 
 pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16>> {
-    let config_dir = match config_root() {
-        Ok(dir) => dir,
+    load_tracker_entries(SHOT_DELAYS_FILE).await
+}
+
+/// Loads a file with one entry per tracker.
+async fn load_tracker_entries<T: serde::de::DeserializeOwned>(
+    file: &str,
+) -> ConfigLoadResult<HashMap<[u8; 6], T>> {
+    let path = match config_root() {
+        Ok(dir) => dir.join(file),
         Err(e) => {
-            tracing::error!("Failed to get config directory: {}", e);
+            tracing::error!("Failed to get config directory: {e}");
             return ConfigLoadResult::NotFoundUsingDefault;
         }
     };
-    let path = config_dir.join("device_shot_delays.json");
-
-    match fs::try_exists(&path).await {
-        Ok(true) => {
-            tracing::info!("Loading device delays from {}", path.display());
-            match fs::read_to_string(&path).await {
-                Ok(contents) => match json5::from_str::<HexKeyMapN<u16, 6>>(&contents) {
-                    Ok(HexKeyMapN(map)) => ConfigLoadResult::Success(map),
-                    Err(e) => {
-                        tracing::error!(
-                            "Corrupted device shot delays file at {}: {}. Using defaults.",
-                            path.display(),
-                            e
-                        );
-                        ConfigLoadResult::CorruptedUsingDefault {
-                            path,
-                            error: e.to_string(),
-                        }
-                    }
-                },
-                Err(e) => {
-                    tracing::error!(
-                        "Failed to read device shot delays file at {}: {}. Using defaults.",
-                        path.display(),
-                        e
-                    );
-                    ConfigLoadResult::CorruptedUsingDefault {
-                        path,
-                        error: e.to_string(),
-                    }
-                }
+    let error = match fs::read_to_string(&path).await {
+        Ok(contents) => match json5::from_str::<HexKeyMapN<T, 6>>(&contents) {
+            Ok(HexKeyMapN(map)) => {
+                tracing::info!("Loaded {}", path.display());
+                return ConfigLoadResult::Success(map);
             }
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            tracing::info!("No {} yet, using defaults", path.display());
+            return ConfigLoadResult::NotFoundUsingDefault;
         }
-        Ok(false) => {
-            tracing::warn!("Device shot delays file not found, using default values");
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-        Err(e) => {
-            tracing::error!("Failed to check if device shot delays file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-    }
+        Err(e) => e.to_string(),
+    };
+    tracing::error!(
+        "Failed to load {}: {error}. Using defaults.",
+        path.display()
+    );
+    ConfigLoadResult::CorruptedUsingDefault { path, error }
 }
 
 /// Saves the shot delay of one tracker, in milliseconds, keeping the other saved delays.
@@ -523,7 +517,7 @@ pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16
 /// Returns an error if the config directory is unavailable, the saved delays can't be read, or
 /// writing the file fails.
 pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(), ConfigError> {
-    let path = config_root()?.join("device_shot_delays.json");
+    let path = config_root()?.join(SHOT_DELAYS_FILE);
     tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, Some(delay))).await??;
     Ok(())
 }
@@ -551,32 +545,39 @@ fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
     Ok(())
 }
 
+/// The entries of a file that is about to be replaced, and its text if it exists.
+///
+/// A file that can't be read is an error, because replacing it would lose every entry.
+fn saved_entries<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> std::io::Result<(HexKeyMapN<T, 6>, Option<String>)> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((HexKeyMapN(HashMap::new()), None));
+        }
+        Err(error) => return Err(error),
+    };
+    let entries = json5::from_str(&contents).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Refusing to overwrite invalid settings at {}: {error}",
+                path.display()
+            ),
+        )
+    })?;
+    Ok((entries, Some(contents)))
+}
+
 /// Stages the file at `path` with one tracker's entry set or removed and the others as they were.
 /// Also returns what the file holds now, `None` without a file. The caller holds the write lock.
-///
-/// A file that can't be read is an error, because replacing it would lose every tracker's entry.
 fn stage_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
     path: &Path,
     uuid: [u8; 6],
     value: Option<T>,
 ) -> std::io::Result<(tempfile::NamedTempFile, Option<String>)> {
-    let previous = match std::fs::read_to_string(path) {
-        Ok(contents) => Some(contents),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let mut entries = match &previous {
-        Some(contents) => json5::from_str::<HexKeyMapN<T, 6>>(contents).map_err(|error| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Refusing to overwrite invalid settings at {}: {error}",
-                    path.display()
-                ),
-            )
-        })?,
-        None => HexKeyMapN(HashMap::new()),
-    };
+    let (mut entries, previous) = saved_entries::<T>(path)?;
     match value {
         Some(value) => entries.0.insert(uuid, value),
         None => entries.0.remove(&uuid),
@@ -590,57 +591,27 @@ pub const DEFAULT_SIGHT_ORIGIN: nalgebra::Vector3<f32> = nalgebra::Vector3::new(
 
 pub async fn device_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebra::Isometry3<f32>>>
 {
-    let config_dir = match config_root() {
-        Ok(dir) => dir,
-        Err(e) => {
-            tracing::error!("Failed to get config directory: {}", e);
-            return ConfigLoadResult::NotFoundUsingDefault;
-        }
-    };
-    let path = config_dir.join("device_offsets.json");
+    load_tracker_entries(ZEROS_FILE).await
+}
 
-    match fs::try_exists(&path).await {
-        Ok(true) => {
-            tracing::info!("Loading device offsets from {}", path.display());
-            match fs::read_to_string(&path).await {
-                Ok(contents) => {
-                    match json5::from_str::<HexKeyMapN<nalgebra::Isometry3<f32>, 6>>(&contents) {
-                        Ok(HexKeyMapN(map)) => ConfigLoadResult::Success(map),
-                        Err(e) => {
-                            tracing::error!(
-                                "Corrupted device offsets file at {}: {}. Using defaults.",
-                                path.display(),
-                                e
-                            );
-                            ConfigLoadResult::CorruptedUsingDefault {
-                                path,
-                                error: e.to_string(),
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::error!(
-                        "Failed to read device offsets file at {}: {}. Using defaults.",
-                        path.display(),
-                        e
-                    );
-                    ConfigLoadResult::CorruptedUsingDefault {
-                        path,
-                        error: e.to_string(),
-                    }
-                }
-            }
-        }
-        Ok(false) => {
-            tracing::warn!("Device offsets file not found, using default values");
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-        Err(e) => {
-            tracing::error!("Failed to check if device offsets file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-    }
+/// The sight offsets of trackers without a zero. A zero has its own.
+pub async fn sight_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebra::Translation3<f32>>>
+{
+    load_tracker_entries(SIGHT_OFFSETS_FILE).await
+}
+
+/// Saves or removes the sight offset of one tracker without a zero, keeping the other saved ones.
+///
+/// # Errors
+/// Returns an error if the config directory is unavailable, the saved sight offsets can't be read,
+/// or writing the file fails.
+pub async fn sight_offset_save_async(
+    uuid: [u8; 6],
+    sight_offset: Option<nalgebra::Translation3<f32>>,
+) -> Result<(), ConfigError> {
+    let path = config_root()?.join(SIGHT_OFFSETS_FILE);
+    tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, sight_offset)).await??;
+    Ok(())
 }
 
 /// Saves the zero of one tracker, or removes its saved zero, keeping the zeros saved for others.
@@ -652,7 +623,7 @@ pub async fn device_offset_save_async(
     uuid: [u8; 6],
     zero: Option<nalgebra::Isometry3<f32>>,
 ) -> Result<(), ConfigError> {
-    let path = config_root()?.join("device_offsets.json");
+    let path = config_root()?.join(ZEROS_FILE);
     tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, zero)).await??;
     Ok(())
 }
@@ -684,7 +655,7 @@ pub async fn aim_calibration_save_async(
     let config_dir = config_root()?;
     tokio::task::spawn_blocking(move || {
         replace_calibration_pair(
-            &config_dir.join("device_offsets.json"),
+            &config_dir.join(ZEROS_FILE),
             &config_dir.join("screens").join(screen_file_name(screen_id)),
             uuid,
             zero,
@@ -870,7 +841,10 @@ pub async fn accessory_map_async() -> ConfigLoadResult<HashMap<[u8; 6], Accessor
         }
         Err(e) => {
             tracing::error!("Failed to check if accessory map file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
+            ConfigLoadResult::CorruptedUsingDefault {
+                path,
+                error: e.to_string(),
+            }
         }
     }
 }
@@ -879,21 +853,23 @@ pub async fn accessory_map_async() -> ConfigLoadResult<HashMap<[u8; 6], Accessor
 ///
 /// # Errors
 /// Returns an error if the config directory is unavailable, encoding fails,
-/// or writing the file fails.
+/// the saved file can't be read, or writing the file fails.
 pub async fn accessory_map_save_async(
     map: &HashMap<[u8; 6], AccessoryInfo>,
 ) -> Result<(), ConfigError> {
     let path = accessory_map_path()?;
     let wrapped = HexKeyMapN(map.clone());
     let contents = json5::to_string(&wrapped)?;
-    tokio::task::spawn_blocking(move || {
-        stage_file(&path, contents.as_bytes())?
-            .persist(&path)
-            .map(|_| ())
-            .map_err(|error| error.error)
-    })
-    .await??;
+    tokio::task::spawn_blocking(move || replace_accessory_map(&path, &contents)).await??;
     Ok(())
+}
+
+fn replace_accessory_map(path: &Path, contents: &str) -> std::io::Result<()> {
+    saved_entries::<AccessoryInfo>(path)?;
+    stage_file(path, contents.as_bytes())?
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error)
 }
 
 #[cfg(test)]
@@ -952,6 +928,18 @@ mod tests {
                 .expect_err("an invalid file must not be replaced");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
         }
+    }
+
+    #[test]
+    fn saving_accessories_refuses_to_replace_a_file_it_cannot_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("accessory_map.json");
+        replace_accessory_map(&path, "{}").unwrap();
+        replace_accessory_map(&path, "{}").unwrap();
+        let damaged = "{ '0x010101010101': {";
+        std::fs::write(&path, damaged).unwrap();
+        replace_accessory_map(&path, "{}").expect_err("the damaged file may be repaired");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
     }
 
     #[test]

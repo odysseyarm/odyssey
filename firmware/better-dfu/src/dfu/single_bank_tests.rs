@@ -233,6 +233,25 @@ fn single_bank_cannot_select_network_or_bootloader_targets() {
     assert_eq!(handler.target, app_target);
 }
 
+#[cfg(feature = "integrity")]
+#[test]
+fn a_download_after_an_aborted_one_erases_the_first_sector() {
+    let first = image(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let second = image(&[8, 9, 10, 11, 12, 13, 14, 15]);
+    let mut aligned = AlignedBuffer([0; 128]);
+    let (mut handler, dfu, _) = control(aligned.as_mut(), 12);
+
+    download(&mut handler, 0, &first[..DFU_HEADER_LEN + 4]);
+    status(&mut handler);
+    assert_eq!(&dfu.0.borrow()[..4], &[0, 1, 2, 3]);
+    handler.reset_boot_state();
+
+    download(&mut handler, 0, &second);
+    status(&mut handler);
+    assert!(matches!(handler.state, State::Download));
+    assert_eq!(&dfu.0.borrow()[..8], &[8, 9, 10, 11, 12, 13, 14, 15]);
+}
+
 #[test]
 fn writer_without_component_accepts_raw_image() {
     let payload = [1, 2, 3, 4, 5, 6, 7, 8, 9];

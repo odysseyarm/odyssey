@@ -37,7 +37,7 @@ enum Command {
         target: TargetArgs,
         #[arg(long, value_enum)]
         sensor: SensorArg,
-        /// Also save the pictures without their lens distortion in this folder
+        /// Also save the pictures without their lens distortion in this folder, under the same names
         #[arg(long, value_name = "FOLDER")]
         straighten: Option<PathBuf>,
         #[arg(required = true)]
@@ -139,6 +139,10 @@ fn run(cli: Cli) -> eros::Result<()> {
             pictures,
         } => {
             let target = target.into();
+            let straightened = folder
+                .as_deref()
+                .map(|folder| straightened_paths(folder, &pictures))
+                .transpose()?;
             let loaded = pictures
                 .iter()
                 .map(|path| load(path))
@@ -163,19 +167,35 @@ fn run(cli: Cli) -> eros::Result<()> {
             }
             let result = solve_mono(&views, &target, sensor, &AtomicBool::new(false))?;
             println!("{}", result.json((1.0, 1.0), &target)?);
-            if let Some(folder) = folder {
+            if let (Some(folder), Some(paths)) = (folder, straightened) {
                 let camera = result.camera();
                 std::fs::create_dir_all(&folder)
                     .with_context(|| format!("Unable to create {}", folder.display()))?;
-                for (path, (width, height, pixels)) in pictures.iter().zip(&loaded) {
-                    let name = path.file_name().unwrap_or(path.as_os_str());
+                for (path, (width, height, pixels)) in paths.iter().zip(&loaded) {
                     let picture = straighten(pixels, resolution, &camera)?;
-                    save_image(&folder.join(name), *width, *height, &picture)?;
+                    save_image(path, *width, *height, &picture)
+                        .with_context(|| format!("Unable to save {}", path.display()))?;
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Where each picture goes in `folder`. No file may be there yet, since it could be the original.
+fn straightened_paths(folder: &Path, pictures: &[PathBuf]) -> eros::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for picture in pictures {
+        let path = folder.join(picture.file_name().unwrap_or(picture.as_os_str()));
+        if path.exists() {
+            eros::bail!("{} exists already. Choose another folder", path.display());
+        }
+        if paths.contains(&path) {
+            eros::bail!("Two of the pictures would be saved as {}", path.display());
+        }
+        paths.push(path);
+    }
+    Ok(paths)
 }
 
 fn load(path: &Path) -> eros::Result<(u16, u16, Vec<u8>)> {

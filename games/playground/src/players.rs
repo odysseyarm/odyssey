@@ -1,9 +1,12 @@
 //! The players. The mouse and every tracker give the same two things, an aim and shots, so
 //! nothing else in the game asks where they came from.
 
+use bevy::ecs::system::NonSendMarker;
 use bevy::prelude::*;
+use bevy::window::{Monitor, OnMonitor, WindowMode};
+use bevy::winit::WINIT_WINDOWS;
 use odyssey_hub_common::ScreenInfo;
-use odyssey_hub_common::device::{DeviceGate, EventsTransport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport};
 use odyssey_hub_common::events::{Pose, TrackingEvent};
 
 use crate::game::Screen;
@@ -12,7 +15,7 @@ use crate::plates::Sight;
 use crate::range::Range;
 use crate::rules::{DESIGN_EYE, Mode, Round};
 use crate::settings::Settings;
-use crate::window::{Eye, WIDTH, within_lagoon, within_room};
+use crate::window::{Eye, Pane, WIDTH, within_lagoon, within_room};
 use crate::{Arguments, shotgun, theme};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.
@@ -105,7 +108,16 @@ fn target(
     }
 }
 
-/// Aims are fractions of the screen from its top-left corner, and may be outside it.
+/// The trackers' product ids: ATS VM, legacy ATS Lite and ATS Lite.
+const TRACKERS: [u16; 3] = [0x520F, 0x5210, 0x5211];
+
+/// Whether Odyssey Desktop lists the device as a tracker. Marker boards on USB and trackers that
+/// wait for new firmware are on its list too.
+fn is_tracker(device: &Device) -> bool {
+    TRACKERS.contains(&device.product_id) && device.dfu != DfuMode::Bootloader
+}
+
+/// Aims are fractions of the window from its top-left corner, and may be outside it.
 #[derive(Message, Debug, Clone, Copy)]
 pub(crate) struct Shot {
     pub(crate) shooter: Shooter,
@@ -155,14 +167,14 @@ impl Tracker {
         }
     }
 
+    /// Whether Odyssey Desktop streams it. Otherwise it says there what to do.
+    pub(crate) fn ready(&self) -> bool {
+        self.gate == DeviceGate::None
+    }
+
     /// The latest report, while the tracker is aimed at this screen.
     pub(crate) fn aimed(&self) -> Option<TrackingEvent> {
         self.latest.filter(|_| self.silent < AIM_TIMEOUT)
-    }
-
-    pub(crate) fn aim(&self) -> Option<Vec2> {
-        let latest = self.aimed()?;
-        Some(Vec2::new(latest.aimpoint.x, latest.aimpoint.y))
     }
 
     pub(crate) fn rotation(&self) -> Quat {
@@ -204,6 +216,16 @@ impl Glass {
         (size.min_element() > 0.01).then_some(Self { center, size })
     }
 
+    /// The part of the screen that the window covers.
+    fn within(self, pane: Pane) -> Self {
+        let Pane::Part(part) = pane else { return self };
+        let off = (part.center() - 0.5) * self.size;
+        Self {
+            center: self.center + Vec3::new(off.x, -off.y, 0.0),
+            size: self.size * part.size(),
+        }
+    }
+
     /// A point `up` and `back` from the start of the player's sight line, in meters along the
     /// gun's own axes. The result is in world units.
     fn beside_sights(self, tracking: &TrackingEvent, up: f32, back: f32) -> Vec3 {
@@ -236,8 +258,9 @@ pub(crate) struct Hub {
     held: Option<u8>,
     /// The screen that aims and shots count on. `None` also while the player is asked.
     chosen: Option<u8>,
-    /// The chosen screen's calibration.
+    /// The window's part of the chosen screen.
     pub(crate) glass: Option<Glass>,
+    pub(crate) pane: Pane,
     pub(crate) trackers: Vec<Tracker>,
     /// Names in the order people connected. Scores outlive a connection, and so do the name and
     /// color on them.
@@ -270,7 +293,9 @@ impl Hub {
             Target::Screen(id) if !asked => Some(id),
             _ => None,
         };
-        self.glass = chosen.and_then(|id| self.screens[usize::from(id)]);
+        self.glass = chosen
+            .and_then(|id| self.screens[usize::from(id)])
+            .map(|glass| glass.within(self.pane));
         if chosen == self.chosen {
             return;
         }
@@ -285,6 +310,13 @@ impl Hub {
 
     fn on_screen(&self, tracking: &TrackingEvent) -> bool {
         self.chosen.map(u32::from) == Some(tracking.screen_id)
+    }
+
+    /// Notes how a zero ended, or forgets how the last one did.
+    pub(crate) fn zeroed(&mut self, uuid: Uuid, worked: Option<bool>) {
+        if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
+            tracker.zeroed = worked.map(|worked| (worked, 0.0));
+        }
     }
 
     /// Takes a report. One for another screen means the tracker is not aimed at this one.
@@ -303,11 +335,22 @@ impl Hub {
         }
     }
 
+    /// Where in the window the tracker aims.
+    pub(crate) fn aim(&self, tracker: &Tracker) -> Option<Vec2> {
+        self.in_window(&tracker.aimed()?)
+    }
+
+    fn in_window(&self, tracking: &TrackingEvent) -> Option<Vec2> {
+        let TrackingEvent { aimpoint, .. } = tracking;
+        self.pane.aim(Vec2::new(aimpoint.x, aimpoint.y))
+    }
+
     /// The shot to play, unless the tracker was aimed at another screen when it fired.
     fn shot(&mut self, uuid: Uuid, aimed: &TrackingEvent) -> Option<Shot> {
         if !self.on_screen(aimed) {
             return None;
         }
+        let aim = self.in_window(aimed)?;
         let mut ago = 0.0;
         if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
             tracker.shots += 1;
@@ -317,7 +360,7 @@ impl Hub {
         }
         Some(Shot {
             shooter: Shooter::Tracker(uuid),
-            aim: Vec2::new(aimed.aimpoint.x, aimed.aimpoint.y),
+            aim,
             from: self.glass.map(|glass| glass.tracer_start(aimed)),
             ago,
         })
@@ -326,8 +369,9 @@ impl Hub {
     /// The trackers that play on this screen. One that has aimed at another screen for a while
     /// plays over there.
     fn here(&self) -> impl Iterator<Item = &Tracker> {
-        let trackers = self.trackers.iter();
-        trackers.filter(|tracker| !tracker.elsewhere || tracker.away < VIEW_HOLD)
+        let trackers = self.trackers.iter().filter(|_| self.pane != Pane::Unknown);
+        trackers
+            .filter(|tracker| tracker.ready() && (!tracker.elsewhere || tracker.away < VIEW_HOLD))
     }
 
     /// The mouse always works menus. In a game it is a player of its own if the setting says so,
@@ -357,13 +401,12 @@ impl Hub {
         trackers.chain(mouse).collect()
     }
 
-    /// The apparent size of things for the farthest player. `share` is the part of the screen's
-    /// width that the window covers.
-    pub(crate) fn sight(&self, share: f32) -> Option<Sight> {
+    /// The apparent size of things for the farthest player.
+    pub(crate) fn sight(&self) -> Option<Sight> {
         let distances = self.here().filter_map(|t| Some(t.latest?.distance));
         let farthest = distances.filter(|distance| *distance > 0.0);
         Some(Sight {
-            width: self.glass?.size.x * share,
+            width: self.glass?.size.x,
             farthest: farthest.max_by(f32::total_cmp)?,
         })
     }
@@ -486,7 +529,7 @@ pub(crate) struct Mouse {
 pub(crate) fn aims(hub: &Hub, mouse: &Mouse, mouse_plays: bool) -> Vec<(Shooter, Vec2)> {
     let trackers = hub.trackers.iter();
     let mut aims: Vec<_> = trackers
-        .filter_map(|tracker| Some((Shooter::Tracker(tracker.uuid), tracker.aim()?)))
+        .filter_map(|tracker| Some((Shooter::Tracker(tracker.uuid), hub.aim(tracker)?)))
         .collect();
     if let Some(aim) = mouse.aim.filter(|_| mouse_plays || mouse.idle < 2.0) {
         aims.push((Shooter::Mouse, aim));
@@ -512,10 +555,47 @@ impl Plugin for PlayersPlugin {
             .add_message::<Shot>()
             .add_systems(
                 PreUpdate,
-                ((read_hub, read_mouse), move_eye)
+                (place_window, (read_hub, read_mouse), move_eye)
                     .chain()
                     .after(bevy::input::InputSystems),
             );
+    }
+}
+
+/// Finds the part of the screen that the window covers. The calibrated screen is the whole
+/// display.
+fn place_window(
+    // The windows of winit are only there on the main thread.
+    _main: NonSendMarker,
+    window: Single<(Entity, &Window, Option<&OnMonitor>)>,
+    monitors: Query<&Monitor>,
+    mut hub: ResMut<Hub>,
+) {
+    let (entity, window, monitor) = window.into_inner();
+    let pane = if window.mode == WindowMode::Windowed {
+        let corner = WINIT_WINDOWS.with_borrow(|windows| {
+            let at = windows.get_window(entity)?.inner_position().ok()?;
+            Some(Vec2::new(at.x as f32, at.y as f32))
+        });
+        let monitor = monitor.and_then(|on| monitors.get(on.0).ok());
+        corner
+            .zip(monitor)
+            .map_or(Pane::Unknown, |(corner, monitor)| {
+                let origin = monitor.physical_position.as_vec2();
+                let size = Vec2::new(
+                    monitor.physical_width as f32,
+                    monitor.physical_height as f32,
+                );
+                Pane::new(
+                    Rect::from_corners(corner, corner + window.physical_size().as_vec2()),
+                    Rect::from_corners(origin, origin + size),
+                )
+            })
+    } else {
+        Pane::Whole
+    };
+    if hub.pane != pane {
+        hub.pane = pane;
     }
 }
 
@@ -546,6 +626,7 @@ fn read_hub(
                 let players = std::mem::take(&mut hub.players);
                 *hub = Hub {
                     held: hub.held,
+                    pane: hub.pane,
                     players,
                     ..default()
                 };
@@ -554,7 +635,8 @@ fn read_hub(
                 hub.screens = infos.map(|info| info.as_ref().and_then(Glass::new));
                 hub.retarget(arguments.screen, settings.screen, asked);
             }
-            HubUpdate::Devices(devices) => {
+            HubUpdate::Devices(mut devices) => {
+                devices.retain(is_tracker);
                 hub.trackers
                     .retain(|t| devices.iter().any(|device| device.uuid == t.uuid));
                 for device in devices {
@@ -581,9 +663,7 @@ fn read_hub(
                 }
             }
             HubUpdate::Zeroed(uuid, worked) => {
-                if let Some(tracker) = hub.trackers.iter_mut().find(|t| t.uuid == uuid) {
-                    tracker.zeroed = Some((worked, 0.0));
-                }
+                hub.zeroed(uuid, Some(worked));
             }
             HubUpdate::Tracking(uuid, tracking) => hub.track(uuid, tracking),
             HubUpdate::Shot(uuid, aimed) => {
@@ -796,14 +876,47 @@ mod tests {
             ..ours
         };
         hub.track([2; 6], theirs);
-        assert_eq!(hub.trackers[1].aim(), None);
+        assert_eq!(hub.aim(&hub.trackers[1]), None);
         assert_eq!(hub.view(&settings), View::Still);
         hub.trackers[1].away = VIEW_HOLD;
         assert_eq!(hub.view(&settings), View::Tracker([1; 6]));
         assert_eq!(hub.present(&settings), [Shooter::Tracker([1; 6])]);
         hub.track([2; 6], ours);
-        assert!(hub.trackers[1].aim().is_some());
+        assert!(hub.aim(&hub.trackers[1]).is_some());
         assert_eq!(hub.present(&settings).len(), 2);
+    }
+
+    #[test]
+    fn only_trackers_that_can_shoot_play() {
+        let settings = Settings::default();
+        let mut blocked = tracker(1);
+        blocked.gate = DeviceGate::UpdateRequired;
+        let mut hub = hub(vec![blocked]);
+        assert_eq!(hub.present(&settings), [Shooter::Mouse]);
+        assert_eq!(hub.view(&settings), View::Keyboard);
+        hub.trackers.push(tracker(2));
+        assert_eq!(hub.present(&settings), [Shooter::Tracker([2; 6])]);
+        assert_eq!(hub.view(&settings), View::Tracker([2; 6]));
+        // Nobody knows where in the window it aims.
+        hub.pane = Pane::Unknown;
+        assert_eq!(hub.present(&settings), [Shooter::Mouse]);
+        let aimed = hub.trackers[1].latest.unwrap();
+        assert!(hub.shot([2; 6], &aimed).is_none());
+        assert_eq!(hub.trackers[1].shots, 0);
+    }
+
+    #[test]
+    fn a_window_is_its_part_of_the_screen() {
+        let glass = hub(vec![]).glass.unwrap();
+        let right = Pane::Part(Rect::new(0.5, 0.0, 1.0, 0.5));
+        assert_eq!(
+            glass.within(right),
+            Glass {
+                center: Vec3::new(1.5, -0.25, 0.0),
+                size: Vec2::new(1.0, 0.5)
+            }
+        );
+        assert_eq!(glass.within(Pane::Whole), glass);
     }
 
     #[test]

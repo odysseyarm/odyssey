@@ -432,8 +432,11 @@ impl VmDevice {
     ///
     /// The link through a dongle stays open when only the unit leaves the dongle. Watch
     /// [`MuxDevice::receive_snapshot`] for that.
-    pub async fn closed(&self) {
-        self.core.link.cancelled().await;
+    ///
+    /// Waiting doesn't keep the link open, so it also resolves once every clone of the device is
+    /// gone.
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.core.link.clone().cancelled_owned()
     }
 
     /// Sends `body` and waits for its response. A device that never answers (it rebooted or

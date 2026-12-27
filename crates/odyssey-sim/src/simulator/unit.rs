@@ -37,6 +37,9 @@ const NETCORE: FirmwareVersion = FirmwareVersion::Stable { core: [0, 1, 0] };
 const BOOTLOADER: FirmwareVersion = FirmwareVersion::Stable { core: [0, 0, 6] };
 
 const GRAVITY_M_S2: f64 = 9.80665;
+
+/// How long the unit is off the air after a restart or a change of its bonds.
+const BLE_RECONNECT_MS: u64 = 10;
 /// Untimed poses further apart than this are a series of stops: the unit
 /// jumps to each.
 const MAX_POSE_INTERVAL_MS: u64 = 100;
@@ -166,7 +169,7 @@ pub(crate) struct Unit {
     pub(crate) plugged: bool,
     pub(crate) usb: Option<mpsc::Sender<ToHost>>,
     pub(crate) usb_generation: u64,
-    usb_negotiated: bool,
+    pub(crate) usb_negotiated: bool,
     /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
     /// reads no `v1` transfer and sends none.
     pub(crate) interface_protocol: u8,
@@ -829,28 +832,22 @@ impl Unit {
             }
             Request::ClearBonds => {
                 self.clear_bonds();
-                self.ble_resume = now_ms.saturating_add(10);
+                self.ble_resume = now_ms.saturating_add(BLE_RECONNECT_MS);
                 Response::Ok
             }
             Request::AddBond(record) => {
                 let result = self.add_bond(BondEntry::from(record));
-                self.ble_resume = now_ms.saturating_add(10);
+                self.ble_resume = now_ms.saturating_add(BLE_RECONNECT_MS);
                 result?;
                 Response::Ok
             }
             Request::ListBonds => Response::Bonds(self.bond_slots()),
             Request::RemoveBond(bond) => {
                 self.remove_bond(bond.addr)?;
-                self.ble_resume = now_ms.saturating_add(10);
+                self.ble_resume = now_ms.saturating_add(BLE_RECONNECT_MS);
                 Response::Ok
             }
             Request::Reboot => {
-                self.configs = self.persisted;
-                if let Some(sensor) = &mut self.sensor {
-                    sensor.set_adaptive(self.persisted_auto_exposure, &mut self.registers);
-                }
-                self.registers = self.persisted_registers.clone();
-                self.streams.fill(false);
                 self.reboot_at = Some(now_ms.saturating_add(50));
                 Response::Ok
             }
@@ -1046,12 +1043,27 @@ impl Unit {
             self.cancel_pairing(PairingError::Timeout, errors);
         }
         if self.reboot_at.is_some_and(|deadline| deadline <= now_ms) {
-            self.reboot_at = None;
-            self.image_mode_generation = None;
-            // Reset closes the USB session. The manager sees a new generation and reopens it.
-            self.disconnect_usb();
-            self.usb_generation = self.usb_generation.wrapping_add(1);
+            self.restart(now_ms);
         }
+    }
+
+    /// What a reset of the firmware does: only saved settings remain, and both links close.
+    fn restart(&mut self, now_ms: u64) {
+        self.reboot_at = None;
+        self.configs = self.persisted;
+        if let Some(sensor) = &mut self.sensor {
+            sensor.restart(self.persisted_auto_exposure);
+        }
+        self.registers = self.persisted_registers.clone();
+        self.streams.fill(false);
+        self.reports.clear();
+        self.image_mode_generation = None;
+        self.pairing_deadline = None;
+        // The manager sees a new USB generation and opens the unit again.
+        self.disconnect_usb();
+        self.usb_negotiated = false;
+        self.usb_generation = self.usb_generation.wrapping_add(1);
+        self.ble_resume = now_ms.saturating_add(BLE_RECONNECT_MS);
     }
 
     /// Sends the periodic reports that are due.
@@ -1672,6 +1684,7 @@ mod tests {
             let messages = ask(&mut model, &mut transfers, request);
             assert!(matches!(answered(&messages), Ok(Response::Ok)));
         }
+        model.tick(model.time_ms + 50);
         assert_eq!(model.units[&UNIT_UUID].registers[&(0, 0x68)], 3);
     }
 

@@ -1,4 +1,4 @@
-//! The dialog shown when the hub server found unreadable config files at startup.
+//! The dialog shown when the hub server or Desktop found unreadable config files at startup.
 
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -10,6 +10,7 @@ use crate::components::scroll::scroll_area;
 use crate::components::ui;
 use crate::runtime;
 use crate::theme::{self, RADIUS, RADIUS_XL};
+use crate::workspace::{Workspace, WorkspaceHandle};
 
 /// Removes corrupted files and returns the entries that could not be deleted.
 /// A file that is already gone needs no warning.
@@ -50,8 +51,13 @@ impl ConfigCorruptionModal {
         }
     }
 
-    pub(crate) fn show(&mut self, corruptions: Vec<ConfigCorruptionEvent>, cx: &mut Context<Self>) {
-        self.corruptions = corruptions;
+    /// Adds `corruptions` to the dialog. The hub server and Desktop each report their own files.
+    pub(crate) fn report(
+        &mut self,
+        corruptions: Vec<ConfigCorruptionEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        self.corruptions.extend(corruptions);
         self.delete_failed = false;
         cx.notify();
     }
@@ -70,15 +76,22 @@ impl ConfigCorruptionModal {
         }
         self.deleting = true;
         let reported = self.corruptions.clone();
+        let reported_count = reported.len();
         let unchanged = reported.clone();
         let deletion = runtime::spawn(delete_corrupted_files(reported));
         cx.spawn(async move |this, cx| {
             let remaining = deletion.await.unwrap_or(unchanged);
             let _ = this.update(cx, |this, cx| {
                 this.delete_failed = !remaining.is_empty();
-                this.corruptions = remaining;
+                // What was reported in the meantime stays.
+                this.corruptions.splice(..reported_count, remaining);
                 this.deleting = false;
                 cx.notify();
+            });
+            // The calibrations page tells about the same damaged files.
+            cx.update(|cx| {
+                let workspace = cx.global::<WorkspaceHandle>().0.clone();
+                workspace.update(cx, Workspace::refresh_calibrations);
             });
         })
         .detach();

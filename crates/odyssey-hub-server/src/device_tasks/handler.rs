@@ -143,8 +143,7 @@ impl DeviceHandler {
 
         info!("Setting up camera models for device {uuid:02x?}");
         if general_settings.is_none() {
-            // Replaced by the real models when AddEventsDevice delivers a config.
-            info!("Device {uuid:02x?} starting in BLE mode with dummy camera models");
+            info!("Device {uuid:02x?} starts without its camera models");
         }
         let mut tracker = DeviceTracker::new(general_settings.as_ref());
         tracker.set_hint_sink(self_tx.clone());
@@ -156,7 +155,6 @@ impl DeviceHandler {
         screen_groups
             .restore(
                 connections.events_device.as_ref(),
-                false,
                 &mut tracker,
                 &context.screen_groups,
             )
@@ -253,7 +251,7 @@ impl DeviceHandler {
                     self.on_streams_resume_due().await;
                 }
                 () = &mut self.stream_timers.retry_sleep,
-                    if !self.stream_timers.paused && self.has_stopped_streams() =>
+                    if !self.stream_timers.paused && self.has_unusable_reports() =>
                 {
                     self.on_streams_retry_due().await;
                 }
@@ -561,8 +559,9 @@ impl DeviceHandler {
         self.connections.control_device.is_some() && !self.control_over_radio()
     }
 
-    /// A link is attached whose sensor streams are not running and could be started.
-    fn has_stopped_streams(&self) -> bool {
+    /// A link is attached whose reports can't be used yet: its sensor streams are not running and
+    /// could be started, or the camera calibration is missing.
+    fn has_unusable_reports(&self) -> bool {
         if self.image_reboot_required {
             return false;
         }
@@ -572,7 +571,7 @@ impl DeviceHandler {
             .events_device
             .as_ref()
             .is_some_and(startable)
-            && !self.sensors.is_running();
+            && !(self.sensors.is_running() && self.tracker.has_cameras());
         let standby_stopped = self
             .standby
             .as_ref()

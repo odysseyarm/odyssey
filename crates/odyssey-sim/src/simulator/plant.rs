@@ -250,6 +250,13 @@ impl Sensor {
             }
         }
     }
+
+    /// Starts over as after a reset of the unit, which also puts its saved registers back.
+    pub(crate) fn restart(&mut self, adaptive: bool) {
+        self.adaptive = adaptive;
+        self.controller = None;
+    }
+
     /// Applies configured manual exposure and gain, preserving LED state.
     pub(crate) fn set_tracking_exposure(
         &mut self,
