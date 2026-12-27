@@ -7,7 +7,7 @@ use std::time::Duration;
 use odyssey_hub_common::config::{
     ExposureMode, ScreenExposurePreset, ScreenGroup, ScreenGroups as SharedGroups, TrackerGroups,
 };
-use odyssey_hub_server_interface::ScreenGroupsReply;
+use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
 use odyssey_protocol::Port;
 use odyssey_protocol::pag7665::{CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER};
 use odyssey_protocol::v1::{Request, Response, TrackingExposure};
@@ -19,9 +19,7 @@ use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 use crate::device_tasks::context::ScreenCalibrationList;
 use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
 use crate::look_alikes::calibrated_screens;
-use crate::screen_group_store::{
-    ScreenGroupStore, usable_group, wire_group, wire_mode, wire_power,
-};
+use crate::screen_group_store::{ScreenGroupStore, usable_group, wire_group};
 
 /// Pause before an exposure that didn't get through is sent again. Sending one stops the tracker's
 /// reports for a moment.
@@ -320,9 +318,9 @@ impl ScreenGroups {
             .active()
             .filter(|_| self.scope() != ScreenScope::Inactive);
         self.reply.send_replace(ScreenGroupsReply {
-            active_power: active.map(|group| i32::from(wire_power(group.marker_power))),
+            active_power: active.map(|group| wire::MarkerPower::from(group.marker_power).into()),
             active_group: active.map(|group| group.id),
-            exposure_mode: wire_mode(self.mode).into(),
+            exposure_mode: wire::ExposureMode::from(self.mode).into(),
             groups: self.groups.iter().map(wire_group).collect(),
             presets_supported: self.supported,
             detected_screens: Vec::new(),

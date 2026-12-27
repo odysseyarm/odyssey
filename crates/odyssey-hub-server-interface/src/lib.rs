@@ -4,6 +4,7 @@
 mod conversions;
 mod proto;
 
+pub use conversions::{camera_from_wire, camera_to_wire};
 pub use proto::*;
 
 /// The name of the socket that the hub listens on. On Windows it is a pipe under `\\.\pipe\`.

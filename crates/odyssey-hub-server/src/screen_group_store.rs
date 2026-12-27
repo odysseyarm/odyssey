@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use odyssey_common::{MarkerPower, ScreenCalibration};
+use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{
-    Arrangement, CalibratedScreens, ConfigError, ExposureMode, ScreenGroup, ScreenGroupError,
-    ScreenGroups, TrackerGroups, ui_state_update_async,
+    Arrangement, CalibratedScreens, ConfigError, ScreenGroup, ScreenGroupError, ScreenGroups,
+    TrackerGroups, ui_state_update_async,
 };
 use odyssey_hub_server_interface as wire;
 use tokio::sync::{Mutex, watch};
@@ -206,28 +206,10 @@ pub(crate) fn wire_group(group: &ScreenGroup) -> wire::ScreenGroup {
     wire::ScreenGroup {
         id: group.id,
         name: group.label(),
-        power: wire_power(group.marker_power).into(),
+        power: wire::MarkerPower::from(group.marker_power).into(),
         screen_ids: group.screens.iter().copied().map(u32::from).collect(),
         automatic: group.is_automatic(),
-        preset: group.exposure.map(|preset| wire::TrackingExposurePreset {
-            exposure_us: u32::from(preset.exposure_us),
-            gain: u32::from(preset.gain),
-        }),
-    }
-}
-
-pub(crate) fn wire_mode(mode: ExposureMode) -> wire::ExposureMode {
-    match mode {
-        ExposureMode::Group => wire::ExposureMode::Group,
-        ExposureMode::Auto => wire::ExposureMode::Auto,
-        ExposureMode::Fixed => wire::ExposureMode::Fixed,
-    }
-}
-
-pub(crate) fn wire_power(power: MarkerPower) -> wire::MarkerPower {
-    match power {
-        MarkerPower::Low => wire::MarkerPower::Low,
-        MarkerPower::High => wire::MarkerPower::High,
+        preset: group.exposure.map(Into::into),
     }
 }
 
@@ -254,7 +236,7 @@ pub(crate) fn wire_list(
             .exposure_overrides()
             .map(|(uuid, mode)| wire::ExposureOverride {
                 uuid: uuid.to_vec(),
-                mode: wire_mode(mode).into(),
+                mode: wire::ExposureMode::from(mode).into(),
             })
             .collect(),
         look_alikes: look_alikes(&groups, calibrations)
@@ -271,7 +253,7 @@ fn wire_screen(id: u8, calibration: &ScreenCalibration<f32>) -> wire::Calibrated
         .map(|p| on_picture(calibration, p.xy()));
     wire::CalibratedScreen {
         id: u32::from(id),
-        power: wire_power(calibration.marker_power).into(),
+        power: wire::MarkerPower::from(calibration.marker_power).into(),
         markers: if width_m > 0.0 {
             markers.to_vec()
         } else {
@@ -307,6 +289,8 @@ fn on_picture(calibration: &ScreenCalibration<f32>, place: nalgebra::Point2<f32>
 
 #[cfg(test)]
 mod tests {
+    use odyssey_common::MarkerPower;
+
     use super::*;
 
     /// Screens that need different marker power, so each is in its own group.

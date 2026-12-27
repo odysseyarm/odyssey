@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo, get_app_root};
 use odyssey_common::ScreenCalibration;
-pub use odyssey_common::screen_file_name;
+pub use odyssey_common::{MarkerPower, screen_file_name};
 use tokio::fs;
 
 use crate::accessory::AccessoryInfo;
@@ -945,8 +945,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("odyssey-ui-state-rt-{}", std::process::id()));
         let path = dir.join("nested").join("ui_state.json");
         let mut screen_groups = ScreenGroups::default();
-        let screens =
-            CalibratedScreens::new(vec![(0, odyssey_common::MarkerPower::High)], Vec::new());
+        let screens = CalibratedScreens::new(vec![(0, MarkerPower::High)], Vec::new());
         screen_groups.keep_up(&screens);
         let group = screen_groups.start().unwrap();
         screen_groups

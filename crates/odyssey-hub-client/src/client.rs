@@ -520,14 +520,9 @@ impl Client {
         address: [u8; 6],
         info: common::accessory::AccessoryInfo,
     ) -> Result<(), ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
         self.internal
             .clone()
-            .enroll_accessory(proto::EnrollAccessoryRequest {
-                address: u64::from_le_bytes(bytes),
-                info: Some(info.into()),
-            })
+            .enroll_accessory(proto::EnrollAccessoryRequest::from((address, info)))
             .await?;
         Ok(())
     }
@@ -540,13 +535,9 @@ impl Client {
     ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn reset_marker_mode(&self, address: [u8; 6]) -> Result<(), ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
         self.internal
             .clone()
-            .reset_marker_mode(proto::ResetMarkerModeRequest {
-                address: u64::from_le_bytes(bytes),
-            })
+            .reset_marker_mode(proto::ResetMarkerModeRequest::from(address))
             .await?;
         Ok(())
     }
@@ -560,15 +551,11 @@ impl Client {
         address: [u8; 6],
         desktop_version: &str,
     ) -> Result<String, ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
+        let request = proto::MarkerOtaRequest::from((address, desktop_version.to_owned()));
         let reply = self
             .internal
             .clone()
-            .update_marker_ota(proto::MarkerOtaRequest {
-                address: u64::from_le_bytes(bytes),
-                desktop_version: desktop_version.into(),
-            })
+            .update_marker_ota(request)
             .await?
             .into_inner();
         Ok(reply.version)
@@ -821,10 +808,7 @@ impl DeviceClient {
         renewals
             .try_send(proto::StreamImagesRequest {
                 device: Some(self.device.clone()),
-                camera: match config.camera {
-                    odyssey_protocol::Port::Nf => 0,
-                    odyssey_protocol::Port::Wf => 1,
-                },
+                camera: proto::camera_to_wire(config.camera),
                 fps: config.fps.into(),
             })
             .expect("a new channel has room for its first message");
@@ -1477,11 +1461,7 @@ impl DeviceClient {
                 .collect(),
             sight_origin_m: zero.map(|zero| zero.translation.vector.xy().into()),
             sight_direction: zero.map(|zero| (zero.rotation * nalgebra::Vector3::z()).into()),
-            marker_power: match screen.marker_power {
-                odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
-                odyssey_common::MarkerPower::High => proto::MarkerPower::High,
-            }
-            .into(),
+            marker_power: proto::MarkerPower::from(screen.marker_power).into(),
             sight_only: false,
         };
         self.internal.clone().save_aim_calibration(request).await?;

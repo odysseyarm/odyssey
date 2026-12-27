@@ -13,16 +13,16 @@ use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
     AimCalibrationRequest, AimFrame, AutoExposureReply, Bond, CancelDonglePairingRequest,
     CancelPairingRequest, ChooseScreensRequest, ClearBondRequest, ClearDongleBondsRequest, Device,
-    DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureState,
-    ListBondsReply, ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView,
+    DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureMode,
+    ExposureState, ListBondsReply, ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView,
     MoveAllTrackersRequest, MoveTrackersRequest, PairSystemBluetoothReply,
     PairSystemBluetoothRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
     RemoveScreenGroupRequest, ScreenGroupChangeReply, ScreenGroupListReply, ScreenGroupsReply,
     SetAutoExposureRequest, SetCalibrationExposureRequest, SetDeviceNameRequest,
     SetGroupExposureRequest, SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
     StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
-    SystemPairingResult, TransportModeReply, UndoScreenGroupChangeRequest, Vector2,
-    WriteConfigRequest, ZeroRequest,
+    SystemPairingResult, TrackingExposurePreset, TransportModeReply, UndoScreenGroupChangeRequest,
+    Vector2, WriteConfigRequest, ZeroRequest, camera_from_wire,
 };
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::{mpsc, oneshot};
@@ -35,10 +35,10 @@ const MARKER_VIEW_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 
 use super::HubServer;
 use super::accessory_info::accept;
-use super::device_uuid::{requested_trackers, requested_uuid, uuid_from_bytes};
+use super::device_uuid::{requested_trackers, requested_uuid};
 use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
-use super::service::{ok_empty, request_byte, tracking_event_from_proto};
+use super::service::{ok_empty, request_byte};
 use super::task_sender::TaskSender;
 use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{
@@ -46,16 +46,6 @@ use crate::device_tasks::{
 };
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::wire_list;
-
-fn exposure_preset(
-    wire: &odyssey_hub_server_interface::TrackingExposurePreset,
-) -> Result<common::config::ScreenExposurePreset, RpcError> {
-    Ok(common::config::ScreenExposurePreset {
-        exposure_us: u16::try_from(wire.exposure_us)
-            .map_err(|_error| RpcError::InvalidField("exposure"))?,
-        gain: u8::try_from(wire.gain).map_err(|_error| RpcError::InvalidField("gain"))?,
-    })
-}
 
 /// Lets a calibration tune a tracker's exposure until the returned channel closes. Then the
 /// tracker gets its own back.
@@ -95,14 +85,14 @@ async fn hold_exposure(
     Ok(out)
 }
 
-fn exposure_mode(wire: i32) -> Result<common::config::ExposureMode, RpcError> {
-    use odyssey_hub_server_interface::ExposureMode;
-    match ExposureMode::try_from(wire) {
-        Ok(ExposureMode::Group) => Ok(common::config::ExposureMode::Group),
-        Ok(ExposureMode::Auto) => Ok(common::config::ExposureMode::Auto),
-        Ok(ExposureMode::Fixed) => Ok(common::config::ExposureMode::Fixed),
-        Err(_) => Err(RpcError::InvalidField("exposure mode")),
-    }
+/// The exposure and gain of a request.
+fn requested_exposure(
+    preset: Option<TrackingExposurePreset>,
+) -> Result<common::config::ScreenExposurePreset, RpcError> {
+    preset
+        .ok_or(RpcError::InvalidField("exposure"))?
+        .try_into()
+        .map_err(RpcError::InvalidField)
 }
 
 impl HubServer {
@@ -179,8 +169,9 @@ impl Internal for HubServer {
         let target = request.target.ok_or(RpcError::MissingField("target"))?;
         let event = request
             .tracking_event
-            .map(tracking_event_from_proto)
-            .transpose()?;
+            .map(TryInto::try_into)
+            .transpose()
+            .map_err(RpcError::MissingField)?;
         task.send_now(DeviceTaskMessage::Zero(
             None,
             Point2::new(target.x, target.y),
@@ -388,7 +379,9 @@ impl Internal for HubServer {
         request: tonic::Request<odyssey_hub_server_interface::SetExposureModeRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
-        let mode = exposure_mode(request.mode)?;
+        let mode = ExposureMode::try_from(request.mode)
+            .map_err(|_unknown| RpcError::InvalidField("exposure mode"))?
+            .into();
         let task = self.device_task("set_exposure_mode", requested_uuid(request.device)?)?;
         task.request(|reply| DeviceTaskMessage::SetExposureMode { mode, reply })
             .await?;
@@ -400,7 +393,7 @@ impl Internal for HubServer {
         request: tonic::Request<SetTrackerExposureRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
-        let preset = exposure_preset(&request.preset.ok_or(RpcError::InvalidField("exposure"))?)?;
+        let preset = requested_exposure(request.preset)?;
         let task = self.device_task("set_tracker_exposure", requested_uuid(request.device)?)?;
         task.request(|reply| DeviceTaskMessage::SetOwnExposure { preset, reply })
             .await?;
@@ -412,7 +405,7 @@ impl Internal for HubServer {
         request: tonic::Request<SetGroupExposureRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
-        let preset = exposure_preset(&request.preset.ok_or(RpcError::InvalidField("exposure"))?)?;
+        let preset = requested_exposure(request.preset)?;
         check_exposure(preset).map_err(Status::invalid_argument)?;
         let screens = calibrated_screens(&self.screen_calibrations.load());
         self.screen_groups
@@ -469,15 +462,13 @@ impl Internal for HubServer {
         request: tonic::Request<SetCalibrationExposureRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
-        let exposure_us = u16::try_from(request.exposure_us)
-            .map_err(|_error| RpcError::InvalidField("exposure"))?;
-        let gain = u8::try_from(request.gain).map_err(|_error| RpcError::InvalidField("gain"))?;
+        let preset = requested_exposure(Some(TrackingExposurePreset {
+            exposure_us: request.exposure_us,
+            gain: request.gain,
+        }))?;
         let task = self.device_task("set_calibration_exposure", requested_uuid(request.device)?)?;
-        task.request(|reply| DeviceTaskMessage::SetHeldExposure {
-            preset: common::config::ScreenExposurePreset { exposure_us, gain },
-            reply,
-        })
-        .await?;
+        task.request(|reply| DeviceTaskMessage::SetHeldExposure { preset, reply })
+            .await?;
         Ok(ok_empty())
     }
 
@@ -529,14 +520,7 @@ impl Internal for HubServer {
             let layout = odyssey_autocalib::placement::tracker_order(&points)
                 .map_err(|_error| RpcError::InvalidField("marker placement"))?;
             Box::new(odyssey_common::ScreenCalibration {
-                marker_power: match power {
-                    odyssey_hub_server_interface::MarkerPower::Low => {
-                        odyssey_common::MarkerPower::Low
-                    }
-                    odyssey_hub_server_interface::MarkerPower::High => {
-                        odyssey_common::MarkerPower::High
-                    }
-                },
+                marker_power: power.into(),
                 rotation: UnitQuaternion::identity(),
                 surface: None,
                 homography: Matrix3::from_diagonal(&Vector3::new(
@@ -639,17 +623,13 @@ impl Internal for HubServer {
         &self,
         request: tonic::Request<MarkerOtaRequest>,
     ) -> Result<Response<MarkerOtaReply>, Status> {
-        let request = request.into_inner();
-        let address_bytes = request.address.to_le_bytes();
-        if address_bytes[6..] != [0; 2] {
-            return Err(Status::invalid_argument("marker address exceeds 48 bits"));
-        }
-        let address = uuid_from_bytes(&address_bytes[..6])
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        let desktop_version =
-            semver::Version::parse(&request.desktop_version).map_err(|error| {
-                Status::invalid_argument(format!("invalid desktop version: {error}"))
-            })?;
+        let (address, desktop_version): ([u8; 6], String) = request
+            .into_inner()
+            .try_into()
+            .map_err(Status::invalid_argument)?;
+        let desktop_version = semver::Version::parse(&desktop_version).map_err(|error| {
+            Status::invalid_argument(format!("invalid desktop version: {error}"))
+        })?;
         let configured = self.accessory_info_sender.borrow().clone();
         let version = self
             .accessory_radios
@@ -682,11 +662,8 @@ impl Internal for HubServer {
             .message()
             .await?
             .ok_or_else(|| Status::invalid_argument("missing image stream request"))?;
-        let camera = match request.camera {
-            0 => odyssey_protocol::Port::Nf,
-            1 => odyssey_protocol::Port::Wf,
-            _ => return Err(Status::invalid_argument("invalid image camera")),
-        };
+        let camera = camera_from_wire(request.camera)
+            .ok_or_else(|| Status::invalid_argument("invalid image camera"))?;
         let fps = u8::try_from(request.fps)
             .ok()
             .filter(|fps| ImageStreamConfig::FPS.contains(fps))

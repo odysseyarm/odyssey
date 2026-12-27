@@ -10,10 +10,10 @@ use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
     AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, Device, DeviceListReply,
     DeviceListRequest, EmptyReply, Event, FlashSettingsRequest, GetShotDelayReply,
-    HoldMarkersRequest, ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply, ScreenBounds,
+    HoldMarkersRequest, ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply,
     ScreenInfoByIdRequest, ScreenInfoReply, SetShotDelayRequest, SubscribeAccessoryMapRequest,
-    SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest, Vector2,
-    WriteRegisterRequest, WriteVendorRequest, ZeroRequest, device_event,
+    SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest,
+    WriteRegisterRequest, WriteVendorRequest, ZeroRequest, camera_from_wire,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -59,50 +59,6 @@ pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Resu
         .ok()
         .filter(|value| *value <= maximum)
         .ok_or(RpcError::InvalidField(field))
-}
-
-/// Clients number the cameras: 0 is the near-field one, 1 the wide-field one.
-fn sensor_port(port: u32) -> Result<odyssey_protocol::Port, RpcError> {
-    match port {
-        0 => Ok(odyssey_protocol::Port::Nf),
-        1 => Ok(odyssey_protocol::Port::Wf),
-        _ => Err(RpcError::InvalidField("port")),
-    }
-}
-
-pub(super) fn tracking_event_from_proto(
-    event: device_event::TrackingEvent,
-) -> Result<common::events::TrackingEvent, RpcError> {
-    let pose = event
-        .pose
-        .ok_or(RpcError::MissingField("tracking_event.pose"))?;
-    let pose = common::events::Pose {
-        rotation: pose
-            .rotation
-            .ok_or(RpcError::MissingField("tracking_event.pose.rotation"))?
-            .into(),
-        translation: pose
-            .translation
-            .ok_or(RpcError::MissingField("tracking_event.pose.translation"))?
-            .into(),
-    };
-    let aim_pose = match event.aim_pose {
-        Some(aim_pose) => aim_pose
-            .try_into()
-            .map_err(|()| RpcError::MissingField("tracking_event.aim_pose"))?,
-        None => pose,
-    };
-    Ok(common::events::TrackingEvent {
-        timestamp: event.timestamp,
-        aimpoint: event
-            .aimpoint
-            .ok_or(RpcError::MissingField("tracking_event.aimpoint"))?
-            .into(),
-        pose,
-        aim_pose,
-        distance: event.distance,
-        screen_id: event.screen_id,
-    })
 }
 
 #[tonic::async_trait]
@@ -242,15 +198,16 @@ impl Service for HubServer {
         let bounds = calibration
             .bounds()
             .ok_or_else(|| Status::failed_precondition("screen calibration has invalid bounds"))?;
-        Ok(Response::new(ScreenInfoReply {
-            id: u32::from(id),
-            bounds: Some(ScreenBounds {
-                tl: Some(Vector2::from(bounds.top_left.coords)),
-                tr: Some(Vector2::from(bounds.top_right.coords)),
-                bl: Some(Vector2::from(bounds.bottom_left.coords)),
-                br: Some(Vector2::from(bounds.bottom_right.coords)),
-            }),
-        }))
+        let info = common::ScreenInfo {
+            id,
+            bounds: [
+                bounds.top_left.coords,
+                bounds.top_right.coords,
+                bounds.bottom_left.coords,
+                bounds.bottom_right.coords,
+            ],
+        };
+        Ok(Response::new(info.into()))
     }
 
     async fn subscribe_events(
@@ -341,7 +298,7 @@ impl Service for HubServer {
         request: tonic::Request<ReadRegisterRequest>,
     ) -> Result<Response<ReadRegisterReply>, Status> {
         let inner = request.into_inner();
-        let port = sensor_port(inner.port)?;
+        let port = camera_from_wire(inner.port).ok_or(RpcError::InvalidField("port"))?;
         let bank = request_byte(inner.bank, u8::MAX, "bank")?;
         let address = request_byte(inner.address, u8::MAX, "address")?;
         let task = self.device_task("read_register", requested_uuid(inner.device)?)?;
@@ -363,7 +320,7 @@ impl Service for HubServer {
         request: tonic::Request<WriteRegisterRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let inner = request.into_inner();
-        let port = sensor_port(inner.port)?;
+        let port = camera_from_wire(inner.port).ok_or(RpcError::InvalidField("port"))?;
         let bank = request_byte(inner.bank, u8::MAX, "bank")?;
         let address = request_byte(inner.address, u8::MAX, "address")?;
         let data = request_byte(inner.data, u8::MAX, "data")?;
@@ -436,7 +393,10 @@ impl Service for HubServer {
             .ok_or(RpcError::MissingField("translation"))?
             .into();
         let target: nalgebra::Vector2<f32> = target.ok_or(RpcError::MissingField("target"))?.into();
-        let tracking_event = tracking_event.map(tracking_event_from_proto).transpose()?;
+        let tracking_event = tracking_event
+            .map(TryInto::try_into)
+            .transpose()
+            .map_err(RpcError::MissingField)?;
 
         let task = self.device_task("zero", uuid)?;
         task.send_now(DeviceTaskMessage::Zero(
