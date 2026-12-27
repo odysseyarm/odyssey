@@ -213,7 +213,7 @@ pub async fn run<'r, P: Platform>(
             // (disabled) before recovery can accept further host requests.
             let raw = crate::utils::static_byte_buffer!(98 * 101);
             let mut frame_id = 0u32;
-            let period = Duration::from_millis(1000 / u64::from(start.config.fps));
+            let period = Duration::from_millis(start.config.period_ms());
             'capture: loop {
                 let frame_start = Instant::now();
                 let len = {

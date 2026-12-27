@@ -72,7 +72,7 @@ impl ImageSession {
             }
             self.frame_id = self.frame_id.wrapping_add(1);
             self.timestamp_us = time_ms.wrapping_mul(1000) as u32;
-            self.next_frame_ms = time_ms.saturating_add(1000 / u64::from(self.config.fps));
+            self.next_frame_ms = time_ms.saturating_add(self.config.period_ms());
             render_checkerboard(
                 &mut self.pixels,
                 self.frame_id,

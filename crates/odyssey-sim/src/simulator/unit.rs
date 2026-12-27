@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, VecDeque};
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use odyssey_protocol::control::{BondEntry, MAX_BONDS};
 use odyssey_protocol::defaults::pag7665;
-use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode};
+use odyssey_protocol::image::{
+    IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
+};
 use odyssey_protocol::pag7665::{
     AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure,
     FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
@@ -937,7 +939,7 @@ impl Unit {
                     ImageStatusCode::UsbRequired
                 } else if self.sensor_model == SensorModel::Pag7665qn && config.camera != Port::Nf {
                     ImageStatusCode::UnsupportedCamera
-                } else if !(1..=15).contains(&config.fps) {
+                } else if !ImageStreamConfig::FPS.contains(&config.fps) {
                     ImageStatusCode::CaptureError
                 } else if self.images.is_some() {
                     ImageStatusCode::Busy

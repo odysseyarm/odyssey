@@ -7,6 +7,7 @@ use std::time::Duration;
 use backon::Retryable as _;
 use futures::{Stream, StreamExt as _, stream};
 use nusb::DeviceInfo;
+use odyssey_protocol::image::ImageStreamConfig;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{
     Hello, HostHello, HostMsg, ReportSupport, Request, Response, StreamAction, StreamUpdate,
@@ -543,12 +544,12 @@ impl VmDevice {
     /// Returns USB-mode, argument, capacity, transport, or image-start errors.
     pub async fn stream_images(
         &self,
-        config: odyssey_protocol::image::ImageStreamConfig,
+        config: ImageStreamConfig,
     ) -> Result<crate::image::ImageStream> {
         if !self.image_link {
             return Err(Error::ImageUsbRequired);
         }
-        if !(1..=15).contains(&config.fps) {
+        if !ImageStreamConfig::FPS.contains(&config.fps) {
             return Err(Error::InvalidArgument("image FPS must be in 1..=15"));
         }
         // A direct handle opened for pairing may still have BLE data selected. Check the mode

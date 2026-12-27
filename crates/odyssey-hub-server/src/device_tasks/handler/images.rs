@@ -100,7 +100,7 @@ impl DeviceHandler {
                 "Legacy image mode requires reboot/power-cycle and reconnect.",
             ));
         }
-        if !(1..=15).contains(&config.fps) {
+        if !ImageStreamConfig::FPS.contains(&config.fps) {
             return Err(Status::invalid_argument(
                 "image FPS must be between 1 and 15",
             ));

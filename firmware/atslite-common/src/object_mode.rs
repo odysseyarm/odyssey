@@ -807,7 +807,9 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         ImageCommand::Start { config, .. } if config.camera != Port::Nf => {
                             Some(image_status(generation, ImageStatusCode::UnsupportedCamera))
                         }
-                        ImageCommand::Start { config, .. } if !(1..=15).contains(&config.fps) => {
+                        ImageCommand::Start { config, .. }
+                            if !ImageStreamConfig::FPS.contains(&config.fps) =>
+                        {
                             Some(image_status(generation, ImageStatusCode::CaptureError))
                         }
                         _ => image_requests
@@ -1682,7 +1684,7 @@ async fn image_session<P: PagSensor>(
     state: &ImageState,
     usb: UsbConfigHandle,
 ) -> ImageEnd {
-    let period = Duration::from_millis(1000 / u64::from(config.fps));
+    let period = Duration::from_millis(config.period_ms());
     let mut lease = Instant::now() + Duration::from_millis(IMAGE_LEASE_TIMEOUT_MS);
     if let Err(e) = pag.lock().await.switch_to_image().await {
         defmt::error!("[image] Image transition failed: {:?}", e);

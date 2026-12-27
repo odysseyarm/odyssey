@@ -23,6 +23,7 @@ use odyssey_hub_server_interface::{
     SystemPairingResult, TransportModeReply, UndoScreenGroupChangeRequest, Vector2,
     WriteConfigRequest, ZeroRequest,
 };
+use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
@@ -725,16 +726,14 @@ impl Internal for HubServer {
             1 => odyssey_protocol::Port::Wf,
             _ => return Err(Status::invalid_argument("invalid image camera")),
         };
-        let fps = request_byte(request.fps, 15, "image FPS (expected 1..=15)")?;
-        if fps == 0 {
-            return Err(Status::invalid_argument(
-                "image FPS must be between 1 and 15",
-            ));
-        }
+        let fps = u8::try_from(request.fps)
+            .ok()
+            .filter(|fps| ImageStreamConfig::FPS.contains(fps))
+            .ok_or_else(|| Status::invalid_argument("image FPS must be between 1 and 15"))?;
         let task = self.device_task("stream_images", requested_uuid(request.device)?)?;
         let stream = task
             .request(|reply| DeviceTaskMessage::StartImages {
-                config: odyssey_protocol::image::ImageStreamConfig { camera, fps },
+                config: ImageStreamConfig { camera, fps },
                 renewals: crate::device_tasks::ImageRenewals(Box::pin(
                     requests.map_while(|renewal| renewal.ok().map(drop)),
                 )),

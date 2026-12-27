@@ -415,7 +415,7 @@ impl ImageWindow {
                 self.shared.lock().latest = None;
             }
             ui.label("Requested FPS");
-            ui.add(egui::DragValue::new(&mut self.fps).range(1..=15));
+            ui.add(egui::DragValue::new(&mut self.fps).range(ImageStreamConfig::FPS));
             if ui
                 .add_enabled(
                     device.is_some() && !config_busy && !reboot_required,

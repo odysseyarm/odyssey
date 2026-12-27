@@ -27,7 +27,9 @@ use crate::control::{Control, requests};
 use crate::fodtrigger::FodTrigger;
 use crate::image_mode::{ImageHandoff, ImageStart};
 use crate::odyssey_protocol::control::device::TransportMode;
-use crate::odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
+use crate::odyssey_protocol::image::{
+    ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
+};
 use crate::odyssey_protocol::v1::frame::{WriteError, Writer, pack_queued};
 use crate::odyssey_protocol::v1::rpc::ERROR_KEY;
 use crate::odyssey_protocol::v1::{
@@ -312,7 +314,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                 event = match command {
                                     ImageCommand::Renew { .. } => None,
                                     ImageCommand::Start { generation, config }
-                                        if !(1..=15).contains(&config.fps) =>
+                                        if !ImageStreamConfig::FPS.contains(&config.fps) =>
                                     {
                                         Some(image_status(
                                             generation,
