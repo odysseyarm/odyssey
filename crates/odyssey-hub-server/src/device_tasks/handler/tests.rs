@@ -167,6 +167,7 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
                 .into(),
         )),
         Request::RemoveBond(_)
+        | Request::SetName(_)
         | Request::WriteConfig(_)
         | Request::WriteRegister(_)
         | Request::FlashSettings
@@ -1736,6 +1737,29 @@ async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
     usb.report_impact(812).await;
     harness.expect_impact(812).await;
     drop(images);
+}
+
+/// Over Bluetooth a tracker goes by an address that isn't always its UUID.
+#[tokio::test]
+async fn a_name_given_over_the_cable_is_known_when_the_tracker_comes_back_over_bluetooth() {
+    let address = odyssey_protocol::control::ble_address(UUID);
+    assert_ne!(address, UUID);
+    let usb = FakeLink::new();
+    let harness = start_handler_with_links(device(true), None, Some(usb.device.clone()), None);
+    harness
+        .ask(|reply| DeviceTaskMessage::SetDeviceName {
+            name: "Left".to_owned(),
+            reply,
+        })
+        .await
+        .expect("the tracker takes the name");
+    // Older firmware advertises with the UUID.
+    for address in [address, UUID] {
+        assert_eq!(
+            harness.context.remembered_name(address).await,
+            Device::name_bytes("Left")
+        );
+    }
 }
 
 /// Writing flash is slow, whichever link the request takes.

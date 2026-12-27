@@ -8,6 +8,7 @@ use std::time::Duration;
 use odyssey_hub_common::config::SHARED_EXPOSURE_REFUSED;
 use odyssey_hub_common::device::{Device, EventsTransport};
 use odyssey_hub_common::events::DeviceEventKind;
+use odyssey_protocol::control::ble_address;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::pag7665::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER, GAIN_REGISTER,
@@ -556,16 +557,17 @@ impl DeviceHandler {
         let result = self.write_device_name(&name).await;
         info!("SetDeviceName result for {uuid:02x?}: {result:?}");
         if result.is_ok() {
-            let bond_address = self
-                .hub_device
-                .as_ref()
-                .map_or(uuid, |(_, address)| *address);
+            // Without a dongle to tell, firmware can advertise with either of the two.
+            let addresses = match &self.hub_device {
+                Some((_, address)) => vec![*address],
+                None => vec![uuid, ble_address(uuid)],
+            };
             self.device.name = Device::name_bytes(&name);
             self.context
                 .bond_names
                 .lock()
                 .await
-                .insert(bond_address, name.clone());
+                .extend(addresses.into_iter().map(|address| (address, name.clone())));
             if let Some((hub, address)) = &self.hub_device {
                 let bond_name = odyssey_protocol::DeviceName::from_str_lossy(&name);
                 if let Err(e) = hub.update_bond_name(*address, bond_name).await {
