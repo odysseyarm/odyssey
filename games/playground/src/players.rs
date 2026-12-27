@@ -9,6 +9,7 @@ use bevy::winit::WINIT_WINDOWS;
 use odyssey_hub_common::ScreenInfo;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport};
 use odyssey_hub_common::events::{Pose, TrackingEvent};
+use odyssey_protocol::ProductId;
 
 use crate::game::Screen;
 use crate::hub::{Link, SCREENS, Update as HubUpdate, Uuid};
@@ -109,13 +110,11 @@ fn target(
     }
 }
 
-/// The trackers' product ids: ATS VM, legacy ATS Lite and ATS Lite.
-const TRACKERS: [u16; 3] = [0x520F, 0x5210, 0x5211];
-
 /// Whether Odyssey Desktop lists the device as a tracker. Marker boards on USB and trackers that
 /// wait for new firmware are on its list too.
 fn is_tracker(device: &Device) -> bool {
-    TRACKERS.contains(&device.product_id) && device.dfu != DfuMode::Bootloader
+    ProductId::from_u16(device.product_id).is_some_and(ProductId::is_tracker)
+        && device.dfu != DfuMode::Bootloader
 }
 
 /// Aims are fractions of the window from its top-left corner, and may be outside it.

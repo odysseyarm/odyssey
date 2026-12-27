@@ -4681,6 +4681,7 @@ dependencies = [
  "odyssey-hub-client",
  "odyssey-hub-common",
  "odyssey-hub-server-interface",
+ "odyssey-protocol",
  "serde",
  "serde_json",
  "tokio",
