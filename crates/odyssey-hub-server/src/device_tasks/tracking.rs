@@ -73,6 +73,9 @@ const MAX_MOTION_US: u32 = 15_000;
 /// Without motion for this long, the attitude is too uncertain to coast on.
 const MAX_COAST_US: u32 = 100_000;
 
+/// How long ago the pose of a zero can be: the longest shot delay, and the way to an app and back.
+const MAX_ZERO_AGE_US: u32 = 1_500_000;
+
 const STANDARD_GRAVITY: f32 = 9.806_65;
 
 /// How far from [`STANDARD_GRAVITY`] the accelerometer can be while it shows the tilt. More than
@@ -199,7 +202,8 @@ pub(super) struct DeviceTracker {
     corrected_screen: Option<u8>,
     aim_frames: watch::Sender<AimView>,
     /// The latest matched near-field frame, kept so a zero can record what the camera saw.
-    last_frame: Option<SeenFrame>,
+    /// The frames that gave a pose, for a zero that is taken from one of them. The newest is last.
+    seen_frames: VecDeque<SeenFrame>,
     zero_anchor: Option<ZeroAnchor>,
     /// Zero rotation recomputed after a refinement, written to the offsets on the next raycast.
     pending_zero: Option<UnitQuaternion<f32>>,
@@ -266,6 +270,8 @@ mod manual_tests;
 /// One near-field frame as reported, with the filter's match and the gravity direction.
 #[derive(Debug, Clone)]
 struct SeenFrame {
+    timestamp: u32,
+    screen_id: u8,
     near_points: Vec<Point2<f32>>,
     matched: [Option<usize>; MARKERS],
     gravity: UnitVector3<f32>,
@@ -412,7 +418,7 @@ impl DeviceTracker {
             screen_scope: ScreenScope::Automatic,
             corrected_screen: None,
             aim_frames: watch::Sender::new(AimView::default()),
-            last_frame: None,
+            seen_frames: VecDeque::new(),
             zero_anchor: None,
             pending_zero: None,
             unmatched: UnmatchedFrames::default(),
@@ -424,30 +430,47 @@ impl DeviceTracker {
         self.hints.set_sink(sink);
     }
 
-    /// Remembers the frame behind a zero just taken at `target` with `translation`.
-    pub(super) fn record_zero(&mut self, translation: Translation3<f32>, target: Point2<f32>) {
+    /// Remembers the frame behind a zero just taken at `target` with `translation`, from the pose
+    /// in `event` or else from the current one.
+    pub(super) fn record_zero(
+        &mut self,
+        translation: Translation3<f32>,
+        target: Point2<f32>,
+        event: Option<&TrackingEvent>,
+    ) {
         self.pending_zero = None;
-        self.zero_anchor = self.anchor_zero(translation, target);
+        self.zero_anchor = self.anchor_zero(translation, target, event);
     }
 
     fn anchor_zero(
         &self,
         translation: Translation3<f32>,
         target: Point2<f32>,
+        event: Option<&TrackingEvent>,
     ) -> Option<ZeroAnchor> {
-        let filter = self.timeline.now();
-        let screen_id = filter.screen_id;
-        let frame = self.last_frame.clone()?;
+        let (screen_id, pose, frame) = if let Some(event) = event {
+            // The tracker has moved since, for one from the recoil of the shot that zeroed it.
+            let frame = self.seen_frames.iter().rev().find(|frame| {
+                event.timestamp.wrapping_sub(frame.timestamp) <= MAX_COAST_US
+                    && u32::from(frame.screen_id) == event.screen_id
+            })?;
+            (frame.screen_id, tracker_pose(event), frame)
+        } else {
+            let filter = self.timeline.now();
+            let pose = Isometry3::from_parts(
+                filter.filter.position.coords.into(),
+                filter.filter.orientation,
+            );
+            (filter.screen_id, pose, self.seen_frames.back()?)
+        };
+        let frame = frame.clone();
         let camera = self.cameras.near_field.clone();
         let screen = self.screen_in_use(screen_id)?.clone();
         Some(ZeroAnchor {
             screen_id,
             solved: frame.solve(&camera, &screen)?,
             frame,
-            pose: Isometry3::from_parts(
-                filter.filter.position.coords.into(),
-                filter.filter.orientation,
-            ),
+            pose,
             translation,
             target,
             camera,
@@ -526,7 +549,7 @@ impl DeviceTracker {
     }
 
     fn reset_tracking(&mut self) {
-        self.last_frame = None;
+        self.seen_frames.clear();
         self.timeline.reset();
         self.refinement = NearFieldRefinement::default();
     }
@@ -549,7 +572,7 @@ impl DeviceTracker {
 
     pub(super) fn confirms_screen(&self, screen_id: u8, screens: &ScreenCalibrationList) -> bool {
         let Some((calibration, frame)) =
-            ats_helpers::get_screen_calibration(screens, screen_id).zip(self.last_frame.as_ref())
+            ats_helpers::get_screen_calibration(screens, screen_id).zip(self.seen_frames.back())
         else {
             return false;
         };
@@ -938,7 +961,11 @@ impl DeviceTracker {
         if observed && matched.iter().all(Option::is_some) {
             self.corrected_screen = Some(screen_id);
         }
-        self.last_frame = Some(SeenFrame {
+        self.seen_frames
+            .retain(|frame| timestamp.wrapping_sub(frame.timestamp) <= MAX_ZERO_AGE_US);
+        self.seen_frames.push_back(SeenFrame {
+            timestamp,
+            screen_id,
             near_points: near_points.to_vec(),
             matched,
             gravity,
@@ -1401,9 +1428,18 @@ fn sight_pose(
     )
 }
 
-/// Zero offset quaternion from a client-side `TrackingEvent`. Its pose has been through
-/// `transform_pose_for_client`, so the flip is undone to recover the raw orientation and
-/// position before the offset is computed.
+/// The filter's pose behind a client-side `TrackingEvent`. The event's pose has been through
+/// `transform_pose_for_client`, so the flip is undone.
+fn tracker_pose(event: &TrackingEvent) -> Isometry3<f32> {
+    let flip = client_axis_flip();
+    let rotation = Rotation3::from_matrix_unchecked(flip * event.pose.rotation * flip);
+    Isometry3::from_parts(
+        (flip * event.pose.translation).into(),
+        UnitQuaternion::from_rotation_matrix(&rotation),
+    )
+}
+
+/// Zero offset quaternion from a client-side `TrackingEvent`.
 pub(super) fn calculate_zero_offset_from_tracking_event(
     zero_translation: Translation3<f32>,
     zero_target_in_screen_space: Point2<f32>,
@@ -1414,19 +1450,9 @@ pub(super) fn calculate_zero_offset_from_tracking_event(
     if screen_id > odyssey_common::MAX_SCREEN_ID {
         return None;
     }
-
-    let flip = client_axis_flip();
-    let raw_rotation = flip * te.pose.rotation * flip;
-    let raw_translation = flip * te.pose.translation;
-
-    let orientation = Rotation3::from_matrix_unchecked(raw_rotation);
-    let orientation = UnitQuaternion::from_rotation_matrix(&orientation);
-    let position: Vector3<f32> =
-        Vector3::new(raw_translation.x, raw_translation.y, raw_translation.z);
-
     let screen_calibration = ats_helpers::get_screen_calibration(screen_calibrations, screen_id)?;
     zero_rotation_for_pose(
-        &Isometry3::from_parts(position.into(), orientation),
+        &tracker_pose(te),
         screen_calibration,
         zero_translation,
         zero_target_in_screen_space,
@@ -1887,7 +1913,7 @@ mod tests {
                 tracker.timeline.now(),
             )
             .expect("zero");
-            tracker.record_zero(Translation3::identity(), self.target);
+            tracker.record_zero(Translation3::identity(), self.target, None);
             (tracker, zero)
         }
 
@@ -1984,6 +2010,47 @@ mod tests {
             kept < 1e-3,
             "zero misses by {kept} once the marker is saved"
         );
+    }
+
+    /// The tracker has moved by the time a zero from a shot arrives, for one from the recoil.
+    #[test]
+    fn a_zero_from_a_shot_follows_a_refinement_from_the_pose_of_the_shot() {
+        let screen = MovedMarker4::new();
+        let (mut tracker, _) = screen.zeroed();
+        screen.refine(&mut tracker, 0.0);
+        let expected = tracker.pending_zero.take().expect("zero recomputed");
+
+        let follow = |age_us: u32| {
+            let mut tracker = lite1_tracker();
+            screen.settle(&mut tracker, &screen.stored);
+            let filter = tracker.timeline.now();
+            let pose = transform_pose_for_client(
+                *filter.filter.orientation.to_rotation_matrix().matrix(),
+                filter.filter.position.coords,
+            );
+            let event = TrackingEvent {
+                timestamp: 0_u32.wrapping_sub(age_us),
+                aimpoint: Vector2::zeros(),
+                pose,
+                aim_pose: pose,
+                distance: 2.5,
+                screen_id: u32::from(filter.screen_id),
+            };
+            let kicked: Vec<_> = screen
+                .seen
+                .iter()
+                .map(|point| point + Vector2::new(300.0, 200.0))
+                .collect();
+            tracker.timeline.reset();
+            let list = tracker.calibrations_for_frame(Arc::clone(&screen.stored));
+            tracker.observe_with(50_000, &kicked, &[], MarkersReport::UNITS_PER_PX, &list);
+            tracker.record_zero(Translation3::identity(), screen.target, Some(&event));
+            screen.refine(&mut tracker, 0.0);
+            tracker.pending_zero.take()
+        };
+        let off = follow(0).expect("zero recomputed").angle_to(&expected);
+        assert!(off < 1e-3, "{off} rad");
+        assert_eq!(follow(200_000), None, "no frame shows that pose");
     }
 
     /// Each of these goes on with the stored pattern, where the zero as it was taken is right.

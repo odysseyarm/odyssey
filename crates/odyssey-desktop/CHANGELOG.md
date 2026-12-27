@@ -136,6 +136,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker on a cable reconnects by itself when its USB connection fails. Before, it stayed listed but stopped aiming until you plugged it in again or restarted Odyssey.
 - A tracker or marker control board on USB that doesn't respond no longer keeps other trackers from showing up, and unplugged trackers leave the list right away.
 - Saving the zero of one tracker no longer changes the saved zeros of your other trackers. Before, it also saved zeros you had only tried, and deleted the saved zero of a tracker whose zero you had removed.
+- A zero taken from a shot stays right when Odyssey corrects a marker or the camera afterwards. Before, that correction started from where the tracker pointed after the recoil, so the aim could move.
 - Saved zeros and shot delays are no longer lost when Odyssey or the computer stops while saving. If the file with them is damaged, saving now fails instead of replacing it.
 - A shot magazine or MantisX stays connected when a dongle needs more than one try to connect to it. Before, the failed try ended the good connection, again and again.
 - A shot magazine or MantisX that you switch off no longer stays shown as **Connected** when it uses this computer's Bluetooth, and it connects again when you switch it on. Before, its shots didn't count until you restarted Odyssey.

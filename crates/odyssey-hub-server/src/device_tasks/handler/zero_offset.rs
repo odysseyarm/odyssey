@@ -195,7 +195,8 @@ impl DeviceHandler {
             .lock()
             .await
             .insert(uuid, offset);
-        self.tracker.record_zero(translation, target);
+        self.tracker
+            .record_zero(translation, target, tracking_event.as_ref());
         self.replaced_zero = None;
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
