@@ -132,8 +132,8 @@ pub async fn run<C>(
                 continue;
             }
             match select3(
-                gatt_events_task(&server, &conn),
-                custom_task(&server, &conn, &stack),
+                gatt_events_task(&conn),
+                custom_task(&conn, &stack),
                 DISCONNECT_REQUEST.wait(),
             )
             .await
@@ -157,10 +157,7 @@ pub async fn run<C>(
             }
             // custom_task may have been cancelled by either of the other futures. Cleanup belongs
             // to this connection owner, not to the tail of a cancellable child future.
-            crate::ble::l2cap_bridge::channels().drain();
-            CONNECTED_PEER.lock(|peer| peer.set(None));
-            crate::pmic_leds::set_ble_connected(false);
-            crate::power_state::update_led_for_ble_state().await;
+            session_ended().await;
         }
     })
     .await;
@@ -230,10 +227,7 @@ async fn ble_task<C: Controller, P: PacketPool>(mut runner: Runner<'_, C, P>) {
     }
 }
 
-async fn gatt_events_task(
-    _server: &Server<'_>,
-    conn: &GattConnection<'_, '_, DefaultPacketPool>,
-) -> Result<(), Error> {
+async fn gatt_events_task(conn: &GattConnection<'_, '_, DefaultPacketPool>) -> Result<(), Error> {
     defmt::info!("[gatt_events_task] started");
     let reason = loop {
         match conn.next().await {
@@ -472,7 +466,6 @@ async fn accept_l2cap<'a, C: Controller, P: PacketPool>(
 }
 
 async fn custom_task<'a, C, P: PacketPool>(
-    _server: &Server<'_>,
     conn: &GattConnection<'_, '_, P>,
     stack: &'a Stack<'_, C, P>,
 ) where
@@ -541,7 +534,7 @@ async fn custom_task<'a, C, P: PacketPool>(
         defmt::warn!("[custom_task] Rejecting unencrypted or unknown L2CAP peer");
         return;
     }
-    CONNECTED_PEER.lock(|connected| connected.set(Some(peer)));
+    session_started(peer).await;
 
     // Each side asks for its own direction. Without it, a link carries 27 bytes a packet.
     if let Err(e) = conn
@@ -558,7 +551,6 @@ async fn custom_task<'a, C, P: PacketPool>(
     // The pumps run whatever transport carries reports. While USB does, object mode queues only
     // replies to requests that came over BLE, and the link otherwise idles until USB goes away.
     let l2cap_channels = crate::ble::l2cap_bridge::channels();
-    l2cap_channels.drain();
 
     defmt::info!("[custom_task] L2CAP bridge ready, splitting channels");
 
@@ -568,10 +560,6 @@ async fn custom_task<'a, C, P: PacketPool>(
     defmt::info!(
         "[custom_task] Spawning 4 independent tasks: control_tx, control_rx, data_tx, data_rx"
     );
-
-    crate::pmic_leds::set_ble_connected(true);
-    crate::power_state::update_led_for_ble_state().await;
-    defmt::info!("[custom_task] BLE connected - LED state updated");
 
     use embassy_futures::select::{Either4, select4};
     match select4(
@@ -766,9 +754,25 @@ static PAIRING_COMPLETE_SIGNAL: Signal<CriticalSectionRawMutex, Result<[u8; 6], 
 /// the host to pair only when the unit is actually connectable as a new peer.
 static PAIRING_ADVERTISING: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Identity of the bonded host whose L2CAP session is open.
+/// Identity of the bonded host whose L2CAP session is open. Only [`session_started`] and
+/// [`session_ended`] change it.
 static CONNECTED_PEER: BlockingMutex<BmRaw, core::cell::Cell<Option<Identity>>> =
     BlockingMutex::new(core::cell::Cell::new(None));
+
+/// Opens the L2CAP session of `peer`. From here on the queues belong to it, so they are emptied
+/// before it counts as connected and not again until it ends.
+async fn session_started(peer: Identity) {
+    super::l2cap_bridge::channels().drain();
+    CONNECTED_PEER.lock(|connected| connected.set(Some(peer)));
+    crate::power_state::update_led_for_ble_state().await;
+}
+
+/// Undoes [`session_started`]. Also called for a connection that never got a session.
+async fn session_ended() {
+    super::l2cap_bridge::channels().drain();
+    CONNECTED_PEER.lock(|connected| connected.set(None));
+    crate::power_state::update_led_for_ble_state().await;
+}
 
 static CURRENT_NAME: BlockingMutex<BmRaw, RefCell<heapless::String<32>>> =
     BlockingMutex::new(RefCell::new(heapless::String::new()));
@@ -872,4 +876,43 @@ pub fn is_connected_peer(bd_addr: [u8; 6]) -> bool {
         peer.get()
             .is_some_and(|identity| identity.addr.addr.raw() == bd_addr.as_slice())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use embassy_futures::block_on;
+    use odyssey_protocol::v1::{Error, UnitMsg};
+
+    use super::*;
+    use crate::ble::l2cap_bridge::{channels, session_generation};
+
+    #[test]
+    fn a_session_keeps_what_is_queued_from_its_start_to_its_end() {
+        let answer = |id| UnitMsg::Response {
+            id,
+            key: odyssey_protocol::v1::rpc::ERROR_KEY,
+            result: Err(Error::Busy),
+        };
+        let queue = channels();
+        let before = session_generation();
+        assert!(queue.try_send(answer(1)).is_ok());
+
+        block_on(session_started(Address::random([1, 2, 3, 4, 5, 6]).into()));
+        assert!(is_connected());
+        assert_ne!(session_generation(), before);
+        assert!(queue.control_tx.is_empty());
+
+        assert!(queue.try_send(answer(2)).is_ok());
+        assert!(matches!(
+            queue.control_tx.try_receive(),
+            Ok(UnitMsg::Response { id: 2, .. })
+        ));
+
+        let during = session_generation();
+        assert!(queue.try_send(answer(3)).is_ok());
+        block_on(session_ended());
+        assert!(!is_connected());
+        assert_ne!(session_generation(), during);
+        assert!(queue.control_tx.is_empty());
+    }
 }

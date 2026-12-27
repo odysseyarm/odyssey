@@ -22,7 +22,7 @@ pub static CHARGE_COMPLETE: AtomicBool = AtomicBool::new(false);
 pub async fn update_led_for_ble_state() {
     let vbus_present = VBUS_PRESENT.load(Ordering::Relaxed);
     let soc = SOC_PERCENT.load(Ordering::Relaxed) as f32;
-    let ble_connected = crate::pmic_leds::is_ble_connected();
+    let ble_connected = crate::ble::peripheral::is_connected();
 
     let charged = CHARGE_COMPLETE.load(Ordering::Relaxed);
     let led_state =
@@ -248,7 +248,7 @@ pub async fn power_state_task(
 
         defmt::trace!("[fg] soc={} %  vbus={}", soc, vbus_present);
 
-        let ble_connected = crate::pmic_leds::is_ble_connected();
+        let ble_connected = crate::ble::peripheral::is_connected();
         let led_state =
             crate::pmic_leds::LedState::from_battery(vbus_present, charged, soc, ble_connected);
         leds.set_state_seamless(led_state).await;

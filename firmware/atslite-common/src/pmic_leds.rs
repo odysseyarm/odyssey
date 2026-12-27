@@ -12,7 +12,6 @@ use npm1300_rs::NPM1300;
 use npm1300_rs::leds::LedMode;
 
 static CMD_CH: Channel<CriticalSectionRawMutex, LedCmd, 4> = Channel::new();
-static BLE_CONNECTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Copy, Clone, Debug)]
 pub enum LedIdx {
@@ -188,14 +187,6 @@ pub async fn set_state_global(s: LedState) {
 /// Like [`set_state_global`], but keeps the current blink phase instead of restarting it.
 pub async fn set_state_seamless_global(s: LedState) {
     let _ = CMD_CH.send(LedCmd::SetSeamless(s)).await;
-}
-
-pub fn set_ble_connected(connected: bool) {
-    BLE_CONNECTED.store(connected, Ordering::Relaxed);
-}
-
-pub fn is_ble_connected() -> bool {
-    BLE_CONNECTED.load(Ordering::Relaxed)
 }
 
 fn frame_durations(state: LedState) -> (Duration, Duration) {
