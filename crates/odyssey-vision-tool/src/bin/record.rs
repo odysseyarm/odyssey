@@ -13,17 +13,12 @@ use std::time::UNIX_EPOCH;
 
 use clap::Parser;
 use eros::{Context as _, Result};
-use nusb::DeviceInfo;
 use odyssey_playback::encode_recording;
-use odyssey_protocol::v1::{TransportMode, UnitMsg};
+use odyssey_protocol::v1::UnitMsg;
 use odyssey_usb::device::{MarkerReport, MotionReport, Report, StreamKind, VmDevice};
+use odyssey_vision_tool::usb_trackers;
 use tokio::sync::mpsc::{self, Sender};
 use tokio_stream::StreamExt as _;
-
-/// Nordic Semiconductor's USB vendor id.
-const NORDIC_VENDOR_ID: u16 = 0x1915;
-/// Product ids of the devices that can be recorded.
-const RECORDABLE_PRODUCT_IDS: [u16; 3] = [0x520F, 0x5210, 0x5211];
 
 /// Capacity of the channel carrying "Enter was pressed" events.
 const STDIN_EVENT_CAPACITY: usize = 50;
@@ -33,34 +28,6 @@ const STDIN_EVENT_CAPACITY: usize = 50;
 struct Args {
     /// Output recording file.
     output: PathBuf,
-}
-
-async fn get_devices() -> Result<Vec<DeviceInfo>> {
-    let devices = nusb::list_devices()
-        .await
-        .context("failed to list USB devices")?;
-
-    let mut filtered = Vec::new();
-    for info in devices.into_iter().filter(|info| {
-        info.vendor_id() == NORDIC_VENDOR_ID && RECORDABLE_PRODUCT_IDS.contains(&info.product_id())
-    }) {
-        match VmDevice::probe_transport_mode(&info).await {
-            Ok(TransportMode::Usb) => filtered.push(info),
-            Ok(mode) => eprintln!(
-                "Skipping {:04x}:{:04x} - transport mode {:?}",
-                info.vendor_id(),
-                info.product_id(),
-                mode
-            ),
-            Err(e) => eprintln!(
-                "Skipping {:04x}:{:04x} - failed to probe mode: {e}",
-                info.vendor_id(),
-                info.product_id()
-            ),
-        }
-    }
-
-    Ok(filtered)
 }
 
 /// Sends one event per line read from stdin. Runs on its own thread because
@@ -134,7 +101,7 @@ fn save(output: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 async fn run(output_path: &std::path::Path) -> Result<()> {
-    let devices = get_devices().await?;
+    let devices = usb_trackers(|skipped| eprintln!("Skipping {skipped}")).await?;
     if devices.len() > 1 {
         eprintln!("Multiple devices found, using first one");
     }

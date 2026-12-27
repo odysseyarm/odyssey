@@ -15,7 +15,7 @@ use nusb::{DeviceId, DeviceInfo};
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
 use odyssey_protocol::wire::CameraCalibrationParams;
-use odyssey_protocol::{AccelConfig, GyroConfig, Port, defaults};
+use odyssey_protocol::{AccelConfig, GyroConfig, Port, USB_VENDOR_ID, defaults};
 use odyssey_usb::device::{
     GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
 };
@@ -35,8 +35,6 @@ const FIELD_WIDTH: f32 = 220.0;
 /// How long a button keeps showing "Applied!" / "Saved!".
 const FLASH_DURATION: Duration = Duration::from_secs(3);
 const SUCCESS_COLOR: egui::Color32 = egui::Color32::from_rgb(0x6c, 0xc0, 0x7a);
-/// USB vendor ID of every Odyssey device.
-const VENDOR_ID: u16 = 0x1915;
 
 /// The configuration window: a device picker, one tab per settings group, and
 /// the actions that write the settings to the device.
@@ -1623,7 +1621,7 @@ async fn scan_devices(
 ) -> Result<ScannedDevices> {
     let usb_devices: Vec<DeviceInfo> = nusb::list_devices()
         .await?
-        .filter(|info| info.vendor_id() == VENDOR_ID)
+        .filter(|info| info.vendor_id() == USB_VENDOR_ID)
         .collect();
 
     // Muxes are collected separately. Direct vision modules are probed for
@@ -1632,32 +1630,34 @@ async fn scan_devices(
     let mut hub_devices: Vec<DeviceInfo> = Vec::new();
 
     for info in usb_devices {
-        match info.product_id() {
+        match ProductId::from_u16(info.product_id()) {
             // Its interface is already claimed, so a probe would fail and drop it from the list.
-            0x520F..=0x5211 if open_unit == Some(info.id()) => {
+            Some(product) if product.is_tracker() && open_unit == Some(info.id()) => {
                 vm_connections.push(VmConnectionInfo::DirectUsb(info));
             }
-            0x520F..=0x5211 => match VmDevice::probe_transport_mode(&info).await {
-                Ok(TransportMode::Usb) => {
-                    vm_connections.push(VmConnectionInfo::DirectUsb(info));
+            Some(product) if product.is_tracker() => {
+                match VmDevice::probe_transport_mode(&info).await {
+                    Ok(TransportMode::Usb) => {
+                        vm_connections.push(VmConnectionInfo::DirectUsb(info));
+                    }
+                    Ok(mode) => {
+                        tracing::debug!(
+                            "Skipping {:04x}:{:04x} - transport mode {:?}",
+                            info.vendor_id(),
+                            info.product_id(),
+                            mode
+                        );
+                    }
+                    Err(e) => {
+                        tracing::debug!(
+                            "Skipping {:04x}:{:04x} - failed to probe mode: {e}",
+                            info.vendor_id(),
+                            info.product_id()
+                        );
+                    }
                 }
-                Ok(mode) => {
-                    tracing::debug!(
-                        "Skipping {:04x}:{:04x} - transport mode {:?}",
-                        info.vendor_id(),
-                        info.product_id(),
-                        mode
-                    );
-                }
-                Err(e) => {
-                    tracing::debug!(
-                        "Skipping {:04x}:{:04x} - failed to probe mode: {e}",
-                        info.vendor_id(),
-                        info.product_id()
-                    );
-                }
-            },
-            0x5212 => hub_devices.push(info),
+            }
+            Some(ProductId::Mux) => hub_devices.push(info),
             _ => {}
         }
     }

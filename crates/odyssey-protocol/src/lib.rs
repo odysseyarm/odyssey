@@ -69,7 +69,7 @@ pub use firmware_version::{FIRMWARE_VERSION_LEN, FirmwareVersion, ParseFirmwareV
 pub use imu_batch::{ImuBatch, ImuBatcher, ImuSample};
 pub use list::List;
 pub use motion_clock::MotionClock;
-pub use product_id::ProductId;
+pub use product_id::{ProductId, USB_VENDOR_ID};
 pub use register::{Port, ReadRegisterResponse, Register, WriteRegister};
 pub use reports::{
     BatteryReport, ImpactReport, ImuReport, MarkersReport, SparseMarkersError, SparseMarkersReport,
