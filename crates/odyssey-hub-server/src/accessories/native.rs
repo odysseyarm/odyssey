@@ -428,22 +428,59 @@ pub(super) async fn pair(peripheral: &Peripheral) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// What Windows knows about its pairing with `peripheral`.
 #[cfg(target_os = "windows")]
-pub(super) async fn pair(peripheral: &Peripheral) -> Result<(), String> {
-    use windows::Devices::Bluetooth::BluetoothLEDevice;
-    use windows::Devices::Enumeration::{DevicePairingProtectionLevel, DevicePairingResultStatus};
+async fn windows_pairing(
+    peripheral: &Peripheral,
+) -> Result<windows::Devices::Enumeration::DeviceInformationPairing, String> {
     let mut address = 0u64;
     for byte in peripheral.address().into_inner() {
         address = (address << 8) | u64::from(byte);
     }
-    let device = BluetoothLEDevice::FromBluetoothAddressAsync(address)
+    let device = windows::Devices::Bluetooth::BluetoothLEDevice::FromBluetoothAddressAsync(address)
         .map_err(|e| e.to_string())?
         .await
         .map_err(|e| e.to_string())?;
-    let pairing = device
+    device
         .DeviceInformation()
         .and_then(|info| info.Pairing())
+        .map_err(|e| e.to_string())
+}
+
+/// Removes Windows' bond with the marker, if it has one.
+///
+/// A board keeps one bond, so another computer or its button can have replaced this one. Windows
+/// goes on using its key then and never pairs again on its own. Enrolling therefore starts from a
+/// device without a bond.
+#[cfg(target_os = "windows")]
+pub(super) async fn forget_bond(peripheral: &Peripheral) -> Result<(), String> {
+    use windows::Devices::Enumeration::DeviceUnpairingResultStatus;
+
+    let pairing = windows_pairing(peripheral).await?;
+    if !pairing.IsPaired().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let status = pairing
+        .UnpairAsync()
+        .map_err(|e| e.to_string())?
+        .await
+        .and_then(|result| result.Status())
         .map_err(|e| e.to_string())?;
+    if status != DeviceUnpairingResultStatus::Unpaired
+        && status != DeviceUnpairingResultStatus::AlreadyUnpaired
+    {
+        return Err(format!(
+            "Windows could not remove its old pairing with the marker: {status:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(super) async fn pair(peripheral: &Peripheral) -> Result<(), String> {
+    use windows::Devices::Enumeration::{DevicePairingProtectionLevel, DevicePairingResultStatus};
+
+    let pairing = windows_pairing(peripheral).await?;
     if !pairing.IsPaired().map_err(|e| e.to_string())? {
         let result = pairing
             .PairWithProtectionLevelAsync(DevicePairingProtectionLevel::Encryption)

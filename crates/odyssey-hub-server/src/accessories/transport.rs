@@ -210,7 +210,7 @@ impl Link {
                 marker_hello,
             } => {
                 *marker_hello = None;
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if enroll && info.ty == AccessoryType::MarkerControlBoard {
                     native::forget_bond(peripheral).await?;
                 }
