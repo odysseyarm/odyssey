@@ -7,19 +7,15 @@ use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, T
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::{Hello, Prop, PropId};
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
-use tokio::sync::mpsc;
 
 use super::{DeviceSnapshot, HubManager, MAX_HUB_CONNECT_ATTEMPTS, ManagedDevice};
 use crate::device_tasks::connection::{
     Connection, Unserved, classify, firmware_identity, schema_gate, unserved_radio_device,
 };
-use crate::device_tasks::context::{DeviceAddress, RunningDevice};
-use crate::device_tasks::handler::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
+use crate::device_tasks::context::DeviceAddress;
+use crate::device_tasks::handler::DeviceConnections;
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
 use crate::device_tasks::transport_selection::TransportSelection;
-
-/// Capacity of a handler's control channel.
-const HANDLER_CHANNEL_CAPACITY: usize = 32;
 
 impl HubManager {
     /// Brings the managed units in line with a snapshot. On a retry (`is_retry`) units that
@@ -130,30 +126,40 @@ impl HubManager {
             availability,
         };
 
-        // A unit already connected over USB gets the BLE events merged into its handler.
-        let commands = if let Some(commands) = self.existing_handler_commands(uuid).await {
-            tracing::info!(
-                "Device {uuid:02x?} found in device_handles, merging by adding BLE mux for events"
-            );
-            let result = commands
-                .send(DeviceTaskMessage::AddEventsDevice {
-                    device: vm_device,
-                    hub: self.hub.clone(),
-                    address,
-                    owner: Arc::clone(&self.events_owner),
-                })
-                .await;
-            tracing::info!("AddEventsDevice message sent for {uuid:02x?}, result: {result:?}");
-            if result.is_err() {
-                return;
-            }
-            commands
-        } else {
-            tracing::info!(
-                "Device {uuid:02x?} not found in device_handles, creating new BLE mux handler"
-            );
-            self.spawn_ble_handler(device, vm_device, address).await
+        // The handler gets the link with AddEventsDevice, whether it was just started or a cable
+        // created it. Starting with the events device races: startup reads config before
+        // streaming and leaves the vm_device stale.
+        let connections = DeviceConnections {
+            control_device: None,
+            events_device: None,
         };
+        let hub_device = Some((self.hub.clone(), address));
+        let commands = match self
+            .device_handles
+            .start(&self.context, device, connections, hub_device)
+            .await
+        {
+            Ok(commands) => {
+                tracing::info!("Started a handler for {uuid:02x?}");
+                commands
+            }
+            Err(running) => {
+                tracing::info!("{uuid:02x?} has a handler, adding BLE mux for events");
+                running.commands
+            }
+        };
+        let result = commands
+            .send(DeviceTaskMessage::AddEventsDevice {
+                device: vm_device,
+                hub: self.hub.clone(),
+                address,
+                owner: Arc::clone(&self.events_owner),
+            })
+            .await;
+        tracing::info!("AddEventsDevice message sent for {uuid:02x?}, result: {result:?}");
+        if result.is_err() {
+            return;
+        }
         // Tracked by BLE address so it gets cleaned up when the hub disconnects.
         self.managed_devices
             .insert(address, ManagedDevice { uuid, commands });
@@ -254,106 +260,6 @@ impl HubManager {
             .cloned()
             .unwrap_or_default();
         Device::name_bytes(&remembered)
-    }
-
-    /// The control channel of the handler already running for `uuid`, after evicting a
-    /// finished one.
-    async fn existing_handler_commands(
-        &self,
-        uuid: DeviceAddress,
-    ) -> Option<mpsc::Sender<DeviceTaskMessage>> {
-        let mut handles = self.device_handles.lock().await;
-        tracing::info!(
-            "BLE mux device {uuid:02x?} discovered (hub path), checking if already connected. device_handles has {} entries",
-            handles.len()
-        );
-
-        // SetTransportMode ends its handler at once, which can leave a finished
-        // entry in device_handles.
-        if handles
-            .get(&uuid)
-            .is_some_and(|device| device.task.is_finished())
-        {
-            tracing::info!("BLE: Device {uuid:02x?} has a finished handler, evicting stale entry");
-            handles.remove(&uuid);
-        }
-        handles.get(&uuid).map(|device| device.commands.clone())
-    }
-
-    /// Creates a handler for a unit that is only reachable over Bluetooth.
-    async fn spawn_ble_handler(
-        &self,
-        device: Device,
-        vm_device: VmDevice,
-        address: DeviceAddress,
-    ) -> mpsc::Sender<DeviceTaskMessage> {
-        let uuid = device.uuid;
-        let mut handles = self.device_handles.lock().await;
-        if let Some(existing) = handles
-            .get(&uuid)
-            .filter(|device| !device.task.is_finished())
-        {
-            let commands = existing.commands.clone();
-            drop(handles);
-            let _ = commands
-                .send(DeviceTaskMessage::AddEventsDevice {
-                    device: vm_device,
-                    hub: self.hub.clone(),
-                    address,
-                    owner: Arc::clone(&self.events_owner),
-                })
-                .await;
-            return commands;
-        }
-        let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
-        let cable_in_use = Arc::default();
-
-        // Start with no events device and queue AddEventsDevice right after, so BLE-only
-        // units take the same handler path as a USB unit that gains BLE. Starting with the
-        // events device races: startup reads config before streaming and leaves the
-        // vm_device stale.
-        let task = DeviceHandler::spawn(DeviceHandlerInit {
-            connections: DeviceConnections {
-                control_device: None,
-                events_device: None,
-            },
-            device: device.clone(),
-            control_rx,
-            context: self.context.clone(),
-            hub_device: Some((self.hub.clone(), address)),
-            self_tx: commands.downgrade(),
-            cable_in_use: Arc::clone(&cable_in_use),
-        });
-        handles.insert(
-            uuid,
-            RunningDevice {
-                commands: commands.clone(),
-                task,
-                cable_in_use,
-            },
-        );
-        // The name is already set in `device`.
-        self.context
-            .send_message(Message::Connect(
-                device,
-                DeviceChannels {
-                    commands: Some(commands.clone()),
-                },
-            ))
-            .await;
-        drop(handles);
-
-        // The handler starts the streams from AddEventsDevice (start_sensor_streams before
-        // read_all_config), as on the USB-first path.
-        let _ = commands
-            .send(DeviceTaskMessage::AddEventsDevice {
-                device: vm_device,
-                hub: self.hub.clone(),
-                address,
-                owner: Arc::clone(&self.events_owner),
-            })
-            .await;
-        commands
     }
 
     /// Releases the units this hub managed that are gone from the snapshot.

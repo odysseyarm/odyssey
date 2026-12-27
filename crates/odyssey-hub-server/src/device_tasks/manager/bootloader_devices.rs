@@ -27,7 +27,7 @@ impl UsbDeviceManager {
         // A running handler has this USB device's interface claimed, so the connect
         // failure is expected and the unit is not in its bootloader.
         if let Some(existing_uuid) = self.direct_usb_id_to_uuid.get(direct_usb_id)
-            && self.device_handles.lock().await.contains_key(existing_uuid)
+            && self.device_handles.running(*existing_uuid).is_some()
         {
             return;
         }
@@ -92,7 +92,7 @@ impl UsbDeviceManager {
             return;
         };
 
-        let already_tracked = self.device_handles.lock().await.contains_key(&uuid)
+        let already_tracked = self.device_handles.running(uuid).is_some()
             || self.dfu_devices.values().any(|known| known.uuid == uuid);
         if already_tracked {
             return;

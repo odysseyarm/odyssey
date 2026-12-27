@@ -16,7 +16,6 @@ mod system_bluetooth;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _};
@@ -32,7 +31,8 @@ use tracing::{debug, error, info, trace, warn};
 
 use self::direct_usb::Probed;
 use self::probes::Probes;
-use super::context::{DeviceAddress, DeviceHandles, DeviceTaskContext, SavedSettings};
+use super::context::{DeviceAddress, DeviceTaskContext, SavedSettings};
+use super::device_handles::DeviceHandles;
 use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
 use super::messages::{DongleState, Message};
 
@@ -178,7 +178,7 @@ impl UsbDeviceManager {
             #[cfg(target_os = "linux")]
             system_bluetooth: system_bluetooth::SystemBluetooth::spawn(
                 context.clone(),
-                Arc::clone(&device_handles),
+                device_handles.clone(),
             ),
             context,
             device_handles,
@@ -286,7 +286,7 @@ impl UsbDeviceManager {
     async fn scan(&mut self, devices: &[nusb::DeviceInfo]) {
         self.log_scan(devices);
         self.stop_hub_managers_of_removed_hubs(devices);
-        self.forget_finished_handlers().await;
+        self.device_handles.forget_finished();
         self.probes.retain(&devices.iter().map(usb_id).collect());
 
         let mut present = PresentUsbDevices::default();
@@ -321,9 +321,7 @@ impl UsbDeviceManager {
             if product_id == ProductId::Mux {
                 self.on_hub_device(dev_info);
             } else {
-                found_new |= self
-                    .on_direct_usb_device(dev_info, product_id, &mut present)
-                    .await;
+                found_new |= self.on_direct_usb_device(dev_info, product_id, &mut present);
             }
         }
 
@@ -368,24 +366,6 @@ impl UsbDeviceManager {
         }
     }
 
-    /// Forgets handlers whose task has finished, so a stale entry does not block a unit that
-    /// reconnects (e.g. after DFU). Runs before each check for new connections.
-    async fn forget_finished_handlers(&self) {
-        let mut handles = self.device_handles.lock().await;
-        let finished: Vec<DeviceAddress> = handles
-            .iter()
-            .filter(|(_, device)| device.task.is_finished())
-            .map(|(uuid, _)| *uuid)
-            .collect();
-        for uuid in finished {
-            info!("Device {:02x?} task finished, cleaning up", uuid);
-            if let Some(device) = handles.remove(&uuid) {
-                device.task.abort();
-                info!("Removed finished device handler for {:02x?}", uuid);
-            }
-        }
-    }
-
     /// Starts a task for a dongle unless one is already running for it.
     ///
     /// The task also opens the connection. A dongle that never answers, or whose connection
@@ -413,7 +393,7 @@ impl UsbDeviceManager {
             MuxDevice::connect_usb(dev_info.clone()),
             dev_info.serial_number().unwrap_or("unknown").to_owned(),
             self.context.clone(),
-            Arc::clone(&self.device_handles),
+            self.device_handles.clone(),
             shutdown_rx,
         ));
         self.hubs.push(RunningHub {
@@ -471,7 +451,7 @@ impl UsbDeviceManager {
                         hub,
                         serial: format!("SIM-{}", odyssey_sim::uuid_text::format(&dongle.uuid)),
                         context: self.context.clone(),
-                        device_handles: Arc::clone(&self.device_handles),
+                        device_handles: self.device_handles.clone(),
                         shutdown: shutdown_rx,
                     }));
                     simulated
@@ -492,12 +472,7 @@ impl UsbDeviceManager {
             }
             present.direct_usb_ids.insert(id.clone());
             let connected = match self.direct_usb_id_to_uuid.get(&id) {
-                Some(uuid) => self
-                    .device_handles
-                    .lock()
-                    .await
-                    .get(uuid)
-                    .is_some_and(|device| !device.task.is_finished()),
+                Some(uuid) => self.device_handles.running(*uuid).is_some(),
                 None => false,
             };
             if !connected {
@@ -865,7 +840,7 @@ mod tests {
                 simulator.connect_dongle(DONGLE_UUID),
                 "serial".to_owned(),
                 context(message_channel),
-                Arc::default(),
+                DeviceHandles::default(),
                 shutdown_rx,
             )
             .await;
@@ -892,7 +867,7 @@ mod tests {
             std::future::pending(),
             "serial".to_owned(),
             context(message_channel),
-            Arc::default(),
+            DeviceHandles::default(),
             shutdown_rx,
         ));
         sleep(SLOW_CONNECT * 2).await;
@@ -954,7 +929,7 @@ mod tests {
                 info,
                 broadcast::channel(16).0,
                 crate::device_list::DeviceList::default(),
-                Arc::default(),
+                std::sync::Arc::default(),
                 demand.subscribe(),
                 dongles,
                 radios.clone(),

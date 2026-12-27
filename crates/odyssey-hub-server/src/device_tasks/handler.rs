@@ -72,7 +72,7 @@ pub(super) struct DeviceHandlerInit {
     /// Lets the handler start work that reports back to itself without keeping its own
     /// channel open after every other owner has dropped theirs.
     pub(super) self_tx: mpsc::WeakSender<DeviceTaskMessage>,
-    /// Shared with the handler's [`RunningDevice`](super::context::RunningDevice).
+    /// Shared with the handler's [`RunningHandler`](super::device_handles::RunningHandler).
     pub(super) cable_in_use: Arc<AtomicBool>,
 }
 
@@ -108,7 +108,7 @@ pub(super) struct DeviceHandler {
 
 impl DeviceHandler {
     /// Runs a handler for `init` on its own task. The task is owned by the caller, which
-    /// watches for it finishing (see `UsbDeviceManager::forget_finished_handlers`).
+    /// watches for it finishing (see [`DeviceHandles`](super::device_handles::DeviceHandles)).
     pub(super) fn spawn(init: DeviceHandlerInit) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move { Box::pin(Self::start(init).await.run()).await })
     }

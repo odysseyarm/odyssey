@@ -1,31 +1,26 @@
 //! Units plugged in over USB (as opposed to reached through a dongle): probe, connect,
-//! hand to a [`DeviceHandler`], and tell it when the cable goes away.
+//! hand to a handler, and tell it when the cable goes away.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
 use odyssey_protocol::v1::{Hello, Prop, PropId, TransportMode};
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
-use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id, warn_if_slow};
 use crate::device_tasks::connection::{
     Connection, Unserved, classify, firmware_identity, schema_gate,
 };
-use crate::device_tasks::context::{DeviceAddress, RunningDevice};
-use crate::device_tasks::handler::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
+use crate::device_tasks::context::DeviceAddress;
+use crate::device_tasks::handler::DeviceConnections;
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
 use crate::device_tasks::netcore_probe::{ProbeLink, spawn_bootloader_probe, spawn_netcore_probe};
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::device_tasks::usb_probe::read_transport_mode;
 use crate::firmware::DFU_CLASS;
-
-/// Capacity of a handler's control channel.
-const HANDLER_CHANNEL_CAPACITY: usize = 32;
 
 /// Discovery metadata independent of the USB enumerator.
 pub(super) struct DirectUsbMetadata {
@@ -169,7 +164,7 @@ pub(super) async fn probe_session(
 
 impl UsbDeviceManager {
     /// Starts opening a unit unless it is served or listed. Returns whether it was just plugged in.
-    pub(super) async fn on_direct_usb_device(
+    pub(super) fn on_direct_usb_device(
         &mut self,
         dev_info: &nusb::DeviceInfo,
         product_id: ProductId,
@@ -178,7 +173,7 @@ impl UsbDeviceManager {
         let direct_usb_id = usb_id(dev_info);
         present.direct_usb_ids.insert(direct_usb_id.clone());
         debug!("Found direct USB device {product_id:?}, checking if already connected");
-        if self.handler_holds_usb(&direct_usb_id).await {
+        if self.handler_holds_usb(&direct_usb_id) {
             return false;
         }
 
@@ -240,18 +235,14 @@ impl UsbDeviceManager {
 
     /// True while a running handler owns this USB device's connection. Probing it then
     /// can only fail with EBUSY (which nusb logs as an error), and a successful probe
-    /// would be dropped by `hand_to_existing_handler` anyway.
-    async fn handler_holds_usb(&self, direct_usb_id: &str) -> bool {
+    /// would be dropped by `register_direct_usb` anyway.
+    fn handler_holds_usb(&self, direct_usb_id: &str) -> bool {
         let Some(&uuid) = self.direct_usb_id_to_uuid.get(direct_usb_id) else {
             return false;
         };
         self.device_handles
-            .lock()
-            .await
-            .get(&uuid)
-            .is_some_and(|device| {
-                !device.task.is_finished() && device.cable_in_use.load(Ordering::Relaxed)
-            })
+            .running(uuid)
+            .is_some_and(|handler| handler.cable_in_use.load(Ordering::Relaxed))
     }
 
     #[cfg(feature = "sim")]
@@ -299,18 +290,47 @@ impl UsbDeviceManager {
         self.direct_usb_id_to_uuid.insert(direct_usb_id, uuid);
         self.last_uuid_by_pid.insert(pid, uuid);
 
-        if self
-            .hand_to_existing_handler(&probed, replace_control)
-            .await
-        {
-            // Dropping `probed` closes the connection that was only opened to find that out.
-            return;
-        }
-
-        // No handler yet, or a BLE-mux handler is being replaced. The probe's connection
-        // is reused.
-        info!("Connecting new USB device with UUID {uuid:02x?}, PID: 0x{pid:04x}");
-        self.spawn_direct_usb_handler(&metadata, probed).await;
+        // A unit in USB transport mode streams events over the same connection it is
+        // controlled over. In BLE mode only control comes over USB.
+        let connections = DeviceConnections {
+            control_device: Some(probed.vm_device.clone()),
+            events_device: probed.streams_over_usb().then(|| probed.vm_device.clone()),
+        };
+        let device = direct_usb_device(&metadata, &probed);
+        let started = self
+            .device_handles
+            .start(&self.context, device, connections, None)
+            .await;
+        let commands = match started {
+            Ok(commands) => {
+                info!("Connected new USB device with UUID {uuid:02x?}, PID: 0x{pid:04x}");
+                commands
+            }
+            Err(running) => {
+                if running.cable_in_use.load(Ordering::Relaxed) && !replace_control {
+                    // Sending AddControlDevice to an established direct-USB handler on every
+                    // scan would re-read the transport mode on stale VmDevice instances and
+                    // corrupt the handler's state. Dropping `probed` closes the connection that
+                    // was only opened to find that out.
+                    info!("Device {uuid:02x?} already has its cable, skipping AddControlDevice");
+                    return;
+                }
+                running.cable_in_use.store(true, Ordering::Relaxed);
+                let result = running
+                    .commands
+                    .send(DeviceTaskMessage::AddControlDevice {
+                        device: probed.vm_device.clone(),
+                        dfu: probed.dfu,
+                        transport_selection: probed.transport_selection,
+                    })
+                    .await;
+                info!("AddControlDevice message sent for {uuid:02x?}, result: {result:?}");
+                running.commands
+            }
+        };
+        let link = ProbeLink::Control(probed.vm_device);
+        spawn_netcore_probe(link.clone(), commands.clone());
+        spawn_bootloader_probe(link, commands);
     }
 
     /// Lists a unit the hub does not serve, for the update its gate calls for: no handler, no
@@ -326,141 +346,6 @@ impl UsbDeviceManager {
         self.context
             .send_message(Message::Connect(entry, DeviceChannels { commands: None }))
             .await;
-    }
-
-    /// Hands the USB control device to a handler that already exists for the unit, if it can
-    /// use it. Returns `true` when a handler exists (so the caller must not create another).
-    async fn hand_to_existing_handler(
-        &self,
-        probed: &ProbedUsbDevice,
-        replace_control: bool,
-    ) -> bool {
-        let uuid = probed.uuid;
-        let Some((commands, cable_in_use)) = self.existing_handler(uuid).await else {
-            info!("Device {uuid:02x?} not in handles, will connect");
-            return false;
-        };
-        if cable_in_use.load(Ordering::Relaxed) && !replace_control {
-            // Sending AddControlDevice to an established direct-USB handler on every
-            // scan would re-read the transport mode on stale VmDevice instances and
-            // corrupt the handler's state.
-            info!("Device {uuid:02x?} already has its cable, skipping AddControlDevice");
-            return true;
-        }
-        info!("Device {uuid:02x?} has a handler, sending AddControlDevice to give it the cable");
-        cable_in_use.store(true, Ordering::Relaxed);
-        let result = commands
-            .send(DeviceTaskMessage::AddControlDevice {
-                device: probed.vm_device.clone(),
-                dfu: probed.dfu,
-                transport_selection: probed.transport_selection,
-            })
-            .await;
-        spawn_netcore_probe(
-            ProbeLink::Control(probed.vm_device.clone()),
-            commands.clone(),
-        );
-        spawn_bootloader_probe(ProbeLink::Control(probed.vm_device.clone()), commands);
-        info!("AddControlDevice message sent for {uuid:02x?}, result: {result:?}");
-        true
-    }
-
-    /// The control channel of the handler already running for `uuid` and its
-    /// [`cable_in_use`](RunningDevice::cable_in_use), after evicting a finished one.
-    async fn existing_handler(
-        &self,
-        uuid: DeviceAddress,
-    ) -> Option<(mpsc::Sender<DeviceTaskMessage>, Arc<AtomicBool>)> {
-        let mut handles = self.device_handles.lock().await;
-        info!(
-            "Checking if device {uuid:02x?} is already connected (current handles: {})",
-            handles.len()
-        );
-
-        // SetTransportMode ends its handler at once, which can leave a finished entry
-        // in device_handles. Without evicting it the next scan would never reconnect
-        // the device.
-        if handles
-            .get(&uuid)
-            .is_some_and(|device| device.task.is_finished())
-        {
-            info!("Device {uuid:02x?} has a finished handler, evicting stale entry");
-            handles.remove(&uuid);
-        }
-        let existing = handles.get(&uuid)?;
-        Some((
-            existing.commands.clone(),
-            Arc::clone(&existing.cable_in_use),
-        ))
-    }
-
-    async fn spawn_direct_usb_handler(
-        &self,
-        metadata: &DirectUsbMetadata,
-        probed: ProbedUsbDevice,
-    ) {
-        // USB scans and dongle snapshots can discover the same UUID concurrently.
-        // Check and install under one lock so neither task replaces a live handler.
-        let mut handles = self.device_handles.lock().await;
-        if handles
-            .get(&probed.uuid)
-            .is_some_and(|device| !device.task.is_finished())
-        {
-            drop(handles);
-            self.hand_to_existing_handler(&probed, true).await;
-            return;
-        }
-        let uuid = probed.uuid;
-        let device = direct_usb_device(metadata, &probed);
-        let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
-        let cable_in_use = Arc::new(AtomicBool::new(true));
-        let netcore_probe_link = ProbeLink::Control(probed.vm_device.clone());
-
-        // A unit in USB transport mode streams events over the same connection it is
-        // controlled over. In BLE mode only control comes over USB.
-        let connections = if probed.streams_over_usb() {
-            DeviceConnections {
-                control_device: Some(probed.vm_device.clone()),
-                events_device: Some(probed.vm_device),
-            }
-        } else {
-            DeviceConnections {
-                control_device: Some(probed.vm_device),
-                events_device: None,
-            }
-        };
-        let task = DeviceHandler::spawn(DeviceHandlerInit {
-            connections,
-            device: device.clone(),
-            control_rx,
-            context: self.context.clone(),
-            hub_device: None,
-            self_tx: commands.downgrade(),
-            cable_in_use: Arc::clone(&cable_in_use),
-        });
-
-        handles.insert(
-            uuid,
-            RunningDevice {
-                commands: commands.clone(),
-                task,
-                cable_in_use,
-            },
-        );
-        drop(handles);
-        let netcore_probe_commands = commands.clone();
-
-        // The channel always goes to the device list so commands have a live sender.
-        // The handler serves those that need events (like Zero) once events are available.
-        let channels = DeviceChannels {
-            commands: Some(commands),
-        };
-        self.context
-            .send_message(Message::Connect(device, channels))
-            .await;
-
-        spawn_netcore_probe(netcore_probe_link.clone(), netcore_probe_commands.clone());
-        spawn_bootloader_probe(netcore_probe_link, netcore_probe_commands);
     }
 
     /// Reconciles direct USB disconnects by opaque `id()`, so a scan does not depend on
@@ -497,13 +382,7 @@ impl UsbDeviceManager {
                 );
                 continue;
             }
-            let commands = self
-                .device_handles
-                .lock()
-                .await
-                .get(&uuid)
-                .map(|device| device.commands.clone());
-            let Some(commands) = commands else {
+            let Some(handler) = self.device_handles.running(uuid) else {
                 info!(
                     "Direct USB device missing from scan but no active handler: id={} uuid={:02x?}",
                     id, uuid
@@ -514,7 +393,10 @@ impl UsbDeviceManager {
                 "Direct USB device missing from scan, sending RemoveControlDevice: id={} uuid={:02x?}",
                 id, uuid
             );
-            let _ = commands.send(DeviceTaskMessage::RemoveControlDevice).await;
+            let _ = handler
+                .commands
+                .send(DeviceTaskMessage::RemoveControlDevice)
+                .await;
         }
     }
 }
@@ -598,7 +480,7 @@ mod tests {
     use std::time::Duration;
 
     use odyssey_sim::{Command, SensorModel, Simulator};
-    use tokio::sync::broadcast;
+    use tokio::sync::{broadcast, mpsc};
 
     use super::*;
     use crate::device_tasks::context::{DeviceTaskContext, SavedSettings};
@@ -721,6 +603,7 @@ mod listing_tests {
 #[cfg(all(test, feature = "sim"))]
 mod hello_listing_tests {
     use odyssey_protocol::v1::{Capabilities, DeviceKind};
+    use tokio::sync::mpsc;
 
     use super::*;
 

@@ -1,10 +1,9 @@
-//! State every device task shares: the outboxes to the server, the user's calibrations,
-//! offsets, and the table of running handlers.
+//! State every device task shares: the outboxes to the server, and the user's calibrations and
+//! offsets.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use arc_swap::ArcSwap;
 use arrayvec::ArrayVec;
@@ -14,7 +13,7 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use tokio::sync::{Mutex, broadcast, mpsc};
 
-use super::messages::{DeviceTaskMessage, Message};
+use super::messages::Message;
 use super::tracking::{ReplacedZero, ZeroBasis};
 use crate::screen_group_store::ScreenGroupStore;
 
@@ -72,28 +71,6 @@ pub(super) struct DeviceTaskContext {
     pub(super) bond_names: BondNames,
     pub(super) screens_dir: Option<Arc<Path>>,
 }
-
-/// A running per-device handler task and the channel that reaches it.
-#[derive(Debug)]
-pub(super) struct RunningDevice {
-    pub(super) commands: mpsc::Sender<DeviceTaskMessage>,
-    pub(super) task: tokio::task::JoinHandle<()>,
-    /// Whether the handler has the unit's cable or is about to get it, so that no scan opens the
-    /// unit again. The scan sets it when it queues the cable, and the handler when it attaches or
-    /// loses one.
-    pub(super) cable_in_use: Arc<AtomicBool>,
-}
-
-impl Drop for RunningDevice {
-    fn drop(&mut self) {
-        // A dropped manager or a replaced slot must not detach a handler that
-        // still owns USB streams and event broadcasters.
-        self.task.abort();
-    }
-}
-
-/// Handler tasks by device UUID, shared between the USB scan loop and every hub manager.
-pub(super) type DeviceHandles = Arc<Mutex<HashMap<DeviceAddress, RunningDevice>>>;
 
 impl DeviceTaskContext {
     pub(super) fn new(

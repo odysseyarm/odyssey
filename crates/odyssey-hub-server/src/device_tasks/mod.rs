@@ -8,6 +8,7 @@
 mod availability;
 mod connection;
 mod context;
+mod device_handles;
 mod handler;
 mod hub_manager;
 pub(crate) mod image_stream;

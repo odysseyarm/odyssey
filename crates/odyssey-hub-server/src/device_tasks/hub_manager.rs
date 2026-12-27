@@ -26,7 +26,8 @@ use tracing::{debug, error, info, warn};
 
 use self::commands::ControlCommand;
 use self::dongle::DongleIdentity;
-use super::context::{DeviceAddress, DeviceHandles, DeviceTaskContext};
+use super::context::{DeviceAddress, DeviceTaskContext};
+use super::device_handles::DeviceHandles;
 use super::messages::{
     DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, pairing_failure,
 };

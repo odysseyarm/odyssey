@@ -21,17 +21,13 @@ use tracing::{debug, info, warn};
 use crate::device_tasks::connection::{
     Connection, Unserved, classify, firmware_identity, schema_gate, unserved_radio_device,
 };
-use crate::device_tasks::context::{
-    DeviceAddress, DeviceHandles, DeviceTaskContext, RunningDevice,
-};
-use crate::device_tasks::handler::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
+use crate::device_tasks::context::{DeviceAddress, DeviceTaskContext};
+use crate::device_tasks::device_handles::DeviceHandles;
+use crate::device_tasks::handler::DeviceConnections;
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
 use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
 use crate::device_tasks::transport_selection::TransportSelection;
-
-/// Capacity of a handler's control channel.
-const HANDLER_CHANNEL_CAPACITY: usize = 32;
 
 /// How long a unit is left alone after its link ends or fails to open, so a unit that
 /// advertises but refuses the link is not retried on every scan.
@@ -142,7 +138,7 @@ impl SystemBluetoothUnits {
             let listed = self.unserved.lock().contains_key(&address);
             if self.links.contains_key(&address)
                 || listed
-                || handler_running(&self.device_handles, address).await
+                || self.device_handles.serves_address(address)
             {
                 continue;
             }
@@ -152,20 +148,12 @@ impl SystemBluetoothUnits {
                 tokio::spawn(serve_unit(
                     address,
                     self.context.clone(),
-                    Arc::clone(&self.device_handles),
+                    self.device_handles.clone(),
                     Arc::clone(&self.unserved),
                 )),
             );
         }
     }
-}
-
-/// A unit's BLE address is its uuid made static random, so a handler whose uuid maps to
-/// that address serves the unit.
-async fn handler_running(handles: &DeviceHandles, address: DeviceAddress) -> bool {
-    handles.lock().await.iter().any(|(uuid, device)| {
-        odyssey_protocol::control::ble_address(*uuid) == address && !device.task.is_finished()
-    })
 }
 
 /// What a registered link needs to be watched until it ends.
@@ -279,45 +267,14 @@ async fn register(
         availability,
     };
 
-    let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
-    let mut running = handles.lock().await;
-    if running
-        .get(&uuid)
-        .is_some_and(|existing| !existing.task.is_finished())
-    {
+    // The link is both: control frames ride the packet link for units that carry them.
+    let connections = DeviceConnections {
+        control_device: packet_control.then(|| vm_device.clone()),
+        events_device: Some(vm_device.clone()),
+    };
+    let Ok(commands) = handles.start(context, device, connections, None).await else {
         return Ok(Outcome::ServedElsewhere);
-    }
-    let cable_in_use = Arc::default();
-    let task = DeviceHandler::spawn(DeviceHandlerInit {
-        connections: DeviceConnections {
-            // The link is both: control frames ride the packet link for units that carry them.
-            control_device: packet_control.then(|| vm_device.clone()),
-            events_device: Some(vm_device.clone()),
-        },
-        device: device.clone(),
-        control_rx,
-        context: context.clone(),
-        hub_device: None,
-        self_tx: commands.downgrade(),
-        cable_in_use: Arc::clone(&cable_in_use),
-    });
-    running.insert(
-        uuid,
-        RunningDevice {
-            commands: commands.clone(),
-            task,
-            cable_in_use,
-        },
-    );
-    drop(running);
-    context
-        .send_message(Message::Connect(
-            device,
-            DeviceChannels {
-                commands: Some(commands.clone()),
-            },
-        ))
-        .await;
+    };
     // No cable, so the net core and the bootloader can only be read over this link.
     if !update_only {
         spawn_packet_probes(&commands.downgrade(), &vm_device);
