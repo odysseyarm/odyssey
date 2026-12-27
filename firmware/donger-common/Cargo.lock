@@ -60,6 +60,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "better-dfu"
+version = "0.2.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "embassy-futures",
+ "embassy-sync",
+ "embassy-usb",
+]
+
+[[package]]
 name = "bitfield"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -274,6 +284,7 @@ dependencies = [
 name = "donger-common"
 version = "0.1.0"
 dependencies = [
+ "better-dfu",
  "cfg-noodle",
  "cobs",
  "defmt",

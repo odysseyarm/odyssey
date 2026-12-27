@@ -124,6 +124,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "better-dfu"
+version = "0.2.0"
+dependencies = [
+ "bitflags 2.10.0",
+ "embassy-futures",
+ "embassy-sync 0.7.2",
+ "embassy-usb",
+]
+
+[[package]]
 name = "better-ota"
 version = "0.0.0"
 dependencies = [
@@ -592,6 +602,7 @@ dependencies = [
 name = "donger-common"
 version = "0.1.0"
 dependencies = [
+ "better-dfu",
  "cfg-noodle",
  "cobs 0.4.0",
  "defmt 1.0.1",

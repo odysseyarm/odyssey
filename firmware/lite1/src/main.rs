@@ -301,6 +301,7 @@ async fn main(spawner: Spawner) {
     let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
     let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
         lite1::usb::PID,
+        utils::device_id(),
         FIRMWARE_VERSION,
         odyssey_version::cargo_semver!(),
         usb_product_name,

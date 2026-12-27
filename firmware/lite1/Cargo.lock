@@ -891,6 +891,7 @@ dependencies = [
 name = "donger-common"
 version = "0.1.0"
 dependencies = [
+ "better-dfu",
  "cfg-noodle",
  "cobs 0.4.0",
  "defmt 1.2.0",

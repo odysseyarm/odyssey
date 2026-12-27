@@ -6,10 +6,10 @@
 
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(
-    any(feature = "atslite", feature = "settings"),
+    feature = "settings",
     expect(
         unsafe_code,
-        reason = "the USB serial number comes from a checked ASCII-hex buffer, and the linker script names the flash area for the settings"
+        reason = "the linker script names the flash area for the settings"
     )
 )]
 
@@ -23,6 +23,13 @@ pub mod usb_device;
 
 #[cfg(feature = "settings")]
 pub mod settings_worker;
+
+/// Writes the USB serial number of a tracker, which has the first six bytes of its chip's id, to
+/// `buf`. The bootloaders of the ATS Lites show the same one.
+pub fn serial_number(device_id: [u8; 8], buf: &mut [u8; 12]) -> &str {
+    let [a, b, c, d, e, f, ..] = device_id;
+    better_dfu::serial_number([a, b, c, d, e, f], better_dfu::Digits::Lowercase, buf)
+}
 
 /// Expands to a zeroed `&'static mut [u8; $size]` backed by a `ConstStaticCell`.
 /// Each expansion site owns one buffer and panics if evaluated a second time.

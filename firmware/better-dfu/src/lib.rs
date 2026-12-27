@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 mod fmt;
 
+#[cfg(any(feature = "dfu", feature = "application"))]
 pub mod consts;
 
 #[cfg(feature = "dfu")]
