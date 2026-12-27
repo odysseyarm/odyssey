@@ -764,7 +764,7 @@ async fn dfu_object_transfer_checks_packet_receipts_and_final_checksum() {
         if bad_receipt {
             assert!(matches!(
                 transfer.await.unwrap(),
-                Err(Error::InvalidArgument("bad DFU packet receipt"))
+                Err(Error::UnexpectedReply(_))
             ));
             continue;
         }

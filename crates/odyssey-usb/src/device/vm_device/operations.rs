@@ -325,18 +325,19 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns [`Error::InvalidArgument`] for a malformed or oversized frame, plus transport,
-    /// timeout, and device-refusal errors.
+    /// timeout, unexpected-reply, and device-refusal errors.
     pub async fn ota_exchange(&self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN]> {
-        let Response::Ota(status) = self.core.request(self.ota_request(frame)?).await? else {
-            return Err(Error::InvalidArgument("unexpected OTA response"));
-        };
-        Ok(status)
+        match self.core.request(self.ota_request(frame)?).await? {
+            Response::Ota(status) => Ok(status),
+            other => Err(Error::unexpected(&other)),
+        }
     }
 
     /// Writes and executes one Nordic Secure DFU data object.
     ///
     /// # Errors
-    /// Returns transport, timeout, and receipt-validation errors.
+    /// Returns [`Error::InvalidArgument`] for an object that is empty or too large,
+    /// [`Error::UnexpectedReply`] for a wrong receipt, plus transport and timeout errors.
     pub async fn write_nrf_dfu_object(&self, offset: u32, bytes: &[u8], crc: u32) -> Result<()> {
         use odyssey_protocol::ota::nrf_dfu;
 
@@ -355,7 +356,8 @@ impl VmDevice {
             self.nrf_dfu_control(&nrf_dfu::set_prn(nrf_dfu::PRN))
                 .await?;
         }
-        let initial_crc = match *self.nrf_dfu_control(&nrf_dfu::select()).await? {
+        let selected = self.nrf_dfu_control(&nrf_dfu::select()).await?;
+        let initial_crc = match *selected {
             [
                 nrf_dfu::RESPONSE,
                 nrf_dfu::SELECT,
@@ -376,15 +378,15 @@ impl VmDevice {
                 let max = u32::from_le_bytes([m0, m1, m2, m3]);
                 let selected_offset = u32::from_le_bytes([o0, o1, o2, o3]);
                 let selected_crc = u32::from_le_bytes([c0, c1, c2, c3]);
-                if max as usize != nrf_dfu::OBJECT_SIZE || selected_offset != offset {
-                    return Err(Error::InvalidArgument("unexpected DFU Select receipt"));
-                }
-                if offset == 0 && selected_crc != 0 {
-                    return Err(Error::InvalidArgument("unexpected DFU Select CRC"));
+                if max as usize != nrf_dfu::OBJECT_SIZE
+                    || selected_offset != offset
+                    || (offset == 0 && selected_crc != 0)
+                {
+                    return Err(Error::unexpected(&selected));
                 }
                 selected_crc
             }
-            _ => return Err(Error::InvalidArgument("unexpected DFU Select response")),
+            _ => return Err(Error::unexpected(&selected)),
         };
         let mut running_crc = ota::Crc32::from_crc(initial_crc);
         self.nrf_dfu_control(&nrf_dfu::create(length)).await?;
@@ -398,11 +400,10 @@ impl VmDevice {
             let _ = payload.extend_from_slice(chunk);
             let request = Request::NrfDfu(payload.into());
             if (index + 1) % usize::from(nrf_dfu::PRN) == 0 {
-                let Response::NrfDfu(reply) = self.core.request(request).await? else {
-                    return Err(Error::InvalidArgument("unexpected DFU packet response"));
-                };
-                if reply != nrf_dfu::checksum(sent, running_crc.finish()) {
-                    return Err(Error::InvalidArgument("bad DFU packet receipt"));
+                let receipt = nrf_dfu::checksum(sent, running_crc.finish());
+                match self.core.request(request).await? {
+                    Response::NrfDfu(reply) if reply == receipt => {}
+                    other => return Err(Error::unexpected(&other)),
                 }
             } else {
                 self.core.send_detached(request).await?;
@@ -410,7 +411,7 @@ impl VmDevice {
         }
         let checksum = self.nrf_dfu_control(&nrf_dfu::CHECKSUM).await?;
         if checksum != nrf_dfu::checksum(end, crc) || running_crc.finish() != crc {
-            return Err(Error::InvalidArgument("bad DFU object checksum"));
+            return Err(Error::unexpected(&checksum));
         }
         self.nrf_dfu_control(&nrf_dfu::EXECUTE).await?;
         Ok(())
@@ -434,7 +435,6 @@ impl VmDevice {
             {
                 Ok(reply)
             }
-            Response::NrfDfu(_) => Err(Error::InvalidArgument("DFU control command failed")),
             other => Err(Error::unexpected(&other)),
         }
     }
