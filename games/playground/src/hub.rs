@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use bevy::prelude::Resource;
+use bevy::prelude::{Resource, Vec2};
 use futures::StreamExt as _;
 use odyssey_common::MAX_SCREEN_ID;
 use odyssey_hub_client::client::{Client, ClientError};
@@ -53,8 +53,9 @@ pub(crate) enum Update {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Request {
-    /// Zeroes a tracker from its report of aiming at the center of the screen.
-    Zero(Uuid, TrackingEvent),
+    /// Zeroes a tracker from its report of aiming at a point of the screen, given as a fraction of
+    /// the screen.
+    Zero(Uuid, TrackingEvent, Vec2),
     ResetZero(Uuid),
 }
 
@@ -181,12 +182,12 @@ async fn session(
                 continue;
             }
             Some(request) = requests.recv() => {
-                let (Request::Zero(uuid, _) | Request::ResetZero(uuid)) = request;
+                let (Request::Zero(uuid, ..) | Request::ResetZero(uuid)) = request;
                 let Some(track) = tracks.get(&uuid) else { continue };
                 let device = client.device(track.device.clone());
                 let sent = match request {
-                    Request::Zero(_, aimed) => {
-                        device.rezero(Vector2 { x: 0.5, y: 0.5 }, Some(aimed)).await
+                    Request::Zero(_, aimed, at) => {
+                        device.rezero(Vector2 { x: at.x, y: at.y }, Some(aimed)).await
                     }
                     Request::ResetZero(_) => device.reset_zero().await,
                 };

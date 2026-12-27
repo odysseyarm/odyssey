@@ -80,9 +80,9 @@ impl Hits {
     }
 }
 
-/// The tracker that is about to be zeroed, and the seconds left to aim.
+/// The trackers that are about to be zeroed, and the seconds each has left to aim.
 #[derive(Resource, Default)]
-pub(crate) struct Zeroing(pub(crate) Option<(Uuid, f32)>);
+pub(crate) struct Zeroing(pub(crate) HashMap<Uuid, f32>);
 
 #[derive(Component)]
 struct Hole;
@@ -135,7 +135,7 @@ fn leave(
     commands.remove_resource::<Look>();
     scene::leave_room(&mut commands.entity(*camera));
     *ambient = scene::ambient();
-    zeroing.0 = None;
+    zeroing.0.clear();
 }
 
 /// Every control has a key too.
@@ -173,7 +173,10 @@ fn keys(
         }
     }
     if keys.just_pressed(KeyCode::Period) {
-        let tracker = hub.trackers.iter().find_map(|t| Some((t.uuid, t.aim()?)));
+        let tracker = hub
+            .trackers
+            .iter()
+            .find_map(|t| Some((t.uuid, hub.aim(t)?)));
         let (shooter, aim) = tracker.map_or((Shooter::Mouse, Vec2::splat(0.5)), |(uuid, aim)| {
             (Shooter::Tracker(uuid), aim)
         });
@@ -193,7 +196,7 @@ fn control(
     mut settings: ResMut<Settings>,
     mut hits: ResMut<Hits>,
     mut zeroing: ResMut<Zeroing>,
-    hub: Res<Hub>,
+    mut hub: ResMut<Hub>,
     link: Option<Res<Link>>,
     holes: Query<Entity, With<Hole>>,
 ) {
@@ -229,9 +232,12 @@ fn control(
                     *settings = changed;
                 }
             }
-            Command::Zero(uuid) => zeroing.0 = Some((uuid, ZERO_DELAY)),
+            Command::Zero(uuid) => {
+                hub.zeroed(uuid, None);
+                zeroing.0.insert(uuid, ZERO_DELAY);
+            }
             Command::ResetZero(uuid) => {
-                zeroing.0 = None;
+                zeroing.0.remove(&uuid);
                 if let Some(link) = &link {
                     link.request(Request::ResetZero(uuid));
                 }
@@ -307,21 +313,28 @@ fn relight(
     commands.insert_resource(wanted);
 }
 
-fn zero(time: Res<Time>, hub: Res<Hub>, link: Option<Res<Link>>, mut zeroing: ResMut<Zeroing>) {
-    let Some((uuid, left)) = &mut zeroing.0 else {
-        return;
-    };
-    *left -= time.delta_secs();
-    if *left > 0.0 {
-        return;
-    }
-    // The hub solves the zero from this report, because by the time the request arrives the
-    // tracker may be aimed at another screen.
-    let tracker = hub.trackers.iter().find(|tracker| tracker.uuid == *uuid);
-    if let Some((link, aimed)) = link.zip(tracker.and_then(Tracker::aimed)) {
-        link.request(Request::Zero(*uuid, aimed));
-    }
-    zeroing.0 = None;
+fn zero(
+    time: Res<Time>,
+    mut hub: ResMut<Hub>,
+    link: Option<Res<Link>>,
+    mut zeroing: ResMut<Zeroing>,
+) {
+    zeroing.0.retain(|uuid, left| {
+        *left -= time.delta_secs();
+        if *left > 0.0 {
+            return true;
+        }
+        // The hub solves the zero from this report, because by the time the request arrives the
+        // tracker may be aimed at another screen.
+        let tracker = hub.trackers.iter().find(|tracker| tracker.uuid == *uuid);
+        let aimed = tracker.and_then(Tracker::aimed);
+        if let Some(((link, aimed), center)) = link.as_ref().zip(aimed).zip(hub.pane.center()) {
+            link.request(Request::Zero(*uuid, aimed, center));
+        } else {
+            hub.zeroed(*uuid, Some(false));
+        }
+        false
+    });
 }
 
 /// Keeps the paper at the chosen distance from the eye.
