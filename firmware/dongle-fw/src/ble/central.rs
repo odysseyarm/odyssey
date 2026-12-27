@@ -5,7 +5,7 @@
 //! active connection list, and the radio that the background scan and connects share.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::AtomicU32;
 
 use defmt::{error, info};
 use dongle_link::{Name, Names, Radio};
@@ -19,6 +19,7 @@ use odyssey_protocol::v1::MAX_DEVICES;
 use static_cell::StaticCell;
 use trouble_host::Stack;
 
+use crate::ble::task_slots::TaskSlot;
 use crate::ble::{Transfer, task_slots};
 use crate::storage::Settings;
 
@@ -144,15 +145,12 @@ pub(crate) type DeviceQueue = Channel<ThreadModeRawMutex, Transfer, 8>;
 pub(crate) struct DeviceQueues {
     queues: AsyncMutex<
         ThreadModeRawMutex,
-        heapless::LinearMap<Uuid, (&'static DeviceQueue, usize), MAX_DEVICES>,
+        heapless::LinearMap<Uuid, &'static DeviceQueue, MAX_DEVICES>,
     >,
 }
 
-static QUEUE_POOL: [DeviceQueue; MAX_DEVICES] = {
-    const INIT: DeviceQueue = Channel::new();
-    [INIT; MAX_DEVICES]
-};
-static ALLOCATED: AtomicU8 = AtomicU8::new(0);
+/// One queue for each task slot.
+static QUEUE_POOL: [DeviceQueue; MAX_DEVICES] = [const { Channel::new() }; MAX_DEVICES];
 
 impl DeviceQueues {
     pub(crate) const fn new() -> Self {
@@ -161,46 +159,29 @@ impl DeviceQueues {
         }
     }
 
-    /// Hands `uuid` a free queue from the pool, emptied of anything left by
+    /// Hands the task in `slot`, which serves `uuid`, its queue, emptied of anything left by
     /// the device that held it before.
-    pub(crate) async fn register(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
+    pub(crate) async fn register(
+        &self,
+        slot: TaskSlot,
+        uuid: &Uuid,
+    ) -> Option<&'static DeviceQueue> {
         let mut map = self.queues.lock().await;
         if map.contains_key(uuid) {
             return None;
         }
-
-        let mut idx = None;
-        for i in 0..MAX_DEVICES {
-            let mask = 1u8 << i;
-            let current = ALLOCATED.fetch_or(mask, Ordering::AcqRel);
-            if (current & mask) == 0 {
-                idx = Some(i);
-                break;
-            }
-        }
-
-        let idx = idx?;
-        let queue = &QUEUE_POOL[idx];
+        let queue = &QUEUE_POOL[slot.index()];
         queue.clear();
-        let _ = map.insert(*uuid, (queue, idx));
+        map.insert(*uuid, queue).ok()?;
         Some(queue)
     }
 
     pub(crate) async fn get(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
-        let map = self.queues.lock().await;
-        map.get(uuid).map(|(q, _)| *q)
-    }
-
-    pub(crate) async fn get_queue(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
-        self.get(uuid).await
+        self.queues.lock().await.get(uuid).copied()
     }
 
     pub(crate) async fn unregister(&self, uuid: &Uuid) {
-        let mut map = self.queues.lock().await;
-        if let Some((_, idx)) = map.remove(uuid) {
-            let mask = 1u8 << idx;
-            ALLOCATED.fetch_and(!mask, Ordering::AcqRel);
-        }
+        self.queues.lock().await.remove(uuid);
     }
 }
 
@@ -237,12 +218,6 @@ impl ActiveConnections {
         if removed {
             crate::DEVICE_LIST_CHANGED.signal(());
         }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) async fn count(&self) -> usize {
-        let map = self.connections.lock().await;
-        map.len()
     }
 
     pub(crate) async fn get_all(&self) -> heapless::Vec<Uuid, MAX_DEVICES> {

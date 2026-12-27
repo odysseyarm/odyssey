@@ -18,6 +18,13 @@ use super::central::Uuid;
 #[derive(Clone, Copy)]
 pub(crate) struct TaskSlot(usize);
 
+impl TaskSlot {
+    /// The slot's number, below `MAX_DEVICES`. No other live task has the same one.
+    pub(crate) const fn index(self) -> usize {
+        self.0
+    }
+}
+
 static SLOTS: BlockingMutex<CriticalSectionRawMutex, RefCell<[Option<Uuid>; MAX_DEVICES]>> =
     BlockingMutex::new(RefCell::new([None; MAX_DEVICES]));
 static STOP: [Signal<CriticalSectionRawMutex, ()>; MAX_DEVICES] =

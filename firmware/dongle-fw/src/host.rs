@@ -331,7 +331,7 @@ impl Host {
     }
 
     async fn relay(self, unit: [u8; 6], channel: Channel, bytes: List<u8, MAX_RELAYED_TRANSFER>) {
-        let Some(queue) = self.device_queues.get_queue(&unit).await else {
+        let Some(queue) = self.device_queues.get(&unit).await else {
             warn!("Relay for {:02x} dropped: not connected", unit);
             return;
         };

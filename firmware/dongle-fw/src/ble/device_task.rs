@@ -67,6 +67,7 @@ pub async fn device_connection_task(
         active_connections,
         device_queues,
         settings,
+        slot,
         target,
     };
 
@@ -113,6 +114,7 @@ struct Device {
     active_connections: &'static ActiveConnections,
     device_queues: &'static DeviceQueues,
     settings: &'static crate::storage::Settings,
+    slot: TaskSlot,
     target: BdAddr,
 }
 
@@ -156,6 +158,7 @@ impl Device {
             active_connections,
             device_queues,
             settings,
+            slot,
             target,
             ..
         } = self;
@@ -321,7 +324,7 @@ impl Device {
             }
         };
 
-        let Some(device_queue) = device_queues.register(&target.into_inner()).await else {
+        let Some(device_queue) = device_queues.register(slot, &target.into_inner()).await else {
             error!("Failed to register device queue for {:02x}", target);
             return;
         };
