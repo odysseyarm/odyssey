@@ -1,18 +1,14 @@
 //! What Setup has been asked, and the answers derived from it.
 
-use gpui::{Context, Task};
+use gpui::{App, Context, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::MonitorKey;
 
-use super::init::read_corrections;
 use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
 use crate::components::screen_picker::MonitorInfo;
-use crate::runtime;
-use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizePlan};
-use crate::views::calibrate::automatic::screens::{
-    SCREEN_COUNT, default_power, default_screen, high_power_screens, read_saved_screens,
-};
+use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizeOrigin, SizePlan};
+use crate::views::calibrate::automatic::screens::default_screen;
 use crate::views::calibrate::automatic::settings::{Entered, SizeError, SizeField, parse_entered};
 use crate::views::calibrate::automatic::worker::Command;
 
@@ -58,27 +54,35 @@ impl Wizard {
         let remembered = self
             .selected
             .as_ref()
-            .and_then(|monitor| self.ui_state.display_kind(&monitor.key));
+            .zip(self.ui_state.as_ref())
+            .and_then(|(monitor, state)| state.display_kind(&monitor.key));
         kind::default_kind(remembered)
     }
 
     /// The marker power Setup shows as chosen: the tech's answer, else the one the screen had, else
     /// the one that suits the kind of display (high for a projector's long throw, low for a TV or
     /// monitor).
-    pub(crate) fn marker_power(&self) -> MarkerPower {
-        let was_high = self.high_power[usize::from(self.screen_id())];
-        self.power_choice
-            .unwrap_or_else(|| default_power(was_high, self.kind() == DisplayKind::Projector))
+    pub(crate) fn marker_power(&self, cx: &App) -> MarkerPower {
+        self.power_choice.unwrap_or_else(|| {
+            self.workspace
+                .read(cx)
+                .suggested_power(self.screen_id(), self.kind() == DisplayKind::Projector)
+        })
     }
 
     /// Forgets what was answered about the last display.
     pub(super) fn forget_answers(&mut self) {
         self.screen_choice = None;
-        self.size_text.clear();
-        self.manual_size = false;
+        self.clear_typed_size();
         self.size_field = SizeField::Diagonal;
         self.kind_choice = None;
         self.power_choice = None;
+    }
+
+    /// Forgets a typed size and closes the field it was typed in.
+    pub(crate) fn clear_typed_size(&mut self) {
+        self.size_text.clear();
+        self.manual_size = false;
     }
 
     /// Answers "How are the markers powered?".
@@ -91,8 +95,7 @@ impl Wizard {
     /// for the other kind.
     pub(crate) fn set_kind(&mut self, kind: DisplayKind, cx: &mut Context<Self>) {
         if self.kind() != kind {
-            self.size_text.clear();
-            self.manual_size = false;
+            self.clear_typed_size();
             self.size_field = SizeField::Diagonal;
         }
         self.kind_choice = Some(kind);
@@ -116,12 +119,16 @@ impl Wizard {
     /// Whether flat screens are sized by the camera rather than by what the
     /// display reports. A remembered setting, off until someone turns it on.
     pub(crate) fn prefer_camera_size(&self) -> bool {
-        self.ui_state.prefer_camera_size
+        self.camera_size_choice.unwrap_or_else(|| {
+            self.ui_state
+                .as_ref()
+                .is_some_and(|state| state.prefer_camera_size)
+        })
     }
 
     /// Turns the camera-size preference on or off and remembers it.
     pub(crate) fn set_prefer_camera_size(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.ui_state.prefer_camera_size = on;
+        self.camera_size_choice = Some(on);
         cx.notify();
         // Enqueue before spawning so rapid toggles are saved in the order they were made.
         let update = self
@@ -137,7 +144,7 @@ impl Wizard {
 
     /// The size and edge rule the session will get for the current answers.
     pub(crate) fn size_plan(&self) -> Option<SizePlan> {
-        let aspect = self.aspect()?;
+        let aspect = self.selected.as_ref()?.aspect()?;
         let entered = self.entered().ok().flatten();
         Some(kind::plan(
             self.kind(),
@@ -149,6 +156,17 @@ impl Wizard {
         ))
     }
 
+    /// Where the size that Setup shows as used comes from, or `None` if the camera measures it.
+    ///
+    /// A typed size counts before it is a valid number, so that the text above the box doesn't
+    /// change back while someone types the "4" of 40.
+    pub(crate) fn size_origin(&self) -> Option<SizeOrigin> {
+        if !self.size_text.trim().is_empty() {
+            return Some(SizeOrigin::Entered);
+        }
+        self.size_plan()?.origin
+    }
+
     pub(crate) fn can_continue(&self) -> bool {
         self.setup_ready
             && self.selected.is_some()
@@ -156,36 +174,6 @@ impl Wizard {
             && self.entered().is_ok()
             // The display's size decides the plan, so wait until it is read.
             && self.finding.is_some()
-    }
-
-    pub(super) fn refresh_corrections(cx: &mut Context<Self>) {
-        let read = runtime::spawn(read_corrections());
-        cx.spawn(async move |this, cx| {
-            let Ok(found) = read.await else { return };
-            let _ = this.update(cx, |this, cx| {
-                if found.len() == SCREEN_COUNT {
-                    this.corrections = found;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn refresh_saved_screens(cx: &mut Context<Self>) {
-        Self::refresh_corrections(cx);
-        let read = runtime::spawn(read_saved_screens());
-        let high_power = runtime::spawn(high_power_screens());
-        cx.spawn(async move |this, cx| {
-            let found = read.await.unwrap_or_default();
-            let high_power = high_power.await.unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                this.saved = found;
-                this.high_power = high_power;
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// Asks the camera thread for the attached cameras, unless it is still

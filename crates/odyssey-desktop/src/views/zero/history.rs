@@ -10,6 +10,7 @@ use odyssey_hub_client::tracking_history::TrackingHistory;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEvent};
 use tokio::sync::{mpsc, watch};
+use tokio_util::task::AbortOnDropHandle;
 
 use super::ZeroView;
 use crate::runtime;
@@ -29,14 +30,6 @@ fn record(history: &mut HistoryByDevice, uuid: [u8; 6], event: TrackingEvent) {
         .entry(uuid)
         .or_insert_with(|| TrackingHistory::new(TRACKING_HISTORY_CAP))
         .push(event);
-}
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 async fn stream_tracking(
@@ -98,7 +91,7 @@ pub(super) fn follow_tracking(
     cx: &mut Context<ZeroView>,
 ) -> Task<()> {
     let (updates, mut receiver) = mpsc::channel(128);
-    let stream = AbortOnDrop(runtime::spawn(stream_tracking(updates, screen)));
+    let stream = AbortOnDropHandle::new(runtime::spawn(stream_tracking(updates, screen)));
     cx.spawn(async move |this, cx| {
         let _stream = stream;
         while let Some((device, event)) = receiver.recv().await {
@@ -152,10 +145,10 @@ pub(super) fn closest_sample(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn event_at(timestamp: u32) -> TrackingEvent {
+    pub(in crate::views::zero) fn event_at(timestamp: u32) -> TrackingEvent {
         let pose = odyssey_hub_common::events::Pose {
             rotation: nalgebra::Matrix3::identity(),
             translation: nalgebra::Matrix3x1::zeros(),

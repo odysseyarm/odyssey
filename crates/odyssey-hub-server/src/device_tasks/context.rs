@@ -1,31 +1,29 @@
-//! State every device task shares: the outboxes to the server, the user's calibrations,
-//! offsets and shot delays, and the table of running handlers.
+//! State every device task shares: the outboxes to the server, and the user's calibrations and
+//! offsets.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use arrayvec::ArrayVec;
 use nalgebra::{Isometry3, Translation3};
-use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
+use odyssey_protocol::DeviceName;
+use odyssey_protocol::v1::{Prop, PropId};
+use odyssey_usb::device::VmDevice;
+use tokio::sync::{Mutex, broadcast, mpsc};
 
-use super::messages::{DeviceTaskMessage, Message};
+use super::messages::Message;
 use super::tracking::{ReplacedZero, ZeroBasis};
 use crate::screen_group_store::ScreenGroupStore;
+pub(super) use crate::screen_watch::Calibrations;
 
 /// BLE address (or, for wired units, the device UUID that stands in for it).
 pub(super) type DeviceAddress = [u8; 6];
 
-/// One slot per screen id, `0..=MAX_SCREEN_ID`.
-const SCREEN_SLOTS: usize = (odyssey_common::MAX_SCREEN_ID + 1) as usize;
-
-pub(super) type ScreenCalibrationList = ArrayVec<(u8, ScreenCalibration<f32>), SCREEN_SLOTS>;
-
 /// Screen calibrations, swapped atomically by the server when the user recalibrates.
-pub(super) type ScreenCalibrations = Arc<ArcSwap<ScreenCalibrationList>>;
+pub(super) type ScreenCalibrations = Arc<ArcSwap<Calibrations>>;
 
 /// Saved zero offsets keyed by device UUID.
 pub(super) type DeviceOffsets = Arc<Mutex<HashMap<DeviceAddress, Isometry3<f32>>>>;
@@ -40,20 +38,21 @@ pub(super) type ZeroBases = Arc<Mutex<HashMap<DeviceAddress, ZeroBasis>>>;
 /// It is kept here so that it can still be undone after the tracker disconnects and comes back.
 pub(super) type ReplacedZeros = Arc<Mutex<HashMap<DeviceAddress, ReplacedZero>>>;
 
-/// Configured shot delay (milliseconds) per device UUID.
-pub(super) type ShotDelays = Arc<RwLock<HashMap<DeviceAddress, u16>>>;
-
-/// Live shot-delay subscriptions per device UUID, so a changed delay reaches a running handler.
-pub(super) type ShotDelayWatchers = Arc<RwLock<HashMap<DeviceAddress, watch::Sender<u32>>>>;
-
 /// Device name by BLE address, shared between hub managers and direct USB handlers.
 /// Updated on USB rename so BLE reconnects use the current name.
 pub(super) type BondNames = Arc<Mutex<HashMap<DeviceAddress, String>>>;
 
-/// UUIDs whose handlers already have a direct-USB control connection (including
-/// handlers that started over BLE). A scan must not repeatedly replace that endpoint.
-/// Removed when the cable or handler goes away.
-pub(super) type DirectUsbHandlerUuids = Arc<Mutex<HashSet<DeviceAddress>>>;
+/// What the user saved for the screens and trackers, as the hub loaded it. The default has nothing
+/// saved and leaves the user's files alone, as tests and the tracking regression must.
+#[derive(Default)]
+pub(crate) struct SavedSettings {
+    pub(crate) screen_calibrations: ScreenCalibrations,
+    pub(crate) screen_groups: ScreenGroupStore,
+    pub(crate) device_offsets: DeviceOffsets,
+    pub(crate) sight_offsets: SightOffsets,
+    /// Where marker corrections are saved. `None` leaves stored calibrations alone.
+    pub(crate) screens_dir: Option<Arc<Path>>,
+}
 
 /// State and outboxes every device-facing task needs. Cloning is cheap (all shared).
 #[derive(Clone)]
@@ -65,35 +64,38 @@ pub(super) struct DeviceTaskContext {
     pub(super) sight_offsets: SightOffsets,
     pub(super) zero_bases: ZeroBases,
     pub(super) replaced_zeros: ReplacedZeros,
-    pub(super) device_shot_delays: ShotDelays,
-    pub(super) shot_delay_watch: ShotDelayWatchers,
     pub(super) event_sender: broadcast::Sender<Event>,
-    pub(super) direct_usb_handler_uuids: DirectUsbHandlerUuids,
     pub(super) bond_names: BondNames,
-    /// Where marker corrections are saved. `None` leaves stored calibrations alone, as tests
-    /// and the tracking regression must.
-    pub(super) screens_dir: Option<Arc<std::path::Path>>,
+    pub(super) screens_dir: Option<Arc<Path>>,
 }
-
-/// A running per-device handler task and the channel that reaches it.
-#[derive(Debug)]
-pub(super) struct RunningDevice {
-    pub(super) commands: mpsc::Sender<DeviceTaskMessage>,
-    pub(super) task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for RunningDevice {
-    fn drop(&mut self) {
-        // A dropped manager or a replaced slot must not detach a handler that
-        // still owns USB streams and event broadcasters.
-        self.task.abort();
-    }
-}
-
-/// Handler tasks by device UUID, shared between the USB scan loop and every hub manager.
-pub(super) type DeviceHandles = Arc<Mutex<HashMap<DeviceAddress, RunningDevice>>>;
 
 impl DeviceTaskContext {
+    pub(super) fn new(
+        message_channel: mpsc::Sender<Message>,
+        event_sender: broadcast::Sender<Event>,
+        saved: SavedSettings,
+    ) -> Self {
+        let SavedSettings {
+            screen_calibrations,
+            screen_groups,
+            device_offsets,
+            sight_offsets,
+            screens_dir,
+        } = saved;
+        Self {
+            message_channel,
+            screen_calibrations,
+            screen_groups,
+            device_offsets,
+            sight_offsets,
+            zero_bases: Arc::default(),
+            replaced_zeros: Arc::default(),
+            event_sender,
+            bond_names: Arc::default(),
+            screens_dir,
+        }
+    }
+
     /// Broadcasts a device event. Having no subscribers is normal, so a failed send is ignored.
     pub(super) fn emit_device_event(&self, device: &Device, kind: DeviceEventKind) {
         let _ = self
@@ -101,10 +103,41 @@ impl DeviceTaskContext {
             .send(Event::DeviceEvent(DeviceEvent(device.clone(), kind)));
     }
 
+    /// Asks a unit behind Bluetooth for its name, and remembers it for the unit's address.
+    pub(super) async fn reported_name(
+        &self,
+        link: &VmDevice,
+        address: DeviceAddress,
+    ) -> Option<DeviceName> {
+        let Ok(Prop::Name(name)) = link.read_prop(PropId::Name).await else {
+            return None;
+        };
+        if name.is_empty() {
+            return None;
+        }
+        self.bond_names
+            .lock()
+            .await
+            .insert(address, name.to_string());
+        Some(name)
+    }
+
+    /// The last known name of a unit behind Bluetooth, empty without one.
+    pub(super) async fn remembered_name(&self, address: DeviceAddress) -> [u8; 33] {
+        let names = self.bond_names.lock().await;
+        Device::name_bytes(names.get(&address).map_or("", String::as_str))
+    }
+
     /// Ends the undo of the last reset or removal of a tracker's zero, and returns what it would
     /// have put back.
     pub(super) async fn take_replaced_zero(&self, uuid: DeviceAddress) -> Option<ReplacedZero> {
         self.replaced_zeros.lock().await.remove(&uuid)
+    }
+
+    /// Room for one message to the server, for a message that has to be queued under a lock, where
+    /// nothing can wait. `None` during shutdown.
+    pub(super) async fn reserve_message(&self) -> Option<mpsc::Permit<'_, Message>> {
+        self.message_channel.reserve().await.ok()
     }
 
     /// Tells the server's device list about a change. The list outlives every task, so a

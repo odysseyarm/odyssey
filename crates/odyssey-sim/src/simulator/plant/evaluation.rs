@@ -2,11 +2,12 @@
 //! scripted scenes. Everything is seeded, so the numbers are the same on every run.
 
 use odyssey_protocol::MarkersReport;
+use odyssey_protocol::pag7665::Exposure;
 use odyssey_protocol::v1::CameraConfig;
 
 use super::super::unit::reset_registers;
 use super::super::world::{Marker, World};
-use super::{Distractor, EXPOSURE, EXPOSURE_MASK, Sensor, Source};
+use super::{Distractor, EXPOSURE, Sensor, Source};
 use crate::simulator::SensorModel;
 
 const FRAME_MS: u64 = 10;
@@ -135,8 +136,8 @@ fn simulate_in(world: &World, mode: Mode, distractors: &[Distractor], phases: &[
                 sensor.hint(&matched, now_ms, brightness);
             }
             let frame = sensor.frame(&mut registers, now_ms, &markers);
-            run.exposures.push(registers[&EXPOSURE] & EXPOSURE_MASK);
-            metrics.exposure = registers[&EXPOSURE] & EXPOSURE_MASK;
+            metrics.exposure = Exposure::from_register(registers[&EXPOSURE]).steps();
+            run.exposures.push(metrics.exposure);
             if let Some(frame) = &frame {
                 run.saw_window |= frame.spots.iter().any(|s| s.source == Source::Window);
                 matched = frame

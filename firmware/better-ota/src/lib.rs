@@ -21,7 +21,7 @@
 //!    - Marker board over the system Bluetooth stack: the hub writes the OTA GATT characteristic
 //!      with a write-with-response, then reads it for the status
 //!      (`crates/odyssey-hub-server/src/accessories/transport.rs`). The characteristic is served
-//!      by `session` in `firmware/marker-control-board/src/ble.rs`.
+//!      by `session` in `firmware/marker-control-board/src/link.rs`.
 //!    - Marker board through a dongle: a keyed `MarkerOta` request performs the GATT write
 //!      and read and returns the status in the reply (`firmware/dongle-fw/src/ble/accessories.rs`).
 //! 4. **[`Receiver`].** `firmware/better-ota/src/receiver.rs` decodes the frame, enforces order
@@ -37,7 +37,7 @@
 //!      staging region, which only one of them can occupy per session.
 //!      `ota-channel` owns the `Receiver` and request/reply channels independently of that
 //!      nRF5340 backend.
-//!    - `MarkerSlots` in `firmware/marker-control-board/src/ble.rs`. It writes the application
+//!    - `MarkerSlots` in `firmware/marker-control-board/src/link.rs`. It writes the application
 //!      into the DFU partition and has no net core.
 //! 6. **Commit.** `Slots::commit` records the activation in flash. On trackers
 //!    `better_boot::write_ota_state` (`firmware/better-boot/src/lib.rs`) rewrites the boot-state
@@ -49,7 +49,7 @@
 //!    successful commit. The transport sends the status reply first and then resets the device.
 //!    The bootloader (`firmware/lite1-bootloader`, `firmware/legacy-atslite-bootloader`,
 //!    `firmware/marker-control-board-bootloader`) validates the pending image and boots it. The
-//!    tracker bootloaders (`better_boot::select_boot_slot`) and the marker bootloader (embassy-boot)
+//!    tracker bootloaders (`select_boot_bank` in each) and the marker bootloader (embassy-boot)
 //!    fall back to the previous image if the new one never confirms the boot.
 //!
 //! The crate names no flash driver, executor or transport, so the receiver tests run on the host

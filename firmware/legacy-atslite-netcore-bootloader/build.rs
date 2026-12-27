@@ -33,8 +33,7 @@ fn main() {
 
     // The memory map names ICMSG regions from the app core's side. The net
     // core sends on the app's RX region, which also holds the PCD (DFU metadata).
-    let icmsg_tx = &regions["ram"]["high_ram"]["icmsg_rx"];
-    let pcd_region = icmsg_tx;
+    let pcd_region = &regions["ram"]["high_ram"]["icmsg_rx"];
 
     // The DFU slot (in app flash) must be at least as large as ACTIVE. The last page of primary
     // holds the state.
@@ -61,10 +60,7 @@ __bootloader_dfu_end = {:#010x};
 __bootloader_state_start = {:#010x};
 __bootloader_state_end = {:#010x};
 
-/* DFU metadata location (in app RX = netcore TX) */
-PROVIDE(__dfu_metadata_start = {:#010x});
-PROVIDE(__pcd_region_start = {:#010x});
-PROVIDE(__pcd_region_end = {:#010x});
+__pcd_region_start = {:#010x};
 ",
         netcore_bootloader.origin(),
         netcore_bootloader.length() / 1024,
@@ -82,48 +78,12 @@ PROVIDE(__pcd_region_end = {:#010x});
         dfu_region.origin() + dfu_region.length(),
         state_origin,
         state_origin + state_len,
-        icmsg_tx.origin(),
         pcd_region.origin(),
-        pcd_region.origin() + pcd_region.length(),
     );
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     fs::write(out_dir.join("memory.x"), memory_x)
         .unwrap_or_else(|e| panic!("Failed to write memory.x: {}", e));
-
-    // Defsyms too, in case the linker does not find the memory.x include.
-    println!(
-        "cargo:rustc-link-arg-bins=--defsym=__bootloader_active_start={:#x}",
-        netcore_primary.origin()
-    );
-    println!(
-        "cargo:rustc-link-arg-bins=--defsym=__bootloader_active_end={:#x}",
-        netcore_primary.origin() + active_len
-    );
-    println!(
-        "cargo:rustc-link-arg-bins=--defsym=__bootloader_dfu_start={:#x}",
-        dfu_region.origin()
-    );
-    println!(
-        "cargo:rustc-link-arg-bins=--defsym=__bootloader_dfu_end={:#x}",
-        dfu_region.origin() + dfu_region.length()
-    );
-    println!(
-        "cargo:rustc-link-arg-bins=--defsym=__bootloader_state_start={:#x}",
-        state_origin
-    );
-    println!(
-        "cargo:rustc-link-arg-bins=--defsym=__bootloader_state_end={:#x}",
-        state_origin + state_len
-    );
-    println!(
-        "cargo:rustc-link-arg-bins=--defsym=__pcd_region_start={:#x}",
-        pcd_region.origin()
-    );
-    println!(
-        "cargo:rustc-link-arg-bins=--defsym=__pcd_region_end={:#x}",
-        pcd_region.origin() + pcd_region.length()
-    );
 
     println!("cargo:rustc-link-search={}", out_dir.display());
     println!("cargo:rustc-link-arg-bins=--nmagic");

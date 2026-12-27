@@ -47,7 +47,7 @@ use opencv_ros_camera::RosOpenCvIntrinsics;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, trace};
 
-use super::context::{DeviceTaskContext, ScreenCalibrationList};
+use super::context::{Calibrations, DeviceTaskContext};
 use super::marker_hint_sender::MarkerHintSender;
 use super::messages::DeviceTaskMessage;
 use super::sensor_streams::{DeviceStreamEvent, Motion};
@@ -188,11 +188,10 @@ pub(super) struct DeviceTracker {
     accel: Vector3<f32>,
     madgwick: ahrs::Madgwick<f32>,
     orientation: Rotation3<f32>,
+    /// As configured. [`Self::near_field`] is the near-field camera in use.
     cameras: CameraModels,
     /// Whether `cameras` are the unit's own.
     has_cameras: bool,
-    /// The near-field camera as configured, restored when the refinement is discarded.
-    configured_near_field: RosOpenCvIntrinsics<f32>,
     refinement: NearFieldRefinement,
     hints: MarkerHintSender,
     /// Expected brightness of the markers the filter tracks (`MarkerHint::brightness`), from the
@@ -201,7 +200,6 @@ pub(super) struct DeviceTracker {
     screen_scope: ScreenScope,
     corrected_screen: Option<u8>,
     aim_frames: watch::Sender<AimView>,
-    /// The latest matched near-field frame, kept so a zero can record what the camera saw.
     /// The frames that gave a pose, for a zero that is taken from one of them. The newest is last.
     seen_frames: VecDeque<SeenFrame>,
     zero_anchor: Option<ZeroAnchor>,
@@ -220,7 +218,7 @@ pub(super) enum ScreenScope {
 }
 
 impl ScreenScope {
-    fn screens(self, screens: &ScreenCalibrationList) -> ScreenSet {
+    fn screens(self, screens: &Calibrations) -> ScreenSet {
         match self {
             Self::Automatic => [MarkerPower::Low, MarkerPower::High]
                 .into_iter()
@@ -329,10 +327,9 @@ impl ZeroBasis {
 #[derive(Debug, Default)]
 struct NearFieldRefinement {
     /// The server's list this state was built against, compared by pointer.
-    source: Option<Arc<ScreenCalibrationList>>,
-    scoped: Option<Arc<ScreenCalibrationList>>,
-    /// `source` with the accepted marker positions. `None` until an estimate is accepted.
-    calibrations: Option<Arc<ScreenCalibrationList>>,
+    source: Option<Arc<Calibrations>>,
+    scoped: Option<Arc<Calibrations>>,
+    accepted: Option<AcceptedRefinement>,
     /// Collects frames until it can solve. Dropped after each accepted refinement and replaced
     /// when the tracked screen changes.
     estimator: Option<Box<ScreenEstimator>>,
@@ -341,6 +338,14 @@ struct NearFieldRefinement {
     sightings: [Option<Sighting>; MARKERS],
     /// A confirmed correction for the async caller to write.
     pending_save: Option<(odyssey_common::ScreenCalibration<f32>, Correction)>,
+}
+
+/// What the latest accepted estimate put in place of the unit's configuration.
+#[derive(Debug)]
+struct AcceptedRefinement {
+    near_field: RosOpenCvIntrinsics<f32>,
+    /// [`NearFieldRefinement::source`] with the accepted marker positions.
+    calibrations: Arc<Calibrations>,
 }
 
 /// One accepted solve's finding about a marker: its shift from the stored pattern, the
@@ -417,7 +422,6 @@ impl DeviceTracker {
             madgwick: ahrs::Madgwick::<f32>::new(MADGWICK_INITIAL_SAMPLE_PERIOD_S, MADGWICK_BETA),
             orientation: Rotation3::identity(),
             has_cameras: settings.is_some(),
-            configured_near_field: cameras.near_field.clone(),
             cameras,
             refinement: NearFieldRefinement::default(),
             hints: MarkerHintSender::default(),
@@ -471,7 +475,7 @@ impl DeviceTracker {
             (filter.screen_id, pose, self.seen_frames.back()?)
         };
         let frame = frame.clone();
-        let camera = self.cameras.near_field.clone();
+        let camera = self.near_field().clone();
         let screen = self.screen_in_use(screen_id)?.clone();
         Some(ZeroAnchor {
             screen_id,
@@ -508,9 +512,16 @@ impl DeviceTracker {
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
         self.has_cameras = true;
         let _ = self.aim_frames.send(AimView::default());
-        self.configured_near_field = cameras.near_field.clone();
         self.cameras = cameras;
         self.refinement = NearFieldRefinement::default();
+    }
+
+    /// The near-field camera in use: the refined one, or else the configured one.
+    fn near_field(&self) -> &RosOpenCvIntrinsics<f32> {
+        match &self.refinement.accepted {
+            Some(accepted) => &accepted.near_field,
+            None => &self.cameras.near_field,
+        }
     }
 
     pub(super) fn subscribe_aims(&self) -> watch::Receiver<AimView> {
@@ -518,11 +529,11 @@ impl DeviceTracker {
     }
 
     fn publish_aim(&self, points: &[Point2<f32>], near: &[Marker]) {
-        let camera = &self.configured_near_field;
+        let camera = &self.cameras.near_field;
         let focal = camera.p.m11.min(camera.p.m22);
         let rays = if points.len() == MARKERS && focal.is_finite() && focal > 1.0 {
             let unrefined;
-            let rays = if self.cameras.near_field.k == camera.k {
+            let rays = if self.refinement.accepted.is_none() {
                 near
             } else {
                 unrefined = build_markers_from_points(points, camera, None);
@@ -577,13 +588,13 @@ impl DeviceTracker {
         self.corrected_screen
     }
 
-    pub(super) fn confirms_screen(&self, screen_id: u8, screens: &ScreenCalibrationList) -> bool {
+    pub(super) fn confirms_screen(&self, screen_id: u8, screens: &Calibrations) -> bool {
         let Some((calibration, frame)) =
             ats_helpers::get_screen_calibration(screens, screen_id).zip(self.seen_frames.back())
         else {
             return false;
         };
-        let markers = build_markers_from_points(&frame.near_points, &self.cameras.near_field, None);
+        let markers = build_markers_from_points(&frame.near_points, self.near_field(), None);
         let points: ArrayVec<_, 16> = markers.iter().map(|marker| marker.position).collect();
         identify_markers_from_screen_calibration(&points, frame.gravity, calibration, 0.0).is_some()
     }
@@ -873,7 +884,7 @@ impl DeviceTracker {
         if calibrations.is_empty() {
             return;
         }
-        let camera = &self.cameras.near_field;
+        let camera = self.near_field();
         let points = build_markers_from_points(near_points, camera, None)
             .iter()
             .map(|marker| marker.position)
@@ -886,7 +897,7 @@ impl DeviceTracker {
             accel = ?self.accel.as_slice(),
             gyro = ?self.previous_gyro.as_slice(),
             camera = ?[camera.p.m11, camera.p.m22, camera.p.m13, camera.p.m23],
-            refined = self.refinement.calibrations.is_some(),
+            refined = self.refinement.accepted.is_some(),
             screens = ?calibrations.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             "Markers in view but no tracking for {:.1} s: {}",
             elapsed.as_secs_f32(),
@@ -905,7 +916,7 @@ impl DeviceTracker {
         };
         let screens = Arc::clone(&context.screen_calibrations);
         tokio::task::spawn_blocking(move || {
-            let _guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.blocking_lock();
+            let _guard = crate::screen_watch::lock_calibrations_blocking();
             if !corrects_current(&dir, &screens.load(), &correction) {
                 return;
             }
@@ -935,9 +946,9 @@ impl DeviceTracker {
         near_points: &[Point2<f32>],
         wide_markers: &[Marker],
         units_per_px: f64,
-        calibrations: &ScreenCalibrationList,
+        calibrations: &Calibrations,
     ) -> ArrayVec<[u16; 2], MARKERS> {
-        let near_markers = build_markers_from_points(near_points, &self.cameras.near_field, None);
+        let near_markers = build_markers_from_points(near_points, self.near_field(), None);
         if !self.aim_frames.is_closed() {
             self.publish_aim(near_points, &near_markers);
         }
@@ -1079,29 +1090,24 @@ impl DeviceTracker {
 /// Refinement of the near-field optics and marker pattern, kept per connection.
 ///
 /// The estimator watches frames the filter is tracking. When it accepts a solution,
-/// [`Self::apply_refinement`] replaces the tracker's near-field camera and a private copy of the
-/// screen calibrations, and later frames are matched with those. The server's list and the
-/// unit's stored settings stay untouched. [`Self::calibrations_for_frame`] decides which list a
+/// [`Self::apply_refinement`] puts a refined near-field camera and copy of the screen calibrations
+/// next to the configured ones, and later frames are matched with those. The server's list and the
+/// unit's settings stay untouched. [`Self::calibrations_for_frame`] decides which list a
 /// frame uses and when the refinement is discarded.
 ///
 /// `raycast` keeps using the server's list: it reads the screen geometry, and refinement
 /// changes only marker positions.
 impl DeviceTracker {
     /// The calibrations to track against: the server's, with this connection's refined marker
-    /// positions if an estimate was accepted. A new list from the server drops the refinement
-    /// and restores the configured camera, since the list describes a pattern that has been
-    /// measured again.
-    fn calibrations_for_frame(
-        &mut self,
-        loaded: Arc<ScreenCalibrationList>,
-    ) -> Arc<ScreenCalibrationList> {
+    /// positions if an estimate was accepted. A new list from the server drops the refinement,
+    /// since the list describes a pattern that has been measured again.
+    fn calibrations_for_frame(&mut self, loaded: Arc<Calibrations>) -> Arc<Calibrations> {
         let current = self
             .refinement
             .source
             .as_ref()
             .is_some_and(|source| Arc::ptr_eq(source, &loaded));
         if !current {
-            self.cameras.near_field = self.configured_near_field.clone();
             let followed = self.screen_scope.screens(&loaded);
             let scoped = (!loaded.iter().all(|(id, _)| followed.contains(*id))).then(|| {
                 Arc::new(
@@ -1119,18 +1125,18 @@ impl DeviceTracker {
             };
             self.move_zero_with_optics();
         }
-        self.refinement
-            .calibrations
-            .clone()
-            .or_else(|| self.refinement.scoped.clone())
-            .unwrap_or(loaded)
+        match &self.refinement.accepted {
+            Some(accepted) => Arc::clone(&accepted.calibrations),
+            None => self.refinement.scoped.clone().unwrap_or(loaded),
+        }
     }
 
     /// The calibration of a screen with this connection's refined marker positions, if any. A
     /// screen that isn't followed has the server's.
     fn screen_in_use(&self, screen_id: u8) -> Option<&odyssey_common::ScreenCalibration<f32>> {
         let refinement = &self.refinement;
-        [&refinement.calibrations, &refinement.source]
+        let refined = refinement.accepted.as_ref().map(|it| &it.calibrations);
+        [refined, refinement.source.as_ref()]
             .into_iter()
             .flatten()
             .find_map(|list| ats_helpers::get_screen_calibration(list, screen_id))
@@ -1148,7 +1154,7 @@ impl DeviceTracker {
                 // was taken. The frame says nothing about them then.
                 return;
             }
-            if let Some(rotation) = anchor.rezero(&self.cameras.near_field, screen) {
+            if let Some(rotation) = anchor.rezero(self.near_field(), screen) {
                 self.pending_zero = Some(rotation);
             }
         }
@@ -1163,9 +1169,9 @@ impl DeviceTracker {
         matched: &[Option<usize>; MARKERS],
         near_markers: &[Marker],
         units_per_px: f64,
-        calibrations: &ScreenCalibrationList,
+        calibrations: &Calibrations,
     ) {
-        let near_field = &self.cameras.near_field;
+        let near_field = self.near_field();
         let (fx, fy) = (near_field.p.m11, near_field.p.m22);
         let (cx, cy) = (near_field.p.m13, near_field.p.m23);
         if self
@@ -1226,11 +1232,10 @@ impl DeviceTracker {
         &mut self,
         screen_id: u8,
         refinement: &Refinement,
-        calibrations: &ScreenCalibrationList,
+        calibrations: &Calibrations,
     ) {
         self.refinement.estimator = None;
-        let Some(near_field) = refined_near_field(&self.cameras.near_field, &refinement.intrinsics)
-        else {
+        let Some(near_field) = refined_near_field(self.near_field(), &refinement.intrinsics) else {
             return;
         };
         let mut refined = calibrations.clone();
@@ -1242,13 +1247,15 @@ impl DeviceTracker {
         self.note_moved_markers(screen_id, refinement);
         info!(
             "Refined near-field optics for screen {screen_id}: focal x{:.4} (sd {:.4}), held-out RMS {:.2} -> {:.2}",
-            refinement.intrinsics.fx / f64::from(self.cameras.near_field.p.m11),
+            refinement.intrinsics.fx / f64::from(self.near_field().p.m11),
             refinement.focal_sd,
             refinement.rms_before,
             refinement.rms_after
         );
-        self.cameras.near_field = near_field;
-        self.refinement.calibrations = Some(Arc::new(refined));
+        self.refinement.accepted = Some(AcceptedRefinement {
+            near_field,
+            calibrations: Arc::new(refined),
+        });
         self.move_zero_with_optics();
     }
 
@@ -1317,17 +1324,9 @@ impl DeviceTracker {
         for moved in &confirmed {
             corrected.object_points[moved.marker] = refinement.markers[moved.marker].cast();
         }
-        let at_unix_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
         self.refinement.pending_save = Some((
             corrected,
-            Correction {
-                screen_id,
-                at_unix_ms,
-                moved: confirmed,
-                previous: stored.clone(),
-            },
+            Correction::of_moved_markers(screen_id, stored.clone(), confirmed),
         ));
     }
 }
@@ -1383,7 +1382,7 @@ impl ZeroAnchor {
 
 /// Whether `correction` is for the calibration that is saved now. The hub takes a second or two to
 /// notice that Odyssey Desktop has saved another one, so the file counts too.
-fn corrects_current(dir: &Path, screens: &ScreenCalibrationList, correction: &Correction) -> bool {
+fn corrects_current(dir: &Path, screens: &Calibrations, correction: &Correction) -> bool {
     let previous = Some(&correction.previous);
     ats_helpers::get_screen_calibration(screens, correction.screen_id) == previous
         && load_calibration(dir, correction.screen_id).ok().as_ref() == previous
@@ -1450,7 +1449,7 @@ fn tracker_pose(event: &TrackingEvent) -> Isometry3<f32> {
 pub(super) fn calculate_zero_offset_from_tracking_event(
     zero_translation: Translation3<f32>,
     zero_target_in_screen_space: Point2<f32>,
-    screen_calibrations: &ScreenCalibrationList,
+    screen_calibrations: &Calibrations,
     te: &TrackingEvent,
 ) -> Option<UnitQuaternion<f32>> {
     let screen_id = u8::try_from(te.screen_id).ok()?;
@@ -1556,6 +1555,7 @@ mod tests {
     use tokio::sync::broadcast;
 
     use super::*;
+    use crate::device_tasks::context::SavedSettings;
 
     #[test]
     fn only_the_screens_in_scope_are_matched() {
@@ -1573,7 +1573,7 @@ mod tests {
                 (3, screen(MarkerPower::Low)),
             ]
             .into_iter()
-            .collect::<ScreenCalibrationList>(),
+            .collect::<Calibrations>(),
         );
         let mut tracker = DeviceTracker::new(None);
         for (scope, expected) in [
@@ -1595,7 +1595,7 @@ mod tests {
 
     #[test]
     fn zeroing_aims_at_measured_surface_instead_of_fitted_plane() {
-        let mut calibrations = ScreenCalibrationList::new();
+        let mut calibrations = Calibrations::new();
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
@@ -1640,7 +1640,7 @@ mod tests {
 
     #[test]
     fn zeroing_does_not_wrap_a_screen_id_into_another_calibration() {
-        let mut calibrations = ScreenCalibrationList::new();
+        let mut calibrations = Calibrations::new();
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
@@ -1692,8 +1692,8 @@ mod tests {
     }
 
     /// The calibration wizard's edge pattern on a 55 inch screen (see `tests/marker_order.rs`).
-    fn edge_calibrations() -> Arc<ScreenCalibrationList> {
-        let mut calibrations = ScreenCalibrationList::new();
+    fn edge_calibrations() -> Arc<Calibrations> {
+        let mut calibrations = Calibrations::new();
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
@@ -1726,7 +1726,7 @@ mod tests {
 
     /// Report coordinates of the pattern as a level camera 2.5 m in front of the screen sees it,
     /// listed out of pattern order.
-    fn seen_from_front(calibrations: &ScreenCalibrationList) -> Vec<Point2<f32>> {
+    fn seen_from_front(calibrations: &Calibrations) -> Vec<Point2<f32>> {
         let camera_at = Vector3::new(0.6, 0.612, -2.5);
         [3, 0, 5, 1, 4, 2]
             .map(|i| {
@@ -1762,7 +1762,7 @@ mod tests {
         let calibrations = edge_calibrations();
         let tracker = lite1_tracker();
         let seen = seen_from_front(&calibrations);
-        let points = build_markers_from_points(&seen, &tracker.cameras.near_field, None)
+        let points = build_markers_from_points(&seen, tracker.near_field(), None)
             .iter()
             .map(|marker| marker.position)
             .collect();
@@ -1793,7 +1793,7 @@ mod tests {
         azimuths: std::ops::Range<i32>,
     }
 
-    fn refinement_moving_marker_4(stored: &ScreenCalibrationList, solve: &Solve) -> Refinement {
+    fn refinement_moving_marker_4(stored: &Calibrations, solve: &Solve) -> Refinement {
         let mut markers = stored[0].1.object_points;
         markers[4].x += solve.shift_x;
         Refinement {
@@ -1890,8 +1890,8 @@ mod tests {
     /// Marker 4 sits 3 cm from where the stored pattern says, and `seen` is what a camera in front
     /// of it reports.
     struct MovedMarker4 {
-        stored: Arc<ScreenCalibrationList>,
-        truth: Arc<ScreenCalibrationList>,
+        stored: Arc<Calibrations>,
+        truth: Arc<Calibrations>,
         seen: Vec<Point2<f32>>,
         target: Point2<f32>,
     }
@@ -1926,14 +1926,14 @@ mod tests {
 
         /// Shows the tracker its frame with the server's list. A fresh solve stands in for the
         /// filter catching up with changed optics.
-        fn settle(&self, tracker: &mut DeviceTracker, server: &Arc<ScreenCalibrationList>) {
+        fn settle(&self, tracker: &mut DeviceTracker, server: &Arc<Calibrations>) {
             let list = tracker.calibrations_for_frame(Arc::clone(server));
             tracker.timeline.reset();
             tracker.observe_with(0, &self.seen, &[], MarkersReport::UNITS_PER_PX, &list);
         }
 
-        /// Applies a solve that finds marker 4 this far from where it is.
-        fn refine(&self, tracker: &mut DeviceTracker, error_m: f64) {
+        /// A solve that finds marker 4 this far from where it is.
+        fn refinement(&self, error_m: f64) -> Refinement {
             let mut refinement = Refinement {
                 intrinsics: Intrinsics {
                     fx: 12645.0,
@@ -1950,8 +1950,12 @@ mod tests {
                 view_directions: Vec::new(),
             };
             refinement.markers[4].x += error_m;
+            refinement
+        }
+
+        fn refine(&self, tracker: &mut DeviceTracker, error_m: f64) {
             let list = tracker.calibrations_for_frame(Arc::clone(&self.stored));
-            tracker.apply_refinement(0, &refinement, &list);
+            tracker.apply_refinement(0, &self.refinement(error_m), &list);
         }
 
         /// How far from the target the tracker aims with this zero.
@@ -1966,8 +1970,6 @@ mod tests {
         }
     }
 
-    /// A zero taken with the stored pattern absorbs part of its error. Once a refinement corrects
-    /// the marker, the zero must follow, or the zero point drifts off target.
     #[test]
     fn a_correction_is_dropped_once_another_calibration_is_saved() {
         let stored = edge_calibrations();
@@ -1979,7 +1981,12 @@ mod tests {
             previous: previous.clone(),
         };
         let dir = tempfile::tempdir().unwrap();
-        save_calibration(dir.path(), id, &previous).unwrap();
+        let path = save_calibration(dir.path(), id, &previous).unwrap();
+        assert!(corrects_current(dir.path(), &stored, &correction));
+
+        // Hand edits are allowed, with comments as in the other settings files.
+        let json = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("// Checked in May\n{json}")).unwrap();
         assert!(corrects_current(dir.path(), &stored, &correction));
 
         let mut newer = previous;
@@ -1988,6 +1995,8 @@ mod tests {
         assert!(!corrects_current(dir.path(), &stored, &correction));
     }
 
+    /// A zero taken with the stored pattern absorbs part of its error. Once a refinement corrects
+    /// the marker, the zero must follow, or the zero point drifts off target.
     #[test]
     fn a_refinement_keeps_the_zero_point_on_target() {
         let screen = MovedMarker4::new();
@@ -2060,6 +2069,34 @@ mod tests {
         assert_eq!(follow(200_000), None, "no frame shows that pose");
     }
 
+    #[test]
+    fn frames_are_read_with_the_refined_camera_until_the_tracker_is_reset() {
+        let screen = MovedMarker4::new();
+        let distance = |tracker: &mut DeviceTracker| {
+            screen.settle(tracker, &screen.truth);
+            tracker.timeline.now().filter.position.z.abs()
+        };
+        let mut tracker = lite1_tracker();
+        let configured = distance(&mut tracker);
+        let Intrinsics { fx, fy, cx, cy } = screen.refinement(0.0).intrinsics;
+        let longer = Refinement {
+            intrinsics: Intrinsics {
+                fx: fx * 1.02,
+                fy: fy * 1.02,
+                cx,
+                cy,
+            },
+            ..screen.refinement(0.0)
+        };
+        tracker.apply_refinement(0, &longer, &screen.truth);
+        let refined = distance(&mut tracker);
+        assert!((refined / configured - 1.02).abs() < 1e-3, "{refined}");
+
+        tracker.reset_tracking();
+        assert_eq!(*tracker.near_field(), tracker.cameras.near_field);
+        assert!((distance(&mut tracker) / configured - 1.0).abs() < 1e-6);
+    }
+
     /// Each of these goes on with the stored pattern, where the zero as it was taken is right.
     #[test]
     fn the_zero_goes_back_when_a_refinement_is_dropped() {
@@ -2071,7 +2108,7 @@ mod tests {
                 tracker.select_screen_scope(ScreenScope::Automatic);
             }),
             ("new camera settings", |tracker| {
-                let near_field = tracker.configured_near_field.clone();
+                let near_field = tracker.cameras.near_field.clone();
                 tracker.set_cameras(CameraModels {
                     near_field,
                     ..CameraModels::placeholder()
@@ -2130,24 +2167,14 @@ mod tests {
 
     /// What a tracker needs to handle events, and where it sends its own.
     fn connected(
-        calibrations: Arc<ScreenCalibrationList>,
+        calibrations: Arc<Calibrations>,
     ) -> (Device, DeviceTaskContext, broadcast::Receiver<Event>) {
         let (event_sender, events) = broadcast::channel(8);
-        let context = DeviceTaskContext {
-            message_channel: mpsc::channel(4).0,
+        let saved = SavedSettings {
             screen_calibrations: Arc::new(arc_swap::ArcSwap::new(calibrations)),
-            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-            device_offsets: Arc::default(),
-            sight_offsets: Arc::default(),
-            zero_bases: Arc::default(),
-            replaced_zeros: Arc::default(),
-            device_shot_delays: Arc::default(),
-            shot_delay_watch: Arc::default(),
-            event_sender,
-            direct_usb_handler_uuids: Arc::default(),
-            bond_names: Arc::default(),
-            screens_dir: None,
+            ..SavedSettings::default()
         };
+        let context = DeviceTaskContext::new(mpsc::channel(4).0, event_sender, saved);
         let device = Device {
             uuid: [1; 6],
             transport: Transport::UsbMux,
@@ -2179,7 +2206,7 @@ mod tests {
     }
 
     /// What the camera reports in front of the screen.
-    fn seen_points(calibrations: &ScreenCalibrationList) -> [Point2<u16>; 16] {
+    fn seen_points(calibrations: &Calibrations) -> [Point2<u16>; 16] {
         let mut points = [Point2::origin(); 16];
         for (slot, seen) in points.iter_mut().zip(seen_from_front(calibrations)) {
             *slot = Point2::new(seen.x.round() as u16, seen.y.round() as u16);

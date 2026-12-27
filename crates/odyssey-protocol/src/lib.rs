@@ -39,13 +39,12 @@ mod proofs;
 #[cfg(feature = "pyo3")]
 mod py;
 mod register;
+mod register_value;
 mod reports;
 mod schema;
 mod version;
 
 pub mod accessory;
-/// Since: Unreleased.
-///
 pub mod bootloader_diagnostics;
 /// BLE bonds and the transport mode as firmware stores them in flash, and the tracker's BLE
 /// identifiers.
@@ -55,8 +54,11 @@ pub mod control;
 pub mod defaults;
 pub mod image;
 pub mod legacy;
+pub mod link;
 pub mod marker_control;
 pub mod marker_hint;
+pub mod pag7665;
+pub mod paj7025;
 pub mod usb_diagnostics;
 pub mod v1;
 pub mod wire;
@@ -67,7 +69,7 @@ pub use firmware_version::{FIRMWARE_VERSION_LEN, FirmwareVersion, ParseFirmwareV
 pub use imu_batch::{ImuBatch, ImuBatcher, ImuSample};
 pub use list::List;
 pub use motion_clock::MotionClock;
-pub use product_id::ProductId;
+pub use product_id::{ProductId, USB_VENDOR_ID};
 pub use register::{Port, ReadRegisterResponse, Register, WriteRegister};
 pub use reports::{
     BatteryReport, ImpactReport, ImuReport, MarkersReport, SparseMarkersError, SparseMarkersReport,

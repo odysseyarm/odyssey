@@ -5,8 +5,8 @@ use std::sync::atomic::AtomicBool;
 
 use nalgebra::{Isometry3, Translation3, UnitQuaternion, Vector2};
 use odyssey_lens_calibration::{
-    CalibrationError, Camera, MonoCalibration, Observation, Pattern, Sensor, Target, detect,
-    load_image, solve_mono, solve_stereo, straighten,
+    CalibrationError, Camera, MonoCalibration, Observation, Pattern, Sensor, StereoView, Target,
+    detect, load_image, solve_mono, solve_stereo, straighten,
 };
 
 mod scene;
@@ -195,10 +195,13 @@ fn the_place_of_two_cameras_is_recovered() {
         };
         let near_poses = poses(&target, &near(), PAJ_NF.resolution(), 10);
         let near_views: Vec<_> = near_poses.iter().map(|pose| see(&near(), pose)).collect();
-        let pairs: Vec<_> = near_poses
+        let views: Vec<_> = near_poses
             .iter()
             .zip(&near_views)
-            .map(|(pose, near_view)| (see(&wide(), &(between.inverse() * pose)), near_view.clone()))
+            .map(|(pose, near_view)| StereoView {
+                wide: see(&wide(), &(between.inverse() * pose)),
+                near: near_view.clone(),
+            })
             .collect();
         let known = |camera: Camera, sensor| MonoCalibration {
             sensor,
@@ -218,7 +221,7 @@ fn the_place_of_two_cameras_is_recovered() {
             view_errors: Vec::new(),
         };
         let found = solve_stereo(
-            &pairs,
+            &views,
             &target,
             &known(wide(), PAJ_WF),
             &known(near(), PAJ_NF),

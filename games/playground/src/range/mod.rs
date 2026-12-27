@@ -15,21 +15,21 @@ use bevy::picking::mesh_picking::ray_cast::{
 };
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
-pub(crate) use rules::{Command, INCH, Place, Range, Targets, YARD};
-use rules::{Mark, Steel, SteelRange, group, mark};
+pub(crate) use rules::{Command, FOOT, INCH, Place, Range, Targets, YARD, group};
+use rules::{Mark, Steel, SteelRange, mark};
 use world::{Built, Hinge, Lane, Only, Plate, Sheet, Solid};
 pub(crate) use world::{FLOOR, Grounds, LAYER, Lit, Look, build as build_grounds, light};
 
 use crate::flashlight::{self, Flashlights};
 use crate::game::{Action, Screen};
-use crate::hub::{Link, Request, Uuid};
-use crate::players::{Hub, Mouse, Shooter, Shot, Tracker, playing_aims};
+use crate::hub::{Link, Request};
+use crate::players::{Hub, Mouse, Shooter, Shot, Tracker, Zero, playing_aims};
 use crate::scene::{self, Kit};
 use crate::settings::{Setting, Settings};
 use crate::sound::Sound;
 use crate::trace::Frame;
-use crate::ui::{Choice, Popup, Press};
-use crate::window::{Eye, glass_point};
+use crate::ui::{Choice, Popup, Press, on_button};
+use crate::window::{Eye, aspect, glass_point};
 
 /// Length of a shot that hits nothing, in meters.
 const FAR: f32 = 120.0;
@@ -80,10 +80,6 @@ impl Hits {
     }
 }
 
-/// The trackers that are about to be zeroed, and the seconds each has left to aim.
-#[derive(Resource, Default)]
-pub(crate) struct Zeroing(pub(crate) HashMap<Uuid, f32>);
-
 #[derive(Component)]
 struct Hole;
 
@@ -93,7 +89,6 @@ impl Plugin for RangePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Range>()
             .init_resource::<Hits>()
-            .init_resource::<Zeroing>()
             .insert_resource(SteelRange::new(1, 0))
             .add_systems(OnEnter(Screen::Range), enter)
             .add_systems(OnExit(Screen::Range), leave)
@@ -119,23 +114,14 @@ fn enter(
     mut frame: ResMut<Frame>,
     mut hits: ResMut<Hits>,
 ) {
-    // The ray tracer knows only the lagoon.
-    frame.wipe = 0.0;
     hits.0.clear();
-    scene::enter_room(&mut commands.entity(*camera), LAYER);
+    scene::enter_room(&mut commands.entity(*camera), &mut frame, LAYER);
 }
 
-fn leave(
-    mut commands: Commands,
-    camera: Single<Entity, With<Camera3d>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
-    mut zeroing: ResMut<Zeroing>,
-) {
+fn leave(mut commands: Commands, mut hub: ResMut<Hub>) {
     commands.remove_resource::<Shown>();
     commands.remove_resource::<Look>();
-    scene::leave_room(&mut commands.entity(*camera));
-    *ambient = scene::ambient();
-    zeroing.0.clear();
+    hub.trackers.iter_mut().for_each(Tracker::stop_counting);
 }
 
 /// Every control has a key too.
@@ -195,7 +181,6 @@ fn control(
     mut range: ResMut<Range>,
     mut settings: ResMut<Settings>,
     mut hits: ResMut<Hits>,
-    mut zeroing: ResMut<Zeroing>,
     mut hub: ResMut<Hub>,
     link: Option<Res<Link>>,
     holes: Query<Entity, With<Hole>>,
@@ -227,17 +212,17 @@ fn control(
             Command::Controls => range.controls = !range.controls,
             Command::Crosshairs => {
                 let shown = settings.crosshairs;
-                if let Some(changed) = settings.stepped(Setting::Crosshairs, !shown) {
-                    changed.save();
-                    *settings = changed;
-                }
+                Settings::step(&mut settings, Setting::Crosshairs, !shown);
             }
             Command::Zero(uuid) => {
-                hub.zeroed(uuid, None);
-                zeroing.0.insert(uuid, ZERO_DELAY);
+                if let Some(tracker) = hub.tracker(uuid) {
+                    tracker.zero = Some(Zero::Counting(ZERO_DELAY));
+                }
             }
             Command::ResetZero(uuid) => {
-                zeroing.0.remove(&uuid);
+                if let Some(tracker) = hub.tracker(uuid) {
+                    tracker.stop_counting();
+                }
                 if let Some(link) = &link {
                     link.request(Request::ResetZero(uuid));
                 }
@@ -313,28 +298,29 @@ fn relight(
     commands.insert_resource(wanted);
 }
 
-fn zero(
-    time: Res<Time>,
-    mut hub: ResMut<Hub>,
-    link: Option<Res<Link>>,
-    mut zeroing: ResMut<Zeroing>,
-) {
-    zeroing.0.retain(|uuid, left| {
+fn zero(time: Res<Time>, mut hub: ResMut<Hub>, link: Option<Res<Link>>) {
+    let center = hub.pane.center();
+    for tracker in &mut hub.trackers {
+        let Some(Zero::Counting(left)) = &mut tracker.zero else {
+            continue;
+        };
         *left -= time.delta_secs();
         if *left > 0.0 {
-            return true;
+            continue;
         }
         // The hub solves the zero from this report, because by the time the request arrives the
         // tracker may be aimed at another screen.
-        let tracker = hub.trackers.iter().find(|tracker| tracker.uuid == *uuid);
-        let aimed = tracker.and_then(Tracker::aimed);
-        if let Some(((link, aimed), center)) = link.as_ref().zip(aimed).zip(hub.pane.center()) {
-            link.request(Request::Zero(*uuid, aimed, center));
+        let aimed = link.as_ref().zip(tracker.aimed()).zip(center);
+        tracker.zero = if let Some(((link, aimed), center)) = aimed {
+            link.request(Request::Zero(tracker.uuid, aimed, center));
+            None
         } else {
-            hub.zeroed(*uuid, Some(false));
-        }
-        false
-    });
+            Some(Zero::Ended {
+                worked: false,
+                since: 0.0,
+            })
+        };
+    }
 }
 
 /// Keeps the paper at the chosen distance from the eye.
@@ -455,13 +441,13 @@ fn shoot(
         shots.clear();
         return;
     };
-    let size = window.physical_size().as_vec2();
-    let aspect = size.x / size.y.max(1.0);
-    for shot in shots.read() {
-        let on_button = buttons
+    let aspect = aspect(&window);
+    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
+        // `ui` takes it as a press.
+        if buttons
             .iter()
-            .any(|(node, at)| node.contains_point(*at, shot.aim * size));
-        if on_button || (shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings)) {
+            .any(|button| on_button(&window, shot.aim, button))
+        {
             continue;
         }
         let standing = |plate: Option<&Plate>| {
@@ -476,12 +462,7 @@ fn shoot(
             &mut commands,
             &kit,
             &mut materials,
-            scene::Flight {
-                from: shot.from.map(|from| from * eye.unit),
-                eye: eye.in_scene(),
-                color,
-                range: Some((eye.unit, LAYER)),
-            },
+            scene::Flight::in_room(shot, &eye, color, LAYER),
             &[scene::straight(glass, end)],
         );
         sounds.write(Sound::Shot);
@@ -562,7 +543,7 @@ fn shine(
     if range.night {
         lit = playing_aims(&hub, &mouse, &settings);
     }
-    let aspect = window.width() / window.height().max(1.0);
+    let aspect = aspect(&window);
     let solid = |entity: Entity| solids.contains(entity);
     let ends = lit
         .into_iter()
@@ -585,6 +566,8 @@ fn shine(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::camera::visibility::VisibilityPlugin;
     use bevy::ecs::system::RunSystemOnce as _;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
@@ -595,7 +578,7 @@ mod tests {
     fn a_group_is_the_hits_on_one_paper() {
         let [near, far] = [1, 2].map(|id| Entity::from_raw_u32(id).unwrap());
         let mut hits = Hits::default();
-        let inch = Vec2::X * 0.0254;
+        let inch = Vec2::X * INCH;
         for (paper, at, text) in [
             (near, Vec2::ZERO, "1 hit"),
             (near, inch, "2 hits, 1.0 in group"),
@@ -605,6 +588,29 @@ mod tests {
             hits.add(Shooter::Mouse, paper, at);
             assert_eq!(hits.text(Shooter::Mouse), text);
         }
+    }
+
+    #[test]
+    fn a_zero_without_an_aim_fails_after_its_countdown() {
+        let mut world = World::new();
+        let mut tracker = Tracker::new([1; 6]);
+        tracker.zero = Some(Zero::Counting(ZERO_DELAY));
+        world.init_resource::<Hub>();
+        world.resource_mut::<Hub>().trackers.push(tracker);
+        let mut after = |seconds| {
+            let mut time = Time::<()>::default();
+            time.advance_by(Duration::from_secs_f32(seconds));
+            world.insert_resource(time);
+            world.run_system_once(zero).unwrap();
+            world.resource::<Hub>().trackers[0].zero
+        };
+        assert_eq!(after(1.0), Some(Zero::Counting(2.0)));
+        let failed = Zero::Ended {
+            worked: false,
+            since: 0.0,
+        };
+        assert_eq!(after(2.0), Some(failed));
+        assert_eq!(after(1.0), Some(failed));
     }
 
     #[test]

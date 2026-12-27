@@ -1,8 +1,8 @@
 //! The device's configuration as one value.
 //!
 //! The wire protocol reads a setting at a time ([`ConfigId`]). [`GeneralSettings`]
-//! collects all of them, and `read_with` is the reader behind `VmDevice::read_all_config`
-//! (`vm_device.rs`), which passes its single-setting `read_config`.
+//! collects all of them, and `read_with` is the reader behind `VmDevice::read_all_config`,
+//! which passes its single-setting `read_config`.
 
 use nalgebra::Isometry3;
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};

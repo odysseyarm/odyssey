@@ -13,6 +13,7 @@ use nalgebra::Vector2;
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use tokio::sync::watch;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::ScreensView;
 use crate::runtime;
@@ -103,18 +104,10 @@ async fn follow(sights: watch::Sender<Sights>) {
     }
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// Keeps the page's sights current until the task is dropped with the page.
 pub(super) fn follow_aim(cx: &mut Context<ScreensView>) -> Task<()> {
     let (sender, mut sights) = watch::channel(Sights::new());
-    let stream = AbortOnDrop(runtime::spawn(follow(sender)));
+    let stream = AbortOnDropHandle::new(runtime::spawn(follow(sender)));
     cx.spawn(async move |this, cx| {
         let _stream = stream;
         while sights.changed().await.is_ok() {

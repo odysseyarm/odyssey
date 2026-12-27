@@ -19,9 +19,6 @@ pub(super) const STREAMS_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 /// After the last register access of a batch, wait this long before restarting the streams.
 const STREAMS_RESUME_DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// Stands in for "never fires" while a timer is disarmed.
-const DISARMED_TIMER: Duration = Duration::from_secs(3600);
-
 pub(super) enum DeviceStreamEvent {
     LegacyCombinedMarkers(CombinedMarkersReport),
     Markers(MarkersReport),
@@ -87,7 +84,7 @@ impl SensorStreams {
             debug!("Not starting sensor streams for {uuid:02x?}: its data schema differs");
             return Self::stopped();
         }
-        info!("start_sensor_streams for {uuid:02x?}");
+        info!("Starting sensor streams for {uuid:02x?}");
         let mut kinds = vec![StreamKind::Markers, StreamKind::Imu, StreamKind::Impact];
         if events_device
             .hello()
@@ -170,37 +167,55 @@ pub(crate) fn mean_of_samples(batch: &ImuBatch) -> Option<ImuReport> {
     })
 }
 
+/// Whether the streams are stopped for register access.
+#[derive(Clone, Copy)]
+enum Pause {
+    None,
+    /// The handler is still busy with the message that made the last access.
+    Access,
+    /// The streams come back at this time unless another access comes first.
+    Until(Instant),
+}
+
 /// Timers that stop and restart a unit's sensor streams.
 ///
 /// Register reads and writes pause the streams once per batch (the firmware cannot serve
 /// them while its object loop holds the sensor mutex) and restart them after a debounce.
 /// Streams that are not running are retried on a fixed interval.
 pub(super) struct StreamRestartTimers {
-    /// Streams were stopped for register access and have not been restarted yet.
-    pub(super) paused: bool,
-    pub(super) resume_sleep: std::pin::Pin<Box<Sleep>>,
-    pub(super) resume_armed: bool,
+    pause: Pause,
     pub(super) retry_sleep: std::pin::Pin<Box<Sleep>>,
 }
 
 impl StreamRestartTimers {
     pub(super) fn new() -> Self {
         Self {
-            paused: false,
-            resume_sleep: Box::pin(sleep(DISARMED_TIMER)),
-            resume_armed: false,
+            pause: Pause::None,
             retry_sleep: Box::pin(sleep(STREAMS_RETRY_INTERVAL)),
         }
     }
 
-    /// Restarts the debounce: streams come back once no register access arrives for a while.
-    /// A no-op unless the streams are paused.
-    pub(super) fn arm_resume(&mut self) {
-        if self.paused {
-            self.resume_sleep
-                .as_mut()
-                .reset(Instant::now() + STREAMS_RESUME_DEBOUNCE);
-            self.resume_armed = true;
+    pub(super) fn pause(&mut self) {
+        self.pause = Pause::Access;
+    }
+
+    pub(super) fn is_paused(&self) -> bool {
+        !matches!(self.pause, Pause::None)
+    }
+
+    pub(super) fn end_pause(&mut self) {
+        self.pause = Pause::None;
+    }
+
+    /// When paused streams may start again: once no register access has come for a while. The
+    /// handler asks between two messages, so the wait starts when an access has ended.
+    pub(super) fn resume_at(&mut self) -> Option<Instant> {
+        if matches!(self.pause, Pause::Access) {
+            self.pause = Pause::Until(Instant::now() + STREAMS_RESUME_DEBOUNCE);
+        }
+        match self.pause {
+            Pause::Until(at) => Some(at),
+            Pause::None | Pause::Access => None,
         }
     }
 

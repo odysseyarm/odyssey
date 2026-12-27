@@ -8,7 +8,7 @@ use gpui::{
 
 use super::field_issue::visible_issue;
 use super::number_field::{bind_text, number_row, push_text};
-use super::pag_state::{PAG_AREA_MAX, PAG_AREA_MIN, PAG_FPS, PAG_LIGHT, PagState, pag_validate};
+use super::pag_state::{PAG_AREA_MAX, PAG_AREA_MIN, PAG_FPS, PAG_LIGHT, PagState, pag_parse};
 use super::settings_panel::SensorSettings;
 use crate::theme::Palette;
 
@@ -50,7 +50,7 @@ impl PagPanel {
         detection: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
         palette: &Palette,
     ) -> impl IntoElement {
-        let issues = pag_validate(state).err().unwrap_or_default();
+        let issues = pag_parse(state).err().unwrap_or_default();
         let issue = |field: &str| visible_issue(&issues, field, show_issues);
         let thresholds = [
             (PAG_LIGHT, &self.light, None),

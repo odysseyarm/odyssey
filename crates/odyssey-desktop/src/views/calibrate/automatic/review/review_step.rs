@@ -89,11 +89,11 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     cx: &App,
 ) -> Div {
     let state = wizard.read(cx);
-    let Some(finished) = state.finished.clone() else {
+    let Some(review) = &state.review else {
         return div();
     };
-    let use_measured = state.use_measured;
-    let outcome = finished.outcome(use_measured);
+    let finished = &review.finished;
+    let outcome = review.outcome();
     let quality = assess(&outcome.measures);
     let disagreement = outcome.size_check.filter(SizeCheck::disagrees);
     let can_use_measured = finished.measured.is_some();
@@ -123,7 +123,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     if camera_sized_and_cropped {
         content.push(overscan_notice(p));
     }
-    if use_measured && can_use_measured {
+    if review.use_measured && can_use_measured {
         content.push(using_measured_notice(p, wizard, cx));
     }
 
@@ -197,19 +197,19 @@ pub(in crate::views::calibrate::automatic) fn review_step(
 
     if !state.can_save() {
         content.push(demo_notice(p));
-    } else if let Some(undone) = state.undone {
+    } else if let Some(undone) = review.undone {
         content.push(undone_notice(p, undone).into_any_element());
-    } else if state.replaces() {
-        content.push(replaces_notice(p, &screen).into_any_element());
+    } else if state.replaces(cx) {
+        content.push(replaces_notice(p, state.screen_id()).into_any_element());
     }
-    if let Some(error) = state.save_error.as_deref() {
+    if let Some(error) = review.save_error.as_deref() {
         content.push(save_error(p, error).into_any_element());
     }
 
     let mut facts: Vec<AnyElement> = quality
         .checks
         .iter()
-        .map(|check| fact(p, check.label, check.value.clone()))
+        .map(|check| fact(p, check.kind.label(), check.value.clone()))
         .collect();
     facts.push(fact(
         p,

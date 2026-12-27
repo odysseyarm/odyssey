@@ -7,35 +7,29 @@
 //! on screen the app asks for a repaint each frame, so it redraws at the display's
 //! refresh rate and needs no fixed timer.
 
-use std::path::PathBuf;
-use std::pin::Pin;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::task::{Context as TaskContext, Poll, Waker};
+use std::task::Waker;
 use std::time::Duration;
 
-use app_dirs2::{AppDataType, get_app_root};
-use arrayvec::ArrayVec;
 use eframe::egui;
 use eros::{Context as _, Result};
-use odyssey_common::ScreenCalibration;
+use odyssey_hub_common::config::{screen_calibrations_async, screen_calibrations_from_dir_async};
 use odyssey_playback::encode_recording;
 use odyssey_protocol::v1::UnitMsg;
 use odyssey_usb::device::GeneralSettings;
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
-use tracing::{error, info, warn};
+use tracing::error;
 
 use crate::config_window::ConfigWindow;
-use crate::consts::APP_INFO;
 use crate::imaging::ImageWindow;
-use crate::mot_runner::{self, MotRunner};
+use crate::job::take_finished;
+use crate::mot_runner::{self, MotRunner, ScreenCalibrations};
 use crate::plots_window::PlotsWindow;
 use crate::test_canvas::Outcome;
-use crate::{MotState, TestFrame, run_canvas, test_canvas, theme};
-
-/// Every screen id up to and including `MAX_SCREEN_ID` can have a saved calibration.
-const SCREEN_SLOTS: usize = (odyssey_common::MAX_SCREEN_ID + 1) as usize;
+use crate::{TestFrame, run_canvas, test_canvas, theme};
 
 /// Default size of the main window, in points.
 const MAIN_WINDOW_SIZE: [f32; 2] = [760.0, 560.0];
@@ -106,13 +100,12 @@ pub fn run(simulate: bool, legacy_sim: bool) -> Result<()> {
 struct Modes {
     tracking: bool,
     testing: bool,
-    recording: bool,
 }
 
 impl Modes {
-    /// The stream task feeds every live view.
-    const fn needs_stream(&self) -> bool {
-        self.tracking || self.testing || self.recording
+    /// The stream task feeds every live view and the recording.
+    const fn needs_stream(&self, recording: bool) -> bool {
+        self.tracking || self.testing || recording
     }
 }
 
@@ -155,19 +148,15 @@ impl LiveTask {
     }
 
     fn sync(&mut self, wanted: bool, start: impl FnOnce() -> JoinHandle<Result<()>>) -> Result<()> {
-        if let Some(handle) = &mut self.handle {
-            let mut context = TaskContext::from_waker(Waker::noop());
-            if let Poll::Ready(result) = Pin::new(handle).poll(&mut context) {
-                self.handle = None;
-                let stopping = std::mem::take(&mut self.stopping);
-                match result {
-                    Err(error) if stopping && error.is_cancelled() => {}
-                    Err(error) => return Err(error.into()),
-                    Ok(result) => {
-                        result?;
-                        if !stopping {
-                            return Err(eros::error!("device stream ended"));
-                        }
+        if let Some(result) = take_finished(&mut self.handle, Waker::noop()) {
+            let stopping = std::mem::take(&mut self.stopping);
+            match result {
+                Err(error) if stopping && error.is_cancelled() => {}
+                Err(error) => return Err(error.into()),
+                Ok(result) => {
+                    result?;
+                    if !stopping {
+                        return Err(eros::error!("device stream ended"));
                     }
                 }
             }
@@ -230,20 +219,10 @@ impl VisionTool {
         runtime: Handle,
         #[cfg(feature = "sim")] simulator: Option<Arc<odyssey_sim::Simulator>>,
     ) -> Self {
-        let datapoints = Arc::new(Mutex::new(Vec::new()));
-        let packets = Arc::new(Mutex::new(Vec::new()));
-        let runner = Arc::new(Mutex::new(MotRunner {
-            state: MotState::default(),
-            device: None,
-            record_impact: false,
-            record_packets: false,
-            datapoints: Arc::clone(&datapoints),
-            packets: Arc::clone(&packets),
-            general_config: GeneralSettings::default(),
-            wfnf_realign: true,
-            spots_report: None,
-            screen_calibrations: load_screen_calibrations(),
-        }));
+        let runner = MotRunner::new(runtime.block_on(load_screen_calibrations()));
+        let datapoints = Arc::clone(&runner.datapoints);
+        let packets = Arc::clone(&runner.packets);
+        let runner = Arc::new(Mutex::new(runner));
         let imaging = ImageWindow::new(runtime.clone(), ctx.clone());
         #[cfg(feature = "sim")]
         let discover_hardware = simulator.is_none();
@@ -306,42 +285,41 @@ impl VisionTool {
             );
             self.tasks.stream.stop();
             if device.is_none() {
-                self.modes = Modes::default();
-                self.runner.lock().record_packets = false;
+                self.stop_modes();
             }
             self.runner.lock().device = device;
         }
     }
 
-    /// Starts and stops the device-stream tasks to match [`Modes`].
+    fn recording(&self) -> bool {
+        self.runner.lock().record_packets
+    }
+
+    /// Switches off everything that needs the tracker.
+    fn stop_modes(&mut self) {
+        self.modes = Modes::default();
+        self.runner.lock().record_packets = false;
+    }
+
+    /// Starts and stops the device-stream tasks to match [`Modes`] and the recording.
     fn sync_tasks(&mut self) {
-        let connected = self.connected();
+        let wanted = self.modes.needs_stream(self.recording()) && self.connected();
         let runner = &self.runner;
         let runtime = &self.runtime;
-        if let Err(error) = self
-            .tasks
-            .stream
-            .sync(self.modes.needs_stream() && connected, || {
-                runtime.spawn(mot_runner::run(Arc::clone(runner)))
-            })
-        {
+        if let Err(error) = self.tasks.stream.sync(wanted, || {
+            runtime.spawn(mot_runner::run(Arc::clone(runner)))
+        }) {
             self.notice = Some(format!("Tracking stopped: {error:#?}"));
-            self.modes = Modes::default();
-            self.runner.lock().record_packets = false;
+            self.stop_modes();
         }
-        if let Some(handle) = &mut self.tasks.save {
-            let mut context = TaskContext::from_waker(Waker::noop());
-            if let Poll::Ready(result) = Pin::new(handle).poll(&mut context) {
-                self.tasks.save = None;
-                if let Err(error) = result
-                    .context("save task failed")
-                    .map_err(Into::into)
-                    .and_then(|result| result)
-                {
-                    error!("Saving failed: {error:#?}");
-                    self.notice = Some(format!("Saving failed: {error:#?}"));
-                }
-            }
+        if let Some(result) = take_finished(&mut self.tasks.save, Waker::noop())
+            && let Err(error) = result
+                .context("save task failed")
+                .map_err(Into::into)
+                .and_then(|result| result)
+        {
+            error!("Saving failed: {error:#?}");
+            self.notice = Some(format!("Saving failed: {error:#?}"));
         }
     }
 
@@ -363,16 +341,7 @@ impl VisionTool {
 
     fn add_datapoint(&self) {
         let runner = self.runner.lock();
-        let state = &runner.state;
-        let frame = TestFrame {
-            fv_aimpoint_x: Some(state.fv_aimpoint.x),
-            fv_aimpoint_y: Some(state.fv_aimpoint.y),
-            opposite_cant: Some(state.cant().to_degrees()),
-            position_x: Some(state.translation_mat.x),
-            position_y: Some(state.translation_mat.y),
-            position_z: Some(state.translation_mat.z),
-        };
-        self.datapoints.lock().push(frame);
+        self.datapoints.lock().push(runner.state.aim());
     }
 
     /// Asks where to save, then writes the datapoints as CSV, off the UI thread.
@@ -395,14 +364,13 @@ impl VisionTool {
     }
 
     fn toggle_recording(&mut self) {
-        if self.modes.recording {
-            self.modes.recording = false;
-            self.runner.lock().record_packets = false;
-            return;
-        }
         let device_revision = self.config.device_revision();
         let config_revision = self.config.config_revision();
         let mut runner = self.runner.lock();
+        if runner.record_packets {
+            runner.record_packets = false;
+            return;
+        }
         if self.packets.lock().is_empty() {
             self.recorded_settings = Some(RecordedSettings {
                 config: runner.general_config.clone(),
@@ -419,7 +387,6 @@ impl VisionTool {
             );
             return;
         }
-        self.modes.recording = true;
         runner.record_packets = true;
     }
 
@@ -497,7 +464,8 @@ impl VisionTool {
         });
 
         ui.horizontal_wrapped(|ui| {
-            let label = if self.modes.recording {
+            let recording = self.recording();
+            let label = if recording {
                 "Stop Recording"
             } else {
                 "Start Recording"
@@ -505,7 +473,7 @@ impl VisionTool {
             if ui
                 .add_enabled(
                     connected && !self.config.busy(),
-                    egui::Button::selectable(self.modes.recording, label),
+                    egui::Button::selectable(recording, label),
                 )
                 .clicked()
             {
@@ -689,12 +657,13 @@ impl eframe::App for VisionTool {
                 // Keep calibration in the main surface: immediate native child viewports
                 // stop receiving UI passes when Wayland withholds the occluded parent's frames.
                 let device = self.config.device();
-                let (two_cameras, scale) = self.config.image_capabilities();
-                let busy = self.config.busy() || self.modes.recording;
+                let two_cameras = self.config.two_cameras();
+                let synthetic = self.config.is_synthetic();
+                let busy = self.config.busy() || self.recording();
                 let action = egui::ScrollArea::vertical()
                     .show(ui, |ui| {
                         self.imaging
-                            .show(ui, device.as_ref(), two_cameras, scale, busy)
+                            .show(ui, device.as_ref(), two_cameras, synthetic, busy)
                     })
                     .inner;
                 if let Some(action) = action {
@@ -778,51 +747,14 @@ async fn write_recording(config: GeneralSettings, packets: Vec<(u128, UnitMsg)>)
     .context("recording writer failed")?
 }
 
-/// The directory holding `screen_<id>.json` calibrations. `SCREEN_CALIBRATIONS_DIR` overrides it.
-fn screens_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("SCREEN_CALIBRATIONS_DIR") {
-        return Some(dir.into());
-    }
-    match get_app_root(AppDataType::UserConfig, &APP_INFO) {
-        Ok(root) => Some(root.join("screens")),
-        Err(e) => {
-            warn!("Failed to load app config: {e}");
-            None
-        }
-    }
-}
-
-/// Loads every saved screen calibration, skipping missing or unreadable ones.
-fn load_screen_calibrations() -> ArrayVec<(u8, ScreenCalibration<f32>), SCREEN_SLOTS> {
-    let mut calibrations = ArrayVec::new();
-    let Some(dir) = screens_dir() else {
-        return calibrations;
+/// The calibrations of the screens that the hub knows. `SCREEN_CALIBRATIONS_DIR` names another
+/// directory to read them from.
+async fn load_screen_calibrations() -> ScreenCalibrations {
+    let loaded = match std::env::var_os("SCREEN_CALIBRATIONS_DIR") {
+        Some(dir) => screen_calibrations_from_dir_async(Path::new(&dir)).await,
+        None => screen_calibrations_async().await,
     };
-    for id in 0..=odyssey_common::MAX_SCREEN_ID {
-        let path = dir.join(format!("screen_{id}.json"));
-        let file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                warn!(
-                    "Could not read screen calibration {}: {error}",
-                    path.display()
-                );
-                continue;
-            }
-        };
-        match serde_json::from_reader::<_, ScreenCalibration<f32>>(file) {
-            Ok(calibration) => match calibration.validate() {
-                Ok(()) => {
-                    info!("Loaded {}", path.display());
-                    calibrations.push((id, calibration));
-                }
-                Err(error) => error!("Invalid screen calibration {}: {error}", path.display()),
-            },
-            Err(e) => error!("Failed to deserialize screen calibration: {e}"),
-        }
-    }
-    calibrations
+    loaded.calibrations
 }
 
 #[cfg(test)]
@@ -859,6 +791,34 @@ mod tests {
         })
         .unwrap();
         ready.await.unwrap();
+    }
+
+    #[cfg(feature = "sim")]
+    #[test]
+    fn a_tracker_that_is_gone_ends_its_recording() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let simulator = runtime.block_on(async { odyssey_sim::Simulator::new() });
+        let mut tool = VisionTool::new(
+            &egui::Context::default(),
+            runtime.handle().clone(),
+            Some(Arc::new(simulator)),
+        );
+        // The first call takes over that nothing is connected yet.
+        tool.sync_config();
+        tool.modes.tracking = true;
+        tool.toggle_recording();
+        assert!(tool.recording());
+
+        tool.seen_device_revision = u64::MAX;
+        tool.sync_config();
+        assert!(!tool.recording());
+        assert!(!tool.modes.needs_stream(tool.recording()));
+
+        // The button starts a new one instead of stopping the old one.
+        tool.toggle_recording();
+        assert!(tool.recording());
+        tool.toggle_recording();
+        assert!(!tool.recording());
     }
 
     #[tokio::test]

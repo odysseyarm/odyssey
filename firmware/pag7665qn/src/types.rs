@@ -49,20 +49,6 @@ pub struct IntOStatus {
     pub error: bool,
 }
 
-/// Region of interest, stored in registers 0x72-0x76.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Roi {
-    pub enabled: bool,
-    /// X coordinate of top-left corner (0-319)
-    pub x0: u16,
-    /// Y coordinate of top-left corner (0-239)
-    pub y0: u8,
-    /// X coordinate of bottom-right corner (0-319)
-    pub x1: u16,
-    /// Y coordinate of bottom-right corner (0-239)
-    pub y1: u8,
-}
-
 /// Ratio bounds the sensor uses to set [`Object::is_circle`]. Each value is fixed point in 1/32
 /// steps.
 #[derive(Debug, Clone, Copy)]

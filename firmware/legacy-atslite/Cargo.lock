@@ -167,7 +167,6 @@ dependencies = [
  "embassy-time",
  "embassy-usb",
  "embedded-hal-async",
- "embedded-hal-bus",
  "embedded-io 0.7.1",
  "embedded-io-async 0.7.0",
  "embedded-storage",
@@ -550,15 +549,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cobs"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fea6d1b751c55bd9c0dda7d4ff752074e98f4765ae969664648bd193bb326d15"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -685,16 +675,6 @@ name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
-
-[[package]]
-name = "crypto-bigint"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96272c2ff28b807e09250b180ad1fb7889a3258f7455759b5c3c58b719467130"
-dependencies = [
- "num-traits",
- "subtle",
-]
 
 [[package]]
 name = "crypto-bigint"
@@ -909,8 +889,8 @@ dependencies = [
 name = "donger-common"
 version = "0.1.0"
 dependencies = [
+ "better-dfu",
  "cfg-noodle",
- "cobs 0.4.0",
  "defmt 1.2.0",
  "embassy-executor",
  "embassy-futures",
@@ -956,7 +936,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
 dependencies = [
  "base16ct",
- "crypto-bigint 0.7.11",
+ "crypto-bigint",
  "crypto-common",
  "digest",
  "ff",
@@ -1722,7 +1702,6 @@ dependencies = [
  "atslite-transport",
  "better-boot",
  "better-dfu",
- "bytemuck",
  "cortex-m",
  "cortex-m-rt",
  "defmt 1.2.0",
@@ -1734,23 +1713,15 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
- "embedded-hal-async",
  "embedded-hal-bus",
- "embedded-io 0.7.1",
- "embedded-io-async 0.7.0",
- "icm426xx",
- "icmsg",
  "legacy-atslite-boot-api",
  "legacy-common",
  "memory-spec",
- "nalgebra",
  "npm1300-rs",
- "nrf-fuel-gauge",
  "nrfxlib-sys",
  "odyssey-protocol",
  "odyssey-version",
  "ota-channel",
- "paj7025",
  "static_cell",
  "trouble-host",
 ]
@@ -1769,12 +1740,9 @@ dependencies = [
 name = "legacy-common"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "cfg-noodle",
  "cortex-m",
- "cortex-m-rt",
  "defmt 1.2.0",
- "defmt-rtt",
  "donger-common",
  "embassy-embedded-hal",
  "embassy-executor",
@@ -1783,23 +1751,16 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
- "embedded-hal-async",
  "embedded-hal-bus",
- "embedded-storage",
- "futures-util",
  "heapless 0.9.4",
  "minicbor",
  "nalgebra",
  "odyssey-protocol",
  "odyssey-version",
- "once_cell",
- "opencv-ros-camera 0.17.0 (git+https://github.com/a6b6f64a/opencv-ros-camera)",
  "ota-channel",
  "paj7025",
- "panic-probe",
  "report-queue",
  "static_cell",
- "trouble-host",
 ]
 
 [[package]]
@@ -2150,7 +2111,7 @@ version = "0.0.0"
 dependencies = [
  "nalgebra",
  "num",
- "opencv-ros-camera 0.17.0 (git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro)",
+ "opencv-ros-camera",
  "simba",
 ]
 
@@ -2164,7 +2125,7 @@ dependencies = [
  "nalgebra",
  "num",
  "odyssey-common",
- "opencv-ros-camera 0.17.0 (git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro)",
+ "opencv-ros-camera",
 ]
 
 [[package]]
@@ -2178,7 +2139,7 @@ dependencies = [
  "nalgebra",
  "odyssey-common",
  "odyssey-protocol-macros",
- "opencv-ros-camera 0.17.0 (git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro)",
+ "opencv-ros-camera",
  "postcard",
  "postcard-rpc",
  "postcard-schema",
@@ -2213,15 +2174,6 @@ dependencies = [
  "cam-geom",
  "nalgebra",
  "serde",
-]
-
-[[package]]
-name = "opencv-ros-camera"
-version = "0.17.0"
-source = "git+https://github.com/a6b6f64a/opencv-ros-camera#1a77df9eae538594ea1c7f544971b8e17f2852f8"
-dependencies = [
- "cam-geom",
- "nalgebra",
 ]
 
 [[package]]
@@ -2265,23 +2217,9 @@ dependencies = [
  "arbitrary-int 2.2.0",
  "bitbybit",
  "bytemuck",
- "crypto-bigint 0.6.1",
- "defmt 1.2.0",
  "device-driver",
- "embassy-nrf",
- "embassy-time",
  "embedded-hal-async",
  "thiserror",
-]
-
-[[package]]
-name = "panic-probe"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd402d00b0fb94c5aee000029204a46884b1262e0c443f166d86d2c0747e1a1a"
-dependencies = [
- "cortex-m",
- "defmt 1.2.0",
 ]
 
 [[package]]
@@ -2334,7 +2272,7 @@ version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
 dependencies = [
- "cobs 0.3.0",
+ "cobs",
  "heapless 0.7.17",
  "serde",
 ]
@@ -2401,7 +2339,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4"
 dependencies = [
- "crypto-bigint 0.7.11",
+ "crypto-bigint",
  "crypto-common",
  "ff",
  "rand_core 0.10.1",
@@ -2540,7 +2478,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
 dependencies = [
- "crypto-bigint 0.7.11",
+ "crypto-bigint",
  "hmac",
 ]
 

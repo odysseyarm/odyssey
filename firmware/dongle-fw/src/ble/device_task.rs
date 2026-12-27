@@ -10,6 +10,7 @@ use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant};
+use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::{Channel as UnitChannel, MAX_RELAYED_TRANSFER};
 use trouble_host::Stack;
 use trouble_host::prelude::{
@@ -18,8 +19,8 @@ use trouble_host::prelude::{
 };
 
 use super::central::{
-    ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues,
-    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA, RADIO, TRACKER_INTERVAL,
+    ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues, RADIO,
+    TRACKER_INTERVAL,
 };
 use super::security::{BOND_COMMANDS, BondCommand};
 use super::task_slots::{self, TaskSlot};
@@ -29,7 +30,8 @@ use crate::storage::BondData;
 /// Wait between the end of one connection attempt or session and the next
 /// connect, whatever ended it. A device that keeps failing pairing or
 /// encryption is retried at this pace, never in a tight loop.
-const RETRY_BACKOFF: core::time::Duration = core::time::Duration::from_secs(5);
+const RETRY_BACKOFF: core::time::Duration =
+    core::time::Duration::from_secs(marker_link::RETRY_PAUSE.as_secs());
 
 /// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
 const LINK_PAYLOAD: u16 = 251;
@@ -66,6 +68,7 @@ pub async fn device_connection_task(
         active_connections,
         device_queues,
         settings,
+        slot,
         target,
     };
 
@@ -112,6 +115,7 @@ struct Device {
     active_connections: &'static ActiveConnections,
     device_queues: &'static DeviceQueues,
     settings: &'static crate::storage::Settings,
+    slot: TaskSlot,
     target: BdAddr,
 }
 
@@ -155,6 +159,7 @@ impl Device {
             active_connections,
             device_queues,
             settings,
+            slot,
             target,
             ..
         } = self;
@@ -181,7 +186,8 @@ impl Device {
             .turn(crate::pairing::is_connecting(self.target.into_inner()))
             .await;
         let connect_result =
-            embassy_time::with_timeout(Duration::from_secs(10), central.connect(&config)).await;
+            embassy_time::with_timeout(marker_link::CONNECT_TIMEOUT, central.connect(&config))
+                .await;
         drop(turn);
 
         let conn = match connect_result {
@@ -277,11 +283,11 @@ impl Device {
 
         info!(
             "Setting up L2CAP control channel with PSM {:04x}",
-            L2CAP_PSM_CONTROL
+            PSM_CONTROL
         );
         let l2cap_control_channel = match embassy_time::with_timeout(
             Duration::from_secs(10),
-            L2capChannel::create(stack, conn, L2CAP_PSM_CONTROL, &l2cap_control_config),
+            L2capChannel::create(stack, conn, PSM_CONTROL, &l2cap_control_config),
         )
         .await
         {
@@ -299,13 +305,10 @@ impl Device {
             }
         };
 
-        info!(
-            "Setting up L2CAP data channel with PSM {:04x}",
-            L2CAP_PSM_DATA
-        );
+        info!("Setting up L2CAP data channel with PSM {:04x}", PSM_DATA);
         let l2cap_data_channel = match embassy_time::with_timeout(
             Duration::from_secs(10),
-            L2capChannel::create(stack, conn, L2CAP_PSM_DATA, &l2cap_data_config),
+            L2capChannel::create(stack, conn, PSM_DATA, &l2cap_data_config),
         )
         .await
         {
@@ -323,7 +326,7 @@ impl Device {
             }
         };
 
-        let Some(device_queue) = device_queues.register(&target.into_inner()).await else {
+        let Some(device_queue) = device_queues.register(slot, &target.into_inner()).await else {
             error!("Failed to register device queue for {:02x}", target);
             return;
         };

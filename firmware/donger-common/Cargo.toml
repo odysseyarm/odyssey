@@ -51,12 +51,12 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
 [dependencies]
+better-dfu = { path = "../better-dfu", default-features = false }
 defmt = "1.0.1"
 embassy-usb = "0.6.0"
 embassy-sync = "0.8.0"
 embassy-executor = { version = "0.10.0", optional = true }
 static_cell = { version = "2.1", optional = true }
-cobs = { version = "0.4.0", default-features = false }
 cfg-noodle = { version = "0.8", default-features = false, features = ["defmt"], optional = true }
 embassy-futures = { version = "0.1.2", optional = true }
 embassy-time = { version = "0.5.1", optional = true }

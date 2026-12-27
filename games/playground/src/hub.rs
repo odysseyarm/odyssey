@@ -229,13 +229,14 @@ fn follow_delay(
     let (client, uuid, delays) = (client.device(device.clone()), device.uuid, delays.clone());
     let mut task = JoinSet::new();
     task.spawn(async move {
-        if let Ok(delay) = client.get_shot_delay().await {
-            let _ = delays.send((uuid, delay));
-        }
-        let Ok(changes) = client.subscribe_shot_delay().await else {
-            return;
+        // The first item is the delay as it is now.
+        let mut changes = match client.subscribe_shot_delay().await {
+            Ok(changes) => pin!(changes),
+            Err(error) => {
+                bevy::log::warn!("could not follow the shot delay of {uuid:02x?}: {error}");
+                return;
+            }
         };
-        let mut changes = pin!(changes);
         while let Some(Ok(delay)) = changes.next().await {
             let _ = delays.send((uuid, delay));
         }

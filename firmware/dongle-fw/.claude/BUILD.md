@@ -8,11 +8,12 @@ Run `cargo xtask dongle ...` from the repository root (`cargo xtask dongle --hel
 
 ### For Dongle (Default)
 ```bash
-# Release artifacts (.hex, .uf2, signed -dfu-fanstel.zip and -dfu-laird.zip) in firmware/dongle-fw/dist
+# Release artifacts in firmware/dongle-fw/dist: app.bin for updates, and for each vendor a signed
+# bridge-<vendor>.zip and bootloader-<vendor>.zip that set up a factory dongle
 cargo xtask dongle dist
 
-# Build the DFU package and flash it over serial (put dongle in bootloader mode first)
-cargo xtask dongle flash --vendor fanstel --port COM78
+# Build the application and program it over SWD (needs the Odyssey stage on the dongle)
+cargo xtask dongle flash-swd
 ```
 
 ### For DK
@@ -72,6 +73,6 @@ The board variant can be detected via the `BOARD` environment variable during bu
 ## Troubleshooting
 
 If you get an error about missing memory files:
-- Make sure `memory-dongle.kdl` exists for dongle builds
-- Make sure `memory-dk.kdl` exists for DK builds
-- Check that `CARGO_CFG_BOARD` environment variable is set correctly
+- Dongle builds read `firmware/memory/memory-dongle.kdl`
+- DK builds read `firmware/dongle-fw/memory-dk.kdl`
+- Check the `BOARD` environment variable: `dk` for the DK, `dongle` or unset for the dongle

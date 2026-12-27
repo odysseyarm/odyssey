@@ -25,6 +25,7 @@ serde = "1.0.193"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "rt", "sync", "time"] }
 odyssey-cv = { workspace = true, features = ["telemetry"] }
 odyssey-common = { path = "../odyssey-common", features = ["std"] }
+odyssey-hub-common = { workspace = true }
 odyssey-usb = { workspace = true }
 odyssey-lens-calibration = { path = "../odyssey-lens-calibration" }
 odyssey-protocol = { path = "../odyssey-protocol" }

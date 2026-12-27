@@ -615,13 +615,10 @@ impl ScreenGroups {
         self.keep_up(screens);
         self.check_usable(id, screens)?;
         for uuid in uuids {
-            let mut tracker = self
-                .tracker(*uuid)
-                .cloned()
-                .unwrap_or_else(|| TrackerGroups::new(*uuid));
-            tracker.group = Some(id);
-            tracker.screens.clear();
-            self.set_tracker(tracker);
+            self.edit_tracker(*uuid, |tracker| {
+                tracker.group = Some(id);
+                tracker.screens.clear();
+            });
         }
         if self
             .trackers
@@ -663,13 +660,10 @@ impl ScreenGroups {
         // It stays near its screens when it goes back to all of them.
         let near = chosen.first().and_then(|id| self.group_with(*id, screens));
         for uuid in uuids {
-            let mut tracker = self
-                .tracker(*uuid)
-                .cloned()
-                .unwrap_or_else(|| TrackerGroups::new(*uuid));
-            tracker.group = near.or(tracker.group);
-            tracker.screens.clone_from(&chosen);
-            self.set_tracker(tracker);
+            self.edit_tracker(*uuid, |tracker| {
+                tracker.group = near.or(tracker.group);
+                tracker.screens.clone_from(&chosen);
+            });
         }
         Ok(())
     }

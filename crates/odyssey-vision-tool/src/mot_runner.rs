@@ -12,9 +12,9 @@ use odyssey_cv::{
     calculate_rotational_offset, helpers as ats_helpers, to_normalized_image_coordinates,
 };
 use odyssey_protocol::legacy::CombinedMarkersReport;
-use odyssey_protocol::marker_hint::MarkerHint;
+use odyssey_protocol::marker_hint::{self, MarkerHint};
 use odyssey_protocol::v1::{Capabilities, UnitMsg};
-use odyssey_protocol::{ImuReport, MarkersReport, SpotsReport};
+use odyssey_protocol::{ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use odyssey_usb::device::{GeneralSettings, MarkerReport, MotionReport, VmDevice};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use parking_lot::Mutex;
@@ -27,17 +27,18 @@ use crate::{Marker, TestFrame};
 /// Most markers either sensor reports in one frame.
 const MAX_MARKERS: usize = 16;
 
-/// Fewer matched markers than a pose solve needs are not worth steering exposure by.
-const MIN_HINT_POINTS: usize = 4;
-/// The tracker needs a hint fresher than its own 300 ms expiry, and each hint costs a packet.
-const HINT_INTERVAL: Duration = Duration::from_millis(100);
 /// A hint older than this describes markers that may have moved, so it is not repeated.
 const HINT_FRESH: Duration = Duration::from_millis(300);
 const HINT_TIMEOUT: Duration = Duration::from_millis(500);
-const MARKER_HINT_MAX: usize = odyssey_protocol::marker_hint::MAX_POINTS;
 
 /// When the filter last matched enough markers, and the hint it produced.
 type MarkerHintState = Option<(Instant, MarkerHint)>;
+
+/// Screens with a calibration, with room for every [`odyssey_common::MAX_SCREEN_ID`].
+pub type ScreenCalibrations = ArrayVec<
+    (u8, odyssey_common::ScreenCalibration<f32>),
+    { (odyssey_common::MAX_SCREEN_ID + 1) as usize },
+>;
 
 /// The tracking state shared between the UI and the device-stream tasks.
 ///
@@ -52,10 +53,7 @@ pub struct MotRunner {
     pub packets: Arc<Mutex<Vec<(u128, UnitMsg)>>>,
     pub wfnf_realign: bool,
     pub spots_report: Option<SpotsReport>,
-    pub screen_calibrations: ArrayVec<
-        (u8, odyssey_common::ScreenCalibration<f32>),
-        { (odyssey_common::MAX_SCREEN_ID + 1) as usize },
-    >,
+    pub screen_calibrations: ScreenCalibrations,
 }
 
 impl std::fmt::Debug for MotRunner {
@@ -69,6 +67,22 @@ impl std::fmt::Debug for MotRunner {
 }
 
 impl MotRunner {
+    /// Nothing is connected or recorded yet.
+    pub(crate) fn new(screen_calibrations: ScreenCalibrations) -> Self {
+        Self {
+            state: crate::MotState::default(),
+            device: None,
+            general_config: GeneralSettings::default(),
+            record_impact: false,
+            record_packets: false,
+            datapoints: Arc::default(),
+            packets: Arc::default(),
+            wfnf_realign: true,
+            spots_report: None,
+            screen_calibrations,
+        }
+    }
+
     /// Uses the settings that the tracker has now. They hold its stored camera rotation, which has
     /// to be realigned again.
     pub(crate) fn set_config(&mut self, config: GeneralSettings) {
@@ -76,11 +90,11 @@ impl MotRunner {
         self.wfnf_realign = true;
     }
 
-    /// Runs once the settings of a tracker that connected are in use. The zero stays only for the
-    /// same tracker.
+    /// Runs once the settings of a tracker that connected are in use. Its zero, tilt, pose and aim
+    /// stay only for the same tracker.
     pub(crate) fn on_tracker_connected(&mut self, same_as_before: bool) {
         if !same_as_before {
-            self.state.fv_zero_offset = Isometry3::identity();
+            self.state = crate::MotState::default();
         }
     }
 
@@ -203,11 +217,7 @@ fn process_points(
     let markers = tuples
         .iter()
         .zip(&normalized)
-        .map(|(&(mot_id, _), &normalized)| Marker {
-            mot_id,
-            pattern_id: None,
-            normalized,
-        })
+        .map(|(&(mot_id, _), &normalized)| Marker { mot_id, normalized })
         .collect();
     ProcessedPoints {
         tuples,
@@ -255,7 +265,7 @@ fn matched_report_points(
     runner: &MotRunner,
     near_markers: &[odyssey_cv::foveated::Marker],
     raw_points: &[(u8, Point2<f32>)],
-) -> ArrayVec<[u16; 2], MARKER_HINT_MAX> {
+) -> ArrayVec<[u16; 2], { marker_hint::MAX_POINTS }> {
     let filter = runner.state.timeline.at_frame();
     if !filter.init() {
         return ArrayVec::new();
@@ -286,7 +296,7 @@ async fn hint_loop(hints: watch::Receiver<MarkerHintState>, device: &VmDevice) -
     {
         return std::future::pending().await;
     }
-    let mut tick = tokio::time::interval(HINT_INTERVAL);
+    let mut tick = tokio::time::interval(marker_hint::MIN_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
@@ -413,28 +423,17 @@ fn observe_frame(runner: &mut MotRunner, frame: Frame, time: u32) -> MarkerHintS
         filter.screen_id,
     )
     .map_or(0, |calibration| {
-        odyssey_protocol::marker_hint::brightness_units(
-            calibration.marker_brightness(&filter.filter.position.coords),
-        )
+        marker_hint::brightness_units(calibration.marker_brightness(&filter.filter.position.coords))
     });
 
     update_raycast(runner);
 
-    // Nothing matches WF markers into the `*_markers` / `wf_reproj` lists,
-    // so every point stays unmatched and those lists stay empty. The
-    // canvases still read them.
     runner.state.legacy_markers = legacy;
     runner.state.nf_markers2 = near.markers;
     runner.state.wf_markers2 = wide.markers;
-    runner.state.nf_points = near.tuples;
-    runner.state.wf_points = wide.tuples;
-    runner.state.nf_markers.clear();
-    runner.state.wf_markers.clear();
-    runner.state.wf_reproj.clear();
+    runner.state.last_frame_aim = runner.state.aim();
 
-    runner.state.push_aimpoint();
-
-    (matched.len() >= MIN_HINT_POINTS)
+    (matched.len() >= marker_hint::MIN_POINTS)
         .then(|| (Instant::now(), MarkerHint::new(&matched, brightness)))
 }
 
@@ -525,23 +524,19 @@ async fn impact_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()>
         .await
         .context("failed to start impact stream")?;
     while let Some(impact) = impact_stream.next().await {
-        let runner = runner.lock();
-        if runner.record_impact {
-            let (aimpoint, cant, position) = runner.state.latest_aimpoint();
-            runner.datapoints.lock().push(TestFrame {
-                fv_aimpoint_x: Some(aimpoint.x),
-                fv_aimpoint_y: Some(aimpoint.y),
-                opposite_cant: Some(cant),
-                position_x: Some(position.x),
-                position_y: Some(position.y),
-                position_z: Some(position.z),
-            });
-        }
-        if runner.record_packets {
-            runner.push_recorded_packet(UnitMsg::ImpactReport(impact))?;
-        }
+        on_impact(&runner.lock(), impact)?;
     }
     bail!("impact stream ended")
+}
+
+fn on_impact(runner: &MotRunner, impact: ImpactReport) -> Result<()> {
+    if runner.record_impact {
+        runner.datapoints.lock().push(runner.state.last_frame_aim);
+    }
+    if runner.record_packets {
+        runner.push_recorded_packet(UnitMsg::ImpactReport(impact))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -552,18 +547,7 @@ mod tests {
     use super::*;
 
     fn runner(screen: ScreenCalibration<f32>) -> MotRunner {
-        MotRunner {
-            state: crate::MotState::default(),
-            device: None,
-            general_config: GeneralSettings::default(),
-            record_impact: false,
-            record_packets: false,
-            datapoints: Arc::new(Mutex::new(Vec::new())),
-            packets: Arc::new(Mutex::new(Vec::new())),
-            wfnf_realign: true,
-            spots_report: None,
-            screen_calibrations: [(0, screen)].into_iter().collect(),
-        }
+        MotRunner::new([(0, screen)].into_iter().collect())
     }
 
     const WIDTH: f32 = 1.6;
@@ -613,11 +597,7 @@ mod tests {
             tuples: (0..).zip(normalized.iter().copied()).collect(),
             markers: (0..)
                 .zip(&normalized)
-                .map(|(mot_id, &normalized)| Marker {
-                    mot_id,
-                    pattern_id: None,
-                    normalized,
-                })
+                .map(|(mot_id, &normalized)| Marker { mot_id, normalized })
                 .collect(),
             normalized,
         };
@@ -663,6 +643,23 @@ mod tests {
             assert!(worst < 3e-3, "{worst} m with frames {late} us late");
             assert!(hints.borrow().is_some());
         }
+    }
+
+    #[test]
+    fn an_impact_counts_for_the_aim_of_the_last_frame() {
+        let mut runner = runner(screen());
+        runner.record_impact = true;
+        let (hints, _) = watch::channel(None);
+        observe_frame(&mut runner, swept_frame(0), 0);
+        let aimed = runner.state.aim();
+        assert_ne!(aimed, TestFrame::default());
+        // Motion after the frame moves the aim that the window shows.
+        for end in (10_000..=100_000).step_by(10_000) {
+            on_motion(&mut runner, swept_motion(end), &hints);
+        }
+        assert_ne!(runner.state.aim(), aimed);
+        on_impact(&runner, ImpactReport { timestamp: 100_000 }).unwrap();
+        assert_eq!(*runner.datapoints.lock(), [aimed]);
     }
 
     #[test]

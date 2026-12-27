@@ -3,8 +3,6 @@
 //! [`Dongle`] answers requests addressed to the dongle itself. The model routes `Relay`
 //! messages between the host and units.
 
-use std::collections::BTreeMap;
-
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::v1::{
     BondedDevice, Capabilities, Channel, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest,
@@ -20,6 +18,12 @@ use super::{DongleState, Uuid};
 
 const FIRMWARE: FirmwareVersion = FirmwareVersion::Stable { core: [0, 1, 15] };
 
+/// The unit that a dongle is paired with.
+pub(crate) struct Bond {
+    pub(crate) entry: BondEntry,
+    pub(crate) name: DeviceName,
+}
+
 pub(crate) struct Dongle {
     pub(crate) uuid: Uuid,
     pub(crate) plugged: bool,
@@ -28,8 +32,8 @@ pub(crate) struct Dongle {
     /// reads no `v1` transfer.
     pub(crate) interface_protocol: u8,
     pub(crate) mux: Option<mpsc::Sender<ToHost>>,
-    pub(crate) bonds: BTreeMap<Uuid, BondEntry>,
-    pub(crate) bond_names: BTreeMap<Uuid, DeviceName>,
+    /// A dongle is paired with one unit at a time.
+    pub(crate) bond: Option<Bond>,
     /// Marker boards the dongle is paired with, the oldest pairing first.
     pub(crate) boards: Vec<Uuid>,
     pub(crate) pairing_deadline: Option<u64>,
@@ -51,8 +55,7 @@ impl Dongle {
             usb_generation: 0,
             interface_protocol: USB_INTERFACE_PROTOCOL,
             mux: None,
-            bonds: BTreeMap::new(),
-            bond_names: BTreeMap::new(),
+            bond: None,
             boards: Vec::new(),
             pairing_deadline: None,
             connected: Vec::new(),
@@ -69,7 +72,7 @@ impl Dongle {
         state.usb_generation = self.usb_generation;
         state.interface_protocol = self.interface_protocol;
         state.pairing = self.pairing_deadline.is_some();
-        state.bonds = self.bonds.len();
+        state.bonds = usize::from(self.bond.is_some());
     }
 
     pub(crate) fn disconnect_mux(&mut self) {
@@ -85,23 +88,26 @@ impl Dongle {
 
     pub(crate) fn set_plugged(&mut self, plugged: bool) {
         if self.plugged != plugged {
-            self.usb_generation = self.usb_generation.wrapping_add(1);
-            self.negotiated = false;
+            self.plugged = plugged;
+            self.reenumerate();
         }
-        self.plugged = plugged;
         if !plugged {
-            self.disconnect_mux();
             self.pairing_deadline = None;
         }
+    }
+
+    /// Ends the USB connection, so the host has to open the dongle again.
+    fn reenumerate(&mut self) {
+        self.usb_generation = self.usb_generation.wrapping_add(1);
+        self.negotiated = false;
+        self.disconnect_mux();
     }
 
     /// A dongle with another descriptor is another firmware, so the host must reopen it.
     pub(crate) fn set_interface_protocol(&mut self, protocol: u8) {
         if self.interface_protocol != protocol {
             self.interface_protocol = protocol;
-            self.usb_generation = self.usb_generation.wrapping_add(1);
-            self.negotiated = false;
-            self.disconnect_mux();
+            self.reenumerate();
         }
     }
 
@@ -133,11 +139,9 @@ impl Dongle {
         }
     }
 
-    /// Pairs with the unit of `entry` in place of the one before it.
-    pub(crate) fn store_bond(&mut self, entry: BondEntry) {
-        self.bonds.retain(|unit, _| *unit == entry.bd_addr);
-        self.bond_names.retain(|unit, _| *unit == entry.bd_addr);
-        self.bonds.insert(entry.bd_addr, entry);
+    pub(crate) fn clear_bonds(&mut self, errors: &mut Errors) {
+        self.cancel_pairing(PairingError::Cancelled, errors);
+        self.bond = None;
     }
 
     fn devices(&self) -> List<[u8; 6], MAX_DEVICES> {
@@ -213,7 +217,6 @@ impl Dongle {
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(self.devices())),
             DongleRequest::SubscribeDevices => {
                 self.list_subscribed = true;
-                follow_up.push(DongleToHost::DevicesChanged(self.devices()));
                 Ok(DongleResponse::Ok)
             }
             DongleRequest::UnsubscribeDevices => {
@@ -222,33 +225,36 @@ impl Dongle {
             }
             DongleRequest::ListBonds => {
                 let mut bonds = List::default();
-                for uuid in self.bonds.keys() {
-                    // store_bond keeps one bond, so the push cannot overflow.
+                if let Some(bond) = &self.bond {
                     let _ = bonds.0.push(BondedDevice {
-                        addr: *uuid,
-                        name: self.bond_names.get(uuid).cloned().unwrap_or_default(),
+                        addr: bond.entry.bd_addr,
+                        name: bond.name.clone(),
                     });
                 }
                 Ok(DongleResponse::Bonds(bonds))
             }
             DongleRequest::ClearBonds => {
-                self.pairing_deadline = None;
-                self.bonds.clear();
-                self.bond_names.clear();
+                self.clear_bonds(errors);
                 Ok(DongleResponse::Ok)
             }
             DongleRequest::AddBond(record) => {
-                self.store_bond(BondEntry::from(record));
+                let entry = BondEntry::from(record);
+                // A new key for the same unit doesn't change its name.
+                let known = self
+                    .bond
+                    .take()
+                    .filter(|bond| bond.entry.bd_addr == entry.bd_addr);
+                let name = known.map_or_default(|bond| bond.name);
+                self.bond = Some(Bond { entry, name });
                 Ok(DongleResponse::Ok)
             }
-            DongleRequest::UpdateBondName(update) => {
-                if self.bonds.contains_key(&update.unit) {
-                    self.bond_names.insert(update.unit, update.name);
+            DongleRequest::UpdateBondName(update) => match &mut self.bond {
+                Some(bond) if bond.entry.bd_addr == update.unit => {
+                    bond.name = update.name;
                     Ok(DongleResponse::Ok)
-                } else {
-                    Err(Error::InvalidArgument)
                 }
-            }
+                _ => Err(Error::InvalidArgument),
+            },
             DongleRequest::StartPairing(start) => {
                 self.pairing_deadline = Some(now_ms.saturating_add(u64::from(start.timeout_ms)));
                 Ok(DongleResponse::Ok)

@@ -1,10 +1,10 @@
-//! Owner bond storage for the marker board, and the enrollment window that lets a new owner bond.
+//! Owner bond storage for the marker board.
 //!
 //! One owner bond is kept in two alternating flash pages. Each record carries a generation, and
 //! the newest one that decodes is the owner.
 
 use embedded_storage_async::nor_flash::NorFlash;
-use odyssey_protocol::marker_control::ENROLLMENT_SECONDS;
+
 pub const BOND_PAGE_SIZE: u32 = 4096;
 const MCB1: [u8; 4] = *b"MCB1";
 const MCB2: [u8; 4] = *b"MCB2";
@@ -17,6 +17,25 @@ pub enum OwnerAddressKind {
     Public,
     /// Random static identity address.
     Random,
+}
+
+/// How the link was secured when the bond was made. The numbers are the ones in flash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BondSecurity {
+    Encrypted = 1,
+    /// Encrypted, and protected against a third party between the two while pairing.
+    Authenticated = 2,
+}
+
+impl BondSecurity {
+    fn from_stored(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::Encrypted),
+            2 => Some(Self::Authenticated),
+            _ => None,
+        }
+    }
 }
 
 #[cfg_attr(
@@ -32,7 +51,7 @@ pub struct OwnerBond {
     pub address_kind: Option<OwnerAddressKind>,
     pub ltk: [u8; 16],
     pub irk: Option<[u8; 16]>,
-    pub security_level: u8,
+    pub security: BondSecurity,
 }
 
 // Test assertions need Debug; keys stay out of the output.
@@ -42,7 +61,7 @@ impl core::fmt::Debug for OwnerBond {
         f.debug_struct("OwnerBond")
             .field("address", &self.address)
             .field("address_kind", &self.address_kind)
-            .field("security_level", &self.security_level)
+            .field("security", &self.security)
             .field("has_irk", &self.irk.is_some())
             .finish_non_exhaustive()
     }
@@ -50,9 +69,7 @@ impl core::fmt::Debug for OwnerBond {
 
 impl OwnerBond {
     fn matches_address_key_security(&self, other: &Self) -> bool {
-        self.address == other.address
-            && self.ltk == other.ltk
-            && self.security_level == other.security_level
+        self.address == other.address && self.ltk == other.ltk && self.security == other.security
     }
 
     /// Compares the peer address, keys and security level, ignoring the address kind, which
@@ -104,42 +121,6 @@ impl OwnerBond {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Enrollment {
-    deadline: Option<u64>,
-}
-
-impl Enrollment {
-    pub const fn new() -> Self {
-        Self { deadline: None }
-    }
-    pub fn open(&mut self, now: u64) {
-        self.deadline = Some(now.saturating_add(u64::from(ENROLLMENT_SECONDS) * 1000));
-    }
-
-    pub fn active(&self, now: u64) -> bool {
-        self.deadline.is_some_and(|deadline| now < deadline)
-    }
-
-    pub fn deadline(&self) -> Option<u64> {
-        self.deadline
-    }
-
-    pub fn remaining_seconds(&self, now: u64) -> u8 {
-        let remaining = self.deadline.unwrap_or(now).saturating_sub(now);
-        remaining.div_ceil(1000).min(u64::from(ENROLLMENT_SECONDS)) as u8
-    }
-
-    pub fn next_change_at(&self, now: u64) -> Option<u64> {
-        let seconds = self.remaining_seconds(now);
-        (seconds != 0).then(|| self.deadline.unwrap() - u64::from(seconds - 1) * 1000)
-    }
-
-    pub fn close(&mut self) {
-        self.deadline = None;
-    }
-}
-
 /// A bond persistence failure.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError<E> {
@@ -158,13 +139,10 @@ fn encode(bond: OwnerBond, generation: u32) -> Option<Record> {
         OwnerAddressKind::Public => 0,
         OwnerAddressKind::Random => 0x80,
     };
-    if !matches!(bond.security_level, 1..=2) {
-        return None;
-    }
     let mut bytes = [0xff; RECORD_SIZE];
     bytes[4..8].copy_from_slice(&generation.to_le_bytes());
     bytes[8..14].copy_from_slice(&bond.address);
-    bytes[14] = bond.security_level | kind_bit;
+    bytes[14] = bond.security as u8 | kind_bit;
     bytes[15] = u8::from(bond.irk.is_some());
     bytes[16..32].copy_from_slice(&bond.ltk);
     bytes[32..48].copy_from_slice(&bond.irk.unwrap_or([0; 16]));
@@ -186,7 +164,7 @@ fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(OwnerBond, u32)> {
     } else {
         return None;
     };
-    let security_level = if address_kind.is_some() {
+    let security = if address_kind.is_some() {
         if bytes[14] & 0x7c != 0 {
             return None;
         }
@@ -194,10 +172,7 @@ fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(OwnerBond, u32)> {
     } else {
         bytes[14]
     };
-    if bytes[15] > 1
-        || (4..48).any(|index| bytes[index + 44] != !bytes[index])
-        || !matches!(security_level, 1..=2)
-    {
+    if bytes[15] > 1 || (4..48).any(|index| bytes[index + 44] != !bytes[index]) {
         return None;
     }
     Some((
@@ -206,7 +181,7 @@ fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(OwnerBond, u32)> {
             address_kind,
             ltk: bytes[16..32].try_into().ok()?,
             irk: (bytes[15] == 1).then(|| bytes[32..48].try_into().unwrap()),
-            security_level,
+            security: BondSecurity::from_stored(security)?,
         },
         u32::from_le_bytes(bytes[4..8].try_into().ok()?),
     ))
@@ -274,9 +249,6 @@ impl<F: NorFlash> BondStore<F> {
         bond: OwnerBond,
         allowed: impl Fn() -> bool,
     ) -> Result<(), StoreError<F::Error>> {
-        if !matches!(bond.security_level, 1..=2) || bond.address_kind.is_none() {
-            return Err(StoreError::Verification);
-        }
         let slot = 1 - self.slot;
         let address = self.start + slot as u32 * BOND_PAGE_SIZE;
         let generation = self.generation.wrapping_add(1);
@@ -408,7 +380,7 @@ mod tests {
             address_kind: Some(OwnerAddressKind::Random),
             ltk: [key; 16],
             irk: Some([9; 16]),
-            security_level: 1,
+            security: BondSecurity::Encrypted,
         }
     }
     fn committed_record(bond: OwnerBond, generation: u32) -> Record {
@@ -420,7 +392,7 @@ mod tests {
     #[test]
     fn legacy_record_keeps_unknown_address_kind() {
         let mut record = committed_record(bond(1), 4);
-        record.0[14] = bond(1).security_level;
+        record.0[14] = bond(1).security as u8;
         record.0[58] = !record.0[14];
         record.0[..4].copy_from_slice(&MCB1);
         let mut expected = bond(1);
@@ -436,10 +408,18 @@ mod tests {
             let record = committed_record(owner, 5);
             assert_eq!(decode(&record.0), Some((owner, 5)));
         }
-        let mut invalid = committed_record(bond(1), 6);
-        invalid.0[14] = 0x41;
-        invalid.0[58] = !0x41;
-        assert_eq!(decode(&invalid.0), None);
+        // An unknown flag, and security levels outside 1 and 2.
+        for byte in [0x41, 0x80, 0x83] {
+            let mut invalid = committed_record(bond(1), 6);
+            invalid.0[14] = byte;
+            invalid.0[58] = !byte;
+            assert_eq!(decode(&invalid.0), None, "{byte:#x}");
+        }
+        let mut authenticated = bond(1);
+        authenticated.security = BondSecurity::Authenticated;
+        let record = committed_record(authenticated, 7);
+        assert_eq!(record.0[14], 0x82);
+        assert_eq!(decode(&record.0), Some((authenticated, 7)));
     }
 
     #[test]
@@ -490,7 +470,7 @@ mod tests {
         };
         let mut store = run(BondStore::load(flash, 0)).unwrap();
         run(store.persist(bond(1), || true)).unwrap();
-        store.flash.bytes[14] = bond(1).security_level;
+        store.flash.bytes[14] = bond(1).security as u8;
         store.flash.bytes[58] = !store.flash.bytes[14];
         store.flash.bytes[..4].copy_from_slice(&MCB1);
         let mut store = run(BondStore::load(store.flash, 0)).unwrap();
@@ -531,46 +511,6 @@ mod tests {
         let mut impostor = public_alias;
         impostor.ltk = [2; 16];
         assert!(!legacy.permits(true, Some(&impostor)));
-    }
-    #[test]
-    fn physical_window_reports_exact_countdown_boundaries() {
-        let mut enrollment = Enrollment::default();
-        assert_eq!(enrollment.remaining_seconds(0), 0);
-        assert_eq!(enrollment.next_change_at(0), None);
-        enrollment.open(100);
-        for elapsed in 0..180 {
-            let now = 100 + elapsed * 1000;
-            assert_eq!(enrollment.remaining_seconds(now), (180 - elapsed) as u8);
-            assert_eq!(
-                enrollment.remaining_seconds(now + 999),
-                (180 - elapsed) as u8
-            );
-            assert_eq!(enrollment.next_change_at(now), Some(now + 1000));
-            assert!(enrollment.active(now + 999));
-        }
-        assert!(!enrollment.active(180_100));
-        assert_eq!(enrollment.remaining_seconds(180_100), 0);
-        assert_eq!(enrollment.next_change_at(180_100), None);
-    }
-
-    #[test]
-    fn physical_window_reopens_closes_and_saturates() {
-        let mut enrollment = Enrollment::new();
-        enrollment.open(100);
-        assert_eq!(enrollment.remaining_seconds(1100), 179);
-        enrollment.open(1100);
-        assert_eq!(enrollment.remaining_seconds(1100), 180);
-        assert_eq!(enrollment.next_change_at(1100), Some(2100));
-        enrollment.close();
-        assert!(!enrollment.active(1100));
-        assert_eq!(enrollment.remaining_seconds(1100), 0);
-        assert_eq!(enrollment.next_change_at(1100), None);
-        enrollment.open(2100);
-        assert_eq!(enrollment.remaining_seconds(2100), 180);
-        enrollment.open(u64::MAX - 1);
-        assert_eq!(enrollment.remaining_seconds(u64::MAX - 1), 1);
-        assert_eq!(enrollment.next_change_at(u64::MAX - 1), Some(u64::MAX));
-        assert_eq!(enrollment.remaining_seconds(u64::MAX), 0);
     }
     #[test]
     fn persisted_owner_reloads_and_failed_replacement_keeps_old_owner() {

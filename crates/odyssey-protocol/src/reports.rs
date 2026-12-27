@@ -225,6 +225,7 @@ mod tests {
 
     use super::{MarkersReport, SparseMarkersError, SparseMarkersReport};
     use crate::List;
+    #[cfg(feature = "serde")]
     use crate::v1::UnitMsg;
 
     #[test]

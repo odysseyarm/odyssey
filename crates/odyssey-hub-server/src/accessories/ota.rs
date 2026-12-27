@@ -18,17 +18,14 @@ use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
 use odyssey_protocol::ota::{self, Code, Request, Status};
 
 use super::Link;
-use crate::firmware;
+use super::transport::LinkPurpose;
 use crate::firmware::ota::{Expected, OtaError, OtaTransport, check_receipt, check_status};
+use crate::firmware::{self, MARKER_BOOTLOADER};
 
 /// How long the marker gets to reboot after the commit and reconnect
 /// reporting the new versions.
 const APP_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(500);
-
-/// The marker's bootloader version. Updating it needs SWD, and `cargo xtask
-/// firmware` only publishes marker entries that require exactly this version.
-const MARKER_BOOTLOADER: semver::Version = semver::Version::new(1, 0, 0);
 
 /// Updates the connected marker to the firmware the manifest offers it.
 ///
@@ -105,10 +102,8 @@ pub(super) async fn update(
     let mut transport = MarkerOtaTransport { link, info };
     firmware::ota::send(
         &mut transport,
-        firmware::ota::LinkMtu::Marker,
         &entry,
         firmware::ota::Images {
-            device_type: "marker-control-board",
             application: Some(app_image),
             app_a: None,
             app_b: None,
@@ -200,9 +195,13 @@ impl OtaTransport for MarkerOtaTransport<'_> {
     async fn verify_reconnected(&mut self, expected: Expected<'_>) -> Result<bool, String> {
         let deadline = tokio::time::Instant::now() + APP_VERSION_TIMEOUT;
         loop {
-            let _ = self.link.disconnect(false).await;
+            let _ = self.link.disconnect().await;
             tokio::time::sleep(RECONNECT_RETRY_DELAY).await;
-            if self.link.connect_for_update(self.info).await.is_ok()
+            if self
+                .link
+                .connect(self.info, LinkPurpose::Update)
+                .await
+                .is_ok()
                 && read_status(self.link).await.is_ok()
                 && expected.app.is_none_or(|app| {
                     self.link.marker_firmware_version().known().map(Into::into) == Some(*app)

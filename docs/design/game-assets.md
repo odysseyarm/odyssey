@@ -289,6 +289,9 @@ no such start. Meshes have none either, and Blender numbers the names that repea
 after the mesh and the material, for example `wall.001.stone` for the wall around a niche. Use the
 name of the parent node to identify a piece.
 
+Tests check that the files have the pieces and the parts that the game looks up by name, and that the
+holes of the rats are where the rules put them. Run the tests after you build the models.
+
 ## Sounds
 
 `src/dungeon/sounds.rs` computes 46 sounds on another thread when the Playground starts.

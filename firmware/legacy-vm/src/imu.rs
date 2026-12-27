@@ -44,9 +44,9 @@ const GYR_CAS: u8 = 0x3c;
 type SpiDevice = ExclusiveDevice<Spim<'static, Async>, Output<'static>, Delay>;
 type SpiError = DeviceError<spim::Error, Infallible>;
 
-#[derive(Debug)]
+#[derive(Debug, defmt::Format)]
 pub enum ReadError {
-    Spi(SpiError),
+    Spi(#[defmt(Debug2Format)] SpiError),
     /// The FIFO holds no whole sample.
     NoSample,
 }
@@ -116,7 +116,6 @@ impl VmImu {
 
 impl legacy_common::platform::Imu for VmImu {
     type Error = ReadError;
-    type Interrupt = VmImuInterrupt;
 
     async fn read_data(&mut self) -> Result<legacy_common::platform::ImuData, Self::Error> {
         if self.next.is_none() {

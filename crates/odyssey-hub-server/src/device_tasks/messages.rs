@@ -7,6 +7,7 @@ use nalgebra::{Point2, Translation3};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -145,8 +146,6 @@ pub(crate) enum DeviceTaskMessage {
         crc: u32,
         reply: Reply<()>,
     },
-    /// Shot delay in milliseconds, applied live to the running handler.
-    SetShotDelay(u16),
     Zero(
         Option<Translation3<f32>>,
         Point2<f32>,
@@ -157,14 +156,14 @@ pub(crate) enum DeviceTaskMessage {
     UndoZeroChange,
     /// Read a sensor register.
     ReadRegister {
-        port: u8,
+        port: Port,
         bank: u8,
         address: u8,
         reply: Reply<u8>,
     },
     /// Write a sensor register.
     WriteRegister {
-        port: u8,
+        port: Port,
         bank: u8,
         address: u8,
         data: u8,
@@ -172,11 +171,13 @@ pub(crate) enum DeviceTaskMessage {
     },
     /// Read a config value (impact threshold, suppress ms).
     ReadConfig {
+        /// 0 is the impact threshold, 1 the time without shots after one.
         kind: u8,
         reply: Reply<u8>,
     },
     /// Write a device config value.
     WriteConfig {
+        /// As in [`Self::ReadConfig`].
         kind: u8,
         value: u8,
         reply: Reply<()>,
@@ -220,7 +221,8 @@ pub(crate) enum DeviceTaskMessage {
         timeout_ms: u32,
         reply: Reply<SystemPairingOutcome>,
     },
-    /// Clear every bond of an ATS or a dongle.
+    /// Clear every bond of the tracker. A dongle's are cleared with
+    /// [`DongleTaskMessage::ClearBonds`].
     ClearBond {
         reply: Reply<()>,
     },
@@ -254,6 +256,92 @@ pub(crate) enum DeviceTaskMessage {
     RemoveControlDevice,
     /// The BLE mux connection went away.
     RemoveEventsDevice(Arc<()>),
+}
+
+/// What a message does to a camera that sends images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ImageConflict {
+    /// It leaves the sensor alone, or checks for images itself.
+    None,
+    /// It uses the sensor or replaces a link, so the images have to end first.
+    EndsImages,
+    /// It also reaches sensor settings, which a tracker that needs a reboot after its images can't
+    /// serve before that.
+    NeedsSettings,
+}
+
+impl DeviceTaskMessage {
+    /// Whether the message would fill the log: marker hints come ten times a second while a
+    /// tracker tracks, and the update messages carry the whole firmware.
+    pub(super) fn is_bulk(&self) -> bool {
+        matches!(
+            self,
+            Self::MarkerHint(_) | Self::OtaExchange { .. } | Self::WriteOtaObject { .. }
+        )
+    }
+
+    pub(super) fn image_conflict(&self) -> ImageConflict {
+        match self {
+            Self::ReadRegister { .. }
+            | Self::WriteRegister { .. }
+            | Self::ReadConfig { .. }
+            | Self::WriteConfig { .. }
+            | Self::FlashSettings { .. } => ImageConflict::NeedsSettings,
+            Self::OtaExchange { .. }
+            | Self::WriteOtaObject { .. }
+            | Self::SetTransportMode { .. }
+            | Self::AddControlDevice { .. }
+            | Self::RemoveControlDevice => ImageConflict::EndsImages,
+            Self::ResetZero
+            | Self::StartImages { .. }
+            | Self::Reboot { .. }
+            | Self::SaveZero
+            | Self::GetAutoExposure { .. }
+            | Self::SetAutoExposure { .. }
+            | Self::HoldExposure { .. }
+            | Self::SetHeldExposure { .. }
+            | Self::ReleaseExposure { .. }
+            | Self::SubscribeAims(_)
+            | Self::SubscribeScreenGroups(_)
+            | Self::FollowScreenGroup { .. }
+            | Self::SetOwnExposure { .. }
+            | Self::SetExposureMode { .. }
+            | Self::SaveAimCalibration { .. }
+            | Self::GetSightOffset(_)
+            | Self::WriteVendor(..)
+            | Self::MarkerHint(_)
+            | Self::Zero(..)
+            | Self::ClearZero
+            | Self::UndoZeroChange
+            | Self::StartPairing { .. }
+            | Self::CancelPairing { .. }
+            | Self::SetNetCoreVersion(_)
+            | Self::SetBootloaderVersion(_)
+            | Self::ListBonds { .. }
+            | Self::RemoveBond { .. }
+            | Self::PairSystemBluetooth { .. }
+            | Self::ClearBond { .. }
+            | Self::SetDeviceName { .. }
+            | Self::AddEventsDevice { .. }
+            | Self::RemoveEventsDevice(_) => ImageConflict::None,
+        }
+    }
+
+    /// Answers a request that [`ImageConflict::NeedsSettings`] with `reason`.
+    pub(super) fn refuse_settings(self, reason: &str) {
+        match self {
+            Self::ReadRegister { reply, .. } | Self::ReadConfig { reply, .. } => {
+                let _ = reply.send(Err(reason.to_owned()));
+            }
+            Self::WriteRegister { reply, .. }
+            | Self::WriteConfig { reply, .. }
+            | Self::FlashSettings { reply } => {
+                let _ = reply.send(Err(reason.to_owned()));
+            }
+            // Whoever waits for a reply gets an error once it is dropped here.
+            _ => {}
+        }
+    }
 }
 
 /// The channels that reach a device's handler task.
@@ -291,7 +379,7 @@ pub(crate) enum DongleTaskMessage {
         reply: AccessoryReply<()>,
     },
     SubscribeAccessoryEvents {
-        reply: Reply<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>>,
+        reply: AccessoryReply<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>>,
     },
 }
 

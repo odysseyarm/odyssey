@@ -21,3 +21,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - The dongle can drop its pairing with a single marker board. It has six places, and without this a seventh board could never pair. The desktop app drops a board you no longer use when it needs the place.
 - The computer always learns when a tracker connects or leaves. Before, the dongle could drop that message when many accessories were nearby, and the list stayed wrong until the next change.
 - The dongle takes all requests that the computer may have open at once. Before, a few more while it saved something ended the connection to the computer.
+- Only a program that asked for them gets messages about trackers that connect or leave. Before, the dongle kept sending them when the computer restarted without cutting its power.
+- The dongle no longer connects an accessory for a computer that has just disconnected. Before, the accessory could stay busy until it was switched off.
+- When the dongle can't save a tracker's new name or the removal of its pairing, it tells the computer. Before, it restarted and dropped every connection.
+- The dongle keeps answering the computer when its tracker switches off or goes out of range. Before, if the computer was just sending a lot to the tracker, the dongle could stop answering until the tracker was back.

@@ -220,6 +220,44 @@ endpoints!(DongleRequest => DongleResponse in dongle_endpoints, DONGLE_ENDPOINT_
     REMOVE_ACCESSORY_BOND "odyssey/DongleRequest/RemoveAccessoryBond" RemoveAccessoryBondEp: RemoveAccessoryBond(body: [u8; 6]) => Ok;
 });
 
+/// Endpoints that a dongle keeps for a host of another protocol version, so that the host can
+/// still update the dongle and the devices behind it.
+///
+/// Since: Unreleased.
+pub const DONGLE_UPDATE_ENDPOINT_KEYS: &[WireKey] = &[
+    wire_key(DongleRequest::SUPPORTED_ENDPOINTS),
+    wire_key(DongleRequest::HELLO),
+    wire_key(DongleRequest::LIST_DEVICES),
+    wire_key(DongleRequest::SUBSCRIBE_DEVICES),
+    wire_key(DongleRequest::UNSUBSCRIBE_DEVICES),
+    wire_key(DongleRequest::ACCESSORY),
+    wire_key(DongleRequest::MARKER_OTA),
+];
+
+impl DongleRequest {
+    /// Whether a dongle takes this request from a host of another protocol version.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn allowed_for_update(&self) -> bool {
+        match self {
+            Self::Accessory(request) => request.command.allowed_for_update(),
+            _ => DONGLE_UPDATE_ENDPOINT_KEYS.contains(&self.key()),
+        }
+    }
+}
+
+impl Request {
+    /// Whether a tracker that can install firmware takes this request from a host of another
+    /// protocol version. `Hello` is not included: it comes first and every tracker takes it.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn allowed_for_update(&self) -> bool {
+        matches!(self, Self::Ota(_) | Self::NrfDfu(_))
+    }
+}
+
 macro_rules! reply_bodies {
     ($response:ident { $($variant:ident $(($body:ident))?),* $(,)? }) => {
         impl $response {
@@ -286,9 +324,10 @@ topics!(DongleToHost in dongle_topics {
     "odyssey/DongleToHost/AccessoryEvent" AccessoryEventTopic: AccessoryEvent(accessory::Event);
 });
 
-/// Report tags of [`UnitMsg`]: its variants before `Response`.
+/// Report tags of [`UnitMsg`]: its variants before `Response`. `SpotsReport` has a tag, but no
+/// [`ReportKind`](super::ReportKind).
 #[cfg(any(feature = "std", not(feature = "device")))]
-const UNIT_REPORTS: u16 = 8;
+const UNIT_REPORTS: u16 = super::ReportKind::ALL.len() as u16 + 1;
 
 /// Sequence number of a topic. A request and its reply carry a nonzero request ID instead.
 const TOPIC_SEQ: VarSeq = VarSeq::Seq1(0);
@@ -472,6 +511,39 @@ pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<(WireKey,
     })
 }
 
+/// Reads the requests in `transfer` for a tracker. A request that this build can't read is `Err`
+/// with its id, for the tracker to answer with [`Error::Unsupported`]. Anything without a usable
+/// id is dropped.
+///
+/// Since: Unreleased.
+pub fn tracker_requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
+    Reader::<HostMsg>::new(Channel::Control, transfer).filter_map(|item| {
+        #[cfg(feature = "defmt")]
+        if let Item::Malformed(why) = &item {
+            defmt::warn!(
+                "Dropping malformed host message: {}",
+                defmt::Debug2Format(why)
+            );
+        }
+        match item {
+            Item::Message(message) => Some(Ok(message)),
+            Item::Undecodable(id) => Some(Err(id)),
+            Item::Unknown(_) | Item::Malformed(_) => None,
+        }
+    })
+}
+
+/// Whether a dongle relays `transfer` to a tracker for a host of another protocol version: it
+/// holds at least one request, and only `Hello` and `Ota` requests.
+///
+/// Since: Unreleased.
+#[must_use]
+pub fn is_update_transfer(transfer: &[u8]) -> bool {
+    let mut headers = control_headers(transfer).peekable();
+    headers.peek().is_some()
+        && headers.all(|header| matches!(header, Some((HELLO_KEY | OTA_KEY, id)) if id != 0))
+}
+
 /// Decodes a reply or an event from the control channel. A key that is neither a known topic
 /// nor a reply to a pending request ID is treated as an event that a newer peer defines.
 #[cfg(any(feature = "std", not(feature = "device")))]
@@ -534,7 +606,14 @@ impl Message for UnitMsg {
             Self::ImageChunk(body) => write_topic::<ImageChunkTopic>(body, buffer),
             Self::ImageObject(body) => write_topic::<ImageObjectTopic>(body, buffer),
             Self::Vendor(body) => write_topic::<VendorTopic>(body, buffer),
-            report => write_body!(buffer, report),
+            Self::MarkersReport(_)
+            | Self::SparseMarkersReport(_)
+            | Self::ImuReport(_)
+            | Self::ImuBatch(_)
+            | Self::ImpactReport(_)
+            | Self::BatteryReport(_)
+            | Self::LegacyCombinedMarkersReport(_)
+            | Self::SpotsReport(_) => write_body!(buffer, self),
         }
     }
 }

@@ -10,7 +10,7 @@ use super::direct_usb::Probed;
 use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id};
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::messages::{DeviceChannels, Message};
-use crate::firmware::{DFU_CLASS, DFU_PROTOCOL_DFU_MODE, DFU_SUBCLASS};
+use crate::firmware::{DFU_CLASS, DFU_SUBCLASS, lists_dfu_mode};
 
 const DFU_PROTOCOL_RUNTIME: u8 = 0x01;
 
@@ -27,11 +27,11 @@ impl UsbDeviceManager {
         // A running handler has this USB device's interface claimed, so the connect
         // failure is expected and the unit is not in its bootloader.
         if let Some(existing_uuid) = self.direct_usb_id_to_uuid.get(direct_usb_id)
-            && self.device_handles.lock().await.contains_key(existing_uuid)
+            && self.device_handles.running(*existing_uuid).is_some()
         {
             return;
         }
-        if !is_in_bootloader(dev_info) {
+        if !lists_dfu_mode(dev_info) {
             return;
         }
         self.track_dfu_device(dev_info, direct_usb_id, None, None)
@@ -49,7 +49,7 @@ impl UsbDeviceManager {
             present.dfu_ids.insert(usb_id);
             return;
         }
-        if is_in_bootloader(dev_info) || has_dfu_runtime(dev_info) {
+        if lists_dfu_mode(dev_info) || has_dfu_runtime(dev_info) {
             let info = dev_info.clone();
             self.probes.start(&usb_id, async move {
                 Probed::MarkerControlBoard {
@@ -66,7 +66,7 @@ impl UsbDeviceManager {
         usb_id: &str,
         firmware_identity: Option<FirmwareVersion>,
     ) {
-        let application_version = (!is_in_bootloader(dev_info)).then(|| {
+        let application_version = (!lists_dfu_mode(dev_info)).then(|| {
             firmware_identity
                 .and_then(|version| version.known().map(|version| version.core))
                 .unwrap_or([0; 3])
@@ -92,7 +92,7 @@ impl UsbDeviceManager {
             return;
         };
 
-        let already_tracked = self.device_handles.lock().await.contains_key(&uuid)
+        let already_tracked = self.device_handles.running(uuid).is_some()
             || self.dfu_devices.values().any(|known| known.uuid == uuid);
         if already_tracked {
             return;
@@ -189,41 +189,16 @@ fn has_dfu_runtime(dev_info: &nusb::DeviceInfo) -> bool {
     })
 }
 
-/// An application-mode ATS Lite also exposes a class 0xFE interface, for the DFU *runtime*
-/// descriptor it uses to accept a detach, so the class alone says nothing: only protocol
-/// 0x02 means the bootloader is running.
-fn is_in_bootloader(dev_info: &nusb::DeviceInfo) -> bool {
-    dev_info.interfaces().any(|interface| {
-        interface.class() == DFU_CLASS
-            && interface.subclass() == DFU_SUBCLASS
-            && interface.protocol() == DFU_PROTOCOL_DFU_MODE
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::DeviceAvailability;
-
     use super::*;
+    use crate::device_list::tests::device;
 
     fn listed(uuid: DeviceAddress) -> Device {
         Device {
             uuid,
-            transport: Transport::Usb,
-            control: false,
-            dfu: DfuMode::Application,
-            auto_transport: false,
-            firmware_identity: FirmwareVersion::default(),
-            firmware_version: [0, 1, 0],
-            events_transport: EventsTransport::Wired,
-            events_connected: false,
-            product_id: 0x5211,
-            name: Device::name_bytes(""),
-            netcore_known: false,
-            netcore_version: FirmwareVersion::default(),
-            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::UpdateRequired,
-            availability: DeviceAvailability::default(),
+            ..device(0)
         }
     }
 

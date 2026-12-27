@@ -3,19 +3,21 @@
 
 use bevy::ecs::system::NonSendMarker;
 use bevy::prelude::*;
+use bevy::state::state::StateTransitionSystems;
 use bevy::window::{Monitor, OnMonitor, WindowMode};
 use bevy::winit::WINIT_WINDOWS;
 use odyssey_hub_common::ScreenInfo;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport};
 use odyssey_hub_common::events::{Pose, TrackingEvent};
+use odyssey_protocol::ProductId;
 
 use crate::game::Screen;
 use crate::hub::{Link, SCREENS, Update as HubUpdate, Uuid};
 use crate::plates::Sight;
 use crate::range::Range;
-use crate::rules::{DESIGN_EYE, Mode, Round};
+use crate::rules::{Mode, Round};
 use crate::settings::Settings;
-use crate::window::{Eye, Pane, WIDTH, within_lagoon, within_room};
+use crate::window::{DESIGN_EYE, Eye, Pane, WIDTH, aspect, within_lagoon, within_room};
 use crate::{Arguments, shotgun, theme};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.
@@ -108,13 +110,11 @@ fn target(
     }
 }
 
-/// The trackers' product ids: ATS VM, legacy ATS Lite and ATS Lite.
-const TRACKERS: [u16; 3] = [0x520F, 0x5210, 0x5211];
-
 /// Whether Odyssey Desktop lists the device as a tracker. Marker boards on USB and trackers that
 /// wait for new firmware are on its list too.
 fn is_tracker(device: &Device) -> bool {
-    TRACKERS.contains(&device.product_id) && device.dfu != DfuMode::Bootloader
+    ProductId::from_u16(device.product_id).is_some_and(ProductId::is_tracker)
+        && device.dfu != DfuMode::Bootloader
 }
 
 /// Aims are fractions of the window from its top-left corner, and may be outside it.
@@ -138,32 +138,87 @@ fn seconds_since(fired: u32, now: u32) -> f32 {
     (micros as f32 / 1e6).min(LATEST)
 }
 
+/// What a tracker has reported about the screen in play.
+#[derive(Debug, Clone)]
+struct Aim {
+    latest: Option<TrackingEvent>,
+    /// Seconds since that.
+    silent: f32,
+    /// Seconds since the last aim on or near the screen.
+    away: f32,
+    /// The last report was from another screen.
+    elsewhere: bool,
+}
+
+impl Default for Aim {
+    fn default() -> Self {
+        Self {
+            latest: None,
+            silent: 0.0,
+            away: f32::INFINITY,
+            elsewhere: false,
+        }
+    }
+}
+
+impl Aim {
+    fn track(&mut self, tracking: TrackingEvent) {
+        self.latest = Some(tracking);
+        self.silent = 0.0;
+        self.elsewhere = false;
+        if near_screen(&tracking) {
+            self.away = 0.0;
+        }
+    }
+
+    fn pass(&mut self, seconds: f32) {
+        self.silent += seconds;
+        self.away += seconds;
+    }
+
+    /// The latest report, while it is recent and from this screen.
+    fn now(&self) -> Option<TrackingEvent> {
+        self.latest
+            .filter(|_| !self.elsewhere && self.silent < AIM_TIMEOUT)
+    }
+
+    /// Whether it was on or near the screen a moment ago.
+    fn stays(&self) -> bool {
+        self.away < VIEW_HOLD
+    }
+}
+
+/// The last zero that the player asked for on the range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Zero {
+    /// Seconds left to aim at the center.
+    Counting(f32),
+    /// How it ended, and the seconds since.
+    Ended { worked: bool, since: f32 },
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Tracker {
     pub(crate) uuid: Uuid,
     pub(crate) wireless: bool,
     pub(crate) gate: DeviceGate,
-    pub(crate) latest: Option<TrackingEvent>,
-    /// Seconds since the last aim.
-    pub(crate) silent: f32,
-    /// Seconds since the last aim on or near the screen.
-    away: f32,
-    /// The last aim was at another screen.
-    elsewhere: bool,
+    aim: Aim,
     /// Tracking events per second, averaged.
     pub(crate) rate: f32,
     pub(crate) shots: u32,
-    /// The result of the last zero, and the seconds since.
-    pub(crate) zeroed: Option<(bool, f32)>,
+    pub(crate) zero: Option<Zero>,
 }
 
 impl Tracker {
-    fn track(&mut self, tracking: TrackingEvent) {
-        self.latest = Some(tracking);
-        self.silent = 0.0;
-        self.rate += 1.0;
-        if near_screen(&tracking) {
-            self.away = 0.0;
+    pub(crate) fn new(uuid: Uuid) -> Self {
+        Self {
+            uuid,
+            wireless: false,
+            gate: DeviceGate::None,
+            aim: Aim::default(),
+            rate: 0.0,
+            shots: 0,
+            zero: None,
         }
     }
 
@@ -174,11 +229,20 @@ impl Tracker {
 
     /// The latest report, while the tracker is aimed at this screen.
     pub(crate) fn aimed(&self) -> Option<TrackingEvent> {
-        self.latest.filter(|_| self.silent < AIM_TIMEOUT)
+        self.aim.now()
+    }
+
+    pub(crate) const fn counting(&self) -> bool {
+        matches!(self.zero, Some(Zero::Counting(_)))
+    }
+
+    /// Ends a countdown without a zero.
+    pub(crate) fn stop_counting(&mut self) {
+        self.zero = self.zero.filter(|_| !self.counting());
     }
 
     pub(crate) fn rotation(&self) -> Quat {
-        let Some(TrackingEvent { pose, .. }) = self.latest else {
+        let Some(TrackingEvent { pose, .. }) = self.aim.latest else {
             return Quat::IDENTITY;
         };
         Quat::from_mat3(&Mat3::from_cols(
@@ -302,9 +366,7 @@ impl Hub {
         info!("playing on screen id {chosen:?}");
         self.chosen = chosen;
         for tracker in &mut self.trackers {
-            tracker.latest = None;
-            tracker.away = f32::INFINITY;
-            tracker.elsewhere = false;
+            tracker.aim = Aim::default();
         }
     }
 
@@ -312,10 +374,14 @@ impl Hub {
         self.chosen.map(u32::from) == Some(tracking.screen_id)
     }
 
-    /// Notes how a zero ended, or forgets how the last one did.
-    pub(crate) fn zeroed(&mut self, uuid: Uuid, worked: Option<bool>) {
-        if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
-            tracker.zeroed = worked.map(|worked| (worked, 0.0));
+    pub(crate) fn tracker(&mut self, uuid: Uuid) -> Option<&mut Tracker> {
+        self.trackers.iter_mut().find(|t| t.uuid == uuid)
+    }
+
+    /// Notes how a zero ended. The answer to an earlier request does not end a new countdown.
+    fn zeroed(&mut self, uuid: Uuid, worked: bool) {
+        if let Some(tracker) = self.tracker(uuid).filter(|tracker| !tracker.counting()) {
+            tracker.zero = Some(Zero::Ended { worked, since: 0.0 });
         }
     }
 
@@ -323,15 +389,14 @@ impl Hub {
     fn track(&mut self, uuid: Uuid, tracking: TrackingEvent) {
         let on_screen = self.on_screen(&tracking);
         let chosen = self.chosen.is_some();
-        let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) else {
+        let Some(tracker) = self.tracker(uuid) else {
             return;
         };
         if on_screen {
-            tracker.elsewhere = false;
-            tracker.track(tracking);
+            tracker.rate += 1.0;
+            tracker.aim.track(tracking);
         } else {
-            tracker.silent = AIM_TIMEOUT;
-            tracker.elsewhere = chosen;
+            tracker.aim.elsewhere = chosen;
         }
     }
 
@@ -352,10 +417,10 @@ impl Hub {
         }
         let aim = self.in_window(aimed)?;
         let mut ago = 0.0;
-        if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
+        if let Some(tracker) = self.tracker(uuid) {
             tracker.shots += 1;
             // Some reports carry no time.
-            let latest = tracker.latest.filter(|now| now.timestamp != 0);
+            let latest = tracker.aim.latest.filter(|now| now.timestamp != 0);
             ago = latest.map_or(0.0, |now| seconds_since(aimed.timestamp, now.timestamp));
         }
         Some(Shot {
@@ -371,13 +436,18 @@ impl Hub {
     fn here(&self) -> impl Iterator<Item = &Tracker> {
         let trackers = self.trackers.iter().filter(|_| self.pane != Pane::Unknown);
         trackers
-            .filter(|tracker| tracker.ready() && (!tracker.elsewhere || tracker.away < VIEW_HOLD))
+            .filter(|tracker| tracker.ready() && (!tracker.aim.elsewhere || tracker.aim.stays()))
     }
 
     /// The mouse always works menus. In a game it is a player of its own if the setting says so,
     /// or if there is no tracker to play with.
     pub(crate) fn mouse_plays(&self, settings: &Settings) -> bool {
         settings.mouse_player || self.here().next().is_none()
+    }
+
+    /// Whether a shot belongs to someone who plays. The mouse clicks menus without playing.
+    pub(crate) fn counts(&self, shot: &Shot, settings: &Settings) -> bool {
+        shot.shooter != Shooter::Mouse || self.mouse_plays(settings)
     }
 
     /// The camera and the choice of targets both follow this. It depends on who plays here,
@@ -403,7 +473,7 @@ impl Hub {
 
     /// The apparent size of things for the farthest player.
     pub(crate) fn sight(&self) -> Option<Sight> {
-        let distances = self.here().filter_map(|t| Some(t.latest?.distance));
+        let distances = self.here().filter_map(|t| Some(t.aim.latest?.distance));
         let farthest = distances.filter(|distance| *distance > 0.0);
         Some(Sight {
             width: self.glass?.size.x,
@@ -417,13 +487,13 @@ impl Hub {
             return None;
         };
         let tracker = self.trackers.iter().find(|tracker| tracker.uuid == uuid);
-        let recent = tracker.filter(|tracker| tracker.away < VIEW_HOLD)?;
-        self.glass.zip(recent.latest)
+        let recent = tracker.filter(|tracker| tracker.aim.stays())?;
+        self.glass.zip(recent.aim.latest)
     }
 
     /// Distance of the first player's sights from the screen, in meters.
     pub(crate) fn standing(&self) -> Option<f32> {
-        let latest = self.here().find_map(|tracker| tracker.latest);
+        let latest = self.here().find_map(|tracker| tracker.aim.latest);
         latest.map(|tracking| tracking.aim_pose.translation.z)
     }
 
@@ -545,6 +615,11 @@ pub(crate) fn playing_aims(hub: &Hub, mouse: &Mouse, settings: &Settings) -> Vec
     aims
 }
 
+/// Reads the trackers and the mouse at the start of a frame. What uses a shot in `PreUpdate` runs
+/// after this.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ReadInput;
+
 pub(crate) struct PlayersPlugin;
 
 impl Plugin for PlayersPlugin {
@@ -557,9 +632,21 @@ impl Plugin for PlayersPlugin {
                 PreUpdate,
                 (place_window, (read_hub, read_mouse), move_eye)
                     .chain()
+                    .in_set(ReadInput)
                     .after(bevy::input::InputSystems),
+            )
+            .add_systems(
+                StateTransition,
+                forget_shots
+                    .after(StateTransitionSystems::EnterSchedules)
+                    .run_if(state_changed::<Screen>),
             );
     }
+}
+
+/// The shot that chose a game in the menu must not fire in the game too.
+fn forget_shots(mut shots: ResMut<Messages<Shot>>) {
+    shots.clear();
 }
 
 /// Finds the part of the screen that the window covers. The calibrated screen is the whole
@@ -612,10 +699,9 @@ fn read_hub(
     hub.retarget(arguments.screen, settings.screen, asked);
     let seconds = time.delta_secs();
     for tracker in &mut hub.trackers {
-        tracker.silent += seconds;
-        tracker.away += seconds;
+        tracker.aim.pass(seconds);
         tracker.rate -= tracker.rate * seconds.min(1.0);
-        if let Some((_, since)) = &mut tracker.zeroed {
+        if let Some(Zero::Ended { since, .. }) = &mut tracker.zero {
             *since += seconds;
         }
     }
@@ -643,18 +729,7 @@ fn read_hub(
                     hub.seat_player(device.uuid, device.name());
                     let known = hub.trackers.iter().position(|t| t.uuid == device.uuid);
                     let index = known.unwrap_or_else(|| {
-                        hub.trackers.push(Tracker {
-                            uuid: device.uuid,
-                            wireless: false,
-                            gate: device.gate,
-                            latest: None,
-                            silent: 0.0,
-                            away: f32::INFINITY,
-                            elsewhere: false,
-                            rate: 0.0,
-                            shots: 0,
-                            zeroed: None,
-                        });
+                        hub.trackers.push(Tracker::new(device.uuid));
                         hub.trackers.len() - 1
                     });
                     let tracker = &mut hub.trackers[index];
@@ -662,9 +737,7 @@ fn read_hub(
                     tracker.gate = device.gate;
                 }
             }
-            HubUpdate::Zeroed(uuid, worked) => {
-                hub.zeroed(uuid, Some(worked));
-            }
+            HubUpdate::Zeroed(uuid, worked) => hub.zeroed(uuid, worked),
             HubUpdate::Tracking(uuid, tracking) => hub.track(uuid, tracking),
             HubUpdate::Shot(uuid, aimed) => {
                 let shot = hub.shot(uuid, &aimed);
@@ -718,7 +791,7 @@ fn move_eye(
 ) {
     let held = |key| f32::from(u8::from(keys.pressed(key)));
     let lean = held(KeyCode::KeyD) - held(KeyCode::KeyA);
-    let steady = round.is_some_and(|round| round.mode == Mode::Steady);
+    let steady = round.is_some_and(|round| round.mode() == Mode::Steady);
     let ((wanted, slack), unit) = match *screen.get() {
         Screen::Shotgun if hub.glass.zip(hub.standing()).is_none() => {
             ((Some(shotgun::EYE), 0.0), RANGE_UNIT)
@@ -737,10 +810,9 @@ fn move_eye(
         }
         Screen::Playing if steady => ((Some(DESIGN_EYE), 0.0), 1.0),
         shown => {
-            let aspect = window.width() / window.height().max(1.0);
             let eye = hub.eye(&settings, lean).map(|eye| {
                 if shown == Screen::Dungeon {
-                    within_room(eye, aspect.max(0.1))
+                    within_room(eye, aspect(&window))
                 } else {
                     within_lagoon(eye)
                 }
@@ -785,18 +857,9 @@ mod tests {
             screen_id: 0,
         };
         (latest.aimpoint.x, latest.aimpoint.y) = (0.5, 0.5);
-        Tracker {
-            uuid: [id; 6],
-            wireless: false,
-            gate: DeviceGate::None,
-            latest: Some(latest),
-            silent: 0.0,
-            away: 0.0,
-            elsewhere: false,
-            rate: 0.0,
-            shots: 0,
-            zeroed: None,
-        }
+        let mut tracker = Tracker::new([id; 6]);
+        tracker.aim.track(latest);
+        tracker
     }
 
     fn hub(trackers: Vec<Tracker>) -> Hub {
@@ -854,7 +917,7 @@ mod tests {
     #[test]
     fn a_shot_counts_only_from_the_chosen_screen() {
         let mut hub = hub(vec![tracker(1)]);
-        let ours = hub.trackers[0].latest.unwrap();
+        let ours = hub.trackers[0].aim.latest.unwrap();
         let theirs = TrackingEvent {
             screen_id: 1,
             ..ours
@@ -870,7 +933,7 @@ mod tests {
     fn a_tracker_aimed_at_another_screen_stops_aiming_and_later_leaves() {
         let settings = Settings::default();
         let mut hub = hub(vec![tracker(1), tracker(2)]);
-        let ours = hub.trackers[1].latest.unwrap();
+        let ours = hub.trackers[1].aim.latest.unwrap();
         let theirs = TrackingEvent {
             screen_id: 1,
             ..ours
@@ -878,7 +941,7 @@ mod tests {
         hub.track([2; 6], theirs);
         assert_eq!(hub.aim(&hub.trackers[1]), None);
         assert_eq!(hub.view(&settings), View::Still);
-        hub.trackers[1].away = VIEW_HOLD;
+        hub.trackers[1].aim.away = VIEW_HOLD;
         assert_eq!(hub.view(&settings), View::Tracker([1; 6]));
         assert_eq!(hub.present(&settings), [Shooter::Tracker([1; 6])]);
         hub.track([2; 6], ours);
@@ -900,9 +963,54 @@ mod tests {
         // Nobody knows where in the window it aims.
         hub.pane = Pane::Unknown;
         assert_eq!(hub.present(&settings), [Shooter::Mouse]);
-        let aimed = hub.trackers[1].latest.unwrap();
+        let aimed = hub.trackers[1].aim.latest.unwrap();
         assert!(hub.shot([2; 6], &aimed).is_none());
         assert_eq!(hub.trackers[1].shots, 0);
+    }
+
+    #[test]
+    fn a_click_counts_only_while_the_mouse_plays() {
+        let alone = Settings::default();
+        let joined = Settings {
+            mouse_player: true,
+            ..alone.clone()
+        };
+        for (trackers, settings, clicks) in [
+            (vec![], &alone, true),
+            (vec![tracker(1)], &alone, false),
+            (vec![tracker(1)], &joined, true),
+        ] {
+            let hub = hub(trackers);
+            for (shooter, counts) in [(Shooter::Mouse, clicks), (Shooter::Tracker([1; 6]), true)] {
+                let shot = Shot {
+                    shooter,
+                    aim: Vec2::ZERO,
+                    from: None,
+                    ago: 0.0,
+                };
+                assert_eq!(hub.counts(&shot, settings), counts, "{shooter:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_its_own_answer_ends_a_zero() {
+        let mut hub = hub(vec![tracker(1)]);
+        let counting = Some(Zero::Counting(2.0));
+        hub.trackers[0].zero = counting;
+        hub.zeroed([1; 6], true);
+        assert_eq!(hub.trackers[0].zero, counting);
+
+        hub.trackers[0].stop_counting();
+        assert_eq!(hub.trackers[0].zero, None);
+        hub.zeroed([1; 6], true);
+        let ended = Some(Zero::Ended {
+            worked: true,
+            since: 0.0,
+        });
+        assert_eq!(hub.trackers[0].zero, ended);
+        hub.trackers[0].stop_counting();
+        assert_eq!(hub.trackers[0].zero, ended);
     }
 
     #[test]
@@ -970,7 +1078,7 @@ mod tests {
             ..solo.clone()
         };
         let mut away = tracker(2);
-        away.silent = 60.0;
+        away.aim.silent = 60.0;
         for (case, hub, settings, moves) in [
             ("one tracker", hub(vec![tracker(1)]), &solo, true),
             ("mouse joined", hub(vec![tracker(1)]), &joined, false),
@@ -1004,7 +1112,7 @@ mod tests {
     fn the_view_holds_while_the_gun_is_lowered_and_then_returns_to_the_center() {
         let settings = Settings::default();
         let mut hub = hub(vec![tracker(1)]);
-        let aimed = hub.trackers[0].latest.unwrap();
+        let aimed = hub.trackers[0].aim.latest.unwrap();
         let following = hub.eye(&settings, 0.0);
         assert!(following.unwrap().distance(DESIGN_EYE) > 0.1);
         for (x, y, moves) in [
@@ -1016,14 +1124,14 @@ mod tests {
         ] {
             let mut tracking = aimed;
             (tracking.aimpoint.x, tracking.aimpoint.y) = (x, y);
-            hub.trackers[0].away = 1.0;
-            hub.trackers[0].track(tracking);
+            hub.trackers[0].aim.away = 1.0;
+            hub.trackers[0].aim.track(tracking);
             assert_eq!(hub.eye(&settings, 0.0).is_some(), moves, "({x}, {y})");
-            assert_eq!(hub.trackers[0].away == 0.0, moves, "({x}, {y})");
+            assert_eq!(hub.trackers[0].aim.away == 0.0, moves, "({x}, {y})");
         }
-        hub.trackers[0].away = VIEW_HOLD;
+        hub.trackers[0].aim.away = VIEW_HOLD;
         assert_eq!(hub.eye(&settings, 0.0), Some(DESIGN_EYE));
-        hub.trackers[0].track(aimed);
+        hub.trackers[0].aim.track(aimed);
         assert_eq!(hub.eye(&settings, 0.0), following);
     }
 
@@ -1050,7 +1158,7 @@ mod tests {
     #[test]
     fn the_eye_is_on_the_sight_line_and_tracers_start_below_it_on_the_players_side() {
         let glass = hub(vec![]).glass.unwrap();
-        let tracking = tracker(1).latest.unwrap();
+        let tracking = tracker(1).aim.latest.unwrap();
         // World units are 0.8 per meter here, and the aimpoint is the origin.
         let sights = Vec3::new(0.8, 0.0, 1.6);
         let eye = glass.eye(&tracking, 0.6);

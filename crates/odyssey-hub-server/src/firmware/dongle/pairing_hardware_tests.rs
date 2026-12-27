@@ -195,7 +195,7 @@ async fn dongle_device(serial: &str) -> eros::Result<MuxDevice> {
     let info = nusb::list_devices()
         .await?
         .find(|info| {
-            info.vendor_id() == VID
+            info.vendor_id() == USB_VENDOR_ID
                 && info.product_id() == APP_PID
                 && info
                     .serial_number()

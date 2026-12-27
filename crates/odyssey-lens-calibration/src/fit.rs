@@ -9,7 +9,9 @@ use nalgebra::{
 
 use crate::camera::{Camera, LENS};
 use crate::geometry::homography;
-use crate::{CalibrationError, MonoCalibration, Observation, Sensor, StereoCalibration, Target};
+use crate::{
+    CalibrationError, MonoCalibration, Observation, Sensor, StereoCalibration, StereoView, Target,
+};
 
 /// How many numbers describe a pose: a turn and a shift.
 const POSE: usize = 6;
@@ -514,7 +516,7 @@ impl Fit for StereoFit<'_> {
 }
 
 pub(crate) fn stereo(
-    pairs: &[(Observation, Observation)],
+    views: &[StereoView],
     target: &Target,
     wide: &MonoCalibration,
     near: &MonoCalibration,
@@ -526,14 +528,18 @@ pub(crate) fn stereo(
             "only a wide-field and a near-field PAJ7025 make a pair",
         ));
     }
-    if pairs.len() < LEAST_VIEWS {
+    if views.len() < LEAST_VIEWS {
         return Err(CalibrationError::InvalidInput(
             "at least three paired poses are required",
         ));
     }
     let features = features(target);
     let (wide, near) = (wide.camera(), near.camera());
-    let (wide_views, near_views): (Vec<_>, Vec<_>) = pairs.iter().cloned().unzip();
+    let (wide_views, near_views): (Vec<_>, Vec<_>) = views
+        .iter()
+        .cloned()
+        .map(|view| (view.wide, view.near))
+        .unzip();
     let wide_views = checked(&wide_views, &features)?;
     let near_views = checked(&near_views, &features)?;
     let wide_poses = poses(&wide, &features, &wide_views, cancel)?;

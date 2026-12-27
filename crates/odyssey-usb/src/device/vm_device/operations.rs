@@ -1,7 +1,5 @@
 //! Requests of one unit that return a value or an acknowledgement.
 
-use std::time::Duration;
-
 use nusb::DeviceInfo;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{
@@ -11,31 +9,19 @@ use odyssey_protocol::v1::{
 use odyssey_protocol::{DeviceName, FirmwareVersion, Port, Register, WriteRegister, ota};
 
 use super::VmDevice;
-use crate::device::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
 use crate::device::general_settings::GeneralSettings;
 use crate::{Error, Result};
 
-/// How long to wait for the reply to a rename, which writes flash.
-const SET_NAME_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
-
 impl VmDevice {
-    async fn prop(&self, id: PropId) -> Result<Prop> {
-        match self
-            .core
-            .request_within(Request::ReadProp(id), REPLY_TIMEOUT)
-            .await?
-        {
-            Response::Prop(prop) => Ok(prop),
-            other => Err(Error::unexpected(&other)),
-        }
-    }
-
     /// Reads the property `id`.
     ///
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
     pub async fn read_prop(&self, id: PropId) -> Result<Prop> {
-        self.prop(id).await
+        match self.core.request(Request::ReadProp(id)).await? {
+            Response::Prop(prop) => Ok(prop),
+            other => Err(Error::unexpected(&other)),
+        }
     }
 
     /// Reads the net core's full version text, empty when the net core reports none.
@@ -43,7 +29,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_netcore_version(&self) -> Result<FirmwareVersion> {
-        match self.prop(PropId::NetCoreVersion).await? {
+        match self.read_prop(PropId::NetCoreVersion).await? {
             Prop::NetCoreVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),
         }
@@ -55,7 +41,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_bootloader_version(&self) -> Result<FirmwareVersion> {
-        match self.prop(PropId::BootloaderVersion).await? {
+        match self.read_prop(PropId::BootloaderVersion).await? {
             Prop::BootloaderVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),
         }
@@ -66,7 +52,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_firmware_version(&self) -> Result<FirmwareVersion> {
-        match self.prop(PropId::FirmwareVersion).await? {
+        match self.read_prop(PropId::FirmwareVersion).await? {
             Prop::FirmwareVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),
         }
@@ -77,14 +63,14 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_uuid(&self) -> Result<[u8; 6]> {
-        match self.prop(PropId::Uuid).await? {
+        match self.read_prop(PropId::Uuid).await? {
             Prop::Uuid(uuid) => Ok(uuid),
             other => Err(Error::unexpected(&other)),
         }
     }
 
     async fn transport_mode(&self, request: Request) -> Result<TransportMode> {
-        match self.core.request_within(request, REPLY_TIMEOUT).await? {
+        match self.core.request(request).await? {
             Response::TransportMode(mode) => Ok(mode),
             other => Err(Error::unexpected(&other)),
         }
@@ -120,21 +106,18 @@ impl VmDevice {
             .await
     }
 
-    /// Starts pairing mode. A running attempt ends for its waiters, and the unit starts its
-    /// timeout over.
+    /// Starts pairing mode. Once the unit agrees, it starts its timeout over, and a running
+    /// attempt ends for its waiters.
     ///
     /// The outcome follows; read it with [`Self::wait_pairing_event`].
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        self.core.pairing.begin(timeout_ms);
-        self.core
-            .request_ok_within(
-                Request::StartPairing(PairingStart { timeout_ms }),
-                REPLY_TIMEOUT,
-            )
-            .await
+        let request = self
+            .core
+            .request_ok(Request::StartPairing(PairingStart { timeout_ms }));
+        self.core.pairing.start(timeout_ms, request).await
     }
 
     /// Waits for the outcome of the pairing started with [`Self::start_pairing`].
@@ -152,9 +135,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport or request errors.
     pub async fn cancel_pairing(&self) -> Result<()> {
-        self.core
-            .request_ok_within(Request::CancelPairing, REPLY_TIMEOUT)
-            .await?;
+        self.core.request_ok(Request::CancelPairing).await?;
         self.core.pairing.stopped().await;
         Ok(())
     }
@@ -164,9 +145,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn clear_bond(&self) -> Result<()> {
-        self.core
-            .request_ok_within(Request::ClearBonds, REPLY_TIMEOUT)
-            .await
+        self.core.request_ok(Request::ClearBonds).await
     }
 
     /// Lists the stored bonds, at most [`odyssey_protocol::control::MAX_BONDS`].
@@ -174,11 +153,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn list_bonds(&self) -> Result<Vec<BondSlot>> {
-        match self
-            .core
-            .request_within(Request::ListBonds, REPLY_TIMEOUT)
-            .await?
-        {
+        match self.core.request(Request::ListBonds).await? {
             Response::Bonds(list) => Ok(list.0.into_iter().collect()),
             other => Err(Error::unexpected(&other)),
         }
@@ -193,10 +168,7 @@ impl VmDevice {
     pub async fn remove_bond(&self, addr: [u8; 6]) -> Result<()> {
         match self
             .core
-            .request_ok_within(
-                Request::RemoveBond(BondRef { addr }),
-                FLASH_WRITE_REPLY_TIMEOUT,
-            )
+            .request_ok(Request::RemoveBond(BondRef { addr }))
             .await
         {
             Err(Error::Device(odyssey_protocol::v1::Error::InvalidArgument)) => {
@@ -212,9 +184,7 @@ impl VmDevice {
     /// Returns [`Error::Device`] with `Failed` when the bond store is full, plus transport and
     /// timeout errors.
     pub async fn add_bond(&self, bond: BondRecord) -> Result<()> {
-        self.core
-            .request_ok_within(Request::AddBond(bond), FLASH_WRITE_REPLY_TIMEOUT)
-            .await
+        self.core.request_ok(Request::AddBond(bond)).await
     }
 
     /// Reboots the device.
@@ -224,9 +194,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn reboot(&self) -> Result<()> {
-        self.core
-            .request_ok_within(Request::Reboot, REPLY_TIMEOUT)
-            .await
+        self.core.request_ok(Request::Reboot).await
     }
 
     /// Resets the device into faux-off. Removing VBUS then enters ship mode.
@@ -234,9 +202,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn power_off(&self) -> Result<()> {
-        self.core
-            .request_ok_within(Request::PowerOff, REPLY_TIMEOUT)
-            .await
+        self.core.request_ok(Request::PowerOff).await
     }
 
     /// Sets the device name. A name that does not fit is rejected, not truncated.
@@ -251,7 +217,7 @@ impl VmDevice {
             .try_into()
             .map_err(|_overlong| Error::InvalidArgument("device name longer than 32 bytes"))?;
         self.core
-            .request_ok_within(Request::SetName(DeviceName(name)), SET_NAME_REPLY_TIMEOUT)
+            .request_ok(Request::SetName(DeviceName(name)))
             .await
     }
 
@@ -260,11 +226,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
     pub async fn read_config(&self, id: ConfigId) -> Result<ConfigValue> {
-        match self
-            .core
-            .request_within(Request::ReadConfig(id), REPLY_TIMEOUT)
-            .await?
-        {
+        match self.core.request(Request::ReadConfig(id)).await? {
             Response::Config(value) => Ok(value),
             other => Err(Error::unexpected(&other)),
         }
@@ -275,9 +237,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or device-refusal errors.
     pub async fn write_config(&self, value: ConfigValue) -> Result<()> {
-        self.core
-            .request_ok_within(Request::WriteConfig(value), REPLY_TIMEOUT)
-            .await
+        self.core.request_ok(Request::WriteConfig(value)).await
     }
 
     /// Reads each configuration section.
@@ -365,22 +325,19 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns [`Error::InvalidArgument`] for a malformed or oversized frame, plus transport,
-    /// timeout, and device-refusal errors.
+    /// timeout, unexpected-reply, and device-refusal errors.
     pub async fn ota_exchange(&self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN]> {
-        let Response::Ota(status) = self
-            .core
-            .request_within(self.ota_request(frame)?, FLASH_WRITE_REPLY_TIMEOUT)
-            .await?
-        else {
-            return Err(Error::InvalidArgument("unexpected OTA response"));
-        };
-        Ok(status)
+        match self.core.request(self.ota_request(frame)?).await? {
+            Response::Ota(status) => Ok(status),
+            other => Err(Error::unexpected(&other)),
+        }
     }
 
     /// Writes and executes one Nordic Secure DFU data object.
     ///
     /// # Errors
-    /// Returns transport, timeout, and receipt-validation errors.
+    /// Returns [`Error::InvalidArgument`] for an object that is empty or too large,
+    /// [`Error::UnexpectedReply`] for a wrong receipt, plus transport and timeout errors.
     pub async fn write_nrf_dfu_object(&self, offset: u32, bytes: &[u8], crc: u32) -> Result<()> {
         use odyssey_protocol::ota::nrf_dfu;
 
@@ -399,7 +356,8 @@ impl VmDevice {
             self.nrf_dfu_control(&nrf_dfu::set_prn(nrf_dfu::PRN))
                 .await?;
         }
-        let initial_crc = match *self.nrf_dfu_control(&nrf_dfu::select()).await? {
+        let selected = self.nrf_dfu_control(&nrf_dfu::select()).await?;
+        let initial_crc = match *selected {
             [
                 nrf_dfu::RESPONSE,
                 nrf_dfu::SELECT,
@@ -420,15 +378,15 @@ impl VmDevice {
                 let max = u32::from_le_bytes([m0, m1, m2, m3]);
                 let selected_offset = u32::from_le_bytes([o0, o1, o2, o3]);
                 let selected_crc = u32::from_le_bytes([c0, c1, c2, c3]);
-                if max as usize != nrf_dfu::OBJECT_SIZE || selected_offset != offset {
-                    return Err(Error::InvalidArgument("unexpected DFU Select receipt"));
-                }
-                if offset == 0 && selected_crc != 0 {
-                    return Err(Error::InvalidArgument("unexpected DFU Select CRC"));
+                if max as usize != nrf_dfu::OBJECT_SIZE
+                    || selected_offset != offset
+                    || (offset == 0 && selected_crc != 0)
+                {
+                    return Err(Error::unexpected(&selected));
                 }
                 selected_crc
             }
-            _ => return Err(Error::InvalidArgument("unexpected DFU Select response")),
+            _ => return Err(Error::unexpected(&selected)),
         };
         let mut running_crc = ota::Crc32::from_crc(initial_crc);
         self.nrf_dfu_control(&nrf_dfu::create(length)).await?;
@@ -442,15 +400,10 @@ impl VmDevice {
             let _ = payload.extend_from_slice(chunk);
             let request = Request::NrfDfu(payload.into());
             if (index + 1) % usize::from(nrf_dfu::PRN) == 0 {
-                let Response::NrfDfu(reply) = self
-                    .core
-                    .request_within(request, FLASH_WRITE_REPLY_TIMEOUT)
-                    .await?
-                else {
-                    return Err(Error::InvalidArgument("unexpected DFU packet response"));
-                };
-                if reply != nrf_dfu::checksum(sent, running_crc.finish()) {
-                    return Err(Error::InvalidArgument("bad DFU packet receipt"));
+                let receipt = nrf_dfu::checksum(sent, running_crc.finish());
+                match self.core.request(request).await? {
+                    Response::NrfDfu(reply) if reply == receipt => {}
+                    other => return Err(Error::unexpected(&other)),
                 }
             } else {
                 self.core.send_detached(request).await?;
@@ -458,7 +411,7 @@ impl VmDevice {
         }
         let checksum = self.nrf_dfu_control(&nrf_dfu::CHECKSUM).await?;
         if checksum != nrf_dfu::checksum(end, crc) || running_crc.finish() != crc {
-            return Err(Error::InvalidArgument("bad DFU object checksum"));
+            return Err(Error::unexpected(&checksum));
         }
         self.nrf_dfu_control(&nrf_dfu::EXECUTE).await?;
         Ok(())
@@ -474,11 +427,7 @@ impl VmDevice {
         payload
             .extend_from_slice(command)
             .map_err(|_full| Error::InvalidArgument("DFU command too long"))?;
-        match self
-            .core
-            .request_within(Request::NrfDfu(payload.into()), FLASH_WRITE_REPLY_TIMEOUT)
-            .await?
-        {
+        match self.core.request(Request::NrfDfu(payload.into())).await? {
             Response::NrfDfu(reply)
                 if reply.first() == Some(&nrf_dfu::RESPONSE)
                     && reply.get(1) == command.first()
@@ -486,7 +435,6 @@ impl VmDevice {
             {
                 Ok(reply)
             }
-            Response::NrfDfu(_) => Err(Error::InvalidArgument("DFU control command failed")),
             other => Err(Error::unexpected(&other)),
         }
     }

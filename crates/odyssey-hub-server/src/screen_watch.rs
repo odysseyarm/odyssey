@@ -14,14 +14,29 @@ use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{
     ScreenCalibrationsResult, screen_calibrations_from_dir_async, screen_file_name,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::calibrated_screens;
 
 pub(crate) static CALIBRATION_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
 
-const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
+/// Waits until the hub neither reads nor writes screen calibrations, and keeps it that way until
+/// the guard drops.
+///
+/// An app that runs the hub takes this for each calibration it writes. The hub checks that a
+/// correction still belongs to the saved calibration and then writes it, and a calibration that
+/// was saved in between would be lost.
+///
+/// # Panics
+///
+/// Panics in async code, because it blocks the thread.
+pub fn lock_calibrations_blocking() -> MutexGuard<'static, ()> {
+    CALIBRATION_WRITE_LOCK.blocking_lock()
+}
+
+/// One slot per screen id, `0..=MAX_SCREEN_ID`.
+pub(crate) const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
 
 /// Time between scans. A change has to look identical on two consecutive scans
 /// before it loads, so a write takes between one and two intervals to apply.
@@ -233,27 +248,6 @@ mod tests {
 
     use super::*;
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "odyssey-screen-watch-{}-{}",
-                std::process::id(),
-                tag
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// Calibration whose homography diagonal is `scale`, so tests tell
     /// versions apart.
     fn cal(scale: f32) -> ScreenCalibration<f32> {
@@ -299,9 +293,9 @@ mod tests {
 
     /// Starts a watcher over `dir` and an empty published set, the way
     /// `run_server` does with its initial load.
-    async fn start(dir: &TempDir) -> (ScreenCalibrationWatcher, Arc<ArcSwap<Calibrations>>) {
-        let watcher = ScreenCalibrationWatcher::new(dir.0.clone()).await;
-        let loaded = screen_calibrations_from_dir_async(&dir.0).await;
+    async fn start(dir: &Path) -> (ScreenCalibrationWatcher, Arc<ArcSwap<Calibrations>>) {
+        let watcher = ScreenCalibrationWatcher::new(dir.to_owned()).await;
+        let loaded = screen_calibrations_from_dir_async(dir).await;
         (
             watcher,
             Arc::new(ArcSwap::from_pointee(loaded.calibrations)),
@@ -327,11 +321,11 @@ mod tests {
 
     #[tokio::test]
     async fn creating_a_file_adds_the_screen() {
-        let dir = TempDir::new("create");
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut watcher, target) = start(dir.path()).await;
         assert_eq!(watcher.poll_once(&target).await, None);
 
-        save(&dir.0, 2, 1.5);
+        save(dir.path(), 2, 1.5);
         let reload = settle(&mut watcher, &target).await;
 
         assert_eq!(
@@ -346,13 +340,13 @@ mod tests {
 
     #[tokio::test]
     async fn replacing_a_file_swaps_the_value_and_keeps_other_screens() {
-        let dir = TempDir::new("replace");
-        save(&dir.0, 0, 1.0);
-        save(&dir.0, 1, 7.0);
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), 0, 1.0);
+        save(dir.path(), 1, 7.0);
+        let (mut watcher, target) = start(dir.path()).await;
         assert_eq!(scale_of(&target.load(), 0), Some(1.0));
 
-        save(&dir.0, 0, 2.0);
+        save(dir.path(), 0, 2.0);
         settle(&mut watcher, &target).await;
 
         assert_eq!(scale_of(&target.load(), 0), Some(2.0));
@@ -361,12 +355,12 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_file_removes_the_screen() {
-        let dir = TempDir::new("delete");
-        save(&dir.0, 0, 1.0);
-        save(&dir.0, 3, 3.0);
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), 0, 1.0);
+        save(dir.path(), 3, 3.0);
+        let (mut watcher, target) = start(dir.path()).await;
 
-        std::fs::remove_file(dir.0.join(screen_file_name(0))).unwrap();
+        std::fs::remove_file(dir.path().join(screen_file_name(0))).unwrap();
         settle(&mut watcher, &target).await;
 
         assert_eq!(scale_of(&target.load(), 0), None);
@@ -375,8 +369,8 @@ mod tests {
 
     #[tokio::test]
     async fn missing_directory_is_empty_and_appears_later() {
-        let dir = TempDir::new("late-dir");
-        let screens = dir.0.join("screens");
+        let dir = tempfile::tempdir().unwrap();
+        let screens = dir.path().join("screens");
         let mut watcher = ScreenCalibrationWatcher::new(screens.clone()).await;
         let target = Arc::new(ArcSwap::from_pointee(Calibrations::new()));
         assert_eq!(watcher.poll_once(&target).await, None);
@@ -389,27 +383,27 @@ mod tests {
 
     #[tokio::test]
     async fn corrupt_file_keeps_the_previous_calibration_until_it_parses() {
-        let dir = TempDir::new("corrupt");
-        save(&dir.0, 0, 1.0);
-        save(&dir.0, 1, 5.0);
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), 0, 1.0);
+        save(dir.path(), 1, 5.0);
+        let (mut watcher, target) = start(dir.path()).await;
 
         // A writer that truncated the file and has not filled it yet.
-        write_raw(&dir.0, 0, "");
+        write_raw(dir.path(), 0, "");
         let reload = settle(&mut watcher, &target).await;
         assert_eq!(reload.kept_previous, vec![0]);
         assert_eq!(scale_of(&target.load(), 0), Some(1.0));
         assert_eq!(scale_of(&target.load(), 1), Some(5.0));
 
         // Valid JSON with a singular homography is as unusable as a partial file.
-        write_raw(&dir.0, 0, &serde_json::to_string(&cal(0.0)).unwrap());
+        write_raw(dir.path(), 0, &serde_json::to_string(&cal(0.0)).unwrap());
         let reload = settle(&mut watcher, &target).await;
         assert_eq!(reload.kept_previous, vec![0]);
         assert_eq!(scale_of(&target.load(), 0), Some(1.0));
 
         // The writer finishes within the same timestamp granularity and keeps
         // the file length unchanged. A failed load must still be retried.
-        let path = dir.0.join(screen_file_name(0));
+        let path = dir.path().join(screen_file_name(0));
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::fs::write(&path, serde_json::to_string(&cal(9.0)).unwrap()).unwrap();
         std::fs::File::options()
@@ -428,13 +422,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreadable_file_does_not_publish_the_same_calibrations_again() {
-        let dir = TempDir::new("corrupt-idle");
-        save(&dir.0, 0, 1.0);
-        save(&dir.0, 1, 5.0);
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), 0, 1.0);
+        save(dir.path(), 1, 5.0);
+        let (mut watcher, target) = start(dir.path()).await;
         let before = target.load_full();
 
-        write_raw(&dir.0, 0, "not json");
+        write_raw(dir.path(), 0, "not json");
         let reload = settle(&mut watcher, &target).await;
         assert_eq!(reload.kept_previous, vec![0]);
         for _ in 0..3 {
@@ -442,7 +436,7 @@ mod tests {
         }
         assert!(Arc::ptr_eq(&before, &target.load_full()));
 
-        save(&dir.0, 0, 2.0);
+        save(dir.path(), 0, 2.0);
         settle(&mut watcher, &target).await;
         assert_eq!(scale_of(&target.load(), 0), Some(2.0));
         assert_eq!(watcher.poll_once(&target).await, None, "idle scan reloaded");
@@ -450,12 +444,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_that_matches_the_active_calibration_is_not_published_again() {
-        let dir = TempDir::new("saved-by-hub");
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut watcher, target) = start(dir.path()).await;
 
         // The hub stores the calibration it saves without waiting for the watcher.
         let saved: Calibrations = [(2, cal(1.0 / 3.0))].into_iter().collect();
-        save(&dir.0, 2, 1.0 / 3.0);
+        save(dir.path(), 2, 1.0 / 3.0);
         target.store(Arc::new(saved));
         let before = target.load_full();
         settle(&mut watcher, &target).await;
@@ -465,10 +459,10 @@ mod tests {
 
     #[tokio::test]
     async fn corrupt_file_with_no_previous_calibration_stays_absent() {
-        let dir = TempDir::new("corrupt-new");
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut watcher, target) = start(dir.path()).await;
 
-        write_raw(&dir.0, 4, "not json");
+        write_raw(dir.path(), 4, "not json");
         let reload = settle(&mut watcher, &target).await;
 
         assert_eq!(reload.kept_previous, Vec::<u8>::new());
@@ -477,13 +471,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_that_finishes_between_scans_never_exposes_the_partial_state() {
-        let dir = TempDir::new("debounce");
-        save(&dir.0, 0, 1.0);
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), 0, 1.0);
+        let (mut watcher, target) = start(dir.path()).await;
 
-        write_raw(&dir.0, 0, "{ \"rotation\"");
+        write_raw(dir.path(), 0, "{ \"rotation\"");
         assert_eq!(watcher.poll_once(&target).await, None);
-        save(&dir.0, 0, 2.0);
+        save(dir.path(), 0, 2.0);
         assert_eq!(watcher.poll_once(&target).await, None);
         let reload = watcher
             .poll_once(&target)
@@ -496,12 +490,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_change_that_reverts_before_it_settles_does_not_reload() {
-        let dir = TempDir::new("revert");
-        save(&dir.0, 0, 1.0);
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), 0, 1.0);
+        let (mut watcher, target) = start(dir.path()).await;
         let before = target.load_full();
 
-        let path = dir.0.join(screen_file_name(0));
+        let path = dir.path().join(screen_file_name(0));
         let original = std::fs::read(&path).unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         std::fs::write(&path, b"{").unwrap();
@@ -523,8 +517,8 @@ mod tests {
 
     #[tokio::test]
     async fn run_applies_changes_and_stops_on_cancel() {
-        let dir = TempDir::new("run");
-        let (mut watcher, target) = start(&dir).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut watcher, target) = start(dir.path()).await;
         let cancel = CancellationToken::new();
         let task = tokio::spawn({
             let (target, cancel) = (Arc::clone(&target), cancel.clone());
@@ -535,7 +529,7 @@ mod tests {
             }
         });
 
-        save(&dir.0, 5, 6.0);
+        save(dir.path(), 5, 6.0);
         (|| async { scale_of(&target.load(), 5).ok_or("reload never happened") })
             .retry(
                 ConstantBuilder::default()

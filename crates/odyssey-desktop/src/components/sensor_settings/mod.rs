@@ -18,9 +18,7 @@ mod settings_panel;
 mod tracker_exposure;
 mod transport_mode_panel;
 
-pub(crate) use exposure_rows::{exposure_preset, exposure_rows};
+pub(crate) use exposure_rows::{exposure_rows, parse_exposure_gain};
 pub(crate) use settings_panel::SensorSettings;
-pub(crate) use tracker_exposure::{
-    ExposureGain, override_badge, override_label, read_live_exposure,
-};
+pub(crate) use tracker_exposure::{override_badge, override_label, read_live_exposure};
 pub(crate) use transport_mode_panel::TransportModePanel;

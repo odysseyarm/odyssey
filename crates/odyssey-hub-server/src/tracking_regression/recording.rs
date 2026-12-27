@@ -128,25 +128,18 @@ fn markers(report: &MarkersReport) -> Input {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use odyssey_protocol::ImuBatcher;
     use odyssey_usb::device::GeneralSettings;
 
     use super::*;
 
-    fn fixture(bytes: &[u8]) -> std::path::PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "tracking-recording-{}-{}.bin",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::write(&path, bytes).expect("writes fixture");
-        path
+    fn fixture(bytes: &[u8]) -> tempfile::TempPath {
+        let file = tempfile::NamedTempFile::new().expect("creates fixture");
+        std::fs::write(file.path(), bytes).expect("writes fixture");
+        file.into_temp_path()
     }
 
-    fn recording(stamps: &[u128]) -> std::path::PathBuf {
+    fn recording(stamps: &[u128]) -> tempfile::TempPath {
         let reports: Vec<_> = stamps
             .iter()
             .map(|&stamp| {
@@ -170,7 +163,6 @@ mod tests {
         let bytes = postcard::to_stdvec(&GeneralSettings::default()).expect("settings encode");
         let path = fixture(&bytes);
         let imported = import_recording(&path, template());
-        std::fs::remove_file(path).expect("removes fixture");
         assert!(matches!(
             imported,
             Err(Error::Playback(odyssey_playback::Error::MissingMagic))
@@ -178,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn import_sums_an_imu_batch_as_the_live_hub_does() {
+    fn import_makes_one_report_of_an_imu_batch() {
         let mut batcher = ImuBatcher::default();
         let rate = nalgebra::Vector3::new(0.0, 0.0, 1.0);
         let batch = (0..=12)
@@ -192,7 +184,6 @@ mod tests {
             .expect("recording encodes"),
         );
         let imported = import_recording(&path, template());
-        std::fs::remove_file(path).expect("removes fixture");
         let samples = imported.expect("imports").samples;
         let [Sample { input, .. }] = samples.as_slice() else {
             panic!("one report for the batch: {samples:?}");
@@ -228,7 +219,6 @@ mod tests {
             super::super::read_json(serde_json::to_vec(&template()).unwrap().as_slice()).unwrap();
         let path = recording(&[1_000, 1_000, 1_007]);
         let imported = import_recording(&path, template).expect("imports recording");
-        std::fs::remove_file(path).expect("removes fixture");
         assert_eq!(
             imported
                 .samples
@@ -270,7 +260,6 @@ mod tests {
         let template = template();
         let path = recording(&[1_000, 999]);
         let imported = import_recording(&path, template);
-        std::fs::remove_file(path).expect("removes fixture");
         assert!(matches!(imported, Err(Error::Invalid(_))));
     }
 }

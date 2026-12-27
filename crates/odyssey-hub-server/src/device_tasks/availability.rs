@@ -3,7 +3,7 @@
 
 use odyssey_hub_common::device::{Availability, DeviceAvailability};
 use odyssey_protocol::v1::rpc::{endpoint_key as key, tracker_endpoints as ep};
-use odyssey_protocol::v1::{Capabilities, Hello, WireKey};
+use odyssey_protocol::v1::{Capabilities, Hello, ReportKind, WireKey};
 use odyssey_usb::device::VmDevice;
 
 /// Resolves report and endpoint support for one link. Unknown endpoint support stays
@@ -40,7 +40,7 @@ fn resolve(hello: &Hello, endpoints: Option<&[WireKey]>) -> DeviceAvailability {
     };
     let markers = super::connection::markers_supported(hello);
     // An ATS VM sends means and an ATS Lite sends batches of samples.
-    let imu = hello.supports_report(2) && hello.supports_report(3);
+    let imu = hello.supports_report(ReportKind::Imu) && hello.supports_report(ReportKind::ImuBatch);
     let streams = endpoint_state(&[key::<ep::StreamUpdateEp>()]);
     DeviceAvailability {
         tracking: if markers {
@@ -62,7 +62,7 @@ fn resolve(hello: &Hello, endpoints: Option<&[WireKey]>) -> DeviceAvailability {
             key::<ep::FlashSettingsEp>(),
         ]),
         battery: if hello.capabilities.contains(Capabilities::BATTERY_STREAM)
-            && hello.supports_report(5)
+            && hello.supports_report(ReportKind::Battery)
         {
             streams
         } else {
@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(resolve(&hello, None).rename, Availability::Unknown);
         let keys = [key::<ep::StreamUpdateEp>()];
         hello.data_schema_hash[0] ^= 1;
-        hello.extensions.0[2 + 5 * 4] ^= 1;
+        hello.extensions.0[2 + ReportKind::Battery as usize * 4] ^= 1;
         let features = resolve(&hello, Some(&keys));
         assert_eq!(features.rename, Availability::Unavailable);
         assert_eq!(features.battery, Availability::Unavailable);

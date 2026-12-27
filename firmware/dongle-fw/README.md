@@ -17,14 +17,13 @@ The dongle firmware runs on the nRF52840 USB dongle. The dongle connects one tra
 ## Architecture
 
 ```
-┌─────────┐   USB (postcard generation 2) ┌────────────┐    BLE      ┌──────────┐
-│   PC    │ ←─────────────────→ │  Dongle    │ ←─────────→ │  vm-fw   │
-│         │                     │  (nRF52840)│             │ device 1 │
-└─────────┘                     │            │ ←─────────→ │  vm-fw   │
-                                │  - USB     │             │ device 2 │
-                                │  - USB Mux │             │  vm-fw   │
-                                │  - Storage │ ←─────────→ │ device 3 │
-                                └────────────┘             └──────────┘
+┌─────────┐         USB         ┌────────────┐     BLE     ┌───────────────┐
+│   PC    │ ←─────────────────→ │  Dongle    │ ←─────────→ │ Tracker       │
+│         │      (postcard)     │ (nRF52840) │             └───────────────┘
+└─────────┘                     │            │             ┌───────────────┐
+                                │  - USB mux │ ←─────────→ │ Up to three   │
+                                │  - Storage │             │ accessories   │
+                                └────────────┘             └───────────────┘
 ```
 
 ## Update the dongle in Odyssey Desktop
@@ -126,7 +125,7 @@ The factory bootloader sits at a board-specific address outside these partitions
 
 RAM is 256 KiB in total. The MBR/bootloader handoff reserves the first eight bytes.
 
-The SDC reservation is 76,800 bytes, for four centrals with 18 TX and 18 RX buffers. A smaller allocation makes controller initialization fail before the USB command tasks start. nrf-sdc 0.4 needed about 61.9 KB for six centrals by an off-target measurement that has not been confirmed on hardware, so the reservation keeps headroom.
+The SDC reservation is 52,208 bytes, for four centrals with 18 TX and 18 RX buffers. That is exactly what the controller asks for with this configuration (`Builder::required_memory`), so it has to change along with it. A smaller allocation makes controller initialization fail before the USB command tasks start.
 
 trouble-host has four connections and 24 L2CAP channels, on the existing 64-packet pool. The firmware runs one tracker task plus three accessory GATT session task instances.
 
@@ -138,7 +137,7 @@ The dongle speaks numeric wire protocol `0.10.0`. The vendor interface has class
 
 Two links carry `HostToDongle`:
 
-- Bulk OUT (up to 512 bytes per transfer). Responses, events, and relayed control transfers come back on bulk IN endpoint `0x81`, at most 265 bytes per transfer. Relayed reports come back on bulk IN endpoint `0x82`.
+- Bulk OUT (up to 512 bytes per transfer). Responses, events, and relayed control transfers come back on bulk IN endpoint `0x81`, at most `odyssey_protocol::v1::DONGLE_TX` bytes per transfer. Relayed reports come back on bulk IN endpoint `0x82`.
 - EP0 vendor requests on interface 0: SEND = bmRequestType Vendor|Interface|OUT, bRequest 0x30, wIndex 0, payload up to 256 bytes. RECV = Vendor|Interface|IN, bRequest 0x31, wIndex 0, one `Response` per read, zero length while the response is not ready. The dongle stalls a SEND while its request queue is full. The host then sends it again.
 
 A `Response` goes back on the link its request arrived on. Everything the dongle sends unprompted (`DevicesChanged`, `PairingResult`, `AccessoryCompletion`, `AccessoryEvent`, and `Relay`) uses only the bulk IN endpoints. A host therefore reads both bulk IN endpoints before it starts pairing and never polls EP0 for events. To enter Odyssey DFU, a host sends a standard USB DFU `DETACH` on the DFU runtime interface.
@@ -177,7 +176,8 @@ Accessory addresses use canonical most-significant-byte-first order, matching na
 The background scanner owns controller scanning for tracker pairing, accessories and name caching. It stops for each connect, because the controller does one at a time. Once connects have held the radio for more than 5 s, for example to a tracker that is off, the next one waits until the scan has run for 2 s. Accessories and the tracker being paired connect first and skip that wait, but only three times in a row. Accessory Scan only controls discovery reporting. The discovery cache holds 24 peers and records each one's BLE address kind. Name-only Mantis and DryFireMag advertisements are supported. GATT discovery verifies shared profile UUIDs before a connection counts as successful.
 
 Firmware **0.1.12+** forwards versioned marker service-data countdowns as
-`PairingWindow` events. Zero means closed, and valid open values are `1..=30`.
+`PairingWindow` events. Zero means closed, and an open window counts down
+from 180 (`odyssey_protocol::marker_control::ENROLLMENT_SECONDS`).
 Unknown versions and malformed payloads do not report a window. Discovery and
 name reports are independent of pairing status. Older dongle firmware provides
 no pairing status, so updated desktop enrollment stays disabled until both the
@@ -261,9 +261,9 @@ Without RTT, logs go out over the USB serial interface. Use a serial monitor to 
 1. Flash the application firmware over DFU.
 2. Connect the dongle to the PC over USB.
 3. Put the dongle in pairing mode through the USB control endpoint.
-4. Start the vm-fw devices in pairing mode.
-5. Wait for the devices to bond and connect. This happens automatically.
-6. Use the protodonge-rs client to communicate with the dongle.
+4. Put the tracker in pairing mode.
+5. Wait for it to bond and connect. This happens automatically.
+6. Check that `odyssey-cli mux list` shows the tracker.
 
 The ignored host test `recovery_then_runtime_detach_reaches_hello` flashes one
 assigned dongle twice and checks Hello after each trial deadline. To run it, set
@@ -301,8 +301,8 @@ When you work with the dongle, you might encounter the following issues.
 
 ### Trackers don't connect
 
-- Make sure the vm-fw devices are advertising and in pairing mode.
-- Check that the devices are bonded. To reset bonds, use `ClearBonds`.
+- Make sure the tracker is advertising and in pairing mode.
+- Check that the tracker is bonded. To reset bonds, use `ClearBonds`.
 - Make sure the pairing timeout hasn't expired.
 - Check that no other tracker was paired with the dongle since. It holds one tracker, and a new one replaces it.
 

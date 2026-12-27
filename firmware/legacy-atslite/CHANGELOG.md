@@ -27,4 +27,10 @@ This file records user-visible changes in each release. The format follows [Keep
 - The tracker charges at full speed after a restart or an update while the charger is connected. Before, it took at most 100 mA until you plugged the cable in again.
 - The status light stays on when it changes from blinking to a solid color. Before, it could go dark.
 - The tracker no longer loses a motion sample that arrives while it reads the others.
+- The tracker leaves out motion samples that its sensor marks as invalid. Before, one could look like a hard shock and count as a shot.
 - A tracker that was never calibrated tells the app about its own two cameras. Before, it gave the single camera of an ATS Lite1.
+- The tracker answers that it is busy when it can't take another pairing request yet. Before, it said that it doesn't support pairing.
+- The light keeps blinking red while the tracker turns off. Before, it could go back to the battery level if Bluetooth connected or disconnected in that second.
+- If turning off fails, the tracker keeps working and you can press the button again. Before, it froze for up to a minute and then restarted.
+- When Bluetooth breaks off while the tracker is disconnecting, it answers again right away. Before, it could stay silent for six seconds, and the app asked for a USB cable.
+- The tracker no longer sends camera and motion data to an app that has just connected and didn't ask for it.

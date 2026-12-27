@@ -51,22 +51,9 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
 [dependencies]
-defmt-rtt = "1.0.0"
-embassy-executor = { version = "0.10.0", features = ["defmt", "platform-cortex-m", "executor-thread"] }
-embassy-nrf = { version = "0.11.0", features = ["defmt", "time-driver-rtc1", "time", "unstable-pac", "nrf5340-net"] }
-embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime-ms"] }
-nrf-sdc = { git = "https://github.com/alexmoon/nrf-sdc.git", rev = "fc5a943384a7a4f026051bc6f76f0d353484d402", default-features = false, features = ["defmt", "nrf5340-net", "peripheral"] }
-nrf-mpsl = { git = "https://github.com/alexmoon/nrf-sdc.git", rev = "fc5a943384a7a4f026051bc6f76f0d353484d402", default-features = false, features = ["defmt", "nrf5340-net", "critical-section-impl"] }
-embedded-storage = "0.3"
-
+atslite-net-core = { path = "../atslite-net-core" }
 cortex-m-rt = "0.7.5"
-cortex-m = { version = "0.7.7", features = ["inline-asm"] }
-panic-probe = { version = "1", features = ["defmt", "print-defmt"] }
-icmsg = { git = "https://github.com/0e4ef622/icmsg-rs" }
-static_cell = "2.1.1"
-defmt = "1.0.1"
-bt-hci = { version = "0.11", features = ["defmt"] }
-embassy-sync = { version = "0.8.0", features = ["defmt"] }
+embassy-executor = { version = "0.10.0", features = ["defmt", "platform-cortex-m", "executor-thread"] }
 
 [profile.dev]
 debug = 2

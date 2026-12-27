@@ -31,7 +31,6 @@ mod transport;
 
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::sync::Arc;
 use std::time::Duration;
 
 use btleplug::platform::Peripheral;
@@ -43,7 +42,6 @@ use odyssey_hub_common::device::DfuMode;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, ImpactEvent};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::{accessory as wire, marker_control};
-use parking_lot::Mutex;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
@@ -51,7 +49,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use uuid::Uuid;
 
-use self::transport::{Link, RadioBackend};
+use self::transport::{Link, LinkPurpose, RadioBackend};
 use crate::device_list::DeviceList;
 use crate::dongle_list::DongleList;
 
@@ -65,6 +63,8 @@ const PROBE_RETRY_MAX: Duration = Duration::from_secs(300);
 /// Wait after a failed session, doubling up to [`SESSION_RETRY_MAX`] while the failures continue.
 const SESSION_RETRY_MIN: Duration = Duration::from_secs(2);
 const SESSION_RETRY_MAX: Duration = Duration::from_secs(15);
+const RADIO_UNAVAILABLE: &str =
+    "Selected accessory radio unavailable or accessory capability not supported";
 pub(crate) type MarkerDemandCounts = [usize; (odyssey_common::MAX_SCREEN_ID + 1) as usize];
 
 #[derive(Clone)]
@@ -121,6 +121,15 @@ enum OneShotAction {
         desktop_version: semver::Version,
         result: oneshot::Sender<Result<String, String>>,
     },
+}
+
+impl OneShotAction {
+    const fn kind(&self) -> SessionKind {
+        match self {
+            Self::MarkerVersion => SessionKind::VersionCheck,
+            Self::Enroll | Self::ResetMarkerMode | Self::MarkerOta { .. } => SessionKind::Requested,
+        }
+    }
 }
 
 /// Why a marker mode reset was refused before touching any radio.
@@ -262,9 +271,7 @@ enum RadioEvent {
     Connection {
         address: [u8; 6],
         generation: u64,
-        state: AccessoryConnectionState,
-        error: Option<String>,
-        physical: bool,
+        status: SessionStatus,
     },
     MarkerUpdate {
         address: [u8; 6],
@@ -281,48 +288,71 @@ struct RadioWorker {
     task: JoinHandle<()>,
 }
 
-/// A running session task for one address. `one_shot` marks sessions that
-/// `reconcile` must not cancel for being out of step with the configuration, and
-/// `version_check` those that `reconcile` started itself.
+/// What a session runs for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKind {
+    /// Keeps the accessory connected while it is configured. The only kind that `reconcile`
+    /// ends for being out of step with the configuration.
+    Resident,
+    /// Reads the version of a marker board. `reconcile` starts these itself.
+    VersionCheck,
+    /// Somebody asked for it and waits for the answer.
+    Requested,
+}
+
+/// A running session task for one address.
 struct Session {
     radio: AccessoryRadio,
-    ty: AccessoryType,
+    kind: SessionKind,
     generation: u64,
     stop: CancellationToken,
     task: JoinHandle<()>,
-    one_shot: bool,
-    version_check: bool,
     info: AccessoryInfo,
 }
 
-/// Everything the manager tracks for one address. `status` is the last
-/// connection state the session reported, and is cleared when its session
-/// is replaced.
+/// Everything the manager tracks for one address. `status` is the last one that
+/// the session reported, and is cleared when its session is replaced.
 #[derive(Default)]
 struct AccessoryState {
     session: Option<Session>,
-    status: Option<ConnectionStatus>,
+    status: Option<SessionStatus>,
     pending_one_shot: Option<OneShotCommand>,
 }
 
 impl AccessoryState {
-    /// Whether a requested operation is parked or running. A version check doesn't count, because
-    /// nobody asked for it.
+    /// Whether a requested operation is parked or running.
     fn operation_in_progress(&self) -> bool {
-        self.pending_one_shot
-            .as_ref()
-            .is_some_and(|command| !matches!(command.action, OneShotAction::MarkerVersion))
-            || self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.one_shot && !session.version_check)
+        let parked = self.pending_one_shot.as_ref();
+        let running = self.session.as_ref();
+        [
+            parked.map(|command| command.action.kind()),
+            running.map(|session| session.kind),
+        ]
+        .contains(&Some(SessionKind::Requested))
     }
 }
 
-struct ConnectionStatus {
-    state: AccessoryConnectionState,
-    error: Option<String>,
-    physical: bool,
+/// How far a session has come.
+#[derive(Debug, PartialEq, Eq)]
+enum SessionStatus {
+    Idle,
+    /// Waits until the accessory shows up, without taking a place on the radio.
+    Searching,
+    Connecting,
+    Connected,
+    Failed(String),
+}
+
+impl SessionStatus {
+    /// What clients see. They don't tell searching from connecting.
+    fn published(&self) -> (AccessoryConnectionState, Option<String>) {
+        match self {
+            Self::Idle => (AccessoryConnectionState::Idle, None),
+            Self::Searching | Self::Connecting => (AccessoryConnectionState::Connecting, None),
+            Self::Connected => (AccessoryConnectionState::Connected, None),
+            Self::Failed(error) => (AccessoryConnectionState::Failed, Some(error.clone())),
+        }
+    }
 }
 
 struct MarkerUpdateStatus {
@@ -341,8 +371,7 @@ struct AccessoryManager {
     events: mpsc::Receiver<RadioEvent>,
     updates: mpsc::Sender<RadioEvent>,
     event_tx: broadcast::Sender<Event>,
-    map_tx: broadcast::Sender<AccessoryMap>,
-    shared_map: Arc<Mutex<AccessoryMap>>,
+    map: watch::Sender<AccessoryMap>,
     device_list: DeviceList,
     dongle_list: DongleList,
     stop: CancellationToken,
@@ -367,9 +396,8 @@ struct Probe {
 pub(crate) async fn accessory_manager(
     event_tx: broadcast::Sender<Event>,
     info: watch::Receiver<AccessoryInfoMap>,
-    map_tx: broadcast::Sender<AccessoryMap>,
+    map: watch::Sender<AccessoryMap>,
     device_list: DeviceList,
-    shared_map: Arc<Mutex<AccessoryMap>>,
     demand: watch::Receiver<MarkerDemandCounts>,
     dongle_list: DongleList,
     handle: AccessoryRadios,
@@ -431,8 +459,7 @@ pub(crate) async fn accessory_manager(
         events,
         updates,
         event_tx,
-        map_tx,
-        shared_map,
+        map,
         device_list,
         dongle_list,
         stop,
@@ -617,9 +644,7 @@ impl AccessoryManager {
             RadioEvent::Connection {
                 address,
                 generation,
-                state: connection_state,
-                error,
-                physical,
+                status,
             } => {
                 if let Some(accessory) = self.states.get_mut(&address)
                     && accessory
@@ -627,11 +652,7 @@ impl AccessoryManager {
                         .as_ref()
                         .is_some_and(|session| session.generation == generation)
                 {
-                    accessory.status = Some(ConnectionStatus {
-                        state: connection_state,
-                        error,
-                        physical,
-                    });
+                    accessory.status = Some(status);
                 }
             }
             RadioEvent::MarkerUpdate { address, status } => {
@@ -699,9 +720,9 @@ impl AccessoryManager {
                 state.status = None;
             }
             if let Some(session) = state.session.as_ref() {
-                let same = session.one_shot
+                let same = session.kind != SessionKind::Resident
                     || info.get(address).is_some_and(|info| {
-                        info.ty == session.ty
+                        info.ty == session.info.ty
                             && match &info.radio {
                                 AccessoryRadio::System => self
                                     .radios
@@ -784,7 +805,7 @@ impl AccessoryManager {
                         && state
                             .session
                             .as_ref()
-                            .is_some_and(|session| !session.one_shot)
+                            .is_some_and(|session| session.kind == SessionKind::Resident)
                     {
                         state.pending_one_shot = Some(OneShotCommand {
                             address,
@@ -822,10 +843,7 @@ impl AccessoryManager {
                     .as_ref()
                     .and_then(|radio| self.radios.get(radio))
                     .and_then(|worker| worker.info.error.clone())
-                    .unwrap_or_else(|| {
-                        "Selected accessory radio unavailable or accessory capability not supported"
-                            .into()
-                    });
+                    .unwrap_or_else(|| RADIO_UNAVAILABLE.into());
                 let _ = reply.send(Err(error));
             }
             self.states.remove(&address);
@@ -833,8 +851,9 @@ impl AccessoryManager {
         };
         self.generation += 1;
         let generation = self.generation;
-        let one_shot_active = one_shot.is_some();
-        let version_check = matches!(one_shot, Some((OneShotAction::MarkerVersion, _)));
+        let kind = one_shot
+            .as_ref()
+            .map_or(SessionKind::Resident, |(action, _)| action.kind());
         let stop = self.stop.child_token();
         let context = SessionContext {
             address,
@@ -877,12 +896,10 @@ impl AccessoryManager {
         state.status = None;
         state.session = Some(Session {
             radio: worker.info.radio.clone(),
-            ty: info.ty,
+            kind,
             generation,
             stop,
             task,
-            one_shot: one_shot_active,
-            version_check,
             info,
         });
     }
@@ -891,7 +908,7 @@ impl AccessoryManager {
         let mut configured = self.info.borrow().clone();
         for (&address, state) in &self.states {
             if let Some(session) = &state.session
-                && session.one_shot
+                && session.kind != SessionKind::Resident
             {
                 configured.insert(address, session.info.clone());
             }
@@ -953,20 +970,28 @@ impl AccessoryManager {
                     .flatten()
             });
             let marker = self.marker_updates.get(&address);
-            let (state, error, physical) = if !radio.available || !radio.accessory_supported {
-                (AccessoryConnectionState::RadioUnavailable, radio.error.clone().or_else(|| Some("Selected accessory radio unavailable or accessory capability not supported".into())), false)
+            let (state, error) = if !radio.available || !radio.accessory_supported {
+                (
+                    AccessoryConnectionState::RadioUnavailable,
+                    Some(
+                        radio
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| RADIO_UNAVAILABLE.into()),
+                    ),
+                )
             } else if let Some(advice) = marker.and_then(|status| status.advice) {
-                (AccessoryConnectionState::Failed, Some(advice.into()), false)
-            } else if let Some(status) = status {
-                (status.state, status.error.clone(), status.physical)
+                (AccessoryConnectionState::Failed, Some(advice.into()))
             } else {
-                (AccessoryConnectionState::Idle, None, false)
+                status.unwrap_or(&SessionStatus::Idle).published()
             };
             if !matches!(radio.radio, AccessoryRadio::Dongle { .. }) {
                 if state == AccessoryConnectionState::Connected {
                     radio.connected_accessories += 1;
                 }
-                if state == AccessoryConnectionState::Connecting && physical {
+                if state == AccessoryConnectionState::Connecting
+                    && status != Some(&SessionStatus::Searching)
+                {
                     radio.connecting_accessories += 1;
                 }
             }
@@ -997,11 +1022,11 @@ impl AccessoryManager {
                 true
             }
         });
-        let mut previous = self.shared_map.lock();
-        if *previous != map {
-            previous.clone_from(&map);
-            let _ = self.map_tx.send(map);
-        }
+        self.map.send_if_modified(|previous| {
+            let changed = *previous != map;
+            *previous = map;
+            changed
+        });
     }
 }
 
@@ -1041,22 +1066,18 @@ struct SessionContext {
 }
 
 impl SessionContext {
-    async fn state(&self, state: AccessoryConnectionState, error: Option<String>, physical: bool) {
+    async fn report(&self, status: SessionStatus) {
         let _ = self
             .updates
             .send(RadioEvent::Connection {
                 address: self.address,
                 generation: self.generation,
-                state,
-                error,
-                physical,
+                status,
             })
             .await;
     }
 
     /// Connects to the marker, runs [`ota::update`] and disconnects.
-    ///
-    /// Connects with `enroll: false`, so this never pairs the marker.
     async fn marker_ota_update(
         mut self,
         desktop_version: &semver::Version,
@@ -1065,10 +1086,9 @@ impl SessionContext {
             () = self.stop.cancelled() => return Err("Marker OTA canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
-        self.state(AccessoryConnectionState::Connecting, None, true)
-            .await;
-        if let Err(error) = link.connect_for_update(&self.info).await {
-            let _ = link.disconnect(false).await;
+        self.report(SessionStatus::Connecting).await;
+        if let Err(error) = link.connect(&self.info, LinkPurpose::Update).await {
+            let _ = link.disconnect().await;
             return Err(format!(
                 "Could not connect to marker over selected Bluetooth radio: {error}"
             ));
@@ -1081,7 +1101,7 @@ impl SessionContext {
         if result.is_ok() {
             self.report_marker_update(&link).await;
         }
-        self.end(&link, false).await;
+        self.end(&mut link).await;
         result
     }
 
@@ -1094,12 +1114,12 @@ impl SessionContext {
         let result = tokio::select! {
             () = self.stop.cancelled() => Err("Marker version read canceled".into()),
             result = async {
-                link.connect_for_update(&self.info).await?;
+                link.connect(&self.info, LinkPurpose::Update).await?;
                 ota::read_status(&mut link).await.map(|_status| ())
             } => result,
         };
         self.report_marker_update(&link).await;
-        let _ = link.disconnect(false).await;
+        let _ = link.disconnect().await;
         result
     }
 
@@ -1119,8 +1139,7 @@ impl SessionContext {
             () = self.stop.cancelled() => return Err("Accessory enrollment canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
-        self.state(AccessoryConnectionState::Connecting, None, true)
-            .await;
+        self.report(SessionStatus::Connecting).await;
         let marker = self.info.ty == AccessoryType::MarkerControlBoard;
         let saved = self.info_watch.borrow().clone();
         let result = tokio::select! {
@@ -1129,16 +1148,16 @@ impl SessionContext {
                 if marker {
                     link.make_room(&saved).await?;
                 }
-                link.connect(&self.info, true).await
+                link.connect(&self.info, LinkPurpose::Enroll).await
             } => result,
         };
-        self.end(&link, marker).await;
+        self.end(&mut link).await;
         result
     }
 
     /// Disconnects once the work on `link` is done. A failure here doesn't undo that work.
-    async fn end(&self, link: &Link, marker: bool) {
-        if let Err(error) = link.disconnect(marker).await {
+    async fn end(&self, link: &mut Link) {
+        if let Err(error) = link.disconnect().await {
             tracing::warn!(address = ?self.address, %error, "Could not disconnect the accessory");
         }
     }
@@ -1148,19 +1167,16 @@ impl SessionContext {
             () = self.stop.cancelled() => return Err("Marker mode reset canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
-        self.state(AccessoryConnectionState::Connecting, None, true)
-            .await;
-        let mut connected = false;
+        self.report(SessionStatus::Connecting).await;
         let result = tokio::select! {
             () = self.stop.cancelled() => Err("Marker mode reset canceled".into()),
             result = async {
-                link.connect(&self.info, false).await?;
-                connected = true;
+                link.connect(&self.info, LinkPurpose::Use).await?;
                 link.marker_mode(marker_control::Mode::Auto).await
             } => result,
         };
         self.report_marker_update(&link).await;
-        self.end(&link, connected).await;
+        self.end(&mut link).await;
         result
     }
 
@@ -1205,8 +1221,7 @@ impl SessionContext {
                     &self.demand.borrow(),
                 )
             {
-                self.state(AccessoryConnectionState::Idle, None, false)
-                    .await;
+                self.report(SessionStatus::Idle).await;
                 tokio::select! {
                     () = self.stop.cancelled() => return,
                     _ = self.info_watch.changed() => {},
@@ -1214,8 +1229,7 @@ impl SessionContext {
                 }
                 continue;
             }
-            self.state(AccessoryConnectionState::Connecting, None, false)
-                .await;
+            self.report(SessionStatus::Searching).await;
             let mut unwanted = std::pin::pin!(self.unwanted());
             let link = tokio::select! {
                 () = self.stop.cancelled() => return,
@@ -1224,17 +1238,15 @@ impl SessionContext {
             };
             let result = match link {
                 Ok(mut link) => {
-                    self.state(AccessoryConnectionState::Connecting, None, true)
-                        .await;
+                    self.report(SessionStatus::Connecting).await;
                     let setup = tokio::select! {
                         () = self.stop.cancelled() => Ok(false),
                         () = &mut unwanted => Ok(false),
-                        result = link.connect(&self.info, false) => result.map(|()| true),
+                        result = link.connect(&self.info, LinkPurpose::Use) => result.map(|()| true),
                     };
                     if marker {
                         self.report_marker_update(&link).await;
                     }
-                    let ready = matches!(setup, Ok(true));
                     let result = match setup {
                         Ok(true)
                             if !self.stop.is_cancelled()
@@ -1251,7 +1263,7 @@ impl SessionContext {
                         Ok(_) => Ok(()),
                         Err(error) => Err(error),
                     };
-                    let disconnected = link.disconnect(marker && ready).await;
+                    let disconnected = link.disconnect().await;
                     result.and(disconnected)
                 }
                 Err(error) => Err(error),
@@ -1260,13 +1272,11 @@ impl SessionContext {
             let mut pause = SESSION_RETRY_MIN;
             if let Err(error) = result {
                 tracing::warn!(?self.address, %error, "Accessory session failed");
-                self.state(AccessoryConnectionState::Failed, Some(error), false)
-                    .await;
+                self.report(SessionStatus::Failed(error)).await;
                 pause = retry;
                 retry = (retry * 2).min(SESSION_RETRY_MAX);
             } else {
-                self.state(AccessoryConnectionState::Idle, None, false)
-                    .await;
+                self.report(SessionStatus::Idle).await;
             }
             tokio::select! {
                 () = self.stop.cancelled() => return,
@@ -1283,8 +1293,7 @@ impl SessionContext {
         if marker {
             link.marker_demand(true).await?;
         }
-        self.state(AccessoryConnectionState::Connected, None, true)
-            .await;
+        self.report(SessionStatus::Connected).await;
         let mut renew = time::interval(MARKER_RENEW_INTERVAL);
         renew.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         renew.tick().await;
@@ -1322,9 +1331,18 @@ impl SessionContext {
 }
 
 async fn io<T>(future: impl Future<Output = Result<T, impl Display>>) -> Result<T, String> {
-    time::timeout(Duration::from_secs(8), future)
+    timed(Duration::from_secs(8), "Bluetooth operation", future).await
+}
+
+/// Waits for `future` for at most `limit`. `what` says in the error what took too long.
+async fn timed<T>(
+    limit: Duration,
+    what: &str,
+    future: impl Future<Output = Result<T, impl Display>>,
+) -> Result<T, String> {
+    time::timeout(limit, future)
         .await
-        .map_err(|_elapsed| "Bluetooth operation timed out".to_string())?
+        .map_err(|_elapsed| format!("{what} timed out"))?
         .map_err(|error| error.to_string())
 }
 
@@ -1410,9 +1428,10 @@ impl ShotForwarder {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
+    use odyssey_hub_common::device::Device;
 
     use super::*;
+    use crate::device_list::tests::device;
     use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
 
     /// A dongle "test" that is played by whoever reads the receiver.
@@ -1434,7 +1453,8 @@ mod tests {
         (list, incoming)
     }
 
-    /// The next accessory command the dongle gets. Event subscriptions before it are answered.
+    /// The next accessory command the dongle gets. Event subscriptions before it are answered, and
+    /// questions about its pairings the way an old dongle does.
     pub(super) async fn next_command(
         incoming: &mut mpsc::Receiver<DongleTaskMessage>,
         events: &broadcast::Sender<wire::Event>,
@@ -1447,10 +1467,40 @@ mod tests {
                 DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
                     reply.send(Ok(events.subscribe())).unwrap();
                 }
+                DongleTaskMessage::ListAccessoryBonds { reply } => reply.send(Ok(None)).unwrap(),
                 DongleTaskMessage::Accessory { command, reply } => return (command, reply),
                 _ => panic!("unexpected dongle request"),
             }
         }
+    }
+
+    /// A session with the accessory at `[1; 6]` through the dongle "test" of [`listed_dongle`]. The
+    /// hub has saved `info` for it, and no game needs markers.
+    fn dongle_session(
+        info: AccessoryInfo,
+        list: DongleList,
+    ) -> (
+        SessionContext,
+        watch::Sender<AccessoryInfoMap>,
+        MarkerDemand,
+    ) {
+        let demand = MarkerDemand::default();
+        let (info_sender, info_watch) = watch::channel(HashMap::from([([1; 6], info.clone())]));
+        let context = SessionContext {
+            address: [1; 6],
+            generation: 1,
+            info,
+            backend: RadioBackend::Dongle(list, "test".into()),
+            nearby: watch::channel(HashMap::new()).1,
+            info_watch,
+            demand: demand.subscribe(),
+            updates: mpsc::channel(64).0,
+            event_tx: broadcast::channel(4).0,
+            device_list: DeviceList::default(),
+            stop: CancellationToken::new(),
+            shutdown: CancellationToken::new(),
+        };
+        (context, info_sender, demand)
     }
 
     fn manager_for_state_test(
@@ -1476,8 +1526,7 @@ mod tests {
                 events,
                 updates,
                 event_tx: broadcast::channel(4).0,
-                map_tx: broadcast::channel(4).0,
-                shared_map: Arc::default(),
+                map: watch::Sender::default(),
                 device_list: DeviceList::default(),
                 dongle_list: DongleList::default(),
                 stop: CancellationToken::new(),
@@ -1521,27 +1570,23 @@ mod tests {
         address: [u8; 6],
         info: AccessoryInfo,
         radio: AccessoryRadio,
-        state: AccessoryConnectionState,
+        status: SessionStatus,
     ) {
         manager.generation += 1;
         let generation = manager.generation;
         let stop = manager.stop.child_token();
         manager.states.entry(address).or_default().session = Some(Session {
             radio,
-            ty: info.ty,
+            kind: SessionKind::Resident,
             generation,
             task: tokio::spawn(stop.clone().cancelled_owned()),
             stop,
-            one_shot: false,
-            version_check: false,
             info,
         });
         manager.apply(RadioEvent::Connection {
             address,
             generation,
-            state,
-            error: None,
-            physical: true,
+            status,
         });
     }
 
@@ -1574,7 +1619,7 @@ mod tests {
                 .connections[0];
             assert_eq!(link.state, expected);
             assert_eq!(link.error.as_deref(), advice);
-            assert!(!manager.shared_map.lock()[&address].1);
+            assert!(!manager.map.borrow()[&address].1);
         }
         manager.stop.cancel();
     }
@@ -1584,7 +1629,7 @@ mod tests {
         let (mut manager, info_sender, _demand) = manager_for_state_test(HashMap::new());
         let radio = insert_state_radio(&mut manager, "00:11:22:33:44:55", true);
         let mut configured = HashMap::new();
-        for n in 0..10 {
+        for n in 0..11 {
             let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
             info.radio = radio.clone();
             configured.insert([n; 6], info.clone());
@@ -1593,10 +1638,10 @@ mod tests {
                 [n; 6],
                 info,
                 radio.clone(),
-                if n < 8 {
-                    AccessoryConnectionState::Connected
-                } else {
-                    AccessoryConnectionState::Connecting
+                match n {
+                    0..8 => SessionStatus::Connected,
+                    8 | 9 => SessionStatus::Connecting,
+                    _ => SessionStatus::Searching,
                 },
             );
         }
@@ -1611,8 +1656,8 @@ mod tests {
         assert_eq!((native.capacity, native.accessory_capacity), (None, None));
         assert_eq!(
             manager
-                .shared_map
-                .lock()
+                .map
+                .borrow()
                 .values()
                 .filter(|(_, connected)| *connected)
                 .count(),
@@ -1648,7 +1693,7 @@ mod tests {
             [9; 6],
             info.clone(),
             assigned.clone(),
-            AccessoryConnectionState::Connected,
+            SessionStatus::Connected,
         );
         manager.publish();
         let snapshots = manager.handle.snapshots.borrow();
@@ -1689,7 +1734,7 @@ mod tests {
             missing.connections[0].state,
             AccessoryConnectionState::RadioUnavailable
         );
-        assert_eq!(manager.shared_map.lock().get(&[9; 6]), Some(&(info, false)));
+        assert_eq!(manager.map.borrow().get(&[9; 6]), Some(&(info, false)));
         let session = manager.states[&[9; 6]].session.as_ref().unwrap();
         assert!(session.stop.is_cancelled());
         assert_eq!(session.radio, assigned);
@@ -1701,32 +1746,17 @@ mod tests {
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         info.screen_id = Some(odyssey_common::MAX_SCREEN_ID);
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([([1; 6], info.clone())]));
-        let demand = MarkerDemand::default();
         let (list, mut incoming) = listed_dongle();
+        let (mut context, _info_sender, demand) = dongle_session(info, list);
         let (updates, mut states) = mpsc::channel(16);
-        let stop = CancellationToken::new();
-        let context = SessionContext {
-            address: [1; 6],
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: demand.subscribe(),
-            updates,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: stop.clone(),
-            shutdown: CancellationToken::new(),
-        };
+        context.updates = updates;
+        let stop = context.stop.clone();
         let task = tokio::spawn(context.run());
         let state = states.recv().await.unwrap();
         assert!(matches!(
             state,
             RadioEvent::Connection {
-                state: AccessoryConnectionState::Idle,
-                physical: false,
+                status: SessionStatus::Idle,
                 ..
             }
         ));
@@ -1809,20 +1839,7 @@ mod tests {
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         let (list, mut incoming) = listed_dongle();
-        let context = SessionContext {
-            address: [1; 6],
-            generation: 1,
-            info: info.clone(),
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch: watch::channel(HashMap::from([([1; 6], info)])).1,
-            demand: MarkerDemand::default().subscribe(),
-            updates: mpsc::channel(16).0,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: CancellationToken::new(),
-            shutdown: CancellationToken::new(),
-        };
+        let (context, _info_sender, _demand) = dongle_session(info, list);
         let task = tokio::spawn(context.reset_marker_mode());
         let events = broadcast::channel(4).0;
         match time::timeout(Duration::from_millis(500), incoming.recv())
@@ -1936,29 +1953,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_board_in_use_over_a_dongle_reports_its_version() {
-        let address = [1; 6];
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         info.screen_id = Some(1);
         let (list, mut incoming) = listed_dongle();
-        let demand = MarkerDemand::default();
+        let (mut context, _info_sender, demand) = dongle_session(info, list);
         let _guard = demand.acquire(Some(1));
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, info.clone())]));
         let (updates, mut reports) = mpsc::channel(64);
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: demand.subscribe(),
-            updates,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: CancellationToken::new(),
-            shutdown: CancellationToken::new(),
-        };
+        context.updates = updates;
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
         let mut lit = false;
@@ -2037,23 +2039,8 @@ mod tests {
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         info.screen_id = Some(1);
         let (list, mut incoming) = listed_dongle();
-        let demand = MarkerDemand::default();
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, info.clone())]));
-        let stop = CancellationToken::new();
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: demand.subscribe(),
-            updates: mpsc::channel(64).0,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: stop.clone(),
-            shutdown: CancellationToken::new(),
-        };
+        let (context, _info_sender, demand) = dongle_session(info, list);
+        let stop = context.stop.clone();
         let own = demand.acquire(Some(1));
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
@@ -2083,26 +2070,13 @@ mod tests {
         info.assignment = std::num::NonZeroU64::new(u64::from_le_bytes([1, 2, 3, 4, 5, 6, 0, 0]));
         let mut saved = info.clone();
         saved.radio = AccessoryRadio::Native { id: "test".into() };
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, saved)]));
         let (list, mut incoming) = listed_dongle();
-        let device_list = DeviceList::default();
-        device_list.upsert(assigned_device(), None);
+        let (mut context, info_sender, _demand) = dongle_session(info, list);
+        info_sender.send_replace(HashMap::from([(address, saved)]));
+        context.device_list.upsert(assigned_device(), None);
         let (event_tx, mut impacts) = broadcast::channel(4);
-        let stop = CancellationToken::new();
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: MarkerDemand::default().subscribe(),
-            updates: mpsc::channel(64).0,
-            event_tx,
-            device_list,
-            stop: stop.clone(),
-            shutdown: CancellationToken::new(),
-        };
+        context.event_tx = event_tx;
+        let stop = context.stop.clone();
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
         let (_, reply) = next_command(&mut incoming, &events).await;
@@ -2137,22 +2111,8 @@ mod tests {
     async fn an_accessory_that_paired_stays_paired_when_the_disconnect_fails() {
         let address = [1; 6];
         let info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
-        let (_info_sender, info_watch) = watch::channel(HashMap::new());
         let (list, mut incoming) = listed_dongle();
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: MarkerDemand::default().subscribe(),
-            updates: mpsc::channel(64).0,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: CancellationToken::new(),
-            shutdown: CancellationToken::new(),
-        };
+        let (context, _info_sender, _demand) = dongle_session(info, list);
         let task = tokio::spawn(context.enroll());
         let events = broadcast::channel(4).0;
         let (command, reply) = next_command(&mut incoming, &events).await;
@@ -2175,6 +2135,27 @@ mod tests {
             )))
             .unwrap();
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_marker_board_that_did_not_pair_is_only_disconnected() {
+        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        let (list, mut incoming) = listed_dongle();
+        let (context, _info_sender, _demand) = dongle_session(info, list);
+        let task = tokio::spawn(context.enroll());
+        let events = broadcast::channel(4).0;
+        let (command, reply) = next_command(&mut incoming, &events).await;
+        assert!(matches!(
+            command,
+            wire::Command::Connect { enroll: true, .. }
+        ));
+        reply
+            .send(Err(odyssey_usb::Error::Accessory(wire::Error::Timeout)))
+            .unwrap();
+        let (command, reply) = next_command(&mut incoming, &events).await;
+        assert_eq!(command, wire::Command::Disconnect { address: [1; 6] });
+        reply.send(Ok(wire::Reply::Done())).unwrap();
+        task.await.unwrap().unwrap_err();
     }
 
     #[tokio::test(start_paused = true)]
@@ -2265,23 +2246,8 @@ mod tests {
         let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         let (list, mut incoming) = listed_dongle();
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, info.clone())]));
-        let demand = MarkerDemand::default();
-        let stop = CancellationToken::new();
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: demand.subscribe(),
-            updates: mpsc::channel(16).0,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: stop.clone(),
-            shutdown: CancellationToken::new(),
-        };
+        let (context, _info_sender, _demand) = dongle_session(info, list);
+        let stop = context.stop.clone();
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
         let advertise = || {
@@ -2356,21 +2322,7 @@ mod tests {
     fn assigned_device() -> Device {
         Device {
             uuid: [1, 2, 3, 4, 5, 6],
-            transport: Transport::Usb,
-            control: false,
-            dfu: DfuMode::None,
-            auto_transport: false,
-            firmware_identity: FirmwareVersion::default(),
-            firmware_version: [0; 3],
-            events_transport: EventsTransport::Wired,
-            events_connected: false,
-            product_id: 0,
-            name: Device::name_bytes(""),
-            netcore_known: false,
-            netcore_version: FirmwareVersion::default(),
-            bootloader_version: FirmwareVersion::default(),
-            gate: DeviceGate::None,
-            availability: odyssey_hub_common::device::DeviceAvailability::default(),
+            ..device(0)
         }
     }
 

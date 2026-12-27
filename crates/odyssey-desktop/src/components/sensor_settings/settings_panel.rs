@@ -17,7 +17,7 @@ use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server_interface::ExposureMode;
 
-use super::exposure_rows::{exposure_preset, exposure_rows};
+use super::exposure_rows::{exposure_rows, parse_exposure_gain};
 use super::field_issue::{FieldIssue, visible_issue};
 use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
 use super::number_field::{bind_text, number_row, push_text, row};
@@ -294,7 +294,7 @@ impl SensorSettings {
             || "Save for this tracker".to_owned(),
             |group| format!("Save for every tracker on {}", group.name),
         );
-        let valid = exposure_preset(&self.form.exposure_us, &self.form.gain).is_ok();
+        let valid = parse_exposure_gain(&self.form.exposure_us, &self.form.gain).is_ok();
         let tools = div()
             .flex()
             .flex_wrap()
@@ -713,26 +713,27 @@ async fn run_operation(
             let job = this
                 .update(cx, |this, cx| {
                     let source = this.source.clone()?;
-                    let preset = exposure_preset(&this.form.exposure_us, &this.form.gain).ok()?;
+                    let typed =
+                        parse_exposure_gain(&this.form.exposure_us, &this.form.gain).ok()?;
                     this.form.loading = true;
                     this.exposure_status = OpStatus::Busy("Saving the exposure…".into());
                     cx.notify();
                     let client = SensorSettings::hub_client(cx);
-                    Some((client, this.target.device.clone(), source, preset))
+                    Some((client, this.target.device.clone(), source, typed))
                 })
                 .ok()?;
-            let Some((client, device, source, preset)) = job else {
+            let Some((client, device, source, typed)) = job else {
                 return Some(());
             };
             let saved = match client {
                 Some(client) => runtime::spawn(async move {
                     match source.shared_with() {
                         Some(group) => client
-                            .set_group_exposure(group.id, preset)
+                            .set_group_exposure(group.id, typed.into())
                             .await
                             .map_err(|error| error.to_string()),
                         None => source
-                            .save_own(&client.device(device), preset)
+                            .save_own(&client.device(device), typed)
                             .await
                             .map_err(|error| error.to_string()),
                     }

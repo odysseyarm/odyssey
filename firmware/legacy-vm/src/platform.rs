@@ -1,5 +1,7 @@
 //! The VM as a legacy-common `Platform`: IMU scales and axis transforms, no OTA and no BLE.
 
+use legacy_common::odyssey_protocol::ProductId;
+
 use crate::imu::{VmImu, VmImuInterrupt};
 use crate::l2cap::VmL2capChannels;
 
@@ -13,6 +15,7 @@ impl legacy_common::platform::Platform for VmPlatform {
     type Timer = embassy_nrf::peripherals::TIMER1;
 
     const NAME: &'static str = "VM (nRF52840)";
+    const PRODUCT: ProductId = ProductId::AtsVm;
     const OTA: Option<ota_channel::OtaHandle> = None;
 
     // BMI270 with 16g range: 2048 LSB/g
@@ -36,7 +39,7 @@ impl legacy_common::platform::Platform for VmPlatform {
 
     fn set_ble_name(_name: &str) {}
 
-    async fn settings_wait_settled(timeout: embassy_time::Duration) {
-        legacy_common::settings::settings_wait_settled(timeout).await;
+    fn settings_store() -> &'static legacy_common::settings::SettingsStore {
+        &legacy_common::settings::STORE
     }
 }

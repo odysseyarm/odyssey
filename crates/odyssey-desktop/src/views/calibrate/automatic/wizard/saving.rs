@@ -9,24 +9,25 @@ use odyssey_autocalib::session::{
 };
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorDisplayKind, MonitorScreen, UiState};
+use odyssey_hub_server::lock_calibrations_blocking;
 
 #[cfg(all(test, feature = "sim"))]
 mod tests;
 
-use super::{SavedInfo, Stage, Wizard};
+use super::{AttemptFile, SavedInfo, Stage, Wizard};
 use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
-use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, read_saved_screens};
 use crate::views::calibrate::automatic::worker::Command;
-use crate::workspace::{Workspace, WorkspaceHandle};
+use crate::workspace::Workspace;
 
 /// What a finished save leaves behind for the wizard to show.
 #[derive(Debug)]
 struct Written {
     path: String,
-    screens: [bool; SCREEN_COUNT],
+    /// The settings with the screen and kind remembered. `None` when they didn't change.
+    ui_state: Option<UiState>,
     replaced: Option<Replaced>,
 }
 
@@ -58,8 +59,8 @@ impl Displays {
     }
 }
 
-/// Writes `calibration` as screen `screen_id`, remembers the screen and kind
-/// for `remember`'s monitor, and rereads which screens now hold a calibration.
+/// Writes `calibration` as screen `screen_id`, and remembers the screen and kind
+/// for `remember`'s monitor.
 /// The calibration it replaces goes into the screen's history.
 /// A failed write leaves the screen's calibration as it was.
 async fn write_calibration(
@@ -69,19 +70,12 @@ async fn write_calibration(
     writer: UiStateWriter,
 ) -> eros::Result<Written> {
     let (path, correction) = tokio::task::spawn_blocking(move || -> eros::Result<_> {
+        let _guard = lock_calibrations_blocking();
         let dir = config::screens_dir()?;
         calibration.validate()?;
         match load_calibration(&dir, screen_id) {
             Ok(previous) => {
-                let at_unix_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |since| since.as_millis() as u64);
-                let correction = Correction {
-                    screen_id,
-                    at_unix_ms,
-                    moved: Vec::new(),
-                    previous,
-                };
+                let correction = Correction::recalibration(screen_id, previous);
                 let path = save_correction(&dir, &calibration, &correction)?;
                 return Ok((path, Some(correction)));
             }
@@ -96,6 +90,7 @@ async fn write_calibration(
     .map_err(eros::ErrorUnion::from)
     .and_then(|result| result)?;
     let mut displays = None;
+    let mut ui_state = None;
     if let Some((monitor, kind)) = remember {
         let (before, was) = tokio::sync::oneshot::channel();
         let update = writer.update(move |state| {
@@ -103,14 +98,15 @@ async fn write_calibration(
             state.remember_calibration_screen(monitor.link(screen_id));
             state.remember_display_kind(monitor.key, kind);
         });
-        if let Err(e) = update.await {
-            tracing::warn!("could not remember the screen: {e:?}");
+        match update.await {
+            Ok(state) => ui_state = Some(state),
+            Err(e) => tracing::warn!("could not remember the screen: {e:?}"),
         }
         displays = was.await.ok();
     }
     Ok(Written {
         path: path.display().to_string(),
-        screens: read_saved_screens().await,
+        ui_state,
         replaced: correction.map(|correction| Replaced {
             correction,
             displays,
@@ -118,38 +114,30 @@ async fn write_calibration(
     })
 }
 
-/// Has the workspace read again which display shows which screen.
-fn reread_links(cx: &mut App) {
-    let workspace = cx.global::<WorkspaceHandle>().0.clone();
-    workspace.update(cx, Workspace::refresh_calibrations);
-}
-
-/// Puts back what a save replaced, and rereads which screens hold a calibration.
-async fn undo_save(
-    replaced: Replaced,
-    writer: UiStateWriter,
-) -> eros::Result<[bool; SCREEN_COUNT]> {
+/// Puts back what a save replaced. Returns the settings if they changed.
+async fn undo_save(replaced: Replaced, writer: UiStateWriter) -> eros::Result<Option<UiState>> {
     let Replaced {
         correction,
         displays,
     } = replaced;
     tokio::task::spawn_blocking(move || -> eros::Result<_> {
+        let _guard = lock_calibrations_blocking();
         Ok(restore(&config::screens_dir()?, &correction)?)
     })
     .await
     .map_err(eros::ErrorUnion::from)
     .and_then(|result| result)?;
-    if let Some(displays) = displays {
-        writer.update(|state| displays.put_back(state)).await?;
-    }
-    Ok(read_saved_screens().await)
+    Ok(match displays {
+        Some(displays) => Some(writer.update(|state| displays.put_back(state)).await?),
+        None => None,
+    })
 }
 
 impl Wizard {
     /// Asks where to save the latest attempt's diagnostic bundle, then has the
     /// camera thread write it. Nothing is written unless the user picks a place.
     pub(crate) fn save_attempt(&mut self, cx: &mut Context<Self>) {
-        if self.attempt_saving {
+        if matches!(self.attempt_file, AttemptFile::Saving) {
             return;
         }
         let session = self.session;
@@ -174,8 +162,7 @@ impl Wizard {
                 {
                     return;
                 }
-                this.attempt_status = None;
-                this.attempt_saving = true;
+                this.attempt_file = AttemptFile::Saving;
                 this.send(Command::SaveAttempt { path }, cx);
                 cx.notify();
             });
@@ -183,9 +170,17 @@ impl Wizard {
         .detach();
     }
 
+    /// Chooses between the camera's own measurement and the declared size.
+    pub(crate) fn set_use_measured(&mut self, use_measured: bool, cx: &mut Context<Self>) {
+        if let Some(review) = &mut self.review {
+            review.use_measured = use_measured;
+            cx.notify();
+        }
+    }
+
     /// Whether saving replaces a calibration.
-    pub(crate) fn replaces(&self) -> bool {
-        self.saved[usize::from(self.screen_id())]
+    pub(crate) fn replaces(&self, cx: &App) -> bool {
+        self.workspace.read(cx).existing_screens[usize::from(self.screen_id())]
     }
 
     /// Whether the calibration can be saved. The demo's is made up, so only temporary settings
@@ -203,20 +198,21 @@ impl Wizard {
         if self.saving || !self.can_save() {
             return;
         }
-        let Some(finished) = self.finished.clone() else {
+        let Some(review) = &mut self.review else {
             return;
         };
+        review.save_error = None;
+        review.undone = None;
+        let measured = review.outcome().calibration.clone();
         let screen_id = self.screen_id();
         self.saving = true;
-        self.save_error = None;
-        self.undone = None;
         cx.notify();
-        let key = self.selected.clone();
         let kind = self.kind();
-        let remember = key.clone().map(|key| (key, kind));
+        let remember = self.selected.clone().map(|monitor| (monitor, kind));
+        let remembers = remember.is_some();
         let calibration = ScreenCalibration {
-            marker_power: self.marker_power(),
-            ..finished.outcome(self.use_measured).calibration.clone()
+            marker_power: self.marker_power(cx),
+            ..measured
         };
         let session = self.session;
         let write = runtime::spawn(write_calibration(
@@ -237,26 +233,30 @@ impl Wizard {
                 if this.session != session || this.stage != Stage::Review {
                     return;
                 }
+                let Some(review) = &mut this.review else {
+                    return;
+                };
                 match written {
                     Ok(written) => {
                         let remembered_before = this.remembered_screen;
-                        if let Some(monitor) = key {
+                        if remembers {
                             this.remembered_screen = Some(screen_id);
-                            this.ui_state.remember_display_kind(monitor.key, kind);
                         }
-                        this.saved = written.screens;
-                        this.saved_to = Some(SavedInfo {
+                        if written.ui_state.is_some() {
+                            this.ui_state = written.ui_state;
+                        }
+                        review.saved_to = Some(SavedInfo {
                             screen_id,
                             path: written.path,
                             replaced: written.replaced,
                             remembered_before,
                         });
                         this.set_stage(Stage::Saved, cx);
-                        reread_links(cx);
+                        this.workspace.update(cx, Workspace::refresh_calibrations);
                     }
                     Err(e) => {
                         tracing::error!("could not save the calibration: {e:?}");
-                        this.save_error = Some(crate::error_message(&e));
+                        review.save_error = Some(crate::error_message(&e));
                     }
                 }
             });
@@ -269,22 +269,22 @@ impl Wizard {
         if self.saving {
             return;
         }
-        let Some((screen_id, replaced, remembered_before)) =
-            self.saved_to.as_ref().and_then(|saved| {
-                Some((
-                    saved.screen_id,
-                    saved.replaced.clone()?,
-                    saved.remembered_before,
-                ))
-            })
+        let Some(review) = &mut self.review else {
+            return;
+        };
+        let Some(SavedInfo {
+            screen_id,
+            replaced: Some(replaced),
+            remembered_before,
+            ..
+        }) = review.saved_to.clone()
         else {
             return;
         };
+        review.save_error = None;
         self.saving = true;
-        self.save_error = None;
         cx.notify();
         let session = self.session;
-        let displays = replaced.displays.clone();
         let undo = runtime::spawn(undo_save(replaced, self.ui_state_writer.clone()));
         self.save_task = Some(cx.spawn(async move |this, cx| {
             let undone = undo
@@ -297,21 +297,23 @@ impl Wizard {
                 if this.session != session || this.stage != Stage::Saved {
                     return;
                 }
+                let Some(review) = &mut this.review else {
+                    return;
+                };
                 match undone {
-                    Ok(screens) => {
-                        if let Some(displays) = displays {
-                            displays.put_back(&mut this.ui_state);
+                    Ok(ui_state) => {
+                        if ui_state.is_some() {
+                            this.ui_state = ui_state;
                             this.remembered_screen = remembered_before;
                         }
-                        this.saved = screens;
-                        this.saved_to = None;
-                        this.undone = Some(screen_id);
+                        review.saved_to = None;
+                        review.undone = Some(screen_id);
                         this.set_stage(Stage::Review, cx);
-                        reread_links(cx);
+                        this.workspace.update(cx, Workspace::refresh_calibrations);
                     }
                     Err(e) => {
                         tracing::error!("could not put back the calibration: {e:?}");
-                        this.save_error = Some(crate::error_message(&e));
+                        review.save_error = Some(crate::error_message(&e));
                     }
                 }
             });

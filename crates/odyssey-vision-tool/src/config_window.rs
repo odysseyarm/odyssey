@@ -4,7 +4,10 @@
 mod pag_sensor_settings;
 mod paj_sensor_settings;
 
+use std::fmt::Display;
 use std::fs::File;
+use std::ops::RangeInclusive;
+use std::str::FromStr;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -15,16 +18,17 @@ use nusb::{DeviceId, DeviceInfo};
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
 use odyssey_protocol::wire::CameraCalibrationParams;
-use odyssey_protocol::{AccelConfig, GyroConfig, Port, defaults};
+use odyssey_protocol::{AccelConfig, GyroConfig, Port, USB_VENDOR_ID, defaults, paj7025};
 use odyssey_usb::device::{
     GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
 };
 use opencv_ros_camera::{RosOpenCvIntrinsics, RosOpenCvIntrinsicsPod};
-use pag_sensor_settings::{PagAction, PagSensorSettingsForm};
+use pag_sensor_settings::{PagAction, PagSensorSettingsForm, PagSettings};
 use paj_sensor_settings::PajSensorSettingsForm;
 use parking_lot::Mutex;
 
 use crate::imaging::{ApplyCalibration, ImageControl};
+use crate::job::take_finished;
 use crate::mot_runner::MotRunner;
 
 /// Width of the label column shared by every form grid, so tabs line up.
@@ -34,8 +38,6 @@ const FIELD_WIDTH: f32 = 220.0;
 /// How long a button keeps showing "Applied!" / "Saved!".
 const FLASH_DURATION: Duration = Duration::from_secs(3);
 const SUCCESS_COLOR: egui::Color32 = egui::Color32::from_rgb(0x6c, 0xc0, 0x7a);
-/// USB vendor ID of every Odyssey device.
-const VENDOR_ID: u16 = 0x1915;
 
 /// The configuration window: a device picker, one tab per settings group, and
 /// the actions that write the settings to the device.
@@ -164,22 +166,12 @@ impl ConfigWindow {
         std::mem::take(&mut self.capture_requested)
     }
 
-    /// Camera availability and the native-image to tracking coordinate scale.
-    pub(crate) fn image_capabilities(&self) -> (bool, (f64, f64)) {
-        if self.synthetic {
-            return if matches!(
-                self.general.product(),
-                Some(ProductId::AtsVm | ProductId::AtsLite)
-            ) {
-                (true, (640.0 / 98.0, 480.0 / 98.0))
-            } else {
-                (false, (2.0, 2.0))
-            };
-        }
-        match self.general.product() {
-            Some(ProductId::AtsVm | ProductId::AtsLite) => (true, (4094.0 / 97.0, 4094.0 / 97.0)),
-            _ => (false, (64.0, 64.0)),
-        }
+    /// Whether the selected tracker has the two PAJ7025 cameras.
+    pub(crate) fn two_cameras(&self) -> bool {
+        matches!(
+            self.general.product(),
+            Some(ProductId::AtsVm | ProductId::AtsLite)
+        )
     }
 
     pub(crate) fn is_synthetic(&self) -> bool {
@@ -189,6 +181,7 @@ impl ConfigWindow {
     #[cfg(feature = "sim")]
     pub(crate) fn connect_simulated(&mut self, simulator: Arc<odyssey_sim::Simulator>) {
         self.synthetic = true;
+        self.release_device();
         self.begin_operation(Operation::Connect);
         let attempt = self.connection_attempt;
         let sender = Arc::clone(&self.sender);
@@ -215,19 +208,19 @@ impl ConfigWindow {
         }
         let parsed = (|| -> Result<()> {
             if let Some(json) = calibration.nf {
-                self.general.nf_intrinsics =
+                self.general.settings.camera_model_nf =
                     odyssey_common::get_intrinsics_from_opencv_camera_calibration_json(
                         json.as_bytes(),
                     )?;
             }
             if let Some(json) = calibration.wf {
-                self.general.wf_intrinsics =
+                self.general.settings.camera_model_wf =
                     odyssey_common::get_intrinsics_from_opencv_camera_calibration_json(
                         json.as_bytes(),
                     )?;
             }
             if let Some(json) = calibration.stereo {
-                self.general.stereo_iso =
+                self.general.settings.stereo_iso =
                     odyssey_common::get_isometry_from_opencv_stereo_calibration_json(
                         json.as_bytes(),
                     )?;
@@ -260,18 +253,11 @@ impl ConfigWindow {
 
     /// Applies async results independently of whether the viewport is visible.
     pub fn poll_events(&mut self) {
-        let completed = self.task.as_mut().and_then(|task| {
-            let mut context = std::task::Context::from_waker(&self.task_waker);
-            match std::pin::Pin::new(task).poll(&mut context) {
-                std::task::Poll::Ready(result) => Some(result),
-                std::task::Poll::Pending => None,
-            }
-        });
+        let completed = take_finished(&mut self.task, &self.task_waker);
         while let Ok(event) = self.events.try_recv() {
             self.handle(event);
         }
         if let Some(result) = completed {
-            self.task = None;
             match result {
                 Err(error) => {
                     self.operation = None;
@@ -345,15 +331,15 @@ impl ConfigWindow {
                     }
                     OperationResult::Uploaded { subject, upload } => {
                         match *upload {
-                            Upload::Accel(config) => self.general.accel_config = config,
-                            Upload::Gyro(config) => self.general.gyro_config = config,
+                            Upload::Accel(config) => self.general.settings.accel_config = config,
+                            Upload::Gyro(config) => self.general.settings.gyro_config = config,
                             Upload::NfIntrinsics(intrinsics) => {
-                                self.general.nf_intrinsics = intrinsics;
+                                self.general.settings.camera_model_nf = intrinsics;
                             }
                             Upload::WfIntrinsics(intrinsics) => {
-                                self.general.wf_intrinsics = intrinsics;
+                                self.general.settings.camera_model_wf = intrinsics;
                             }
-                            Upload::StereoIso(iso) => self.general.stereo_iso = iso,
+                            Upload::StereoIso(iso) => self.general.settings.stereo_iso = iso,
                         }
                         let noun = subject.noun();
                         self.notify(Notice::info(
@@ -391,6 +377,15 @@ impl ConfigWindow {
         std::mem::replace(&mut self.device, device)
     }
 
+    /// Forgets the device and its settings, and ignores what is still on the way from it.
+    fn release_device(&mut self) -> Option<VmDevice> {
+        self.connection_attempt += 1;
+        // Also hides the tabs of its product.
+        self.general = GeneralSettingsForm::default();
+        self.sensors.clear();
+        self.set_device(None)
+    }
+
     /// Reports when the link of `device` ends. After that the device never answers again.
     fn watch_link(&self, device: &VmDevice) {
         let attempt = self.connection_attempt;
@@ -411,11 +406,7 @@ impl ConfigWindow {
             }
             self.operation = None;
         }
-        // Drops what the aborted task sent just before.
-        self.connection_attempt += 1;
-        self.general.clear();
-        self.sensors.clear();
-        self.set_device(None);
+        self.release_device();
         self.notify(Notice::error(
             "Disconnected",
             "The connection to the tracker ended. Press Refresh, then select it again.",
@@ -431,7 +422,9 @@ impl ConfigWindow {
     }
 
     fn install(&mut self, settings: LoadedSettings) {
-        self.runner.lock().set_config(settings.config);
+        self.runner
+            .lock()
+            .set_config(settings.general.settings.clone());
         self.config_revision += 1;
         self.general = settings.general;
         self.sensors = settings.sensors;
@@ -461,11 +454,6 @@ impl ConfigWindow {
             Some(ProductId::AtsPro) => &[Tab::General, Tab::Pag],
             _ => &[Tab::General],
         }
-    }
-
-    /// A copy of the sensor forms, for the apply task that outlives this call.
-    fn sensors(&self) -> SensorSettings {
-        self.sensors.clone()
     }
 
     fn device_bar(&mut self, ui: &mut egui::Ui) {
@@ -669,10 +657,7 @@ impl ConfigWindow {
             control.stop();
         }
         self.selected = Some(index);
-        self.general.clear();
-        self.sensors.clear();
-        let old_device = self.set_device(None);
-        self.connection_attempt += 1;
+        let old_device = self.release_device();
         self.begin_operation(Operation::Connect);
 
         let attempt = self.connection_attempt;
@@ -715,15 +700,13 @@ impl ConfigWindow {
         let Some(device) = self.device.clone() else {
             return;
         };
-        let sensors = self.sensors();
-        let mut errors = vec![];
-        self.general.validate(&mut errors);
-        let validation =
-            check_validation(&errors, "General Validation Error").and_then(|()| sensors.validate());
-        if let Err(notice) = validation {
-            self.notify(notice);
-            return;
-        }
+        let sensors = match self.sensors.parse() {
+            Ok(sensors) => sensors,
+            Err(notice) => {
+                self.notify(notice);
+                return;
+            }
+        };
 
         let general = self.general.clone();
         self.begin_operation(match commit {
@@ -740,27 +723,27 @@ impl ConfigWindow {
             if let Some(control) = image_control {
                 control.stop_and_wait().await;
             }
-            let result = match Box::pin(apply_settings(&device, &general, &sensors)).await {
-                Err(notice) => OperationResult::Failed(notice),
-                Ok(config) => {
-                    let (flash, error) = match commit {
-                        Commit::Apply => (Some(Flash::Applied), None),
-                        Commit::Save => match device.flash_settings().await {
-                            Ok(()) => (Some(Flash::Saved), None),
-                            Err(error) => (
-                                None,
-                                Some(Notice::error(
-                                    "Settings applied but not saved",
-                                    format!("Failed to flash settings: {error:#}"),
-                                )),
-                            ),
-                        },
-                    };
-                    OperationResult::Applied {
-                        config: Box::new(config),
-                        flash,
-                        error,
-                    }
+            let applied = Box::pin(apply_settings(&device, &general, &sensors)).await;
+            let result = if let Err(notice) = applied {
+                OperationResult::Failed(notice)
+            } else {
+                let (flash, error) = match commit {
+                    Commit::Apply => (Some(Flash::Applied), None),
+                    Commit::Save => match device.flash_settings().await {
+                        Ok(()) => (Some(Flash::Saved), None),
+                        Err(error) => (
+                            None,
+                            Some(Notice::error(
+                                "Settings applied but not saved",
+                                format!("Failed to flash settings: {error:#}"),
+                            )),
+                        ),
+                    },
+                };
+                OperationResult::Applied {
+                    config: Box::new(general.settings),
+                    flash,
+                    error,
                 }
             };
             sender.send(Event::Completed { attempt, result });
@@ -816,7 +799,7 @@ impl ConfigWindow {
             GeneralAction::Upload(document) => self.upload(*document),
             GeneralAction::Download(document) => self.download(*document),
             GeneralAction::SyncStereo => {
-                self.general.stereo_iso = self.runner.lock().general_config.stereo_iso;
+                self.general.settings.stereo_iso = self.runner.lock().general_config.stereo_iso;
             }
         }
     }
@@ -850,19 +833,19 @@ impl ConfigWindow {
     fn download(&mut self, document: Document) {
         match document {
             Document::Accel => {
-                let config = self.general.accel_config;
+                let config = self.general.settings.accel_config;
                 self.download_file(Subject::Configuration, move |file| {
                     Ok(serde_json::to_writer(file, &config)?)
                 });
             }
             Document::Gyro => {
-                let config = self.general.gyro_config;
+                let config = self.general.settings.gyro_config;
                 self.download_file(Subject::Configuration, move |file| {
                     Ok(serde_json::to_writer(file, &config)?)
                 });
             }
             Document::NfCalibration => {
-                let intrinsics = self.general.nf_intrinsics.clone();
+                let intrinsics = self.general.settings.camera_model_nf.clone();
                 self.download_file(Subject::Calibration, move |file| {
                     Ok(
                         odyssey_common::write_opencv_minimal_camera_calibration_json(
@@ -873,7 +856,7 @@ impl ConfigWindow {
                 });
             }
             Document::WfCalibration => {
-                let intrinsics = self.general.wf_intrinsics.clone();
+                let intrinsics = self.general.settings.camera_model_wf.clone();
                 self.download_file(Subject::Calibration, move |file| {
                     Ok(
                         odyssey_common::write_opencv_minimal_camera_calibration_json(
@@ -884,7 +867,7 @@ impl ConfigWindow {
                 });
             }
             Document::StereoCalibration => {
-                let iso = self.general.stereo_iso;
+                let iso = self.general.settings.stereo_iso;
                 self.download_file(Subject::Calibration, move |file| {
                     Ok(odyssey_common::write_opencv_minimal_stereo_calibration_json(&iso, file)?)
                 });
@@ -1228,12 +1211,10 @@ impl std::task::Wake for EventSender {
 struct LoadedSettings {
     general: GeneralSettingsForm,
     sensors: SensorSettings,
-    config: GeneralSettings,
 }
 
 /// The sensor forms for the connected product, which decide the tabs
-/// (`visible_tabs`), what `commit` validates and what it writes to the device.
-#[derive(Clone)]
+/// (`visible_tabs`) and what `commit` writes to the device.
 enum SensorSettings {
     /// ATS VM and ATS Lite: one PAJ form per camera.
     Vm {
@@ -1242,8 +1223,7 @@ enum SensorSettings {
     },
     /// ATS Pro: one PAG form.
     Pro(PagSensorSettingsForm),
-    /// No device selected, or a product with no sensor tab. `validate` rejects it,
-    /// so `commit` never reaches `apply` with this variant.
+    /// No device selected, or a product with no sensor tab.
     Unsupported,
 }
 
@@ -1270,58 +1250,100 @@ impl SensorSettings {
         }
     }
 
-    fn validate(&self) -> std::result::Result<(), Notice> {
-        let mut errors = vec![];
+    /// Turns the forms into settings that the sensors can track with, or says what is wrong.
+    fn parse(&self) -> std::result::Result<ParsedSensors, Notice> {
         match self {
-            Self::Vm { wf, nf } => {
-                wf.validate(&mut errors);
-                check_validation(&errors, "Wide Field Validation Error")?;
-                nf.validate(&mut errors);
-                check_validation(&errors, "Near Field Validation Error")
-            }
-            Self::Pro(pag) => {
-                pag.validate(&mut errors);
-                check_validation(&errors, "Pag Validation Error")
-            }
+            Self::Vm { wf, nf } => Ok(ParsedSensors::Vm {
+                wf: parse_form("Wide Field Validation Error", |errors| wf.parse(errors))?,
+                nf: parse_form("Near Field Validation Error", |errors| nf.parse(errors))?,
+            }),
+            Self::Pro(pag) => parse_form("Pag Validation Error", |errors| pag.parse(errors))
+                .map(ParsedSensors::Pro),
             Self::Unsupported => Err(Notice::error(
                 "Failed to apply settings",
                 "This product has no sensor settings to apply",
             )),
         }
     }
+}
 
-    /// Writes the forms to the device. `validate` must have passed.
+/// Settings of [`SensorSettings`] that the sensors can track with.
+enum ParsedSensors {
+    Vm {
+        wf: paj7025::Settings,
+        nf: paj7025::Settings,
+    },
+    Pro(PagSettings),
+}
+
+impl ParsedSensors {
     async fn apply(&self, device: &VmDevice) -> std::result::Result<(), Notice> {
         match self {
             Self::Vm { wf, nf } => {
-                Box::pin(wf.apply(device)).await.map_err(|e| {
-                    Notice::error("Failed to apply wide field settings", format!("{e:#?}"))
-                })?;
-                Box::pin(nf.apply(device)).await.map_err(|e| {
-                    Notice::error("Failed to apply near field settings", format!("{e:#?}"))
-                })
+                Box::pin(device.set_paj_settings(Port::Wf, wf))
+                    .await
+                    .map_err(|e| {
+                        Notice::error("Failed to apply wide field settings", format!("{e:#?}"))
+                    })?;
+                Box::pin(device.set_paj_settings(Port::Nf, nf))
+                    .await
+                    .map_err(|e| {
+                        Notice::error("Failed to apply near field settings", format!("{e:#?}"))
+                    })
             }
             Self::Pro(pag) => Box::pin(pag.apply(device))
                 .await
                 .map_err(|e| Notice::error("Failed to apply PAG settings", format!("{e:#?}"))),
-            Self::Unsupported => Ok(()),
         }
     }
 }
 
-fn check_validation(errors: &[String], title: &str) -> std::result::Result<(), Notice> {
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(Notice::error(title, validation_message(errors)))
+/// What is wrong with the fields of a form, one line for each problem.
+#[derive(Default)]
+struct FormErrors(Vec<String>);
+
+impl FormErrors {
+    /// Passes `setting` on, or notes what the field has to be.
+    fn check<S>(&mut self, field: &str, setting: Option<S>, problem: impl Display) -> Option<S> {
+        if setting.is_none() {
+            self.0.push(format!("{field}: {problem}"));
+        }
+        setting
     }
+
+    /// The same for a setting that is made from a number in `range`.
+    fn in_range<T: Display, S>(
+        &mut self,
+        field: &str,
+        range: &RangeInclusive<T>,
+        setting: Option<S>,
+    ) -> Option<S> {
+        let (min, max) = (range.start(), range.end());
+        self.check(field, setting, format!("must be between {min} and {max}"))
+    }
+
+    /// The number in a text field.
+    fn number<T: FromStr<Err: Display>>(&mut self, field: &str, text: &str) -> Option<T> {
+        text.parse()
+            .map_err(|error| self.0.push(format!("{field}: {error}")))
+            .ok()
+    }
+}
+
+/// Runs the parser of a form. The notice lists everything it found.
+fn parse_form<T>(
+    title: &str,
+    parse: impl FnOnce(&mut FormErrors) -> Option<T>,
+) -> std::result::Result<T, Notice> {
+    let mut errors = FormErrors::default();
+    parse(&mut errors).ok_or_else(|| Notice::error(title, errors.0.join("\n")))
 }
 
 async fn apply_settings(
     device: &VmDevice,
     general: &GeneralSettingsForm,
-    sensors: &SensorSettings,
-) -> std::result::Result<GeneralSettings, Notice> {
+    sensors: &ParsedSensors,
+) -> std::result::Result<(), Notice> {
     Box::pin(sensors.apply(device))
         .await
         .map_err(Notice::partial_apply)?;
@@ -1366,19 +1388,11 @@ fn experimental_form_row(
 struct GeneralSettingsForm {
     device_uuid: [u8; 6],
     device_pid: u16,
-    impact_threshold: i32,
-    suppress_ms: i32,
-    accel_config: AccelConfig,
-    gyro_config: GyroConfig,
-    nf_intrinsics: RosOpenCvIntrinsics<f32>,
-    wf_intrinsics: RosOpenCvIntrinsics<f32>,
-    stereo_iso: nalgebra::Isometry3<f32>,
+    settings: GeneralSettings,
 }
 
-/// The near- and wide-field camera models that firmware starts with.
-fn default_cameras(
-    product: Option<ProductId>,
-) -> (RosOpenCvIntrinsics<f32>, RosOpenCvIntrinsics<f32>) {
+/// The settings that the firmware of `product` starts with.
+fn default_settings(product: Option<ProductId>) -> GeneralSettings {
     let intrinsics = |camera: CameraCalibrationParams| {
         MinimalCameraCalibrationParams {
             camera_matrix: OpenCVMatrix3 {
@@ -1394,22 +1408,19 @@ fn default_cameras(
         Some(ProductId::AtsPro) => (defaults::PAG7665_CAMERA, defaults::NO_CAMERA),
         _ => (defaults::LEGACY_NF_CAMERA, defaults::LEGACY_WF_CAMERA),
     };
-    (intrinsics(nf), intrinsics(wf))
+    GeneralSettings {
+        camera_model_nf: intrinsics(nf),
+        camera_model_wf: intrinsics(wf),
+        ..GeneralSettings::default()
+    }
 }
 
 impl Default for GeneralSettingsForm {
     fn default() -> Self {
-        let (nf_intrinsics, wf_intrinsics) = default_cameras(None);
         Self {
             device_uuid: [0; 6],
             device_pid: 0,
-            impact_threshold: 0,
-            suppress_ms: 0,
-            accel_config: AccelConfig::default(),
-            gyro_config: GyroConfig::default(),
-            nf_intrinsics,
-            wf_intrinsics,
-            stereo_iso: nalgebra::Isometry3::identity(),
+            settings: default_settings(None),
         }
     }
 }
@@ -1440,13 +1451,13 @@ impl GeneralSettingsForm {
                 form_row(ui, "Impact threshold", |ui| {
                     ui.add_enabled(
                         connected,
-                        egui::DragValue::new(&mut self.impact_threshold).range(0..=255),
+                        egui::DragValue::new(&mut self.settings.impact_threshold),
                     );
                 });
                 form_row(ui, "Suppress (ms)", |ui| {
                     ui.add_enabled(
                         connected,
-                        egui::DragValue::new(&mut self.suppress_ms).range(0..=255),
+                        egui::DragValue::new(&mut self.settings.suppress_ms),
                     );
                 });
             });
@@ -1482,11 +1493,11 @@ impl GeneralSettingsForm {
         action
     }
 
-    async fn load_from_device(device: &VmDevice) -> Result<(Self, GeneralSettings)> {
+    async fn load_from_device(device: &VmDevice) -> Result<Self> {
         let timeout = Duration::from_millis(5000);
 
-        let config = match retry(|| device.read_all_config(), timeout, 3).await {
-            Some(Ok(cfg)) => cfg,
+        let settings = match retry(|| device.read_all_config(), timeout, 3).await {
+            Some(Ok(settings)) => settings,
             Some(Err(e)) => return Err(e.into()),
             None => {
                 return Err(eros::error!(
@@ -1500,49 +1511,16 @@ impl GeneralSettingsForm {
             Some(Err(e)) => return Err(e.into()),
             None => return Err(eros::error!("Timeout reading UUID after 3 attempts")),
         };
-        let product_id = device.hello().product_id;
-        let form = Self {
+        Ok(Self {
             device_uuid: uuid,
-            device_pid: product_id,
-            impact_threshold: i32::from(config.impact_threshold),
-            suppress_ms: i32::from(config.suppress_ms),
-            accel_config: config.accel_config,
-            gyro_config: config.gyro_config,
-            nf_intrinsics: config.camera_model_nf.clone(),
-            wf_intrinsics: config.camera_model_wf.clone(),
-            stereo_iso: config.stereo_iso,
-        };
-
-        Ok((form, config))
-    }
-
-    fn validate(&self, errors: &mut Vec<String>) {
-        if !(0..256).contains(&self.impact_threshold) {
-            errors.push("impact threshold: must be between 0 and 255".into());
-        }
-        if !(0..256).contains(&self.suppress_ms) {
-            errors.push("suppress (ms): must be between 0 and 255".into());
-        }
-    }
-
-    fn config(&self) -> Result<GeneralSettings> {
-        Ok(GeneralSettings {
-            impact_threshold: register_value(self.impact_threshold, "impact threshold")?,
-            suppress_ms: register_value(self.suppress_ms, "suppress (ms)")?,
-            accel_config: self.accel_config,
-            gyro_config: self.gyro_config,
-            camera_model_nf: self.nf_intrinsics.clone(),
-            camera_model_wf: self.wf_intrinsics.clone(),
-            stereo_iso: self.stereo_iso,
+            device_pid: device.hello().product_id,
+            settings,
         })
     }
 
     /// Writes the General tab's settings to the device.
-    ///
-    /// Run `validate()` first: `config()` rejects only the first out-of-range field, and as an
-    /// error rather than a form message.
-    async fn apply(&self, device: &VmDevice) -> Result<GeneralSettings> {
-        let config = self.config()?;
+    async fn apply(&self, device: &VmDevice) -> Result<()> {
+        let config = &self.settings;
 
         let camera = |intrinsics: &RosOpenCvIntrinsics<f32>| {
             CameraConfig::from(RosOpenCvIntrinsicsPod::from(intrinsics))
@@ -1570,24 +1548,11 @@ impl GeneralSettingsForm {
             .write_config(ConfigValue::StereoIso(config.stereo_iso.into()))
             .await?;
 
-        Ok(config)
-    }
-
-    /// Forgets the previous device: its sensor configs and product, which also
-    /// hides the tabs that only apply to that product.
-    fn clear(&mut self) {
-        self.device_pid = 0;
-        self.accel_config = AccelConfig::default();
-        self.gyro_config = GyroConfig::default();
+        Ok(())
     }
 
     fn load_defaults(&mut self) {
-        self.impact_threshold = defaults::IMPACT_THRESHOLD.into();
-        self.suppress_ms = defaults::SUPPRESS_MS.into();
-        self.accel_config = AccelConfig::default();
-        self.gyro_config = GyroConfig::default();
-        (self.nf_intrinsics, self.wf_intrinsics) = default_cameras(self.product());
-        self.stereo_iso = nalgebra::Isometry3::identity();
+        self.settings = default_settings(self.product());
     }
 }
 
@@ -1666,16 +1631,12 @@ async fn connect_simulated(
 }
 
 async fn load_settings(device: &VmDevice) -> Result<LoadedSettings> {
-    let (general, config) = GeneralSettingsForm::load_from_device(device)
+    let general = GeneralSettingsForm::load_from_device(device)
         .await
         .inspect_err(|e| tracing::error!("Failed to load general settings: {e:?}"))?;
     tracing::debug!("General settings loaded successfully");
     let sensors = load_sensor_settings(device, general.device_pid).await?;
-    Ok(LoadedSettings {
-        general,
-        sensors,
-        config,
-    })
+    Ok(LoadedSettings { general, sensors })
 }
 
 /// An open mux and its last successful device list. Retaining every mux,
@@ -1700,7 +1661,7 @@ async fn scan_devices(
 ) -> Result<ScannedDevices> {
     let usb_devices: Vec<DeviceInfo> = nusb::list_devices()
         .await?
-        .filter(|info| info.vendor_id() == VENDOR_ID)
+        .filter(|info| info.vendor_id() == USB_VENDOR_ID)
         .collect();
 
     // Muxes are collected separately. Direct vision modules are probed for
@@ -1709,32 +1670,34 @@ async fn scan_devices(
     let mut hub_devices: Vec<DeviceInfo> = Vec::new();
 
     for info in usb_devices {
-        match info.product_id() {
+        match ProductId::from_u16(info.product_id()) {
             // Its interface is already claimed, so a probe would fail and drop it from the list.
-            0x520F..=0x5211 if open_unit == Some(info.id()) => {
+            Some(product) if product.is_tracker() && open_unit == Some(info.id()) => {
                 vm_connections.push(VmConnectionInfo::DirectUsb(info));
             }
-            0x520F..=0x5211 => match VmDevice::probe_transport_mode(&info).await {
-                Ok(TransportMode::Usb) => {
-                    vm_connections.push(VmConnectionInfo::DirectUsb(info));
+            Some(product) if product.is_tracker() => {
+                match VmDevice::probe_transport_mode(&info).await {
+                    Ok(TransportMode::Usb) => {
+                        vm_connections.push(VmConnectionInfo::DirectUsb(info));
+                    }
+                    Ok(mode) => {
+                        tracing::debug!(
+                            "Skipping {:04x}:{:04x} - transport mode {:?}",
+                            info.vendor_id(),
+                            info.product_id(),
+                            mode
+                        );
+                    }
+                    Err(e) => {
+                        tracing::debug!(
+                            "Skipping {:04x}:{:04x} - failed to probe mode: {e}",
+                            info.vendor_id(),
+                            info.product_id()
+                        );
+                    }
                 }
-                Ok(mode) => {
-                    tracing::debug!(
-                        "Skipping {:04x}:{:04x} - transport mode {:?}",
-                        info.vendor_id(),
-                        info.product_id(),
-                        mode
-                    );
-                }
-                Err(e) => {
-                    tracing::debug!(
-                        "Skipping {:04x}:{:04x} - failed to probe mode: {e}",
-                        info.vendor_id(),
-                        info.product_id()
-                    );
-                }
-            },
-            0x5212 => hub_devices.push(info),
+            }
+            Some(ProductId::Mux) => hub_devices.push(info),
             _ => {}
         }
     }
@@ -1858,25 +1821,6 @@ where
     }
 }
 
-/// Converts a UI field value to the register type it is written as.
-fn register_value<T>(value: i32, name: &str) -> Result<T>
-where
-    T: TryFrom<i32>,
-    T::Error: std::error::Error + Send + Sync + 'static,
-{
-    Ok(T::try_from(value).with_context(|| format!("{name} is out of range"))?)
-}
-
-/// One line per validation error, for display in the error banner.
-fn validation_message(errors: &[String]) -> String {
-    let mut message = String::new();
-    for msg in errors {
-        message.push_str(msg);
-        message.push('\n');
-    }
-    message
-}
-
 /// Loads the sensor tabs that apply to the connected product.
 async fn load_sensor_settings(device: &VmDevice, product_id: u16) -> Result<SensorSettings> {
     match ProductId::from_u16(product_id) {
@@ -1901,7 +1845,7 @@ async fn load_sensor_settings(device: &VmDevice, product_id: u16) -> Result<Sens
         }
         Some(ProductId::AtsPro) => {
             tracing::debug!("Loading PAG settings...");
-            let pag = PagSensorSettingsForm::load_from_device(device, product_id)
+            let pag = PagSensorSettingsForm::load_from_device(device)
                 .await
                 .inspect_err(|e| {
                     tracing::error!("Failed to load PAG settings: {e:?}");
@@ -1915,6 +1859,8 @@ async fn load_sensor_settings(device: &VmDevice, product_id: u16) -> Result<Sens
 
 #[cfg(test)]
 mod tests {
+    use arrayvec::ArrayVec;
+
     use super::*;
 
     fn window() -> (ConfigWindow, tokio::runtime::Runtime) {
@@ -1923,18 +1869,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let runner = Arc::new(Mutex::new(MotRunner {
-            state: crate::MotState::default(),
-            device: None,
-            general_config: GeneralSettings::default(),
-            record_impact: false,
-            record_packets: false,
-            datapoints: Arc::new(Mutex::new(Vec::new())),
-            packets: Arc::new(Mutex::new(Vec::new())),
-            wfnf_realign: true,
-            spots_report: None,
-            screen_calibrations: arrayvec::ArrayVec::default(),
-        }));
+        let runner = Arc::new(Mutex::new(MotRunner::new(ArrayVec::default())));
         let mut window = ConfigWindow::new(
             runner,
             runtime.handle().clone(),
@@ -1945,15 +1880,11 @@ mod tests {
         (window, runtime)
     }
 
-    fn settings(impact_threshold: i32) -> LoadedSettings {
-        let general = GeneralSettingsForm {
-            impact_threshold,
-            ..Default::default()
-        };
-        let config = general.config().unwrap();
+    fn settings(impact_threshold: u8) -> LoadedSettings {
+        let mut general = GeneralSettingsForm::default();
+        general.settings.impact_threshold = impact_threshold;
         LoadedSettings {
             general,
-            config,
             sensors: SensorSettings::Unsupported,
         }
     }
@@ -1984,31 +1915,65 @@ mod tests {
         assert!(!window.busy());
         assert_eq!(window.config_revision(), 1);
         assert_eq!(window.device_revision(), 0);
-        assert_eq!(window.general.impact_threshold, 17);
+        assert_eq!(window.general.settings.impact_threshold, 17);
         assert_eq!(window.runner.lock().general_config.impact_threshold, 17);
     }
 
     #[test]
-    fn another_tracker_starts_without_the_last_ones_zero_and_realignment() {
+    fn another_tracker_starts_without_the_last_ones_state() {
         let (mut window, _runtime) = window();
         let connect = |window: &mut ConfigWindow, tracker: u8| {
             let mut settings = settings(17);
             settings.general.device_uuid = [tracker; 6];
             window.install_tracker(settings);
             let runner = window.runner.lock();
-            (runner.state.fv_zero_offset, runner.wfnf_realign)
+            let state = &runner.state;
+            (
+                (state.fv_zero_offset, state.orientation),
+                (state.fv_aimpoint, state.distance),
+                runner.wfnf_realign,
+            )
         };
-        let zero = nalgebra::Isometry3::rotation(nalgebra::Vector3::new(0.1, 0.2, 0.0));
-        let none = nalgebra::Isometry3::identity();
+        let turned = nalgebra::Rotation3::from_euler_angles(0.1, 0.2, 0.0);
+        let zero =
+            nalgebra::Isometry3::from_parts(nalgebra::Vector3::zeros().into(), turned.into());
+        let used = ((zero, turned), (nalgebra::Point2::new(0.3, 0.6), 2.5));
+        let new = <((nalgebra::Isometry3<f32>, _), (nalgebra::Point2<f32>, f32))>::default();
         connect(&mut window, 1);
-        for (tracker, kept) in [(1, zero), (2, none), (1, none)] {
+        for (tracker, (pose, aim)) in [(1, used), (2, new), (1, new)] {
             let mut runner = window.runner.lock();
-            runner.state.fv_zero_offset = zero;
+            let state = &mut runner.state;
+            (
+                (state.fv_zero_offset, state.orientation),
+                (state.fv_aimpoint, state.distance),
+            ) = used;
             runner.wfnf_realign = false;
             drop(runner);
             // The stored settings replaced the realigned ones, also for the same tracker.
-            assert_eq!(connect(&mut window, tracker), (kept, true), "{tracker}");
+            assert_eq!(
+                connect(&mut window, tracker),
+                (pose, aim, true),
+                "{tracker}"
+            );
         }
+    }
+
+    #[test]
+    fn a_disconnected_tracker_leaves_nothing_to_download() {
+        let (mut window, _runtime) = window();
+        let mut settings = settings(17);
+        settings.general.device_uuid = [1; 6];
+        let general = &mut settings.general.settings;
+        std::mem::swap(&mut general.camera_model_nf, &mut general.camera_model_wf);
+        general.stereo_iso = nalgebra::Isometry3::translation(0.1, 0.0, 0.0);
+        window.install_tracker(settings);
+
+        window.disconnected();
+        assert_eq!(window.general.device_uuid, [0; 6]);
+        assert_eq!(
+            format!("{:?}", window.general.settings),
+            format!("{:?}", default_settings(None))
+        );
     }
 
     #[test]
@@ -2056,11 +2021,19 @@ mod tests {
             assert!(window.device_revision() > revision);
             assert_eq!(window.notice.as_ref().unwrap().title, "Disconnected");
 
-            // The end of the first link says nothing about the second one.
             simulator.handle().execute(plug(true)).await.unwrap();
             window.connect_simulated(Arc::clone(&simulator));
             poll_until(&mut window, |window| !window.busy()).await;
-            window.sender.send(Event::Closed { attempt: 0 });
+            assert!(window.device.is_some());
+
+            // The end of a link says nothing about the next one, however late it is noticed.
+            for plugged in [false, true] {
+                simulator.handle().execute(plug(plugged)).await.unwrap();
+            }
+            let attempt = window.connection_attempt;
+            window.connect_simulated(Arc::clone(&simulator));
+            poll_until(&mut window, |window| !window.busy()).await;
+            window.sender.send(Event::Closed { attempt });
             window.poll_events();
             assert!(window.device.is_some());
         });
@@ -2074,7 +2047,7 @@ mod tests {
         window.sender.send(Event::Completed {
             attempt: 0,
             result: OperationResult::Applied {
-                config: Box::new(settings(19).config),
+                config: Box::new(settings(19).general.settings),
                 flash: None,
                 error: Some(Notice::error("Not saved", "Flash failed")),
             },
@@ -2110,7 +2083,7 @@ mod tests {
             },
         });
         window.poll_events();
-        assert_eq!(window.general.gyro_config, uploaded);
+        assert_eq!(window.general.settings.gyro_config, uploaded);
         assert_eq!(window.runner.lock().general_config.gyro_config, applied);
         assert_eq!(window.config_revision(), 0);
     }
@@ -2144,7 +2117,7 @@ mod tests {
                 ..Default::default()
             };
             form.load_defaults();
-            form.config().unwrap()
+            form.settings
         };
         let camera = |model: &RosOpenCvIntrinsics<f32>| {
             CameraCalibrationParams::from(RosOpenCvIntrinsicsPod::from(model))

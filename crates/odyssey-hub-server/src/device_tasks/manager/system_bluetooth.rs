@@ -10,28 +10,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eros::Context as _;
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
-use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::v1::{Capabilities, Prop, PropId};
+use odyssey_hub_common::device::{Device, DeviceGate};
+use odyssey_protocol::v1::Capabilities;
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, firmware_identity, schema_gate, unserved_radio_device,
+    Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
 };
-use crate::device_tasks::context::{
-    DeviceAddress, DeviceHandles, DeviceTaskContext, RunningDevice,
-};
-use crate::device_tasks::handler::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
+use crate::device_tasks::context::{DeviceAddress, DeviceTaskContext};
+use crate::device_tasks::device_handles::DeviceHandles;
+use crate::device_tasks::handler::DeviceConnections;
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
 use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
-use crate::device_tasks::transport_selection::TransportSelection;
-
-/// Capacity of a handler's control channel.
-const HANDLER_CHANNEL_CAPACITY: usize = 32;
 
 /// How long a unit is left alone after its link ends or fails to open, so a unit that
 /// advertises but refuses the link is not retried on every scan.
@@ -142,7 +136,7 @@ impl SystemBluetoothUnits {
             let listed = self.unserved.lock().contains_key(&address);
             if self.links.contains_key(&address)
                 || listed
-                || handler_running(&self.device_handles, address).await
+                || self.device_handles.serves_address(address)
             {
                 continue;
             }
@@ -152,20 +146,12 @@ impl SystemBluetoothUnits {
                 tokio::spawn(serve_unit(
                     address,
                     self.context.clone(),
-                    Arc::clone(&self.device_handles),
+                    self.device_handles.clone(),
                     Arc::clone(&self.unserved),
                 )),
             );
         }
     }
-}
-
-/// A unit's BLE address is its uuid made static random, so a handler whose uuid maps to
-/// that address serves the unit.
-async fn handler_running(handles: &DeviceHandles, address: DeviceAddress) -> bool {
-    handles.lock().await.iter().any(|(uuid, device)| {
-        odyssey_protocol::control::ble_address(*uuid) == address && !device.task.is_finished()
-    })
 }
 
 /// What a registered link needs to be watched until it ends.
@@ -235,87 +221,29 @@ async fn register(
             return Ok(Outcome::Listed);
         }
     };
-    let selection = TransportSelection::for_hello(&hello);
-    // Firmware that picks its own transport shares one set of streams between its links, so
-    // only the older firmware has leftovers from a previous session to clear.
     let update_only = !hello.protocol_compatibility().is_eq();
-    if !update_only && selection == TransportSelection::Manual {
+    if !update_only && keeps_streams_per_link(&hello) {
         vm_device
             .clear_all_streams()
             .await
             .context("Clearing the streams of a previous session failed")?;
     }
 
-    let uuid = hello.serial;
-    let name = device_name(&vm_device, address, context).await;
-
-    let gate = if update_only {
-        DeviceGate::UpdateRequired
-    } else {
-        schema_gate(uuid, &hello)
-    };
-    let streams = !update_only && gate != DeviceGate::SchemaMismatch;
-    let packet_control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
-    let netcore_version = FirmwareVersion::from(hello.netcore_version);
+    context.reported_name(&vm_device, address).await;
+    let name = context.remembered_name(address).await;
     let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
-    // No `Transport` value names the system adapter: the units' OTA and device-list
-    // handling for a Bluetooth-only unit keys on `UsbMux`.
-    let device = Device {
-        uuid,
-        transport: Transport::UsbMux,
-        control: packet_control,
-        dfu: DfuMode::None,
-        auto_transport: selection == TransportSelection::Automatic,
-        gate,
-        firmware_identity: firmware_identity(&hello).unwrap_or_default(),
-        firmware_version: hello.firmware_version.core(),
-        events_transport: EventsTransport::Bluetooth,
-        events_connected: streams,
-        product_id: hello.product_id,
-        name,
-        netcore_known: netcore_version.known().is_some(),
-        netcore_version,
-        bootloader_version: hello.bootloader_version.into(),
-        availability,
-    };
+    let mut device = radio_device(&hello, update_only, name, availability);
+    device.control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
+    device.events_connected = !update_only && device.gate != DeviceGate::SchemaMismatch;
 
-    let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
-    let mut running = handles.lock().await;
-    if running
-        .get(&uuid)
-        .is_some_and(|existing| !existing.task.is_finished())
-    {
+    // The link is both: control frames ride the packet link for units that carry them.
+    let connections = DeviceConnections {
+        control_device: device.control.then(|| vm_device.clone()),
+        events_device: Some(vm_device.clone()),
+    };
+    let Ok(commands) = handles.start(context, device, connections, None).await else {
         return Ok(Outcome::ServedElsewhere);
-    }
-    let task = DeviceHandler::spawn(DeviceHandlerInit {
-        connections: DeviceConnections {
-            // The link is both: control frames ride the packet link for units that carry them.
-            control_device: packet_control.then(|| vm_device.clone()),
-            events_device: Some(vm_device.clone()),
-        },
-        device: device.clone(),
-        control_rx,
-        context: context.clone(),
-        hub_device: None,
-        self_tx: commands.downgrade(),
-    });
-    running.insert(
-        uuid,
-        RunningDevice {
-            commands: commands.clone(),
-            task,
-        },
-    );
-    drop(running);
-    context.direct_usb_handler_uuids.lock().await.remove(&uuid);
-    context
-        .send_message(Message::Connect(
-            device,
-            DeviceChannels {
-                commands: Some(commands.clone()),
-            },
-        ))
-        .await;
+    };
     // No cable, so the net core and the bootloader can only be read over this link.
     if !update_only {
         spawn_packet_probes(&commands.downgrade(), &vm_device);
@@ -335,43 +263,58 @@ async fn list_unserved(
     unserved: &UnservedUnits,
 ) {
     warn!("System Bluetooth unit {address:02x?} is {kind:?}; listing it without control");
-    let remembered = context
-        .bond_names
-        .lock()
-        .await
-        .get(&address)
-        .cloned()
-        .unwrap_or_default();
-    let device = unserved_radio_device(address, Device::name_bytes(&remembered), kind);
-    unserved.lock().insert(address, device.clone());
-    context
-        .send_message(Message::Connect(device, DeviceChannels { commands: None }))
-        .await;
+    let name = context.remembered_name(address).await;
+    let device = unserved_radio_device(address, name, kind);
+    // Queued before a scan can find the unit here, so that its Disconnect can't come first.
+    let announcement = context.reserve_message().await;
+    let mut unserved = unserved.lock();
+    if let Some(announcement) = announcement {
+        let channels = DeviceChannels { commands: None };
+        announcement.send(Message::Connect(device.clone(), channels));
+    }
+    unserved.insert(address, device);
 }
 
-/// The name the unit reports, else the one remembered for its address.
-async fn device_name(
-    vm_device: &VmDevice,
-    address: DeviceAddress,
-    context: &DeviceTaskContext,
-) -> [u8; 33] {
-    if let Ok(Prop::Name(name)) = vm_device.read_prop(PropId::Name).await
-        && !name.is_empty()
-    {
-        let name = name.to_string();
-        context
-            .bond_names
-            .lock()
-            .await
-            .insert(address, name.clone());
-        return Device::name_bytes(&name);
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use futures::poll;
+    use tokio::sync::broadcast;
+
+    use super::*;
+    use crate::device_tasks::context::SavedSettings;
+
+    /// A scan takes a unit that left out of the units it finds here, and out of the device list.
+    #[tokio::test]
+    async fn a_scan_finds_a_listed_unit_only_after_it_was_announced() {
+        let address = [1; 6];
+        let (message_channel, mut messages) = mpsc::channel(1);
+        message_channel
+            .try_send(Message::DongleDisconnect("fills the channel".to_owned()))
+            .expect("the channel is empty");
+        let context = DeviceTaskContext::new(
+            message_channel,
+            broadcast::channel(1).0,
+            SavedSettings::default(),
+        );
+        let unserved = UnservedUnits::default();
+
+        let mut listing = pin!(list_unserved(
+            address,
+            Unserved::UpdateRequired,
+            &context,
+            &unserved
+        ));
+        assert!(poll!(listing.as_mut()).is_pending(), "the channel is full");
+        assert!(!unserved.lock().contains_key(&address));
+
+        messages.recv().await.expect("the message that filled it");
+        listing.await;
+        assert!(unserved.lock().contains_key(&address));
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(Message::Connect(unit, _)) if unit.uuid == address
+        ));
     }
-    let remembered = context
-        .bond_names
-        .lock()
-        .await
-        .get(&address)
-        .cloned()
-        .unwrap_or_default();
-    Device::name_bytes(&remembered)
 }

@@ -5,10 +5,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use defmt::{info, warn};
 use odyssey_protocol::List;
-use odyssey_protocol::accessory::{
-    Command as AccessoryCommand, Event as AccessoryEvent, Profile as AccessoryProfile,
-    Request as AccessoryRequest,
-};
+use odyssey_protocol::accessory::{Event as AccessoryEvent, Profile as AccessoryProfile};
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY, HELLO_KEY, OTA_KEY, WireKey, control_headers};
 use odyssey_protocol::v1::{
@@ -20,7 +17,7 @@ use trouble_host::prelude::BdAddr;
 
 use crate::ble::central::{self, ActiveConnections, DeviceQueues};
 use crate::ble::{Transfer, accessories, security};
-use crate::storage::{BondData, Settings};
+use crate::storage::{BondData, DeviceNameEntry, Settings};
 use crate::{control, pairing, usb};
 
 static NORMAL_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -70,31 +67,6 @@ fn update_only_accessory_event(event: &AccessoryEvent) -> bool {
     }
 }
 
-fn tracker_ota_request(transfer: &[u8]) -> bool {
-    let mut found = false;
-    for header in control_headers(transfer) {
-        match header {
-            Some((HELLO_KEY | OTA_KEY, id)) if id != 0 => found = true,
-            _ => return false,
-        }
-    }
-    found
-}
-
-fn update_only_accessory_request(request: &AccessoryRequest) -> bool {
-    matches!(
-        request.command,
-        AccessoryCommand::Capabilities()
-            | AccessoryCommand::Scan { .. }
-            | AccessoryCommand::Connect {
-                profile: AccessoryProfile::MarkerControlBoard,
-                enroll: false,
-                ..
-            }
-            | AccessoryCommand::Disconnect { .. }
-    )
-}
-
 /// Where a request arrived, and so where its response goes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Link {
@@ -125,6 +97,7 @@ impl Link {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
+    pub(crate) stack: crate::HostStack,
     pub(crate) settings: &'static Settings,
     pub(crate) active_connections: &'static ActiveConnections,
     pub(crate) device_queues: &'static DeviceQueues,
@@ -142,9 +115,6 @@ impl Host {
             let negotiated = NORMAL_GENERATION.load(Ordering::Relaxed) == generation;
             let update_only = OTA_GENERATION.load(Ordering::Relaxed) == generation;
             match item {
-                Item::Message(HostToDongle::Request { id: 0, .. }) => {
-                    warn!("Host request with id 0 ignored");
-                }
                 Item::Message(HostToDongle::Request { id, body }) => {
                     self.request(link, id, body, negotiated, update_only).await;
                 }
@@ -152,7 +122,7 @@ impl Host {
                     unit,
                     channel: Channel::Control,
                     bytes,
-                }) if negotiated || (update_only && tracker_ota_request(&bytes.0)) => {
+                }) if negotiated || (update_only && rpc::is_update_transfer(&bytes.0)) => {
                     self.relay(unit, Channel::Control, bytes).await;
                 }
                 Item::Message(HostToDongle::Relay { .. }) => {
@@ -178,36 +148,21 @@ impl Host {
         let key = body.key();
         if !matches!(&body, DongleRequest::Hello(_))
             && !negotiated
-            && !(update_only
-                && match &body {
-                    DongleRequest::SupportedEndpoints
-                    | DongleRequest::ListDevices
-                    | DongleRequest::SubscribeDevices
-                    | DongleRequest::UnsubscribeDevices
-                    | DongleRequest::MarkerOta(_) => true,
-                    DongleRequest::Accessory(request) => update_only_accessory_request(request),
-                    _ => false,
-                })
+            && !(update_only && body.allowed_for_update())
         {
             link.reply(id, key, Err(Error::Unsupported));
             return;
         }
         let result = match body {
             DongleRequest::SupportedEndpoints => {
-                let update_endpoints = [
-                    rpc::endpoint_key::<rpc::dongle_endpoints::SupportedEndpointsEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::HelloEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::ListDevicesEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::SubscribeDevicesEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::UnsubscribeDevicesEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::AccessoryEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::MarkerOtaEp>(),
-                ];
+                let endpoints = if update_only {
+                    rpc::DONGLE_UPDATE_ENDPOINT_KEYS
+                } else {
+                    rpc::DONGLE_ENDPOINT_KEYS
+                };
                 let mut supported = List::default();
-                for endpoint in rpc::DONGLE_ENDPOINT_KEYS {
-                    if !update_only || update_endpoints.contains(endpoint) {
-                        let _ = supported.0.push(*endpoint);
-                    }
+                for endpoint in endpoints {
+                    let _ = supported.0.push(*endpoint);
                 }
                 Ok(DongleResponse::SupportedEndpoints(supported))
             }
@@ -247,9 +202,9 @@ impl Host {
                 security::BOND_COMMANDS
                     .send(security::BondCommand::Clear)
                     .await;
-                crate::BONDS_CLEARED.wait().await;
-                crate::storage::commit_settings()
-                    .await
+                let cleared = crate::BONDS_CLEARED.wait().await;
+                cleared
+                    .and(crate::storage::commit_settings().await)
                     .map(|()| DongleResponse::Ok)
                     .map_err(|()| Error::Failed)
             }
@@ -312,16 +267,27 @@ impl Host {
         info!("AddBond {:02x}", bond.bd_addr);
         let before = self.settings.get_bond(BdAddr::new(bond.bd_addr)).await;
         // The central connects to the stored bond at once, so the host stack needs its key first.
-        register(bond).await;
-        if crate::store_tracker(self.settings, bond).await.is_err() {
+        self.register(bond);
+        if crate::store_tracker(self.stack, self.settings, bond)
+            .await
+            .is_err()
+        {
             match before {
-                Some(before) => register(before).await,
-                None => crate::forget_tracker(bond.bd_addr).await,
+                Some(before) => self.register(before),
+                None => crate::forget_tracker(self.stack, bond.bd_addr),
             }
             return Err(Error::Failed);
         }
         central::RESTART_CENTRAL.signal(());
         Ok(DongleResponse::Ok)
+    }
+
+    /// Gives the host stack the key of `bond`.
+    fn register(self, bond: BondData) {
+        let information = marker_link::bond_information(&bond);
+        if self.stack.add_bond_information(information).is_err() {
+            warn!("Failed to register the bond of {:02x}", bond.bd_addr);
+        }
     }
 
     async fn update_bond_name(self, update: UpdateBondName) -> Result<DongleResponse, Error> {
@@ -338,9 +304,11 @@ impl Host {
         {
             return Err(Error::InvalidArgument);
         }
+        let entry = DeviceNameEntry::new(update.unit, &update.name.0);
         self.settings
-            .set_tracker_name(update.unit, &update.name.0)
-            .await;
+            .set_tracker_name(Some(entry))
+            .await
+            .map_err(|()| Error::Failed)?;
         crate::storage::commit_settings()
             .await
             .map_err(|()| Error::Failed)?;
@@ -354,9 +322,7 @@ impl Host {
         address.reverse();
         match self.settings.remove_accessory_bond(address).await {
             Ok(true) => {
-                crate::HOST_MGMT_CH
-                    .send(crate::HostMgmtCmd::RemoveBond(address))
-                    .await;
+                let _ = marker_link::forget(self.stack, BdAddr::new(address));
                 Ok(DongleResponse::Ok)
             }
             Ok(false) => Err(Error::InvalidArgument),
@@ -365,7 +331,7 @@ impl Host {
     }
 
     async fn relay(self, unit: [u8; 6], channel: Channel, bytes: List<u8, MAX_RELAYED_TRANSFER>) {
-        let Some(queue) = self.device_queues.get_queue(&unit).await else {
+        let Some(queue) = self.device_queues.get(&unit).await else {
             warn!("Relay for {:02x} dropped: not connected", unit);
             return;
         };
@@ -413,44 +379,5 @@ pub(crate) async fn ep0_task(host: Host) -> ! {
             &command.bytes,
         )
         .await;
-    }
-}
-
-/// Gives the host stack the key of `bond`.
-async fn register(bond: BondData) {
-    crate::HOST_MGMT_CH
-        .send(crate::HostMgmtCmd::AddBond(bond))
-        .await;
-    if crate::HOST_MGMT_ADD_RESULT.wait().await.is_err() {
-        warn!("Failed to register the bond of {:02x}", bond.bd_addr);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use odyssey_protocol::v1::frame::Writer;
-    use odyssey_protocol::v1::{HostMsg, Request as TrackerRequest};
-
-    use super::*;
-
-    #[test]
-    fn update_only_relay_rejects_non_ota_tracker_commands() {
-        fn accepted(request: TrackerRequest) -> bool {
-            let mut bytes = [0; 256];
-            let len = {
-                let mut writer = Writer::new(&mut bytes, 256);
-                writer
-                    .push(&HostMsg::Request {
-                        id: 1,
-                        body: request,
-                    })
-                    .unwrap();
-                writer.finish().len()
-            };
-            tracker_ota_request(&bytes[..len])
-        }
-
-        assert!(accepted(TrackerRequest::Ota(List::default())));
-        assert!(!accepted(TrackerRequest::PowerOff));
     }
 }

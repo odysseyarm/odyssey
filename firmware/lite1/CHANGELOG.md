@@ -31,3 +31,10 @@ This file records user-visible changes in each release. The format follows [Keep
 - Saving the settings reports a failure when the sensor's settings couldn't be read. Before, it reported success and saved only the others.
 - Sensor registers that are changed while tracking always take effect, because the sensor is idle for the change.
 - Units with an ICM-42688-P motion sensor no longer lose a sample that arrives while the tracker reads the others.
+- The tracker answers that it is busy when it can't take another request yet. Before, it gave no answer, and the app waited in vain.
+- The tracker always restarts into an update that it has received. Before, it kept running the old firmware if it was too busy to confirm the update.
+- The tracker waits longer for its camera to start. Before, a camera that took more than 250 ms made the tracker restart, although it may take 300 ms.
+- USB diagnostics keep saying that the motion sensor failed to start. Before, they went on to `Starting services` and stayed there.
+- The light keeps blinking red while the tracker turns off. Before, it could go back to the battery level if Bluetooth connected or disconnected in that second.
+- If turning off fails, the tracker keeps working and you can press the button again. Before, it froze for up to a minute and then restarted.
+- When Bluetooth breaks off while the tracker is disconnecting, it answers again right away. Before, it could stay silent for six seconds, and the app asked for a USB cable.

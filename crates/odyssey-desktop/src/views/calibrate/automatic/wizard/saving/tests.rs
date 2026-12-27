@@ -1,10 +1,11 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::DisplayId;
 use nalgebra::{Matrix3, Point3, UnitQuaternion};
 use odyssey_autocalib::session::{corrections, load_calibration, save_calibration};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorKey};
+use odyssey_hub_server::lock_calibrations_blocking;
 
 use super::{undo_save, write_calibration};
 use crate::components::screen_picker::MonitorInfo;
@@ -45,23 +46,29 @@ async fn save_scenarios() {
     save_calibration(&dir, 0, &original).expect("initial calibration is valid");
     let writer = UiStateWriter::start();
 
-    let written = write_calibration(
+    let hub = tokio::task::spawn_blocking(lock_calibrations_blocking)
+        .await
+        .expect("the hub's lock is free");
+    let mut write = std::pin::pin!(write_calibration(
         calibration(2.0),
         0,
         Some((monitor(), DisplayKind::Flat)),
         writer.clone(),
-    )
-    .await
-    .expect("a valid calibration saves");
+    ));
+    tokio::time::timeout(Duration::from_millis(100), &mut write)
+        .await
+        .expect_err("it waits while the hub corrects a calibration");
+    drop(hub);
+    let written = write.await.expect("a valid calibration saves");
     assert_eq!(
         load_calibration(&dir, 0)
             .expect("saved calibration is readable")
             .homography,
         calibration(2.0).homography
     );
-    assert!(written.screens[0], "the saved screen is reported as taken");
     assert!(written.path.contains(&dir.display().to_string()));
     let state = config::ui_state_async().await.into_value();
+    assert_eq!(written.ui_state.as_ref(), Some(&state));
     assert_eq!(state.calibration_screens, [monitor().link(0)]);
     assert_eq!(state.display_kind(&monitor().key), Some(DisplayKind::Flat));
 
@@ -87,7 +94,7 @@ async fn save_scenarios() {
         "only a saved calibration adds to the history"
     );
     assert_eq!(kept[0].previous, original);
-    undo_save(written.replaced.expect("the original was kept"), writer)
+    let state = undo_save(written.replaced.expect("the original was kept"), writer)
         .await
         .expect("the original comes back");
     assert_eq!(
@@ -95,7 +102,8 @@ async fn save_scenarios() {
         original
     );
     assert_eq!(corrections(&dir, 0).expect("the history is readable"), []);
-    let state = config::ui_state_async().await.into_value();
+    assert_eq!(state, Some(config::ui_state_async().await.into_value()));
+    let state = state.expect("the display is forgotten");
     assert_eq!(state.calibration_screens, []);
     assert_eq!(state.display_kind(&monitor().key), None);
 }

@@ -15,19 +15,20 @@ impl DeviceHandler {
     /// which guarantees the firmware has processed it before the register access reaches it).
     /// The standby link's streams stop too: they are the same subscriptions on the unit.
     ///
-    /// Only the first access of a batch pauses. Callers then
-    /// [`arm_resume`](super::super::sensor_streams::StreamRestartTimers::arm_resume) so
-    /// the streams restart once no access has arrived for a short while, instead of
-    /// cycling around every individual access.
+    /// Only the first access of a batch stops them. `run` starts them again once no access has
+    /// arrived for a short while, instead of cycling around every individual access.
     pub(super) async fn pause_sensor_streams(&mut self, links: &[VmDevice], operation: &str) {
         let standby_running = self
             .standby
             .as_ref()
             .is_some_and(|link| link.sensors.is_running());
-        if !self.sensors.is_running() && !standby_running {
+        let running = self.sensors.is_running() || standby_running;
+        if running || self.stream_timers.is_paused() {
+            self.stream_timers.pause();
+        }
+        if !running {
             return;
         }
-        self.stream_timers.paused = true;
         self.sensors.stop();
         if let Some(link) = &mut self.standby {
             link.sensors.stop();
@@ -48,8 +49,7 @@ impl DeviceHandler {
     /// The debounce after a batch of register accesses expired: the firmware's PAG mutex
     /// is free again, so restart the streams.
     pub(super) async fn on_streams_resume_due(&mut self) {
-        self.stream_timers.resume_armed = false;
-        self.stream_timers.paused = false;
+        self.stream_timers.end_pause();
         info!(
             "Register access batch done, restarting sensor streams for {:02x?}",
             self.device.uuid

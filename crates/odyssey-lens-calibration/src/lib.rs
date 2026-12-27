@@ -49,6 +49,14 @@ pub struct Observation {
     pub image: Vec<[f64; 2]>,
 }
 
+/// The target as both cameras of a PAJ7025 tracker saw it, while neither the target nor the tracker
+/// moved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StereoView {
+    pub wide: Observation,
+    pub near: Observation,
+}
+
 /// Finds the target in a grayscale picture. `None` if it is not there or not complete.
 ///
 /// # Errors
@@ -84,19 +92,18 @@ pub fn solve_mono(
 
 /// Finds how the near-field PAJ7025 of a tracker sits relative to its wide-field one.
 ///
-/// Each pair holds a wide-field and a near-field view, taken while neither the target nor the
-/// tracker moved. Both lenses stay as they are.
+/// Both lenses stay as they are.
 ///
 /// # Errors
 ///
-/// Returns an error if the calibrations are of other sensors, if fewer than three pairs are given
+/// Returns an error if the calibrations are of other sensors, if fewer than three views are given
 /// or if they contradict each other.
 pub fn solve_stereo(
-    pairs: &[(Observation, Observation)],
+    views: &[StereoView],
     target: &Target,
     wide: &MonoCalibration,
     near: &MonoCalibration,
     cancel: &AtomicBool,
 ) -> Result<StereoCalibration, CalibrationError> {
-    fit::stereo(pairs, target, wide, near, cancel)
+    fit::stereo(views, target, wide, near, cancel)
 }

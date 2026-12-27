@@ -7748,6 +7748,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "known-folders"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a1886916523694cd6ea3d175f03a1e5010699a2a4cc13696d83d7bea1d80638"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "konst"
 version = "0.2.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9438,6 +9447,7 @@ name = "odyssey-autocalib"
 version = "0.0.0"
 dependencies = [
  "image",
+ "json5",
  "libloading 0.8.9",
  "nalgebra 0.35.0",
  "odyssey-common",
@@ -9580,12 +9590,8 @@ name = "odyssey-hub"
 version = "0.0.0"
 dependencies = [
  "eros",
- "futures",
- "futures-concurrency",
  "odyssey-hub-client",
  "odyssey-hub-server",
- "odyssey-hub-server-interface",
- "serde",
  "tokio",
  "tokio-util",
  "tracing",
@@ -9642,7 +9648,6 @@ dependencies = [
  "better-ota",
  "bluez-async",
  "btleplug",
- "cam-geom",
  "crc32fast",
  "dbus",
  "dbus-tokio",
@@ -9657,6 +9662,7 @@ dependencies = [
  "hex",
  "interprocess",
  "json5",
+ "known-folders",
  "memory-spec",
  "minicbor-serde",
  "nalgebra 0.35.0",
@@ -9682,7 +9688,6 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha2 0.10.9",
- "socket2 0.5.10",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -9693,7 +9698,6 @@ dependencies = [
  "uuid",
  "windows 0.61.3",
  "winreg 0.52.0",
- "winres",
  "zip",
 ]
 
@@ -9827,7 +9831,6 @@ dependencies = [
  "heapless 0.9.4",
  "libc",
  "nalgebra 0.35.0",
- "num-traits",
  "nusb",
  "odyssey-common",
  "odyssey-protocol",
@@ -9835,7 +9838,6 @@ dependencies = [
  "parking_lot",
  "rand 0.8.8",
  "serde",
- "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -9895,6 +9897,7 @@ dependencies = [
  "nusb",
  "odyssey-common",
  "odyssey-cv",
+ "odyssey-hub-common",
  "odyssey-lens-calibration",
  "odyssey-playback",
  "odyssey-protocol",
@@ -15837,15 +15840,6 @@ checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "winres"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b68db261ef59e9e52806f688020631e987592bd83619edccda9c47d42cde4f6c"
-dependencies = [
- "toml 0.5.11",
 ]
 
 [[package]]

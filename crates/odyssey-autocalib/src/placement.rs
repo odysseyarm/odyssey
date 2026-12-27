@@ -254,6 +254,14 @@ mod tests {
     }
 
     #[test]
+    fn the_guides_of_manual_calibration_are_the_usual_marker_places() {
+        let ticks = pts(crate::manual::TICKS);
+        let ordered = tracker_order(&ticks).unwrap().order.map(|n| ticks[n]);
+        assert_eq!(ordered, pts(odyssey_common::EDGE_MARKERS));
+        assert_eq!(ordered, pts(EDGE));
+    }
+
+    #[test]
     fn a_marker_on_the_row_is_never_the_third_seed_point() {
         // Three on the top edge, one at each side lower down, one at the bottom middle.
         let p = pts([

@@ -25,9 +25,9 @@ pub const MAX_DEVICES: usize = 1;
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(eq, eq_int))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
-    /// Requests, responses and events.
+    /// Requests, responses, events and images.
     Control,
-    /// Streamed reports and image data.
+    /// Streamed reports.
     Data,
 }
 

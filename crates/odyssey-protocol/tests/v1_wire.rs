@@ -6,20 +6,24 @@
 #![cfg(feature = "serde")]
 
 use fixed::types::{I5F11, I12F4};
+use odyssey_protocol::marker_control::Mode;
 use odyssey_protocol::v1::frame::{
     Batch as _, Item, Malformed, Reader, WriteError, Writer, pack_queued,
 };
 use odyssey_protocol::v1::rpc::{
-    DONGLE_HELLO_KEY, ERROR_KEY, HELLO_KEY, OTA_KEY, control_headers, marker_host_hello,
-    single_reply, tracker_endpoints,
+    DONGLE_HELLO_KEY, DONGLE_UPDATE_ENDPOINT_KEYS, ERROR_KEY, HELLO_KEY, OTA_KEY, control_headers,
+    dongle_endpoints, endpoint_key, is_update_transfer, marker_host_hello, single_reply,
+    tracker_endpoints, tracker_requests,
 };
 use odyssey_protocol::v1::{
-    BLE_SDU, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleRequest, DongleToHost,
+    BLE_SDU, BondRecord, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleRequest, DongleToHost,
     HELLO_EXTENSIONS_LEN, Hello, HostHello, HostMsg, HostToDongle, MAX_HELLO_TRANSFER,
-    MAX_OTA_DATA, MAX_RELAYED_TRANSFER, PropId, Request, Response, UnitMsg,
+    MAX_OTA_DATA, MAX_RELAYED_TRANSFER, MarkerOtaExchange, PairingStart, PropId, Request, Response,
+    UnitMsg, UpdateBondName,
 };
 use odyssey_protocol::{
-    BatteryReport, FirmwareVersion, ImpactReport, ImuBatch, ImuSample, List, MarkersReport,
+    BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatch, ImuSample, List,
+    MarkersReport, accessory,
 };
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
@@ -147,7 +151,7 @@ fn request_carries_the_key_of_its_command_and_its_sequence() {
 #[test]
 fn response_echoes_the_request_key_and_id() {
     let prop = Response::Prop(odyssey_protocol::v1::Prop::Name(
-        odyssey_protocol::DeviceName::from_str_lossy("ody"),
+        DeviceName::from_str_lossy("ody"),
     ));
     let key = Request::ReadProp(PropId::Name).key();
     let response = UnitMsg::Response {
@@ -177,7 +181,7 @@ fn response_echoes_the_request_key_and_id() {
     else {
         panic!("{items:?}");
     };
-    assert_eq!(*name, odyssey_protocol::DeviceName::from_str_lossy("ody"));
+    assert_eq!(*name, DeviceName::from_str_lossy("ody"));
 }
 
 #[test]
@@ -209,7 +213,7 @@ fn stream_report_encodings_are_pinned() {
 #[test]
 fn an_unknown_tag_is_skipped_and_the_next_message_reads() {
     let transfer = [
-        0x03, 0x7f, 0xaa, 0xbb, // tag 127 is past the 7 report tags
+        0x03, 0x7f, 0xaa, 0xbb, // tag 127 is past the report tags
         0x04, 0xc8, 0x01, 0x01, 0x02, // tag 200 as a two-byte varint, with a payload
         0x03, 0x04, 0xac, 0x02, // ImpactReport { timestamp: 300 }
     ];
@@ -261,7 +265,7 @@ fn broken_lengths_stop_the_reader() {
 
 #[test]
 fn a_bad_payload_of_a_known_request_is_refused_under_its_id() {
-    let set_name = Request::SetName(odyssey_protocol::DeviceName::from_str_lossy("o")).key();
+    let set_name = Request::SetName(DeviceName::from_str_lossy("o")).key();
     let mut transfer = rpc_request(set_name, 5, &[0x01, 0xff]);
     transfer.extend(rpc_request(
         Request::ReadProp(PropId::Name).key(),
@@ -479,8 +483,7 @@ fn documented_examples_match_the_encoder() {
         transfer(&read_prop_request()),
         [0x08, 0x90, 0xfc, 0x96, 0x67, 0x90, 0x2c, 0x01, 0x02]
     );
-    let name =
-        odyssey_protocol::v1::Prop::Name(odyssey_protocol::DeviceName::from_str_lossy("ody"));
+    let name = odyssey_protocol::v1::Prop::Name(DeviceName::from_str_lossy("ody"));
     #[rustfmt::skip]
     assert_eq!(
         transfer(&UnitMsg::Response {
@@ -863,6 +866,147 @@ fn headers_read_without_their_payloads_and_one_endpoint_reads_alone() {
     );
     let other_endpoint = reply(OTA_KEY, Ok(Response::Hello(hello())));
     assert_eq!(single_reply::<Hello>(&other_endpoint, 1), None);
+}
+
+/// Released dongles refuse everything else to a host of another protocol version, and released
+/// hosts send nothing else.
+#[test]
+fn an_out_of_date_dongle_keeps_discovery_and_marker_board_updates() {
+    use dongle_endpoints as ep;
+    assert_eq!(
+        DONGLE_UPDATE_ENDPOINT_KEYS,
+        [
+            endpoint_key::<ep::SupportedEndpointsEp>(),
+            endpoint_key::<ep::HelloEp>(),
+            endpoint_key::<ep::ListDevicesEp>(),
+            endpoint_key::<ep::SubscribeDevicesEp>(),
+            endpoint_key::<ep::UnsubscribeDevicesEp>(),
+            endpoint_key::<ep::AccessoryEp>(),
+            endpoint_key::<ep::MarkerOtaEp>(),
+        ]
+    );
+
+    let accessory = |command| DongleRequest::Accessory(accessory::Request { id: 1, command });
+    let connect = |profile, enroll| {
+        accessory(accessory::Command::Connect {
+            address: [7; 6],
+            profile,
+            enroll,
+        })
+    };
+    let bond = BondRecord {
+        addr: [7; 6],
+        ltk: [0; 16],
+        security_level: 2,
+        bonded: true,
+        irk: None,
+    };
+    let name = UpdateBondName {
+        unit: [7; 6],
+        name: DeviceName::default(),
+    };
+    let marker_ota = MarkerOtaExchange {
+        address: [7; 6],
+        frame: List::default(),
+    };
+    for (allowed, request) in [
+        (true, DongleRequest::SupportedEndpoints),
+        (true, DongleRequest::Hello(HostHello::CURRENT)),
+        (true, DongleRequest::ListDevices),
+        (true, DongleRequest::SubscribeDevices),
+        (true, DongleRequest::UnsubscribeDevices),
+        (true, DongleRequest::MarkerOta(marker_ota)),
+        (true, accessory(accessory::Command::Capabilities())),
+        (true, accessory(accessory::Command::Scan { enabled: true })),
+        (true, connect(accessory::Profile::MarkerControlBoard, false)),
+        (
+            true,
+            accessory(accessory::Command::Disconnect { address: [7; 6] }),
+        ),
+        (false, connect(accessory::Profile::MarkerControlBoard, true)),
+        (false, connect(accessory::Profile::DryFireMag, false)),
+        (false, connect(accessory::Profile::MantisX, false)),
+        (
+            false,
+            accessory(accessory::Command::MarkerDemand {
+                address: [7; 6],
+                active: true,
+            }),
+        ),
+        (
+            false,
+            accessory(accessory::Command::MarkerMode {
+                address: [7; 6],
+                mode: Mode::Auto,
+            }),
+        ),
+        (false, DongleRequest::ListBonds),
+        (false, DongleRequest::ClearBonds),
+        (false, DongleRequest::AddBond(bond)),
+        (false, DongleRequest::UpdateBondName(name)),
+        (
+            false,
+            DongleRequest::StartPairing(PairingStart { timeout_ms: 1 }),
+        ),
+        (false, DongleRequest::CancelPairing),
+        (false, DongleRequest::ListAccessoryBonds),
+        (false, DongleRequest::RemoveAccessoryBond([7; 6])),
+    ] {
+        assert_eq!(request.allowed_for_update(), allowed, "{request:?}");
+    }
+}
+
+#[test]
+fn only_hello_and_ota_reach_a_tracker_through_an_out_of_date_dongle() {
+    let transfer = |requests: &[Request]| {
+        let mut buffer = [0; 256];
+        let mut writer = Writer::new(&mut buffer, 256);
+        for body in requests {
+            let body = body.clone();
+            writer
+                .push(&HostMsg::Request { id: 1, body })
+                .expect("fits");
+        }
+        writer.finish().to_vec()
+    };
+    let hello = Request::Hello(HostHello::CURRENT);
+    let ota = Request::Ota(List::default());
+    assert!(is_update_transfer(&transfer(std::slice::from_ref(&hello))));
+    assert!(is_update_transfer(&transfer(&[hello, ota.clone()])));
+    for refused in [
+        transfer(&[]),
+        transfer(&[Request::PowerOff]),
+        transfer(&[ota.clone(), Request::PowerOff]),
+        transfer(&[Request::NrfDfu(List::default())]),
+        rpc_request(OTA_KEY, 0, &[0]),
+        [transfer(&[ota]), vec![1, 0]].concat(),
+    ] {
+        assert!(!is_update_transfer(&refused), "{refused:02x?}");
+    }
+}
+
+#[test]
+fn a_tracker_gets_the_id_of_a_request_it_cannot_read_and_nothing_without_an_id() {
+    let mut transfer = rpc_request(Request::Reboot.key(), 0, &[]);
+    transfer.extend([1, 0]);
+    transfer.extend(rpc_request([0xff; 4], 7, &[1, 2, 3]));
+    transfer.extend(rpc_request(Request::PowerOff.key(), 8, &[9]));
+    transfer.extend(rpc_request(Request::Reboot.key(), 9, &[]));
+    let requests: Vec<_> = tracker_requests(&transfer).collect();
+    assert!(
+        matches!(
+            requests.as_slice(),
+            [
+                Err(7),
+                Err(8),
+                Ok(HostMsg::Request {
+                    id: 9,
+                    body: Request::Reboot
+                })
+            ]
+        ),
+        "{requests:?}"
+    );
 }
 
 #[test]

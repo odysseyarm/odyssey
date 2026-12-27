@@ -11,7 +11,7 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEventKind, Event};
 use odyssey_hub_server::sim::Control;
 use odyssey_sim::Snapshot;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use tokio::sync::watch;
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
@@ -51,11 +51,17 @@ pub(crate) struct HubView {
     pub(crate) devices: Vec<HubDevice>,
     /// Present when the hub runs the simulator and its control socket answers.
     pub(crate) sim: Option<Snapshot>,
-    /// The first calibrated screen, which stands for a staged display that isn't the hub's.
-    pub(crate) screen: Option<HubScreen>,
-    /// Every calibrated screen by its id.
-    #[serde(skip)]
+    /// Every calibrated screen by its id. The page gets the first one, which stands for a staged
+    /// display that isn't the hub's.
+    #[serde(rename = "screen", serialize_with = "first_screen")]
     pub(crate) screens: BTreeMap<u32, HubScreen>,
+}
+
+fn first_screen<S: Serializer>(
+    screens: &BTreeMap<u32, HubScreen>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    screens.values().next().serialize(serializer)
 }
 
 impl HubView {
@@ -225,7 +231,6 @@ async fn refresh_screens(client: &Client, view: &watch::Sender<HubView>) {
     }
     view.send_if_modified(|state| {
         let changed = state.screens != screens;
-        state.screen = screens.values().next().copied();
         state.screens = screens;
         changed
     });

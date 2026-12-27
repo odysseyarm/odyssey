@@ -14,13 +14,13 @@ use embedded_hal_bus::spi::DeviceError;
 use paj7025::Paj7025Error;
 
 use crate::Paj;
-use crate::control::{Control, requests};
+use crate::control::Control;
 use crate::object_mode::{RequestReader, TransferWriter};
 use crate::odyssey_protocol::Port;
 use crate::odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
-use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, WireKey};
+use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, WireKey, tracker_requests};
 use crate::odyssey_protocol::v1::{Error, HostMsg, Request, Response, UnitMsg};
 use crate::platform::{L2capChannels, L2capReceiver, L2capSender, Link, Platform};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
@@ -169,7 +169,7 @@ pub async fn run<'r, P: Platform>(
             match reader.wait_for_transfer().await {
                 Ok(transfer) => {
                     let generation = usb::generation();
-                    for request in requests(transfer) {
+                    for request in tracker_requests(transfer) {
                         inbox
                             .send(match request {
                                 Ok(message) => Inbound::Request(message, Link::Usb { generation }),
@@ -211,9 +211,9 @@ pub async fn run<'r, P: Platform>(
             status(&mut writer, start.generation, ImageStatusCode::Started, usb).await;
             // Static DMA storage outlives every cancellation. SPIS is dropped
             // (disabled) before recovery can accept further host requests.
-            let raw = crate::utils::static_byte_buffer!(98 * 101);
+            let raw = donger_common::static_byte_buffer!(98 * 101);
             let mut frame_id = 0u32;
-            let period = Duration::from_millis(1000 / u64::from(start.config.fps));
+            let period = Duration::from_millis(start.config.period_ms());
             'capture: loop {
                 let frame_start = Instant::now();
                 let len = {
@@ -486,9 +486,7 @@ async fn serve<P: Platform>(
         }
     }
     if reset {
-        Timer::after_millis(100).await;
-        P::settings_wait_settled(Duration::from_millis(500)).await;
-        cortex_m::peripheral::SCB::sys_reset();
+        crate::settings::store_and_reset::<P>(Duration::from_millis(100)).await;
     }
     stop
 }

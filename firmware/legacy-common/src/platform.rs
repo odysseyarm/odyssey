@@ -1,7 +1,10 @@
 //! Traits each board crate (legacy-vm, legacy-atslite) implements so the core
 //! logic here stays board-independent.
-use crate::odyssey_protocol::FirmwareVersion;
+pub use donger_common::links::Link;
+
 use crate::odyssey_protocol::v1::{Capabilities, HostMsg, Request, UnitMsg};
+use crate::odyssey_protocol::{FirmwareVersion, ProductId};
+use crate::settings::SettingsStore;
 
 /// One IMU sample.
 #[derive(Debug)]
@@ -12,8 +15,7 @@ pub struct ImuData {
 }
 
 pub trait Imu {
-    type Error: core::fmt::Debug;
-    type Interrupt;
+    type Error: defmt::Format;
 
     /// Reads accel, gyro and a timestamp. The timestamp is in microseconds and
     /// may wrap, so compare it with wrapping arithmetic.
@@ -59,21 +61,6 @@ pub trait L2capSender {
     fn try_send(&self, msg: UnitMsg) -> Result<(), ()>;
 }
 
-/// The link a request arrived on, and so where its answers go.
-#[derive(Clone, Copy, Debug)]
-pub enum Link {
-    /// USB bulk, in the connection numbered by `usb::generation`.
-    Usb {
-        /// Connection the request arrived in; an answer for an older one is dropped.
-        generation: u32,
-    },
-    /// BLE L2CAP, in the session numbered by `L2capChannels::session_generation`.
-    Ble {
-        /// Session the request arrived in.
-        session: u32,
-    },
-}
-
 pub trait Platform {
     type Imu: Imu;
     type ImuInterrupt: ImuInterrupt;
@@ -81,6 +68,9 @@ pub trait Platform {
     type Timer: embassy_nrf::timer::Instance;
 
     const NAME: &'static str;
+
+    /// Tells hosts which tracker this is, in the USB descriptors and in answers.
+    const PRODUCT: ProductId;
 
     /// OTA service supplied by this board's library, absent on USB-only boards.
     const OTA: Option<ota_channel::OtaHandle>;
@@ -100,17 +90,17 @@ pub trait Platform {
     /// Returns the device ID of this board.
     fn device_id() -> [u8; 8];
 
-    /// Waits for this board's settings worker before resetting flash hardware.
-    fn settings_wait_settled(timeout: embassy_time::Duration) -> impl Future<Output = ()>;
+    /// Returns the store whose worker writes this board's settings.
+    fn settings_store() -> &'static SettingsStore;
 
     /// Features this board implements, reported in `Hello`.
     const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
         .union(Capabilities::BOOTLOADER_VERSION)
         .union(Capabilities::FIRMWARE_IDENTITY);
 
-    /// Hands a control request this crate does not serve (bonds, pairing) to the board's control
-    /// task, which answers `request_id` on `link` itself. Returns `false` when the board has
-    /// none, and the host is answered `Unsupported`.
+    /// Hands a request about bonds or pairing to the board's control task, which answers
+    /// `request_id` on `link` itself. Returns `false` when its queue is full, and the host is
+    /// answered `Busy`. Only called with [`Capabilities::BOND_MANAGEMENT`].
     fn forward_control(_request_id: u16, _request: Request, _link: Link) -> bool {
         false
     }

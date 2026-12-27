@@ -100,6 +100,21 @@ fn status_and_action(status: Div, action: Button) -> Div {
         .child(action)
 }
 
+const IF_AIM_IS_OFF: &str = "If your aim is off, calibrate this display.";
+
+/// The chosen display and the calibration of screen `id` have different shapes.
+fn shape_warning(id: u8, advice: &str, p: &Palette) -> Div {
+    div().text_sm().text_color(p.warning_ink).child(format!(
+        "{} was calibrated on a picture with a different shape from this display. {advice}",
+        screen_label(id)
+    ))
+}
+
+/// Names a tracker that the hub doesn't list, so its name isn't known.
+fn label_of_absent(uuid: [u8; 6]) -> String {
+    format!("Tracker ({})", format_address(uuid))
+}
+
 impl HomeView {
     pub(super) fn screen_actions(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let column = |card: Div| card.flex_basis(px(380.0)).flex_grow(1.0).min_w_0();
@@ -364,15 +379,12 @@ impl HomeView {
             if !workspace.shape_differs(id, &selected.key) {
                 continue;
             }
-            let screen = screen_label(id);
             let advice = if reshaped {
-                "If your aim is off, calibrate this display."
+                IF_AIM_IS_OFF
             } else {
                 "It may be a different display."
             };
-            block = block.child(div().text_sm().text_color(p.warning_ink).child(format!(
-                "{screen} was calibrated on a picture with a different shape from this display. {advice}"
-            )));
+            block = block.child(shape_warning(id, advice, p));
         }
         let display = selected.id;
         let mut answers = div().flex().flex_wrap().items_center().gap_3();
@@ -468,10 +480,7 @@ impl HomeView {
             );
         }
         if let Some(id) = misshapen {
-            block = block.child(div().text_sm().text_color(p.warning_ink).child(format!(
-                "{} was calibrated on a picture with a different shape from this display. If your aim is off, calibrate this display.",
-                screen_label(id)
-            )));
+            block = block.child(shape_warning(id, IF_AIM_IS_OFF, p));
         }
         if others.is_empty() {
             return Some(block);
@@ -644,7 +653,7 @@ impl HomeView {
         let custom_exposure = groups
             .exposure_override(uuid)
             .and_then(|mode| override_badge(p, mode));
-        let label = label.unwrap_or_else(|| format!("Tracker ({})", format_address(uuid)));
+        let label = label.unwrap_or_else(|| label_of_absent(uuid));
         let state = match device {
             Some(device) if tracker_status != TrackerStatus::Unknown => format!(
                 "{} · {}",
@@ -782,7 +791,7 @@ impl HomeView {
                 .iter()
                 .find(|device| device.uuid == uuid)
                 .map_or_else(
-                    || format!("Tracker ({})", format_address(uuid)),
+                    || label_of_absent(uuid),
                     |device| crate::views::device_label_in(device, &hub.devices),
                 );
             card = card.child(ui::alert(

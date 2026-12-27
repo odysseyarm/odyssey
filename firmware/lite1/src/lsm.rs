@@ -138,21 +138,23 @@ impl Lsm6dsv320xSensor {
             (CTRL8, 0x03, 0x03),
             (IF_CFG, 0, 0x10),
             (FUNCTIONS_ENABLE, 0, 0x40),
-            // The FIFO takes both sensors and a timestamp for every sample, and INT1 stays
-            // active while it holds a whole one.
-            (FIFO_CTRL1, 0xff, WORDS_PER_SAMPLE as u8),
-            (FIFO_CTRL3, 0xff, 0x99),
-            (INT1_CTRL, 0xff, 0x08),
-            // High-accuracy mode offers 1000 Hz, within 1%. The other modes offer 960 Hz.
-            (HAODR_CFG, 0xff, 0x01),
-            (CTRL1_XL, 0xff, 0x19),
-            (CTRL2_G, 0xff, 0x19),
         ] {
             let mut value = [0];
-            if clear != 0xff {
-                read_regs(&mut spi, register, &mut value)?;
-            }
+            read_regs(&mut spi, register, &mut value)?;
             write_reg(&mut spi, register, (value[0] & !clear) | set)?;
+        }
+        for (register, value) in [
+            // The FIFO takes both sensors and a timestamp for every sample, and INT1 stays
+            // active while it holds a whole one.
+            (FIFO_CTRL1, WORDS_PER_SAMPLE as u8),
+            (FIFO_CTRL3, 0x99),
+            (INT1_CTRL, 0x08),
+            // High-accuracy mode offers 1000 Hz, within 1%. The other modes offer 960 Hz.
+            (HAODR_CFG, 0x01),
+            (CTRL1_XL, 0x19),
+            (CTRL2_G, 0x19),
+        ] {
+            write_reg(&mut spi, register, value)?;
         }
         // The chip cannot hold back unsettled samples in high-accuracy mode. So the FIFO starts
         // once they have passed.

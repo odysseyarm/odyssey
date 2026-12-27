@@ -1,8 +1,6 @@
 //! Zero operations for the selected tracker: taking the sample from the moment of the shot,
 //! sending the command, and waiting for the hub to report the result.
 
-use std::time::Duration;
-
 use futures::StreamExt as _;
 use gpui::{Context, Entity, Task};
 use odyssey_hub_client::client::Client;
@@ -13,10 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::device_state::{Failure, Operation};
 use super::history::closest_sample;
-use super::{ZERO_TARGET, ZeroView};
+use super::{ANSWER_TIMEOUT, ZERO_TARGET, ZeroView};
 use crate::hub::Hub;
-
-const ZERO_RESULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) async fn run_operation(
     client: Client,
@@ -28,7 +24,7 @@ pub(super) async fn run_operation(
     disconnected: CancellationToken,
 ) -> Result<(), Failure> {
     let mut dispatched = false;
-    let result = tokio::time::timeout(ZERO_RESULT_TIMEOUT, async {
+    let result = tokio::time::timeout(ANSWER_TIMEOUT, async {
         let mut events = client.subscribe_events().await.map_err(|error| error.to_string())?;
         let tracker = client.device(device.clone());
         // RPC success only means queued. Subscribe first so a fast result cannot be lost.
@@ -65,9 +61,15 @@ pub(super) async fn run_operation(
             message: refused(operation, unsaved).to_owned(),
             unknown: false,
         }),
-        Ok(Err(message)) => Err(Failure { message, unknown: dispatched }),
+        Ok(Err(message)) => Err(Failure {
+            message,
+            unknown: dispatched,
+        }),
         Err(_) => Err(Failure {
-            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.".to_owned(),
+            message: format!(
+                "The tracker didn't answer within {} seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.",
+                ANSWER_TIMEOUT.as_secs()
+            ),
             unknown: dispatched,
         }),
     }
@@ -142,7 +144,7 @@ impl ZeroView {
             && let Some(controls) = self.controls.get(&device.uuid).cloned()
         {
             controls.update(cx, |controls, cx| {
-                controls.state.arm(controls.ready && !controls.pending);
+                controls.state.arm(controls.ready);
                 cx.notify();
             });
         }

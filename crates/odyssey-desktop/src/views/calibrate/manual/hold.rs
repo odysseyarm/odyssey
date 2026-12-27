@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use nalgebra::Point2;
 use odyssey_autocalib::manual::Sample;
 
-use super::Aim;
+use super::{Aim, Tilt};
 
 pub(super) const MAX_GAP: Duration = Duration::from_millis(150);
 const HOLD_TIME: Duration = Duration::from_millis(850);
@@ -60,23 +60,20 @@ impl Steady {
 
 /// What to tell the player when `tilt` (degrees, right positive) is not the `asked` tilt, or
 /// `None` when it is close enough for the fit.
-fn tilt_status(asked: i8, tilt: f64) -> Option<&'static str> {
-    match asked.signum() {
-        0 => (tilt.abs() > LEVEL_TOLERANCE_DEG).then_some("Keep the tracker level"),
-        side => {
-            let toward = tilt * f64::from(side);
-            if toward > TILTED_MAX_DEG {
-                Some("Tilt a little less")
-            } else if toward < TILTED_MIN_DEG {
-                Some(if side < 0 {
-                    "Tilt the tracker left"
-                } else {
-                    "Tilt the tracker right"
-                })
-            } else {
-                None
-            }
+fn tilt_status(asked: Tilt, tilt: f64) -> Option<&'static str> {
+    let (toward, more) = match asked {
+        Tilt::Level => {
+            return (tilt.abs() > LEVEL_TOLERANCE_DEG).then_some("Keep the tracker level");
         }
+        Tilt::Left => (-tilt, "Tilt the tracker left"),
+        Tilt::Right => (tilt, "Tilt the tracker right"),
+    };
+    if toward > TILTED_MAX_DEG {
+        Some("Tilt a little less")
+    } else if toward < TILTED_MIN_DEG {
+        Some(more)
+    } else {
+        None
     }
 }
 

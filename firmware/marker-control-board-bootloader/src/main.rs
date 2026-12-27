@@ -13,8 +13,6 @@
 
 #[path = "../../marker-control-board/src/hardware.rs"]
 mod hardware;
-#[path = "../../marker-control-board/src/valid_vectors.rs"]
-mod valid_vectors;
 
 use core::cell::RefCell;
 
@@ -85,7 +83,7 @@ fn main() -> ! {
     // SAFETY: second vector lies four bytes after the aligned active start.
     let reset = unsafe { ((ACTIVE_START + 4) as *const u32).read_volatile() };
     let vectors_valid =
-        valid_vectors::valid_vectors(sp, reset, ACTIVE_START..ACTIVE_END, RAM_START..RAM_END);
+        firmware_image::valid_vectors(sp, reset, ACTIVE_START..ACTIVE_END, RAM_START..RAM_END);
     if hardware_ready
         && !physical_dfu
         && matches!(prepared, Ok(state) if state != State::DfuDetach)

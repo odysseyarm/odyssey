@@ -1,41 +1,16 @@
 //! The requests every state of a legacy board answers the same way, in object mode and in image
 //! mode, on USB bulk and on BLE.
 
+use donger_common::links;
 use odyssey_protocol::control::device::TransportMode;
-use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::{
-    BLE_SDU, Capabilities, Channel, ConfigId, ConfigValue, DeviceKind, Error, Hello, HostMsg, Prop,
-    PropId, Request, Response, TransportMode as WireTransportMode, UNIT_USB_RX, rpc,
+    BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, Prop, PropId, Request,
+    Response, TransportMode as WireTransportMode, UNIT_USB_RX, rpc,
 };
 use odyssey_protocol::{FirmwareVersion, List};
 
 use crate::platform::Link;
 use crate::settings::Settings;
-
-/// The requests of one received transfer. A request whose body does not decode is `Err` with its
-/// id, for the caller to answer `Error::Unsupported`. Request id 0 and anything else unreadable
-/// is dropped.
-pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
-    Reader::<HostMsg>::new(Channel::Control, transfer).filter_map(|item| match item {
-        Item::Message(HostMsg::Request { id: 0, .. }) => {
-            defmt::warn!("Dropping a request with id 0");
-            None
-        }
-        Item::Message(message) => Some(Ok(message)),
-        Item::Undecodable(id) => Some(Err(id)),
-        Item::Unknown(tag) => {
-            defmt::warn!("Dropping unknown host message tag {=u16}", tag);
-            None
-        }
-        Item::Malformed(why) => {
-            defmt::warn!(
-                "Dropping malformed host message: {}",
-                defmt::Debug2Format(&why)
-            );
-            None
-        }
-    })
-}
 
 /// What a board needs to answer requests that touch no sensor: identity, settings and the
 /// platform hooks.
@@ -56,8 +31,6 @@ pub struct Control {
     pub(crate) forward: fn(u16, Request, Link) -> bool,
     pub(crate) set_pending_ship_flag: fn() -> bool,
     pub(crate) ota: Option<ota_channel::OtaHandle>,
-    pub(crate) usb_negotiated: Option<(u32, bool)>,
-    pub(crate) ble_negotiated: Option<(u32, bool)>,
 }
 
 /// How a request was answered.
@@ -87,8 +60,8 @@ impl Control {
         link: Link,
     ) -> Result<Handled, Request> {
         if !matches!(&request, Request::Hello(_))
-            && !self.negotiated(link)
-            && !(matches!(&request, Request::Ota(_) | Request::NrfDfu(_)) && self.ota_ready(link))
+            && !links::is_negotiated(link)
+            && !(request.allowed_for_update() && self.ota_ready(link))
         {
             return Ok(Handled::answer(Err(Error::Unsupported)));
         }
@@ -126,7 +99,7 @@ impl Control {
             }
             Request::Hello(host) => {
                 let hello = self.hello(link);
-                self.set_negotiated(link, true, host.is_compatible());
+                links::set_hello(link, host.is_compatible());
                 Handled::answer(Ok(Response::Hello(hello)))
             }
             Request::ReadProp(prop) => Handled::answer(self.read_prop(prop).map(Response::Prop)),
@@ -185,13 +158,16 @@ impl Control {
             | Request::ClearBonds
             | Request::StartPairing(_)
             | Request::CancelPairing) => {
-                if (self.forward)(id, request, link) {
-                    Handled {
-                        result: None,
-                        reset: false,
-                    }
+                let result = if !self.capabilities.contains(Capabilities::BOND_MANAGEMENT) {
+                    Some(Err(Error::Unsupported))
+                } else if (self.forward)(id, request, link) {
+                    None
                 } else {
-                    Handled::answer(Err(Error::Unsupported))
+                    Some(Err(Error::Busy))
+                };
+                Handled {
+                    result,
+                    reset: false,
                 }
             }
             // Legacy sensors take no marker hints, and there are no vendor messages.
@@ -234,28 +210,10 @@ impl Control {
         }
         hello
     }
-    pub(crate) fn negotiated(&self, link: Link) -> bool {
-        match link {
-            Link::Usb { generation } => self.usb_negotiated == Some((generation, true)),
-            Link::Ble { session } => self.ble_negotiated == Some((session, true)),
-        }
-    }
 
+    /// Whether the host on `link` may update this unit.
     pub(crate) fn ota_ready(&self, link: Link) -> bool {
-        let negotiated = match link {
-            Link::Usb { generation } => self.usb_negotiated.is_some_and(|(id, _)| id == generation),
-            Link::Ble { session } => self.ble_negotiated.is_some_and(|(id, _)| id == session),
-        };
-        negotiated && self.ota.is_some()
-    }
-
-    fn set_negotiated(&mut self, link: Link, valid: bool, selected: bool) {
-        match link {
-            Link::Usb { generation } => {
-                self.usb_negotiated = valid.then_some((generation, selected))
-            }
-            Link::Ble { session } => self.ble_negotiated = valid.then_some((session, selected)),
-        }
+        links::said_hello(link) && self.ota.is_some()
     }
 
     fn read_prop(&self, prop: PropId) -> Result<Prop, Error> {
@@ -290,5 +248,55 @@ impl Control {
             ConfigId::StereoIso => ConfigValue::StereoIso(general.stereo_iso.clone().into()),
             ConfigId::Unknown(_) => return Err(Error::Unsupported),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use embassy_futures::block_on;
+    use odyssey_protocol::v1::HostHello;
+
+    use super::*;
+
+    const USB: Link = Link::Usb { generation: 1 };
+
+    fn control(capabilities: Capabilities, forward: fn(u16, Request, Link) -> bool) -> Control {
+        let mut control = Control {
+            pid: 0x5210,
+            device_id: [0; 8],
+            firmware_version_string: "1.0.0",
+            capabilities,
+            settings: Settings::for_test(),
+            netcore_version: || FirmwareVersion::Unknown,
+            bootloader_version: || FirmwareVersion::Unknown,
+            set_ble_name: |_| {},
+            data_mode: || TransportMode::Usb,
+            forward,
+            set_pending_ship_flag: || false,
+            ota: None,
+        };
+        let hello = answer(&mut control, Request::Hello(HostHello::CURRENT));
+        assert!(matches!(hello, Some(Ok(Response::Hello(_)))));
+        control
+    }
+
+    fn answer(control: &mut Control, request: Request) -> Option<Result<Response, Error>> {
+        block_on(control.handle(1, request, USB))
+            .unwrap_or_else(|_| panic!("not a sensor request"))
+            .result
+    }
+
+    #[test]
+    fn a_bond_request_that_the_board_cannot_take_gets_an_answer() {
+        let mut full = control(Capabilities::BOND_MANAGEMENT, |_, _, _| false);
+        let refused = answer(&mut full, Request::ListBonds);
+        assert!(matches!(refused, Some(Err(Error::Busy))));
+
+        let mut taken = control(Capabilities::BOND_MANAGEMENT, |_, _, _| true);
+        assert!(answer(&mut taken, Request::ListBonds).is_none());
+
+        let mut without_ble = control(Capabilities::BATTERY_STREAM, |_, _, _| false);
+        let refused = answer(&mut without_ble, Request::ListBonds);
+        assert!(matches!(refused, Some(Err(Error::Unsupported))));
     }
 }

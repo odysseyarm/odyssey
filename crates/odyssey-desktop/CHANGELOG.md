@@ -36,7 +36,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker's settings show its sight offset and shot delay. **Change in Zero tracker** opens Zero tracker for that tracker.
 - The light, noise and area thresholds are under **Marker detection** in a tracker's **Advanced settings**. These settings stay open when you click somewhere else.
 - The camera and shot detection settings of a tracker come first in its **Advanced settings**, with **Save tracker settings** and **Try without saving** after the fields.
-- Manual calibration asks its questions in the same order as automatic calibration: the display and the screen to save as, the markers, the screen size, then the tracker. It shows which screens already have a calibration.
+- Manual calibration asks for the display and the screen to save as, the markers, the screen size, then the tracker, with the same words and pickers as automatic calibration. It shows which screens already have a calibration.
 - In Settings, reduced motion is a checkbox, and the app version comes last.
 - On Windows, closing the Odyssey window removes it from the taskbar. Odyssey keeps your trackers connected. The first time you close the window, a Windows notification explains how to open Odyssey or quit from its system tray icon.
 - On Linux and macOS, closing the Odyssey window closes it while Odyssey keeps running in the system tray and your trackers stay connected. Select Open on the tray icon to bring the window back on Setup. On macOS, clicking Odyssey in the Dock also brings it back. Without a system tray, closing the window quits Odyssey. If an automatic calibration has progress you haven't saved, closing asks whether to leave it first, and while it saves, the window closes once the save finishes.
@@ -160,10 +160,14 @@ This file records user-visible changes in each release. The format follows [Keep
 - Manual and automatic calibration start with the values of the display and tracker you choose. Before, a sight offset, marker power, screen size or screen number that you entered for one could be saved for the next.
 - The credit card frame in calibration fits large screens that don't report their size. Before, it stopped growing too early, and the screen size came out too small.
 - Calibration history shows automatic corrections right away, and a correction no longer replaces a calibration that you saved a moment before.
+- You can edit the file of a calibrated screen by hand and leave comments or trailing commas in it. Before, Odyssey used such a file, but it saved no marker corrections for it and didn't keep it in Calibration history when you calibrated again. The Vision Tool didn't load it.
 - The demo of automatic calibration can no longer save over the calibration of a real screen.
 - Saving a tracker's camera settings again after it failed halfway writes all of them. Before, a value that you set back was shown as saved but wasn't.
 - The camera preview says when it is available again after the USB connection comes back.
 - The camera preview of an ATS VM or a legacy ATS Lite is no longer mirrored. A lens calibration made from pictures of these trackers was off for the same reason, so make it again with new pictures.
+- The Vision Tool exports a lens calibration of an ATS VM or a legacy ATS Lite in the right units when the tracker isn't connected. Before, its focal lengths and centers were about 1.5 times too large. Calibrations that you exported while the tracker was disconnected are wrong and need to be exported again.
+- The Vision Tool forgets a tracker's calibration when the tracker disconnects or you select another one. Before, **Download** could save the last tracker's calibration under the next one's name.
+- Tracking in the Vision Tool starts over when you connect another tracker. Before, it started with the tilt, position and aim of the last one, which could be wrong for seconds.
 - The search and the filter on Devices stay while they hide a device.
 - A tracker's Bluetooth firmware update that continues after an interruption is reported as done instead of failed.
 - Odyssey keeps trying to read what is installed on a tracker in update mode. Before, one failed attempt stood until you unplugged the tracker.
@@ -176,3 +180,28 @@ This file records user-visible changes in each release. The format follows [Keep
 - Accessories that this computer's Bluetooth no longer hears leave the list after a minute. On Windows, accessories are also found after Bluetooth was off for less than a second.
 - On Linux, Odyssey leaves Bluetooth off when you turn it off.
 - If the file with your saved accessories can't be read, Odyssey no longer replaces it. A damaged `ui_state.json` is now in the dialog that offers to delete damaged settings files.
+- When you press **Pair** again and the tracker or dongle doesn't answer, Odyssey still tells you how the pairing that was already running ends. Before, it never said.
+- Pairing a tracker or removing its pairings no longer shows an error when the tracker takes longer than two seconds to answer.
+- A shot delay that you change twice in quick succession keeps the second value. Before, the first one could come back while the tracker was busy.
+- A tracker that you rename over its USB cable shows the new name when it comes back over Bluetooth, also when Odyssey can't read the name from it, such as when it needs an update first. Before, some trackers showed the old name or none.
+- Devices no longer says that nothing is paired with a dongle after the dongle failed to list its pairings once. It keeps showing the ones it knew.
+- Automatic calibration's Setup page names the size it uses. When you typed a size after measuring by hand, it said that it uses the measurement. For a projector, it always said that the camera measures the picture.
+- When the line or frame for measuring a screen by hand opens on the wrong display, Odyssey says so and how to allow it. Before, it said that the line or frame was closed.
+- "Couldn't show the line or frame on the chosen display" goes away when you choose another display or leave Setup.
+- Automatic calibration asks for the size again when a display changes its resolution after you measured it by hand. Before, it kept the measurement and got the wrong size, for example half of it after a change from 4K to 1080p.
+- Manual calibration always starts with the marker positions of the screen's saved calibration. Before, it could start with the standard layout when the target took a moment to open.
+- Changing the brightness quickly with the Up and Down keys in manual calibration no longer ends on a brightness that the tracker refused. Before, that brightness could be saved for the trackers on the screen.
+- Manual calibration shows a saved sight offset of 0 as 0 instead of -0, and keeps offsets that aren't whole tenths of a millimeter.
+- Setup no longer says that a tracker's zero isn't saved after manual calibration saved a new one.
+- Setup in automatic calibration says that saving replaces a screen's calibration and that **Calibration history** keeps the old one. Before, it promised a question that never came.
+- Calibration messages name the question "Which display?" instead of a step number, which was wrong.
+- Manual calibration no longer replaces a sight offset that you are typing with the one saved on the tracker, and reads the saved one again if that failed the first time.
+- Selecting **Measure** right after moving **Marker brightness** measures with the brightness on the slider. Before, the camera could still use the one before it.
+- An automatic correction no longer replaces a calibration that you save or restore at the same moment.
+- If you leave Setup while the camera software downloads and come back, Setup shows the download instead of offering to start a second one.
+- An accessory that connects or disconnects at the moment you change an accessory's settings shows its new state. Before, the old one could stay until the next change.
+- A legacy ATS VM in update mode is no longer listed as a dongle that needs to be set up.
+- When you change something on a tracker or dongle that has just been removed, the error says that it wasn't found. Before, it only said "device" or "dongle".
+- The log file no longer grows by about 12 MB an hour for each tracker that you use. Before, it listed every hint about marker positions, and an update wrote the whole firmware into it.
+- The camera settings of a tracker no longer accept numbers that its sensor can't track with, such as an **Area threshold max** of 0 or one below **Area threshold min**. The Vision Tool has the same limits now. It takes a gain of 1 to 8 for an ATS Lite1, and a frame period of up to 104.8575 ms for an ATS VM or a legacy ATS Lite.
+- On Windows, Odyssey stays offline when it can't read `OfflineMode` or `FirmwarePackDir` in the registry, for example because `OfflineMode` is text instead of a DWORD, and **Setup** says which one is wrong. Before, it ignored the value and went online. A changed `ProgramData` variable no longer hides the policy file either.

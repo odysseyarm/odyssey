@@ -1,8 +1,8 @@
 //! Frame-of-detection (FOD) trigger for the two PAJ7025 sensors: a timer raises both FOD pins
 //! once per period through PPI and GPIOTE, and lowers them after the hold time.
 //!
-//! The board's handler for the timer's compare interrupt signals [`FOD_TICK_SIG`] once per
-//! period, which [`FodTrigger::wait_frame`] waits on.
+//! The board's handler of the timer's interrupt calls [`on_interrupt`] once per period, which
+//! [`FodTrigger::wait_frame`] waits for.
 
 use core::marker::PhantomData;
 
@@ -16,8 +16,19 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant};
 
+/// Compare channel that lowers the pins.
+const HOLD: usize = 0;
+/// Compare channel that raises the pins, starts the next period and interrupts.
+const TICK: usize = 1;
+
 /// Carries the time of the trigger.
-pub static FOD_TICK_SIG: Signal<CriticalSectionRawMutex, Instant> = Signal::new();
+static FOD_TICK_SIG: Signal<CriticalSectionRawMutex, Instant> = Signal::new();
+
+/// Handles the interrupt of the timer that a [`FodTrigger`] runs on.
+pub fn on_interrupt(timer: embassy_nrf::pac::timer::Timer) {
+    timer.events_compare(TICK).write_value(0);
+    FOD_TICK_SIG.signal(Instant::now());
+}
 
 #[expect(
     missing_debug_implementations,
@@ -72,26 +83,26 @@ impl<'d, T: Instance> FodTrigger<'d, T> {
         timer.set_frequency(freq);
 
         let regs = timer.regs();
-        regs.events_compare(1).write(|w| *w = 0);
-        regs.intenset().write(|w| w.0 = 1u32 << (16 + 1));
+        regs.events_compare(TICK).write_value(0);
+        regs.intenset().write(|w| w.set_compare(TICK, true));
 
-        let cc0 = timer.cc(0);
-        let cc1 = timer.cc(1);
+        let hold = timer.cc(HOLD);
+        let tick = timer.cc(TICK);
 
         let period_us = timer_interval_ms * 1000;
-        cc0.write(fod_hold_us);
-        cc1.write(period_us);
-        cc1.short_compare_clear();
+        hold.write(fod_hold_us);
+        tick.write(period_us);
+        tick.short_compare_clear();
 
         let ppi_set = Ppi::new_one_to_two(
             ppi_set_ch,
-            cc1.event_compare(),
+            tick.event_compare(),
             nf_ch.task_set(),
             wf_ch.task_set(),
         );
         let ppi_clr = Ppi::new_one_to_two(
             ppi_clr_ch,
-            cc0.event_compare(),
+            hold.event_compare(),
             nf_ch.task_clr(),
             wf_ch.task_clr(),
         );
@@ -120,8 +131,8 @@ impl<'d, T: Instance> FodTrigger<'d, T> {
         if self.running {
             return;
         }
-        self.timer.cc(0).clear_events();
-        self.timer.cc(1).clear_events();
+        self.timer.cc(HOLD).clear_events();
+        self.timer.cc(TICK).clear_events();
 
         self.ppi_set.enable();
         self.ppi_clr.enable();

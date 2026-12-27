@@ -1,6 +1,8 @@
 //! The [`Device`] record the hub reports for each unit, with its transport, firmware versions,
 //! update mode, feature availability, and compatibility gate.
 
+use odyssey_protocol::DeviceName;
+
 use crate::firmware_version::FirmwareVersion;
 
 #[repr(u8)]
@@ -135,25 +137,17 @@ pub struct Device {
 }
 
 impl Device {
-    /// Returns a `[u8; 33]` name buffer holding the first 32 bytes of `s`, for struct literals.
+    /// Returns a value for [`Self::name`], with `s` cut to whole characters that fit.
     pub fn name_bytes(s: &str) -> [u8; 33] {
+        let name = DeviceName::from_str_lossy(s);
         let mut buf = [0u8; 33];
-        let bytes = s.as_bytes();
-        let len = bytes.len().min(32);
-        buf[..len].copy_from_slice(&bytes[..len]);
+        buf[..name.len()].copy_from_slice(name.as_bytes());
         buf
     }
 
     pub fn name(&self) -> &str {
         let nul = self.name.iter().position(|&b| b == 0).unwrap_or(33);
         std::str::from_utf8(&self.name[..nul]).unwrap_or("")
-    }
-
-    pub fn set_name(&mut self, s: &str) {
-        self.name = [0u8; 33];
-        let bytes = s.as_bytes();
-        let len = bytes.len().min(32);
-        self.name[..len].copy_from_slice(&bytes[..len]);
     }
 
     /// Returns `true` if both snapshots have the same `uuid`, meaning the same physical
@@ -163,5 +157,22 @@ impl Device {
     /// event against the known device list.
     pub fn uuid_eq(&self, other: &Self) -> bool {
         self.uuid == other.uuid
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_is_too_long_is_cut_before_a_character() {
+        let mut expected = [0; 33];
+        expected[..31].fill(b'a');
+        assert_eq!(
+            Device::name_bytes(&format!("{}\u{e9}", "a".repeat(31))),
+            expected
+        );
+        expected[31] = b'a';
+        assert_eq!(Device::name_bytes(&"a".repeat(40)), expected);
     }
 }

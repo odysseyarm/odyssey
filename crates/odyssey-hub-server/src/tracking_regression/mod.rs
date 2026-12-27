@@ -17,11 +17,12 @@ pub use odyssey_sim::dataset::SceneTruth as Truth;
 use odyssey_usb::device::GeneralSettings;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc};
 
-use super::context::{DeviceTaskContext, ScreenCalibrationList};
+use super::context::{Calibrations, DeviceTaskContext, SavedSettings};
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
+use crate::screen_watch::SLOTS;
 
 pub mod marker_noise;
 pub mod recording;
@@ -368,8 +369,8 @@ impl Trace {
             "need 1..=100000 samples",
         )?;
         require(
-            !self.screens.is_empty() && self.screens.len() <= 6,
-            "need 1..=6 screen calibrations",
+            !self.screens.is_empty() && self.screens.len() <= SLOTS,
+            format!("need 1..={SLOTS} screen calibrations"),
         )?;
         let mut ids = HashSet::new();
         let mut settings_by_device = HashMap::new();
@@ -532,19 +533,22 @@ impl Trace {
                     .all(|c| ids.contains(c.source_id.as_str())),
                 "scene camera references unknown source",
             )?;
+            // A trace can leave the measured surface out of the tracker's calibration, to show how
+            // it aims without it.
+            let but_surface = |calibration: &ScreenCalibration<f32>| ScreenCalibration {
+                surface: None,
+                ..calibration.clone()
+            };
             require(
                 scene.screens.len() == self.screens.len()
                     && scene.screens.iter().all(|scene_screen| {
                         self.screens.iter().any(|screen| {
                             scene_screen.id == screen.id
-                                && scene_screen.calibration.rotation == screen.calibration.rotation
-                                && scene_screen.calibration.homography
-                                    == screen.calibration.homography
-                                && scene_screen.calibration.object_points
-                                    == screen.calibration.object_points
+                                && but_surface(&scene_screen.calibration)
+                                    == but_surface(&screen.calibration)
                         })
                     }),
-                "scene and tracker screen calibrations must match exactly",
+                "scene and tracker screen calibrations must match, except for the surface",
             )?;
         }
         Ok(())
@@ -565,28 +569,18 @@ impl Trace {
 /// capture evaluation failure.
 pub async fn replay(trace: &Trace) -> Result<Report, Error> {
     trace.validate()?;
-    let screens: ScreenCalibrationList = trace
+    let screens: Calibrations = trace
         .screens
         .iter()
         .map(|s| (s.id, s.calibration.clone()))
         .collect();
     let (message_channel, _messages) = mpsc::channel(1);
     let (event_sender, mut events) = broadcast::channel(8);
-    let context = DeviceTaskContext {
-        message_channel,
+    let saved = SavedSettings {
         screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
-        screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-        device_offsets: Arc::new(Mutex::new(HashMap::new())),
-        sight_offsets: Arc::default(),
-        zero_bases: Arc::default(),
-        replaced_zeros: Arc::default(),
-        device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
-        shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
-        event_sender,
-        direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
-        bond_names: Arc::new(Mutex::new(HashMap::new())),
-        screens_dir: None,
+        ..SavedSettings::default()
     };
+    let context = DeviceTaskContext::new(message_channel, event_sender, saved);
     let mut trackers = HashMap::new();
     let sources: HashMap<_, _> = trace.sources.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut outputs = Vec::with_capacity(trace.samples.len());

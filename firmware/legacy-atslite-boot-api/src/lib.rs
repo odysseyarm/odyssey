@@ -113,11 +113,6 @@ impl BootConfirmation {
         Ok(())
     }
 
-    /// Confirms the running image after its startup checks pass.
-    pub fn confirm_boot_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
-        Self::mark_booted(nvmc)
-    }
-
     /// Requests DFU by writing `SWAP_MAGIC` and the cached boot metadata. The journal is not
     /// changed.
     pub fn request_dfu_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {

@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn unknown_values_without_a_saved_accessory_are_refused() {
-        for info in [
+        for mut info in [
             AccessoryInfo {
                 ty: AccessoryType::Unknown,
                 ..dongle_board()
@@ -114,7 +114,7 @@ mod tests {
                 ..dongle_board()
             },
         ] {
-            accept(&mut info.clone(), None).expect_err("there is no saved value to keep");
+            accept(&mut info, None).expect_err("there is no saved value to keep");
         }
     }
 

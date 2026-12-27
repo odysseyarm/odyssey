@@ -8,6 +8,7 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
+use better_boot::STATE_MAGIC;
 pub use better_boot::{BootState, BootStateManager};
 use embassy_nrf::nvmc::Nvmc;
 
@@ -113,11 +114,6 @@ impl BootConfirmation {
         Ok(())
     }
 
-    /// Confirms the running image after its startup checks pass.
-    pub fn confirm_boot_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
-        Self::mark_booted(nvmc)
-    }
-
     /// Requests DFU by writing `SWAP_MAGIC` to the flash state page, keeping the
     /// active and pending slots cached at the last confirm.
     pub fn request_dfu_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
@@ -127,7 +123,7 @@ impl BootConfirmation {
         let pending_slot = CACHED_PENDING_SLOT.load(Ordering::Acquire);
 
         let state = BootState {
-            magic: 0xB00710AD, // better_boot STATE_MAGIC
+            magic: STATE_MAGIC,
             active_slot,
             pending_slot,
             boot_counter: 0,

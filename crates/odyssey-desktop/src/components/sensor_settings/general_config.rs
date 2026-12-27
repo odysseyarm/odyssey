@@ -8,25 +8,25 @@ use super::field_issue::{FieldChecker, FieldIssue};
 pub(super) const IMPACT_THRESHOLD_CONFIG: u8 = 0;
 pub(super) const SUPPRESS_CONFIG: u8 = 1;
 
-// Field names are shared between the validator and the form so an issue can be
+// Field names are shared between the parser and the form so an issue can be
 // routed back to the input that produced it.
 pub(super) const IMPACT_THRESHOLD_FIELD: &str = "Impact threshold";
 pub(super) const SUPPRESS_FIELD: &str = "Minimum impact gap";
 
-/// The fields that live in the device's general config, already validated.
+/// The fields that live in the device's general config. Both take every number of their type.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct GeneralValues {
     pub(super) impact_threshold: u8,
     pub(super) suppress_ms: u8,
 }
 
-pub(super) fn general_validate(
+pub(super) fn general_parse(
     impact_threshold: &str,
     suppress_ms: &str,
 ) -> Result<GeneralValues, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
-    let impact_threshold = check.check_u8(IMPACT_THRESHOLD_FIELD, impact_threshold);
-    let suppress_ms = check.check_u8(SUPPRESS_FIELD, suppress_ms);
+    let impact_threshold = check.byte(IMPACT_THRESHOLD_FIELD, impact_threshold);
+    let suppress_ms = check.byte(SUPPRESS_FIELD, suppress_ms);
 
     let (Some(impact_threshold), Some(suppress_ms)) = (impact_threshold, suppress_ms) else {
         return Err(check.into_issues());
@@ -37,8 +37,7 @@ pub(super) fn general_validate(
     })
 }
 
-/// Writes the general config. Callers validate first, so a typo in one field
-/// cannot leave the device holding a half-applied set.
+/// Writes the general config.
 pub(super) async fn write_general_config(
     client: &DeviceClient,
     values: GeneralValues,
@@ -59,7 +58,7 @@ mod tests {
 
     #[test]
     fn general_collects_every_issue() {
-        let found = issues(general_validate("300", ""));
+        let found = issues(general_parse("300", ""));
         assert_eq!(
             found.iter().map(|issue| issue.field).collect::<Vec<_>>(),
             [IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD]

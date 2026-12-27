@@ -16,7 +16,6 @@ mod system_bluetooth;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _};
@@ -24,20 +23,19 @@ use nusb::hotplug::HotplugWatch;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::ProductId;
+use odyssey_protocol::{ProductId, USB_VENDOR_ID};
 use odyssey_usb::device::{MuxDevice, Session};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::sleep;
 use tracing::{debug, error, info, trace, warn};
 
 use self::direct_usb::Probed;
 use self::probes::Probes;
-use super::context::{
-    DeviceAddress, DeviceHandles, DeviceOffsets, DeviceTaskContext, ScreenCalibrations,
-    ShotDelayWatchers, ShotDelays, SightOffsets,
-};
+use super::context::{DeviceAddress, DeviceTaskContext, SavedSettings};
+use super::device_handles::DeviceHandles;
 use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
 use super::messages::{DongleState, Message};
+use crate::firmware::BOOTLOADER_PID_OFFSET;
 
 /// The application version in USB string descriptor 4, `None` when it is missing or
 /// is not an Odyssey release version.
@@ -56,8 +54,15 @@ async fn read_firmware_identity(info: &nusb::DeviceInfo) -> Option<FirmwareVersi
         .ok()
 }
 
-/// Nordic Semiconductor's USB vendor id, which every Odyssey unit enumerates under.
-const ODYSSEY_USB_VENDOR_ID: u16 = 0x1915;
+/// What `find` says about the product behind a USB product id, whether the unit runs its
+/// application or its bootloader.
+fn in_either_mode<T>(product_id: u16, find: impl Fn(u16) -> Option<T>) -> Option<T> {
+    find(product_id).or_else(|| {
+        product_id
+            .checked_sub(BOOTLOADER_PID_OFFSET)
+            .and_then(&find)
+    })
+}
 
 /// Pause between USB scans. A plug or unplug the OS reports starts a scan at once.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -78,40 +83,15 @@ pub(crate) struct Simulation {
 
 /// Runs the USB device manager: discovers USB devices, starts a handler task per unit and
 /// a hub manager per dongle. Never returns.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one handle per channel or list the tasks share; grouping would only rename them"
-)]
 pub(crate) async fn device_tasks(
     message_channel: mpsc::Sender<Message>,
-    screen_calibrations: ScreenCalibrations,
-    screen_groups: crate::screen_group_store::ScreenGroupStore,
-    device_offsets: DeviceOffsets,
-    sight_offsets: SightOffsets,
-    device_shot_delays: ShotDelays,
-    shot_delay_watch: ShotDelayWatchers,
     event_sender: broadcast::Sender<Event>,
+    saved: SavedSettings,
     #[cfg(feature = "sim")] simulation: Simulation,
-) -> Result<(), std::convert::Infallible> {
+) -> ! {
     tracing::info!("device_tasks starting");
-    let context = DeviceTaskContext {
-        message_channel,
-        screen_calibrations,
-        screen_groups,
-        device_offsets,
-        sight_offsets,
-        zero_bases: Arc::default(),
-        replaced_zeros: Arc::default(),
-        device_shot_delays,
-        shot_delay_watch,
-        event_sender,
-        direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
-        bond_names: Arc::new(Mutex::new(HashMap::new())),
-        screens_dir: odyssey_hub_common::config::screens_dir()
-            .ok()
-            .map(Arc::from),
-    };
-    let manager = UsbDeviceManager::new(context);
+    let manager =
+        UsbDeviceManager::new(DeviceTaskContext::new(message_channel, event_sender, saved));
     #[cfg(feature = "sim")]
     let manager = manager.with_simulator(simulation);
     manager.run().await
@@ -206,7 +186,7 @@ impl UsbDeviceManager {
             #[cfg(target_os = "linux")]
             system_bluetooth: system_bluetooth::SystemBluetooth::spawn(
                 context.clone(),
-                Arc::clone(&device_handles),
+                device_handles.clone(),
             ),
             context,
             device_handles,
@@ -314,34 +294,25 @@ impl UsbDeviceManager {
     async fn scan(&mut self, devices: &[nusb::DeviceInfo]) {
         self.log_scan(devices);
         self.stop_hub_managers_of_removed_hubs(devices);
-        self.forget_finished_handlers().await;
+        self.device_handles.forget_finished();
         self.probes.retain(&devices.iter().map(usb_id).collect());
 
         let mut present = PresentUsbDevices::default();
         let mut found_new = false;
         for dev_info in devices {
-            if dev_info.vendor_id() != ODYSSEY_USB_VENDOR_ID {
+            if dev_info.vendor_id() != USB_VENDOR_ID {
                 continue;
             }
-            let device_type =
-                |pid| crate::firmware::device_type_from_vid_pid(dev_info.vendor_id(), pid);
-            if device_type(dev_info.product_id()).or_else(|| {
-                dev_info
-                    .product_id()
-                    .checked_sub(0x10)
-                    .and_then(device_type)
-            }) == Some("marker-control-board")
-            {
+            let device_type = in_either_mode(dev_info.product_id(), |pid| {
+                crate::firmware::device_type_from_vid_pid(dev_info.vendor_id(), pid)
+            });
+            if device_type == Some("marker-control-board") {
                 self.on_marker_control_board(dev_info, &mut present);
                 continue;
             }
-            // Anything without an Odyssey product id, as application or bootloader, is skipped.
-            let Some(product_id) = ProductId::from_u16(dev_info.product_id()).or_else(|| {
-                dev_info
-                    .product_id()
-                    .checked_sub(0x10)
-                    .and_then(ProductId::from_u16)
-            }) else {
+            // Anything without an Odyssey product id is skipped.
+            let Some(product_id) = in_either_mode(dev_info.product_id(), ProductId::from_u16)
+            else {
                 continue;
             };
             // ATS Lites in BLE mode are enumerated too, for DFU/pairing support: a unit is
@@ -349,9 +320,7 @@ impl UsbDeviceManager {
             if product_id == ProductId::Mux {
                 self.on_hub_device(dev_info);
             } else {
-                found_new |= self
-                    .on_direct_usb_device(dev_info, product_id, &mut present)
-                    .await;
+                found_new |= self.on_direct_usb_device(dev_info, product_id, &mut present);
             }
         }
 
@@ -376,7 +345,7 @@ impl UsbDeviceManager {
         let hubs = std::mem::take(&mut self.hubs);
         for hub in hubs {
             let still_present = devices.iter().any(|device| {
-                device.vendor_id() == ODYSSEY_USB_VENDOR_ID
+                device.vendor_id() == USB_VENDOR_ID
                     && ProductId::from_u16(device.product_id()) == Some(ProductId::Mux)
                     && device.id() == hub.info.id()
             });
@@ -393,29 +362,6 @@ impl UsbDeviceManager {
                     Err(error) => warn!("Hub manager task failed during shutdown: {error}"),
                 }
             });
-        }
-    }
-
-    /// Forgets handlers whose task has finished, so a stale entry does not block a unit that
-    /// reconnects (e.g. after DFU). Runs before each check for new connections.
-    async fn forget_finished_handlers(&self) {
-        let mut handles = self.device_handles.lock().await;
-        let finished: Vec<DeviceAddress> = handles
-            .iter()
-            .filter(|(_, device)| device.task.is_finished())
-            .map(|(uuid, _)| *uuid)
-            .collect();
-        for uuid in finished {
-            info!("Device {:02x?} task finished, cleaning up", uuid);
-            if let Some(device) = handles.remove(&uuid) {
-                device.task.abort();
-                info!("Removed finished device handler for {:02x?}", uuid);
-            }
-            self.context
-                .direct_usb_handler_uuids
-                .lock()
-                .await
-                .remove(&uuid);
         }
     }
 
@@ -446,7 +392,7 @@ impl UsbDeviceManager {
             MuxDevice::connect_usb(dev_info.clone()),
             dev_info.serial_number().unwrap_or("unknown").to_owned(),
             self.context.clone(),
-            Arc::clone(&self.device_handles),
+            self.device_handles.clone(),
             shutdown_rx,
         ));
         self.hubs.push(RunningHub {
@@ -504,7 +450,7 @@ impl UsbDeviceManager {
                         hub,
                         serial: format!("SIM-{}", odyssey_sim::uuid_text::format(&dongle.uuid)),
                         context: self.context.clone(),
-                        device_handles: Arc::clone(&self.device_handles),
+                        device_handles: self.device_handles.clone(),
                         shutdown: shutdown_rx,
                     }));
                     simulated
@@ -525,12 +471,7 @@ impl UsbDeviceManager {
             }
             present.direct_usb_ids.insert(id.clone());
             let connected = match self.direct_usb_id_to_uuid.get(&id) {
-                Some(uuid) => self
-                    .device_handles
-                    .lock()
-                    .await
-                    .get(uuid)
-                    .is_some_and(|device| !device.task.is_finished()),
+                Some(uuid) => self.device_handles.running(*uuid).is_some(),
                 None => false,
             };
             if !connected {
@@ -663,15 +604,12 @@ impl UsbDeviceManager {
 
 #[cfg(all(test, feature = "sim"))]
 mod tests {
-    use arc_swap::ArcSwap;
-    use arrayvec::ArrayVec;
     use odyssey_hub_common::accessory::{
         AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
     };
     use odyssey_sim::{
         Command, DONGLE_UUID, Simulator, Target, UNIT_UUID, accessory_uuid, dongle_uuid, unit_uuid,
     };
-    use tokio::sync::RwLock;
 
     use super::*;
     use crate::accessories::{AccessoryRadios, MarkerDemand, accessory_manager};
@@ -701,13 +639,8 @@ mod tests {
         let (message_channel, mut messages) = mpsc::channel(64);
         let manager = tokio::spawn(device_tasks(
             message_channel,
-            Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
-            crate::screen_group_store::ScreenGroupStore::default(),
-            Arc::new(Mutex::new(HashMap::default())),
-            Arc::default(),
-            Arc::new(RwLock::new(HashMap::default())),
-            Arc::new(RwLock::new(HashMap::default())),
             broadcast::channel(16).0,
+            SavedSettings::default(),
             Simulation {
                 simulator: Some(simulator),
                 discovery: false,
@@ -759,21 +692,11 @@ mod tests {
     }
 
     fn context(message_channel: mpsc::Sender<Message>) -> DeviceTaskContext {
-        DeviceTaskContext {
+        DeviceTaskContext::new(
             message_channel,
-            screen_calibrations: Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
-            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-            device_offsets: Arc::default(),
-            sight_offsets: Arc::default(),
-            zero_bases: Arc::default(),
-            replaced_zeros: Arc::default(),
-            device_shot_delays: Arc::default(),
-            shot_delay_watch: Arc::default(),
-            event_sender: broadcast::channel(16).0,
-            direct_usb_handler_uuids: Arc::default(),
-            bond_names: Arc::default(),
-            screens_dir: None,
-        }
+            broadcast::channel(16).0,
+            SavedSettings::default(),
+        )
     }
 
     /// A tracker at `address` as the system lists it, or its bootloader. There is no such device,
@@ -916,7 +839,7 @@ mod tests {
                 simulator.connect_dongle(DONGLE_UUID),
                 "serial".to_owned(),
                 context(message_channel),
-                Arc::default(),
+                DeviceHandles::default(),
                 shutdown_rx,
             )
             .await;
@@ -943,7 +866,7 @@ mod tests {
             std::future::pending(),
             "serial".to_owned(),
             context(message_channel),
-            Arc::default(),
+            DeviceHandles::default(),
             shutdown_rx,
         ));
         sleep(SLOW_CONNECT * 2).await;
@@ -972,13 +895,8 @@ mod tests {
             let mut tasks = tokio::task::JoinSet::new();
             let devices = device_tasks(
                 message_channel,
-                Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
-                crate::screen_group_store::ScreenGroupStore::default(),
-                Arc::new(Mutex::new(HashMap::default())),
-                Arc::default(),
-                Arc::new(RwLock::new(HashMap::default())),
-                Arc::new(RwLock::new(HashMap::default())),
                 events.clone(),
+                SavedSettings::default(),
                 Simulation {
                     simulator: Some(simulator),
                     discovery: false,
@@ -1008,9 +926,8 @@ mod tests {
             tasks.spawn(accessory_manager(
                 events,
                 info,
-                broadcast::channel(16).0,
+                tokio::sync::watch::Sender::default(),
                 crate::device_list::DeviceList::default(),
-                Arc::default(),
                 demand.subscribe(),
                 dongles,
                 radios.clone(),

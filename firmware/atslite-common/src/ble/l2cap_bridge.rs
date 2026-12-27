@@ -32,8 +32,9 @@ static L2CAP_DATA_RX: L2capDataRxChannel = Channel::new();
 static L2CAP_CONTROL_TX: L2capControlTxChannel = Channel::new();
 static L2CAP_DATA_TX: L2capDataTxQueue = ReportQueue::new();
 
-/// Raised by the control writer when a send leaves the control queue empty.
-static CONTROL_TX_DRAINED: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+/// Raised when nothing is left to wait for in the control queue: the writer sent its last message,
+/// or the session ended.
+pub(super) static CONTROL_TX_DRAINED: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
     embassy_sync::signal::Signal::new();
 
 static SESSION_GENERATION: AtomicU32 = AtomicU32::new(0);
@@ -64,7 +65,8 @@ pub(crate) fn control_sent(queue_empty: bool) {
 }
 
 /// Queues `msg` on the control channel and waits until it has been written to L2CAP, so the
-/// caller may drop the link next. Gives up after the writer's own send timeout.
+/// caller may drop the link next. Gives up when the session ends, and after the writer's own send
+/// timeout.
 pub async fn send_control_flushed(msg: UnitMsg) {
     CONTROL_TX_DRAINED.reset();
     L2CAP_CONTROL_TX.send(msg).await;
@@ -109,6 +111,7 @@ impl L2capChannels {
         self.data_rx.clear();
         self.control_tx.clear();
         self.data_tx.clear();
+        CONTROL_TX_DRAINED.signal(());
     }
 }
 

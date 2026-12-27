@@ -18,6 +18,7 @@ use odyssey_hub_server_interface::{
     ScreenGroupListReply, ScreenGroupsReply, TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::hub::Hub;
 use crate::runtime;
@@ -136,19 +137,10 @@ pub(crate) enum Did {
     Automatic { name: String, screens: Vec<u8> },
 }
 
-/// Stops the stream's reader when the page that follows it goes away.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Reads a hub stream on the runtime until it ends or the receiver goes away.
+/// Reads a hub stream on the runtime until it ends, or the handle or the receiver goes away.
 fn follow<T, S>(
     subscribe: impl Future<Output = Result<S, RpcError>> + Send + 'static,
-) -> (AbortOnDrop, mpsc::Receiver<T>)
+) -> (AbortOnDropHandle<()>, mpsc::Receiver<T>)
 where
     T: Send + 'static,
     S: futures::Stream<Item = Result<T, RpcError>> + Unpin + Send,
@@ -168,7 +160,7 @@ where
             }
         }
     });
-    (AbortOnDrop(reader), receive)
+    (AbortOnDropHandle::new(reader), receive)
 }
 
 impl ScreenGroups {

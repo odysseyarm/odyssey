@@ -1,9 +1,10 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
-use crate::device_tasks::{DongleInfo, DongleTaskMessage};
+use crate::device_tasks::{AccessoryReply, DongleInfo, DongleTaskMessage};
 
 /// Why a dongle accessory request failed.
 #[derive(Debug, thiserror::Error)]
@@ -104,10 +105,33 @@ impl DongleList {
         .await
     }
 
+    pub(crate) async fn subscribe_accessory_events(
+        &self,
+        id: &str,
+    ) -> Result<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>, String> {
+        // The dongle's task answers this without asking the dongle.
+        self.request_within(Duration::from_secs(5), id, |reply| {
+            DongleTaskMessage::SubscribeAccessoryEvents { reply }
+        })
+        .await
+        .map_err(|error| error.to_string())
+    }
+
     async fn request<T>(
         &self,
         id: &str,
-        command: impl FnOnce(tokio::sync::oneshot::Sender<odyssey_usb::Result<T>>) -> DongleTaskMessage,
+        command: impl FnOnce(AccessoryReply<T>) -> DongleTaskMessage,
+    ) -> Result<T, DongleRequestError> {
+        let limit =
+            Duration::from_millis(odyssey_protocol::accessory::REQUEST_TIMEOUT_MILLIS + 5_000);
+        self.request_within(limit, id, command).await
+    }
+
+    async fn request_within<T>(
+        &self,
+        limit: Duration,
+        id: &str,
+        command: impl FnOnce(AccessoryReply<T>) -> DongleTaskMessage,
     ) -> Result<T, DongleRequestError> {
         let sender = self
             .task_sender(id)
@@ -122,35 +146,9 @@ impl DongleList {
                 .await
                 .map_err(|_closed| DongleRequestError::Disconnected(id.to_owned()))??)
         };
-        tokio::time::timeout(
-            std::time::Duration::from_millis(
-                odyssey_protocol::accessory::REQUEST_TIMEOUT_MILLIS + 5_000,
-            ),
-            operation,
-        )
-        .await
-        .map_err(|_elapsed| DongleRequestError::TimedOut(id.to_owned()))?
-    }
-
-    pub(crate) async fn subscribe_accessory_events(
-        &self,
-        id: &str,
-    ) -> Result<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>, String> {
-        let sender = self
-            .task_sender(id)
-            .ok_or_else(|| format!("Dongle '{id}' unavailable"))?;
-        let (reply, response) = tokio::sync::oneshot::channel();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            sender
-                .send(DongleTaskMessage::SubscribeAccessoryEvents { reply })
-                .await
-                .map_err(|_closed| format!("Dongle '{id}' disconnected"))?;
-            response
-                .await
-                .map_err(|_closed| format!("Dongle '{id}' disconnected"))?
-        })
-        .await
-        .map_err(|_elapsed| format!("Dongle '{id}' event subscription timed out"))?
+        tokio::time::timeout(limit, operation)
+            .await
+            .map_err(|_elapsed| DongleRequestError::TimedOut(id.to_owned()))?
     }
 
     /// Adds a dongle, or replaces the listed one with the same id.
@@ -261,7 +259,7 @@ mod tests {
         list.remove("selected");
         drop(in_flight);
         drop(received);
-        let result = tokio::time::timeout(std::time::Duration::from_secs(1), request)
+        let result = tokio::time::timeout(Duration::from_secs(1), request)
             .await
             .unwrap()
             .unwrap();

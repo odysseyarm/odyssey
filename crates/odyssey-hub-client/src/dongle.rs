@@ -21,7 +21,7 @@ pub struct DongleInfo {
     /// report one.
     pub firmware_version: [u32; 3],
     /// Full firmware identity. It is [`FirmwareVersion::default`] if the dongle did not report
-    /// one.
+    /// one, or one that this client cannot read.
     ///
     /// Since: Unreleased.
     pub firmware_identity: FirmwareVersion,
@@ -70,13 +70,7 @@ impl TryFrom<proto::Dongle> for DongleInfo {
             id: dongle.id,
             protocol_version: protocol_version_triplet(dongle.protocol_version)?,
             firmware_version: firmware_version_triplet(dongle.firmware_version),
-            firmware_identity: dongle
-                .firmware_version_string
-                .as_deref()
-                .map(str::parse)
-                .transpose()
-                .map_err(|_conversion_error| "firmware version is not an Odyssey release")?
-                .unwrap_or_default(),
+            firmware_identity: proto::version_from_wire(dongle.firmware_version_string.as_deref()),
             connected_devices: addresses(&dongle.connected_devices)?,
             bonded_devices: addresses(&dongle.bonded_devices)?,
             state: dongle_state(dongle.state),
@@ -169,6 +163,18 @@ mod tests {
         })
         .unwrap();
         assert_eq!(info.firmware_version, [65_536, 0, 0]);
+    }
+
+    #[test]
+    fn a_version_added_later_keeps_the_dongle() {
+        let info = DongleInfo::try_from(proto::Dongle {
+            firmware_version: Some(version(1, 2, 3)),
+            firmware_version_string: Some("1.2.3-rc.1".to_owned()),
+            ..proto::Dongle::default()
+        })
+        .expect("version text does not invalidate dongles");
+        assert_eq!(info.firmware_identity, FirmwareVersion::default());
+        assert_eq!(info.firmware_version, [1, 2, 3]);
     }
 
     #[test]

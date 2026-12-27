@@ -29,16 +29,7 @@ pub(super) struct Peer {
 }
 
 pub(super) fn link() -> (VmDevice, Peer) {
-    let (outgoing, requests) = mpsc::channel(64);
-    let (replies, incoming) = mpsc::channel(64);
-    (
-        VmDevice::from_hello_channels(hello(512), outgoing, incoming),
-        Peer {
-            requests,
-            keys: std::collections::HashMap::new(),
-            replies,
-        },
-    )
+    Peer::behind(|outgoing, incoming| VmDevice::from_hello_channels(hello(512), outgoing, incoming))
 }
 
 fn decode(transfer: &[u8]) -> (u16, Request) {
@@ -51,6 +42,20 @@ fn decode(transfer: &[u8]) -> (u16, Request) {
 }
 
 impl Peer {
+    /// What `connect` makes of the host's ends of a link, and the unit on the far end.
+    pub(super) fn behind<T>(
+        connect: impl FnOnce(mpsc::Sender<Vec<u8>>, mpsc::Receiver<(Channel, Vec<u8>)>) -> T,
+    ) -> (T, Self) {
+        let (outgoing, requests) = mpsc::channel(64);
+        let (replies, incoming) = mpsc::channel(64);
+        let peer = Self {
+            requests,
+            keys: std::collections::HashMap::new(),
+            replies,
+        };
+        (connect(outgoing, incoming), peer)
+    }
+
     /// The next request the host sent.
     pub(super) async fn request(&mut self) -> (u16, Request) {
         let (id, body) = decode(&self.requests.recv().await.expect("the host sent a request"));

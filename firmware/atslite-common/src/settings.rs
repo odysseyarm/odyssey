@@ -1,49 +1,35 @@
 //! Flash-backed settings for atslite boards, stored with cfg-noodle: the BLE bond, general
 //! device settings and PAG sensor settings.
 
-mod settings_region {
-    unsafe extern "C" {
-        static __settings_start: u32;
-        static __settings_end: u32;
-    }
-    pub fn get_settings_region() -> core::ops::Range<u32> {
-        let s = core::ptr::addr_of!(__settings_start) as u32;
-        let e = core::ptr::addr_of!(__settings_end) as u32;
-        s..e
-    }
-}
-
 use core::cell::RefCell;
 
 use cfg_noodle::flash::Flash;
 use cfg_noodle::minicbor::{CborLen, Decode, Encode};
-use cfg_noodle::mutex::raw_impls::cs::CriticalSectionRawMutex as NoodleRawMutex;
 use cfg_noodle::sequential_storage::cache::Cache;
-use cfg_noodle::{StorageList, StorageListNode, minicbor};
+use cfg_noodle::{StorageListNode, minicbor};
 use defmt::Format;
+use donger_common::settings_worker::{self, SettingsStore, settings_region, text_cbor};
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
-use embassy_nrf::nvmc::{Nvmc, PAGE_SIZE};
+use embassy_nrf::nvmc::Nvmc;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
-use embassy_sync::signal::Signal;
-use embassy_time::Duration;
+use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
+use embassy_time::{Duration, Timer};
 use odyssey_protocol::defaults::{self, pag7665};
-pub use settings_region::get_settings_region;
+use odyssey_protocol::pag7665::Exposure;
 
-pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
+mod bonds;
+
+pub use bonds::{BleBondSettings, BondsFull};
+use bonds::{BleBonds, ble_bond_default, ble_bond_from_bond_info};
+
+pub static STORE: SettingsStore = SettingsStore::new();
 
 // Firmware before multi-bond support kept one bond here. Read once to migrate it.
 static NODE_BLE_BOND: StorageListNode<BleBondSettings> = StorageListNode::new("settings/ble_bond");
 static NODE_BLE_BONDS: StorageListNode<BleBonds> = StorageListNode::new("settings/ble_bonds");
 static NODE_GENERAL: StorageListNode<GeneralSettings> = StorageListNode::new("settings/general");
 static NODE_PAG: StorageListNode<PagSettings> = StorageListNode::new("settings/pag");
-
-static SETTINGS_FLUSH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-/// Raised after the worker has finished a write pass. A reset between the
-/// request and this point interrupts an NVMC erase, which loses the change and
-/// can leave the node undecodable.
-static SETTINGS_SETTLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 // Access is synchronous on the single-threaded application executor: a settings borrow never
 // survives an await and cannot alias the object-mode, USB-control or BLE handlers.
@@ -58,6 +44,11 @@ pub fn publish(settings: Settings) {
     });
 }
 
+/// Borrows the settings.
+///
+/// # Panics
+///
+/// Panics before [`publish`]. A board publishes them before it starts a task that uses them.
 pub fn with_settings<R>(f: impl FnOnce(&mut Settings) -> R) -> R {
     SETTINGS.lock(|cell| {
         let mut slot = cell.borrow_mut();
@@ -65,73 +56,38 @@ pub fn with_settings<R>(f: impl FnOnce(&mut Settings) -> R) -> R {
     })
 }
 
-pub fn is_initialized() -> bool {
-    SETTINGS.lock(|cell| cell.borrow().is_some())
-}
-
 #[embassy_executor::task]
-async fn settings_worker(
+async fn worker_task(
     flash_dev: embassy_embedded_hal::adapter::BlockingAsync<Nvmc<'static>>,
     region: core::ops::Range<u32>,
-    auto_interval: Duration,
 ) {
     let mut flash = Flash::new(flash_dev, region, Cache::new_uncached());
-    let mut buffer = [0u8; 4080];
-    donger_common::settings_worker::run(
-        &LIST,
-        &mut flash,
-        &mut buffer,
-        &SETTINGS_FLUSH,
-        &SETTINGS_SETTLED,
-        auto_interval,
-        |error| {
-            if matches!(error, cfg_noodle::error::LoadStoreError::FlashRead(_)) {
-                crate::startup_diagnostics::Phase::SettingsUnreadable.publish();
-            } else {
-                crate::startup_diagnostics::Phase::SettingsInconsistent.publish();
-            }
-        },
-    )
+    settings_worker::run(&STORE, &mut flash, |error| {
+        if matches!(error, cfg_noodle::error::LoadStoreError::FlashRead(_)) {
+            crate::startup_diagnostics::Phase::SettingsUnreadable.publish();
+        } else {
+            crate::startup_diagnostics::Phase::SettingsInconsistent.publish();
+        }
+    })
     .await
 }
 
-#[inline]
-pub fn settings_flush_now() {
-    SETTINGS_FLUSH.signal(());
-}
-
-/// Waits until the worker has completed a write pass, up to `timeout`.
+/// Resets the chip once the settings are in flash. `delay` gives a last answer time to go out.
 ///
-/// Callers that reset the chip must go through this. Otherwise the reset can
-/// land in the middle of a page erase.
-pub async fn settings_wait_settled(timeout: Duration) {
-    // A completion from an earlier pass says nothing about writes queued since then.
-    SETTINGS_SETTLED.reset();
-    settings_flush_now();
-    if embassy_time::with_timeout(timeout, SETTINGS_SETTLED.wait())
-        .await
-        .is_err()
-    {
-        defmt::warn!("settings did not settle within {:?}, continuing", timeout);
-    }
+/// A host may reset straight after it changes a setting, and the worker writes in the background.
+pub(crate) async fn store_and_reset(delay: Duration) -> ! {
+    Timer::after(delay).await;
+    STORE.wait_settled().await;
+    cortex_m::peripheral::SCB::sys_reset();
 }
 
 /// Spawns the settings I/O worker. Call before `init_nodes()` or any `attach_with_default` on
-/// `LIST`. Attaches no nodes. Call `publish` after loading the board's nodes.
+/// `STORE`. Attaches no nodes. Call `publish` after loading the board's nodes.
 pub async fn init_core(
     spawner: &Spawner,
     flash_dev: embassy_embedded_hal::adapter::BlockingAsync<Nvmc<'static>>,
 ) {
-    let region = get_settings_region();
-    defmt::info!(
-        "[settings] Settings flash region: {:#010x}..{:#010x} (size={}KB)",
-        region.start,
-        region.end,
-        (region.end - region.start) / 1024
-    );
-    assert!((region.end - region.start) as usize >= 2 * PAGE_SIZE);
-
-    spawner.spawn(settings_worker(flash_dev, region.clone(), Duration::from_secs(10)).unwrap());
+    spawner.spawn(worker_task(flash_dev, settings_region()).unwrap());
 }
 
 /// Loads every node of this crate, moving a bond stored by single-bond firmware into the first
@@ -141,10 +97,10 @@ pub async fn init_core(
 /// `general` is what a tracker without saved settings starts with. It has the board's cameras.
 pub async fn init_nodes(general: fn() -> GeneralSettings) -> Settings {
     let (h_legacy, h_bonds, h_general, h_pag) = join4(
-        NODE_BLE_BOND.attach_with_default(&LIST, ble_bond_default),
-        NODE_BLE_BONDS.attach_with_default(&LIST, BleBonds::default),
-        NODE_GENERAL.attach_with_default(&LIST, general),
-        NODE_PAG.attach_with_default(&LIST, PagSettings::default),
+        NODE_BLE_BOND.attach_with_default(&STORE.list, ble_bond_default),
+        NODE_BLE_BONDS.attach_with_default(&STORE.list, BleBonds::default),
+        NODE_GENERAL.attach_with_default(&STORE.list, general),
+        NODE_PAG.attach_with_default(&STORE.list, PagSettings::default),
     )
     .await;
     let (mut h_legacy, mut h_bonds) = (h_legacy.unwrap(), h_bonds.unwrap());
@@ -152,12 +108,11 @@ pub async fn init_nodes(general: fn() -> GeneralSettings) -> Settings {
     let mut bonds = h_bonds.load();
     let legacy = h_legacy.load();
     if legacy.is_bonded {
-        if bonds.slots.iter().all(|slot| !slot.is_bonded) {
-            bonds.slots[0] = legacy;
+        if bonds.is_empty() && bonds.store(legacy, None).is_ok() {
             h_bonds.write(&bonds).await.unwrap();
         }
         h_legacy.write(&ble_bond_default()).await.unwrap();
-        settings_flush_now();
+        STORE.flush_now();
     }
 
     Settings {
@@ -169,19 +124,15 @@ pub async fn init_nodes(general: fn() -> GeneralSettings) -> Settings {
 
 #[derive(Debug)]
 pub struct Settings {
-    pub ble_bonds: BleBonds,
+    ble_bonds: BleBonds,
     pub general: GeneralSettings,
     pub pag: PagSettings,
 }
 
-/// Outcome of [`Settings::bond_store`] when no slot can take the bond.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Format)]
-pub struct BondsFull;
-
 impl Settings {
     /// The stored bonds, ready to load into the BLE host.
     pub fn bond_infos(&self) -> impl Iterator<Item = trouble_host::prelude::BondInformation> + '_ {
-        ble_bond_infos(&self.ble_bonds)
+        self.ble_bonds.infos()
     }
 
     /// Whether `identity` belongs to a stored bond.
@@ -192,7 +143,7 @@ impl Settings {
 
     /// Whether every slot holds a bond.
     pub fn bonds_full(&self) -> bool {
-        self.ble_bonds.slots.iter().all(|slot| slot.is_bonded)
+        self.ble_bonds.is_full()
     }
 
     /// Stores `entry`, replacing a bond with the same identity or filling a free slot, and
@@ -217,7 +168,7 @@ impl Settings {
     }
     /// Records the address kind only after Trouble confirms the stored bond key.
     pub fn learn_bond_address(&mut self, info: &trouble_host::prelude::BondInformation) -> bool {
-        if !learn_bond_address_kind(&mut self.ble_bonds, info) {
+        if !self.ble_bonds.learn_address(info) {
             return false;
         }
         self.ble_bonds_write();
@@ -229,30 +180,7 @@ impl Settings {
         entry: BleBondSettings,
         address_kind: Option<u8>,
     ) -> Result<(), BondsFull> {
-        let address_kinds = self
-            .ble_bonds
-            .address_kinds
-            .unwrap_or([None; odyssey_protocol::control::MAX_BONDS]);
-        let slots = &self.ble_bonds.slots;
-        let relation: [slot_table::Slot; odyssey_protocol::control::MAX_BONDS] =
-            core::array::from_fn(|i| {
-                let same = ble_bond_to_bond_infos(&entry, address_kind).any(|new| {
-                    ble_bond_to_bond_infos(&slots[i], address_kinds[i])
-                        .any(|stored| stored.identity.match_identity(&new.identity))
-                });
-                if same {
-                    slot_table::Slot::Same
-                } else if slots[i].is_bonded {
-                    slot_table::Slot::Other
-                } else {
-                    slot_table::Slot::Free
-                }
-            });
-        let index = slot_table::slot_for(&relation).ok_or(BondsFull)?;
-        self.ble_bonds.slots[index] = entry;
-        let mut address_kinds = address_kinds;
-        address_kinds[index] = address_kind.or(address_kinds[index]);
-        self.ble_bonds.address_kinds = Some(address_kinds);
+        self.ble_bonds.store(entry, address_kind)?;
         self.ble_bonds_write();
         Ok(())
     }
@@ -260,17 +188,8 @@ impl Settings {
     /// Removes the bond whose identity address is `bd_addr` and writes the bonds to flash.
     /// Returns whether one was found.
     pub fn bond_remove(&mut self, bd_addr: [u8; 6]) -> bool {
-        let Some(index) = self
-            .ble_bonds
-            .slots
-            .iter()
-            .position(|slot| slot.is_bonded && slot.bd_addr == bd_addr)
-        else {
+        if !self.ble_bonds.remove(bd_addr) {
             return false;
-        };
-        self.ble_bonds.slots[index] = ble_bond_default();
-        if let Some(address_kinds) = &mut self.ble_bonds.address_kinds {
-            address_kinds[index] = None;
         }
         self.ble_bonds_write();
         true
@@ -284,62 +203,26 @@ impl Settings {
 
     fn ble_bonds_write(&self) {
         embassy_futures::block_on(async {
-            let mut hb = NODE_BLE_BONDS.attach(&LIST).await.unwrap();
+            let mut hb = NODE_BLE_BONDS.attach(&STORE.list).await.unwrap();
             hb.write(&self.ble_bonds).await.unwrap();
         });
-        settings_flush_now();
+        STORE.flush_now();
     }
 
     pub fn general_write(&self) {
         embassy_futures::block_on(async {
-            let mut hg = NODE_GENERAL.attach(&LIST).await.unwrap();
+            let mut hg = NODE_GENERAL.attach(&STORE.list).await.unwrap();
             hg.write(&self.general).await.unwrap();
         });
-        settings_flush_now();
+        STORE.flush_now();
     }
 
     pub fn pag_write(&self) {
         embassy_futures::block_on(async {
-            let mut hp = NODE_PAG.attach(&LIST).await.unwrap();
+            let mut hp = NODE_PAG.attach(&STORE.list).await.unwrap();
             hp.write(&self.pag).await.unwrap();
         });
-        settings_flush_now();
-    }
-}
-
-mod heapless_str32_cbor {
-    use cfg_noodle::minicbor::decode::Error;
-    use cfg_noodle::minicbor::encode::{Error as EncodeError, Write};
-    use cfg_noodle::minicbor::{Decoder, Encoder};
-
-    pub(super) fn encode<Ctx, W: Write>(
-        s: &heapless::String<32>,
-        e: &mut Encoder<W>,
-        _ctx: &mut Ctx,
-    ) -> Result<(), EncodeError<W::Error>> {
-        e.str(s.as_str())?;
-        Ok(())
-    }
-
-    pub(super) fn decode<'b, Ctx>(
-        d: &mut Decoder<'b>,
-        _ctx: &mut Ctx,
-    ) -> Result<heapless::String<32>, Error> {
-        let s = d.str()?;
-        let mut hs: heapless::String<32> = heapless::String::new();
-        for c in s.chars() {
-            if hs.push(c).is_err() {
-                break;
-            }
-        }
-        Ok(hs)
-    }
-
-    pub(super) fn cbor_len<Ctx>(s: &heapless::String<32>, _ctx: &mut Ctx) -> usize {
-        let n = s.as_bytes().len();
-        // CBOR text string: 1-byte header for n ≤ 23, 2-byte header for n ≤ 255
-        let header = if n <= 23 { 1 } else { 2 };
-        header + n
+        STORE.flush_now();
     }
 }
 
@@ -364,7 +247,7 @@ pub struct GeneralSettings {
     #[n(7)]
     pub stereo_iso: odyssey_protocol::wire::StereoCalibrationParams,
     #[n(8)]
-    #[cbor(with = "heapless_str32_cbor")]
+    #[cbor(with = "text_cbor")]
     pub name: heapless::String<32>,
     // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
     // 2026. Decoding skips it, and a new field must not use it.
@@ -432,143 +315,6 @@ impl GeneralSettings {
             CV::StereoIso(v) => self.stereo_iso = v.into(),
         }
     }
-}
-
-pub type BleBondSettings = odyssey_protocol::control::BondEntry;
-
-/// Every bond slot. An entry with `is_bonded == false` is free.
-#[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
-pub struct BleBonds {
-    #[n(0)]
-    pub slots: [BleBondSettings; odyssey_protocol::control::MAX_BONDS],
-    /// Address kinds parallel to `slots`; `None` keeps legacy untyped bonds ambiguous.
-    #[n(1)]
-    pub address_kinds: Option<[Option<u8>; odyssey_protocol::control::MAX_BONDS]>,
-}
-
-impl Default for BleBonds {
-    fn default() -> Self {
-        Self {
-            slots: [ble_bond_default(); odyssey_protocol::control::MAX_BONDS],
-            address_kinds: None,
-        }
-    }
-}
-
-pub fn ble_bond_default() -> BleBondSettings {
-    BleBondSettings {
-        bd_addr: [0; 6],
-        ltk: [0; 16],
-        security_level: 0,
-        is_bonded: false,
-        irk: None,
-    }
-}
-
-pub fn ble_bond_from_bond_info(info: &trouble_host::prelude::BondInformation) -> BleBondSettings {
-    let mut bd_addr = [0u8; 6];
-    bd_addr.copy_from_slice(info.identity.addr.addr.raw());
-    BleBondSettings {
-        bd_addr,
-        ltk: info.ltk.to_le_bytes(),
-        security_level: match info.security_level {
-            trouble_host::prelude::SecurityLevel::NoEncryption => 0,
-            trouble_host::prelude::SecurityLevel::Encrypted => 1,
-            trouble_host::prelude::SecurityLevel::EncryptedAuthenticated => 2,
-        },
-        is_bonded: info.is_bonded,
-        irk: info.identity.irk.map(|irk| irk.to_le_bytes()),
-    }
-}
-
-pub fn ble_bond_to_bond_infos(
-    b: &BleBondSettings,
-    address_kind: Option<u8>,
-) -> impl Iterator<Item = trouble_host::prelude::BondInformation> + '_ {
-    let stored_irk = b
-        .irk
-        .and_then(trouble_host::prelude::IdentityResolvingKey::from_le_bytes);
-    let invalid_irk = b.irk.is_some() && stored_irk.is_none();
-    let address_kinds = match (b.is_bonded, invalid_irk, address_kind) {
-        (false, _, _) | (true, true, _) => [(None, false), (None, false)],
-        (true, false, Some(kind)) => [(Some(kind), true), (None, false)],
-        (true, false, None) => [
-            (
-                Some(trouble_host::prelude::AddrKind::PUBLIC.as_raw()),
-                false,
-            ),
-            (Some(trouble_host::prelude::AddrKind::RANDOM.as_raw()), true),
-        ],
-    };
-    address_kinds
-        .into_iter()
-        .filter_map(move |(kind, include_irk)| {
-            let kind = kind?;
-            Some(trouble_host::prelude::BondInformation {
-                identity: trouble_host::prelude::Identity {
-                    addr: trouble_host::prelude::Address::new(
-                        trouble_host::prelude::AddrKind::new(kind),
-                        trouble_host::prelude::BdAddr::new(b.bd_addr),
-                    ),
-                    irk: if include_irk { stored_irk } else { None },
-                },
-                security_level: match b.security_level {
-                    0 => trouble_host::prelude::SecurityLevel::NoEncryption,
-                    1 => trouble_host::prelude::SecurityLevel::Encrypted,
-                    2 => trouble_host::prelude::SecurityLevel::EncryptedAuthenticated,
-                    _ => trouble_host::prelude::SecurityLevel::NoEncryption,
-                },
-                is_bonded: b.is_bonded,
-                ltk: trouble_host::prelude::LongTermKey::from_le_bytes(b.ltk),
-            })
-        })
-}
-
-fn ble_bond_infos(
-    bonds: &BleBonds,
-) -> impl Iterator<Item = trouble_host::prelude::BondInformation> + '_ {
-    let address_kinds = bonds
-        .address_kinds
-        .unwrap_or([None; odyssey_protocol::control::MAX_BONDS]);
-    bonds
-        .slots
-        .iter()
-        .zip(address_kinds)
-        .flat_map(|(bond, kind)| ble_bond_to_bond_infos(bond, kind))
-}
-
-fn untyped_bond_index(
-    bonds: &BleBonds,
-    observed: &trouble_host::prelude::BondInformation,
-) -> Option<usize> {
-    let address_kinds = bonds
-        .address_kinds
-        .unwrap_or([None; odyssey_protocol::control::MAX_BONDS]);
-    bonds
-        .slots
-        .iter()
-        .zip(address_kinds)
-        .enumerate()
-        .find_map(|(index, (bond, kind))| {
-            (kind.is_none()
-                && ble_bond_to_bond_infos(bond, None).any(|candidate| candidate == *observed))
-            .then_some(index)
-        })
-}
-
-fn learn_bond_address_kind(
-    bonds: &mut BleBonds,
-    observed: &trouble_host::prelude::BondInformation,
-) -> bool {
-    let Some(index) = untyped_bond_index(bonds, observed) else {
-        return false;
-    };
-    let mut address_kinds = bonds
-        .address_kinds
-        .unwrap_or([None; odyssey_protocol::control::MAX_BONDS]);
-    address_kinds[index] = Some(observed.identity.addr.kind.as_raw());
-    bonds.address_kinds = Some(address_kinds);
-    true
 }
 
 /// PAG7665QN register values kept across power cycles.
@@ -641,8 +387,8 @@ impl PagSettings {
         if self.gain == 0 {
             self.gain = default.gain;
         }
-        if self.exposure & 0x7F == 0 {
-            self.exposure = (self.exposure & 0x80) | (default.exposure & 0x7F);
+        if Exposure::from_register(self.exposure).steps() == 0 {
+            self.exposure |= Exposure::from_register(default.exposure).steps();
         }
         if self.area_max == 0 {
             self.area_max = default.area_max;
@@ -653,131 +399,31 @@ impl PagSettings {
 
 #[cfg(test)]
 mod tests {
-    use cfg_noodle::minicbor::{self, Encode};
-    use trouble_host::prelude::{
-        AddrKind, Address, BdAddr, BondInformation, Identity, IdentityResolvingKey, LongTermKey,
-        SecurityLevel,
-    };
+    use cfg_noodle::minicbor;
 
-    use super::{
-        BleBondSettings, BleBonds, ble_bond_default, ble_bond_from_bond_info, ble_bond_infos,
-        ble_bond_to_bond_infos, learn_bond_address_kind, untyped_bond_index,
-    };
-
-    const MAX_BONDS: usize = odyssey_protocol::control::MAX_BONDS;
-
-    fn bond(kind: AddrKind, key: u8) -> BondInformation {
-        BondInformation::new(
-            Identity {
-                addr: Address::new(kind, BdAddr::new([1, 2, 3, 4, 5, 6])),
-                irk: Some(IdentityResolvingKey::from_le_bytes([7; 16]).unwrap()),
-            },
-            LongTermKey::from_le_bytes([key; 16]),
-            SecurityLevel::EncryptedAuthenticated,
-            true,
-        )
-    }
-
-    fn same_slots(a: &BleBonds, b: &BleBonds) -> bool {
-        a.slots.iter().zip(&b.slots).all(|(a, b)| {
-            a.bd_addr == b.bd_addr
-                && a.ltk == b.ltk
-                && a.security_level == b.security_level
-                && a.is_bonded == b.is_bonded
-                && a.irk == b.irk
-        })
-    }
-
-    #[derive(Encode)]
-    struct LegacyBleBonds {
-        #[n(0)]
-        slots: [BleBondSettings; MAX_BONDS],
-    }
+    use super::GeneralSettings;
 
     #[test]
-    fn old_cbor_without_address_kinds_decodes_as_unknown() {
-        let mut output = [0; 256];
-        let remaining = {
-            let mut encoder = minicbor::Encoder::new(&mut output[..]);
-            encoder
-                .encode(LegacyBleBonds {
-                    slots: [ble_bond_default(); MAX_BONDS],
-                })
-                .unwrap();
-            encoder.into_writer().len()
-        };
-        let encoded = &output[..output.len() - remaining];
-        let decoded: BleBonds = minicbor::decode(encoded).unwrap();
-        assert_eq!(decoded.address_kinds, None);
-    }
-
-    #[test]
-    fn untyped_bonds_expand_to_both_address_kinds_at_full_capacity() {
-        let entry = ble_bond_from_bond_info(&bond(AddrKind::PUBLIC, 1));
-        let bonds = BleBonds {
-            slots: [entry; MAX_BONDS],
-            address_kinds: None,
-        };
-        let mut candidates = ble_bond_to_bond_infos(&entry, None);
-        let public_alias = candidates.next().unwrap();
-        let random_alias = candidates.next().unwrap();
-        assert_eq!(public_alias.identity.irk, None);
-        assert_eq!(
-            random_alias.identity.irk,
-            entry.irk.and_then(IdentityResolvingKey::from_le_bytes)
-        );
-        assert_eq!(ble_bond_to_bond_infos(&entry, None).count(), 2);
-        assert_eq!(
-            ble_bond_to_bond_infos(&entry, Some(AddrKind::PUBLIC.as_raw())).count(),
-            1
-        );
-        assert_eq!(ble_bond_infos(&bonds).count(), 2 * MAX_BONDS);
-    }
-
-    #[test]
-    fn address_learning_requires_exact_candidate_and_preserves_entry() {
-        let observed = bond(AddrKind::RANDOM, 1);
-        let entry = ble_bond_from_bond_info(&observed);
-        let mut untyped = BleBonds::default();
-        untyped.slots[0] = entry;
-        let wrong_key = bond(AddrKind::RANDOM, 2);
-        assert_eq!(untyped_bond_index(&untyped, &wrong_key), None);
-        let wrong_security = BondInformation {
-            security_level: SecurityLevel::Encrypted,
-            ..observed.clone()
-        };
-        assert_eq!(untyped_bond_index(&untyped, &wrong_security), None);
-
-        for candidate in ble_bond_to_bond_infos(&entry, None) {
-            assert_eq!(untyped_bond_index(&untyped, &candidate), Some(0));
-            let mut learned = untyped.clone();
-            assert!(learn_bond_address_kind(&mut learned, &candidate));
-            assert!(same_slots(&learned, &untyped));
-            assert_eq!(
-                learned.address_kinds.unwrap()[0],
-                Some(candidate.identity.addr.kind.as_raw())
-            );
-            assert!(!learn_bond_address_kind(&mut learned, &candidate));
-            let typed_candidate =
-                ble_bond_to_bond_infos(&learned.slots[0], learned.address_kinds.unwrap()[0])
-                    .next()
-                    .unwrap();
-            assert_eq!(typed_candidate.identity.irk, observed.identity.irk);
+    fn a_name_is_stored_as_plain_text() {
+        for length in [0, 23, 24, 32] {
+            let name = &"abcdefghijklmnopqrstuvwxyz012345"[..length];
+            let general = GeneralSettings {
+                name: name.try_into().unwrap(),
+                ..GeneralSettings::default()
+            };
+            let mut stored = [0; 512];
+            let mut encoder = minicbor::Encoder::new(&mut stored[..]);
+            encoder.encode(&general).unwrap();
+            let used = 512 - encoder.into_writer().len();
+            // cfg-noodle asks for the length before it writes.
+            assert_eq!(minicbor::len(&general), used);
+            // The name is the last field.
+            let mut text = minicbor::Decoder::new(&stored[..used]);
+            text.set_position(used - length - if length < 24 { 1 } else { 2 });
+            assert_eq!(text.str().unwrap(), name);
+            let loaded: GeneralSettings = minicbor::decode(&stored[..used]).unwrap();
+            assert_eq!(loaded.name, name);
         }
-
-        let typed = BleBonds {
-            slots: [entry; MAX_BONDS],
-            address_kinds: Some([Some(AddrKind::RANDOM.as_raw()); MAX_BONDS]),
-        };
-        assert_eq!(untyped_bond_index(&typed, &observed), None);
-    }
-
-    #[test]
-    fn invalid_persisted_irk_does_not_downgrade_to_unresolved_bond() {
-        let mut entry = ble_bond_default();
-        entry.is_bonded = true;
-        entry.irk = Some([0; 16]);
-        assert_eq!(ble_bond_to_bond_infos(&entry, None).count(), 0);
     }
 
     #[test]

@@ -27,10 +27,11 @@ use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
 use embassy_nrf::nvmc::PAGE_SIZE;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
+use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, WithTimeout};
-use odyssey_protocol::accessory::BOND_CAPACITY;
+use odyssey_protocol::accessory::{ACCESSORY_CAPACITY, BOND_CAPACITY};
 pub(crate) use settings_region::get_settings_region;
 use static_cell::StaticCell;
 
@@ -44,13 +45,12 @@ static NODE_ACCESSORY_BONDS: StorageListNode<AccessoryBondsSettings> =
 static COMMIT_PENDING: AtomicBool = AtomicBool::new(false);
 static COMMIT_RESULT: Signal<ThreadModeRawMutex, Result<(), ()>> = Signal::new();
 static COMMIT_LOCK: AsyncMutex<ThreadModeRawMutex, ()> = AsyncMutex::new(());
-static ACCESSORY_STORES: embassy_sync::channel::Channel<
-    ThreadModeRawMutex,
-    (BondData, usize, u64),
-    3,
-> = embassy_sync::channel::Channel::new();
-static ACCESSORY_STORE_RESULTS: [Signal<ThreadModeRawMutex, (u64, Result<(), ()>)>; 3] =
-    [const { Signal::new() }; 3];
+/// Bonds to store, with the accessory's slot and a token for the result.
+static ACCESSORY_STORES: Channel<ThreadModeRawMutex, (BondData, usize, u64), ACCESSORY_CAPACITY> =
+    Channel::new();
+/// The result for each accessory slot.
+static ACCESSORY_STORE_RESULTS: [Signal<ThreadModeRawMutex, (u64, Result<(), ()>)>;
+    ACCESSORY_CAPACITY] = [const { Signal::new() }; ACCESSORY_CAPACITY];
 
 pub(crate) async fn persist_accessory_bond(
     bond: BondData,
@@ -147,7 +147,7 @@ pub(crate) struct DeviceNameEntry {
 }
 
 impl DeviceNameEntry {
-    fn new(bd_addr: [u8; 6], name: &heapless::String<32>) -> Self {
+    pub(crate) fn new(bd_addr: [u8; 6], name: &heapless::String<32>) -> Self {
         let mut name_bytes = [0; 32];
         name_bytes[..name.len()].copy_from_slice(name.as_bytes());
         Self {
@@ -373,30 +373,35 @@ impl Settings {
         }
     }
 
-    pub(crate) async fn clear_tracker(&self) {
+    /// Forgets the paired tracker. [`commit_settings`] tells when that is in flash.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when the change can't be stored. The tracker is back after a restart.
+    pub(crate) async fn clear_tracker(&self) -> Result<(), ()> {
+        // Held to the end, because a node can be attached only once at a time.
         let mut saved = self.tracker.lock().await;
         *saved = None;
-        let mut node = NODE_BONDS.attach(&LIST).await.unwrap();
-        node.write(&BondsSettings::default()).await.unwrap();
+        let mut node = NODE_BONDS.attach(&LIST).await.map_err(|_| ())?;
+        node.write(&BondsSettings::default())
+            .await
+            .map_err(|_| ())?;
         settings_flush_now();
+        Ok(())
     }
 
-    async fn write_tracker_name(&self, name: Option<DeviceNameEntry>) {
+    /// Stores the paired tracker's name, or `None` for no name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when the name can't be stored. The one before it is back after a restart.
+    pub(crate) async fn set_tracker_name(&self, name: Option<DeviceNameEntry>) -> Result<(), ()> {
         let mut saved = self.tracker_name.lock().await;
         *saved = name;
-        let mut node = NODE_DEVICE_NAMES.attach(&LIST).await.unwrap();
-        node.write(&name.into()).await.unwrap();
+        let mut node = NODE_DEVICE_NAMES.attach(&LIST).await.map_err(|_| ())?;
+        node.write(&name.into()).await.map_err(|_| ())?;
         settings_flush_now();
-    }
-
-    /// Stores the name of the paired tracker, `bd_addr`.
-    pub(crate) async fn set_tracker_name(&self, bd_addr: [u8; 6], name: &heapless::String<32>) {
-        self.write_tracker_name(Some(DeviceNameEntry::new(bd_addr, name)))
-            .await;
-    }
-
-    pub(crate) async fn clear_tracker_name(&self) {
-        self.write_tracker_name(None).await;
+        Ok(())
     }
 
     /// The stored name of `bd_addr`, or empty if there is none.

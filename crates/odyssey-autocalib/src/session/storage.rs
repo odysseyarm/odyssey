@@ -2,13 +2,9 @@
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use odyssey_common::{MAX_SCREEN_ID, ScreenCalibration};
-
-/// File name the hub reads for screen `id`.
-pub fn screen_file_name(id: u8) -> String {
-    format!("screen_{id}.json")
-}
+use odyssey_common::{MAX_SCREEN_ID, ScreenCalibration, screen_file_name};
 
 /// Serializes calibration as compact JSON in the hub's expected schema.
 ///
@@ -31,15 +27,17 @@ pub fn calibration_to_json(
 
 /// Deserializes and validates bounds, coordinates and the rotation quaternion.
 ///
+/// Takes JSON5 as the hub does, so a file edited by hand can have comments and trailing commas.
+///
 /// # Errors
 ///
 /// Returns a deserialization error for malformed JSON or calibration data
 /// that fails validation.
-pub fn calibration_from_json(json: &str) -> Result<ScreenCalibration<f32>, serde_json::Error> {
-    let calibration: ScreenCalibration<f32> = serde_json::from_str(json)?;
+pub fn calibration_from_json(json: &str) -> Result<ScreenCalibration<f32>, json5::Error> {
+    let calibration: ScreenCalibration<f32> = json5::from_str(json)?;
     calibration
         .validate()
-        .map_err(<serde_json::Error as serde::de::Error>::custom)?;
+        .map_err(<json5::Error as serde::de::Error>::custom)?;
     Ok(calibration)
 }
 
@@ -68,15 +66,20 @@ pub fn save_calibration(
 ) -> io::Result<PathBuf> {
     check_id(id)?;
     let json = calibration_to_json(calibration).map_err(io::Error::other)?;
-    std::fs::create_dir_all(screens_dir)?;
-    let path = screens_dir.join(screen_file_name(id));
+    replace_file(screens_dir, &screen_file_name(id), &json)
+}
+
+/// Writes `json` as `name` into `directory`, creating the directory. Returns the file's path.
+fn replace_file(directory: &Path, name: &str, json: &str) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(directory)?;
+    let path = directory.join(name);
     // A unique, exclusively created file avoids concurrent writers sharing a
     // scratch path (or following an existing scratch symlink). `persist`
-    // atomically replaces an existing calibration on Unix and Windows.
-    let mut temp = tempfile::NamedTempFile::new_in(screens_dir)?;
+    // atomically replaces an existing file on Unix and Windows.
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
     temp.write_all(json.as_bytes())?;
-    // Without this a crash shortly after the rename can leave an empty
-    // `screen_<id>.json` on file systems that order data and metadata freely.
+    // Without this a crash shortly after the rename can leave an empty file
+    // on file systems that order data and metadata freely.
     temp.as_file().sync_all()?;
     temp.persist(&path).map_err(|error| error.error)?;
     Ok(path)
@@ -108,20 +111,47 @@ pub struct MovedMarker {
     pub shift_m: [f32; 2],
 }
 
-/// One automatic correction of a screen calibration, with the calibration it replaced.
+/// One change of a saved screen calibration, with the calibration it replaced.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Correction {
     pub screen_id: u8,
     /// When it was saved, in milliseconds since the Unix epoch.
     pub at_unix_ms: u64,
+    /// Empty when somebody calibrated the screen again.
     pub moved: Vec<MovedMarker>,
     pub previous: ScreenCalibration<f32>,
 }
 
-fn history_path(screens_dir: &Path, id: u8, at_unix_ms: u64) -> PathBuf {
-    screens_dir
-        .join(HISTORY_DIR)
-        .join(format!("screen_{id}_{at_unix_ms}.json"))
+impl Correction {
+    /// Somebody calibrates the screen again now, in place of `previous`.
+    pub fn recalibration(screen_id: u8, previous: ScreenCalibration<f32>) -> Self {
+        Self::of_moved_markers(screen_id, previous, Vec::new())
+    }
+
+    /// The hub corrects the places of `moved` in `previous` now.
+    pub fn of_moved_markers(
+        screen_id: u8,
+        previous: ScreenCalibration<f32>,
+        moved: Vec<MovedMarker>,
+    ) -> Self {
+        let at_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        Self {
+            screen_id,
+            at_unix_ms,
+            moved,
+            previous,
+        }
+    }
+
+    pub const fn is_recalibration(&self) -> bool {
+        self.moved.is_empty()
+    }
+}
+
+fn history_file_name(id: u8, at_unix_ms: u64) -> String {
+    format!("screen_{id}_{at_unix_ms}.json")
 }
 
 /// Saves `corrected` as screen `id`'s calibration and keeps the one it replaces.
@@ -151,15 +181,14 @@ pub fn save_history(screens_dir: &Path, correction: &Correction) -> io::Result<(
     let id = correction.screen_id;
     check_id(id)?;
     let history = screens_dir.join(HISTORY_DIR);
-    std::fs::create_dir_all(&history)?;
     let json = serde_json::to_string(correction).map_err(io::Error::other)?;
-    let mut temp = tempfile::NamedTempFile::new_in(&history)?;
-    temp.write_all(json.as_bytes())?;
-    temp.as_file().sync_all()?;
-    temp.persist(history_path(screens_dir, id, correction.at_unix_ms))
-        .map_err(|error| error.error)?;
+    replace_file(
+        &history,
+        &history_file_name(id, correction.at_unix_ms),
+        &json,
+    )?;
     for stale in corrections(screens_dir, id)?.iter().skip(HISTORY_KEEP) {
-        std::fs::remove_file(history_path(screens_dir, id, stale.at_unix_ms))?;
+        std::fs::remove_file(history.join(history_file_name(id, stale.at_unix_ms)))?;
     }
     Ok(())
 }
@@ -220,8 +249,9 @@ pub fn restore(screens_dir: &Path, correction: &Correction) -> io::Result<Restor
     forgotten.retain(|c| c.at_unix_ms >= correction.at_unix_ms);
     let replaced = load_calibration(screens_dir, id).ok();
     save_calibration(screens_dir, id, &correction.previous)?;
+    let history = screens_dir.join(HISTORY_DIR);
     for newer in &forgotten {
-        std::fs::remove_file(history_path(screens_dir, id, newer.at_unix_ms))?;
+        std::fs::remove_file(history.join(history_file_name(id, newer.at_unix_ms)))?;
     }
     Ok(Restored {
         screen_id: id,
@@ -253,6 +283,7 @@ pub fn undo_restore(screens_dir: &Path, restored: &Restored) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use nalgebra::{Matrix3, Point2, Point3, UnitQuaternion};
+    use odyssey_common::ScreenCorners;
 
     use super::*;
 
@@ -296,13 +327,14 @@ mod tests {
         assert_eq!(back.homography, cal.homography);
         assert_eq!(back.object_points, cal.object_points);
         assert!((back.rotation.angle_to(&cal.rotation)).abs() < 1e-6);
-        let expected = [
-            Point2::new(0.0, 0.0),
-            Point2::new(1.0 / 0.82, 0.0),
-            Point2::new(0.0, 1.0 / 1.46),
-            Point2::new(1.0 / 0.82, 1.0 / 1.46),
-        ];
-        for (got, want) in back.bounds().unwrap().iter().zip(expected) {
+        let expected = ScreenCorners {
+            top_left: Point2::new(0.0, 0.0),
+            top_right: Point2::new(1.0 / 0.82, 0.0),
+            bottom_left: Point2::new(0.0, 1.0 / 1.46),
+            bottom_right: Point2::new(1.0 / 0.82, 1.0 / 1.46),
+        };
+        let corners = back.bounds().unwrap().points();
+        for (got, want) in corners.iter().zip(expected.points()) {
             assert!((got - want).norm() < 1e-6, "{got:?} vs {want:?}");
         }
     }
@@ -335,6 +367,16 @@ mod tests {
         let back = load_calibration(&screens, 3).unwrap();
         assert_eq!(back.object_points, replacement.object_points);
         save_calibration(dir.path(), MAX_SCREEN_ID + 1, &sample()).unwrap_err();
+    }
+
+    #[test]
+    fn a_file_edited_by_hand_loads_with_comments_and_trailing_commas() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = save_calibration(dir.path(), 0, &sample()).unwrap();
+        let json = std::fs::read_to_string(&path).unwrap();
+        let fields = json.strip_suffix('}').unwrap();
+        std::fs::write(&path, format!("// Measured again\n{fields},\n}}\n")).unwrap();
+        assert_eq!(load_calibration(dir.path(), 0).unwrap(), sample());
     }
 
     #[test]

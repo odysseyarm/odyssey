@@ -11,16 +11,12 @@
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::slider::{Slider, SliderEvent, SliderState};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EventEmitter,
-    FontWeight, IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled as _,
-    Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
+    ParentElement as _, Render, Rgba, SharedString, Styled as _, Subscription, Window, div, px,
 };
-use odyssey_autocalib::pattern::Pattern;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use odyssey_autocalib::solve::METERS_PER_INCH;
 
-use super::pattern_window::{
-    self, HostWindow, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
-};
+use super::pattern_window::{PatternEvent, PatternLoss, PatternMode, PatternSlot};
 use super::reference::{
     self, Agreement, CARD_STEP_PX, CardFrame, Method, Reference, ReferenceError, Unit,
 };
@@ -34,14 +30,24 @@ use crate::theme::{Palette, RADIUS_LG, palette};
 const SLIDER_EPSILON: f32 = 1e-4;
 
 /// What to tell someone when a picture did not land on the display they chose.
-pub(super) const WRONG_MONITOR_ADVICE: &str = "The pattern opened on the wrong display. In your window settings, allow \"Calibration pattern\" to open full screen on the display you chose, then try again.";
+pub(crate) const WRONG_MONITOR_ADVICE: &str = "The pattern opened on the wrong display. In your window settings, allow \"Calibration pattern\" to open full screen on the display you chose, then try again.";
 
 /// What the host learns from the helper.
 pub(crate) enum HandMeasureEvent {
     /// The tech took the reading as the size of this monitor's picture.
     Applied(MonitorInfo, Reference),
-    /// The picture was closed from outside, so the measurement stopped.
-    Stopped,
+    /// The picture was lost, so the measurement stopped.
+    Stopped(PatternLoss),
+}
+
+/// What to tell someone when the measurement stopped because the picture was lost.
+pub(crate) const fn stopped_advice(loss: PatternLoss) -> &'static str {
+    match loss {
+        PatternLoss::Closed => {
+            "The line or frame was closed, so the measurement stopped. Start it again."
+        }
+        PatternLoss::WrongMonitor => WRONG_MONITOR_ADVICE,
+    }
 }
 
 /// What the host knows about the display that the card's start size depends on.
@@ -87,22 +93,19 @@ impl Open {
 
 pub(crate) struct HandMeasure {
     monitors: Entity<MonitorSelection>,
-    /// The host's own window, where the picture may land on top of it.
-    host: AnyWindowHandle,
-    host_window: HostWindow,
+    /// The selected display that the open helper or the problem is about.
+    display: Option<MonitorInfo>,
     open: Option<Open>,
     /// What the display reports for itself, to compare the reading with.
     panel_size_m: Option<[f64; 2]>,
     /// Why the helper would not open or show its picture, shown beside its
     /// buttons where the tech is looking.
     problem: Option<String>,
-    pattern: Option<PatternDisplay>,
-    pattern_events: UnboundedSender<PatternEvent>,
+    pattern: PatternSlot<Self>,
     tape: Entity<InputState>,
     card: Entity<SliderState>,
     /// The unit the tape field's placeholder was last written for.
     placeholder_unit: Option<Unit>,
-    _pump: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -116,31 +119,20 @@ impl HandMeasure {
     ) -> Self {
         let tape = cx.new(|cx| InputState::new(window, cx));
         let card = cx.new(|_| SliderState::new().step(CARD_STEP_PX as f32));
-        let (pattern_events, mut receiver) = unbounded_channel::<PatternEvent>();
-        let pump = cx.spawn(async move |this, cx| {
-            while let Some(event) = receiver.recv().await {
-                if this
-                    .update(cx, |this, cx| this.on_pattern_event(event, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         let subscriptions = vec![
-            // A picture on the old monitor means nothing for the new one.
+            // A picture or a problem on the old monitor means nothing for the new one, and a
+            // reading in pixels nothing for another resolution.
             cx.observe(&monitors, |this, monitors, cx| {
-                let id = monitors.read(cx).selected_display();
-                if this
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| Some(open.monitor.id) != id)
-                {
+                let display = monitors.read(cx).selected_monitor();
+                let same = match (&this.display, display) {
+                    (Some(old), Some(new)) => old.same_pixels(new),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    this.display = display.cloned();
                     this.cancel(cx);
                 }
-            }),
-            cx.observe_window_bounds(window, |this, window, cx| {
-                this.host_window = HostWindow::of(window, cx);
             }),
             cx.subscribe_in(&tape, window, |this, tape, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -153,23 +145,17 @@ impl HandMeasure {
                     this.set_card_px(f64::from(value.start()), cx);
                 }
             }),
-            // Closing the host drops this entity, and the picture is a separate
-            // window that has to be closed too.
-            cx.on_release(Self::close_pattern),
         ];
         Self {
+            display: monitors.read(cx).selected_monitor().cloned(),
             monitors,
-            host: window.window_handle(),
-            host_window: HostWindow::of(window, cx),
             open: None,
             panel_size_m: None,
             problem: None,
-            pattern: None,
-            pattern_events,
+            pattern: PatternSlot::new(|this| &mut this.pattern, Self::on_pattern_event, window, cx),
             tape,
             card,
             placeholder_unit: None,
-            _pump: pump,
             _subscriptions: subscriptions,
         }
     }
@@ -203,7 +189,7 @@ impl HandMeasure {
         self.monitors
             .read(cx)
             .selected_monitor()
-            .is_some_and(|display| self.host_window.covered_by(display))
+            .is_some_and(|display| self.pattern.covers_host(display, cx))
     }
 
     /// Opens the helper for `key`, the selected monitor. On a second screen its
@@ -231,8 +217,8 @@ impl HandMeasure {
             tape_unit: Unit::Inches,
             covers,
         };
-        self.close_pattern(cx);
-        if !covers && !self.put_up(&open.monitor, open.mode(), cx) {
+        self.pattern.close(cx);
+        if !covers && !self.pattern.open(&open.monitor, open.mode(), cx) {
             self.problem = Some(NO_PICTURE.into());
             cx.notify();
             return;
@@ -240,28 +226,6 @@ impl HandMeasure {
         self.panel_size_m = target.panel_size_m;
         self.open = Some(open);
         cx.notify();
-    }
-
-    fn put_up(&mut self, monitor: &MonitorInfo, mode: PatternMode, cx: &mut Context<Self>) -> bool {
-        let key = &monitor.key;
-        if key.height == 0 {
-            return false;
-        }
-        let aspect = f64::from(key.width) / f64::from(key.height);
-        let Some(opened) = pattern_window::open(
-            monitor.id,
-            (key.width, key.height),
-            Pattern::new(aspect),
-            mode,
-            self.pattern_events.clone(),
-            cx,
-        ) else {
-            return false;
-        };
-        if let Some(previous) = self.pattern.replace(opened) {
-            previous.close(cx);
-        }
-        true
     }
 
     /// Single screen: puts the picture up over the host's window. The window is
@@ -273,7 +237,7 @@ impl HandMeasure {
             return;
         };
         self.problem = None;
-        if !self.put_up(&open.monitor, open.mode(), cx) {
+        if !self.pattern.open(&open.monitor, open.mode(), cx) {
             self.problem = Some(NO_PICTURE.into());
         }
         cx.notify();
@@ -281,8 +245,8 @@ impl HandMeasure {
 
     /// Sends the open helper's current picture to its window, if one is up.
     fn refresh_picture(&self, cx: &mut App) {
-        if let (Some(open), Some(pattern)) = (&self.open, &self.pattern) {
-            pattern.show(open.mode(), cx);
+        if let Some(open) = &self.open {
+            self.pattern.show(open.mode(), cx);
         }
     }
 
@@ -357,33 +321,20 @@ impl HandMeasure {
         cx.emit(HandMeasureEvent::Applied(monitor, reading));
     }
 
-    /// Closes the helper and takes its picture down.
+    /// Closes the helper with its picture and any problem it shows.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.open.take().is_none() {
+        if !self.is_shown() {
             return;
         }
-        self.close_pattern(cx);
+        self.open = None;
+        self.problem = None;
+        self.pattern.close(cx);
         cx.notify();
-    }
-
-    fn close_pattern(&mut self, cx: &mut App) {
-        if let Some(pattern) = self.pattern.take() {
-            pattern.close(cx);
-        }
-    }
-
-    /// Brings the host's window to the front.
-    fn focus_host(&self, cx: &mut Context<Self>) {
-        let host = self.host;
-        // Deferred: this may run inside an update of the host window.
-        cx.defer(move |cx| {
-            let _ = host.update(cx, |_, window, _| crate::window_visibility::raise(window));
-        });
     }
 
     /// Reacts to the picture's window: the card frame resized from the
     /// keyboard, or the window lost.
-    fn on_pattern_event(&mut self, event: PatternEvent, cx: &mut Context<Self>) {
+    fn on_pattern_event(&mut self, event: PatternEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event {
             PatternEvent::Capture | PatternEvent::Brightness(_) => {}
             PatternEvent::Nudge(steps) => self.nudge_card(steps, cx),
@@ -399,11 +350,11 @@ impl HandMeasure {
         };
         if !covers {
             self.cancel(cx);
-            cx.emit(HandMeasureEvent::Stopped);
+            cx.emit(HandMeasureEvent::Stopped(loss));
             return;
         }
-        self.close_pattern(cx);
-        self.focus_host(cx);
+        self.pattern.close(cx);
+        self.pattern.focus_host(cx);
         if loss == PatternLoss::WrongMonitor {
             self.problem = Some(WRONG_MONITOR_ADVICE.into());
         }
@@ -451,7 +402,7 @@ impl HandMeasure {
     }
 }
 
-const NO_PICTURE: &str = "Couldn't show the line or frame on the chosen display. Check the display in step 2, then try again.";
+const NO_PICTURE: &str = "Couldn't show the line or frame on the chosen display. Check \"Which display?\", then try again.";
 
 impl Render for HandMeasure {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -474,7 +425,7 @@ pub(super) fn width_words(size_m: [f64; 2]) -> String {
     format!(
         "{:.1} cm ({:.1} in) wide",
         size_m[0] * 100.0,
-        size_m[0] / 0.0254
+        size_m[0] / METERS_PER_INCH
     )
 }
 
@@ -852,5 +803,82 @@ mod tests {
     #[test]
     fn width_is_given_in_both_units() {
         assert_eq!(width_words([1.0, 0.5]), "100.0 cm (39.4 in) wide");
+    }
+}
+
+#[cfg(all(test, feature = "ui-automation"))]
+mod ui_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{TestAppContext, WindowHandle};
+
+    use super::*;
+
+    /// A helper that measures the test display, with its picture beside the app's window.
+    fn open_helper(cx: &mut TestAppContext) -> WindowHandle<HandMeasure> {
+        crate::test_app::start(cx);
+        let helper = cx.add_window(|window, cx| {
+            let monitors = cx.new(MonitorSelection::new);
+            HandMeasure::new(monitors, window, cx)
+        });
+        helper
+            .update(cx, |helper, _, cx| {
+                let monitor = helper.monitors.read(cx).selected_monitor().cloned();
+                let monitor = monitor.expect("the test display");
+                helper.open(Method::Tape, monitor, Target::default(), cx);
+                helper.open.as_mut().expect("the helper is open").covers = false;
+            })
+            .expect("test window remains open");
+        helper
+    }
+
+    #[gpui::test]
+    fn a_picture_on_the_wrong_display_says_so(cx: &mut TestAppContext) {
+        let helper = open_helper(cx);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&events);
+        cx.update(|cx| {
+            let helper = helper.entity(cx).expect("test window remains open");
+            cx.subscribe(&helper, move |_, event: &HandMeasureEvent, _| {
+                if let HandMeasureEvent::Stopped(loss) = event {
+                    seen.borrow_mut().push(stopped_advice(*loss));
+                }
+            })
+            .detach();
+        });
+        helper
+            .update(cx, |helper, _, cx| {
+                helper.on_lost(PatternLoss::WrongMonitor, cx);
+                assert!(!helper.is_open());
+            })
+            .expect("test window remains open");
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [WRONG_MONITOR_ADVICE]);
+    }
+
+    #[gpui::test]
+    fn a_problem_goes_away_with_the_display_it_is_about(cx: &mut TestAppContext) {
+        let helper = open_helper(cx);
+        helper
+            .update(cx, |helper, _, cx| {
+                helper.cancel(cx);
+                helper.fail(NO_PICTURE, cx);
+                assert!(helper.is_shown());
+                // The problem was about another display than the one that is selected.
+                helper.display.as_mut().expect("the test display").id = gpui::DisplayId::new(77);
+                helper.monitors.update(cx, |_, cx| cx.notify());
+            })
+            .expect("test window remains open");
+        cx.run_until_parked();
+        helper
+            .update(cx, |helper, _, cx| {
+                assert!(!helper.is_shown());
+
+                helper.fail(NO_PICTURE, cx);
+                helper.cancel(cx);
+                assert!(!helper.is_shown(), "leaving Setup clears it too");
+            })
+            .expect("test window remains open");
     }
 }

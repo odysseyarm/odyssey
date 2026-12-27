@@ -8,16 +8,17 @@ use std::time::Duration;
 use odyssey_hub_common::config::SHARED_EXPOSURE_REFUSED;
 use odyssey_hub_common::device::{Device, EventsTransport};
 use odyssey_hub_common::events::DeviceEventKind;
+use odyssey_protocol::control::ble_address;
 use odyssey_protocol::marker_hint::MarkerHint;
-use odyssey_protocol::ota;
+use odyssey_protocol::pag7665::{
+    CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER, GAIN_REGISTER,
+};
 use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError, TransportMode};
+use odyssey_protocol::{Port, ota};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
 use tracing::{debug, info, warn};
 
-use super::screen_groups::{
-    CONFIGURED_BANK, EXPOSURE_REGISTER, GAIN_REGISTER, exposure_register, exposure_us,
-};
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
 use crate::device_tasks::messages::{
     BondInfo, Message, Reply, SystemPairingOutcome, pairing_failure,
@@ -28,28 +29,42 @@ use crate::device_tasks::transport_selection::TransportSelection;
 /// Reboot is fire-and-forget: the unit disappears before it could acknowledge.
 const REBOOT_REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// RPCs address sensors by index: 0 is the near-field camera, anything else the wide-field one.
-fn sensor_port(port: u8) -> odyssey_protocol::Port {
-    if port == 0 {
-        odyssey_protocol::Port::Nf
-    } else {
-        odyssey_protocol::Port::Wf
-    }
+/// A setting that clients can read and write by number.
+#[derive(Clone, Copy)]
+enum Setting {
+    ImpactThreshold,
+    SuppressMs,
 }
 
-/// RPC config kinds: 0 is the impact threshold, 1 the suppression window.
-fn config_id_from_rpc(kind: u8) -> Option<ConfigId> {
-    match kind {
-        0 => Some(ConfigId::ImpactThreshold),
-        1 => Some(ConfigId::SuppressMs),
-        _ => None,
+impl Setting {
+    fn from_kind(kind: u8) -> Result<Self, String> {
+        match kind {
+            0 => Ok(Self::ImpactThreshold),
+            1 => Ok(Self::SuppressMs),
+            _ => Err(format!("unknown config kind: {kind}")),
+        }
     }
-}
 
-fn config_value(config: &ConfigValue) -> u8 {
-    match config {
-        ConfigValue::ImpactThreshold(value) | ConfigValue::SuppressMs(value) => *value,
-        _ => 0,
+    fn id(self) -> ConfigId {
+        match self {
+            Self::ImpactThreshold => ConfigId::ImpactThreshold,
+            Self::SuppressMs => ConfigId::SuppressMs,
+        }
+    }
+
+    fn with_value(self, value: u8) -> ConfigValue {
+        match self {
+            Self::ImpactThreshold => ConfigValue::ImpactThreshold(value),
+            Self::SuppressMs => ConfigValue::SuppressMs(value),
+        }
+    }
+
+    fn value_in(self, answer: &ConfigValue) -> Result<u8, String> {
+        match (self, answer) {
+            (Self::ImpactThreshold, ConfigValue::ImpactThreshold(value))
+            | (Self::SuppressMs, ConfigValue::SuppressMs(value)) => Ok(*value),
+            _ => Err("the tracker answered with another setting".to_owned()),
+        }
     }
 }
 
@@ -153,18 +168,18 @@ impl DeviceHandler {
 
     pub(super) async fn on_read_register(
         &mut self,
-        port: u8,
+        port: Port,
         bank: u8,
         address: u8,
         reply: Reply<u8>,
     ) {
         // A group's exposure is in these registers right now. They answer for the tracker's own.
-        if port != 0
+        if port == Port::Wf
             && bank == CONFIGURED_BANK
             && let Some((own, _)) = self.screen_groups.replaced_exposure()
         {
             let value = match address {
-                EXPOSURE_REGISTER => Some(exposure_register(own.exposure_us)),
+                EXPOSURE_REGISTER => Some(Exposure::from_micros(own.exposure_us).register()),
                 GAIN_REGISTER => Some(own.gain),
                 _ => None,
             };
@@ -185,13 +200,10 @@ impl DeviceHandler {
             &links,
             CALL_TIMEOUT,
             "read_register",
-            |device: VmDevice| async move {
-                device.read_register(sensor_port(port), bank, address).await
-            },
+            |device: VmDevice| async move { device.read_register(port, bank, address).await },
         )
         .await;
         let _ = reply.send(result);
-        self.stream_timers.arm_resume();
     }
 
     /// Changes the exposure and gain kept for the tracker the way this register write does.
@@ -199,8 +211,10 @@ impl DeviceHandler {
         match address {
             GAIN_REGISTER => self.edit_own_exposure(|own| own.gain = data).await,
             EXPOSURE_REGISTER => {
-                self.edit_own_exposure(|own| own.exposure_us = exposure_us(data))
-                    .await
+                self.edit_own_exposure(|own| {
+                    own.exposure_us = Exposure::from_register(data).micros();
+                })
+                .await
             }
             _ => Ok(()),
         }
@@ -208,13 +222,13 @@ impl DeviceHandler {
 
     pub(super) async fn on_write_register(
         &mut self,
-        port: u8,
+        port: Port,
         bank: u8,
         address: u8,
         data: u8,
         reply: Reply<()>,
     ) {
-        if port == 0
+        if port == Port::Nf
             && bank == 0
             && matches!(address, EXPOSURE_REGISTER | GAIN_REGISTER)
             && self.screen_groups.replaced_exposure().is_some()
@@ -222,9 +236,12 @@ impl DeviceHandler {
             let _ = reply.send(self.keep_register(address, data).await);
             return;
         }
-        if port == 0
+        if port == Port::Nf
             && bank == 0
-            && matches!(address, 0x13 | EXPOSURE_REGISTER | GAIN_REGISTER)
+            && matches!(
+                address,
+                FRAME_RATE_REGISTER | EXPOSURE_REGISTER | GAIN_REGISTER
+            )
             && self.screen_groups.has_fixed_exposure()
         {
             let _ = reply.send(Err(SHARED_EXPOSURE_REFUSED.into()));
@@ -244,7 +261,7 @@ impl DeviceHandler {
             "write_register",
             |device: VmDevice| async move {
                 device
-                    .write_register(sensor_port(port), bank, address, data)
+                    .write_register(port, bank, address, data)
                     .await
             },
         )
@@ -254,73 +271,53 @@ impl DeviceHandler {
         }
         let result = match result {
             // The tracker gets the kept pair back when it connects, so it has to match.
-            Ok(()) if port == 0 && bank == 0 => self.keep_register(address, data).await,
+            Ok(()) if port == Port::Nf && bank == 0 => self.keep_register(address, data).await,
             other => other,
         };
         let _ = reply.send(result);
-        self.stream_timers.arm_resume();
     }
 
     pub(super) async fn on_read_config(&mut self, kind: u8, reply: Reply<u8>) {
-        let Some(config_id) = config_id_from_rpc(kind) else {
-            let _ = reply.send(Err(format!("unknown config kind: {kind}")));
-            return;
-        };
-        // read_config is a packet-protocol call and works over BLE and USB alike. Only
-        // read_all_config (bulk camera data) needs USB transport mode.
-        let links = self.packet_links();
-        if !links.is_empty() {
-            self.pause_sensor_streams(&links, "ReadConfig").await;
-            let result = call_over_links(
-                &links,
-                CALL_TIMEOUT,
-                "read_config",
-                |device: VmDevice| async move { device.read_config(config_id).await },
-            )
-            .await
-            .map(|config| config_value(&config));
-            let _ = reply.send(result);
-            self.stream_timers.arm_resume();
-        } else if let Some(device) = self.connections.control_device.as_ref() {
-            let result =
-                call_with_timeout(CALL_TIMEOUT, "read_config", device.read_config(config_id))
-                    .await
-                    .map(|config| config_value(&config));
-            let _ = reply.send(result);
-        } else {
-            let _ = reply.send(Err("no device available for read_config".into()));
-        }
-    }
-
-    pub(super) async fn on_write_config(&mut self, kind: u8, value: u8, reply: Reply<()>) {
-        let config = match kind {
-            0 => ConfigValue::ImpactThreshold(value),
-            1 => ConfigValue::SuppressMs(value),
-            _ => {
-                let _ = reply.send(Err(format!("unknown config kind: {kind}")));
+        let setting = match Setting::from_kind(kind) {
+            Ok(setting) => setting,
+            Err(error) => {
+                let _ = reply.send(Err(error));
                 return;
             }
         };
-        // write_config is a packet-protocol call and works over BLE and USB alike.
-        let links = self.packet_links();
-        if !links.is_empty() {
-            self.pause_sensor_streams(&links, "WriteConfig").await;
-            let result = call_over_links(
-                &links,
-                CALL_TIMEOUT,
-                "write_config",
-                |device: VmDevice| async move { device.write_config(config).await },
-            )
-            .await;
-            let _ = reply.send(result);
-            self.stream_timers.arm_resume();
-        } else if let Some(device) = self.connections.control_device.as_ref() {
-            let result =
-                call_with_timeout(CALL_TIMEOUT, "write_config", device.write_config(config)).await;
-            let _ = reply.send(result);
-        } else {
-            let _ = reply.send(Err("no device available for write_config".into()));
-        }
+        // read_config is a packet-protocol call and works over BLE and USB alike. Only
+        // read_all_config (bulk camera data) needs USB transport mode.
+        let links = self.packet_or_control_links();
+        self.pause_sensor_streams(&links, "ReadConfig").await;
+        let result = call_over_links(
+            &links,
+            CALL_TIMEOUT,
+            "read_config",
+            |device: VmDevice| async move { device.read_config(setting.id()).await },
+        )
+        .await
+        .and_then(|answer| setting.value_in(&answer));
+        let _ = reply.send(result);
+    }
+
+    pub(super) async fn on_write_config(&mut self, kind: u8, value: u8, reply: Reply<()>) {
+        let config = match Setting::from_kind(kind) {
+            Ok(setting) => setting.with_value(value),
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let links = self.packet_or_control_links();
+        self.pause_sensor_streams(&links, "WriteConfig").await;
+        let result = call_over_links(
+            &links,
+            CALL_TIMEOUT,
+            "write_config",
+            |device: VmDevice| async move { device.write_config(config).await },
+        )
+        .await;
+        let _ = reply.send(result);
     }
 
     pub(super) async fn on_flash_settings(&mut self, reply: Reply<()>) {
@@ -331,21 +328,13 @@ impl DeviceHandler {
                 return;
             }
         };
-        // flash_settings is a packet-protocol call and works over BLE and USB alike.
-        let links = self.packet_links();
-        let result = if !links.is_empty() {
-            call_over_links(
-                &links,
-                CALL_TIMEOUT,
-                "flash_settings",
-                |device: VmDevice| async move { device.flash_settings().await },
-            )
-            .await
-        } else if let Some(device) = self.connections.control_device.as_ref() {
-            call_with_timeout(SLOW_CALL_TIMEOUT, "flash_settings", device.flash_settings()).await
-        } else {
-            Err("no device available for flash_settings".into())
-        };
+        let result = call_over_links(
+            &self.packet_or_control_links(),
+            SLOW_CALL_TIMEOUT,
+            "flash_settings",
+            |device: VmDevice| async move { device.flash_settings().await },
+        )
+        .await;
         if let Some(group) = group_exposure {
             self.restore_group_exposure(group).await;
         }
@@ -508,7 +497,7 @@ impl DeviceHandler {
             return;
         };
         info!("ClearBond: sending clear to device {uuid:02x?}");
-        let result = call_with_timeout(CALL_TIMEOUT, "clear_bond", device.clear_bond()).await;
+        let result = call_with_timeout(SLOW_CALL_TIMEOUT, "clear_bond", device.clear_bond()).await;
         info!("ClearBond result for {uuid:02x?}: {result:?}");
         let _ = reply.send(result);
     }
@@ -568,16 +557,17 @@ impl DeviceHandler {
         let result = self.write_device_name(&name).await;
         info!("SetDeviceName result for {uuid:02x?}: {result:?}");
         if result.is_ok() {
-            let bond_address = self
-                .hub_device
-                .as_ref()
-                .map_or(uuid, |(_, address)| *address);
+            // Without a dongle to tell, firmware can advertise with either of the two.
+            let addresses = match &self.hub_device {
+                Some((_, address)) => vec![*address],
+                None => vec![uuid, ble_address(uuid)],
+            };
             self.device.name = Device::name_bytes(&name);
             self.context
                 .bond_names
                 .lock()
                 .await
-                .insert(bond_address, name.clone());
+                .extend(addresses.into_iter().map(|address| (address, name.clone())));
             if let Some((hub, address)) = &self.hub_device {
                 let bond_name = odyssey_protocol::DeviceName::from_str_lossy(&name);
                 if let Err(e) = hub.update_bond_name(*address, bond_name).await {

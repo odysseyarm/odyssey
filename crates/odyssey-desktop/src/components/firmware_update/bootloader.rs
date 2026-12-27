@@ -51,10 +51,11 @@ impl DfuSession<'_> {
         loop {
             self.enter_dfu().await?;
 
-            let running =
-                firmware::read_bootloader_release_for_device(&self.uuid, self.vid, self.pid)
-                    .await
-                    .context("Could not read the bootloader release")?;
+            let running = self
+                .unit()
+                .bootloader_release()
+                .await
+                .context("Could not read the bootloader release")?;
             let flash_bootloader = firmware::plan_bootloader(
                 running.as_ref(),
                 bootloader_image.map(|image| &image.version),
@@ -65,7 +66,9 @@ impl DfuSession<'_> {
                 return Ok(Flashed::Written);
             };
 
-            let alt = firmware::find_bootloader_alt_for_device(&self.uuid, self.vid, self.pid)
+            let alt = self
+                .unit()
+                .bootloader_alt()
                 .context("Bootloader cannot be updated over DFU")?;
             tracing::info!(
                 "Updating bootloader {:?} -> version {} on alt {}",
@@ -121,7 +124,9 @@ impl DfuSession<'_> {
             // A completed write and a returning device do not show the new
             // image is the one running. Nothing may go onto a bootloader that
             // never took the update, so read it back.
-            let now = firmware::read_bootloader_release_for_device(&self.uuid, self.vid, self.pid)
+            let now = self
+                .unit()
+                .bootloader_release()
                 .await
                 .context("Could not read the bootloader after updating it")?;
             if !firmware::bootloader_took_update(now.as_ref(), &image.version) {

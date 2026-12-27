@@ -6,29 +6,36 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use nalgebra::{Quaternion, UnitQuaternion, Vector3};
+use nalgebra::{UnitQuaternion, Vector3};
 use odyssey_protocol::control::{BondEntry, MAX_BONDS};
 use odyssey_protocol::defaults::pag7665;
-use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode};
+use odyssey_protocol::image::{
+    IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
+};
+use odyssey_protocol::pag7665::{
+    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure,
+    FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
+};
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
-    BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, ConfigValue, DeviceKind,
-    Error, GyroConfig, Hello, HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop,
-    PropId, Request, Response, Stream, StreamAction, TransportMode, UnitMsg,
+    BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, DeviceKind, Error, Hello,
+    HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop, PropId, Request, Response,
+    Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
-    ReadRegisterResponse, SpotFeature, SpotsReport, USB_INTERFACE_PROTOCOL, defaults,
+    ReadRegisterResponse, SpotFeature, SpotsReport, USB_INTERFACE_PROTOCOL,
 };
 use tokio::sync::mpsc;
 
+use super::configs::Configs;
 use super::image_stream::ImageSession;
 use super::model::{Errors, send};
-use super::plant::{LED_ALWAYS_ON, Sensor};
+use super::plant::{EXPOSURE, GAIN, Sensor};
 use super::transfer::{ToHost, USB_TRANSFER, encode, pack, relay, unit_channel};
 use super::world::World;
-use super::{SensorModel, SimError, Transport, UnitState, Uuid};
+use super::{STEP_MS, SensorModel, SimError, Transport, UnitState, Uuid};
 use crate::dataset::ScenePose;
 
 pub(crate) type Registers = BTreeMap<(u8, u8), u8>;
@@ -43,8 +50,6 @@ const BLE_RECONNECT_MS: u64 = 10;
 /// Untimed poses further apart than this are a series of stops: the unit
 /// jumps to each.
 const MAX_POSE_INTERVAL_MS: u64 = 100;
-/// The simulator's clock step. No move takes less.
-const STEP_MS: u64 = 10;
 const MAX_POSES_AHEAD: usize = 256;
 /// Pose changes faster than a hand moves are jumps, not motion.
 const MAX_SPIN_RAD_S: f64 = 20.0;
@@ -78,30 +83,26 @@ pub(crate) fn reset_registers(sensor_model: SensorModel) -> Registers {
     let [area_min_low, area_min_high] = pag7665::AREA_MIN.to_le_bytes();
     let [area_max_low, area_max_high] = pag7665::AREA_MAX.to_le_bytes();
     [
-        (0x67, pag7665::EXPOSURE),
-        (0x68, pag7665::GAIN),
-        (0x6d, pag7665::LIGHT_THRESHOLD),
-        (0x6e, area_min_low),
-        (0x6f, area_min_high),
-        (0x70, area_max_low),
-        (0x71, area_max_high),
+        (EXPOSURE_REGISTER, pag7665::EXPOSURE),
+        (GAIN_REGISTER, pag7665::GAIN),
+        (LIGHT_THRESHOLD_REGISTER, pag7665::LIGHT_THRESHOLD),
+        (AREA_MIN_REGISTERS[0], area_min_low),
+        (AREA_MIN_REGISTERS[1], area_min_high),
+        (AREA_MAX_REGISTERS[0], area_max_low),
+        (AREA_MAX_REGISTERS[1], area_max_high),
         (0x23, pag7665::CIRCLE_R_MIN),
         (0x24, pag7665::CIRCLE_R_MAX),
         (0x77, pag7665::CIRCLE_K_MIN),
         (0x78, pag7665::CIRCLE_K_MAX),
-        (0x13, pag7665::FRAME_RATE),
+        (FRAME_RATE_REGISTER, pag7665::FRAME_RATE),
     ]
     .into_iter()
     .flat_map(|(address, value)| {
-        let configured = matches!(address, 0x67 | 0x68).then_some(((0xff, address), value));
+        let configured = matches!(address, EXPOSURE_REGISTER | GAIN_REGISTER)
+            .then_some(((CONFIGURED_BANK, address), value));
         core::iter::once(((0, address), value)).chain(configured)
     })
     .collect()
-}
-
-fn rotation(pose: &ScenePose) -> UnitQuaternion<f64> {
-    let [x, y, z, w] = pose.orientation_xyzw;
-    UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z))
 }
 
 /// Device axes are the negated x, z, y of camera axes.
@@ -112,17 +113,21 @@ fn device_axes(camera: Vector3<f64>) -> [f32; 3] {
 /// What the accelerometer reads while the unit is held still: the reaction to
 /// gravity, which points along world +Y.
 fn resting_accel(pose: &ScenePose) -> [f32; 3] {
-    device_axes(rotation(pose).inverse_transform_vector(&Vector3::new(0.0, -GRAVITY_M_S2, 0.0)))
+    device_axes(
+        pose.rotation()
+            .inverse_transform_vector(&Vector3::new(0.0, -GRAVITY_M_S2, 0.0)),
+    )
 }
 
 /// The turn from `from` to `to` as a rotation vector in camera axes.
 fn turn(from: &ScenePose, to: &ScenePose) -> Vector3<f64> {
-    (rotation(from).inverse() * rotation(to)).scaled_axis()
+    (from.rotation().inverse() * to.rotation()).scaled_axis()
 }
 
 /// Whether a hand can carry the unit from one timed pose to the next. If not,
 /// the unit holds still and jumps when the second is due.
 fn travels(from: &(u64, ScenePose), to: &(u64, ScenePose)) -> bool {
+    // No move takes less than a clock step.
     let dt_s = to.0.saturating_sub(from.0).max(STEP_MS) as f64 / 1000.0;
     let distance = (Vector3::from(to.1.position_m) - Vector3::from(from.1.position_m)).norm();
     turn(&from.1, &to.1).norm() <= MAX_SPIN_RAD_S * dt_s && distance <= MAX_SPEED_M_S * dt_s
@@ -130,7 +135,7 @@ fn travels(from: &(u64, ScenePose), to: &(u64, ScenePose)) -> bool {
 
 /// The pose `fraction` of the way from `from` to `to`.
 fn between(from: &ScenePose, to: &ScenePose, fraction: f64) -> ScenePose {
-    let turned = rotation(from) * UnitQuaternion::from_scaled_axis(turn(from, to) * fraction);
+    let turned = from.rotation() * UnitQuaternion::from_scaled_axis(turn(from, to) * fraction);
     ScenePose {
         position_m: std::array::from_fn(|i| {
             from.position_m[i] + (to.position_m[i] - from.position_m[i]) * fraction
@@ -197,13 +202,13 @@ pub(crate) struct Unit {
     battery_percent: u8,
     charging: bool,
     shots: u64,
-    configs: [ConfigValue; 7],
-    persisted: [ConfigValue; 7],
+    configs: Configs,
+    persisted: Configs,
     persisted_auto_exposure: bool,
     registers: Registers,
     persisted_registers: Registers,
-    /// Enabled report streams, by `stream_index`.
-    streams: [bool; 5],
+    /// Enabled report streams.
+    streams: Vec<Stream>,
     /// Reports to send, in order.
     reports: Vec<UnitMsg>,
     last_shot: Option<u64>,
@@ -227,32 +232,12 @@ fn running_batcher() -> ImuBatcher {
     batcher
 }
 
-fn stream_index(stream: Stream) -> Option<usize> {
-    match stream {
-        Stream::Markers => Some(0),
-        Stream::Imu => Some(1),
-        Stream::Impact => Some(2),
-        Stream::Spots => Some(3),
-        Stream::Battery => Some(4),
-        Stream::Unknown(_) => None,
-    }
-}
-
 impl Unit {
     pub(crate) fn new(uuid: Uuid, sensor_model: SensorModel, world: &World) -> Self {
-        let camera = CameraConfig {
+        let configs = Configs::new(CameraConfig {
             matrix: sensor_model.camera_matrix(),
             distortion: [0.0; 5],
-        };
-        let configs = [
-            ConfigValue::ImpactThreshold(defaults::IMPACT_THRESHOLD),
-            ConfigValue::SuppressMs(defaults::SUPPRESS_MS),
-            ConfigValue::Accel(odyssey_protocol::AccelConfig::default().into()),
-            ConfigValue::Gyro(GyroConfig::default()),
-            ConfigValue::CameraNf(camera),
-            ConfigValue::CameraWf(camera),
-            ConfigValue::StereoIso(nalgebra::Isometry3::<f32>::identity().into()),
-        ];
+        });
         let mut unit = Self {
             uuid,
             name: "Odyssey Simulator".to_owned(),
@@ -286,7 +271,7 @@ impl Unit {
             configs,
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
-            streams: [false; 5],
+            streams: Vec::new(),
             reports: Vec::new(),
             last_shot: None,
             last_imu: 0,
@@ -336,22 +321,23 @@ impl Unit {
 
     pub(crate) fn set_plugged(&mut self, plugged: bool) {
         if self.plugged != plugged {
-            self.usb_generation = self.usb_generation.wrapping_add(1);
-            self.usb_negotiated = false;
+            self.plugged = plugged;
+            self.reenumerate();
         }
-        self.plugged = plugged;
-        if !plugged {
-            self.disconnect_usb();
-        }
+    }
+
+    /// Ends the USB connection, so the host has to open the unit again.
+    fn reenumerate(&mut self) {
+        self.usb_generation = self.usb_generation.wrapping_add(1);
+        self.usb_negotiated = false;
+        self.disconnect_usb();
     }
 
     /// A unit with another descriptor is another firmware, so the host must reopen it.
     pub(crate) fn set_interface_protocol(&mut self, protocol: u8) {
         if self.interface_protocol != protocol {
             self.interface_protocol = protocol;
-            self.usb_generation = self.usb_generation.wrapping_add(1);
-            self.usb_negotiated = false;
-            self.disconnect_usb();
+            self.reenumerate();
         }
     }
 
@@ -499,12 +485,7 @@ impl Unit {
         at_ms: Option<u64>,
         now_ms: u64,
     ) -> Result<(), SimError> {
-        let [x, y, z, w] = pose.orientation_xyzw;
-        if !pose.position_m.iter().all(|value| value.is_finite())
-            || !((x * x + y * y + z * z + w * w).sqrt() - 1.0)
-                .abs()
-                .le(&1e-6)
-        {
+        if !pose.is_valid() {
             return Err(SimError::InvalidInput(
                 "a pose needs a finite position and a unit quaternion",
             ));
@@ -550,13 +531,9 @@ impl Unit {
     }
 
     pub(crate) fn shot(&mut self, io: &mut Io<'_>) {
-        let ConfigValue::SuppressMs(suppress) = self.configs[1] else {
-            unreachable!()
-        };
-        if self
-            .last_shot
-            .is_none_or(|time| io.now_ms.saturating_sub(time) >= u64::from(suppress))
-        {
+        if self.last_shot.is_none_or(|time| {
+            io.now_ms.saturating_sub(time) >= u64::from(self.configs.suppress_ms)
+        }) {
             self.last_shot = Some(io.now_ms);
             self.shots = self.shots.wrapping_add(1);
             let report = ImpactReport {
@@ -590,24 +567,11 @@ impl Unit {
         self.persisted_auto_exposure = self.sensor.as_ref().is_some_and(Sensor::adaptive);
         self.persisted_registers = self.registers.clone();
         if self.sensor.is_some() {
-            for address in [0x67, 0x68] {
+            for address in [EXPOSURE_REGISTER, GAIN_REGISTER] {
                 self.persisted_registers
-                    .insert((0, address), self.registers[&(0xff, address)]);
+                    .insert((0, address), self.registers[&(CONFIGURED_BANK, address)]);
             }
         }
-    }
-
-    fn write_config(&mut self, config: ConfigValue) {
-        let index = match config {
-            ConfigValue::ImpactThreshold(_) => 0,
-            ConfigValue::SuppressMs(_) => 1,
-            ConfigValue::Accel(_) => 2,
-            ConfigValue::Gyro(_) => 3,
-            ConfigValue::CameraNf(_) => 4,
-            ConfigValue::CameraWf(_) => 5,
-            ConfigValue::StereoIso(_) => 6,
-        };
-        self.configs[index] = config;
     }
 
     fn product_id(&self) -> ProductId {
@@ -628,15 +592,20 @@ impl Unit {
 
     /// Features the simulated firmware has. No OTA: the simulator has no update slot to stage
     /// an image in.
-    const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
-        .union(Capabilities::NETCORE_VERSION)
-        .union(Capabilities::AUTO_TRANSPORT)
-        .union(Capabilities::BOOTLOADER_VERSION)
-        .union(Capabilities::BOND_MANAGEMENT)
-        .union(Capabilities::DERIVED_BLE_ADDRESS)
-        .union(Capabilities::MARKER_HINT)
-        .union(Capabilities::DEVICE_CONTROL)
-        .union(Capabilities::FIRMWARE_IDENTITY);
+    fn capabilities(&self) -> Capabilities {
+        let common = Capabilities::BATTERY_STREAM
+            | Capabilities::NETCORE_VERSION
+            | Capabilities::AUTO_TRANSPORT
+            | Capabilities::BOOTLOADER_VERSION
+            | Capabilities::BOND_MANAGEMENT
+            | Capabilities::DERIVED_BLE_ADDRESS
+            | Capabilities::DEVICE_CONTROL
+            | Capabilities::FIRMWARE_IDENTITY;
+        match self.sensor_model {
+            SensorModel::Pag7665qn => common | Capabilities::MARKER_HINT,
+            SensorModel::Paj7025 => common,
+        }
+    }
 
     fn hello(&self, link: Link) -> Hello {
         let max_message = match link {
@@ -648,7 +617,7 @@ impl Unit {
             self.product_id() as u16,
             self.uuid,
             self.firmware_version(),
-            Self::CAPABILITIES,
+            self.capabilities(),
             max_message as u16,
         );
         hello.netcore_version = NETCORE;
@@ -711,10 +680,6 @@ impl Unit {
     }
 
     fn request(&mut self, id: u16, body: Request, link: Link, io: &mut Io<'_>) {
-        if id == 0 {
-            io.errors.report(SimError::InvalidInput("request id 0"));
-            return;
-        }
         let key = body.key();
         let mut follow_up = None;
         let result = if matches!(&body, Request::Hello(_)) || self.negotiated(link) {
@@ -769,21 +734,17 @@ impl Unit {
                 Response::Hello(self.hello(link))
             }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
-            Request::GetTransportMode | Request::SetTransportMode(_) => {
+            Request::GetTransportMode
+            | Request::SetTransportMode(TransportMode::Usb | TransportMode::Ble) => {
                 Response::TransportMode(if self.plugged {
                     TransportMode::Usb
                 } else {
                     TransportMode::Ble
                 })
             }
-            Request::ReadConfig(id) => Response::Config(
-                self.configs
-                    .get(usize::from(id.code()))
-                    .copied()
-                    .ok_or(Error::InvalidArgument)?,
-            ),
+            Request::ReadConfig(id) => Response::Config(self.configs.read(id)?),
             Request::WriteConfig(value) => {
-                self.write_config(value);
+                self.configs.write(value);
                 Response::Ok
             }
             Request::GetAutoExposure => {
@@ -798,7 +759,7 @@ impl Unit {
                 let Some(sensor) = self.sensor.as_mut() else {
                     return Err(Error::Unsupported);
                 };
-                if !sensor.set_tracking_exposure(&mut self.registers, pair.exposure, pair.gain) {
+                if !sensor.set_tracking_exposure(&mut self.registers, pair) {
                     return Err(Error::InvalidArgument);
                 }
                 Response::Ok
@@ -812,15 +773,16 @@ impl Unit {
                 Response::Ok
             }
             Request::CancelPairing => {
-                *follow_up = self.pairing_deadline.take().map(|_deadline| {
-                    UnitMsg::PairingResult(PairingResult {
-                        result: Err(PairingError::Cancelled),
-                    })
-                });
+                // Whoever asks gets the result, also when no window was open.
+                self.pairing_deadline = None;
+                *follow_up = Some(UnitMsg::PairingResult(PairingResult {
+                    result: Err(PairingError::Cancelled),
+                }));
                 Response::Ok
             }
             Request::StartPairing(start) => {
-                if self.bond_count() >= MAX_BONDS {
+                // A repeated request only restarts the timeout.
+                if self.pairing_deadline.is_none() && self.bond_count() >= MAX_BONDS {
                     *follow_up = Some(UnitMsg::PairingResult(PairingResult {
                         result: Err(PairingError::BondsFull),
                     }));
@@ -853,32 +815,35 @@ impl Unit {
             }
             Request::StreamUpdate(update) => {
                 match update.action {
-                    StreamAction::DisableAll => self.streams.fill(false),
+                    StreamAction::DisableAll => self.streams.clear(),
                     StreamAction::Enable | StreamAction::Disable => {
-                        let enable = update.action == StreamAction::Enable;
-                        match stream_index(update.stream) {
-                            _ if update.stream == Stream::Spots && self.sensor.is_none() => {
+                        match update.stream {
+                            Stream::Unknown(_) => return Err(Error::Unsupported),
+                            Stream::Spots if self.sensor.is_none() => {
                                 return Err(Error::Unsupported);
                             }
-                            Some(index) => self.streams[index] = enable,
-                            None => return Err(Error::InvalidArgument),
+                            _ => {}
+                        }
+                        self.streams.retain(|stream| *stream != update.stream);
+                        if update.action == StreamAction::Enable {
+                            self.streams.push(update.stream);
                         }
                     }
-                    StreamAction::Unknown(_) => return Err(Error::InvalidArgument),
+                    StreamAction::Unknown(_) => return Err(Error::Unsupported),
                 }
                 Response::Ok
             }
             Request::WriteRegister(mut register) => {
                 if self.sensor.is_some() {
-                    if register.port != Port::Nf || register.bank == 0xff {
+                    if register.port != Port::Nf || register.bank == CONFIGURED_BANK {
                         return Err(Error::InvalidArgument);
                     }
-                    if (register.bank, register.address) == (0, 0x67) {
-                        register.data |= LED_ALWAYS_ON;
+                    if (register.bank, register.address) == EXPOSURE {
+                        register.data = Exposure::from_register(register.data).register();
                     }
-                    if register.bank == 0 && matches!(register.address, 0x67 | 0x68) {
+                    if [EXPOSURE, GAIN].contains(&(register.bank, register.address)) {
                         self.registers
-                            .insert((0xff, register.address), register.data);
+                            .insert((CONFIGURED_BANK, register.address), register.data);
                     }
                 }
                 self.registers
@@ -891,8 +856,10 @@ impl Unit {
             Request::ReadRegister(register) => {
                 if self.sensor.is_some() {
                     match (register.port, register.bank, register.address) {
-                        (Port::Wf, 0xff, 0x67 | 0x68) => {}
-                        (Port::Wf, ..) | (_, 0xff, _) => return Err(Error::InvalidArgument),
+                        (Port::Wf, CONFIGURED_BANK, EXPOSURE_REGISTER | GAIN_REGISTER) => {}
+                        (Port::Wf, ..) | (_, CONFIGURED_BANK, _) => {
+                            return Err(Error::InvalidArgument);
+                        }
                         _ => {}
                     }
                 }
@@ -929,7 +896,10 @@ impl Unit {
                 return Err(Error::Unsupported);
             }
             // No update slot to stage an image in, and no power switch to cut.
-            Request::Ota(_) | Request::NrfDfu(_) | Request::PowerOff => {
+            Request::Ota(_)
+            | Request::NrfDfu(_)
+            | Request::PowerOff
+            | Request::SetTransportMode(TransportMode::Unknown(_)) => {
                 return Err(Error::Unsupported);
             }
         })
@@ -958,7 +928,7 @@ impl Unit {
                     ImageStatusCode::UsbRequired
                 } else if self.sensor_model == SensorModel::Pag7665qn && config.camera != Port::Nf {
                     ImageStatusCode::UnsupportedCamera
-                } else if !(1..=15).contains(&config.fps) {
+                } else if !ImageStreamConfig::FPS.contains(&config.fps) {
                     ImageStatusCode::CaptureError
                 } else if self.images.is_some() {
                     ImageStatusCode::Busy
@@ -1032,7 +1002,7 @@ impl Unit {
             .any(|value| !value.is_finite() || value.abs() > 0.0)
         {
             let [x, y, z] = self.gyro.map(f64::from);
-            let turned = rotation(&self.pose)
+            let turned = self.pose.rotation()
                 * UnitQuaternion::from_scaled_axis(Vector3::new(-x, -z, -y) * dt_s);
             self.pose.orientation_xyzw = [turned.i, turned.j, turned.k, turned.w];
         }
@@ -1055,14 +1025,11 @@ impl Unit {
             sensor.restart(self.persisted_auto_exposure);
         }
         self.registers = self.persisted_registers.clone();
-        self.streams.fill(false);
+        self.streams.clear();
         self.reports.clear();
         self.image_mode_generation = None;
         self.pairing_deadline = None;
-        // The manager sees a new USB generation and opens the unit again.
-        self.disconnect_usb();
-        self.usb_negotiated = false;
-        self.usb_generation = self.usb_generation.wrapping_add(1);
+        self.reenumerate();
         self.ble_resume = now_ms.saturating_add(BLE_RECONNECT_MS);
     }
 
@@ -1103,7 +1070,7 @@ impl Unit {
 
     /// Queues a stream report, if the host enabled `stream`.
     fn report(&mut self, message: UnitMsg, stream: Stream) {
-        if stream_index(stream).is_some_and(|index| self.streams[index]) {
+        if self.streams.contains(&stream) {
             self.reports.push(message);
         }
     }
@@ -1163,17 +1130,15 @@ impl Unit {
         if self.images.is_some() || self.image_mode_generation.is_some() {
             return;
         }
-        let ConfigValue::CameraNf(camera) = self.configs[4] else {
-            unreachable!()
-        };
+        let camera = self.configs.camera_nf;
         let report = match &mut self.sensor {
             Some(sensor) => {
                 let markers =
                     io.world
                         .targets(&self.pose, &camera, self.sensor_model.report_grid());
-                let diagnostic = self.streams[3].then(|| SpotsReport {
-                    exposure: self.registers[&(0, 0x67)] & 0x7f,
-                    gain: self.registers[&(0, 0x68)],
+                let diagnostic = self.streams.contains(&Stream::Spots).then(|| SpotsReport {
+                    exposure: Exposure::from_register(self.registers[&EXPOSURE]).steps(),
+                    gain: self.registers[&GAIN],
                     spots: List::default(),
                 });
                 // The sensor drops frames while it re-enters Object mode after an exposure write.
@@ -1207,7 +1172,7 @@ impl Unit {
             ),
         };
         // As in the firmware, a frame goes out with the motion up to it.
-        if self.streams[0]
+        if self.streams.contains(&Stream::Markers)
             && let Some(batch) = self.imu.take()
         {
             self.report(UnitMsg::ImuBatch(batch), Stream::Imu);
@@ -1232,8 +1197,11 @@ fn timestamp(now_ms: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use odyssey_protocol::marker_hint::MarkerHint;
-    use odyssey_protocol::v1::{BondRecord, BondRef, StreamUpdate};
-    use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MarkersReport};
+    use odyssey_protocol::v1::{
+        BondRecord, BondRef, ConfigId, ConfigValue, HostHello, OtaRequest, PairingStart,
+        StreamUpdate, TrackingExposure, Vendor, VendorData,
+    };
+    use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MarkersReport, WriteRegister};
     use tokio::sync::broadcast;
 
     use super::super::model::Model;
@@ -1241,8 +1209,6 @@ mod tests {
     use super::super::transfer::{encode_request, read_all};
     use super::super::{Command, Target, UNIT_UUID};
     use super::*;
-
-    const EXPOSURE_REGISTER: (u8, u8) = (0, 0x67);
 
     fn markers_of(message: UnitMsg) -> Option<MarkersReport> {
         match message {
@@ -1284,7 +1250,7 @@ mod tests {
             });
         model.unit_transfer(
             UNIT_UUID,
-            &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
+            &encode_request(1, Request::Hello(HostHello::CURRENT)),
         );
         while transfers.try_recv().is_ok() {}
         let messages = ask(
@@ -1320,7 +1286,7 @@ mod tests {
     }
 
     fn exposure(model: &Model) -> u8 {
-        model.units[&UNIT_UUID].registers[&EXPOSURE_REGISTER] & 0x7f
+        Exposure::from_register(model.units[&UNIT_UUID].registers[&EXPOSURE]).steps()
     }
 
     #[test]
@@ -1332,7 +1298,7 @@ mod tests {
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.usb = Some(sender);
         for request in [
-            Request::Hello(odyssey_protocol::v1::HostHello::CURRENT),
+            Request::Hello(HostHello::CURRENT),
             enable(Stream::Markers),
             enable(Stream::Imu),
         ] {
@@ -1403,7 +1369,11 @@ mod tests {
     }
 
     fn unit_on_usb() -> (Model, mpsc::Receiver<ToHost>) {
-        let mut model = Model::new(broadcast::channel(16).0, SensorModel::Pag7665qn);
+        usb_unit(SensorModel::Pag7665qn)
+    }
+
+    fn usb_unit(sensor_model: SensorModel) -> (Model, mpsc::Receiver<ToHost>) {
+        let mut model = Model::new(broadcast::channel(16).0, sensor_model);
         let (sender, transfers) = mpsc::channel(16);
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.usb = Some(sender);
@@ -1421,7 +1391,7 @@ mod tests {
         if !model.units[&UNIT_UUID].usb_negotiated && !matches!(&request, Request::Hello(_)) {
             model.unit_transfer(
                 UNIT_UUID,
-                &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
+                &encode_request(1, Request::Hello(HostHello::CURRENT)),
             );
             while transfers.try_recv().is_ok() {}
         }
@@ -1448,12 +1418,11 @@ mod tests {
     #[test]
     fn tracking_exposure_validates_and_old_sensor_reports_unsupported() {
         let (mut model, mut transfers) = unit_on_usb();
-        let pair = |exposure, gain| {
-            Request::SetTrackingExposure(odyssey_protocol::v1::TrackingExposure { exposure, gain })
-        };
+        let pair =
+            |exposure, gain| Request::SetTrackingExposure(TrackingExposure { exposure, gain });
         // Without bit 7 the sensor subtracts frames, and markers only show while the unit moves.
-        let (bank, address) = EXPOSURE_REGISTER;
-        let raw = Request::WriteRegister(odyssey_protocol::WriteRegister {
+        let (bank, address) = EXPOSURE;
+        let raw = Request::WriteRegister(WriteRegister {
             port: Port::Nf,
             bank,
             address,
@@ -1464,9 +1433,9 @@ mod tests {
             Ok(Response::Ok)
         ));
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
-        assert_eq!(unit.registers[&EXPOSURE_REGISTER], 0x80 | 5);
+        assert_eq!(unit.registers[&EXPOSURE], 0x80 | 5);
         assert_eq!(unit.registers[&(0xff, address)], 0x80 | 5);
-        unit.registers.insert(EXPOSURE_REGISTER, 20);
+        unit.registers.insert(EXPOSURE, 20);
         assert!(matches!(
             answered(&ask(&mut model, &mut transfers, pair(20, 4))),
             Ok(Response::Ok)
@@ -1476,7 +1445,7 @@ mod tests {
             Ok(Response::Ok)
         ));
         let unit = &model.units[&UNIT_UUID];
-        assert_eq!(unit.registers[&EXPOSURE_REGISTER], 0x80 | 0x14);
+        assert_eq!(unit.registers[&EXPOSURE], 0x80 | 0x14);
         assert_eq!(unit.registers[&(0, 0x68)], 4);
         assert!(!unit.sensor.as_ref().unwrap().adaptive());
         for invalid in [(0, 4), (128, 4), (20, 0), (20, 9)] {
@@ -1495,10 +1464,11 @@ mod tests {
         let response = ask(&mut old_model, &mut old_transfers, pair(20, 4));
         assert!(matches!(answered(&response), Err(Error::Unsupported)));
     }
+
     #[test]
     fn hello_names_the_protocol_and_claims_no_ota() {
         let (mut model, mut transfers) = unit_on_usb();
-        let request = Request::Hello(odyssey_protocol::v1::HostHello::CURRENT);
+        let request = Request::Hello(HostHello::CURRENT);
         let messages = ask(&mut model, &mut transfers, request);
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
@@ -1518,7 +1488,7 @@ mod tests {
         let messages = ask(
             &mut model,
             &mut transfers,
-            Request::Hello(odyssey_protocol::v1::HostHello {
+            Request::Hello(HostHello {
                 protocol: [1, 0, 0],
             }),
         );
@@ -1549,12 +1519,12 @@ mod tests {
             .expect("unnegotiated stream is refused");
         let messages = read_all::<UnitMsg>(&transfer);
         assert!(matches!(answered(&messages), Err(Error::Unsupported)));
-        assert!(!model.units[&UNIT_UUID].streams[1]);
+        assert!(!model.units[&UNIT_UUID].streams.contains(&Stream::Imu));
 
         let messages = ask(
             &mut model,
             &mut transfers,
-            Request::Hello(odyssey_protocol::v1::HostHello::CURRENT),
+            Request::Hello(HostHello::CURRENT),
         );
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
@@ -1596,7 +1566,7 @@ mod tests {
         model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
         model.unit_transfer(
             UNIT_UUID,
-            &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
+            &encode_request(1, Request::Hello(HostHello::CURRENT)),
         );
         model.tick(2000);
         silent.try_recv().unwrap_err();
@@ -1689,6 +1659,29 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_that_auto_exposure_already_reached_is_kept_too() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+        unit.registers
+            .insert(EXPOSURE, Exposure::from_steps(20).register());
+        unit.registers.insert(GAIN, 8);
+        for request in [
+            Request::SetTrackingExposure(TrackingExposure {
+                exposure: 20,
+                gain: 8,
+            }),
+            Request::FlashSettings,
+            Request::Reboot,
+        ] {
+            let messages = ask(&mut model, &mut transfers, request);
+            assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        }
+        model.tick(model.time_ms + 50);
+        assert_eq!(exposure(&model), 20);
+        assert_eq!(model.units[&UNIT_UUID].registers[&GAIN], 8);
+    }
+
+    #[test]
     fn four_bonds_fill_the_unit_and_the_fifth_is_refused() {
         let (mut model, mut transfers) = unit_on_usb();
         for last in 0..MAX_BONDS as u8 {
@@ -1700,7 +1693,7 @@ mod tests {
         let messages = ask(
             &mut model,
             &mut transfers,
-            Request::StartPairing(odyssey_protocol::v1::PairingStart { timeout_ms: 1000 }),
+            Request::StartPairing(PairingStart { timeout_ms: 1000 }),
         );
         assert!(matches!(answered(&messages), Ok(Response::Ok)));
         assert!(
@@ -1713,6 +1706,161 @@ mod tests {
             "{messages:?}"
         );
         assert!(model.units[&UNIT_UUID].pairing_deadline.is_none());
+    }
+
+    #[test]
+    fn a_cancel_is_reported_also_when_no_pairing_runs() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let messages = ask(&mut model, &mut transfers, Request::CancelPairing);
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        assert!(
+            matches!(
+                messages.get(1),
+                Some(UnitMsg::PairingResult(PairingResult {
+                    result: Err(PairingError::Cancelled)
+                }))
+            ),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn clearing_the_bonds_leaves_pairing_to_end_with_a_result() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let start = Request::StartPairing(PairingStart { timeout_ms: 1000 });
+        ask(&mut model, &mut transfers, start);
+        model
+            .command(Target::default(), Command::ClearBonds)
+            .unwrap();
+        model
+            .command(Target::default(), Command::Advance { millis: 1000 })
+            .unwrap();
+        let ended = std::iter::from_fn(|| transfers.try_recv().ok())
+            .flat_map(|transfer| read_all::<UnitMsg>(&transfer))
+            .any(|message| matches!(message, UnitMsg::PairingResult(_)));
+        assert!(ended, "whoever waits for the result gets one");
+    }
+
+    #[test]
+    fn starting_pairing_again_only_restarts_its_timeout() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let start = |timeout_ms| Request::StartPairing(PairingStart { timeout_ms });
+        ask(&mut model, &mut transfers, start(1000));
+        for last in 0..MAX_BONDS as u8 {
+            ask(&mut model, &mut transfers, add_bond(last));
+        }
+        let messages = ask(&mut model, &mut transfers, start(5000));
+        assert!(matches!(
+            messages.as_slice(),
+            [UnitMsg::Response {
+                result: Ok(Response::Ok),
+                ..
+            }]
+        ));
+        let deadline = model.units[&UNIT_UUID].pairing_deadline;
+        assert_eq!(deadline, Some(model.time_ms + 5000));
+    }
+
+    #[test]
+    fn values_the_firmware_does_not_know_are_unsupported() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let update = |stream, action| Request::StreamUpdate(StreamUpdate { stream, action });
+        for request in [
+            Request::ReadConfig(ConfigId::Unknown(99)),
+            Request::SetTransportMode(TransportMode::Unknown(99)),
+            update(Stream::Unknown(99), StreamAction::Enable),
+            update(Stream::Imu, StreamAction::Unknown(99)),
+        ] {
+            let messages = ask(&mut model, &mut transfers, request);
+            assert!(
+                matches!(answered(&messages), Err(Error::Unsupported)),
+                "{messages:?}"
+            );
+        }
+    }
+
+    /// One request for each endpoint of a tracker.
+    fn every_request() -> Vec<Request> {
+        let register = odyssey_protocol::Register {
+            port: Port::Nf,
+            bank: 0,
+            address: 0,
+        };
+        let requests = vec![
+            Request::SupportedEndpoints,
+            Request::Hello(HostHello::CURRENT),
+            Request::ReadProp(PropId::Uuid),
+            Request::ReadConfig(ConfigId::SuppressMs),
+            Request::WriteConfig(ConfigValue::SuppressMs(1)),
+            Request::FlashSettings,
+            Request::SetName(DeviceName::default()),
+            Request::ListBonds,
+            add_bond(1),
+            Request::RemoveBond(BondRef { addr: [0; 6] }),
+            Request::ClearBonds,
+            Request::StartPairing(PairingStart { timeout_ms: 1 }),
+            Request::CancelPairing,
+            Request::GetTransportMode,
+            Request::SetTransportMode(TransportMode::Usb),
+            Request::Reboot,
+            enable(Stream::Markers),
+            Request::ReadRegister(register),
+            Request::WriteRegister(WriteRegister {
+                port: Port::Nf,
+                bank: 0,
+                address: 0,
+                data: 0,
+            }),
+            Request::MarkerHint(MarkerHint::new(&[], 0)),
+            Request::Vendor(Vendor {
+                tag: 0,
+                data: VendorData {
+                    len: 0,
+                    data: [0; VendorData::CAPACITY],
+                },
+            }),
+            Request::ImageCommand(ImageCommand::Stop { generation: 1 }),
+            Request::Ota(OtaRequest::default()),
+            Request::PowerOff,
+            Request::NrfDfu(OtaRequest::default()),
+            Request::GetAutoExposure,
+            Request::SetAutoExposure(false),
+            Request::SetTrackingExposure(TrackingExposure {
+                exposure: 10,
+                gain: 1,
+            }),
+        ];
+        for key in rpc::TRACKER_ENDPOINT_KEYS {
+            assert!(requests.iter().any(|request| request.key() == *key));
+        }
+        requests
+    }
+
+    #[test]
+    fn a_unit_answers_exactly_the_requests_it_lists() {
+        for sensor_model in [SensorModel::Pag7665qn, SensorModel::Paj7025] {
+            let (mut model, mut transfers) = usb_unit(sensor_model);
+            let messages = ask(&mut model, &mut transfers, Request::SupportedEndpoints);
+            let Ok(Response::SupportedEndpoints(listed)) = answered(&messages) else {
+                panic!("no endpoint list: {messages:?}");
+            };
+            for request in every_request() {
+                let (mut model, mut transfers) = usb_unit(sensor_model);
+                let key = request.key();
+                let name = format!("{sensor_model:?} {request:?}");
+                let messages = ask(&mut model, &mut transfers, request);
+                let refused = matches!(answered(&messages), Err(Error::Unsupported));
+                assert_eq!(listed.contains(&key), !refused, "{name}");
+            }
+
+            let hello = model.units[&UNIT_UUID].hello(Link::Usb);
+            let hint_key = rpc::endpoint_key::<rpc::tracker_endpoints::MarkerHintEp>();
+            assert_eq!(
+                hello.capabilities.contains(Capabilities::MARKER_HINT),
+                listed.contains(&hint_key),
+                "{sensor_model:?}"
+            );
+        }
     }
 
     #[test]

@@ -82,6 +82,11 @@ impl Transport {
         let transport_id: u32 = rand::thread_rng().r#gen();
         let address = HexAddress(unit);
         let limit = mux.relay_limit();
+        let kind = if mux.hello().protocol_compatibility().is_eq() {
+            LinkKind::Relayed
+        } else {
+            LinkKind::RelayedUpdates
+        };
         debug!("relay [ID:{transport_id}] opened for unit {address}");
         let (writer, mut writer_rx) = mpsc::channel::<Vec<u8>>(OUTGOING_CAPACITY);
         let (incoming_tx, incoming) = mpsc::channel::<Incoming>(INCOMING_CAPACITY);
@@ -137,7 +142,7 @@ impl Transport {
             writer,
             incoming,
             cancel,
-            kind: LinkKind::Relayed,
+            kind,
             limit,
         }
     }

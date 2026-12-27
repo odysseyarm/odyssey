@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use odyssey_hub_common::device::DeviceGate;
@@ -13,14 +14,14 @@ use crate::dungeon::{
 use crate::game::{Action, Screen};
 use crate::hub::SCREENS;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
-use crate::players::{Hub, Mouse, Shooter, Shot, Target, Tracker, aims};
-use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
+use crate::players::{Hub, Mouse, ReadInput, Shooter, Shot, Target, Tracker, Zero, aims};
+use crate::range::{Command, Hits, Place, Range, Targets};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
 use crate::shotgun::{self, CLAYS, Clays, Load, Roster, STAGES};
 use crate::theme::{self, Fonts};
 use crate::trace::Supported;
-use crate::window::{Pane, screen_point};
+use crate::window::{Pane, aspect, screen_point};
 
 /// A button that was shot, clicked or chosen with the keyboard.
 #[derive(Message, Debug, Clone, Copy)]
@@ -185,20 +186,33 @@ impl Plugin for UiPlugin {
         app.init_resource::<Focus>()
             .init_resource::<Fonts>()
             .add_message::<Press>()
-            .add_systems(PreUpdate, press.after(bevy::input::InputSystems))
+            .add_systems(PreUpdate, press.after(ReadInput))
             .add_systems(
                 PostUpdate,
                 (
                     rebuild,
+                    // It fills the texts that `rebuild` left empty, so they never show like that.
                     refresh,
-                    paint_buttons,
-                    place_crosshairs,
-                    animate_link,
-                    animate_popups,
+                    (
+                        paint_buttons,
+                        place_crosshairs,
+                        animate_link,
+                        animate_popups,
+                    ),
                 )
+                    .chain()
                     .before(bevy::ui::UiSystems::Prepare),
             );
     }
+}
+
+/// Whether an aim or a shot is on a button.
+pub(crate) fn on_button(
+    window: &Window,
+    aim: Vec2,
+    (node, at): (&ComputedNode, &UiGlobalTransform),
+) -> bool {
+    node.contains_point(*at, aim * window.physical_size().as_vec2())
 }
 
 fn press(
@@ -210,18 +224,14 @@ fn press(
     buttons: Query<(&Choice, &Action, &ComputedNode, &UiGlobalTransform)>,
     mut presses: MessageWriter<Press>,
 ) {
-    if matches!(
-        screen.get(),
-        Screen::Playing | Screen::Shotgun | Screen::Dungeon
-    ) {
+    if !screen.traits().buttons {
         shots.clear();
         return;
     }
-    let size = window.physical_size().as_vec2();
     for shot in shots.read() {
         let hit = buttons
             .iter()
-            .find(|(_, _, node, at)| node.contains_point(**at, shot.aim * size));
+            .find(|(_, _, node, at)| on_button(&window, shot.aim, (node, at)));
         if let Some((_, action, ..)) = hit {
             presses.write(Press(*action));
         }
@@ -316,6 +326,23 @@ impl Builder<'_> {
         );
     }
 
+    /// What every button has. The keys step through the buttons by index, so each needs its own.
+    fn choice(&mut self, action: Action, primary: bool, on: bool) -> impl Bundle + use<> {
+        let index = self.buttons;
+        self.buttons += 1;
+        (
+            Choice { index, primary, on },
+            action,
+            BackgroundColor(theme::MENU),
+            BorderColor::from(theme::LINE_STRONG),
+            Outline {
+                width: vh(0.4),
+                offset: vh(0.4),
+                color: Color::NONE,
+            },
+        )
+    }
+
     fn sized_button(
         &mut self,
         parent: &mut ChildSpawnerCommands,
@@ -325,8 +352,6 @@ impl Builder<'_> {
         height: Val,
         padding: Val,
     ) {
-        let index = self.buttons;
-        self.buttons += 1;
         let color = if primary {
             theme::ON_ACCENT
         } else {
@@ -334,12 +359,7 @@ impl Builder<'_> {
         };
         parent
             .spawn((
-                Choice {
-                    index,
-                    primary,
-                    on: false,
-                },
-                action,
+                self.choice(action, primary, false),
                 Node {
                     height,
                     min_width: height,
@@ -349,13 +369,6 @@ impl Builder<'_> {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     ..default()
-                },
-                BackgroundColor(theme::MENU),
-                BorderColor::from(theme::LINE_STRONG),
-                Outline {
-                    width: vh(0.4),
-                    offset: vh(0.4),
-                    color: Color::NONE,
                 },
             ))
             .with_child(self.text(label, theme::BODY, color, true));
@@ -370,8 +383,6 @@ impl Builder<'_> {
         action: Action,
         on: bool,
     ) {
-        let index = self.buttons;
-        self.buttons += 1;
         let (color, key_color) = if on {
             (theme::ON_ACCENT, theme::ON_ACCENT)
         } else {
@@ -379,12 +390,7 @@ impl Builder<'_> {
         };
         parent
             .spawn((
-                Choice {
-                    index,
-                    primary: false,
-                    on,
-                },
-                action,
+                self.choice(action, false, on),
                 Node {
                     height: vh(5.6),
                     padding: UiRect::horizontal(vh(1.8)),
@@ -392,13 +398,6 @@ impl Builder<'_> {
                     border_radius: BorderRadius::MAX,
                     justify_content: JustifyContent::Center,
                     ..row(1.0)
-                },
-                BackgroundColor(theme::MENU),
-                BorderColor::from(theme::LINE_STRONG),
-                Outline {
-                    width: vh(0.4),
-                    offset: vh(0.4),
-                    color: Color::NONE,
                 },
             ))
             .with_children(|button| {
@@ -415,29 +414,15 @@ impl Builder<'_> {
         action: Action,
         [name, summary, length]: [&str; 3],
     ) {
-        let index = self.buttons;
-        self.buttons += 1;
         parent
             .spawn((
-                Choice {
-                    index,
-                    primary: false,
-                    on: false,
-                },
-                action,
+                self.choice(action, false, false),
                 Node {
                     min_height: vh(26.0),
                     padding: vh(2.2).all(),
                     border: vh(0.3).all(),
                     border_radius: BorderRadius::all(vh(1.6)),
                     ..column(1.0)
-                },
-                BackgroundColor(theme::MENU),
-                BorderColor::from(theme::LINE_STRONG),
-                Outline {
-                    width: vh(0.4),
-                    offset: vh(0.4),
-                    color: Color::NONE,
                 },
             ))
             .with_children(|card| {
@@ -485,49 +470,117 @@ fn label(node: Node) -> impl Bundle {
     backed(node, theme::BACKING)
 }
 
+/// The game that is played, or whose results show. Starting one removes the last.
+#[derive(SystemParam)]
+struct Played<'w> {
+    round: Option<Res<'w, Round>>,
+    run: Option<Res<'w, Run>>,
+    paper: Option<Res<'w, shotgun::Round>>,
+    clays: Option<Res<'w, Clays>>,
+}
+
+impl Played<'_> {
+    fn current(&self) -> Option<Game<'_>> {
+        let round = self.round.as_deref().map(Game::Round);
+        let run = self.run.as_deref().map(Game::Run);
+        let paper = self.paper.as_deref().map(Game::Paper);
+        round
+            .or(run)
+            .or(paper)
+            .or(self.clays.as_deref().map(Game::Clays))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Game<'a> {
+    Round(&'a Round),
+    Run(&'a Run),
+    Paper(&'a shotgun::Round),
+    Clays(&'a Clays),
+}
+
+impl<'a> Game<'a> {
+    fn roster(self) -> Option<&'a Roster> {
+        match self {
+            Self::Paper(round) => Some(&round.roster),
+            Self::Clays(clays) => Some(&clays.roster),
+            Self::Round(_) | Self::Run(_) => None,
+        }
+    }
+
+    fn scores(self) -> &'a [Score] {
+        match self {
+            Self::Round(round) => &round.scores,
+            Self::Run(run) => &run.group.scores,
+            Self::Paper(round) => &round.roster.scores,
+            Self::Clays(clays) => &clays.roster.scores,
+        }
+    }
+
+    fn points(self, shooter: Shooter) -> String {
+        let score = self.scores().iter().find(|score| score.shooter == shooter);
+        let points = score.map_or(0, |score| score.points);
+        match (self, score.map_or(1, Score::multiplier)) {
+            (Self::Round(_), times) if times > 1 => format!("{points} ×{times}"),
+            _ => points.to_string(),
+        }
+    }
+
+    /// Tells players apart when there are several.
+    fn number(self, shooter: Shooter) -> Option<usize> {
+        match self {
+            Self::Round(round) => round.number(shooter),
+            Self::Run(_) => None,
+            Self::Paper(_) | Self::Clays(_) => self.roster()?.number(shooter),
+        }
+    }
+
+    /// A warning before the game goes on without the players.
+    fn closing(self) -> Option<String> {
+        let (left, what) = match self {
+            Self::Round(round) => (round.closing()?, "Ending"),
+            Self::Paper(round) => (round.closing()?, "Moving on"),
+            Self::Run(_) | Self::Clays(_) => return None,
+        };
+        Some(format!("Nobody is shooting. {what} in {:.0}", left.ceil()))
+    }
+}
+
 fn rebuild(
     mut commands: Commands,
     screen: Res<State<Screen>>,
     settings: Res<Settings>,
     hub: Res<Hub>,
-    round: Option<Res<Round>>,
-    run: Option<Res<Run>>,
-    (shooting, clays): (Option<Res<shotgun::Round>>, Option<Res<Clays>>),
+    played: Played,
     fonts: Res<Fonts>,
     supported: Res<Supported>,
     range: Res<Range>,
-    zeroing: Res<Zeroing>,
     window: Single<&Window>,
     roots: Query<Entity, With<Root>>,
     mut built: Local<Option<Layout>>,
 ) {
-    let (scores, game) = if let Some(run) = &run {
-        let game = Played::Run(run.site, run.outcome());
-        (run.group().scores.clone(), game)
-    } else if let Some(shooting) = &shooting {
-        (
-            shooting.roster.scores.clone(),
-            Played::Shotgun(shooting.load),
-        )
-    } else if let Some(clays) = &clays {
-        (clays.roster.scores.clone(), Played::Clays)
-    } else {
-        let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode);
-        let scores = round.as_ref().map(|round| round.scores.clone());
-        (scores.unwrap_or_default(), Played::Round(mode))
+    let game = played.current();
+    let scores = match game {
+        // The range is not a game, so what was played before it does not matter there.
+        Some(game) if *screen.get() != Screen::Range => game.scores(),
+        _ => &[],
     };
-    let steady = round
-        .as_ref()
-        .filter(|round| *screen.get() == Screen::Playing && round.mode == Mode::Steady);
+    let steady = played
+        .round
+        .as_deref()
+        .filter(|round| *screen.get() == Screen::Playing && round.mode() == Mode::Steady);
     let layout = Layout {
-        plates: steady.map_or_else(Vec::new, |round| round.plates()),
+        plates: steady.map_or_else(Vec::new, Round::plates),
         range: range.clone(),
-        zeroing: !zeroing.0.is_empty(),
+        zeroing: hub.trackers.iter().any(Tracker::counting),
         standing: hub.standing().is_some(),
-        boss: run.as_ref().is_some_and(|run| run.room == ROOMS),
-        winners: steady.map_or_else(Vec::new, |round| round.winners()),
+        boss: played
+            .run
+            .as_ref()
+            .is_some_and(|run| run.room.number == ROOMS),
+        winners: steady.map_or_else(Vec::new, Round::winners),
         closing: steady.is_some_and(|round| round.closing().is_some()),
-        aspect: window.width() / window.height().max(1.0),
+        aspect: aspect(&window),
         screen: *screen.get(),
         settings: settings.clone(),
         online: hub.online,
@@ -539,7 +592,7 @@ fn rebuild(
             .iter()
             .map(|t| (hub.name(Shooter::Tracker(t.uuid)), t.wireless, t.gate))
             .collect(),
-        players: players(&hub, &settings, &scores),
+        players: players(&hub, &settings, scores),
     };
     if built.as_ref() == Some(&layout) {
         return;
@@ -572,7 +625,7 @@ fn rebuild(
             Screen::Range => range_controls(root, &mut ui, &hub, &layout),
             Screen::Loads => loads(root, &mut ui),
             Screen::Shotgun => {
-                let shared = if clays.is_some() {
+                let shared = if played.clays.is_some() {
                     "Everyone shoots at the same clays"
                 } else {
                     "Everyone shares this target"
@@ -580,7 +633,11 @@ fn rebuild(
                 shotgun_hud(root, &ui, &hub, &layout.players, shared);
             }
             Screen::Dungeon => dungeon(root, &ui, &hub, &layout),
-            Screen::Results => results(root, &mut ui, &hub, &scores, game),
+            Screen::Results => {
+                if let Some(game) = game {
+                    results(root, &mut ui, &hub, game);
+                }
+            }
             Screen::Quit => quit(root, &mut ui),
             Screen::Choose => choose(root, &mut ui, &hub),
         });
@@ -603,12 +660,18 @@ fn screen_label(id: u8) -> String {
     format!("Screen {}", id + 1)
 }
 
-fn status(hub: &Hub) -> (Cow<'static, str>, Color) {
-    match (hub.online, hub.glass, no_tracker(hub)) {
-        (false, ..) => ("Looking for Odyssey Desktop…".into(), theme::WARNING_INK),
-        (true, None, _) => (not_calibrated(hub).0, theme::WARNING_INK),
-        (true, _, Some((why, _))) => (why.into(), theme::WARNING_INK),
-        _ => ("Connected".into(), theme::SUCCESS_INK),
+/// What keeps the trackers from playing, or `None` when one can. A heading and a step. The screen
+/// comes before the tracker, as on Odyssey Desktop's Setup page.
+fn problem(hub: &Hub) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
+    if !hub.online {
+        Some((
+            "Looking for Odyssey Desktop…".into(),
+            "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
+        ))
+    } else if hub.glass.is_none() {
+        Some(not_calibrated(hub))
+    } else {
+        no_tracker(hub).map(|(why, step)| (why.into(), step.into()))
     }
 }
 
@@ -683,7 +746,10 @@ fn title(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
         ui.button(left, "Settings", Action::Open(Screen::Settings), false);
         ui.button(left, "Quit", Action::Open(Screen::Quit), false);
     });
-    let (label, color) = status(hub);
+    let (label, color) = problem(hub).map_or_else(
+        || ("Connected".into(), theme::SUCCESS_INK),
+        |(why, _)| (why, theme::WARNING_INK),
+    );
     root.spawn(self::label(Node {
         align_self: AlignSelf::FlexStart,
         ..row(1.4)
@@ -871,7 +937,12 @@ fn connection(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
         .with_children(|card| {
             card.spawn(ui.text("Connection", theme::TITLE, theme::FG_STRONG, true));
             picture(card, ui, hub);
-            let (label, step) = next_step(hub);
+            let (label, step) = problem(hub).unwrap_or_else(|| {
+                (
+                    "Ready to play".into(),
+                    "Aim at the screen. Your tracker in the water turns with it.".into(),
+                )
+            });
             card.spawn(ui.text(label, theme::BODY, theme::FG_STRONG, true));
             card.spawn(ui.text(step, theme::BODY, theme::FG_MUTED, false));
         });
@@ -986,21 +1057,6 @@ fn picture(card: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub) {
         link(line, hub.online, Hop::DesktopToGame);
         node(line, "This game", hub.online);
     });
-}
-
-fn next_step(hub: &Hub) -> (Cow<'static, str>, Cow<'static, str>) {
-    match (hub.online, no_tracker(hub), hub.glass) {
-        (false, ..) => (
-            "Looking for Odyssey Desktop…".into(),
-            "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
-        ),
-        (true, Some((why, step)), _) => (why.into(), step.into()),
-        (true, _, None) => not_calibrated(hub),
-        _ => (
-            "Ready to play".into(),
-            "Aim at the screen. Your tracker in the water turns with it.".into(),
-        ),
-    }
 }
 
 fn choose(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
@@ -1438,24 +1494,8 @@ fn quit(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
     });
 }
 
-/// The game that the results belong to.
-#[derive(PartialEq, Eq)]
-enum Played {
-    Round(Mode),
-    /// With the way it ended.
-    Run(Site, String),
-    Shotgun(Load),
-    Clays,
-}
-
-fn results(
-    root: &mut ChildSpawnerCommands,
-    ui: &mut Builder,
-    hub: &Hub,
-    scores: &[Score],
-    game: Played,
-) {
-    let mut ranked = scores.to_vec();
+fn results(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, game: Game) {
+    let mut ranked = game.scores().to_vec();
     ranked.sort_by_key(|score| std::cmp::Reverse(score.points));
     root.spawn(panel(Node {
         width: percent(100),
@@ -1463,11 +1503,17 @@ fn results(
         ..column(2.0)
     }))
     .with_children(|page| {
-        let (heading, again) = match &game {
-            Played::Round(mode) => (format!("{} results", mode.name()), Action::Play(*mode)),
-            Played::Run(site, outcome) => (outcome.clone(), Action::Explore(*site)),
-            Played::Shotgun(load) => (format!("{} results", load.name()), Action::Shotgun(*load)),
-            Played::Clays => ("Clays results".into(), Action::Clays),
+        let (heading, again) = match game {
+            Game::Round(round) => {
+                let mode = round.mode();
+                (format!("{} results", mode.name()), Action::Play(mode))
+            }
+            Game::Run(run) => (run.outcome(), Action::Explore(run.site)),
+            Game::Paper(round) => {
+                let load = round.load;
+                (format!("{} results", load.name()), Action::Shotgun(load))
+            }
+            Game::Clays(_) => ("Clays results".into(), Action::Clays),
         };
         page.spawn(ui.text(heading, theme::TITLE, theme::FG_STRONG, true));
         if ranked.is_empty() {
@@ -1484,7 +1530,9 @@ fn results(
                     .with_child(ui.text(text, theme::BODY, color, bold));
                 };
                 cell(hub.name(score.shooter), 32.0, color, true);
-                if let Played::Shotgun(load) = game {
+                let steady = matches!(game, Game::Round(round) if round.mode() == Mode::Steady);
+                if let Game::Paper(round) = game {
+                    let load = round.load;
                     let thing = if load == Load::Slug { "slug" } else { "pellet" };
                     let on = format!("{} on target", count(score.points, thing));
                     cell(on, 36.0, theme::FG_STRONG, true);
@@ -1494,13 +1542,13 @@ fn results(
                     cell(count(score.shots, "shell"), 18.0, theme::FG, false);
                     return;
                 }
-                if game == Played::Clays {
+                if let Game::Clays(_) = game {
                     let broken = format!("{} of {CLAYS} clays", score.points);
                     cell(broken, 26.0, theme::FG_STRONG, true);
                 } else {
                     cell(score.points.to_string(), 14.0, theme::FG_STRONG, true);
                 }
-                if game == Played::Round(Mode::Steady) {
+                if steady {
                     let average = score.points as f32 / score.shots.max(1) as f32;
                     cell(format!("{average:.1} a shot"), 24.0, theme::FG, false);
                     cell(count(score.bullseyes, "bullseye"), 24.0, theme::FG, false);
@@ -1518,7 +1566,7 @@ fn results(
                     theme::FG,
                     false,
                 );
-                if game == Played::Round(Mode::Skim) {
+                if let Game::Round(_) = game {
                     cell(count(score.skip_hits, "skip shot"), 24.0, theme::FG, false);
                 }
             });
@@ -1563,8 +1611,7 @@ fn range_controls(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, 
         ..column(1.6)
     }))
     .with_children(|panel| {
-        if no_tracker(hub).is_some() {
-            let (heading, step) = next_step(hub);
+        if let Some((heading, step)) = problem(hub) {
             panel.spawn(ui.text(heading, theme::CAPTION, theme::FG_STRONG, true));
             panel.spawn(ui.text(step, theme::CAPTION, theme::FG_MUTED, false));
         }
@@ -1695,28 +1742,33 @@ fn count(number: u32, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 
-fn points(scores: &[Score], shooter: Shooter) -> String {
-    let score = scores.iter().find(|score| score.shooter == shooter);
-    score.map_or(0, |score| score.points).to_string()
-}
-
-fn refresh(
-    hub: Res<Hub>,
-    round: Option<Res<Round>>,
-    run: Option<Res<Run>>,
-    shooting: Option<Res<shotgun::Round>>,
-    clays: Option<Res<Clays>>,
-    zeroing: Res<Zeroing>,
-    hits: Res<Hits>,
-    mut texts: Query<(&Live, &mut Text)>,
-) {
-    let roster: Option<&Roster> = match (&shooting, &clays) {
-        (Some(shooting), _) => Some(&shooting.roster),
-        (None, Some(clays)) => Some(&clays.roster),
-        (None, None) => None,
-    };
+fn refresh(hub: Res<Hub>, played: Played, hits: Res<Hits>, mut texts: Query<(&Live, &mut Text)>) {
+    let game = played.current();
+    let (round, run) = (played.round.as_deref(), played.run.as_deref());
     for (live, mut text) in &mut texts {
         let value = match *live {
+            Live::Clock => round.map(|round| {
+                let left = (ROUND_SECONDS - round.clock.max(0.0)).ceil() as u32;
+                format!("{}:{:02}", left / 60, left % 60)
+            }),
+            Live::Countdown => round
+                .filter(|round| round.clock < 0.0)
+                .map(|round| format!("{:.0}", (-round.clock).ceil())),
+            Live::Score(shooter) => game.map(|game| game.points(shooter)),
+            Live::Left(shooter) => round.map(|round| {
+                let winners = round.winners();
+                match STEADY_SHOTS - round.shots(shooter) {
+                    _ if winners.contains(&shooter) => {
+                        if winners.len() > 1 { "Tie" } else { "Winner" }.into()
+                    }
+                    0 => "Done".into(),
+                    left => format!("{left} left"),
+                }
+            }),
+            Live::Number(shooter) => game
+                .and_then(|game| game.number(shooter))
+                .map(|number| number.to_string()),
+            Live::Closing => game.and_then(Game::closing),
             Live::Tracker(shooter) => hub
                 .trackers
                 .iter()
@@ -1734,99 +1786,54 @@ fn refresh(
                         _ => "Needs attention in Odyssey Desktop".into(),
                     }
                 }),
+            Live::Aiming(shooter) => hub
+                .trackers
+                .iter()
+                .find(|tracker| Shooter::Tracker(tracker.uuid) == shooter)
+                .map(|tracker| match tracker.zero {
+                    Some(Zero::Counting(left)) => {
+                        format!("Aim at the center. Zeroing in {:.0}", left.ceil())
+                    }
+                    Some(Zero::Ended { worked, since }) if since < 5.0 => if worked {
+                        "Zero updated"
+                    } else {
+                        "Zero failed. Aim at the screen and try again."
+                    }
+                    .into(),
+                    _ if hub.aim(tracker).is_some() => "Tracking".into(),
+                    _ => "Not aimed at the screen".into(),
+                }),
             Live::Hits(shooter) => Some(hits.text(shooter)),
-            Live::Stage if clays.is_some() => clays.as_ref().map(|clays| clays.place()),
-            Live::Yards if clays.is_some() => {
-                clays.as_ref().map(|clays| clays.flight().name().to_owned())
-            }
-            Live::Stage => shooting.as_ref().map(|shooting| {
-                let target = shooting.stage + 1;
-                format!("{}, target {target} of {STAGES}", shooting.load.name())
-            }),
-            Live::Yards => shooting
-                .as_ref()
-                .map(|shooting| format!("{} yd", shooting.yards())),
-            Live::Shells(shooter) => roster.map(|roster| {
+            Live::Stage => match game {
+                Some(Game::Paper(round)) => {
+                    let target = round.stage + 1;
+                    Some(format!(
+                        "{}, target {target} of {STAGES}",
+                        round.load.name()
+                    ))
+                }
+                Some(Game::Clays(clays)) => Some(clays.place()),
+                Some(Game::Round(_) | Game::Run(_)) | None => None,
+            },
+            Live::Yards => match game {
+                Some(Game::Paper(round)) => Some(format!("{} yd", round.yards())),
+                Some(Game::Clays(clays)) => Some(clays.flight().name().into()),
+                Some(Game::Round(_) | Game::Run(_)) | None => None,
+            },
+            Live::Shells(shooter) => game.and_then(Game::roster).map(|roster| {
                 let left = roster.left(shooter);
                 format!("{} left", count(u32::from(left), "shell"))
             }),
-            Live::Closing if shooting.is_some() => shooting.as_ref().map(|shooting| {
-                shooting.closing().map_or_else(String::new, |left| {
-                    format!("Nobody is shooting. Moving on in {:.0}", left.ceil())
-                })
-            }),
-            Live::Number(shooter) if roster.is_some() => roster
-                .and_then(|roster| roster.number(shooter))
-                .map(|number| number.to_string()),
-            Live::Score(shooter) if roster.is_some() => {
-                roster.map(|roster| points(&roster.scores, shooter))
-            }
-            Live::Room => run.as_ref().map(|run| run.place()),
-            Live::Goal => run.as_ref().map(|run| run.goal()),
-            Live::Hearts => run.as_ref().map(|run| {
-                let (left, most) = (run.group().hearts as usize, run.group().most as usize);
+            Live::Room => run.map(Run::place),
+            Live::Goal => run.map(Run::goal),
+            Live::Hearts => run.map(|run| {
+                let (left, most) = (run.group.hearts as usize, run.group.most as usize);
                 // A longer row would cover the goal.
                 let hearts: Vec<_> = (0..most)
                     .map(|heart| if heart < left { '♥' } else { '♡' })
                     .collect();
                 let rows: Vec<String> = hearts.chunks(5).map(|row| row.iter().collect()).collect();
                 rows.join("\n")
-            }),
-            Live::Score(shooter) if run.is_some() => {
-                run.as_ref().map(|run| points(&run.group().scores, shooter))
-            }
-            Live::Aiming(shooter) => hub
-                .trackers
-                .iter()
-                .find(|tracker| Shooter::Tracker(tracker.uuid) == shooter)
-                .map(
-                    |tracker| match (zeroing.0.get(&tracker.uuid), tracker.zeroed) {
-                        (Some(left), _) => {
-                            format!("Aim at the center. Zeroing in {:.0}", left.ceil())
-                        }
-                        (None, Some((true, since))) if since < 5.0 => "Zero updated".into(),
-                        (None, Some((false, since))) if since < 5.0 => {
-                            "Zero failed. Aim at the screen and try again.".into()
-                        }
-                        _ if hub.aim(tracker).is_some() => "Tracking".into(),
-                        _ => "Not aimed at the screen".into(),
-                    },
-                ),
-            _ => round.as_ref().map(|round| match *live {
-                Live::Clock => {
-                    let left = (ROUND_SECONDS - round.clock.max(0.0)).ceil() as u32;
-                    format!("{}:{:02}", left / 60, left % 60)
-                }
-                Live::Countdown if round.clock < 0.0 => format!("{:.0}", (-round.clock).ceil()),
-                Live::Score(shooter) => round
-                    .scores
-                    .iter()
-                    .find(|score| score.shooter == shooter)
-                    .map_or_else(
-                        || "0".into(),
-                        |score| match score.multiplier() {
-                            1 => score.points.to_string(),
-                            times => format!("{} ×{times}", score.points),
-                        },
-                    ),
-                Live::Left(shooter) => {
-                    let winners = round.winners();
-                    match STEADY_SHOTS - round.shots(shooter) {
-                        _ if winners.contains(&shooter) => {
-                            if winners.len() > 1 { "Tie" } else { "Winner" }.into()
-                        }
-                        0 => "Done".into(),
-                        left => format!("{left} left"),
-                    }
-                }
-                Live::Number(shooter) if round.mode == Mode::Steady => {
-                    let number = round.number(shooter);
-                    number.map_or_else(String::new, |number| number.to_string())
-                }
-                Live::Closing => round.closing().map_or_else(String::new, |left| {
-                    format!("Nobody is shooting. Ending in {:.0}", left.ceil())
-                }),
-                _ => String::new(),
             }),
         }
         .unwrap_or_default();
@@ -1850,12 +1857,11 @@ fn paint_buttons(
         &mut Outline,
     )>,
 ) {
-    let size = window.physical_size().as_vec2();
     let aims = aims(&hub, &mouse, false);
     for (choice, node, at, mut fill, mut border, mut outline) in &mut buttons {
         let aimed = aims
             .iter()
-            .find(|(_, aim)| node.contains_point(*at, *aim * size));
+            .find(|(_, aim)| on_button(&window, *aim, (node, at)));
         let lit = choice.primary || choice.on;
         fill.0 = match (lit, aimed.is_some()) {
             (true, true) => theme::ACCENT_STRONG,
@@ -1877,10 +1883,7 @@ fn place_crosshairs(
     screen: Res<State<Screen>>,
     mut crosshairs: Query<(Entity, &Crosshair, &mut Node)>,
 ) {
-    let playing = matches!(
-        screen.get(),
-        Screen::Playing | Screen::Range | Screen::Shotgun | Screen::Dungeon
-    );
+    let playing = screen.traits().plays;
     let mouse_plays = hub.mouse_plays(&settings);
     let mut aims = aims(&hub, &mouse, playing && mouse_plays);
     aims.retain(|(shooter, _)| {
@@ -1999,6 +2002,148 @@ fn animate_popups(
         color.0.set_alpha((2.0 - 2.0 * popup.age).clamp(0.0, 1.0));
         if popup.age > 1.0 {
             commands.entity(entity).despawn();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce as _;
+    use bevy::state::app::StatesPlugin;
+    use expect_test::expect;
+
+    use super::*;
+    use crate::players::Glass;
+    use crate::rules::Rules;
+
+    const RULES: Rules = Rules {
+        reflections: false,
+        leaning: false,
+    };
+
+    /// The UI on `screen`, without a tracker and without Odyssey Desktop.
+    fn app(screen: Screen) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
+            .init_asset::<Font>()
+            .add_plugins(UiPlugin)
+            .insert_state(screen)
+            .insert_resource(Settings::default())
+            .insert_resource(Supported(false))
+            .init_resource::<Hub>()
+            .init_resource::<Mouse>()
+            .init_resource::<Range>()
+            .init_resource::<Hits>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<Shot>();
+        app.world_mut().spawn(Window::default());
+        app
+    }
+
+    /// The texts of the page after a frame, from its start to its end.
+    fn texts(app: &mut App) -> Vec<String> {
+        let read =
+            |page: Single<Entity, With<Root>>, children: Query<&Children>, texts: Query<&Text>| {
+                let nodes = children.iter_descendants_depth_first(*page);
+                let texts = nodes.filter_map(|node| texts.get(node).ok());
+                texts.map(|text| text.0.clone()).collect::<Vec<_>>()
+            };
+        app.update();
+        let texts = app.world_mut().run_system_once(read);
+        texts.expect("one page is open")
+    }
+
+    #[test]
+    fn every_game_shows_its_own_texts() {
+        fn shown(screen: Screen, game: impl Resource) -> String {
+            let mut app = app(screen);
+            app.insert_resource(game);
+            let mut texts = texts(&mut app);
+            texts.retain(|text| !text.is_empty());
+            texts.join(" | ")
+        }
+
+        let mouse = [Shooter::Mouse];
+        let mut skim = Round::new(Mode::Skim, 1, RULES);
+        let score = Score::of(&mut skim.scores, Shooter::Mouse);
+        (score.points, score.shots, score.hits, score.streak) = (700, 5, 5, 5);
+        let mut steady = Round::new(Mode::Steady, 1, RULES);
+        steady.seat(vec![Shooter::Mouse, Shooter::Tracker([1; 6])], 1.0, None);
+        let mut slow = steady.clone();
+        slow.advance(28.0);
+        let mut run = Run::new(Site::Sewer, 1, 1);
+        run.advance(2.0, 1);
+        let mut paper = shotgun::Round::new(Load::Slug, 1);
+        paper.advance(2.0, &mouse);
+        let shown = [
+            shown(Screen::Playing, skim.clone()),
+            shown(Screen::Results, skim),
+            shown(Screen::Playing, steady.clone()),
+            shown(Screen::Playing, slow),
+            shown(Screen::Results, steady),
+            shown(Screen::Dungeon, run.clone()),
+            shown(Screen::Results, run),
+            shown(Screen::Shotgun, paper.clone()),
+            shown(Screen::Results, paper),
+            shown(Screen::Shotgun, Clays::new(1)),
+            shown(Screen::Results, Clays::new(1)),
+        ];
+        expect![[r#"
+            Mouse | 700 ×2 | 1:00 | 3
+            Skim results | Mouse | 700 | 100% accuracy | 0 in a row | 0 skip shots | Play again | Choose a game | Main menu
+            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | 3
+            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | Nobody is shooting. Ending in 5
+            Steady results | No shots fired | Play again | Choose a game | Main menu
+            Mouse | 0 | ♥♥♥♥♥ | Tunnel 1 of 5 | Shoot every creature
+            You reached tunnel 1 of 5 | No shots fired | Play again | Choose a game | Main menu
+            Mouse | 0 | 2 shells left | Slug, target 1 of 4 | 64 yd
+            Slug results | No shots fired | Play again | Choose a game | Main menu
+            Mouse | 0 | 2 shells left | Stand 1 of 5, one clay | Crosser
+            Clays results | No shots fired | Play again | Choose a game | Main menu"#]].assert_eq(&shown.join("\n"));
+    }
+
+    #[test]
+    fn a_new_page_shows_its_texts_at_once() {
+        let mut steady = Round::new(Mode::Steady, 1, RULES);
+        steady.seat(vec![Shooter::Mouse], 1.0, None);
+        let mut app = app(Screen::Playing);
+        app.insert_resource(steady);
+        let texts = texts(&mut app);
+        assert!(texts.contains(&"10 left".to_owned()), "{texts:?}");
+    }
+
+    #[test]
+    fn every_page_names_the_same_problem() {
+        let glass = Glass {
+            center: Vec3::ZERO,
+            size: Vec2::ONE,
+        };
+        for (online, glass, heading) in [
+            (false, None, "Looking for Odyssey Desktop…"),
+            (true, None, "Screen not calibrated"),
+            (true, Some(glass), "No trackers connected"),
+        ] {
+            for screen in [Screen::Title, Screen::Connection, Screen::Range] {
+                let mut app = app(screen);
+                let mut hub = app.world_mut().resource_mut::<Hub>();
+                (hub.online, hub.glass) = (online, glass);
+                let texts = texts(&mut app);
+                assert!(texts.contains(&heading.to_owned()), "{screen:?}: {texts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_range_lists_only_who_is_there() {
+        let gone = Shooter::Tracker([1; 6]);
+        let mut round = Round::new(Mode::Skim, 1, RULES);
+        Score::of(&mut round.scores, gone);
+        for (screen, listed) in [(Screen::Playing, true), (Screen::Range, false)] {
+            let mut app = app(screen);
+            app.insert_resource(round.clone());
+            let texts = texts(&mut app);
+            assert!(texts.contains(&"Mouse".to_owned()), "{texts:?}");
+            assert_eq!(texts.contains(&"Player 1".to_owned()), listed, "{texts:?}");
         }
     }
 }

@@ -247,7 +247,6 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
     let expected_app = entry.version.parse::<odyssey_protocol::FirmwareVersion>()?;
     let original_app = hello.firmware_version;
     let images = Images {
-        device_type,
         application: None,
         app_a: image("app-a"),
         app_b: image("app-b"),
@@ -285,7 +284,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
             _ => None,
         }
         .context("missing inactive bank")?;
-        transfer(&mut tracker, Image::Application, app.bytes, LinkMtu::Packet).await?;
+        transfer(&mut tracker, Image::Application, app.bytes).await?;
         exchange(&mut tracker, Request::Commit).await?;
         tracker.reconnect().await?;
         assert_eq!(tracker.connected().hello().firmware_version, expected_app);
@@ -314,7 +313,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
             boot >= entry.requires_bootloader && images.running_app != images.app_version,
             "use a failing trial for the installed bootloader"
         );
-        let result = send(&mut tracker, LinkMtu::Packet, entry, images).await;
+        let result = send(&mut tracker, entry, images).await;
         assert!(
             matches!(
                 result,
@@ -383,7 +382,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
                 images.running_app == images.app_version,
                 "keep the running application"
             );
-            transfer(&mut tracker, Image::NetCore, bytes, LinkMtu::Packet).await?;
+            transfer(&mut tracker, Image::NetCore, bytes).await?;
             exchange(&mut tracker, Request::Commit).await?;
             println!("Net core committed; cutting power in 1500 ms");
             sleep(Duration::from_millis(1500)).await;
@@ -426,7 +425,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
             tokio::task::block_in_place(cycle)?;
             check_restored(&mut tracker).await?;
 
-            transfer(&mut tracker, Image::Application, app, LinkMtu::Packet).await?;
+            transfer(&mut tracker, Image::Application, app).await?;
             exchange(&mut tracker, Request::Commit).await?;
             // Cut before the firmware's 100 ms reset delay expires.
             tokio::task::block_in_place(cycle)?;
@@ -438,10 +437,10 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
 
             tokio::task::block_in_place(cycle)?;
             check_restored(&mut tracker).await?;
-            update_application(&mut tracker, LinkMtu::Packet, entry, &images, None).await?;
+            update_application(&mut tracker, entry, &images, None).await?;
         }
     } else {
-        send(&mut tracker, LinkMtu::Packet, entry, images).await?;
+        send(&mut tracker, entry, images).await?;
     }
     let after = query_until_ready(&mut tracker).await?;
     assert_eq!(tracker.connected().hello().firmware_version, expected_app);

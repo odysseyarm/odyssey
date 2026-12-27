@@ -266,7 +266,6 @@ mod tests {
                 file_type: ConfigFileType::DeviceOffsets,
                 file_path: path.to_string_lossy().into_owned(),
                 error_message: "invalid JSON".into(),
-                using_default: true,
             })
             .collect();
 

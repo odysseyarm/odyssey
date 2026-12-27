@@ -30,6 +30,17 @@ pub struct TrackingExposure {
     pub gain: u8,
 }
 
+impl TrackingExposure {
+    /// Returns whether both values are in range. A tracker can still refuse an exposure that is too
+    /// long for its frame rate.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        (1..=127).contains(&self.exposure) && (1..=8).contains(&self.gain)
+    }
+}
+
 /// Enables or disables one report stream, or disables all of them.
 ///
 /// Since: Unreleased.
@@ -263,17 +274,22 @@ impl UnitMsg {
     /// Since: Unreleased.
     #[must_use]
     pub const fn is_report(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::MarkersReport(_)
-                | Self::SparseMarkersReport(_)
-                | Self::ImuReport(_)
-                | Self::ImuBatch(_)
-                | Self::ImpactReport(_)
-                | Self::BatteryReport(_)
-                | Self::SpotsReport(_)
-                | Self::LegacyCombinedMarkersReport(_)
-        )
+            | Self::SparseMarkersReport(_)
+            | Self::ImuReport(_)
+            | Self::ImuBatch(_)
+            | Self::ImpactReport(_)
+            | Self::BatteryReport(_)
+            | Self::LegacyCombinedMarkersReport(_)
+            | Self::SpotsReport(_) => true,
+            Self::Response { .. }
+            | Self::PairingResult(_)
+            | Self::ImageStatus(_)
+            | Self::ImageChunk(_)
+            | Self::ImageObject(_)
+            | Self::Vendor(_) => false,
+        }
     }
 
     /// Returns the samples of `self` followed by those of `next`, as one `ImuBatch`.

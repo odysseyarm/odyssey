@@ -2,19 +2,58 @@
 
 use gpui::Context;
 use odyssey_autocalib::session::Step;
-use tokio_util::task::AbortOnDropHandle;
 
-use super::{Stage, Wizard};
+use super::{AttemptFile, Stage, Wizard};
 use crate::hub::HubHandle;
-use crate::runtime;
 use crate::views::calibrate::automatic::hand_measure::HandMeasure;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
-use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind};
+use crate::views::calibrate::automatic::quality::{Verdict, assess};
+use crate::views::calibrate::automatic::worker::{Command, Failure, NextStep};
+use crate::views::calibrate::marker_light::hold_markers_lit;
+
+/// What the recommended button of a step does. Enter does the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MainAction {
+    StartCountdown,
+    MeasureScreen,
+    Save,
+    Recalibrate,
+}
 
 impl Wizard {
+    /// The action that the step recommends, while it is possible. A calibration that is only fair
+    /// has none, so that Enter doesn't choose between saving it and trying again.
+    pub(crate) fn main_action(&self) -> Option<MainAction> {
+        match self.stage {
+            Stage::Position if self.same_monitor => {
+                self.preview.is_some().then_some(MainAction::StartCountdown)
+            }
+            Stage::Position => self.position_ready().then_some(MainAction::MeasureScreen),
+            Stage::Review if !self.saving => {
+                match assess(&self.review.as_ref()?.outcome().measures).verdict {
+                    Verdict::Good => self.can_save().then_some(MainAction::Save),
+                    Verdict::Fair => None,
+                    Verdict::Poor => Some(MainAction::Recalibrate),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn run(&mut self, action: MainAction, cx: &mut Context<Self>) {
+        match action {
+            MainAction::StartCountdown => self.start_countdown(cx),
+            MainAction::MeasureScreen => self.measure_screen(cx),
+            MainAction::Save => self.save(cx),
+            MainAction::Recalibrate => self.begin_position(cx),
+        }
+    }
+
     pub(crate) fn set_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
         self.exposure_restart = None;
+        // Measuring right after moving the slider uses the brightness that the page shows.
+        self.finish_ir_exposure_change(cx);
         if stage != Stage::Setup {
             self.measure.update(cx, HandMeasure::cancel);
             self.camera_poll = None;
@@ -31,7 +70,8 @@ impl Wizard {
     /// The hub lights a screen's markers only on request, so the wizard holds one for the screen
     /// chosen in Setup. It starts once the color frames are captured and the screen is being
     /// solved, so the markers have that time to connect and their light never lands in the
-    /// capture. Runs again when the hub connects, in case a stage began before it.
+    /// capture. Runs again when the hub changes, in case a stage began before it connected or it
+    /// stopped lighting the markers.
     pub(super) fn sync_marker_light(&mut self, cx: &mut Context<Self>) {
         let wanted = !self.demo
             && match self.stage {
@@ -54,15 +94,7 @@ impl Wizard {
             tracing::warn!("Markers not requested yet: the hub client is not connected");
             return;
         };
-        let screen = self.screen_id();
-        self.marker_light = Some(AbortOnDropHandle::new(runtime::spawn(async move {
-            match client.hold_markers(screen).await {
-                Ok(_hold) => std::future::pending::<()>().await,
-                Err(error) => {
-                    tracing::warn!(screen, %error, "Could not ask the hub to light the markers");
-                }
-            }
-        })));
+        self.marker_light = Some(hold_markers_lit(client, self.screen_id()));
     }
 
     /// Stops the camera and takes the pattern down.
@@ -70,7 +102,6 @@ impl Wizard {
         self.cancel_flow();
         self.send(Command::Close, cx);
         self.close_pattern(cx);
-        self.restore_window(cx);
         self.restarting = false;
     }
 
@@ -83,18 +114,10 @@ impl Wizard {
         self.session += 1;
         self.preview = None;
         self.markers = None;
-        self.finished = None;
-        self.use_measured = false;
-        self.saved_to = None;
-        self.undone = None;
-        self.saving = false;
+        self.review = None;
         self.save_task = None;
-        self.attempt_saving = false;
-        self.attempt_status = None;
-        self.save_error = None;
         self.set_stage(Stage::Setup, cx);
         self.sync_selection(cx);
-        Self::refresh_saved_screens(cx);
     }
 
     /// Goes back to Setup to calibrate another screen.
@@ -126,28 +149,26 @@ impl Wizard {
         // Stop it before it can move the problem screen back into Measuring.
         self.cancel_flow();
         self.close_pattern(cx);
-        self.restore_window(cx);
         self.failure = Some(failure);
+        self.attempt_file = AttemptFile::NotSaved;
         self.set_stage(Stage::Problem, cx);
     }
 
     /// The button on the problem screen: back to the step that can try again.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
-        let Some(failure) = self.failure.clone() else {
-            return self.back_to_setup(cx);
-        };
-        match failure.kind {
-            FailureKind::Markers if failure.camera_open => {
+        let next = self
+            .failure
+            .as_ref()
+            .map_or(NextStep::Setup, Failure::next_step);
+        match next {
+            NextStep::Markers => {
                 if !self.same_monitor {
                     self.open_pattern(PatternMode::Black, cx);
                 }
                 self.enter_markers(cx);
             }
-            // The size lives in Setup. Trying again would meet the same error.
-            FailureKind::Internal | FailureKind::SizeInvalid | FailureKind::SizeShape => {
-                self.back_to_setup(cx);
-            }
-            _ => self.begin_position(cx),
+            NextStep::Setup => self.back_to_setup(cx),
+            NextStep::Position => self.begin_position(cx),
         }
     }
 }
@@ -167,13 +188,20 @@ impl Wizard {
 
 #[cfg(all(test, feature = "ui-automation"))]
 mod tests {
-    use gpui::{AppContext as _, Entity, TestAppContext, WindowHandle};
+    use std::rc::Rc;
+
+    use gpui::{App, AppContext as _, Entity, TestAppContext, WindowHandle};
     use odyssey_common::MarkerPower;
+    use odyssey_hub_common::config::UiState;
 
     use super::{Stage, Wizard};
     use crate::cli::CalibrateArgs;
     use crate::views::calibrate::automatic::calibrate_automatic::CalibrateAutomaticView;
-    use crate::views::calibrate::automatic::kind::DisplayKind;
+    use crate::views::calibrate::automatic::hand_measure::HandMeasureEvent;
+    use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
+    use crate::views::calibrate::automatic::pattern_window::PatternMode;
+    use crate::views::calibrate::automatic::reference::{Method, Reference};
+    use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind, Worker};
 
     /// The calibration page with a wizard in demo mode.
     fn open_wizard(
@@ -235,6 +263,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn measuring_uses_the_marker_brightness_on_the_slider(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        let (worker, commands) = Worker::without_thread();
+        wizard.update(cx, |wizard, cx| {
+            wizard.worker = Rc::new(worker);
+            wizard.set_stage(Stage::Markers, cx);
+            wizard.set_ir_exposure(400, cx);
+            wizard.set_ir_exposure(500, cx);
+            assert_eq!(commands.try_iter().count(), 0, "the slider still moves");
+
+            wizard.measure_markers(cx);
+            let sent: Vec<_> = commands.try_iter().collect();
+            assert!(
+                matches!(
+                    sent[..],
+                    [Command::SetIrExposure(500), Command::MeasureMarkers]
+                ),
+                "{sent:?}"
+            );
+            assert!(wizard.ir_exposure_change.is_none());
+        });
+    }
+
+    #[gpui::test]
     fn a_calibration_keeps_the_display_it_started_on(cx: &mut TestAppContext) {
         let (_window, wizard) = open_wizard(cx);
         wizard.update(cx, |wizard, cx| {
@@ -259,6 +311,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_failure_during_the_countdown_shows_the_page_again(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            wizard.begin_position(cx);
+            assert!(wizard.same_monitor);
+            assert!(!wizard.is_hidden());
+            assert!(wizard.open_pattern(PatternMode::Countdown(5), cx));
+            assert!(wizard.is_hidden());
+            wizard.problem(
+                Failure {
+                    kind: FailureKind::CameraLost,
+                    details: "The camera stopped.".into(),
+                    camera_open: false,
+                    size_origin: None,
+                },
+                cx,
+            );
+            assert_eq!(wizard.stage, Stage::Problem);
+            assert!(!wizard.is_hidden());
+        });
+    }
+
+    #[gpui::test]
     fn another_display_does_not_get_the_answers_for_the_last_one(cx: &mut TestAppContext) {
         let (_window, wizard) = open_wizard(cx);
         wizard.update(cx, |wizard, cx| {
@@ -269,11 +344,11 @@ mod tests {
                 wizard.kind_choice = Some(DisplayKind::Projector);
                 wizard.power_choice = Some(MarkerPower::High);
             };
-            let blank = |wizard: &Wizard| {
+            let blank = |wizard: &Wizard, cx: &App| {
                 assert_eq!(wizard.screen_id(), 0);
                 assert!(wizard.entered().is_ok_and(|size| size.is_none()));
                 assert_eq!(wizard.kind(), DisplayKind::Flat);
-                assert_eq!(wizard.marker_power(), MarkerPower::Low);
+                assert_eq!(wizard.marker_power(cx), MarkerPower::Low);
             };
 
             // The command line gives its answers before it chooses the display.
@@ -295,11 +370,102 @@ mod tests {
 
             wizard.selected = Some(other);
             wizard.sync_selection(cx);
-            blank(wizard);
+            blank(wizard, cx);
 
             answer(wizard);
             wizard.calibrate_another(cx);
-            blank(wizard);
+            blank(wizard, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn setup_waits_for_the_saved_calibrations(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            wizard.setup_ready = false;
+            wizard.ui_state = Some(UiState::default());
+            let workspace = wizard.workspace.clone();
+            for loading in [true, false] {
+                workspace.update(cx, |workspace, _| workspace.calibration_loading = loading);
+                wizard.sync_calibrations(cx);
+                assert_eq!(wizard.setup_ready, !loading);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn settings_that_arrive_late_do_not_replace_a_choice(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, _| {
+            let remembered = |on| {
+                let mut state = UiState::default();
+                state.prefer_camera_size = on;
+                Some(state)
+            };
+            wizard.ui_state = remembered(true);
+            assert!(wizard.prefer_camera_size());
+            wizard.camera_size_choice = Some(false);
+            assert!(!wizard.prefer_camera_size());
+            wizard.camera_size_choice = Some(true);
+            wizard.ui_state = remembered(false);
+            assert!(wizard.prefer_camera_size());
+        });
+    }
+
+    #[gpui::test]
+    fn setup_names_the_size_that_the_calibration_uses(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, _| {
+            let display = wizard.selected.clone().expect("the test display");
+            let reading = Reference {
+                method: Method::Tape,
+                mm_per_px: 0.5,
+            };
+            for kind in [DisplayKind::Flat, DisplayKind::Projector] {
+                wizard.kind_choice = Some(kind);
+                wizard.reference = None;
+                wizard.size_text.clear();
+                assert_eq!(wizard.size_origin(), None);
+
+                wizard.reference = Some((display.clone(), reading));
+                assert_eq!(wizard.size_origin(), Some(SizeOrigin::Reference));
+
+                wizard.size_text = "65".into();
+                assert_eq!(wizard.size_origin(), Some(SizeOrigin::Entered));
+                let plan = wizard.size_plan().expect("a display is chosen");
+                assert_eq!(plan.origin, wizard.size_origin());
+
+                // The first digit of a size isn't a size yet.
+                wizard.size_text = "6".into();
+                assert_eq!(wizard.size_origin(), Some(SizeOrigin::Entered));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_hand_measurement_ends_with_the_resolution_it_was_made_at(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            let measured = wizard.selected.clone().expect("the test display");
+            let reading = Reference {
+                method: Method::Card,
+                mm_per_px: 0.5,
+            };
+            wizard.on_measure_event(&HandMeasureEvent::Applied(measured.clone(), reading), cx);
+            assert_eq!(wizard.reference(), Some(reading));
+
+            let mut resized = measured.clone();
+            resized.key.width /= 2;
+            resized.key.height /= 2;
+            wizard.selected = Some(resized);
+            assert_eq!(wizard.reference(), None);
+            assert_eq!(wizard.size_origin(), None);
+
+            // The display is the same one when it moves on the desktop.
+            let mut moved = measured;
+            moved.key.x += 100;
+            wizard.selected = Some(moved);
+            assert_eq!(wizard.reference(), Some(reading));
         });
     }
 

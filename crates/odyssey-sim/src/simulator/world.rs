@@ -7,7 +7,7 @@
 //! for units without a plant.
 
 use nalgebra::{Matrix3, Point2, Point3, UnitQuaternion, Vector3};
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{EDGE_MARKERS, MARKER_PATTERN_LEN, ScreenCalibration};
 use odyssey_protocol::MarkersReport;
 use odyssey_protocol::v1::CameraConfig;
 
@@ -16,15 +16,6 @@ use crate::dataset::{ScenePose, SceneScreen, project_world};
 
 const WIDTH: f32 = 1.2;
 const HEIGHT: f32 = 0.675;
-// Established tracker layout order, shared with the autocalibration synthetic scene.
-const MARKERS: [[f32; 2]; 6] = [
-    [0.2, 1.0],
-    [0.2, 0.0],
-    [0.8, 0.0],
-    [0.5, 0.0],
-    [0.5, 1.0],
-    [0.8, 1.0],
-];
 const AIM_DISTANCE_M: f64 = 2.0;
 const MAX_SCREENS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
 
@@ -40,7 +31,8 @@ fn screen_calibration(width: f32, height: f32) -> ScreenCalibration<f32> {
         surface: None,
         rotation: UnitQuaternion::identity(),
         homography: Matrix3::new(1.0 / width, 0.0, 0.0, 0.0, 1.0 / height, 0.0, 0.0, 0.0, 1.0),
-        object_points: MARKERS.map(|[x, y]| Point3::new(x * width, y * height, 0.0)),
+        object_points: EDGE_MARKERS
+            .map(|[x, y]| Point3::new(x as f32 * width, y as f32 * height, 0.0)),
     }
 }
 
@@ -65,7 +57,7 @@ impl World {
         if screens.len() > MAX_SCREENS {
             return Err(SimError::InvalidInput("too many screens"));
         }
-        let mut markers = Vec::with_capacity(screens.len() * MARKERS.len());
+        let mut markers = Vec::with_capacity(screens.len() * MARKER_PATTERN_LEN);
         for (index, screen) in screens.iter().enumerate() {
             if screens[..index].iter().any(|other| other.id == screen.id) {
                 return Err(SimError::InvalidInput("duplicate screen ID"));
@@ -73,7 +65,8 @@ impl World {
             let geometry = screen
                 .geometry()
                 .map_err(|_error| SimError::InvalidInput("invalid screen calibration"))?;
-            markers.extend((0..MARKERS.len()).filter_map(|marker| geometry.marker_world(marker)));
+            markers
+                .extend((0..MARKER_PATTERN_LEN).filter_map(|marker| geometry.marker_world(marker)));
         }
         Ok(Self { screens, markers })
     }

@@ -11,6 +11,7 @@ use odyssey_hub_server_interface as proto;
 pub use odyssey_hub_server_interface::SystemPairingResult;
 use odyssey_hub_server_interface::internal_client::InternalClient;
 use odyssey_hub_server_interface::service_client::ServiceClient;
+use odyssey_hub_server_interface::{SOCKET_NAME, SOCKET_PATH};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
@@ -45,10 +46,17 @@ pub struct DeviceClient {
 ///
 /// Since: Unreleased.
 #[derive(Debug)]
-pub struct MarkerHold(
-    #[expect(dead_code, reason = "dropping the stream ends the hold")]
-    tonic::Streaming<proto::EmptyReply>,
-);
+pub struct MarkerHold(tonic::Streaming<proto::EmptyReply>);
+
+impl MarkerHold {
+    /// Waits until the hub stops keeping the markers lit, for example because the connection to
+    /// it is lost. To light them again, call [`Client::hold_markers`] again.
+    ///
+    /// Since: Unreleased.
+    pub async fn ended(&mut self) {
+        while let Ok(Some(_)) = self.0.message().await {}
+    }
+}
 
 /// Lets a calibration tune a tracker's exposure while it lives. See
 /// [`DeviceClient::hold_calibration_exposure`].
@@ -91,7 +99,7 @@ async fn dial(_name: Name<'static>) -> std::io::Result<LocalSocketStream> {
     const ACCEPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     let pipe = DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
-        r"\\.\pipe\@odyhub.sock",
+        format!(r"\\.\pipe\{SOCKET_NAME}"),
         ConnectWaitMode::Timeout(ACCEPT_TIMEOUT),
     )
     .await?;
@@ -174,9 +182,9 @@ impl Client {
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn connect() -> Result<Self, ClientError> {
         let name = if GenericNamespaced::is_supported() {
-            "@odyhub.sock".to_ns_name::<GenericNamespaced>()?
+            SOCKET_NAME.to_ns_name::<GenericNamespaced>()?
         } else {
-            "/tmp/odyhub.sock".to_fs_name::<GenericFilePath>()?
+            SOCKET_PATH.to_fs_name::<GenericFilePath>()?
         };
 
         // Connect eagerly rather than lazily: no RPC works without the socket. The
@@ -512,14 +520,9 @@ impl Client {
         address: [u8; 6],
         info: common::accessory::AccessoryInfo,
     ) -> Result<(), ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
         self.internal
             .clone()
-            .enroll_accessory(proto::EnrollAccessoryRequest {
-                address: u64::from_le_bytes(bytes),
-                info: Some(info.into()),
-            })
+            .enroll_accessory(proto::EnrollAccessoryRequest::from((address, info)))
             .await?;
         Ok(())
     }
@@ -532,13 +535,9 @@ impl Client {
     ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn reset_marker_mode(&self, address: [u8; 6]) -> Result<(), ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
         self.internal
             .clone()
-            .reset_marker_mode(proto::ResetMarkerModeRequest {
-                address: u64::from_le_bytes(bytes),
-            })
+            .reset_marker_mode(proto::ResetMarkerModeRequest::from(address))
             .await?;
         Ok(())
     }
@@ -552,15 +551,11 @@ impl Client {
         address: [u8; 6],
         desktop_version: &str,
     ) -> Result<String, ClientError> {
-        let mut bytes = [0; 8];
-        bytes[..6].copy_from_slice(&address);
+        let request = proto::MarkerOtaRequest::from((address, desktop_version.to_owned()));
         let reply = self
             .internal
             .clone()
-            .update_marker_ota(proto::MarkerOtaRequest {
-                address: u64::from_le_bytes(bytes),
-                desktop_version: desktop_version.into(),
-            })
+            .update_marker_ota(request)
             .await?
             .into_inner();
         Ok(reply.version)
@@ -813,10 +808,7 @@ impl DeviceClient {
         renewals
             .try_send(proto::StreamImagesRequest {
                 device: Some(self.device.clone()),
-                camera: match config.camera {
-                    odyssey_protocol::Port::Nf => 0,
-                    odyssey_protocol::Port::Wf => 1,
-                },
+                camera: proto::camera_to_wire(config.camera),
                 fps: config.fps.into(),
             })
             .expect("a new channel has room for its first message");
@@ -1469,11 +1461,7 @@ impl DeviceClient {
                 .collect(),
             sight_origin_m: zero.map(|zero| zero.translation.vector.xy().into()),
             sight_direction: zero.map(|zero| (zero.rotation * nalgebra::Vector3::z()).into()),
-            marker_power: match screen.marker_power {
-                odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
-                odyssey_common::MarkerPower::High => proto::MarkerPower::High,
-            }
-            .into(),
+            marker_power: proto::MarkerPower::from(screen.marker_power).into(),
             sight_only: false,
         };
         self.internal.clone().save_aim_calibration(request).await?;
@@ -1717,7 +1705,22 @@ impl DeviceClient {
 
 #[cfg(test)]
 mod tests {
+    use tonic::codec::{Codec as _, ProstCodec};
+
     use super::*;
+
+    #[tokio::test]
+    async fn a_marker_hold_ends_with_its_stream() {
+        let mut hold = MarkerHold(tonic::Streaming::new_request(
+            ProstCodec::<proto::EmptyReply, proto::EmptyReply>::default().decoder(),
+            tonic::body::empty_body(),
+            None,
+            None,
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(5), hold.ended())
+            .await
+            .expect("the hub closed the stream");
+    }
 
     #[tokio::test]
     async fn malformed_events_are_skipped_without_losing_subsequent_events_or_rpc_errors() {

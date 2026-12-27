@@ -1,23 +1,26 @@
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::cell::Cell;
 
-/// Ownership of an image session by one request and USB connection.
+/// One image session: the number the host gave it and the USB connection it runs on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ImageSession {
+    pub(super) generation: u32,
+    pub(super) usb_generation: u32,
+}
+
+/// Ownership of the sensor by an image session.
 ///
 /// Packet publication and settings exclusion have different lifetimes: capture ends before
 /// cleanup, while settings stay owned until all pending restoration has succeeded.
 pub(super) struct ImageOwnership {
-    active: AtomicBool,
-    settings_busy: AtomicBool,
-    usb_generation: AtomicU32,
-    generation: AtomicU32,
+    capturing: Cell<Option<ImageSession>>,
+    settings_busy: Cell<bool>,
 }
 
 impl ImageOwnership {
     pub(super) fn new() -> Self {
         Self {
-            active: AtomicBool::new(false),
-            settings_busy: AtomicBool::new(false),
-            usb_generation: AtomicU32::new(0),
-            generation: AtomicU32::new(0),
+            capturing: Cell::new(None),
+            settings_busy: Cell::new(false),
         }
     }
 
@@ -25,54 +28,49 @@ impl ImageOwnership {
         request_generation == usb_generation
     }
 
-    pub(super) fn accepts(&self, generation: u32, usb_generation: u32) -> bool {
-        self.active.load(Ordering::Acquire)
-            && self.generation() == generation
-            && self.usb_generation() == usb_generation
+    pub(super) fn accepts(&self, session: ImageSession) -> bool {
+        self.capturing.get() == Some(session)
     }
 
-    pub(super) fn generation(&self) -> u32 {
-        self.generation.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn usb_generation(&self) -> u32 {
-        self.usb_generation.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn begin(&self, generation: u32, usb_generation: u32) {
-        self.generation.store(generation, Ordering::Relaxed);
-        self.usb_generation.store(usb_generation, Ordering::Relaxed);
-        self.settings_busy.store(true, Ordering::Release);
-        self.active.store(true, Ordering::Release);
+    pub(super) fn begin(&self, session: ImageSession) {
+        self.settings_busy.set(true);
+        self.capturing.set(Some(session));
     }
 
     pub(super) fn finish_capture(&self) {
-        self.active.store(false, Ordering::Release);
+        self.capturing.set(None);
     }
 
     pub(super) fn finish_restore(&self, restored: bool) {
-        self.settings_busy.store(!restored, Ordering::Release);
+        self.settings_busy.set(!restored);
     }
 
     pub(super) fn settings_writable(&self) -> bool {
-        !self.settings_busy.load(Ordering::Acquire)
+        !self.settings_busy.get()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ImageOwnership;
+    use super::{ImageOwnership, ImageSession};
+
+    fn session(generation: u32, usb_generation: u32) -> ImageSession {
+        ImageSession {
+            generation,
+            usb_generation,
+        }
+    }
 
     #[test]
     fn settings_writes_stay_excluded_until_failed_cleanup_recovers() {
         let state = ImageOwnership::new();
         assert!(state.settings_writable());
-        state.begin(7, 10);
+        state.begin(session(7, 10));
         state.finish_capture();
         state.finish_restore(false);
         // Packet delivery stopped, but accepting writes here would let a retry overwrite
         // an acknowledged live register change with the saved pre-image settings.
-        assert!(!state.accepts(7, 10));
+        assert!(!state.accepts(session(7, 10)));
         assert!(!state.settings_writable());
         state.finish_restore(false);
         assert!(!state.settings_writable());
@@ -84,7 +82,7 @@ mod tests {
     fn reconnect_invalidates_queued_start_and_owner_despite_same_wire_generation() {
         let state = ImageOwnership::new();
         let queued_usb_generation = 20;
-        state.begin(1, queued_usb_generation);
+        state.begin(session(1, queued_usb_generation));
         // A brief disconnect changes the retained epoch even when already configured again
         // by the time an in-flight SPI operation completes. A new host may reuse wire id 1.
         let reconnected_usb_generation = 21;
@@ -92,11 +90,19 @@ mod tests {
             queued_usb_generation,
             reconnected_usb_generation,
         ));
-        assert!(!state.accepts(1, reconnected_usb_generation));
+        assert!(!state.accepts(session(1, reconnected_usb_generation)));
         state.finish_capture();
         state.finish_restore(true);
-        state.begin(1, reconnected_usb_generation);
-        assert!(state.accepts(1, reconnected_usb_generation));
-        assert!(!state.accepts(1, queued_usb_generation));
+        state.begin(session(1, reconnected_usb_generation));
+        assert!(state.accepts(session(1, reconnected_usb_generation)));
+        assert!(!state.accepts(session(1, queued_usb_generation)));
+    }
+
+    #[test]
+    fn a_session_is_not_accepted_with_its_numbers_swapped() {
+        let state = ImageOwnership::new();
+        state.begin(session(1, 2));
+        assert!(state.accepts(session(1, 2)));
+        assert!(!state.accepts(session(2, 1)));
     }
 }

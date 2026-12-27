@@ -6,24 +6,28 @@
 //! projection, reports and exposure control.
 
 use std::f64::consts::{PI, TAU};
+use std::ops::RangeInclusive;
 
 use nalgebra::Point2;
 use odyssey_cv::exposure::{ExposureController, Limits, Setting, Spot};
 use odyssey_protocol::MarkersReport;
+use odyssey_protocol::pag7665::{
+    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure,
+    FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
+};
+use odyssey_protocol::v1::TrackingExposure;
 
 use super::SensorModel;
 use super::unit::Registers;
 use super::world::Marker;
 
-const EXPOSURE: (u8, u8) = (0, 0x67);
-const GAIN: (u8, u8) = (0, 0x68);
-const FRAME_RATE: (u8, u8) = (0, 0x13);
-const LIGHT_THRESHOLD: (u8, u8) = (0, 0x6d);
-const AREA_MIN: [(u8, u8); 2] = [(0, 0x6e), (0, 0x6f)];
-const AREA_MAX: [(u8, u8); 2] = [(0, 0x70), (0, 0x71)];
-/// Part of every write to [`EXPOSURE`], as in the firmware.
-pub(super) const LED_ALWAYS_ON: u8 = 0x80;
-const EXPOSURE_MASK: u8 = 0x7f;
+pub(super) const EXPOSURE: (u8, u8) = (0, EXPOSURE_REGISTER);
+pub(super) const GAIN: (u8, u8) = (0, GAIN_REGISTER);
+/// The exposure and gain the user configured, which auto exposure leaves alone.
+const USER_EXPOSURE: (u8, u8) = (CONFIGURED_BANK, EXPOSURE_REGISTER);
+const USER_GAIN: (u8, u8) = (CONFIGURED_BANK, GAIN_REGISTER);
+/// The light threshold and the area bounds, which are next to each other.
+const DETECTION_REGISTERS: RangeInclusive<u8> = LIGHT_THRESHOLD_REGISTER..=AREA_MAX_REGISTERS[1];
 const MAX_SPOTS: usize = 16;
 
 /// The chip's report grid, which is the native image scaled by `UNITS_PER_PX`.
@@ -120,20 +124,17 @@ struct Settings {
 
 impl Settings {
     fn read(registers: &Registers) -> Self {
-        let get = |register: (u8, u8)| registers.get(&register).copied().unwrap_or(0);
-        let pair = |[low, high]: [(u8, u8); 2]| u16::from_le_bytes([get(low), get(high)]);
-        // The chip exposes 1000 µs for a register value of 0, the same as for 10.
-        let exposure = match get(EXPOSURE) & EXPOSURE_MASK {
-            0 => 10,
-            units => units,
-        };
+        let get = |address: u8| registers.get(&(0, address)).copied().unwrap_or(0);
+        let pair = |addresses: [u8; 2]| u16::from_le_bytes(addresses.map(get));
+        let exposure = Exposure::from_register(get(EXPOSURE_REGISTER));
         Self {
-            exposure,
-            gain: get(GAIN),
-            frame_rate: get(FRAME_RATE),
-            light_threshold: get(LIGHT_THRESHOLD),
-            area_min: pair(AREA_MIN),
-            area_max: pair(AREA_MAX),
+            // The chip exposes for 10 steps when the register says 0.
+            exposure: Exposure::from_micros(exposure.micros()).steps(),
+            gain: get(GAIN_REGISTER),
+            frame_rate: get(FRAME_RATE_REGISTER),
+            light_threshold: get(LIGHT_THRESHOLD_REGISTER),
+            area_min: pair(AREA_MIN_REGISTERS),
+            area_max: pair(AREA_MAX_REGISTERS),
         }
     }
 
@@ -245,7 +246,7 @@ impl Sensor {
         self.controller = None;
         if !enabled {
             for address in [EXPOSURE, GAIN] {
-                let manual = registers[&(0xff, address.1)];
+                let manual = registers[&(CONFIGURED_BANK, address.1)];
                 registers.insert(address, manual);
             }
         }
@@ -261,10 +262,10 @@ impl Sensor {
     pub(crate) fn set_tracking_exposure(
         &mut self,
         registers: &mut Registers,
-        exposure: u8,
-        gain: u8,
+        pair: TrackingExposure,
     ) -> bool {
-        if exposure == 0 || exposure > 127 || gain == 0 || gain > 8 {
+        let TrackingExposure { exposure, gain } = pair;
+        if !pair.is_valid() {
             return false;
         }
         let setting = Setting { exposure, gain };
@@ -272,13 +273,12 @@ impl Sensor {
         if ExposureController::new(setting, limits).setting() != setting {
             return false;
         }
-        let live = registers[&EXPOSURE];
-        let next = LED_ALWAYS_ON | exposure;
-        if live != next || registers[&GAIN] != gain {
-            registers.insert(EXPOSURE, next);
-            registers.insert(GAIN, gain);
-            registers.insert((0xff, EXPOSURE.1), next);
-            registers.insert((0xff, GAIN.1), gain);
+        let register = Exposure::from_steps(exposure).register();
+        for address in [EXPOSURE, USER_EXPOSURE] {
+            registers.insert(address, register);
+        }
+        for address in [GAIN, USER_GAIN] {
+            registers.insert(address, gain);
         }
         self.adaptive = false;
         self.controller = None;
@@ -294,12 +294,13 @@ impl Sensor {
     }
 
     pub(crate) fn register_written(&mut self, bank: u8, address: u8, registers: &Registers) {
-        if matches!((bank, address), FRAME_RATE | (0, 0x6d..=0x71))
+        if bank == 0
+            && (address == FRAME_RATE_REGISTER || DETECTION_REGISTERS.contains(&address))
             && let Some(controller) = &mut self.controller
         {
             let user = Setting {
-                exposure: registers[&(0xff, EXPOSURE.1)],
-                gain: registers[&(0xff, GAIN.1)],
+                exposure: Exposure::from_register(registers[&USER_EXPOSURE]).steps(),
+                gain: registers[&USER_GAIN],
             };
             controller.set_limits(Settings::read(registers).limits(user));
         }
@@ -382,7 +383,7 @@ impl Sensor {
         if let Some(controller) = &mut self.controller {
             let seen: Vec<Spot> = spots.iter().map(|spot| spot.spot).collect();
             if let Some(next) = controller.update(&seen, now_ms as u32) {
-                registers.insert(EXPOSURE, LED_ALWAYS_ON | next.exposure);
+                registers.insert(EXPOSURE, Exposure::from_steps(next.exposure).register());
                 registers.insert(GAIN, next.gain);
                 self.blind_until_ms = now_ms + FRAME_GAP_MS;
             }

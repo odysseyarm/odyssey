@@ -2,13 +2,11 @@
 //! tracker had.
 
 use odyssey_hub_common::config::ScreenExposurePreset;
-use odyssey_protocol::Port;
 use odyssey_protocol::v1::{Request, Response};
 use odyssey_usb::device::VmDevice;
 
 use super::screen_groups::{
-    CONFIGURED_BANK, EXPOSURE_REGISTER, ExposureError, GAIN_REGISTER, exposure_request,
-    exposure_us, send_exposure,
+    ExposureError, exposure_request, read_configured_exposure, send_exposure,
 };
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 
@@ -43,7 +41,7 @@ impl DeviceHandler {
         if self.held_exposure.is_some() {
             return Err("A calibration already controls this tracker's exposure.".into());
         }
-        if self.image_session.is_some() || self.image_reboot_required {
+        if self.is_in_image_mode() {
             return Err("Close the camera preview and restore tracking first.".into());
         }
         let links = self.packet_links();
@@ -51,21 +49,12 @@ impl DeviceHandler {
             .first()
             .ok_or("Reconnect the tracker before calibrating.")?;
         let held = call_with_timeout(CALL_TIMEOUT, "Reading tracker exposure", async {
-            let exposure = link
-                .read_register(Port::Wf, CONFIGURED_BANK, EXPOSURE_REGISTER)
-                .await?;
-            let gain = link
-                .read_register(Port::Wf, CONFIGURED_BANK, GAIN_REGISTER)
-                .await?;
+            let current = read_configured_exposure(link).await?;
             // A tracker without auto exposure refuses the question, which means it is off.
             let auto = matches!(
                 link.request(Request::GetAutoExposure).await,
                 Ok(Response::AutoExposure(true))
             );
-            let current = ScreenExposurePreset {
-                exposure_us: exposure_us(exposure),
-                gain,
-            };
             Ok::<_, odyssey_usb::Error>(HeldExposure {
                 before: current,
                 current,
@@ -99,7 +88,6 @@ impl DeviceHandler {
         self.pause_sensor_streams(&links, "calibration exposure")
             .await;
         let result = send_exposure(link, request).await;
-        self.stream_timers.arm_resume();
         // A failed write may still have reached the tracker, so only an unchanged one skips
         // the restore.
         if let Some(held) = &mut self.held_exposure
@@ -126,7 +114,6 @@ impl DeviceHandler {
             self.pause_sensor_streams(&links, "calibration exposure")
                 .await;
             self.restore_exposure(link).await;
-            self.stream_timers.arm_resume();
         } else if held.changed {
             match self.put_back(link, held).await {
                 Ok(()) => self.remember_before_calibration(None).await,

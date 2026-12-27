@@ -10,7 +10,7 @@ use odyssey_hub_common::config::{
     device_offsets_async, device_shot_delays_async, screen_calibrations_async, screens_dir,
     sight_offsets_async, ui_state_async,
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::calibrated_screens;
@@ -26,7 +26,7 @@ pub(crate) struct StartupConfig {
     pub screen_groups: ScreenGroupStore,
     pub device_offsets: Arc<Mutex<HashMap<[u8; 6], Isometry3<f32>>>>,
     pub sight_offsets: Arc<Mutex<HashMap<[u8; 6], Translation3<f32>>>>,
-    pub device_shot_delays: Arc<RwLock<HashMap<[u8; 6], u16>>>,
+    pub device_shot_delays: HashMap<[u8; 6], u16>,
     pub accessory_info: AccessoryInfoMap,
     pub corruptions: Vec<ConfigCorruptionEvent>,
 }
@@ -109,7 +109,7 @@ impl StartupConfig {
             screen_groups,
             device_offsets: Arc::new(Mutex::new(device_offsets)),
             sight_offsets: Arc::new(Mutex::new(sight_offsets)),
-            device_shot_delays: Arc::new(RwLock::new(device_shot_delays)),
+            device_shot_delays,
             accessory_info,
             corruptions,
         }
@@ -139,6 +139,5 @@ fn corruption_event(
         file_type,
         file_path: path.display().to_string(),
         error_message,
-        using_default: true,
     }
 }

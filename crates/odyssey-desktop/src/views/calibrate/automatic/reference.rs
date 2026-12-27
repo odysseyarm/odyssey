@@ -10,6 +10,7 @@
 use std::ops::RangeInclusive;
 
 use odyssey_autocalib::session::KnownSize;
+use odyssey_autocalib::solve::{METERS_PER_INCH, SIZE_DISAGREEMENT};
 
 /// An ISO/IEC 7810 ID-1 card: bank cards, driver's licences and most ID
 /// cards, 85.60 by 53.98 mm.
@@ -49,9 +50,9 @@ pub(crate) enum Unit {
 }
 
 impl Unit {
-    fn mm(self) -> f64 {
+    pub(crate) fn mm(self) -> f64 {
         match self {
-            Self::Inches => 25.4,
+            Self::Inches => METERS_PER_INCH * 1000.0,
             Self::Centimeters => 10.0,
             Self::Millimeters => 1.0,
         }
@@ -212,7 +213,7 @@ pub(crate) enum Agreement {
 /// Classifies a [`size_gap`]. The first limit is the one the camera's own
 /// cross-check uses to call two sizes in disagreement.
 pub(crate) fn agreement(gap: f64) -> Agreement {
-    if gap < 0.02 {
+    if gap < SIZE_DISAGREEMENT {
         Agreement::Close
     } else if gap < 0.10 {
         Agreement::Differs

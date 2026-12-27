@@ -18,6 +18,12 @@ use firmware_image::Component;
 use odyssey_protocol::ota::{Code, Image};
 use ota_channel::Boot;
 
+/// The flash driver, which boot confirmation and DFU use too.
+type SharedNvmc = embassy_sync::blocking_mutex::Mutex<
+    embassy_sync::blocking_mutex::raw::NoopRawMutex,
+    core::cell::RefCell<Nvmc<'static>>,
+>;
+
 /// nRF5340 flash page, the erase unit.
 const PAGE_SIZE: u32 = 4096;
 /// Board the firmware runs on. Selects the image role recorded in integrity metadata.
@@ -34,40 +40,32 @@ const fn image_prefix(product: Product) -> u32 {
     }
 }
 
-/// Flash and memory map the update works on. Filled from linker symbols by the board's `main.rs`.
-#[expect(
-    missing_debug_implementations,
-    reason = "Carries peripheral ownership and linker ranges"
-)]
-pub struct Layout {
-    /// Shared with boot confirmation and DFU, which use the same NVMC.
-    pub flash: &'static embassy_sync::blocking_mutex::Mutex<
-        embassy_sync::blocking_mutex::raw::NoopRawMutex,
-        core::cell::RefCell<Nvmc<'static>>,
-    >,
+/// Flash and memory map the update works on, from the board's linker symbols.
+struct Layout {
+    flash: &'static SharedNvmc,
     /// Flash ranges of application bank A and bank B.
-    pub app_banks: [core::ops::Range<u32>; 2],
+    app_banks: [core::ops::Range<u32>; 2],
     /// Index into `app_banks` of the bank this firmware executes from.
-    pub running_app: u8,
+    running_app: u8,
     /// RAM a valid application initial stack pointer points into.
-    pub app_ram: core::ops::Range<u32>,
+    app_ram: core::ops::Range<u32>,
     /// Flash region the net core image is written to before the bootloader installs it.
-    pub netcore_stage: core::ops::Range<u32>,
+    netcore_stage: core::ops::Range<u32>,
     /// Flash range the net core executes from, after installation. Bounds its reset vector.
-    pub netcore_active: core::ops::Range<u32>,
+    netcore_active: core::ops::Range<u32>,
     /// RAM a valid net core initial stack pointer points into.
-    pub netcore_ram: core::ops::Range<u32>,
+    netcore_ram: core::ops::Range<u32>,
     /// Flash the stage2 bootloader executes from, header included. Its length bounds a staged
     /// bootloader and its vectors are checked against it.
-    pub stage2: core::ops::Range<u32>,
+    stage2: core::ops::Range<u32>,
     /// Address of the stage1 state page that `better_boot::request_stage1_swap` rewrites.
-    pub stage1_state: u32,
+    stage1_state: u32,
     /// Address of the boot-state page that `better_boot::write_ota_state` rewrites.
-    pub boot_state: u32,
+    boot_state: u32,
     /// Start of the separate two-page Embassy direct-XIP journal.
-    pub boot_journal: u32,
+    boot_journal: u32,
     /// Product this firmware is built for.
-    pub product: Product,
+    product: Product,
 }
 
 #[expect(
@@ -81,10 +79,60 @@ pub struct FlashSlots {
 }
 
 impl FlashSlots {
-    pub const fn new(layout: Layout) -> Self {
+    /// Finds the running bank by its own address, so an image works in the bank it was linked for.
+    pub fn new(flash: &'static SharedNvmc, product: Product) -> Self {
+        unsafe extern "C" {
+            static __bootloader_app_a_start: u32;
+            static __bootloader_app_a_end: u32;
+            static __bootloader_app_b_start: u32;
+            static __bootloader_app_b_end: u32;
+            static __bootloader_dfu_start: u32;
+            static __bootloader_dfu_end: u32;
+            static __bootloader_state_start: u32;
+            static __bootloader_journal_start: u32;
+            static __stage2_bootloader_start: u32;
+            static __stage2_bootloader_end: u32;
+            static __stage1_state_start: u32;
+            static __netcore_primary_start: u32;
+            static __netcore_primary_end: u32;
+            static __ota_app_ram_start: u32;
+            static __ota_app_ram_end: u32;
+            static __ota_netcore_ram_start: u32;
+            static __ota_netcore_ram_end: u32;
+        }
+        let addr = |symbol: *const u32| symbol as u32;
+        let app_a =
+            addr(&raw const __bootloader_app_a_start)..addr(&raw const __bootloader_app_a_end);
+        let app_b =
+            addr(&raw const __bootloader_app_b_start)..addr(&raw const __bootloader_app_b_end);
+        let current = Self::new as *const () as usize as u32;
+        let running_app = if app_a.contains(&current) {
+            0
+        } else if app_b.contains(&current) {
+            1
+        } else {
+            unreachable!("app code address must belong to one linked bank")
+        };
         Self {
-            target_app: 1 - layout.running_app,
-            layout,
+            target_app: 1 - running_app,
+            layout: Layout {
+                flash,
+                app_banks: [app_a, app_b],
+                running_app,
+                app_ram: addr(&raw const __ota_app_ram_start)..addr(&raw const __ota_app_ram_end),
+                netcore_stage: addr(&raw const __bootloader_dfu_start)
+                    ..addr(&raw const __bootloader_dfu_end),
+                netcore_active: addr(&raw const __netcore_primary_start)
+                    ..addr(&raw const __netcore_primary_end),
+                netcore_ram: addr(&raw const __ota_netcore_ram_start)
+                    ..addr(&raw const __ota_netcore_ram_end),
+                stage2: addr(&raw const __stage2_bootloader_start)
+                    ..addr(&raw const __stage2_bootloader_end),
+                stage1_state: addr(&raw const __stage1_state_start),
+                boot_state: addr(&raw const __bootloader_state_start),
+                boot_journal: addr(&raw const __bootloader_journal_start),
+                product,
+            },
             erased_until: [0; 3],
         }
     }
@@ -269,16 +317,11 @@ impl Slots for FlashSlots {
             .checked_add(self.prefix())
             .ok_or(Code::Image)?;
         let execution_end = payload_start.checked_add(size).ok_or(Code::Image)?;
-        let reset_address = reset & !1;
-        if sp < ram.start
-            || sp > ram.end
-            || reset & 1 == 0
-            || reset_address < payload_start
-            || reset_address >= execution_end
-        {
-            return Err(Code::Image);
+        if firmware_image::valid_vectors(sp, reset, payload_start..execution_end, ram.clone()) {
+            Ok(())
+        } else {
+            Err(Code::Image)
         }
-        Ok(())
     }
 
     async fn commit(&mut self, staged: Staged) -> Result<(), Code> {

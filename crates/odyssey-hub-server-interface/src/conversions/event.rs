@@ -39,6 +39,34 @@ impl From<common::events::TrackingEvent> for device_event::TrackingEvent {
     }
 }
 
+/// The error names the field that is missing.
+impl TryFrom<device_event::TrackingEvent> for common::events::TrackingEvent {
+    type Error = &'static str;
+
+    fn try_from(event: device_event::TrackingEvent) -> Result<Self, Self::Error> {
+        let pose = event.pose.ok_or("tracking_event.pose")?;
+        let pose = common::events::Pose {
+            rotation: pose.rotation.ok_or("tracking_event.pose.rotation")?.into(),
+            translation: pose
+                .translation
+                .ok_or("tracking_event.pose.translation")?
+                .into(),
+        };
+        Ok(Self {
+            timestamp: event.timestamp,
+            pose,
+            // An older peer sends one pose for both.
+            aim_pose: event
+                .aim_pose
+                .map_or(Ok(pose), TryInto::try_into)
+                .map_err(|()| "tracking_event.aim_pose")?,
+            aimpoint: event.aimpoint.ok_or("tracking_event.aimpoint")?.into(),
+            distance: event.distance,
+            screen_id: event.screen_id,
+        })
+    }
+}
+
 impl From<common::events::Event> for Event {
     fn from(value: common::events::Event) -> Self {
         match value {
@@ -153,16 +181,8 @@ impl TryFrom<Event> for common::events::Event {
                         })
                     }
                     device_event::DeviceEventOneof::Tracking(e) => {
-                        let pose = e.pose.ok_or(())?.try_into()?;
                         common::events::DeviceEventKind::TrackingEvent(
-                            common::events::TrackingEvent {
-                                timestamp: e.timestamp,
-                                aimpoint: e.aimpoint.ok_or(())?.into(),
-                                pose,
-                                aim_pose: e.aim_pose.map_or(Ok(pose), TryInto::try_into)?,
-                                distance: e.distance,
-                                screen_id: e.screen_id,
-                            },
+                            e.try_into().map_err(|_missing_field| ())?,
                         )
                     }
                     device_event::DeviceEventOneof::Impact(e) => {

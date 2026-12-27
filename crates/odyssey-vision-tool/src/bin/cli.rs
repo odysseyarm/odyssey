@@ -9,15 +9,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use eros::{Context as _, Result};
-use nusb::MaybeFuture as _;
 use odyssey_protocol::Port;
-use odyssey_protocol::v1::TransportMode;
 use odyssey_usb::device::VmDevice;
-
-/// Nordic Semiconductor's USB vendor id.
-const NORDIC_VENDOR_ID: u16 = 0x1915;
-/// Product ids a direct device may enumerate with.
-const VM_PRODUCT_IDS: [u16; 3] = [0x520F, 0x5210, 0x5211];
+use odyssey_vision_tool::usb_trackers;
 
 #[derive(Parser)]
 #[command(about = "Read sensor product IDs from the first available USB device")]
@@ -35,40 +29,15 @@ enum Command {
 /// Connects to the first device that is in USB transport mode.
 /// Devices in other modes are reported and skipped.
 async fn connect_first_usb_mode_device() -> Result<VmDevice> {
-    let devices = nusb::list_devices()
-        .wait()
-        .context("failed to list USB devices")?;
-
-    for info in devices.filter(|info| {
-        info.vendor_id() == NORDIC_VENDOR_ID && VM_PRODUCT_IDS.contains(&info.product_id())
-    }) {
-        match VmDevice::probe_transport_mode(&info).await {
-            Ok(TransportMode::Usb) => {
-                return VmDevice::connect_usb(info)
-                    .await
-                    .context("failed to connect to device")?
-                    .into_device()
-                    .map_err(|error| eros::error!("{error}"));
-            }
-            Ok(mode) => {
-                eprintln!(
-                    "Skipping {:04x}:{:04x} - transport mode {:?}",
-                    info.vendor_id(),
-                    info.product_id(),
-                    mode
-                );
-            }
-            Err(e) => {
-                eprintln!(
-                    "Skipping {:04x}:{:04x} - failed to probe mode: {e}",
-                    info.vendor_id(),
-                    info.product_id()
-                );
-            }
-        }
-    }
-
-    eros::bail!("No device in USB mode found")
+    let trackers = usb_trackers(|skipped| eprintln!("Skipping {skipped}")).await?;
+    let Some(info) = trackers.into_iter().next() else {
+        eros::bail!("No device in USB mode found")
+    };
+    VmDevice::connect_usb(info)
+        .await
+        .context("failed to connect to device")?
+        .into_device()
+        .map_err(|error| eros::error!("{error}"))
 }
 
 async fn run(device: &VmDevice) -> Result<()> {
