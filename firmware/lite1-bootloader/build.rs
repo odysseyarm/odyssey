@@ -25,7 +25,7 @@ fn main() {
     let memoryspec = match MemorySpec::from_str(&content) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Failed to parse memory-atslite.kdl: {}", e);
+            eprintln!("Failed to parse memory-lite1.kdl: {}", e);
             std::process::exit(1);
         }
     };
@@ -48,20 +48,29 @@ fn main() {
     let netcore_primary = &regions["netcore_flash"]["netcore_primary"];
     let staging_end = dfu.origin() + netcore_primary.length() - 0x1000;
     assert!(staging_end <= dfu.origin() + dfu.length());
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    fs::write(
-        out.join("dfu_spu.rs"),
-        format!(
-            "const DFU_SPU_REGIONS: core::ops::Range<usize> = {}..{};\n",
-            dfu.origin() / 0x4000,
-            staging_end.div_ceil(0x4000)
-        ),
-    )
-    .unwrap();
     let low_ram = &regions["ram"]["low_ram"];
     let locked_ram = &regions["ram"]["high_ram"]["locked_ram"];
     let icmsg_rx = &regions["ram"]["high_ram"]["icmsg_rx"];
     let icmsg_tx = &regions["ram"]["high_ram"]["icmsg_tx"];
+
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    fs::write(
+        out.join("layout.rs"),
+        format!(
+            "const DFU_SPU_REGIONS: core::ops::Range<usize> = {}..{};\n\
+             const LOCKED_RAM_START: u32 = {:#x};\n\
+             const ICMSG_RX: core::ops::Range<u32> = {:#x}..{:#x};\n\
+             const ICMSG_TX: core::ops::Range<u32> = {:#x}..{:#x};\n",
+            dfu.origin() / 0x4000,
+            staging_end.div_ceil(0x4000),
+            locked_ram.origin(),
+            icmsg_rx.origin(),
+            icmsg_rx.end(),
+            icmsg_tx.origin(),
+            icmsg_tx.end(),
+        ),
+    )
+    .unwrap();
 
     // Dual-bank: ACTIVE is bank A and DFU is bank B. embassy-boot asserts DFU is
     // at least one page larger than ACTIVE, so DFU gets an extra page it never uses.

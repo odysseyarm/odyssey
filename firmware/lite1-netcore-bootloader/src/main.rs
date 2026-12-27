@@ -27,6 +27,9 @@ use panic_probe as _;
 
 const FLASH_BASE: u32 = 0x0100_0000;
 const FLASH_SIZE: u32 = 256 * 1024;
+/// Integrity metadata and padding before the image in the active slot, as in
+/// `lite1_boot::SLOT_HEADER_LEN`.
+const SLOT_HEADER_LEN: u32 = 512;
 
 // The PCD region sits in the app core's ICMSG RX buffer, which is the netcore's TX side.
 fn pcd_region_addr() -> usize {
@@ -160,7 +163,7 @@ fn boot_app() -> ! {
 
         p.SCB.invalidate_icache();
 
-        let active = &__bootloader_active_start as *const u32 as u32 + 512;
+        let active = &__bootloader_active_start as *const u32 as u32 + SLOT_HEADER_LEN;
         p.SCB.vtor.write(active);
 
         cortex_m::asm::bootload(active as *const u32)
@@ -214,7 +217,8 @@ fn perform_update(_nvmc: &mut Nvmc<'_>, src_addr: u32, size: u32) -> Result<(), 
         _dfu_len
     );
 
-    if size < 520 || size % 4 != 0 || size > active_len {
+    // The header, then at least the stack pointer and the reset vector.
+    if size < SLOT_HEADER_LEN + 8 || size % 4 != 0 || size > active_len {
         #[cfg(feature = "defmt")]
         defmt::warn!("Invalid size {}, active_len {}", size, active_len);
         return Err(());

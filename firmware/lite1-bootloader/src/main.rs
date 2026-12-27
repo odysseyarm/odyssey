@@ -46,6 +46,7 @@ embassy_nrf::bind_interrupts!(struct Irqs {
     USBREGULATOR => embassy_nrf::usb::vbus_detect::InterruptHandler;
 });
 
+use lite1_boot::SLOT_HEADER_LEN;
 use nrf5340_pcd::{PcdRegion, PcdStatusCode};
 
 const DFU_ENTRY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -72,13 +73,13 @@ const SLOT_A: u8 = 0;
 const SLOT_B: u8 = 1;
 const APP_DFU_FLAG_MAGIC: u32 = 0xDF00B071;
 const ERASED_WORD: u32 = 0xFFFF_FFFF;
-include!(concat!(env!("OUT_DIR"), "/dfu_spu.rs"));
+include!(concat!(env!("OUT_DIR"), "/layout.rs"));
 
 // PCD region in the app core's ICMSG RX buffer, shared with the netcore bootloader.
-const PCD_REGION_ADDR: u32 = 0x20070000;
+const PCD_REGION_ADDR: u32 = ICMSG_RX.start;
 
 // Just below the PCD region, outside it.
-const APP_DFU_FLAG_ADDR: u32 = 0x2006FF00;
+const APP_DFU_FLAG_ADDR: u32 = LOCKED_RAM_START;
 
 fn get_pcd_region() -> &'static PcdRegion {
     // SAFETY: This fixed SRAM address is the linker-reserved PCD area shared with the netcore.
@@ -198,7 +199,7 @@ impl<'d> DualBankFlashWriter<'d> {
                 &raw const __stage2_bootloader_start as u32
             }
         };
-        let slot_len = 512usize.checked_add(self.image_size).ok_or(())?;
+        let slot_len = SLOT_HEADER_LEN.checked_add(self.image_size).ok_or(())?;
         if slot_len > end.saturating_sub(start) {
             return Err(());
         }
@@ -251,12 +252,11 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
             return Err(());
         }
         let bank_len = bank_end.saturating_sub(bank_start);
-        let prefix = 512;
-        let payload_capacity = bank_len.checked_sub(prefix).ok_or(())?;
+        let payload_capacity = bank_len.checked_sub(SLOT_HEADER_LEN).ok_or(())?;
         if offset > payload_capacity || data.len() > payload_capacity - offset {
             return Err(());
         }
-        let write_addr = bank_start + prefix + offset;
+        let write_addr = bank_start + SLOT_HEADER_LEN + offset;
 
         defmt::debug!(
             "Writing {} bytes to {:?} at offset {:#x}",
@@ -312,7 +312,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
         })?;
 
         if target == DfuTarget::NetCore {
-            self.netcore_dfu_size = 512 + offset + data.len();
+            self.netcore_dfu_size = SLOT_HEADER_LEN + offset + data.len();
             let pcd = get_pcd_region();
             pcd.status.reserved[0].store(self.netcore_dfu_size as u32, Ordering::Release);
             pcd.status.reserved[1].store(0x4E_5450, Ordering::Release); // "NTP"
@@ -332,7 +332,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
             DfuTarget::AppBankA => SLOT_A,
             DfuTarget::AppBankB => SLOT_B,
             DfuTarget::NetCore => {
-                self.netcore_dfu_size = 512 + self.image_size;
+                self.netcore_dfu_size = SLOT_HEADER_LEN + self.image_size;
                 defmt::debug!(
                     "Setting netcore DFU pending via PCD, size: {}",
                     self.netcore_dfu_size
@@ -414,7 +414,7 @@ fn stored_boot_state() -> BootState {
 }
 
 fn valid_app_vectors(bank: &[u8]) -> bool {
-    let Some(image) = bank.get(lite1_boot::SLOT_HEADER_LEN..) else {
+    let Some(image) = bank.get(SLOT_HEADER_LEN..) else {
         return false;
     };
     let Some(words) = image.first_chunk::<8>() else {
@@ -437,7 +437,7 @@ fn valid_staged_netcore(address: u32, size: u32) -> bool {
     }
     let start = &raw const __bootloader_dfu_region_start as u32;
     let end = &raw const __bootloader_dfu_region_end as u32;
-    if address != start || size < 512 || size > end.saturating_sub(start) {
+    if address != start || size < SLOT_HEADER_LEN as u32 || size > end.saturating_sub(start) {
         return false;
     }
     let Ok(len) = usize::try_from(size) else {
@@ -511,8 +511,8 @@ fn select_boot_bank(
     };
     let state = read_boot_state(flash);
     let (offset, name) = match slot {
-        Some(SLOT_A) => (Some(bank_a_start + lite1_boot::SLOT_HEADER_LEN), "Bank A"),
-        Some(SLOT_B) => (Some(bank_b_start + lite1_boot::SLOT_HEADER_LEN), "Bank B"),
+        Some(SLOT_A) => (Some(bank_a_start + SLOT_HEADER_LEN), "Bank A"),
+        Some(SLOT_B) => (Some(bank_b_start + SLOT_HEADER_LEN), "Bank B"),
         Some(_) => unreachable!(),
         None => {
             defmt::warn!("No bootable bank; entering DFU recovery");
@@ -932,10 +932,10 @@ async fn main(spawner: Spawner) -> ! {
             // ICMSG SRAM must be reachable from the netcore.
             const RAM_REGION_SIZE: usize = 8 * 1024;
             const RAM_BASE: u32 = 0x20000000;
-            let icmsg_rx_start_region = (0x20070000 - RAM_BASE) as usize / RAM_REGION_SIZE;
-            let icmsg_rx_end_region = (0x20072000 - RAM_BASE) as usize / RAM_REGION_SIZE;
-            let icmsg_tx_start_region = (0x20078000 - RAM_BASE) as usize / RAM_REGION_SIZE;
-            let icmsg_tx_end_region = (0x2007A000 - RAM_BASE) as usize / RAM_REGION_SIZE;
+            let icmsg_rx_start_region = (ICMSG_RX.start - RAM_BASE) as usize / RAM_REGION_SIZE;
+            let icmsg_rx_end_region = (ICMSG_RX.end - RAM_BASE) as usize / RAM_REGION_SIZE;
+            let icmsg_tx_start_region = (ICMSG_TX.start - RAM_BASE) as usize / RAM_REGION_SIZE;
+            let icmsg_tx_end_region = (ICMSG_TX.end - RAM_BASE) as usize / RAM_REGION_SIZE;
 
             for i in icmsg_rx_start_region..icmsg_rx_end_region {
                 spu.ramregion(i).perm().write(|w| {

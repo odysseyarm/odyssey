@@ -61,11 +61,13 @@ const SLOT_B: u8 = 1;
 const APP_DFU_FLAG_MAGIC: u32 = 0xDF00B071;
 const ERASED_WORD: u32 = 0xFFFF_FFFF;
 
+include!(concat!(env!("OUT_DIR"), "/layout.rs"));
+
 // PCD region for net core DFU, in the ICMSG shared SRAM (the app core's RX region).
-const PCD_REGION_ADDR: u32 = 0x20070000;
+const PCD_REGION_ADDR: u32 = ICMSG_RX.start;
 
 // App DFU flag in high RAM, outside the PCD region.
-const APP_DFU_FLAG_ADDR: u32 = 0x2006FF00;
+const APP_DFU_FLAG_ADDR: u32 = LOCKED_RAM_START;
 
 fn get_pcd_region() -> &'static PcdRegion {
     // SAFETY: this aligned SRAM range is reserved for PCD by both core layouts.
@@ -920,10 +922,10 @@ async fn main(spawner: Spawner) -> ! {
             // Open ICMSG SRAM regions
             const RAM_REGION_SIZE: usize = 8 * 1024;
             const RAM_BASE: u32 = 0x20000000;
-            let icmsg_rx_start_region = (0x20070000 - RAM_BASE) as usize / RAM_REGION_SIZE;
-            let icmsg_rx_end_region = (0x20072000 - RAM_BASE) as usize / RAM_REGION_SIZE;
-            let icmsg_tx_start_region = (0x20078000 - RAM_BASE) as usize / RAM_REGION_SIZE;
-            let icmsg_tx_end_region = (0x2007A000 - RAM_BASE) as usize / RAM_REGION_SIZE;
+            let icmsg_rx_start_region = (ICMSG_RX.start - RAM_BASE) as usize / RAM_REGION_SIZE;
+            let icmsg_rx_end_region = (ICMSG_RX.end - RAM_BASE) as usize / RAM_REGION_SIZE;
+            let icmsg_tx_start_region = (ICMSG_TX.start - RAM_BASE) as usize / RAM_REGION_SIZE;
+            let icmsg_tx_end_region = (ICMSG_TX.end - RAM_BASE) as usize / RAM_REGION_SIZE;
 
             for i in icmsg_rx_start_region..icmsg_rx_end_region {
                 spu.ramregion(i).perm().write(|w| {
