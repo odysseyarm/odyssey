@@ -27,8 +27,7 @@ where
     btn.wait_for_high().await;
     wait_for_full_press(&mut btn).await;
     defmt::info!("Full press detected - powering off");
-    leds.lock_and_set_state(crate::pmic_leds::LedState::TurningOff)
-        .await;
+    let _hold = leds.hold(crate::pmic_leds::LedState::TurningOff).await;
     // Let the user see the turning-off animation.
     Timer::after_millis(1000).await;
     // Power off only after release.

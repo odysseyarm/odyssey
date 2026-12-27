@@ -233,13 +233,11 @@ async fn main(spawner: Spawner) {
     spawner.spawn(pmic_irq_task(board.pmic.irq, pmic).unwrap());
 
     defmt::info!("Creating PmicLedAnimator...");
-    let (anim, handle) = PmicLedAnimator::new(pmic, LedIdx::Ch0, LedIdx::Ch1, LedIdx::Ch2)
+    let (anim, pmic_leds) = PmicLedAnimator::new(pmic, LedIdx::Ch0, LedIdx::Ch1, LedIdx::Ch2)
         .await
         .unwrap();
     defmt::info!("Spawning led_task...");
     spawner.spawn(led_task(anim).unwrap());
-    static PMIC_LEDS_HANDLE: StaticCell<PmicLedsHandle> = StaticCell::new();
-    let pmic_leds = PMIC_LEDS_HANDLE.init(handle);
 
     atslite_common::watchdog::spawn_feeder(&spawner, p.WDT0);
     let l2cap_channels = AtsliteL2capChannels::new();

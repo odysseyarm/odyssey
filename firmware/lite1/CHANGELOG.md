@@ -35,3 +35,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - The tracker always restarts into an update that it has received. Before, it kept running the old firmware if it was too busy to confirm the update.
 - The tracker waits longer for its camera to start. Before, a camera that took more than 250 ms made the tracker restart, although it may take 300 ms.
 - USB diagnostics keep saying that the motion sensor failed to start. Before, they went on to `Starting services` and stayed there.
+- The light keeps blinking red while the tracker turns off. Before, it could go back to the battery level if Bluetooth connected or disconnected in that second.

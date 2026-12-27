@@ -1,7 +1,7 @@
 //! Status LED driven by the NPM1300's three LED outputs, one per RGB channel.
 
 use core::pin::pin;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
@@ -10,8 +10,6 @@ use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer};
 use npm1300_rs::NPM1300;
 use npm1300_rs::leds::LedMode;
-
-static CMD_CH: Channel<CriticalSectionRawMutex, LedCmd, 4> = Channel::new();
 
 #[derive(Copy, Clone, Debug)]
 pub enum LedIdx {
@@ -124,69 +122,70 @@ pub const RGB_BLU: (bool, bool, bool) = (false, false, true);
 pub const RGB_YEL: (bool, bool, bool) = (true, true, false);
 pub const RGB_WHT: (bool, bool, bool) = (true, true, true);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LedCmd {
     Set(LedState),
     SetSeamless(LedState),
 }
 
-/// Sends commands to the LED animator. Once locked, the plain `set_state*` calls are ignored
-/// until `unlock_state`.
-#[derive(Debug)]
+/// The one status LED.
+pub(crate) static PMIC_LEDS: PmicLedsHandle = PmicLedsHandle::new();
+
+/// Sends commands to the LED animator. While somebody has a [`LedHold`], all others are ignored.
+#[expect(
+    missing_debug_implementations,
+    reason = "the channel is an embassy type without Debug"
+)]
 pub struct PmicLedsHandle {
-    locked: AtomicBool,
+    commands: Channel<CriticalSectionRawMutex, LedCmd, 4>,
+    holds: AtomicU8,
+}
+
+/// Keeps the LED on the state given to [`PmicLedsHandle::hold`] until it is dropped. After that,
+/// the LED changes with the next command.
+#[must_use]
+#[expect(
+    missing_debug_implementations,
+    reason = "the channel is an embassy type without Debug"
+)]
+pub struct LedHold<'a>(&'a PmicLedsHandle);
+
+impl Drop for LedHold<'_> {
+    fn drop(&mut self) {
+        self.0.holds.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl PmicLedsHandle {
-    pub fn new() -> Self {
+    const fn new() -> Self {
         Self {
-            locked: AtomicBool::new(false),
+            commands: Channel::new(),
+            holds: AtomicU8::new(0),
         }
     }
 
     pub async fn set_state(&self, s: LedState) {
-        if self.locked.load(Ordering::Relaxed) {
-            return;
-        }
-        CMD_CH.send(LedCmd::Set(s)).await;
+        self.send(LedCmd::Set(s)).await;
     }
 
+    /// Like [`Self::set_state`], but keeps the current blink phase instead of restarting it.
     pub async fn set_state_seamless(&self, s: LedState) {
-        if self.locked.load(Ordering::Relaxed) {
-            return;
+        self.send(LedCmd::SetSeamless(s)).await;
+    }
+
+    async fn send(&self, command: LedCmd) {
+        if self.holds.load(Ordering::Relaxed) == 0 {
+            self.commands.send(command).await;
         }
-        CMD_CH.send(LedCmd::SetSeamless(s)).await;
     }
 
-    pub async fn lock_and_set_state(&self, s: LedState) {
-        self.locked.store(true, Ordering::Relaxed);
-        CMD_CH.send(LedCmd::Set(s)).await;
+    /// Shows `s` whatever others set, for as long as the caller keeps the hold.
+    pub async fn hold(&self, s: LedState) -> LedHold<'_> {
+        self.holds.fetch_add(1, Ordering::Relaxed);
+        let hold = LedHold(self);
+        self.commands.send(LedCmd::Set(s)).await;
+        hold
     }
-
-    pub async fn lock_and_set_state_seamless(&self, s: LedState) {
-        self.locked.store(true, Ordering::Relaxed);
-        CMD_CH.send(LedCmd::SetSeamless(s)).await;
-    }
-
-    pub async fn unlock_state(&self) {
-        self.locked.store(false, Ordering::Relaxed);
-    }
-}
-
-impl Default for PmicLedsHandle {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Sets the LED state even if a handle holds the lock.
-pub async fn set_state_global(s: LedState) {
-    let _ = CMD_CH.send(LedCmd::Set(s)).await;
-}
-
-/// Like [`set_state_global`], but keeps the current blink phase instead of restarting it.
-pub async fn set_state_seamless_global(s: LedState) {
-    let _ = CMD_CH.send(LedCmd::SetSeamless(s)).await;
 }
 
 fn frame_durations(state: LedState) -> (Duration, Duration) {
@@ -313,7 +312,7 @@ where
         red: LedIdx,
         green: LedIdx,
         blue: LedIdx,
-    ) -> Result<(Self, PmicLedsHandle), npm1300_rs::NPM1300Error<I2c::Error>> {
+    ) -> Result<(Self, &'static PmicLedsHandle), npm1300_rs::NPM1300Error<I2c::Error>> {
         {
             let mut pmic = pmic.lock().await;
             pmic.configure_led0_mode(LedMode::Host).await?;
@@ -327,7 +326,7 @@ where
             blue,
         };
         let _ = me.turn_rgb(false, false, false).await;
-        Ok((me, PmicLedsHandle::new()))
+        Ok((me, &PMIC_LEDS))
     }
 
     pub async fn run(&mut self) -> ! {
@@ -349,7 +348,7 @@ where
             };
 
             let wait_timer = Timer::after(remaining);
-            let recv_cmd = CMD_CH.receive();
+            let recv_cmd = PMIC_LEDS.commands.receive();
 
             let mut wait_timer = pin!(wait_timer);
             let mut recv_cmd = pin!(recv_cmd);
@@ -419,5 +418,40 @@ where
             (LedIdx::Ch2, true) => pmic.enable_led2().await,
             (LedIdx::Ch2, false) => pmic.disable_led2().await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use embassy_futures::block_on;
+
+    use super::*;
+
+    #[test]
+    fn nothing_changes_the_light_before_the_last_hold_ends() {
+        let leds = PmicLedsHandle::new();
+        let set = || block_on(leds.set_state_seamless(LedState::BattHigh));
+
+        let button = block_on(leds.hold(LedState::TurningOff));
+        assert_eq!(
+            leds.commands.try_receive(),
+            Ok(LedCmd::Set(LedState::TurningOff))
+        );
+        set();
+        assert!(leds.commands.is_empty());
+
+        // The battery runs empty while the button turns the unit off, and then USB is plugged in.
+        let empty_battery = block_on(leds.hold(LedState::TurningOff));
+        leds.commands.clear();
+        drop(empty_battery);
+        set();
+        assert!(leds.commands.is_empty());
+
+        drop(button);
+        set();
+        assert_eq!(
+            leds.commands.try_receive(),
+            Ok(LedCmd::SetSeamless(LedState::BattHigh))
+        );
     }
 }
