@@ -122,6 +122,7 @@ impl Wizard {
             session: 0,
             restarting: false,
             exposure_restart: None,
+            ir_exposure_change: None,
             preview: None,
             markers: None,
             progress: None,

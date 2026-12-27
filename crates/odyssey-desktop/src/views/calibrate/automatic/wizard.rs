@@ -175,6 +175,8 @@ pub(crate) struct Wizard {
     pub restarting: bool,
     /// Waits for the brightness slider to rest, then restarts the stream with it.
     exposure_restart: Option<Task<()>>,
+    /// Waits for the marker brightness slider to rest, then tells the camera.
+    ir_exposure_change: Option<Task<()>>,
     pub preview: Option<PreviewFrame>,
     pub markers: Option<MarkerFrame>,
     pub progress: Option<Step>,

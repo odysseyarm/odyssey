@@ -53,6 +53,8 @@ impl Wizard {
     pub(crate) fn set_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
         self.exposure_restart = None;
+        // Measuring right after moving the slider uses the brightness that the page shows.
+        self.finish_ir_exposure_change(cx);
         if stage != Stage::Setup {
             self.measure.update(cx, HandMeasure::cancel);
             self.camera_poll = None;
@@ -195,6 +197,8 @@ impl Wizard {
 
 #[cfg(all(test, feature = "ui-automation"))]
 mod tests {
+    use std::rc::Rc;
+
     use gpui::{AppContext as _, Entity, TestAppContext, WindowHandle};
     use odyssey_common::MarkerPower;
 
@@ -205,7 +209,7 @@ mod tests {
     use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
     use crate::views::calibrate::automatic::pattern_window::PatternMode;
     use crate::views::calibrate::automatic::reference::{Method, Reference};
-    use crate::views::calibrate::automatic::worker::{Failure, FailureKind};
+    use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind, Worker};
 
     /// The calibration page with a wizard in demo mode.
     fn open_wizard(
@@ -263,6 +267,30 @@ mod tests {
             assert!(!wizard.position_ready());
             wizard.measure_screen(cx);
             assert!(wizard.exposure_restart.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn measuring_uses_the_marker_brightness_on_the_slider(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        let (worker, commands) = Worker::without_thread();
+        wizard.update(cx, |wizard, cx| {
+            wizard.worker = Rc::new(worker);
+            wizard.set_stage(Stage::Markers, cx);
+            wizard.set_ir_exposure(400, cx);
+            wizard.set_ir_exposure(500, cx);
+            assert_eq!(commands.try_iter().count(), 0, "the slider still moves");
+
+            wizard.measure_markers(cx);
+            let sent: Vec<_> = commands.try_iter().collect();
+            assert!(
+                matches!(
+                    sent[..],
+                    [Command::SetIrExposure(500), Command::MeasureMarkers]
+                ),
+                "{sent:?}"
+            );
+            assert!(wizard.ir_exposure_change.is_none());
         });
     }
 

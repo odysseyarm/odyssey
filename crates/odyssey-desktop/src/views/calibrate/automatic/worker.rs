@@ -87,6 +87,18 @@ impl Worker {
         }
     }
 
+    /// A worker without a thread, and the commands it gets.
+    #[cfg(all(test, feature = "ui-automation"))]
+    pub(crate) fn without_thread() -> (Self, mpsc::Receiver<Command>) {
+        let (commands, receiver) = mpsc::channel();
+        let worker = Self {
+            commands,
+            in_flight: Arc::default(),
+            cancellation: Arc::default(),
+        };
+        (worker, receiver)
+    }
+
     /// Queues a command, or returns it if the camera thread has stopped.
     /// Callers must finish the corresponding UI operation on failure. No reply
     /// can arrive from a disconnected thread.
