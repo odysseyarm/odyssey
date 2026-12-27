@@ -583,7 +583,14 @@ impl Message for UnitMsg {
             Self::ImageChunk(body) => write_topic::<ImageChunkTopic>(body, buffer),
             Self::ImageObject(body) => write_topic::<ImageObjectTopic>(body, buffer),
             Self::Vendor(body) => write_topic::<VendorTopic>(body, buffer),
-            report => write_body!(buffer, report),
+            Self::MarkersReport(_)
+            | Self::SparseMarkersReport(_)
+            | Self::ImuReport(_)
+            | Self::ImuBatch(_)
+            | Self::ImpactReport(_)
+            | Self::BatteryReport(_)
+            | Self::LegacyCombinedMarkersReport(_)
+            | Self::SpotsReport(_) => write_body!(buffer, self),
         }
     }
 }
