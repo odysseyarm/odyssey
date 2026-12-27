@@ -23,7 +23,7 @@ use odyssey_protocol::{DeviceName, ImpactReport};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
+use super::{CALL_TIMEOUT, DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::context::{DeviceTaskContext, SavedSettings, ScreenCalibrationList};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
@@ -126,6 +126,8 @@ struct FakeUnit {
     refuses_stream: Option<Stream>,
     /// The one exposure it takes without its answer getting through.
     loses: Option<u8>,
+    /// How long it takes to save its settings.
+    saves_in: Duration,
     /// Its answer about what it supports never gets through.
     loses_features: bool,
     /// The exposure and gain registers it still has from last time. Otherwise it was set to
@@ -292,6 +294,9 @@ impl FakeLink {
                     let Item::Message(HostMsg::Request { id, body }) = item else {
                         continue;
                     };
+                    if matches!(&body, Request::FlashSettings) {
+                        tokio::time::sleep(unit.saves_in).await;
+                    }
                     let lost = matches!(&body, Request::SetTrackingExposure(set)
                         if Some(set.exposure) == unit.loses)
                         || (unit.loses_features && matches!(&body, Request::SupportedEndpoints));
@@ -1731,6 +1736,33 @@ async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
     usb.report_impact(812).await;
     harness.expect_impact(812).await;
     drop(images);
+}
+
+/// Writing flash is slow, whichever link the request takes.
+#[tokio::test(start_paused = true)]
+async fn a_tracker_gets_the_same_time_to_save_over_either_link() {
+    for over_control in [true, false] {
+        let unit = FakeUnit {
+            saves_in: CALL_TIMEOUT + Duration::from_secs(1),
+            ..FakeUnit::default()
+        };
+        let link = FakeLink::spawn(unit, hello(ALL_CAPABILITIES, IDENTITY));
+        let device_link = Some(link.device.clone());
+        let (control, events) = if over_control {
+            (device_link, None)
+        } else {
+            (None, device_link)
+        };
+        let harness = start_handler_with_links(device(true), None, control, events);
+        let (reply, saved) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::FlashSettings { reply })
+            .await;
+        saved
+            .await
+            .expect("handler replies")
+            .unwrap_or_else(|error| panic!("over_control {over_control}: {error}"));
+    }
 }
 
 /// An older tracker's sensor stays in image mode until it reboots, and can't answer until then.

@@ -662,15 +662,11 @@ impl DeviceHandler {
         preset: ScreenExposurePreset,
     ) -> Result<(), ExposureError> {
         exposure_request(preset)?;
-        let links = self.packet_links();
-        let link = links
-            .first()
-            .or(self.connections.control_device.as_ref())
-            .cloned()
-            .ok_or(ExposureError::NoLink)?;
+        let links = self.packet_or_control_links();
+        let link = links.first().ok_or(ExposureError::NoLink)?;
         self.pause_sensor_streams(&links, "exposure change").await;
         self.screen_groups
-            .send(&link, &self.context.screen_groups, preset)
+            .send(link, &self.context.screen_groups, preset)
             .await
     }
 

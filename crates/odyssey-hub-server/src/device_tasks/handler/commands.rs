@@ -286,30 +286,17 @@ impl DeviceHandler {
         };
         // read_config is a packet-protocol call and works over BLE and USB alike. Only
         // read_all_config (bulk camera data) needs USB transport mode.
-        let links = self.packet_links();
-        if !links.is_empty() {
-            self.pause_sensor_streams(&links, "ReadConfig").await;
-            let result = call_over_links(
-                &links,
-                CALL_TIMEOUT,
-                "read_config",
-                |device: VmDevice| async move { device.read_config(setting.id()).await },
-            )
-            .await
-            .and_then(|answer| setting.value_in(&answer));
-            let _ = reply.send(result);
-        } else if let Some(device) = self.connections.control_device.as_ref() {
-            let result = call_with_timeout(
-                CALL_TIMEOUT,
-                "read_config",
-                device.read_config(setting.id()),
-            )
-            .await
-            .and_then(|answer| setting.value_in(&answer));
-            let _ = reply.send(result);
-        } else {
-            let _ = reply.send(Err("no device available for read_config".into()));
-        }
+        let links = self.packet_or_control_links();
+        self.pause_sensor_streams(&links, "ReadConfig").await;
+        let result = call_over_links(
+            &links,
+            CALL_TIMEOUT,
+            "read_config",
+            |device: VmDevice| async move { device.read_config(setting.id()).await },
+        )
+        .await
+        .and_then(|answer| setting.value_in(&answer));
+        let _ = reply.send(result);
     }
 
     pub(super) async fn on_write_config(&mut self, kind: u8, value: u8, reply: Reply<()>) {
@@ -320,25 +307,16 @@ impl DeviceHandler {
                 return;
             }
         };
-        // write_config is a packet-protocol call and works over BLE and USB alike.
-        let links = self.packet_links();
-        if !links.is_empty() {
-            self.pause_sensor_streams(&links, "WriteConfig").await;
-            let result = call_over_links(
-                &links,
-                CALL_TIMEOUT,
-                "write_config",
-                |device: VmDevice| async move { device.write_config(config).await },
-            )
-            .await;
-            let _ = reply.send(result);
-        } else if let Some(device) = self.connections.control_device.as_ref() {
-            let result =
-                call_with_timeout(CALL_TIMEOUT, "write_config", device.write_config(config)).await;
-            let _ = reply.send(result);
-        } else {
-            let _ = reply.send(Err("no device available for write_config".into()));
-        }
+        let links = self.packet_or_control_links();
+        self.pause_sensor_streams(&links, "WriteConfig").await;
+        let result = call_over_links(
+            &links,
+            CALL_TIMEOUT,
+            "write_config",
+            |device: VmDevice| async move { device.write_config(config).await },
+        )
+        .await;
+        let _ = reply.send(result);
     }
 
     pub(super) async fn on_flash_settings(&mut self, reply: Reply<()>) {
@@ -349,21 +327,13 @@ impl DeviceHandler {
                 return;
             }
         };
-        // flash_settings is a packet-protocol call and works over BLE and USB alike.
-        let links = self.packet_links();
-        let result = if !links.is_empty() {
-            call_over_links(
-                &links,
-                CALL_TIMEOUT,
-                "flash_settings",
-                |device: VmDevice| async move { device.flash_settings().await },
-            )
-            .await
-        } else if let Some(device) = self.connections.control_device.as_ref() {
-            call_with_timeout(SLOW_CALL_TIMEOUT, "flash_settings", device.flash_settings()).await
-        } else {
-            Err("no device available for flash_settings".into())
-        };
+        let result = call_over_links(
+            &self.packet_or_control_links(),
+            SLOW_CALL_TIMEOUT,
+            "flash_settings",
+            |device: VmDevice| async move { device.flash_settings().await },
+        )
+        .await;
         if let Some(group) = group_exposure {
             self.restore_group_exposure(group).await;
         }

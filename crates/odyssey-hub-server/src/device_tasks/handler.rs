@@ -527,6 +527,15 @@ impl DeviceHandler {
             .collect()
     }
 
+    /// [`Self::packet_links`], or the control link of a tracker that has none.
+    fn packet_or_control_links(&self) -> Vec<VmDevice> {
+        let links = self.packet_links();
+        if links.is_empty() {
+            return self.connections.control_device.iter().cloned().collect();
+        }
+        links
+    }
+
     /// The links an OTA frame can take, in the order to try them. A wired unit answers on
     /// its USB events device. A unit reached over Bluetooth answers on the standby link
     /// first, then on the events device.
