@@ -217,21 +217,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
         &mut self.bus
     }
 
-    /// Overwrites the cached bank without writing BANK_NO (0x7F).
-    pub fn set_bank_unchecked(&mut self, bank: u8) {
-        self.bank = bank
-    }
-
-    /// Changes the mode type without writing OP_MODE_HOST (0x10).
-    pub fn set_mode_unchecked<N: ModeT>(self, mode: N) -> Pag7665Qn<I, D, N> {
-        Pag7665Qn {
-            bus: self.bus,
-            timer: self.timer,
-            mode,
-            bank: self.bank,
-        }
-    }
-
     async fn read<EO, EM>(
         &mut self,
         address: u8,
@@ -644,25 +629,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
 }
 
 impl<I: Interface, D: DelayNs, M: mode::IsImage> Pag7665Qn<I, D, M> {
-    /// Waits on INT_O until a frame is ready, then reads the 320×240 image into `image`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an interface, INT_O wait, or mode error.
-    pub async fn wait_for_image<O: digital::Wait>(
-        &mut self,
-        interrupt: &mut Pag7665QnInterrupt<O>,
-        image: &mut [u8; 320 * 240],
-    ) -> Result<(), Error<I::Error, O::Error, M::Error>> {
-        self.mode.is_image().map_err(Error::ModeError)?;
-        loop {
-            interrupt.wait().await.map_err(Error::IntOError)?;
-            if self.try_get_image(image).await? {
-                return Ok(());
-            }
-        }
-    }
-
     /// Reads a ready 320×240 frame without waiting for INT_O.
     ///
     /// The report-buffer lock handshake is bounded. Unlock and status cleanup are attempted
@@ -711,27 +677,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsImage> Pag7665Qn<I, D, M> {
 }
 
 impl<I: Interface, D: DelayNs, M: mode::IsObject> Pag7665Qn<I, D, M> {
-    /// Waits on INT_O until a frame of object data is ready, fills `obj` and returns the number
-    /// of objects detected.
-    ///
-    /// # Errors
-    ///
-    /// Returns an interface error, INT_O wait error, or mode error. Also returns
-    /// [`Error::Timeout`] if the object report handshake times out.
-    pub async fn wait_for_objects<O: digital::Wait>(
-        &mut self,
-        interrupt: &mut Pag7665QnInterrupt<O>,
-        obj: &mut [types::Object; 16],
-    ) -> Result<u8, Error<I::Error, O::Error, M::Error>> {
-        loop {
-            interrupt.wait().await.map_err(Error::IntOError)?;
-            let Some(n) = self.try_get_objects(obj).await? else {
-                continue;
-            };
-            return Ok(n);
-        }
-    }
-
     /// Reads a frame of object data if one is ready.
     ///
     /// Returns the number of objects detected, or `Ok(None)` if no object data was ready. Use

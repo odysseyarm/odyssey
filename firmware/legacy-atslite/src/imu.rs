@@ -26,7 +26,6 @@ pub struct AtsliteImuInterrupt {
 
 impl legacy_common::platform::Imu for AtsliteImu {
     type Error = IcmError;
-    type Interrupt = AtsliteImuInterrupt;
 
     async fn read_data(&mut self) -> Result<legacy_common::platform::ImuData, Self::Error> {
         // legacy-common maps the axes and scales through the Platform trait.

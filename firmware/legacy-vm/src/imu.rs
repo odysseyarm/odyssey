@@ -116,7 +116,6 @@ impl VmImu {
 
 impl legacy_common::platform::Imu for VmImu {
     type Error = ReadError;
-    type Interrupt = VmImuInterrupt;
 
     async fn read_data(&mut self) -> Result<legacy_common::platform::ImuData, Self::Error> {
         if self.next.is_none() {

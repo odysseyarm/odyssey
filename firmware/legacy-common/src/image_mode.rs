@@ -211,7 +211,7 @@ pub async fn run<'r, P: Platform>(
             status(&mut writer, start.generation, ImageStatusCode::Started, usb).await;
             // Static DMA storage outlives every cancellation. SPIS is dropped
             // (disabled) before recovery can accept further host requests.
-            let raw = crate::utils::static_byte_buffer!(98 * 101);
+            let raw = donger_common::static_byte_buffer!(98 * 101);
             let mut frame_id = 0u32;
             let period = Duration::from_millis(start.config.period_ms());
             'capture: loop {

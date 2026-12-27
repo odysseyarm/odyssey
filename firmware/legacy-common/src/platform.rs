@@ -16,7 +16,6 @@ pub struct ImuData {
 
 pub trait Imu {
     type Error: defmt::Format;
-    type Interrupt;
 
     /// Reads accel, gyro and a timestamp. The timestamp is in microseconds and
     /// may wrap, so compare it with wrapping arithmetic.

@@ -1,6 +1,7 @@
 //! USB device for the legacy boards: a vendor interface with bulk endpoints, Microsoft OS 2.0
 //! descriptors for WinUSB, and the USB connection state that other tasks wait on.
 
+use donger_common::static_byte_buffer;
 use donger_common::usb_connection::ConnectionHandler;
 pub use donger_common::usb_connection::{UsbConfigHandle, generation, is_active};
 use embassy_nrf::Peri;
@@ -20,8 +21,6 @@ use static_cell::{ConstStaticCell, StaticCell};
 mod transfer;
 use transfer::BULK_MAX_PACKET_SIZE;
 pub use transfer::TransferReader;
-
-use crate::utils::static_byte_buffer;
 
 pub type UsbDriver = NrfUsbDriver<'static, HardwareVbusDetect>;
 pub type StaticUsbDevice = UsbDevice<'static, UsbDriver>;
