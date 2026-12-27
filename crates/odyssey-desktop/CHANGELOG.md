@@ -24,7 +24,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - **Play** on the Games page moves your tracker to the game's screen when it is on another one, and offers **Undo**. With several trackers connected, it asks first.
 - When the tracker you chose in Setup is on another screen than the display you chose, Setup says so and offers to move all trackers or only that one. Automatic calibration offers the same after it saves a screen.
 - Pages and panels show a thin scrollbar while you scroll, when you point at the right edge, and for a moment when there is more below.
-- These steps no longer ask first. They happen right away and offer **Undo**: moving trackers, restoring an earlier calibration, replacing a calibration with automatic calibration, removing a zero, and going back to the zero you last saved.
+- These steps no longer ask first. They happen right away and offer **Undo**: moving trackers, restoring an earlier calibration, replacing a calibration with automatic calibration, removing a zero, and going back to the zero you last saved. A tracker can disconnect and come back before you undo a change to its zero.
 - Zero tracker closes without asking when a zero isn't saved. Setup then says so and has a **Go back** button. The zero stays in use until you close the app.
 - Zero tracker keeps **Save zero**, **Go back to saved zero** and **Remove zero** together under the zero button. The sight offset and shot delay are below them.
 - The sight offset drawing on Zero tracker shows the tracker mounted on a pistol, with the distances to your line of sight. Drag it to look from another side. While you edit the sight offset, the drawing follows the numbers you type.

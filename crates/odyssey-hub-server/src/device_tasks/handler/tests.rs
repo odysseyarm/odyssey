@@ -405,6 +405,7 @@ fn start_handler_with_screens(
         device_offsets: Arc::new(Mutex::new(HashMap::new())),
         sight_offsets: Arc::default(),
         zero_bases: Arc::default(),
+        replaced_zeros: Arc::default(),
         device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
         shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
         event_sender,
@@ -412,15 +413,32 @@ fn start_handler_with_screens(
         bond_names: Arc::new(Mutex::new(HashMap::new())),
         screens_dir: None,
     };
+    let connections = DeviceConnections {
+        control_device,
+        events_device,
+    };
+    let (commands, task) = spawn_handler(device, owner, connections, context.clone());
+    Harness {
+        commands,
+        messages,
+        events,
+        context,
+        task,
+    }
+}
+
+fn spawn_handler(
+    device: Device,
+    owner: Option<Arc<()>>,
+    connections: DeviceConnections,
+    context: DeviceTaskContext,
+) -> (mpsc::Sender<DeviceTaskMessage>, tokio::task::JoinHandle<()>) {
     let (commands, control_rx) = mpsc::channel(16);
     let init = DeviceHandlerInit {
-        connections: DeviceConnections {
-            control_device,
-            events_device,
-        },
+        connections,
         device,
         control_rx,
-        context: context.clone(),
+        context,
         hub_device: None,
         self_tx: commands.downgrade(),
     };
@@ -429,13 +447,7 @@ fn start_handler_with_screens(
         handler.events_owner = owner;
         Box::pin(handler.run()).await;
     });
-    Harness {
-        commands,
-        messages,
-        events,
-        context,
-        task,
-    }
+    (commands, task)
 }
 
 /// A unit with automatic transport that is connected over BLE only, streaming.
@@ -531,6 +543,31 @@ impl Harness {
             transport_selection,
         })
         .await;
+    }
+
+    /// The tracker disconnects, which ends its handler, and comes back to a new one.
+    async fn reconnect(self) -> Self {
+        let Self {
+            commands,
+            messages,
+            events,
+            context,
+            task,
+        } = self;
+        drop(commands);
+        task.await.expect("the handler ends");
+        let connections = DeviceConnections {
+            control_device: None,
+            events_device: None,
+        };
+        let (commands, task) = spawn_handler(device(false), None, connections, context.clone());
+        Self {
+            commands,
+            messages,
+            events,
+            context,
+            task,
+        }
     }
 
     /// The device as last published to the device list.
@@ -1068,6 +1105,43 @@ async fn a_tracker_that_comes_back_knows_how_its_zero_was_taken() {
     bases.try_lock().unwrap().insert(UUID, basis);
     harness.barrier().await;
     assert!(bases.lock().await.is_empty(), "the handler has it");
+    drop(harness.commands);
+    harness.task.await.expect("the handler ends");
+    assert_eq!(format!("{:?}", bases.lock().await[&UUID]), expected);
+}
+
+/// Desktop goes on offering the undo, so a tracker that comes back must still have the zero.
+#[tokio::test]
+async fn a_removed_zero_can_be_put_back_after_the_tracker_reconnects() {
+    let zero = Isometry3::translation(0.0, 0.0, 0.2);
+    let rotation = nalgebra::UnitQuaternion::from_euler_angles(0.1, 0.2, 0.0);
+    let basis = ZeroBasis::moved_to(rotation);
+    let expected = format!("{basis:?}");
+    let mut harness = start_handler(device(false));
+    let offsets = Arc::clone(&harness.context.device_offsets);
+    let bases = Arc::clone(&harness.context.zero_bases);
+    // The handler's task has not run yet.
+    offsets.try_lock().unwrap().insert(UUID, zero);
+    bases.try_lock().unwrap().insert(UUID, basis);
+    harness.send(DeviceTaskMessage::ClearZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::ZeroResult(true)
+    ));
+    assert_eq!(offsets.lock().await.get(&UUID), None);
+
+    // It is put back once, however often the tracker reconnects.
+    for done in [true, false] {
+        harness = harness.reconnect().await;
+        harness.send(DeviceTaskMessage::UndoZeroChange).await;
+        assert!(matches!(
+            harness.next_device_event().await,
+            DeviceEventKind::ZeroResult(result) if result == done
+        ));
+        assert_eq!(offsets.lock().await.get(&UUID), Some(&zero));
+    }
+
+    // How it was taken came back with it.
     drop(harness.commands);
     harness.task.await.expect("the handler ends");
     assert_eq!(format!("{:?}", bases.lock().await[&UUID]), expected);
