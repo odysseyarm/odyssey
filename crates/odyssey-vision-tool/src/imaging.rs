@@ -68,10 +68,65 @@ struct Preview {
     fps: Option<f32>,
     color: egui::ColorImage,
 }
+/// The last thing that happened to the image session. The window shows it as text.
+#[derive(Default)]
+enum Status {
+    #[default]
+    Idle,
+    Connected,
+    Starting,
+    Unavailable(String),
+    Live {
+        legacy: bool,
+    },
+    CaptureFailed(String),
+    StreamEnded,
+    WorkerFailed(String),
+    Stopped,
+    /// A legacy tracker's pictures stopped, with the error if stopping them failed.
+    RebootRequired(Option<String>),
+    /// The sensor may still send pictures instead of markers.
+    RestoreFailed(String),
+}
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Idle => Ok(()),
+            Self::Connected => f.write_str("Device connected in object mode; preview stopped."),
+            Self::Starting => f.write_str("Starting USB image session…"),
+            Self::Unavailable(error) => write!(f, "Image mode unavailable: {error}"),
+            Self::Live { legacy: true } => {
+                f.write_str("Live legacy USB images; reboot/reconnect required to resume tracking")
+            }
+            Self::Live { legacy: false } => {
+                f.write_str("Live USB images; sensor object tracking paused until Stop")
+            }
+            Self::CaptureFailed(error) => write!(f, "Image capture stopped: {error}"),
+            Self::StreamEnded => f.write_str("Image stream ended"),
+            Self::WorkerFailed(error) => write!(f, "Image worker failed: {error}"),
+            Self::Stopped => f.write_str("Stopped; sensor object tracking restored"),
+            Self::RebootRequired(stop_error) => {
+                f.write_str(
+                    "Pixels stopped; reboot/power-cycle and reconnect REQUIRED to resume tracking",
+                )?;
+                match stop_error {
+                    Some(error) => write!(f, ". Stop result: {error}"),
+                    None => Ok(()),
+                }
+            }
+            Self::RestoreFailed(error) => {
+                write!(f, "Failed to restore sensor object mode: {error}")
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     latest: Option<Preview>,
-    status: String,
+    status: Status,
+    /// Whether the worker holds an image stream. The status doesn't tell: it already names an
+    /// error, or the next tracker, while the stream is still being stopped.
     running: bool,
 }
 
@@ -229,7 +284,7 @@ impl ImageWindow {
             tracing::warn!("Calibration work ended during shutdown: {error:#?}");
         }
         let state = self.shared.lock();
-        if state.status.starts_with("Failed to restore") {
+        if matches!(state.status, Status::RestoreFailed(_)) {
             eros::bail!("{}", state.status);
         }
         Ok(())
@@ -253,7 +308,7 @@ impl ImageWindow {
             let mut shared = self.shared.lock();
             shared.latest = None;
             if identity.is_some() && !self.control.reboot_required() {
-                shared.status = "Device connected in object mode; preview stopped.".into();
+                shared.status = Status::Connected;
             }
         }
         if !self.open {
@@ -443,7 +498,7 @@ impl ImageWindow {
                 self.control.stop();
             }
         });
-        ui.label(self.shared.lock().status.as_str());
+        ui.label(self.shared.lock().status.to_string());
         if let Some(preview) = &self.current {
             ui.label(format!(
                 "{}×{} · frame {} · image clock {} µs · age {:.1}s · observed {} FPS",
@@ -973,7 +1028,7 @@ async fn image_worker(
             drop(guard);
             continue;
         };
-        shared.lock().status = "Starting USB image session…".into();
+        shared.lock().status = Status::Starting;
         ctx.request_repaint();
         let mut stream = match request.device.stream_images(request.config).await {
             Ok(stream) => stream,
@@ -991,7 +1046,7 @@ async fn image_worker(
                 {
                     reboot_required.store(false, Ordering::Relaxed);
                 }
-                shared.lock().status = format!("Image mode unavailable: {error}");
+                shared.lock().status = Status::Unavailable(error.to_string());
                 shared.lock().running = false;
                 drop(guard);
                 ctx.request_repaint();
@@ -1002,12 +1057,9 @@ async fn image_worker(
             }
         };
         shared.lock().running = true;
-        shared.lock().status = if request.legacy {
-            "Live legacy USB images; reboot/reconnect required to resume tracking"
-        } else {
-            "Live USB images; sensor object tracking paused until Stop"
-        }
-        .into();
+        shared.lock().status = Status::Live {
+            legacy: request.legacy,
+        };
         let mut previous_received = None;
         let mut request_changed = false;
         let mut renew = tokio::time::interval(Duration::from_millis(
@@ -1018,7 +1070,7 @@ async fn image_worker(
             let frame = tokio::select! {
                 changed=receiver.changed()=>{if changed.is_err(){let _=stream.stop().await;return;} request_changed=true; break;},
                 _=renew.tick()=>{let _=stream.renew_lease(); continue;},
-                frame=stream.next()=>match frame {Some(Ok(frame))=>frame,Some(Err(error))=>{shared.lock().status=format!("Image capture stopped: {error}");break;},None=>{shared.lock().status="Image stream ended".into();break;}}
+                frame=stream.next()=>match frame {Some(Ok(frame))=>frame,Some(Err(error))=>{shared.lock().status=Status::CaptureFailed(error.to_string());break;},None=>{shared.lock().status=Status::StreamEnded;break;}}
             };
             let received = Instant::now();
             let fps = previous_received.and_then(|previous: Instant| {
@@ -1058,27 +1110,24 @@ async fn image_worker(
                     ctx.request_repaint();
                 }
                 Err(error) => {
-                    shared.lock().status = format!("Image worker failed: {error}");
+                    shared.lock().status = Status::WorkerFailed(error.to_string());
                     break;
                 }
             }
         }
         if let Err(error) = stream.stop().await {
+            let error = error.to_string();
             shared.lock().status = if request.legacy {
-                format!(
-                    "Pixels stopped; reboot/power-cycle and reconnect REQUIRED to resume tracking. Stop result: {error}"
-                )
+                Status::RebootRequired(Some(error))
             } else {
-                format!("Failed to restore sensor object mode: {error}")
+                Status::RestoreFailed(error)
             };
         } else {
             let mut state = shared.lock();
             if request.legacy {
-                state.status =
-                    "Pixels stopped; reboot/power-cycle and reconnect REQUIRED to resume tracking"
-                        .into();
-            } else if state.status.starts_with("Live USB") {
-                state.status = "Stopped; sensor object tracking restored".into();
+                state.status = Status::RebootRequired(None);
+            } else if matches!(state.status, Status::Live { .. }) {
+                state.status = Status::Stopped;
             }
         }
         shared.lock().running = false;
@@ -1184,6 +1233,44 @@ mod tests {
             };
             assert_eq!(window.pairs, [pair]);
         }
+    }
+
+    #[test]
+    fn closing_reports_a_sensor_that_still_sends_pictures() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let close = |status| {
+            let mut window = ImageWindow::new(runtime.handle().clone(), egui::Context::default());
+            window.shared.lock().status = status;
+            window.shutdown().map_err(|error| error.to_string())
+        };
+        assert_eq!(close(Status::Stopped), Ok(()));
+        // Only a reboot helps a legacy tracker, and the window has said so.
+        assert_eq!(
+            close(Status::RebootRequired(Some("timeout".into()))),
+            Ok(())
+        );
+        let error = close(Status::RestoreFailed("timeout".into())).unwrap_err();
+        assert!(
+            error.contains("Failed to restore sensor object mode: timeout"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_legacy_tracker_is_told_to_reboot() {
+        let shown = |status: Status| status.to_string();
+        assert_eq!(
+            shown(Status::Live { legacy: true }),
+            "Live legacy USB images; reboot/reconnect required to resume tracking"
+        );
+        assert_eq!(
+            shown(Status::RebootRequired(None)),
+            "Pixels stopped; reboot/power-cycle and reconnect REQUIRED to resume tracking"
+        );
+        assert_eq!(
+            shown(Status::RebootRequired(Some("timeout".into()))),
+            "Pixels stopped; reboot/power-cycle and reconnect REQUIRED to resume tracking. Stop result: timeout"
+        );
     }
 
     #[test]
