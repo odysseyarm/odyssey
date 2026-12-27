@@ -198,3 +198,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Manual calibration no longer replaces a sight offset that you are typing with the one saved on the tracker, and reads the saved one again if that failed the first time.
 - Selecting **Measure** right after moving **Marker brightness** measures with the brightness on the slider. Before, the camera could still use the one before it.
 - An automatic correction no longer replaces a calibration that you save or restore at the same moment.
+- If you leave Setup while the camera software downloads and come back, Setup shows the download instead of offering to start a second one.
