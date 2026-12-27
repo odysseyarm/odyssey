@@ -557,32 +557,39 @@ fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
     Ok(())
 }
 
+/// The entries of a file that is about to be replaced, and its text if it exists.
+///
+/// A file that can't be read is an error, because replacing it would lose every entry.
+fn saved_entries<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> std::io::Result<(HexKeyMapN<T, 6>, Option<String>)> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((HexKeyMapN(HashMap::new()), None));
+        }
+        Err(error) => return Err(error),
+    };
+    let entries = json5::from_str(&contents).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Refusing to overwrite invalid settings at {}: {error}",
+                path.display()
+            ),
+        )
+    })?;
+    Ok((entries, Some(contents)))
+}
+
 /// Stages the file at `path` with one tracker's entry set or removed and the others as they were.
 /// Also returns what the file holds now, `None` without a file. The caller holds the write lock.
-///
-/// A file that can't be read is an error, because replacing it would lose every tracker's entry.
 fn stage_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
     path: &Path,
     uuid: [u8; 6],
     value: Option<T>,
 ) -> std::io::Result<(tempfile::NamedTempFile, Option<String>)> {
-    let previous = match std::fs::read_to_string(path) {
-        Ok(contents) => Some(contents),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let mut entries = match &previous {
-        Some(contents) => json5::from_str::<HexKeyMapN<T, 6>>(contents).map_err(|error| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Refusing to overwrite invalid settings at {}: {error}",
-                    path.display()
-                ),
-            )
-        })?,
-        None => HexKeyMapN(HashMap::new()),
-    };
+    let (mut entries, previous) = saved_entries::<T>(path)?;
     match value {
         Some(value) => entries.0.insert(uuid, value),
         None => entries.0.remove(&uuid),
@@ -876,7 +883,10 @@ pub async fn accessory_map_async() -> ConfigLoadResult<HashMap<[u8; 6], Accessor
         }
         Err(e) => {
             tracing::error!("Failed to check if accessory map file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
+            ConfigLoadResult::CorruptedUsingDefault {
+                path,
+                error: e.to_string(),
+            }
         }
     }
 }
@@ -885,21 +895,23 @@ pub async fn accessory_map_async() -> ConfigLoadResult<HashMap<[u8; 6], Accessor
 ///
 /// # Errors
 /// Returns an error if the config directory is unavailable, encoding fails,
-/// or writing the file fails.
+/// the saved file can't be read, or writing the file fails.
 pub async fn accessory_map_save_async(
     map: &HashMap<[u8; 6], AccessoryInfo>,
 ) -> Result<(), ConfigError> {
     let path = accessory_map_path()?;
     let wrapped = HexKeyMapN(map.clone());
     let contents = json5::to_string(&wrapped)?;
-    tokio::task::spawn_blocking(move || {
-        stage_file(&path, contents.as_bytes())?
-            .persist(&path)
-            .map(|_| ())
-            .map_err(|error| error.error)
-    })
-    .await??;
+    tokio::task::spawn_blocking(move || replace_accessory_map(&path, &contents)).await??;
     Ok(())
+}
+
+fn replace_accessory_map(path: &Path, contents: &str) -> std::io::Result<()> {
+    saved_entries::<AccessoryInfo>(path)?;
+    stage_file(path, contents.as_bytes())?
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error)
 }
 
 #[cfg(test)]
@@ -958,6 +970,18 @@ mod tests {
                 .expect_err("an invalid file must not be replaced");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
         }
+    }
+
+    #[test]
+    fn saving_accessories_refuses_to_replace_a_file_it_cannot_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("accessory_map.json");
+        replace_accessory_map(&path, "{}").unwrap();
+        replace_accessory_map(&path, "{}").unwrap();
+        let damaged = "{ '0x010101010101': {";
+        std::fs::write(&path, damaged).unwrap();
+        replace_accessory_map(&path, "{}").expect_err("the damaged file may be repaired");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
     }
 
     #[test]
