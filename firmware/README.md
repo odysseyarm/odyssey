@@ -117,13 +117,16 @@ Board applications wire peripherals and start tasks. Drivers and protocol state 
 libraries. Each board resolves its own Cargo graph, so nRF52840 and nRF5340 HAL features never
 unify across applications.
 
+- `donger-common` holds what every tracker does the same way: the USB connection state, the host's
+  `Hello`, the report streams, and how settings are stored. Its `atslite` feature is for nRF5340
+  boards only.
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
 - `atslite-net-core` is the network-core firmware of both ATS Lite trackers. `lite1-net-core` and
   `legacy-atslite-net-core` only add their memory map and version.
 - `legacy-common` shares PAJ tracking, image mode, and USB handling between legacy ATS Lite
-  and VM. Its `Platform` trait delegates board-specific behavior, including settings flush
-  before reset.
+  and VM. Its `Platform` trait delegates board-specific behavior, including which store the
+  settings are in.
 - `ota-channel` owns the HAL-independent OTA request/reply service. Chip libraries supply
   `better_ota::Slots`. Applications only start the task and wire its handle. VM's `Platform`
   declares no BLE OTA service.

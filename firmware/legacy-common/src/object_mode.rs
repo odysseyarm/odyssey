@@ -11,6 +11,7 @@ use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use donger_common::links;
+use donger_common::streams::StreamInfos;
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::spim::Error;
@@ -34,8 +35,8 @@ use crate::odyssey_protocol::image::{
 use crate::odyssey_protocol::v1::frame::{WriteError, Writer, pack_queued};
 use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
 use crate::odyssey_protocol::v1::{
-    Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request, Response, Stream,
-    StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
+    Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request, Response,
+    UNIT_USB_RX, UnitMsg,
 };
 use crate::odyssey_protocol::{self, BatteryReport, ImuBatcher, ReadRegisterResponse};
 use crate::platform::{
@@ -93,7 +94,7 @@ pub async fn object_mode<'a, P: Platform>(
     let mut pkt_rcv = RequestReader::new(&mut ctx.usb_rcv);
     let reports = Reports::new();
     let reply_channel = Channel::<(UnitMsg, u32), 4>::new();
-    let stream_infos = StreamInfos::new();
+    let stream_infos = StreamInfos::without_spots();
     let impact_settings = ImpactSettings::new(&ctx.settings.general);
     let near = ctx.paj7025r2;
     let wide = ctx.paj7025r3;
@@ -749,66 +750,6 @@ impl From<WriteError> for TransferError {
 impl From<EndpointError> for TransferError {
     fn from(error: EndpointError) -> Self {
         Self::Usb(error)
-    }
-}
-
-/// Enable flag of one report stream.
-#[derive(Default)]
-struct StreamInfo {
-    enable: AtomicBool,
-}
-
-impl StreamInfo {
-    fn enabled(&self) -> bool {
-        self.enable.load(Ordering::Acquire)
-    }
-
-    fn set_enable(&self, enable: bool) {
-        self.enable.store(enable, Ordering::Release);
-    }
-}
-
-#[derive(Default)]
-struct StreamInfos {
-    imu: StreamInfo,
-    impact: StreamInfo,
-    marker: StreamInfo,
-    battery: StreamInfo,
-}
-
-impl StreamInfos {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn disable_all(&self) {
-        self.imu.enable.store(false, Ordering::Relaxed);
-        self.impact.enable.store(false, Ordering::Relaxed);
-        self.marker.enable.store(false, Ordering::Relaxed);
-        self.battery.enable.store(false, Ordering::Relaxed);
-    }
-
-    fn update(&self, update: StreamUpdate) -> Result<(), ControlError> {
-        defmt::info!("StreamUpdate: {:?}", update);
-        let enable = match update.action {
-            StreamAction::DisableAll => {
-                self.disable_all();
-                return Ok(());
-            }
-            StreamAction::Enable => true,
-            StreamAction::Disable => false,
-            StreamAction::Unknown(_) => return Err(ControlError::Unsupported),
-        };
-        let stream = match update.stream {
-            Stream::Markers => &self.marker,
-            Stream::Imu => &self.imu,
-            Stream::Impact => &self.impact,
-            Stream::Battery => &self.battery,
-            Stream::Spots => return Err(ControlError::Unsupported),
-            Stream::Unknown(_) => return Err(ControlError::Unsupported),
-        };
-        stream.set_enable(enable);
-        Ok(())
     }
 }
 

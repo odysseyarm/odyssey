@@ -11,6 +11,7 @@
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use donger_common::streams::StreamInfos;
 use donger_common::usb_device;
 pub use donger_common::usb_device::UsbConfigHandle;
 use donger_common::usb_device::UsbTx;
@@ -35,9 +36,7 @@ use odyssey_protocol::pag7665::{
     FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
 };
 use odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
-use odyssey_protocol::v1::{
-    Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
-};
+use odyssey_protocol::v1::{Error, HostMsg, Request, Response, UNIT_USB_RX, UnitMsg};
 use odyssey_protocol::{
     BatteryReport, ImuBatcher, List, MotionClock, Port, ReadRegisterResponse, SpotFeature,
     SpotsReport,
@@ -164,68 +163,6 @@ impl ImageState {
         if ok {
             self.restore_complete.signal(());
         }
-    }
-}
-
-/// Enable flag of one report stream.
-#[derive(Default)]
-struct StreamInfo {
-    enable: AtomicBool,
-}
-
-impl StreamInfo {
-    fn enabled(&self) -> bool {
-        self.enable.load(Ordering::Acquire)
-    }
-
-    fn set_enable(&self, enable: bool) {
-        self.enable.store(enable, Ordering::Release);
-    }
-}
-
-#[derive(Default)]
-struct StreamInfos {
-    imu: StreamInfo,
-    impact: StreamInfo,
-    marker: StreamInfo,
-    spots: StreamInfo,
-    battery: StreamInfo,
-}
-
-impl StreamInfos {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn disable_all(&self) {
-        self.imu.enable.store(false, Ordering::Relaxed);
-        self.impact.enable.store(false, Ordering::Relaxed);
-        self.marker.enable.store(false, Ordering::Relaxed);
-        self.spots.enable.store(false, Ordering::Relaxed);
-        self.battery.enable.store(false, Ordering::Relaxed);
-    }
-
-    fn update(&self, update: StreamUpdate) -> Result<(), Error> {
-        defmt::info!("StreamUpdate: {:?}", update);
-        let enable = match update.action {
-            StreamAction::DisableAll => {
-                self.disable_all();
-                return Ok(());
-            }
-            StreamAction::Enable => true,
-            StreamAction::Disable => false,
-            StreamAction::Unknown(_) => return Err(Error::Unsupported),
-        };
-        let stream = match update.stream {
-            Stream::Spots => &self.spots,
-            Stream::Markers => &self.marker,
-            Stream::Imu => &self.imu,
-            Stream::Impact => &self.impact,
-            Stream::Battery => &self.battery,
-            Stream::Unknown(_) => return Err(Error::Unsupported),
-        };
-        stream.set_enable(enable);
-        Ok(())
     }
 }
 
@@ -386,7 +323,7 @@ where
     let (usb_requests, usb_replies, image_requests, image_data) =
         (&USB_REQUESTS, &USB_REPLIES, &IMAGE_REQUESTS, &IMAGE_DATA);
     let image_state = ImageState::new();
-    let stream_infos = StreamInfos::new();
+    let stream_infos = StreamInfos::default();
     let user = crate::settings::with_settings(|s| UserExposure::from_settings(&s.pag));
     USER.lock(|cell| cell.set(user));
 
