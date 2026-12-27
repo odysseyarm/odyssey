@@ -34,7 +34,7 @@ use crate::theme::{Palette, RADIUS_LG, palette};
 const SLIDER_EPSILON: f32 = 1e-4;
 
 /// What to tell someone when a picture did not land on the display they chose.
-pub(super) const WRONG_MONITOR_ADVICE: &str = "The pattern opened on the wrong display. In your window settings, allow \"Calibration pattern\" to open full screen on the display you chose, then try again.";
+pub(crate) const WRONG_MONITOR_ADVICE: &str = "The pattern opened on the wrong display. In your window settings, allow \"Calibration pattern\" to open full screen on the display you chose, then try again.";
 
 /// What the host learns from the helper.
 pub(crate) enum HandMeasureEvent {

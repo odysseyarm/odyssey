@@ -45,7 +45,7 @@ use crate::screen_groups::{ScreenGroups, new_place, power_of};
 use crate::theme::{MOTION_FEEDBACK, Palette, palette};
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{
-    HandMeasure, HandMeasureEvent, Target, prompt, stopped_advice,
+    HandMeasure, HandMeasureEvent, Target, WRONG_MONITOR_ADVICE, prompt, stopped_advice,
 };
 use crate::views::calibrate::automatic::kind::Finding;
 use crate::views::calibrate::automatic::pattern_window::{
@@ -534,19 +534,22 @@ impl ManualView {
         })));
         self.events = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.recv().await {
-            if this.update_in(cx, |this, window, cx| match event {
-                PatternEvent::Capture => this.start_aiming(window, cx),
-                PatternEvent::Lost(loss) => {
-                    this.reset(window, cx);
-                    if loss == PatternLoss::WrongMonitor {
-                        this.error = Some("The target opened on another display. Check window placement and try again.".into());
-                    }
+                if this
+                    .update_in(cx, |this, window, cx| match event {
+                        PatternEvent::Capture => this.start_aiming(window, cx),
+                        PatternEvent::Lost(loss) => {
+                            this.reset(window, cx);
+                            if loss == PatternLoss::WrongMonitor {
+                                this.error = Some(WRONG_MONITOR_ADVICE.into());
+                            }
+                        }
+                        PatternEvent::Nudge(_) => {}
+                        PatternEvent::Brightness(step) => this.change_brightness(step),
+                    })
+                    .is_err()
+                {
+                    break;
                 }
-                PatternEvent::Nudge(_) => {}
-                PatternEvent::Brightness(step) => this.change_brightness(step),
-            }).is_err() {
-                break;
-            }
             }
         }));
 
