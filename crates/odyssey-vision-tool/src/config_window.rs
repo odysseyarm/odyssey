@@ -1913,25 +1913,41 @@ mod tests {
     }
 
     #[test]
-    fn another_tracker_starts_without_the_last_ones_zero_and_realignment() {
+    fn another_tracker_starts_without_the_last_ones_state() {
         let (mut window, _runtime) = window();
         let connect = |window: &mut ConfigWindow, tracker: u8| {
             let mut settings = settings(17);
             settings.general.device_uuid = [tracker; 6];
             window.install_tracker(settings);
             let runner = window.runner.lock();
-            (runner.state.fv_zero_offset, runner.wfnf_realign)
+            let state = &runner.state;
+            (
+                (state.fv_zero_offset, state.orientation),
+                (state.fv_aimpoint, state.distance),
+                runner.wfnf_realign,
+            )
         };
-        let zero = nalgebra::Isometry3::rotation(nalgebra::Vector3::new(0.1, 0.2, 0.0));
-        let none = nalgebra::Isometry3::identity();
+        let turned = nalgebra::Rotation3::from_euler_angles(0.1, 0.2, 0.0);
+        let zero =
+            nalgebra::Isometry3::from_parts(nalgebra::Vector3::zeros().into(), turned.into());
+        let used = ((zero, turned), (nalgebra::Point2::new(0.3, 0.6), 2.5));
+        let new = <((nalgebra::Isometry3<f32>, _), (nalgebra::Point2<f32>, f32))>::default();
         connect(&mut window, 1);
-        for (tracker, kept) in [(1, zero), (2, none), (1, none)] {
+        for (tracker, (pose, aim)) in [(1, used), (2, new), (1, new)] {
             let mut runner = window.runner.lock();
-            runner.state.fv_zero_offset = zero;
+            let state = &mut runner.state;
+            (
+                (state.fv_zero_offset, state.orientation),
+                (state.fv_aimpoint, state.distance),
+            ) = used;
             runner.wfnf_realign = false;
             drop(runner);
             // The stored settings replaced the realigned ones, also for the same tracker.
-            assert_eq!(connect(&mut window, tracker), (kept, true), "{tracker}");
+            assert_eq!(
+                connect(&mut window, tracker),
+                (pose, aim, true),
+                "{tracker}"
+            );
         }
     }
 

@@ -76,11 +76,11 @@ impl MotRunner {
         self.wfnf_realign = true;
     }
 
-    /// Runs once the settings of a tracker that connected are in use. The zero stays only for the
-    /// same tracker.
+    /// Runs once the settings of a tracker that connected are in use. Its zero, tilt, pose and aim
+    /// stay only for the same tracker.
     pub(crate) fn on_tracker_connected(&mut self, same_as_before: bool) {
         if !same_as_before {
-            self.state.fv_zero_offset = Isometry3::identity();
+            self.state = crate::MotState::default();
         }
     }
 
