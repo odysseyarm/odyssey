@@ -13,7 +13,7 @@ use odyssey_hub_common::config::{self, MonitorDisplayKind, MonitorScreen, UiStat
 #[cfg(all(test, feature = "sim"))]
 mod tests;
 
-use super::{SavedInfo, Stage, Wizard};
+use super::{AttemptFile, SavedInfo, Stage, Wizard};
 use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
@@ -149,7 +149,7 @@ impl Wizard {
     /// Asks where to save the latest attempt's diagnostic bundle, then has the
     /// camera thread write it. Nothing is written unless the user picks a place.
     pub(crate) fn save_attempt(&mut self, cx: &mut Context<Self>) {
-        if self.attempt_saving {
+        if matches!(self.attempt_file, AttemptFile::Saving) {
             return;
         }
         let session = self.session;
@@ -174,13 +174,20 @@ impl Wizard {
                 {
                     return;
                 }
-                this.attempt_status = None;
-                this.attempt_saving = true;
+                this.attempt_file = AttemptFile::Saving;
                 this.send(Command::SaveAttempt { path }, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Chooses between the camera's own measurement and the declared size.
+    pub(crate) fn set_use_measured(&mut self, use_measured: bool, cx: &mut Context<Self>) {
+        if let Some(review) = &mut self.review {
+            review.use_measured = use_measured;
+            cx.notify();
+        }
     }
 
     /// Whether saving replaces a calibration.
@@ -203,20 +210,21 @@ impl Wizard {
         if self.saving || !self.can_save() {
             return;
         }
-        let Some(finished) = self.finished.clone() else {
+        let Some(review) = &mut self.review else {
             return;
         };
+        review.save_error = None;
+        review.undone = None;
+        let measured = review.outcome().calibration.clone();
         let screen_id = self.screen_id();
         self.saving = true;
-        self.save_error = None;
-        self.undone = None;
         cx.notify();
         let key = self.selected.clone();
         let kind = self.kind();
         let remember = key.clone().map(|key| (key, kind));
         let calibration = ScreenCalibration {
             marker_power: self.marker_power(),
-            ..finished.outcome(self.use_measured).calibration.clone()
+            ..measured
         };
         let session = self.session;
         let write = runtime::spawn(write_calibration(
@@ -237,6 +245,9 @@ impl Wizard {
                 if this.session != session || this.stage != Stage::Review {
                     return;
                 }
+                let Some(review) = &mut this.review else {
+                    return;
+                };
                 match written {
                     Ok(written) => {
                         let remembered_before = this.remembered_screen;
@@ -245,7 +256,7 @@ impl Wizard {
                             this.ui_state.remember_display_kind(monitor.key, kind);
                         }
                         this.saved = written.screens;
-                        this.saved_to = Some(SavedInfo {
+                        review.saved_to = Some(SavedInfo {
                             screen_id,
                             path: written.path,
                             replaced: written.replaced,
@@ -256,7 +267,7 @@ impl Wizard {
                     }
                     Err(e) => {
                         tracing::error!("could not save the calibration: {e:?}");
-                        this.save_error = Some(crate::error_message(&e));
+                        review.save_error = Some(crate::error_message(&e));
                     }
                 }
             });
@@ -269,19 +280,20 @@ impl Wizard {
         if self.saving {
             return;
         }
-        let Some((screen_id, replaced, remembered_before)) =
-            self.saved_to.as_ref().and_then(|saved| {
-                Some((
-                    saved.screen_id,
-                    saved.replaced.clone()?,
-                    saved.remembered_before,
-                ))
-            })
+        let Some(review) = &mut self.review else {
+            return;
+        };
+        let Some(SavedInfo {
+            screen_id,
+            replaced: Some(replaced),
+            remembered_before,
+            ..
+        }) = review.saved_to.clone()
         else {
             return;
         };
+        review.save_error = None;
         self.saving = true;
-        self.save_error = None;
         cx.notify();
         let session = self.session;
         let displays = replaced.displays.clone();
@@ -297,6 +309,9 @@ impl Wizard {
                 if this.session != session || this.stage != Stage::Saved {
                     return;
                 }
+                let Some(review) = &mut this.review else {
+                    return;
+                };
                 match undone {
                     Ok(screens) => {
                         if let Some(displays) = displays {
@@ -304,14 +319,14 @@ impl Wizard {
                             this.remembered_screen = remembered_before;
                         }
                         this.saved = screens;
-                        this.saved_to = None;
-                        this.undone = Some(screen_id);
+                        review.saved_to = None;
+                        review.undone = Some(screen_id);
                         this.set_stage(Stage::Review, cx);
                         reread_links(cx);
                     }
                     Err(e) => {
                         tracing::error!("could not put back the calibration: {e:?}");
-                        this.save_error = Some(crate::error_message(&e));
+                        review.save_error = Some(crate::error_message(&e));
                     }
                 }
             });

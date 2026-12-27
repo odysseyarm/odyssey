@@ -46,7 +46,7 @@ use super::pattern_window::PatternSlot;
 use super::reference::Reference;
 use super::screens::SCREEN_COUNT;
 use super::settings::SizeField;
-use super::worker::{Failure, Finished, MarkerFrame, PreviewFrame, SavedAttempt, Worker};
+use super::worker::{Failure, Finished, MarkerFrame, Outcome, PreviewFrame, SavedAttempt, Worker};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
@@ -79,6 +79,40 @@ pub(crate) struct SavedInfo {
     pub replaced: Option<saving::Replaced>,
     /// The screen the display was linked to before the save.
     remembered_before: Option<u8>,
+}
+
+/// The result of a calibration, for the Review and Saved pages.
+pub(crate) struct Review {
+    pub finished: Rc<Finished>,
+    /// Show the camera's own measurement instead of the declared size.
+    pub use_measured: bool,
+    pub saved_to: Option<SavedInfo>,
+    /// The screen whose save was just undone.
+    pub undone: Option<u8>,
+    pub save_error: Option<String>,
+}
+
+impl Review {
+    fn new(finished: Finished) -> Self {
+        Self {
+            finished: Rc::new(finished),
+            use_measured: false,
+            saved_to: None,
+            undone: None,
+            save_error: None,
+        }
+    }
+
+    pub(crate) fn outcome(&self) -> &Outcome {
+        self.finished.outcome(self.use_measured)
+    }
+}
+
+/// The diagnostic bundle of the latest attempt.
+pub(crate) enum AttemptFile {
+    NotSaved,
+    Saving,
+    Done(Result<SavedAttempt, String>),
 }
 
 pub(crate) struct Wizard {
@@ -126,9 +160,6 @@ pub(crate) struct Wizard {
     pub reference: Option<(MonitorInfo, Reference)>,
     /// The tape and card helper, which owns its own picture window.
     pub measure: Entity<HandMeasure>,
-    /// Show the camera's own measurement on the review instead of the declared
-    /// size.
-    pub use_measured: bool,
     /// Command-line values that could not be honored, shown in Setup.
     pub notes: Vec<String>,
     list_pending: bool,
@@ -148,16 +179,11 @@ pub(crate) struct Wizard {
     pub markers: Option<MarkerFrame>,
     pub progress: Option<Step>,
 
-    pub finished: Option<Rc<Finished>>,
+    pub review: Option<Review>,
     pub failure: Option<Failure>,
-    pub saved_to: Option<SavedInfo>,
-    /// The screen whose save was just undone.
-    pub undone: Option<u8>,
+    /// The review is being saved, or its save undone. Leaving waits for it.
     pub saving: bool,
-    pub save_error: Option<String>,
-    /// The diagnostic bundle: whether one is being written, and how the last save went.
-    pub attempt_status: Option<Result<SavedAttempt, String>>,
-    pub attempt_saving: bool,
+    pub attempt_file: AttemptFile,
 
     pattern: PatternSlot<Self>,
     /// The pattern would cover the wizard, so the wizard hides while it shows.

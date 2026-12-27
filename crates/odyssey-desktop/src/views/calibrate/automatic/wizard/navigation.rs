@@ -4,7 +4,7 @@ use gpui::Context;
 use odyssey_autocalib::session::Step;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::{Stage, Wizard};
+use super::{AttemptFile, Stage, Wizard};
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::views::calibrate::automatic::hand_measure::HandMeasure;
@@ -82,15 +82,8 @@ impl Wizard {
         self.session += 1;
         self.preview = None;
         self.markers = None;
-        self.finished = None;
-        self.use_measured = false;
-        self.saved_to = None;
-        self.undone = None;
-        self.saving = false;
+        self.review = None;
         self.save_task = None;
-        self.attempt_saving = false;
-        self.attempt_status = None;
-        self.save_error = None;
         self.set_stage(Stage::Setup, cx);
         self.sync_selection(cx);
         Self::refresh_saved_screens(cx);
@@ -126,6 +119,7 @@ impl Wizard {
         self.cancel_flow();
         self.close_pattern(cx);
         self.failure = Some(failure);
+        self.attempt_file = AttemptFile::NotSaved;
         self.set_stage(Stage::Problem, cx);
     }
 

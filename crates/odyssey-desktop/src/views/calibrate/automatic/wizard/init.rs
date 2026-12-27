@@ -9,7 +9,7 @@ use odyssey_autocalib::session::{Correction, SessionOptions, corrections};
 use odyssey_hub_common::config::{self, UiState};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use super::{CameraList, Stage, Wizard};
+use super::{AttemptFile, CameraList, Stage, Wizard};
 use crate::cli::CalibrateArgs;
 use crate::components::screen_picker::MonitorInfo;
 use crate::hub::HubHandle;
@@ -111,7 +111,6 @@ impl Wizard {
             manual_size: args.diagonal_in.is_some(),
             reference: None,
             measure,
-            use_measured: false,
             notes: Vec::new(),
             list_pending: false,
             setup_ready: false,
@@ -126,14 +125,10 @@ impl Wizard {
             preview: None,
             markers: None,
             progress: None,
-            finished: None,
+            review: None,
             failure: None,
-            saved_to: None,
-            undone: None,
             saving: false,
-            save_error: None,
-            attempt_status: None,
-            attempt_saving: false,
+            attempt_file: AttemptFile::NotSaved,
             pattern: PatternSlot::new(|this| &mut this.pattern, Self::on_pattern_event, window, cx),
             same_monitor: false,
             flow: None,

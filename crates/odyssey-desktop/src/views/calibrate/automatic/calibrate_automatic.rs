@@ -71,8 +71,8 @@ impl CalibrateAutomaticView {
         match state.stage {
             Stage::Position if state.same_monitor => state.preview.is_some(),
             Stage::Position => state.position_ready(),
-            Stage::Review => state.finished.as_ref().is_some_and(|f| {
-                let verdict = assess(&f.outcome(state.use_measured).measures).verdict;
+            Stage::Review => state.review.as_ref().is_some_and(|review| {
+                let verdict = assess(&review.outcome().measures).verdict;
                 matches!(verdict, Verdict::Good | Verdict::Poor)
             }),
             _ => false,
@@ -106,9 +106,9 @@ impl CalibrateAutomaticView {
             Stage::Position => w.measure_screen(cx),
             Stage::Review => {
                 let verdict = w
-                    .finished
+                    .review
                     .as_ref()
-                    .map(|f| assess(&f.outcome(w.use_measured).measures).verdict);
+                    .map(|review| assess(&review.outcome().measures).verdict);
                 if verdict == Some(Verdict::Poor) {
                     w.begin_position(cx);
                 } else if !w.saving {
@@ -135,9 +135,9 @@ impl Render for CalibrateAutomaticView {
 
         let review_image = wizard
             .read(cx)
-            .finished
+            .review
             .as_ref()
-            .map(|f| Arc::clone(&f.image));
+            .map(|review| Arc::clone(&review.finished.image));
         self.review_frame.show(review_image.as_ref(), window);
         if stage != self.shown_stage {
             self.shown_stage = stage;

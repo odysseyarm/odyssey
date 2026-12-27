@@ -53,10 +53,7 @@ pub(super) fn disagreement_notice(
                         p,
                     )
                     .disabled(saving)
-                    .on_click(act(wizard, |w, cx| {
-                        w.use_measured = true;
-                        cx.notify();
-                    })),
+                    .on_click(act(wizard, |w, cx| w.set_use_measured(true, cx))),
                 ),
             )
             .child(plain_details(
@@ -126,10 +123,7 @@ pub(super) fn using_measured_notice(p: &Palette, wizard: &Entity<Wizard>, cx: &A
                     p,
                 )
                 .disabled(saving)
-                .on_click(act(wizard, |w, cx| {
-                    w.use_measured = false;
-                    cx.notify();
-                })),
+                .on_click(act(wizard, |w, cx| w.set_use_measured(false, cx))),
             ),
     )
     .into_any_element()

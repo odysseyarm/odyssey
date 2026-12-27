@@ -1,11 +1,9 @@
 //! Events from the camera thread.
 
-use std::rc::Rc;
-
 use gpui::{App, Context};
 use odyssey_autocalib::session::Step;
 
-use super::{CameraList, Stage, Wizard};
+use super::{AttemptFile, CameraList, Review, Stage, Wizard};
 use crate::hub::HubHandle;
 use crate::views::calibrate::automatic::worker::{
     Command, Event, Failure, FailureKind, ListError, SessionEvent,
@@ -93,26 +91,14 @@ impl Wizard {
                 self.send(Command::Finish, cx);
             }
             SessionEvent::Finished(finished) => {
-                self.finished = Some(Rc::new(*finished));
-                self.use_measured = false;
-                self.saved_to = None;
-                self.undone = None;
-                self.save_error = None;
-                self.attempt_status = None;
-                self.attempt_saving = false;
+                self.review = Some(Review::new(*finished));
+                self.attempt_file = AttemptFile::NotSaved;
                 self.close_pattern(cx);
                 self.set_stage(Stage::Review, cx);
             }
-            SessionEvent::Failed(failure) => {
-                self.attempt_status = None;
-                self.attempt_saving = false;
-                self.problem(failure, cx);
-            }
+            SessionEvent::Failed(failure) => self.problem(failure, cx),
             SessionEvent::Closed => {}
-            SessionEvent::AttemptSaved(result) => {
-                self.attempt_saving = false;
-                self.attempt_status = Some(result);
-            }
+            SessionEvent::AttemptSaved(result) => self.attempt_file = AttemptFile::Done(result),
         }
         cx.notify();
     }

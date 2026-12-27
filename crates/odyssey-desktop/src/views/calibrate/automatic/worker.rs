@@ -40,7 +40,7 @@ pub(crate) use command::{Command, Mode};
 use engine::Engine;
 pub(crate) use event::{Event, SavedAttempt, SessionEvent};
 pub(crate) use failure::{Failure, FailureKind};
-pub(crate) use frame::{Finished, MarkerFrame, PreviewFrame};
+pub(crate) use frame::{Finished, MarkerFrame, Outcome, PreviewFrame};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Handle to the camera thread. Dropping it stops the camera and the thread.
