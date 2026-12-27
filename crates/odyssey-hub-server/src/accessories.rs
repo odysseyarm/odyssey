@@ -49,7 +49,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use uuid::Uuid;
 
-use self::transport::{Link, RadioBackend};
+use self::transport::{Link, LinkPurpose, RadioBackend};
 use crate::device_list::DeviceList;
 use crate::dongle_list::DongleList;
 
@@ -1078,8 +1078,6 @@ impl SessionContext {
     }
 
     /// Connects to the marker, runs [`ota::update`] and disconnects.
-    ///
-    /// Connects with `enroll: false`, so this never pairs the marker.
     async fn marker_ota_update(
         mut self,
         desktop_version: &semver::Version,
@@ -1089,8 +1087,8 @@ impl SessionContext {
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
         self.report(SessionStatus::Connecting).await;
-        if let Err(error) = link.connect_for_update(&self.info).await {
-            let _ = link.disconnect(false).await;
+        if let Err(error) = link.connect(&self.info, LinkPurpose::Update).await {
+            let _ = link.disconnect().await;
             return Err(format!(
                 "Could not connect to marker over selected Bluetooth radio: {error}"
             ));
@@ -1103,7 +1101,7 @@ impl SessionContext {
         if result.is_ok() {
             self.report_marker_update(&link).await;
         }
-        self.end(&link, false).await;
+        self.end(&mut link).await;
         result
     }
 
@@ -1116,12 +1114,12 @@ impl SessionContext {
         let result = tokio::select! {
             () = self.stop.cancelled() => Err("Marker version read canceled".into()),
             result = async {
-                link.connect_for_update(&self.info).await?;
+                link.connect(&self.info, LinkPurpose::Update).await?;
                 ota::read_status(&mut link).await.map(|_status| ())
             } => result,
         };
         self.report_marker_update(&link).await;
-        let _ = link.disconnect(false).await;
+        let _ = link.disconnect().await;
         result
     }
 
@@ -1150,16 +1148,16 @@ impl SessionContext {
                 if marker {
                     link.make_room(&saved).await?;
                 }
-                link.connect(&self.info, true).await
+                link.connect(&self.info, LinkPurpose::Enroll).await
             } => result,
         };
-        self.end(&link, marker).await;
+        self.end(&mut link).await;
         result
     }
 
     /// Disconnects once the work on `link` is done. A failure here doesn't undo that work.
-    async fn end(&self, link: &Link, marker: bool) {
-        if let Err(error) = link.disconnect(marker).await {
+    async fn end(&self, link: &mut Link) {
+        if let Err(error) = link.disconnect().await {
             tracing::warn!(address = ?self.address, %error, "Could not disconnect the accessory");
         }
     }
@@ -1170,17 +1168,15 @@ impl SessionContext {
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
         self.report(SessionStatus::Connecting).await;
-        let mut connected = false;
         let result = tokio::select! {
             () = self.stop.cancelled() => Err("Marker mode reset canceled".into()),
             result = async {
-                link.connect(&self.info, false).await?;
-                connected = true;
+                link.connect(&self.info, LinkPurpose::Use).await?;
                 link.marker_mode(marker_control::Mode::Auto).await
             } => result,
         };
         self.report_marker_update(&link).await;
-        self.end(&link, connected).await;
+        self.end(&mut link).await;
         result
     }
 
@@ -1246,12 +1242,11 @@ impl SessionContext {
                     let setup = tokio::select! {
                         () = self.stop.cancelled() => Ok(false),
                         () = &mut unwanted => Ok(false),
-                        result = link.connect(&self.info, false) => result.map(|()| true),
+                        result = link.connect(&self.info, LinkPurpose::Use) => result.map(|()| true),
                     };
                     if marker {
                         self.report_marker_update(&link).await;
                     }
-                    let ready = matches!(setup, Ok(true));
                     let result = match setup {
                         Ok(true)
                             if !self.stop.is_cancelled()
@@ -1268,7 +1263,7 @@ impl SessionContext {
                         Ok(_) => Ok(()),
                         Err(error) => Err(error),
                     };
-                    let disconnected = link.disconnect(marker && ready).await;
+                    let disconnected = link.disconnect().await;
                     result.and(disconnected)
                 }
                 Err(error) => Err(error),
@@ -1449,7 +1444,8 @@ mod tests {
         (list, incoming)
     }
 
-    /// The next accessory command the dongle gets. Event subscriptions before it are answered.
+    /// The next accessory command the dongle gets. Event subscriptions before it are answered, and
+    /// questions about its pairings the way an old dongle does.
     pub(super) async fn next_command(
         incoming: &mut mpsc::Receiver<DongleTaskMessage>,
         events: &broadcast::Sender<wire::Event>,
@@ -1462,6 +1458,7 @@ mod tests {
                 DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
                     reply.send(Ok(events.subscribe())).unwrap();
                 }
+                DongleTaskMessage::ListAccessoryBonds { reply } => reply.send(Ok(None)).unwrap(),
                 DongleTaskMessage::Accessory { command, reply } => return (command, reply),
                 _ => panic!("unexpected dongle request"),
             }
@@ -2129,6 +2126,27 @@ mod tests {
             )))
             .unwrap();
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_marker_board_that_did_not_pair_is_only_disconnected() {
+        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        let (list, mut incoming) = listed_dongle();
+        let (context, _info_sender, _demand) = dongle_session(info, list);
+        let task = tokio::spawn(context.enroll());
+        let events = broadcast::channel(4).0;
+        let (command, reply) = next_command(&mut incoming, &events).await;
+        assert!(matches!(
+            command,
+            wire::Command::Connect { enroll: true, .. }
+        ));
+        reply
+            .send(Err(odyssey_usb::Error::Accessory(wire::Error::Timeout)))
+            .unwrap();
+        let (command, reply) = next_command(&mut incoming, &events).await;
+        assert_eq!(command, wire::Command::Disconnect { address: [1; 6] });
+        reply.send(Ok(wire::Reply::Done())).unwrap();
+        task.await.unwrap().unwrap_err();
     }
 
     #[tokio::test(start_paused = true)]

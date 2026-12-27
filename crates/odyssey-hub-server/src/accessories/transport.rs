@@ -59,6 +59,18 @@ pub(super) enum RadioBackend {
     Dongle(DongleList, String),
 }
 
+/// What a [`Link`] is opened for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinkPurpose {
+    /// Shots from a sensor, or control of a marker board.
+    Use,
+    /// Pairs a marker board first.
+    Enroll,
+    /// Firmware updates and the version of a marker board. Works with a board that has another
+    /// protocol version, and never pairs.
+    Update,
+}
+
 /// A connection to one accessory over a [`RadioBackend`].
 pub(super) enum Link {
     Native {
@@ -68,6 +80,8 @@ pub(super) enum Link {
         notifications:
             Option<std::sync::Mutex<Pin<Box<dyn Stream<Item = ValueNotification> + Send>>>>,
         marker_hello: Option<MarkerHello>,
+        /// The board takes demand on this link, so it has to be told to stop before the end.
+        demand_open: bool,
     },
     Dongle {
         list: DongleList,
@@ -78,6 +92,8 @@ pub(super) enum Link {
         ota_frame: usize,
         /// Firmware identity the dongle relayed with the last OTA reply.
         firmware_version: FirmwareVersion,
+        /// The board takes demand on this link, so it has to be told to stop before the end.
+        demand_open: bool,
     },
 }
 
@@ -137,6 +153,7 @@ impl RadioBackend {
                                 characteristic: None,
                                 notifications: None,
                                 marker_hello: None,
+                                demand_open: false,
                             });
                         }
                         nearby.changed().await.map_err(|e| e.to_string())?;
@@ -153,6 +170,7 @@ impl RadioBackend {
                 events: list.subscribe_accessory_events(id).await?,
                 ota_frame: marker_control::MAX_OTA_WRITE,
                 firmware_version: FirmwareVersion::Unknown,
+                demand_open: false,
             }),
         }
     }
@@ -187,27 +205,16 @@ impl Link {
     pub(super) async fn connect(
         &mut self,
         info: &AccessoryInfo,
-        enroll: bool,
+        purpose: LinkPurpose,
     ) -> Result<(), String> {
-        self.connect_inner(info, enroll, false).await
-    }
-
-    pub(super) async fn connect_for_update(&mut self, info: &AccessoryInfo) -> Result<(), String> {
-        self.connect_inner(info, false, true).await
-    }
-
-    async fn connect_inner(
-        &mut self,
-        info: &AccessoryInfo,
-        enroll: bool,
-        update_only: bool,
-    ) -> Result<(), String> {
+        let enroll = purpose == LinkPurpose::Enroll;
         match self {
             Self::Native {
                 peripheral,
                 characteristic,
                 notifications,
                 marker_hello,
+                demand_open,
             } => {
                 *marker_hello = None;
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -282,19 +289,19 @@ impl Link {
                     let hello =
                         negotiate_marker(peripheral, &hello_characteristic, timeout).await?;
                     let hello = marker_hello.insert(hello);
-                    check_marker_protocol(hello, update_only)?;
-                    if update_only {
+                    check_marker_protocol(hello, purpose)?;
+                    if purpose == LinkPurpose::Update {
                         return Ok(());
                     }
-                    let accepted = tokio::time::timeout(
+                    tokio::time::timeout(
                         timeout,
                         peripheral.write(&found, &[0], WriteType::WithResponse),
                     )
                     .await
                     .map_err(|_elapsed| "Marker secure access timed out".to_string())?
-                    .map_err(|e| e.to_string());
+                    .map_err(|e| e.to_string())?;
                     *characteristic = Some(found);
-                    accepted?;
+                    *demand_open = true;
                 } else {
                     io(peripheral.subscribe(&found)).await?;
                     *notifications =
@@ -308,6 +315,7 @@ impl Link {
                 id,
                 address,
                 events,
+                demand_open,
                 ..
             } => {
                 let connect = Command::Connect {
@@ -331,7 +339,7 @@ impl Link {
                 }
                 if info.ty != AccessoryType::MarkerControlBoard {
                     io(link_opened(events, *address)).await?;
-                } else if !update_only {
+                } else if purpose != LinkPurpose::Update {
                     request_done(
                         list,
                         id,
@@ -348,6 +356,7 @@ impl Link {
                         )) => MARKER_MISMATCH_ADVICE.to_string(),
                         error => error.to_string(),
                     })?;
+                    *demand_open = true;
                 }
                 Ok(())
             }
@@ -679,8 +688,10 @@ impl Link {
         }
     }
 
-    pub(super) async fn disconnect(&self, marker: bool) -> Result<(), String> {
-        let off = if marker {
+    /// Closes the link, after telling a marker board that takes demand on it to stop.
+    pub(super) async fn disconnect(&mut self) -> Result<(), String> {
+        let (Self::Native { demand_open, .. } | Self::Dongle { demand_open, .. }) = self;
+        let off = if std::mem::take(demand_open) {
             self.marker_demand(false).await
         } else {
             Ok(())
@@ -893,8 +904,8 @@ fn marker_update_advice(hello: &MarkerHello) -> Option<&'static str> {
     }
 }
 
-fn check_marker_protocol(hello: &MarkerHello, update_only: bool) -> Result<(), String> {
-    if update_only {
+fn check_marker_protocol(hello: &MarkerHello, purpose: LinkPurpose) -> Result<(), String> {
+    if purpose == LinkPurpose::Update {
         if !hello.ota_supported {
             return Err("Marker firmware has no supported OTA revision".into());
         }
@@ -1196,7 +1207,7 @@ mod tests {
         let info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
         let session = async {
             let mut link = dongle_link(list, address).await;
-            link.connect(&info, false).await.unwrap();
+            link.connect(&info, LinkPurpose::Use).await.unwrap();
             assert_eq!(link.notification(info.ty).await, Ok(Vec::new()));
             assert_eq!(
                 link.notification(info.ty).await,
@@ -1224,7 +1235,7 @@ mod tests {
         let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         let session = async {
             let mut link = dongle_link(list, [1; 6]).await;
-            link.connect(&info, false).await
+            link.connect(&info, LinkPurpose::Use).await
         };
         let ((), connected) = tokio::join!(dongle, session);
         assert_eq!(connected, Err(MARKER_MISMATCH_ADVICE.into()));
@@ -1353,12 +1364,12 @@ mod tests {
         let response = encode(hello.clone(), HELLO_KEY);
         let parsed = parse_marker_hello(&response).unwrap();
         assert_eq!(parsed.firmware_version, identity);
-        check_marker_protocol(&parsed, false).unwrap();
+        check_marker_protocol(&parsed, LinkPurpose::Use).unwrap();
         parse_marker_hello(&encode(hello.clone(), [0; 4])).unwrap_err();
         let mut different_tracker_layout = hello.clone();
         different_tracker_layout.data_schema_hash[0] ^= 1;
         let parsed = parse_marker_hello(&encode(different_tracker_layout, HELLO_KEY)).unwrap();
-        check_marker_protocol(&parsed, false).unwrap();
+        check_marker_protocol(&parsed, LinkPurpose::Use).unwrap();
         let mut tracker = hello.clone();
         tracker.kind = DeviceKind::Tracker;
         parse_marker_hello(&encode(tracker, HELLO_KEY)).unwrap_err();
@@ -1370,12 +1381,12 @@ mod tests {
         older.protocol = [0, 5, 9];
         let parsed = parse_marker_hello(&encode(older.clone(), HELLO_KEY)).unwrap();
         assert_eq!(parsed.firmware_version, identity);
-        check_marker_protocol(&parsed, true).unwrap_err();
-        check_marker_protocol(&parsed, false).unwrap_err();
+        check_marker_protocol(&parsed, LinkPurpose::Update).unwrap_err();
+        check_marker_protocol(&parsed, LinkPurpose::Use).unwrap_err();
         older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
         let ota = parse_marker_hello(&encode(older, HELLO_KEY)).unwrap();
-        check_marker_protocol(&ota, true).unwrap();
-        check_marker_protocol(&ota, false).unwrap_err();
+        check_marker_protocol(&ota, LinkPurpose::Update).unwrap();
+        check_marker_protocol(&ota, LinkPurpose::Use).unwrap_err();
         assert!(marker_update_advice(&ota).is_some());
         let mut newer = hello;
         newer.protocol = [u16::MAX, 0, 0];
