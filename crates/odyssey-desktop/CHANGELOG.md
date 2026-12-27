@@ -201,3 +201,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - If you leave Setup while the camera software downloads and come back, Setup shows the download instead of offering to start a second one.
 - An accessory that connects or disconnects at the moment you change an accessory's settings shows its new state. Before, the old one could stay until the next change.
 - A legacy ATS VM in update mode is no longer listed as a dongle that needs to be set up.
+- The log file no longer grows by about 12 MB an hour for each tracker that you use. Before, it listed every hint about marker positions, and an update wrote the whole firmware into it.

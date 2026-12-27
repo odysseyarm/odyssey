@@ -30,7 +30,7 @@ use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::connection::streams_refused;
 use super::context::DeviceTaskContext;
@@ -215,14 +215,15 @@ impl DeviceHandler {
             tokio::select! {
                 biased;
                 maybe_message = self.control_stream.next() => {
-                    info!(
-                        "control_stream received '{:?}' for {:02x?}",
-                        maybe_message, self.device.uuid
-                    );
                     let Some(message) = maybe_message else {
                         info!("Control channel closed for {:02x?}", self.device.uuid);
                         break;
                     };
+                    if message.is_bulk() {
+                        debug!("Received {message:?} for {:02x?}", self.device.uuid);
+                    } else {
+                        info!("Received {message:?} for {:02x?}", self.device.uuid);
+                    }
                     if self.on_control_message(message).await.is_break() {
                         break;
                     }

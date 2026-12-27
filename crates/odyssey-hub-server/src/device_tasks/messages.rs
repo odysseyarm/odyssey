@@ -271,6 +271,15 @@ pub(super) enum ImageConflict {
 }
 
 impl DeviceTaskMessage {
+    /// Whether the message would fill the log: marker hints come ten times a second while a
+    /// tracker tracks, and the update messages carry the whole firmware.
+    pub(super) fn is_bulk(&self) -> bool {
+        matches!(
+            self,
+            Self::MarkerHint(_) | Self::OtaExchange { .. } | Self::WriteOtaObject { .. }
+        )
+    }
+
     pub(super) fn image_conflict(&self) -> ImageConflict {
         match self {
             Self::ReadRegister { .. }

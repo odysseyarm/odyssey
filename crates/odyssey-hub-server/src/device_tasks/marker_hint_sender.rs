@@ -30,8 +30,8 @@ impl MarkerHintSender {
     }
 
     /// Queues a hint for `points` (report coordinates of the markers matched to the pattern)
-    /// with the markers' expected `brightness`. Returns whether one was queued. A full control queue drops the hint: it is stale by
-    /// the time there is room.
+    /// with the markers' expected `brightness`. Returns whether one was queued. A full control
+    /// queue drops the hint: it is stale by the time there is room.
     pub(super) fn send(&mut self, now: Instant, points: &[[u16; 2]], brightness: u32) -> bool {
         if points.len() < MIN_POINTS {
             return false;
