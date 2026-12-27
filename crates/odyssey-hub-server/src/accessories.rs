@@ -1424,9 +1424,10 @@ impl ShotForwarder {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
+    use odyssey_hub_common::device::Device;
 
     use super::*;
+    use crate::device_list::tests::device;
     use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
 
     /// A dongle "test" that is played by whoever reads the receiver.
@@ -1465,6 +1466,35 @@ mod tests {
                 _ => panic!("unexpected dongle request"),
             }
         }
+    }
+
+    /// A session with the accessory at `[1; 6]` through the dongle "test" of [`listed_dongle`]. The
+    /// hub has saved `info` for it, and no game needs markers.
+    fn dongle_session(
+        info: AccessoryInfo,
+        list: DongleList,
+    ) -> (
+        SessionContext,
+        watch::Sender<AccessoryInfoMap>,
+        MarkerDemand,
+    ) {
+        let demand = MarkerDemand::default();
+        let (info_sender, info_watch) = watch::channel(HashMap::from([([1; 6], info.clone())]));
+        let context = SessionContext {
+            address: [1; 6],
+            generation: 1,
+            info,
+            backend: RadioBackend::Dongle(list, "test".into()),
+            nearby: watch::channel(HashMap::new()).1,
+            info_watch,
+            demand: demand.subscribe(),
+            updates: mpsc::channel(64).0,
+            event_tx: broadcast::channel(4).0,
+            device_list: DeviceList::default(),
+            stop: CancellationToken::new(),
+            shutdown: CancellationToken::new(),
+        };
+        (context, info_sender, demand)
     }
 
     fn manager_for_state_test(
@@ -1710,25 +1740,11 @@ mod tests {
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         info.screen_id = Some(odyssey_common::MAX_SCREEN_ID);
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([([1; 6], info.clone())]));
-        let demand = MarkerDemand::default();
         let (list, mut incoming) = listed_dongle();
+        let (mut context, _info_sender, demand) = dongle_session(info, list);
         let (updates, mut states) = mpsc::channel(16);
-        let stop = CancellationToken::new();
-        let context = SessionContext {
-            address: [1; 6],
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: demand.subscribe(),
-            updates,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: stop.clone(),
-            shutdown: CancellationToken::new(),
-        };
+        context.updates = updates;
+        let stop = context.stop.clone();
         let task = tokio::spawn(context.run());
         let state = states.recv().await.unwrap();
         assert!(matches!(
@@ -1817,20 +1833,7 @@ mod tests {
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         let (list, mut incoming) = listed_dongle();
-        let context = SessionContext {
-            address: [1; 6],
-            generation: 1,
-            info: info.clone(),
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch: watch::channel(HashMap::from([([1; 6], info)])).1,
-            demand: MarkerDemand::default().subscribe(),
-            updates: mpsc::channel(16).0,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: CancellationToken::new(),
-            shutdown: CancellationToken::new(),
-        };
+        let (context, _info_sender, _demand) = dongle_session(info, list);
         let task = tokio::spawn(context.reset_marker_mode());
         let events = broadcast::channel(4).0;
         match time::timeout(Duration::from_millis(500), incoming.recv())
@@ -1944,29 +1947,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_board_in_use_over_a_dongle_reports_its_version() {
-        let address = [1; 6];
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         info.screen_id = Some(1);
         let (list, mut incoming) = listed_dongle();
-        let demand = MarkerDemand::default();
+        let (mut context, _info_sender, demand) = dongle_session(info, list);
         let _guard = demand.acquire(Some(1));
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, info.clone())]));
         let (updates, mut reports) = mpsc::channel(64);
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: demand.subscribe(),
-            updates,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: CancellationToken::new(),
-            shutdown: CancellationToken::new(),
-        };
+        context.updates = updates;
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
         let mut lit = false;
@@ -2045,23 +2033,8 @@ mod tests {
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         info.screen_id = Some(1);
         let (list, mut incoming) = listed_dongle();
-        let demand = MarkerDemand::default();
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, info.clone())]));
-        let stop = CancellationToken::new();
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: demand.subscribe(),
-            updates: mpsc::channel(64).0,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: stop.clone(),
-            shutdown: CancellationToken::new(),
-        };
+        let (context, _info_sender, demand) = dongle_session(info, list);
+        let stop = context.stop.clone();
         let own = demand.acquire(Some(1));
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
@@ -2091,26 +2064,13 @@ mod tests {
         info.assignment = std::num::NonZeroU64::new(u64::from_le_bytes([1, 2, 3, 4, 5, 6, 0, 0]));
         let mut saved = info.clone();
         saved.radio = AccessoryRadio::Native { id: "test".into() };
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, saved)]));
         let (list, mut incoming) = listed_dongle();
-        let device_list = DeviceList::default();
-        device_list.upsert(assigned_device(), None);
+        let (mut context, info_sender, _demand) = dongle_session(info, list);
+        info_sender.send_replace(HashMap::from([(address, saved)]));
+        context.device_list.upsert(assigned_device(), None);
         let (event_tx, mut impacts) = broadcast::channel(4);
-        let stop = CancellationToken::new();
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: MarkerDemand::default().subscribe(),
-            updates: mpsc::channel(64).0,
-            event_tx,
-            device_list,
-            stop: stop.clone(),
-            shutdown: CancellationToken::new(),
-        };
+        context.event_tx = event_tx;
+        let stop = context.stop.clone();
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
         let (_, reply) = next_command(&mut incoming, &events).await;
@@ -2145,22 +2105,8 @@ mod tests {
     async fn an_accessory_that_paired_stays_paired_when_the_disconnect_fails() {
         let address = [1; 6];
         let info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
-        let (_info_sender, info_watch) = watch::channel(HashMap::new());
         let (list, mut incoming) = listed_dongle();
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: MarkerDemand::default().subscribe(),
-            updates: mpsc::channel(64).0,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: CancellationToken::new(),
-            shutdown: CancellationToken::new(),
-        };
+        let (context, _info_sender, _demand) = dongle_session(info, list);
         let task = tokio::spawn(context.enroll());
         let events = broadcast::channel(4).0;
         let (command, reply) = next_command(&mut incoming, &events).await;
@@ -2273,23 +2219,8 @@ mod tests {
         let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         let (list, mut incoming) = listed_dongle();
-        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, info.clone())]));
-        let demand = MarkerDemand::default();
-        let stop = CancellationToken::new();
-        let context = SessionContext {
-            address,
-            generation: 1,
-            info,
-            backend: RadioBackend::Dongle(list, "test".into()),
-            nearby: watch::channel(HashMap::new()).1,
-            info_watch,
-            demand: demand.subscribe(),
-            updates: mpsc::channel(16).0,
-            event_tx: broadcast::channel(4).0,
-            device_list: DeviceList::default(),
-            stop: stop.clone(),
-            shutdown: CancellationToken::new(),
-        };
+        let (context, _info_sender, _demand) = dongle_session(info, list);
+        let stop = context.stop.clone();
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
         let advertise = || {
@@ -2364,21 +2295,7 @@ mod tests {
     fn assigned_device() -> Device {
         Device {
             uuid: [1, 2, 3, 4, 5, 6],
-            transport: Transport::Usb,
-            control: false,
-            dfu: DfuMode::None,
-            auto_transport: false,
-            firmware_identity: FirmwareVersion::default(),
-            firmware_version: [0; 3],
-            events_transport: EventsTransport::Wired,
-            events_connected: false,
-            product_id: 0,
-            name: Device::name_bytes(""),
-            netcore_known: false,
-            netcore_version: FirmwareVersion::default(),
-            bootloader_version: FirmwareVersion::default(),
-            gate: DeviceGate::None,
-            availability: odyssey_hub_common::device::DeviceAvailability::default(),
+            ..device(0)
         }
     }
 

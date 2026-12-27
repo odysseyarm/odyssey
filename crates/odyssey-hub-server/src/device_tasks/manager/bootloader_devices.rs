@@ -191,28 +191,14 @@ fn has_dfu_runtime(dev_info: &nusb::DeviceInfo) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::DeviceAvailability;
-
     use super::*;
+    use crate::device_list::tests::device;
 
     fn listed(uuid: DeviceAddress) -> Device {
         Device {
             uuid,
-            transport: Transport::Usb,
-            control: false,
-            dfu: DfuMode::Application,
-            auto_transport: false,
-            firmware_identity: FirmwareVersion::default(),
-            firmware_version: [0, 1, 0],
-            events_transport: EventsTransport::Wired,
-            events_connected: false,
-            product_id: 0x5211,
-            name: Device::name_bytes(""),
-            netcore_known: false,
-            netcore_version: FirmwareVersion::default(),
-            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::UpdateRequired,
-            availability: DeviceAvailability::default(),
+            ..device(0)
         }
     }
 

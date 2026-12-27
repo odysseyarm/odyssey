@@ -830,6 +830,22 @@ mod tests {
         assert!(!device.trial);
     }
 
+    /// A release with `app` for slot B, going to a unit that runs a bootloader new enough for it.
+    fn images<'a>((bytes, manifest): (&'a [u8], &'a FileEntry)) -> Images<'a> {
+        static BOOTLOADER: semver::Version = semver::Version::new(1, 0, 0);
+        Images {
+            application: None,
+            app_a: None,
+            app_b: Some(VerifiedImage { bytes, manifest }),
+            netcore: None,
+            app_version: version(),
+            running_netcore: netcore_of("0.0.3"),
+            known_bootloader_floor: &BOOTLOADER,
+            bootloader: None,
+            running_app: FirmwareVersion::default(),
+        }
+    }
+
     impl OtaTransport for Device {
         async fn exchange(&mut self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN], String> {
             if self.reset && self.sensor_failed {
@@ -976,24 +992,16 @@ mod tests {
             &mut device,
             &entry(),
             Images {
-                application: None,
                 app_a: Some(VerifiedImage {
                     bytes: app_a,
                     manifest: &app_a_file,
-                }),
-                app_b: Some(VerifiedImage {
-                    bytes: app_b,
-                    manifest: &app_b_file,
                 }),
                 netcore: Some(VerifiedImage {
                     bytes: netcore,
                     manifest: &netcore_file,
                 }),
-                app_version: version(),
-                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
+                ..images((app_b, &app_b_file))
             },
         )
         .await
@@ -1016,18 +1024,8 @@ mod tests {
             &mut device,
             &entry(),
             Images {
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app,
-                    manifest: &app_file,
-                }),
-                netcore: None,
-                app_version: version(),
-                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
+                ..images((app, &app_file))
             },
         )
         .await;
@@ -1096,26 +1094,7 @@ mod tests {
         app: (&[u8], &FileEntry),
         netcore: Option<(&[u8], &FileEntry)>,
     ) -> Result<(), OtaError> {
-        let running_netcore = device.current_netcore;
-        send(
-            device,
-            &entry(),
-            Images {
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app.0,
-                    manifest: app.1,
-                }),
-                netcore: netcore.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
-                app_version: version(),
-                running_netcore,
-                known_bootloader_floor: &semver::Version::new(1, 0, 0),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
-            },
-        )
-        .await
+        update_with(device, &entry(), app, netcore).await
     }
 
     async fn update_with(
@@ -1129,18 +1108,9 @@ mod tests {
             device,
             target,
             Images {
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app.0,
-                    manifest: app.1,
-                }),
                 netcore: netcore.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
-                app_version: version(),
                 running_netcore,
-                known_bootloader_floor: &semver::Version::new(1, 0, 0),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
+                ..images(app)
             },
         )
         .await
@@ -1192,18 +1162,8 @@ mod tests {
             &mut device,
             &target,
             Images {
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app,
-                    manifest: &app_file,
-                }),
-                netcore: None,
-                app_version: version(),
-                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 6),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
+                ..images((app, &app_file))
             },
         )
         .await
@@ -1336,18 +1296,11 @@ mod tests {
             device,
             &bootloader_release(),
             Images {
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app.0,
-                    manifest: app.1,
-                }),
-                netcore: None,
-                app_version: version(),
                 running_netcore,
                 known_bootloader_floor: &semver::Version::new(0, 0, 5),
                 bootloader: bootloader.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
                 running_app: old_version(),
+                ..images(app)
             },
         )
         .await
@@ -1461,21 +1414,13 @@ mod tests {
             device,
             &entry(),
             Images {
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app.0,
-                    manifest: app.1,
-                }),
                 netcore: Some(VerifiedImage {
                     bytes: netcore.0,
                     manifest: netcore.1,
                 }),
-                app_version: version(),
                 running_netcore,
-                known_bootloader_floor: &semver::Version::new(1, 0, 0),
-                bootloader: None,
                 running_app: version(),
+                ..images(app)
             },
         )
         .await

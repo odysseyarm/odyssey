@@ -334,12 +334,12 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_just_no_policy_and_an_unreadable_one_fails_closed() {
-        let dir = std::env::temp_dir().join(format!("odyssey-policy-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
         assert_eq!(source_from_file(&dir.join("nope.json")), None);
 
         // A directory where the file should be cannot be read as one.
-        let unreadable = source_from_file(&dir).unwrap();
+        let unreadable = source_from_file(dir).unwrap();
         assert!(unreadable.offline);
         assert!(unreadable.issue.is_some());
 
