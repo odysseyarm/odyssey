@@ -42,13 +42,34 @@ struct Shown {
     night: bool,
 }
 
-/// Hits on the paper since the holes were cleared, from its center.
+/// A player's hits on one of the papers, from its center.
+struct Shots {
+    paper: Entity,
+    hits: Vec<Vec2>,
+}
+
+/// Hits on paper since the holes were cleared. The paper that each player hit last comes last.
 #[derive(Resource, Default)]
-pub(crate) struct Hits(HashMap<Shooter, Vec<Vec2>>);
+pub(crate) struct Hits(HashMap<Shooter, Vec<Shots>>);
 
 impl Hits {
+    fn add(&mut self, shooter: Shooter, paper: Entity, at: Vec2) {
+        let papers = self.0.entry(shooter).or_default();
+        let known = papers.iter().position(|shots| shots.paper == paper);
+        let mut shots = known.map_or_else(
+            || Shots {
+                paper,
+                hits: Vec::new(),
+            },
+            |known| papers.remove(known),
+        );
+        shots.hits.push(at);
+        papers.push(shots);
+    }
+
+    /// The hits on the paper that the player hit last. A group is only one on a single paper.
     pub(crate) fn text(&self, shooter: Shooter) -> String {
-        let Some(hits) = self.0.get(&shooter) else {
+        let Some(Shots { hits, .. }) = self.0.get(&shooter).and_then(|papers| papers.last()) else {
             return String::new();
         };
         let count = hits.len();
@@ -492,7 +513,7 @@ fn shoot(
         };
         if sheet {
             let at = base.affine().inverse().transform_point3(hit.point);
-            hits.0.entry(shot.shooter).or_default().push(at.truncate());
+            hits.add(shot.shooter, parent.unwrap_or(entity), at.truncate());
             match mark(at.truncate()) {
                 Mark::X => say("X"),
                 Mark::Ring(points) => say(&points.to_string()),
@@ -556,6 +577,22 @@ mod tests {
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
     use super::*;
+
+    #[test]
+    fn a_group_is_the_hits_on_one_paper() {
+        let [near, far] = [1, 2].map(|id| Entity::from_raw_u32(id).unwrap());
+        let mut hits = Hits::default();
+        let inch = Vec2::X * 0.0254;
+        for (paper, at, text) in [
+            (near, Vec2::ZERO, "1 hit"),
+            (near, inch, "2 hits, 1.0 in group"),
+            (far, inch * 9.0, "1 hit"),
+            (near, inch * 2.0, "3 hits, 2.0 in group"),
+        ] {
+            hits.add(Shooter::Mouse, paper, at);
+            assert_eq!(hits.text(Shooter::Mouse), text);
+        }
+    }
 
     #[test]
     fn a_shot_reaches_the_paper_from_wherever_the_player_stands() {
