@@ -1,4 +1,4 @@
-//! The settings form of a PAG7661QN or PAG7665QN sensor: frame rate, exposure, gain,
+//! The settings form of a PAG7665QN sensor: frame rate, exposure, gain,
 //! thresholds and, on the PAG7665QN, circle detection.
 
 use std::time::Duration;
@@ -9,7 +9,7 @@ use odyssey_protocol::Port;
 use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::pag7665::{CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER};
 use odyssey_protocol::v1::{Request, Response};
-use odyssey_usb::device::{ProductId, VmDevice};
+use odyssey_usb::device::VmDevice;
 
 use super::{
     FIELD_WIDTH, experimental_form_row, form_grid, form_row, register_value, retry_checked,
@@ -29,7 +29,6 @@ const CIRCLE_FIXED_POINT_SCALE: f32 = 32.0;
 #[derive(Clone, Default)]
 pub(super) struct PagSensorSettingsForm {
     cid: String,
-    pag7665: bool,
     auto_exposure: Option<bool>,
     fps: i32,
     exposure_us: i32,
@@ -96,7 +95,7 @@ impl PagSensorSettingsForm {
             form_row(ui, "Area threshold max", |ui| {
                 ui.add(egui::DragValue::new(&mut self.area_threshold_max).range(LARGEST_AREAS));
             });
-            if self.pag7665 && self.circle_error.is_none() {
+            if self.circle_error.is_none() {
                 circle_row(ui, "Circle R min", &mut self.circle_r_min);
                 circle_row(ui, "Circle R max", &mut self.circle_r_max);
                 circle_row(ui, "Circle K min", &mut self.circle_k_min);
@@ -122,18 +121,13 @@ impl PagSensorSettingsForm {
         action
     }
 
-    pub(super) async fn load_from_device(device: &VmDevice, product_id: u16) -> Result<Self> {
+    pub(super) async fn load_from_device(device: &VmDevice) -> Result<Self> {
         let timeout = Duration::from_millis(2000);
 
-        // Use the product already read with general settings. A failed second
-        // property read must never silently select a different register map.
-        let is_pag7665 = ProductId::from_u16(product_id) == Some(ProductId::AtsPro);
-
-        let auto_exposure = if is_pag7665
-            && device.supported_endpoints().await?.is_some_and(|keys| {
-                keys.contains(&Request::GetAutoExposure.key())
-                    && keys.contains(&Request::SetAutoExposure(false).key())
-            }) {
+        let auto_exposure = if device.supported_endpoints().await?.is_some_and(|keys| {
+            keys.contains(&Request::GetAutoExposure.key())
+                && keys.contains(&Request::SetAutoExposure(false).key())
+        }) {
             let Response::AutoExposure(enabled) = device.request(Request::GetAutoExposure).await?
             else {
                 return Err(eros::error!(
@@ -148,75 +142,44 @@ impl PagSensorSettingsForm {
         let cid = retry_checked(|| device.pag_chip_id(Port::Nf), timeout, 3).await?;
         let fps = retry_checked(|| device.pag_fps(Port::Nf), timeout, 3).await?;
 
-        // The PAG7665QN keeps these registers at different addresses from the PAG7661QN.
-        let (expo, area_threshold_min, area_threshold_max, light_threshold, gain) = if is_pag7665 {
+        let (expo, gain) = if auto_exposure.is_some() {
             let configured = |address| device.read_register(Port::Wf, CONFIGURED_BANK, address);
-            let (expo, gain) = if auto_exposure.is_some() {
-                (
-                    retry_checked(|| configured(EXPOSURE_REGISTER), timeout, 3).await?,
-                    retry_checked(|| configured(GAIN_REGISTER), timeout, 3).await?,
-                )
-            } else {
-                (
-                    retry_checked(|| device.pag7665_exposure(Port::Nf), timeout, 3).await?,
-                    retry_checked(|| device.pag7665_gain(Port::Nf), timeout, 3).await?,
-                )
-            };
-            let area_threshold_min =
-                retry_checked(|| device.pag7665_area_lower(Port::Nf), timeout, 3).await?;
-            let area_threshold_max =
-                retry_checked(|| device.pag7665_area_upper(Port::Nf), timeout, 3).await?;
-            let light_threshold =
-                retry_checked(|| device.pag7665_light_threshold(Port::Nf), timeout, 3).await?;
             (
-                expo,
-                area_threshold_min,
-                area_threshold_max,
-                light_threshold,
-                gain,
+                retry_checked(|| configured(EXPOSURE_REGISTER), timeout, 3).await?,
+                retry_checked(|| configured(GAIN_REGISTER), timeout, 3).await?,
             )
         } else {
-            let expo = retry_checked(|| device.pag_exposure(Port::Nf), timeout, 3).await?;
-            let area_threshold_min =
-                retry_checked(|| device.pag_area_lower(Port::Nf), timeout, 3).await?;
-            let area_threshold_max =
-                retry_checked(|| device.pag_area_upper(Port::Nf), timeout, 3).await?;
-            let light_threshold =
-                retry_checked(|| device.pag_light_threshold(Port::Nf), timeout, 3).await?;
-            let gain = retry_checked(|| device.pag_gain(Port::Nf), timeout, 3).await?;
             (
-                expo,
-                area_threshold_min,
-                area_threshold_max,
-                light_threshold,
-                gain,
+                retry_checked(|| device.pag7665_exposure(Port::Nf), timeout, 3).await?,
+                retry_checked(|| device.pag7665_gain(Port::Nf), timeout, 3).await?,
             )
         };
+        let area_threshold_min =
+            retry_checked(|| device.pag7665_area_lower(Port::Nf), timeout, 3).await?;
+        let area_threshold_max =
+            retry_checked(|| device.pag7665_area_upper(Port::Nf), timeout, 3).await?;
+        let light_threshold =
+            retry_checked(|| device.pag7665_light_threshold(Port::Nf), timeout, 3).await?;
 
-        let (circles, circle_error) = if is_pag7665 {
-            let result: Result<_> = async {
-                Ok((
-                    retry_checked(|| device.pag_circle_r_min(Port::Nf), timeout, 3).await?,
-                    retry_checked(|| device.pag_circle_r_max(Port::Nf), timeout, 3).await?,
-                    retry_checked(|| device.pag_circle_k_min(Port::Nf), timeout, 3).await?,
-                    retry_checked(|| device.pag_circle_k_max(Port::Nf), timeout, 3).await?,
-                ))
+        let circles: Result<_> = async {
+            Ok((
+                retry_checked(|| device.pag_circle_r_min(Port::Nf), timeout, 3).await?,
+                retry_checked(|| device.pag_circle_r_max(Port::Nf), timeout, 3).await?,
+                retry_checked(|| device.pag_circle_k_min(Port::Nf), timeout, 3).await?,
+                retry_checked(|| device.pag_circle_k_max(Port::Nf), timeout, 3).await?,
+            ))
+        }
+        .await;
+        let (circles, circle_error) = match circles {
+            Ok(values) => (values, None),
+            Err(error) => {
+                tracing::warn!("Could not read optional circle settings: {error:#?}");
+                ((0, 0, 0, 0), Some(format!("{error:#?}")))
             }
-            .await;
-            match result {
-                Ok(values) => (values, None),
-                Err(error) => {
-                    tracing::warn!("Could not read optional circle settings: {error:#?}");
-                    ((0, 0, 0, 0), Some(format!("{error:#?}")))
-                }
-            }
-        } else {
-            ((0, 0, 0, 0), None)
         };
 
         Ok(Self {
             cid: format!("0x{cid:04x}"),
-            pag7665: is_pag7665,
             auto_exposure,
             fps: i32::from(fps),
             exposure_us: exposure_us(expo),
@@ -252,7 +215,7 @@ impl PagSensorSettingsForm {
         if self.area_threshold_min > self.area_threshold_max {
             errors.push("area threshold min: must not exceed area threshold max".into());
         }
-        if self.pag7665 && self.circle_error.is_none() {
+        if self.circle_error.is_none() {
             for (name, min, max) in [
                 ("circle R", self.circle_r_min, self.circle_r_max),
                 ("circle K", self.circle_k_min, self.circle_k_max),
@@ -278,8 +241,6 @@ impl PagSensorSettingsForm {
 
     /// Writes the form to the sensor's registers. Run `validate()` first.
     pub(super) async fn apply(&self, device: &VmDevice) -> Result<()> {
-        let is_pag7665 = self.pag7665;
-
         let fps = register_value(self.fps, "fps")?;
 
         let gain = register_value(self.gain, "gain")?;
@@ -292,26 +253,14 @@ impl PagSensorSettingsForm {
 
         let circles = self.circle_registers()?;
 
-        // The PAG7665QN keeps these registers at different addresses from the PAG7661QN.
-        if is_pag7665 {
-            tokio::try_join!(
-                device.set_pag_fps(Port::Nf, fps),
-                device.set_pag7665_gain(Port::Nf, gain),
-                device.set_pag7665_exposure(Port::Nf, exposure),
-                device.set_pag7665_area_lower(Port::Nf, area_threshold_min),
-                device.set_pag7665_area_upper(Port::Nf, area_threshold_max),
-                device.set_pag7665_light_threshold(Port::Nf, light_threshold),
-            )?;
-        } else {
-            tokio::try_join!(
-                device.set_pag_fps(Port::Nf, fps),
-                device.set_pag_gain(Port::Nf, gain),
-                device.set_pag_exposure(Port::Nf, exposure),
-                device.set_pag_area_lower(Port::Nf, area_threshold_min),
-                device.set_pag_area_upper(Port::Nf, area_threshold_max),
-                device.set_pag_light_threshold(Port::Nf, light_threshold),
-            )?;
-        }
+        tokio::try_join!(
+            device.set_pag_fps(Port::Nf, fps),
+            device.set_pag7665_gain(Port::Nf, gain),
+            device.set_pag7665_exposure(Port::Nf, exposure),
+            device.set_pag7665_area_lower(Port::Nf, area_threshold_min),
+            device.set_pag7665_area_upper(Port::Nf, area_threshold_max),
+            device.set_pag7665_light_threshold(Port::Nf, light_threshold),
+        )?;
         if let Some([r_min, r_max, k_min, k_max]) = circles {
             tokio::try_join!(
                 device.set_pag_circle_r_min(Port::Nf, r_min),
@@ -339,7 +288,7 @@ impl PagSensorSettingsForm {
     }
 
     fn circle_registers(&self) -> Result<Option<[u8; 4]>> {
-        if !self.pag7665 || self.circle_error.is_some() {
+        if self.circle_error.is_some() {
             return Ok(None);
         }
         Ok(Some([
@@ -450,7 +399,6 @@ mod tests {
     #[test]
     fn threshold_ranges_must_be_ordered() {
         let form = PagSensorSettingsForm {
-            pag7665: true,
             area_threshold_min: 11,
             area_threshold_max: 10,
             circle_r_min: 27,
@@ -481,7 +429,6 @@ mod tests {
     #[test]
     fn unavailable_circle_settings_are_not_encoded_for_writing() {
         let mut form = PagSensorSettingsForm {
-            pag7665: true,
             circle_error: Some("Read timed out".into()),
             ..Default::default()
         };

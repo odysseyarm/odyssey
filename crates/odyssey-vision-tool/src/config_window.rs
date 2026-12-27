@@ -1824,7 +1824,7 @@ async fn load_sensor_settings(device: &VmDevice, product_id: u16) -> Result<Sens
         }
         Some(ProductId::AtsPro) => {
             tracing::debug!("Loading PAG settings...");
-            let pag = PagSensorSettingsForm::load_from_device(device, product_id)
+            let pag = PagSensorSettingsForm::load_from_device(device)
                 .await
                 .inspect_err(|e| {
                     tracing::error!("Failed to load PAG settings: {e:?}");

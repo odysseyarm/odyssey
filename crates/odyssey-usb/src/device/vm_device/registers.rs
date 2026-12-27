@@ -5,7 +5,7 @@
 
 use odyssey_protocol::Port;
 use odyssey_protocol::pag7665::{
-    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, EXPOSURE_REGISTER, GAIN_REGISTER,
+    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, EXPOSURE_REGISTER, FRAME_RATE_REGISTER, GAIN_REGISTER,
     LIGHT_THRESHOLD_REGISTER,
 };
 
@@ -71,22 +71,10 @@ impl VmDevice {
     write_register_spec!(set_bank1_sync_updated: u8 = 0x01; [0x01]);
     write_register_spec!(set_bank0_sync_updated: u8 = 0x00; [0x01]);
 
-    // PAG7661QN registers
+    // PAG7665QN registers
     read_register_spec!(pag_chip_id: u16 = 0x00; [0x00, 0x01]);
-    read_register_spec!(pag_fps: u16 = 0x00; [0x13]);
-    write_register_spec!(set_pag_fps: u8 = 0x00; [0x13]);
-    read_register_spec!(pag_exposure: u8 = 0x00; [0x66]);
-    write_register_spec!(set_pag_exposure: u8 = 0x00; [0x66]);
-    read_register_spec!(pag_gain: u8 = 0x00; [0x67]);
-    write_register_spec!(set_pag_gain: u8 = 0x00; [0x67]);
-    read_register_spec!(pag_area_lower: u16 = 0x00; [0x68, 0x69]);
-    write_register_spec!(set_pag_area_lower: u16 = 0x00; [0x68, 0x69]);
-    read_register_spec!(pag_area_upper: u16 = 0x00; [0x6A, 0x6B]);
-    write_register_spec!(set_pag_area_upper: u16 = 0x00; [0x6A, 0x6B]);
-    read_register_spec!(pag_light_threshold: u8 = 0x00; [0x6C]);
-    write_register_spec!(set_pag_light_threshold: u8 = 0x00; [0x6C]);
-
-    // PAG7665QN registers (different addresses from PAG7661QN)
+    read_register_spec!(pag_fps: u16 = 0x00; [FRAME_RATE_REGISTER]);
+    write_register_spec!(set_pag_fps: u8 = 0x00; [FRAME_RATE_REGISTER]);
     read_register_spec!(pag7665_exposure: u8 = 0x00; [EXPOSURE_REGISTER]);
     write_register_spec!(set_pag7665_exposure: u8 = 0x00; [EXPOSURE_REGISTER]);
     read_register_spec!(pag7665_gain: u8 = 0x00; [GAIN_REGISTER]);
