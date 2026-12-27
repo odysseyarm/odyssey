@@ -4,7 +4,7 @@
 use gpui::{Div, Entity, ParentElement as _, Styled as _, div};
 
 use super::ui::act;
-use super::wizard::Wizard;
+use super::wizard::{AttemptFile, Wizard};
 use crate::components::ui::{ButtonKind, button};
 use crate::theme::Palette;
 
@@ -14,25 +14,25 @@ fn megabytes(bytes: u64) -> String {
 }
 
 pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard) -> Div {
-    let saving = state.attempt_saving;
+    let saving = matches!(state.attempt_file, AttemptFile::Saving);
     let label = if saving {
         "Saving\u{2026}"
     } else {
         "Save details for support\u{2026}"
     };
-    let status = match &state.attempt_status {
-        Some(Ok(saved)) => Some(div().text_sm().text_color(p.fg).child(format!(
+    let status = match &state.attempt_file {
+        AttemptFile::Done(Ok(saved)) => Some(div().text_sm().text_color(p.fg).child(format!(
             "Saved to {} ({}).",
             saved.path.display(),
             megabytes(saved.bytes)
         ))),
-        Some(Err(error)) => Some(
+        AttemptFile::Done(Err(error)) => Some(
             div()
                 .text_sm()
                 .text_color(p.danger_ink)
                 .child(format!("Couldn't save the file. Select Save details for support and choose another folder. ({error})")),
         ),
-        None => None,
+        AttemptFile::NotSaved | AttemptFile::Saving => None,
     };
     div()
         .flex()

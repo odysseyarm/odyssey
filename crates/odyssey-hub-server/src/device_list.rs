@@ -130,13 +130,13 @@ impl DeviceList {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use odyssey_hub_common::device::{DeviceGate, EventsTransport};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;
 
-    fn device(uuid_tail: u8) -> Device {
+    pub(crate) fn device(uuid_tail: u8) -> Device {
         Device {
             uuid: [0, 0, 0, 0, 0, uuid_tail],
             transport: Transport::Usb,

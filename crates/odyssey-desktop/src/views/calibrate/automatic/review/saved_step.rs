@@ -18,7 +18,10 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
     cx: &App,
 ) -> Div {
     let state = wizard.read(cx);
-    let Some(saved) = state.saved_to.clone() else {
+    let Some(review) = &state.review else {
+        return div();
+    };
+    let Some(saved) = &review.saved_to else {
         return div();
     };
     let undo = saved.replaced.is_some().then(|| {
@@ -39,7 +42,7 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
             )
             .into_any_element()
     });
-    let undo_error = state.save_error.as_deref().map(|error| {
+    let undo_error = review.save_error.as_deref().map(|error| {
         alert(
             AlertKind::Danger,
             p,
@@ -137,7 +140,7 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
                 "saved-details",
                 p,
                 "Details",
-                vec![fact(p, "Saved to", saved.path)],
+                vec![fact(p, "Saved to", saved.path.clone())],
                 details_open,
                 cx,
             )

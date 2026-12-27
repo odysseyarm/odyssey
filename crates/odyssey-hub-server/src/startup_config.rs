@@ -3,14 +3,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use nalgebra::Isometry3;
+use nalgebra::{Isometry3, Translation3};
 use odyssey_hub_common::accessory::AccessoryInfoMap;
 use odyssey_hub_common::config::{
     ConfigCorruptionEvent, ConfigFileType, ConfigLoadResult, accessory_map_async,
     device_offsets_async, device_shot_delays_async, screen_calibrations_async, screens_dir,
-    ui_state_async,
+    sight_offsets_async, ui_state_async,
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::calibrated_screens;
@@ -25,7 +25,8 @@ pub(crate) struct StartupConfig {
     pub screen_calibrations: Arc<ArcSwap<Calibrations>>,
     pub screen_groups: ScreenGroupStore,
     pub device_offsets: Arc<Mutex<HashMap<[u8; 6], Isometry3<f32>>>>,
-    pub device_shot_delays: Arc<RwLock<HashMap<[u8; 6], u16>>>,
+    pub sight_offsets: Arc<Mutex<HashMap<[u8; 6], Translation3<f32>>>>,
+    pub device_shot_delays: HashMap<[u8; 6], u16>,
     pub accessory_info: AccessoryInfoMap,
     pub corruptions: Vec<ConfigCorruptionEvent>,
 }
@@ -84,6 +85,12 @@ impl StartupConfig {
             "Device offsets",
             &mut corruptions,
         );
+        let sight_offsets = take_value(
+            sight_offsets_async().await,
+            ConfigFileType::DeviceOffsets,
+            "Sight offsets",
+            &mut corruptions,
+        );
         let device_shot_delays = take_value(
             device_shot_delays_async().await,
             ConfigFileType::DeviceShotDelays,
@@ -101,7 +108,8 @@ impl StartupConfig {
             screen_calibrations,
             screen_groups,
             device_offsets: Arc::new(Mutex::new(device_offsets)),
-            device_shot_delays: Arc::new(RwLock::new(device_shot_delays)),
+            sight_offsets: Arc::new(Mutex::new(sight_offsets)),
+            device_shot_delays,
             accessory_info,
             corruptions,
         }
@@ -131,6 +139,5 @@ fn corruption_event(
         file_type,
         file_path: path.display().to_string(),
         error_message,
-        using_default: true,
     }
 }

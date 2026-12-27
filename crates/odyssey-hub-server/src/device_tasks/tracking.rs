@@ -16,9 +16,10 @@
 //! `MarkersReport::UNITS_PER_PX` (1/64 px, lite1) and `CombinedMarkersReport::UNITS_PER_PX`
 //! (PAJ7025) provide. Hint positions are in report units as received, not converted.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ahrs::Ahrs as _;
 use arrayvec::ArrayVec;
@@ -26,29 +27,30 @@ use nalgebra::{
     Isometry3, Matrix2, Matrix3, Matrix3x1, Point2, Point3, Rotation3, Translation3,
     UnitQuaternion, UnitVector3, Vector2, Vector3,
 };
-use odyssey_autocalib::session::{Correction, MovedMarker, save_correction};
+use odyssey_autocalib::session::{Correction, MovedMarker, load_calibration, save_correction};
 use odyssey_common::{MarkerPower, ros_opencv_intrinsics_type_convert};
 use odyssey_cv::dynamic_calibration::{CalibrationEstimator, Intrinsics, MARKERS, Refinement};
 use odyssey_cv::foveated::{
     FoveatedAimpointState, GapNoise, Marker, MarkerMatching,
     identify_markers_from_screen_calibration,
 };
+use odyssey_cv::timeline::{Sample, Timeline};
 use odyssey_cv::{helpers as ats_helpers, to_normalized_image_coordinates, undistort_points};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{
     BatteryEvent, DeviceEventKind, ImpactEvent, ImuEvent, Pose, TrackingEvent,
 };
+use odyssey_protocol::MarkersReport;
 use odyssey_protocol::legacy::CombinedMarkersReport;
-use odyssey_protocol::{ImuReport, MarkersReport};
 use odyssey_usb::device::GeneralSettings;
 use opencv_ros_camera::RosOpenCvIntrinsics;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tracing::{info, trace};
 
-use super::context::{DeviceTaskContext, ScreenCalibrationList};
+use super::context::{Calibrations, DeviceTaskContext};
 use super::marker_hint_sender::MarkerHintSender;
 use super::messages::DeviceTaskMessage;
-use super::sensor_streams::DeviceStreamEvent;
+use super::sensor_streams::{DeviceStreamEvent, Motion};
 
 mod unmatched;
 use unmatched::UnmatchedFrames;
@@ -65,19 +67,20 @@ const IMU_GAP_NOISE: GapNoise = GapNoise {
     angular_acceleration_psd: 100.0,
 };
 
-/// What an aim subscriber sees of one marker report.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct AimView {
-    /// The six undistorted marker rays divided by z, when the report holds exactly six spots.
-    pub(crate) rays: Option<[Point2<f32>; MARKERS]>,
-    /// The reported spots, in 0..1 of the image width and height with the origin at the top left.
-    pub(crate) visible: ArrayVec<Point2<f32>, { Self::MAX_VISIBLE }>,
-}
+/// The most time that one motion message can cover: 12 samples of an ATS VM.
+const MAX_MOTION_US: u32 = 15_000;
 
-impl AimView {
-    /// The sensor reports at most this many spots in one frame.
-    pub(crate) const MAX_VISIBLE: usize = 16;
-}
+/// Without motion for this long, the attitude is too uncertain to coast on.
+const MAX_COAST_US: u32 = 100_000;
+
+/// How long ago the pose of a zero can be: the longest shot delay, and the way to an app and back.
+const MAX_ZERO_AGE_US: u32 = 1_500_000;
+
+const STANDARD_GRAVITY: f32 = 9.806_65;
+
+/// How far from [`STANDARD_GRAVITY`] the accelerometer can be while it shows the tilt. More than
+/// this is a jolt or a swing.
+const STEADY_ACCEL: f32 = 0.05 * STANDARD_GRAVITY;
 
 /// Optics of one unit: both cameras and the transform between them.
 #[derive(Debug)]
@@ -88,8 +91,7 @@ pub(super) struct CameraModels {
 }
 
 impl CameraModels {
-    /// Placeholder optics for a unit whose config could not be read (e.g. it starts in
-    /// BLE mode). Replaced by [`Self::from_settings`] once an events device attaches.
+    /// Placeholder optics for a unit whose config could not be read yet. No aim comes from them.
     fn placeholder() -> Self {
         Self {
             near_field: RosOpenCvIntrinsics::from_params(1.0, 0.0, 1.0, 0.0, 0.0),
@@ -107,19 +109,75 @@ impl CameraModels {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Camera {
+    Pag7665qn,
+    /// Two of them, on legacy units.
+    Paj7025,
+}
+
+impl Camera {
+    fn units_per_px(self) -> f64 {
+        match self {
+            Self::Pag7665qn => MarkersReport::UNITS_PER_PX,
+            Self::Paj7025 => CombinedMarkersReport::UNITS_PER_PX,
+        }
+    }
+}
+
+/// What the cameras saw at one time.
+#[derive(Debug)]
+struct Frame {
+    /// The middle of the exposure on the motion sensor's clock, in microseconds.
+    timestamp: u32,
+    camera: Camera,
+    near_points: Vec<Point2<f32>>,
+    wide_points: Vec<Point2<f32>>,
+}
+
+impl From<&MarkersReport> for Frame {
+    fn from(report: &MarkersReport) -> Self {
+        Self {
+            timestamp: report.timestamp,
+            camera: Camera::Pag7665qn,
+            near_points: detected_points(&report.points),
+            wide_points: Vec::new(),
+        }
+    }
+}
+
+impl From<&CombinedMarkersReport> for Frame {
+    fn from(report: &CombinedMarkersReport) -> Self {
+        Self {
+            timestamp: report.timestamp,
+            camera: Camera::Paj7025,
+            near_points: detected_points(&report.nf_points),
+            wide_points: detected_points(&report.wf_points),
+        }
+    }
+}
+
 /// Turns one unit's sensor reports into tracking events. Owned by the unit's handler task,
 /// so the filter state lives exactly as long as the connection does.
 pub(super) struct DeviceTracker {
-    pub(super) foveated: FoveatedAimpointState,
+    pub(super) timeline: Timeline,
+    /// Frames from after the latest motion report.
+    waiting: VecDeque<Frame>,
     prev_imu_timestamp: Option<u32>,
+    /// The longest time that a motion message has covered. Messages that come with a frame are
+    /// shorter than the ones between frames.
+    motion_interval_us: u32,
     previous_gyro: Vector3<f32>,
+    /// The orientation's tilt is unknown until the accelerometer shows it.
+    tilt_lost: bool,
     /// The latest accelerometer sample, in m/s².
     accel: Vector3<f32>,
     madgwick: ahrs::Madgwick<f32>,
     orientation: Rotation3<f32>,
+    /// As configured. [`Self::near_field`] is the near-field camera in use.
     cameras: CameraModels,
-    /// The near-field camera as configured, restored when the refinement is discarded.
-    configured_near_field: RosOpenCvIntrinsics<f32>,
+    /// Whether `cameras` are the unit's own.
+    has_cameras: bool,
     refinement: NearFieldRefinement,
     hints: MarkerHintSender,
     /// Expected brightness of the markers the filter tracks (`MarkerHint::brightness`), from the
@@ -127,9 +185,8 @@ pub(super) struct DeviceTracker {
     marker_brightness: u32,
     screen_scope: ScreenScope,
     corrected_screen: Option<u8>,
-    aim_frames: watch::Sender<AimView>,
-    /// The latest matched near-field frame, kept so a zero can record what the camera saw.
-    last_frame: Option<SeenFrame>,
+    /// The frames that gave a pose, for a zero that is taken from one of them. The newest is last.
+    seen_frames: VecDeque<SeenFrame>,
     zero_anchor: Option<ZeroAnchor>,
     /// Zero rotation recomputed after a refinement, written to the offsets on the next raycast.
     pending_zero: Option<UnitQuaternion<f32>>,
@@ -146,7 +203,7 @@ pub(super) enum ScreenScope {
 }
 
 impl ScreenScope {
-    fn screens(self, screens: &ScreenCalibrationList) -> ScreenSet {
+    fn screens(self, screens: &Calibrations) -> ScreenSet {
         match self {
             Self::Automatic => [MarkerPower::Low, MarkerPower::High]
                 .into_iter()
@@ -190,12 +247,11 @@ impl FromIterator<u8> for ScreenSet {
     }
 }
 
-#[cfg(all(test, feature = "sim"))]
-mod manual_tests;
-
 /// One near-field frame as reported, with the filter's match and the gravity direction.
 #[derive(Debug, Clone)]
 struct SeenFrame {
+    timestamp: u32,
+    screen_id: u8,
     near_points: Vec<Point2<f32>>,
     matched: [Option<usize>; MARKERS],
     gravity: UnitVector3<f32>,
@@ -226,6 +282,13 @@ pub(super) struct ZeroBasis {
     pending: Option<UnitQuaternion<f32>>,
 }
 
+/// A zero that was replaced, with what the tracker knew about how it was taken.
+#[derive(Debug)]
+pub(super) struct ReplacedZero {
+    pub(super) offset: Option<Isometry3<f32>>,
+    pub(super) basis: ZeroBasis,
+}
+
 #[cfg(all(test, feature = "sim"))]
 impl ZeroBasis {
     pub(super) const fn moved_to(rotation: UnitQuaternion<f32>) -> Self {
@@ -246,10 +309,9 @@ impl ZeroBasis {
 #[derive(Debug, Default)]
 struct NearFieldRefinement {
     /// The server's list this state was built against, compared by pointer.
-    source: Option<Arc<ScreenCalibrationList>>,
-    scoped: Option<Arc<ScreenCalibrationList>>,
-    /// `source` with the accepted marker positions. `None` until an estimate is accepted.
-    calibrations: Option<Arc<ScreenCalibrationList>>,
+    source: Option<Arc<Calibrations>>,
+    scoped: Option<Arc<Calibrations>>,
+    accepted: Option<AcceptedRefinement>,
     /// Collects frames until it can solve. Dropped after each accepted refinement and replaced
     /// when the tracked screen changes.
     estimator: Option<Box<ScreenEstimator>>,
@@ -258,6 +320,14 @@ struct NearFieldRefinement {
     sightings: [Option<Sighting>; MARKERS],
     /// A confirmed correction for the async caller to write.
     pending_save: Option<(odyssey_common::ScreenCalibration<f32>, Correction)>,
+}
+
+/// What the latest accepted estimate put in place of the unit's configuration.
+#[derive(Debug)]
+struct AcceptedRefinement {
+    near_field: RosOpenCvIntrinsics<f32>,
+    /// [`NearFieldRefinement::source`] with the accepted marker positions.
+    calibrations: Arc<Calibrations>,
 }
 
 /// One accepted solve's finding about a marker: its shift from the stored pattern, the
@@ -324,21 +394,23 @@ impl DeviceTracker {
     pub(super) fn new(settings: Option<&GeneralSettings>) -> Self {
         let cameras = settings.map_or_else(CameraModels::placeholder, CameraModels::from_settings);
         Self {
-            foveated: FoveatedAimpointState::new(),
+            timeline: Timeline::new(FoveatedAimpointState::new(), 0),
+            waiting: VecDeque::new(),
             prev_imu_timestamp: None,
+            motion_interval_us: 0,
             previous_gyro: Vector3::zeros(),
+            tilt_lost: true,
             accel: Vector3::zeros(),
             madgwick: ahrs::Madgwick::<f32>::new(MADGWICK_INITIAL_SAMPLE_PERIOD_S, MADGWICK_BETA),
             orientation: Rotation3::identity(),
-            configured_near_field: cameras.near_field.clone(),
+            has_cameras: settings.is_some(),
             cameras,
             refinement: NearFieldRefinement::default(),
             hints: MarkerHintSender::default(),
             marker_brightness: 0,
             screen_scope: ScreenScope::Automatic,
             corrected_screen: None,
-            aim_frames: watch::Sender::new(AimView::default()),
-            last_frame: None,
+            seen_frames: VecDeque::new(),
             zero_anchor: None,
             pending_zero: None,
             unmatched: UnmatchedFrames::default(),
@@ -350,29 +422,47 @@ impl DeviceTracker {
         self.hints.set_sink(sink);
     }
 
-    /// Remembers the frame behind a zero just taken at `target` with `translation`.
-    pub(super) fn record_zero(&mut self, translation: Translation3<f32>, target: Point2<f32>) {
+    /// Remembers the frame behind a zero just taken at `target` with `translation`, from the pose
+    /// in `event` or else from the current one.
+    pub(super) fn record_zero(
+        &mut self,
+        translation: Translation3<f32>,
+        target: Point2<f32>,
+        event: Option<&TrackingEvent>,
+    ) {
         self.pending_zero = None;
-        self.zero_anchor = self.anchor_zero(translation, target);
+        self.zero_anchor = self.anchor_zero(translation, target, event);
     }
 
     fn anchor_zero(
         &self,
         translation: Translation3<f32>,
         target: Point2<f32>,
+        event: Option<&TrackingEvent>,
     ) -> Option<ZeroAnchor> {
-        let screen_id = self.foveated.screen_id;
-        let frame = self.last_frame.clone()?;
-        let camera = self.cameras.near_field.clone();
+        let (screen_id, pose, frame) = if let Some(event) = event {
+            // The tracker has moved since, for one from the recoil of the shot that zeroed it.
+            let frame = self.seen_frames.iter().rev().find(|frame| {
+                event.timestamp.wrapping_sub(frame.timestamp) <= MAX_COAST_US
+                    && u32::from(frame.screen_id) == event.screen_id
+            })?;
+            (frame.screen_id, tracker_pose(event), frame)
+        } else {
+            let filter = self.timeline.now();
+            let pose = Isometry3::from_parts(
+                filter.filter.position.coords.into(),
+                filter.filter.orientation,
+            );
+            (filter.screen_id, pose, self.seen_frames.back()?)
+        };
+        let frame = frame.clone();
+        let camera = self.near_field().clone();
         let screen = self.screen_in_use(screen_id)?.clone();
         Some(ZeroAnchor {
             screen_id,
             solved: frame.solve(&camera, &screen)?,
             frame,
-            pose: Isometry3::from_parts(
-                self.foveated.filter.position.coords.into(),
-                self.foveated.filter.orientation,
-            ),
+            pose,
             translation,
             target,
             camera,
@@ -395,58 +485,28 @@ impl DeviceTracker {
         self.move_zero_with_optics();
     }
 
+    /// Whether the unit's own camera models are known.
+    pub(super) fn has_cameras(&self) -> bool {
+        self.has_cameras
+    }
+
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
-        let _ = self.aim_frames.send(AimView::default());
-        self.configured_near_field = cameras.near_field.clone();
+        self.has_cameras = true;
         self.cameras = cameras;
         self.refinement = NearFieldRefinement::default();
     }
 
-    pub(super) fn subscribe_aims(&self) -> watch::Receiver<AimView> {
-        self.aim_frames.subscribe()
-    }
-
-    fn publish_aim(&self, points: &[Point2<f32>], near: &[Marker]) {
-        let camera = &self.configured_near_field;
-        let focal = camera.p.m11.min(camera.p.m22);
-        let rays = if points.len() == MARKERS && focal.is_finite() && focal > 1.0 {
-            let unrefined;
-            let rays = if self.cameras.near_field.k == camera.k {
-                near
-            } else {
-                unrefined = build_markers_from_points(points, camera, None);
-                &unrefined
-            };
-            (rays.len() == MARKERS
-                && rays
-                    .iter()
-                    .all(|r| r.position.iter().all(|v| v.is_finite())))
-            .then(|| std::array::from_fn(|i| rays[i].position))
-        } else {
-            None
-        };
-        // The sensor's image center is half the grid, so twice the principal point is its size.
-        let (width, height) = (2.0 * camera.p.m13, 2.0 * camera.p.m23);
-        let visible = if width > 1.0 && height > 1.0 {
-            points
-                .iter()
-                .take(AimView::MAX_VISIBLE)
-                .map(|p| Point2::new(p.x / width, p.y / height))
-                .collect()
-        } else {
-            ArrayVec::new()
-        };
-        let _ = self.aim_frames.send(AimView { rays, visible });
-    }
-
-    pub(super) fn reset_after_calibration(&mut self) {
-        self.take_zero();
-        self.reset_tracking();
+    /// The near-field camera in use: the refined one, or else the configured one.
+    fn near_field(&self) -> &RosOpenCvIntrinsics<f32> {
+        match &self.refinement.accepted {
+            Some(accepted) => &accepted.near_field,
+            None => &self.cameras.near_field,
+        }
     }
 
     fn reset_tracking(&mut self) {
-        self.last_frame = None;
-        self.foveated.reset();
+        self.seen_frames.clear();
+        self.timeline.reset();
         self.refinement = NearFieldRefinement::default();
     }
 
@@ -458,7 +518,6 @@ impl DeviceTracker {
         self.screen_scope = scope;
         self.corrected_screen = None;
         self.reset_tracking();
-        self.aim_frames.send_replace(AimView::default());
         self.marker_brightness = 0;
     }
 
@@ -466,32 +525,52 @@ impl DeviceTracker {
         self.corrected_screen
     }
 
-    pub(super) fn confirms_screen(&self, screen_id: u8, screens: &ScreenCalibrationList) -> bool {
+    pub(super) fn confirms_screen(&self, screen_id: u8, screens: &Calibrations) -> bool {
         let Some((calibration, frame)) =
-            ats_helpers::get_screen_calibration(screens, screen_id).zip(self.last_frame.as_ref())
+            ats_helpers::get_screen_calibration(screens, screen_id).zip(self.seen_frames.back())
         else {
             return false;
         };
-        let markers = build_markers_from_points(&frame.near_points, &self.cameras.near_field, None);
+        let markers = build_markers_from_points(&frame.near_points, self.near_field(), None);
         let points: ArrayVec<_, 16> = markers.iter().map(|marker| marker.position).collect();
         identify_markers_from_screen_calibration(&points, frame.gravity, calibration, 0.0).is_some()
     }
 
-    /// Processes one inbound sensor report and publishes the resulting events.
-    pub(super) async fn handle_event(
+    /// Processes the reports of one transfer and publishes the resulting events. Motion and a
+    /// frame right after it give one aim, as the frame corrects the one from the motion.
+    pub(super) async fn handle_reports(
+        &mut self,
+        device: &Device,
+        reports: Vec<DeviceStreamEvent>,
+        context: &DeviceTaskContext,
+    ) {
+        self.corrected_screen = None;
+        let mut aim_changed = false;
+        let mut reports = reports.into_iter().peekable();
+        while let Some(report) = reports.next() {
+            aim_changed |= self.handle_report(device, report, context);
+            if aim_changed && !reports.peek().is_some_and(DeviceStreamEvent::is_frame) {
+                let solution = self.raycast(device, context).await;
+                self.publish_solution(device, solution, context);
+                aim_changed = false;
+            }
+        }
+    }
+
+    /// Processes one report. Returns whether it changed the aim.
+    fn handle_report(
         &mut self,
         device: &Device,
         event: DeviceStreamEvent,
         context: &DeviceTaskContext,
-    ) {
-        self.corrected_screen = None;
+    ) -> bool {
         trace!(
             "handle_stream_event for device {:02x?}: {}",
             device.uuid,
             event.name()
         );
         match event {
-            DeviceStreamEvent::Imu(report) => self.on_imu(device, &report, context).await,
+            DeviceStreamEvent::Imu(report) => return self.on_imu(device, &report, context),
             DeviceStreamEvent::Impact(report) => {
                 context.emit_device_event(
                     device,
@@ -514,16 +593,17 @@ impl DeviceTracker {
                 );
             }
             DeviceStreamEvent::LegacyCombinedMarkers(report) => {
-                self.on_legacy_combined_markers(device, &report, context)
-                    .await;
+                return self.on_frame(device, (&report).into(), context);
             }
             DeviceStreamEvent::Markers(report) => {
-                self.on_markers(device, &report, context).await;
+                return self.on_frame(device, (&report).into(), context);
             }
         }
+        false
     }
 
-    fn predict_report(&mut self, report: &ImuReport) -> bool {
+    fn predict_report(&mut self, motion: &Motion) -> bool {
+        let report = &motion.mean;
         if report.duration_us >= 1 << 31
             || !report
                 .accel
@@ -534,33 +614,49 @@ impl DeviceTracker {
             return false;
         }
         self.accel = report.accel;
-        let gap_us = match self.prev_imu_timestamp {
-            Some(previous) => {
-                let elapsed = report.timestamp.wrapping_sub(previous);
-                elapsed
-                    .checked_sub(report.duration_us)
-                    .filter(|_| elapsed < 1 << 31)
-            }
-            None => Some(0),
+        self.motion_interval_us = self
+            .motion_interval_us
+            .max(report.duration_us.min(MAX_MOTION_US));
+        let start = report.timestamp.wrapping_sub(report.duration_us);
+        let gap_us = if let Some(previous) = self.prev_imu_timestamp {
+            let elapsed = report.timestamp.wrapping_sub(previous);
+            elapsed
+                .checked_sub(report.duration_us)
+                .filter(|_| elapsed < 1 << 31)
+        } else {
+            let filter = self.timeline.now().clone();
+            self.timeline = Timeline::new(filter, start);
+            // Until it is steady, any reading is better than none.
+            self.level();
+            Some(0)
         };
-        let coasted = gap_us.is_some_and(|gap_us| gap_us == 0 || self.coast(gap_us));
+        let coasted = gap_us.is_some_and(|gap_us| gap_us == 0 || self.coast(start, gap_us));
         if !coasted {
             // Unknown elapsed time: rejecting forever would stall on a clock jump.
             tracing::warn!(
                 timestamp = report.timestamp,
                 "IMU timeline discontinuity; restarting tracking"
             );
-            self.foveated.reset();
+            self.timeline = Timeline::new(FoveatedAimpointState::new(), report.timestamp);
+            self.waiting.clear();
             self.prev_imu_timestamp = Some(report.timestamp);
             self.previous_gyro = report.gyro;
+            self.tilt_lost = true;
             return true;
         }
+        if self.tilt_lost && (self.accel.norm() - STANDARD_GRAVITY).abs() < STEADY_ACCEL {
+            self.level();
+            self.tilt_lost = false;
+        }
         if report.duration_us != 0 {
-            let dt = Duration::from_micros(u64::from(report.duration_us));
             // Same axis ordering as the vision module (negated xzy).
-            self.foveated
-                .predict(-report.accel.xzy(), -report.gyro.xzy(), dt);
-            *self.madgwick.sample_period_mut() = dt.as_secs_f32();
+            let samples = motion.samples.iter().map(|sample| Sample {
+                timestamp: sample.timestamp,
+                accel: -sample.accel.xzy(),
+                gyro: -sample.gyro.xzy(),
+            });
+            self.timeline.predict(samples.collect());
+            *self.madgwick.sample_period_mut() = report.duration_us as f32 * 1e-6;
             let _ = self.madgwick.update_imu(&report.gyro, &report.accel);
         }
         self.prev_imu_timestamp = Some(report.timestamp);
@@ -569,24 +665,82 @@ impl DeviceTracker {
         true
     }
 
-    fn coast(&mut self, gap_us: u32) -> bool {
-        if let Err(error) = self.foveated.predict_gap(
-            -self.previous_gyro.xzy(),
-            Duration::from_micros(u64::from(gap_us)),
-            IMU_GAP_NOISE,
-        ) {
-            tracing::warn!(?error, "Rejected IMU gap prediction");
+    /// Coasts through the `gap_us` of missing motion up to `end`.
+    fn coast(&mut self, end: u32, gap_us: u32) -> bool {
+        if !self.coast_timeline(end) {
             return false;
         }
-        let seconds = gap_us as f32 * 1e-6;
-        self.madgwick.quat *= UnitQuaternion::from_scaled_axis(self.previous_gyro * seconds);
+        if gap_us > MAX_COAST_US {
+            self.tilt_lost = true;
+        } else {
+            let seconds = gap_us as f32 * 1e-6;
+            self.madgwick.quat *= UnitQuaternion::from_scaled_axis(self.previous_gyro * seconds);
+        }
         true
     }
 
-    async fn on_imu(&mut self, device: &Device, report: &ImuReport, context: &DeviceTaskContext) {
-        if !self.predict_report(report) {
-            return;
+    /// Takes the tilt from the accelerometer alone and keeps the heading. The Madgwick filter
+    /// would need seconds to turn there.
+    fn level(&mut self) {
+        let up = self.madgwick.quat.inverse_transform_vector(&Vector3::z());
+        if let Some(turn) = UnitQuaternion::rotation_between(&self.accel, &up) {
+            self.madgwick.quat *= turn;
         }
+    }
+
+    fn coast_timeline(&mut self, end: u32) -> bool {
+        let gyro = -self.previous_gyro.xzy();
+        match self.timeline.predict_gap(gyro, end, IMU_GAP_NOISE) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(?error, "Rejected IMU gap prediction");
+                false
+            }
+        }
+    }
+
+    /// Moves the filter up to `timestamp`, by coasting if the motion is overdue. Returns `false`
+    /// and changes nothing while that motion is still on its way.
+    fn advance_to(&mut self, timestamp: u32) -> bool {
+        let Some(motion_end) = self.prev_imu_timestamp else {
+            return true;
+        };
+        if self.timeline.covers(timestamp) {
+            return true;
+        }
+        // The newest frame shows how long motion has been missing.
+        let newest = self
+            .waiting
+            .back()
+            .map_or(timestamp, |frame| frame.timestamp);
+        if newest.wrapping_sub(motion_end) < self.motion_interval_us {
+            return false;
+        }
+        // The message that should have come first is late or lost. The filter takes what is left
+        // of it if it still comes.
+        if timestamp.wrapping_sub(motion_end) <= MAX_COAST_US {
+            self.coast_timeline(timestamp);
+        }
+        true
+    }
+
+    /// The direction of gravity at `timestamp`, in the sensor's frame.
+    fn gravity_at(&self, timestamp: u32) -> UnitVector3<f32> {
+        // The timeline can have coasted past the latest motion, which `orientation` belongs to.
+        let coasted_us = self.prev_imu_timestamp.map_or(0, |motion_end| {
+            self.timeline.timestamp().wrapping_sub(motion_end)
+        });
+        let turn = Rotation3::from_scaled_axis(self.previous_gyro * (coasted_us as f32 * 1e-6));
+        let now = gravity_in_sensor_frame(&(self.orientation * turn));
+        self.timeline.gravity_at(timestamp, now)
+    }
+
+    /// Moves the filter through `motion`. Returns whether it did.
+    fn on_imu(&mut self, device: &Device, motion: &Motion, context: &DeviceTaskContext) -> bool {
+        if !self.predict_report(motion) {
+            return false;
+        }
+        let report = &motion.mean;
 
         context.emit_device_event(
             device,
@@ -598,71 +752,56 @@ impl DeviceTracker {
             }),
         );
 
-        // Re-solve the pose from the IMU-predicted state.
-        let solution = self.raycast(device, context).await;
-        let (Some(poses), Some(aim)) = (solution.poses, solution.aim) else {
-            return;
-        };
-        context.emit_device_event(
-            device,
-            DeviceEventKind::TrackingEvent(TrackingEvent {
-                timestamp: report.timestamp,
-                aimpoint: aim.aimpoint,
-                pose: poses.tracker,
-                aim_pose: poses.sight,
-                distance: aim.distance,
-                screen_id: solution.screen_id,
-            }),
-        );
+        self.observe_waiting(device, context);
+        true
     }
 
-    async fn on_legacy_combined_markers(
-        &mut self,
-        device: &Device,
-        report: &CombinedMarkersReport,
-        context: &DeviceTaskContext,
-    ) {
-        let near_points = detected_points(&report.nf_points);
-        let wide_points = detected_points(&report.wf_points);
-        trace!(
-            "CombinedMarkers for {:02x?}: {} NF points, {} WF points",
-            device.uuid,
-            near_points.len(),
-            wide_points.len()
-        );
+    /// Queues `frame`. Returns whether the filter used it or one before it.
+    fn on_frame(&mut self, device: &Device, frame: Frame, context: &DeviceTaskContext) -> bool {
+        self.waiting.push_back(frame);
+        self.observe_waiting(device, context)
+    }
+
+    /// Corrects the filter with the frames whose motion is known. Returns whether there was one.
+    fn observe_waiting(&mut self, device: &Device, context: &DeviceTaskContext) -> bool {
+        let mut observed = false;
+        while let Some(timestamp) = self.waiting.front().map(|frame| frame.timestamp)
+            && self.advance_to(timestamp)
+            && let Some(frame) = self.waiting.pop_front()
+        {
+            self.observe_frame(device, &frame, context);
+            observed = true;
+        }
+        observed
+    }
+
+    fn observe_frame(&mut self, device: &Device, frame: &Frame, context: &DeviceTaskContext) {
         let wide_markers = build_markers_from_points(
-            &wide_points,
+            &frame.wide_points,
             &self.cameras.wide_field,
             Some(&self.cameras.stereo_iso),
         );
-
-        self.observe_markers(
-            &near_points,
+        // Without motion there is no clock to place the frame on.
+        let timestamp = match self.prev_imu_timestamp {
+            Some(_) => frame.timestamp,
+            None => self.timeline.timestamp(),
+        };
+        let calibrations = self.calibrations_for_frame(context.screen_calibrations.load_full());
+        let matched = self.observe_with(
+            timestamp,
+            &frame.near_points,
             &wide_markers,
-            CombinedMarkersReport::UNITS_PER_PX,
-            context,
+            frame.camera.units_per_px(),
+            &calibrations,
         );
         self.save_pending_correction(context);
-        let solution = self.raycast(device, context).await;
-        Self::publish_marker_solution(device, solution, context);
-    }
-
-    async fn on_markers(
-        &mut self,
-        device: &Device,
-        report: &MarkersReport,
-        context: &DeviceTaskContext,
-    ) {
-        let near_points = detected_points(&report.points);
-        let matched = self.observe_markers(&near_points, &[], MarkersReport::UNITS_PER_PX, context);
-        self.save_pending_correction(context);
-        self.log_unmatched(device, &near_points, context);
-        // Only a tracking filter yields enough matched points; otherwise the sender holds back
-        // and the firmware's hint expires on its own.
-        self.hints
-            .send(Instant::now(), &matched, self.marker_brightness);
-        let solution = self.raycast(device, context).await;
-        Self::publish_marker_solution(device, solution, context);
+        if frame.camera == Camera::Pag7665qn {
+            self.log_unmatched(device, timestamp, &frame.near_points, context);
+            // Only a tracking filter yields enough matched points; otherwise the sender holds
+            // back and the firmware's hint expires on its own.
+            self.hints
+                .send(Instant::now(), &matched, self.marker_brightness);
+        }
     }
 
     /// Logs what the matcher got when a full pattern is in view and the filter has no pose, so a
@@ -670,10 +809,11 @@ impl DeviceTracker {
     fn log_unmatched(
         &mut self,
         device: &Device,
+        timestamp: u32,
         near_points: &[Point2<f32>],
         context: &DeviceTaskContext,
     ) {
-        let unmatched = near_points.len() >= MARKERS && !self.foveated.init();
+        let unmatched = near_points.len() >= MARKERS && !self.timeline.at_frame().init();
         let Some(elapsed) = self.unmatched.record(unmatched, Instant::now()) else {
             return;
         };
@@ -681,12 +821,12 @@ impl DeviceTracker {
         if calibrations.is_empty() {
             return;
         }
-        let camera = &self.cameras.near_field;
+        let camera = self.near_field();
         let points = build_markers_from_points(near_points, camera, None)
             .iter()
             .map(|marker| marker.position)
             .collect();
-        let gravity = gravity_in_sensor_frame(&self.orientation);
+        let gravity = self.gravity_at(timestamp);
         tracing::warn!(
             uuid = ?device.uuid,
             points = ?near_points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
@@ -694,28 +834,12 @@ impl DeviceTracker {
             accel = ?self.accel.as_slice(),
             gyro = ?self.previous_gyro.as_slice(),
             camera = ?[camera.p.m11, camera.p.m22, camera.p.m13, camera.p.m23],
-            refined = self.refinement.calibrations.is_some(),
+            refined = self.refinement.accepted.is_some(),
             screens = ?calibrations.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             "Markers in view but no tracking for {:.1} s: {}",
             elapsed.as_secs_f32(),
             unmatched::reason(&points, gravity, self.accel, &calibrations),
         );
-    }
-
-    /// Feeds one near-field frame to the filter, then, if the filter is tracking, gives the
-    /// matched markers to the calibration estimator.
-    ///
-    /// `units_per_px` is the reporting sensor's grid units per native pixel. Returns the report
-    /// coordinates of the markers the filter matched to the pattern.
-    fn observe_markers(
-        &mut self,
-        near_points: &[Point2<f32>],
-        wide_markers: &[Marker],
-        units_per_px: f64,
-        context: &DeviceTaskContext,
-    ) -> ArrayVec<[u16; 2], MARKERS> {
-        let calibrations = self.calibrations_for_frame(context.screen_calibrations.load_full());
-        self.observe_with(near_points, wide_markers, units_per_px, &calibrations)
     }
 
     /// Writes a confirmed marker correction off the device task. The hub's screen watcher
@@ -729,10 +853,8 @@ impl DeviceTracker {
         };
         let screens = Arc::clone(&context.screen_calibrations);
         tokio::task::spawn_blocking(move || {
-            let _guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.blocking_lock();
-            if ats_helpers::get_screen_calibration(&screens.load(), correction.screen_id)
-                != Some(&correction.previous)
-            {
+            let _guard = crate::screen_watch::lock_calibrations_blocking();
+            if !corrects_current(&dir, &screens.load(), &correction) {
                 return;
             }
             match save_correction(&dir, &corrected, &correction) {
@@ -750,45 +872,55 @@ impl DeviceTracker {
         });
     }
 
-    /// [`Self::observe_markers`] against calibrations the caller already chose.
+    /// Feeds one frame to the filter, then, if the filter is tracking, gives the matched
+    /// near-field markers to the calibration estimator.
+    ///
+    /// `units_per_px` is the reporting sensor's grid units per native pixel. Returns the report
+    /// coordinates of the markers the filter matched to the pattern.
     fn observe_with(
         &mut self,
+        timestamp: u32,
         near_points: &[Point2<f32>],
         wide_markers: &[Marker],
         units_per_px: f64,
-        calibrations: &ScreenCalibrationList,
+        calibrations: &Calibrations,
     ) -> ArrayVec<[u16; 2], MARKERS> {
-        let near_markers = build_markers_from_points(near_points, &self.cameras.near_field, None);
-        if !self.aim_frames.is_closed() {
-            self.publish_aim(near_points, &near_markers);
-        }
-        let observed = self.foveated.observe_markers(
+        let near_markers = build_markers_from_points(near_points, self.near_field(), None);
+        let gravity = self.gravity_at(timestamp);
+        let Some(observed) = self.timeline.observe_markers(
+            timestamp,
             &near_markers,
             wide_markers,
-            gravity_in_sensor_frame(&self.orientation),
+            gravity,
             calibrations,
-        );
-        if !self.foveated.init() {
+        ) else {
+            return ArrayVec::new();
+        };
+        let filter = self.timeline.at_frame();
+        if !filter.init() {
             return ArrayVec::new();
         }
-        let screen_id = self.foveated.screen_id;
+        let screen_id = filter.screen_id;
         let Some(calibration) = ats_helpers::get_screen_calibration(calibrations, screen_id) else {
             return ArrayVec::new();
         };
-        let matched = self
-            .foveated
+        let matched = filter
             .match_markers_from_eskf(&near_markers, &[], &calibration.object_points)
             .nf;
+        self.marker_brightness = odyssey_protocol::marker_hint::brightness_units(
+            calibration.marker_brightness(&filter.filter.position.coords),
+        );
         if observed && matched.iter().all(Option::is_some) {
             self.corrected_screen = Some(screen_id);
         }
-        self.marker_brightness = odyssey_protocol::marker_hint::brightness_units(
-            calibration.marker_brightness(&self.foveated.filter.position.coords),
-        );
-        self.last_frame = Some(SeenFrame {
+        self.seen_frames
+            .retain(|frame| timestamp.wrapping_sub(frame.timestamp) <= MAX_ZERO_AGE_US);
+        self.seen_frames.push_back(SeenFrame {
+            timestamp,
+            screen_id,
             near_points: near_points.to_vec(),
             matched,
-            gravity: gravity_in_sensor_frame(&self.orientation),
+            gravity,
         });
         self.feed_estimator(
             screen_id,
@@ -800,7 +932,7 @@ impl DeviceTracker {
         matched_report_points(&matched, near_points)
     }
 
-    /// Solves pose and aimpoint from the current foveated state, applying the device's stored
+    /// Solves pose and aimpoint from the current filter state, applying the device's stored
     /// zero offset if it has one.
     async fn raycast(&mut self, device: &Device, context: &DeviceTaskContext) -> RaycastSolution {
         let mut offsets = context.device_offsets.lock().await;
@@ -818,25 +950,26 @@ impl DeviceTracker {
         drop(offsets);
         let screen_calibrations = context.screen_calibrations.load();
         let followed = self.screen_scope.screens(&screen_calibrations);
+        let screen_id = self.timeline.now().screen_id;
         if !screen_calibrations
             .iter()
-            .any(|(id, _)| *id == self.foveated.screen_id && followed.contains(*id))
+            .any(|(id, _)| *id == screen_id && followed.contains(*id))
         {
             return RaycastSolution {
                 poses: None,
                 aim: None,
-                screen_id: u32::from(self.foveated.screen_id),
+                screen_id: u32::from(screen_id),
             };
         }
         let (pose, aimpoint_and_distance) =
-            ats_helpers::raycast_update(&screen_calibrations, &mut self.foveated, offset);
+            ats_helpers::raycast_update(&screen_calibrations, self.timeline.now(), offset);
 
         if pose.is_none() {
             trace!(
                 "raycast_update returned None pose for device {:02x?}. Screen calibrations count: {}, screen_id: {}",
                 device.uuid,
                 screen_calibrations.len(),
-                self.foveated.screen_id
+                screen_id
             );
         }
 
@@ -852,12 +985,13 @@ impl DeviceTracker {
                     aimpoint: point.coords,
                     distance,
                 }),
-            screen_id: u32::from(self.foveated.screen_id),
+            screen_id: u32::from(screen_id),
         }
     }
 
-    /// A marker report has no timestamp of its own, and without an aim there is no event.
-    fn publish_marker_solution(
+    /// Without an aim there is no event.
+    fn publish_solution(
+        &self,
         device: &Device,
         solution: RaycastSolution,
         context: &DeviceTaskContext,
@@ -876,7 +1010,7 @@ impl DeviceTracker {
         context.emit_device_event(
             device,
             DeviceEventKind::TrackingEvent(TrackingEvent {
-                timestamp: 0,
+                timestamp: self.timeline.timestamp(),
                 aimpoint: aim.aimpoint,
                 pose: poses.tracker,
                 aim_pose: poses.sight,
@@ -890,29 +1024,24 @@ impl DeviceTracker {
 /// Refinement of the near-field optics and marker pattern, kept per connection.
 ///
 /// The estimator watches frames the filter is tracking. When it accepts a solution,
-/// [`Self::apply_refinement`] replaces the tracker's near-field camera and a private copy of the
-/// screen calibrations, and later frames are matched with those. The server's list and the
-/// unit's stored settings stay untouched. [`Self::calibrations_for_frame`] decides which list a
+/// [`Self::apply_refinement`] puts a refined near-field camera and copy of the screen calibrations
+/// next to the configured ones, and later frames are matched with those. The server's list and the
+/// unit's settings stay untouched. [`Self::calibrations_for_frame`] decides which list a
 /// frame uses and when the refinement is discarded.
 ///
 /// `raycast` keeps using the server's list: it reads the screen geometry, and refinement
 /// changes only marker positions.
 impl DeviceTracker {
     /// The calibrations to track against: the server's, with this connection's refined marker
-    /// positions if an estimate was accepted. A new list from the server drops the refinement
-    /// and restores the configured camera, since the list describes a pattern that has been
-    /// measured again.
-    fn calibrations_for_frame(
-        &mut self,
-        loaded: Arc<ScreenCalibrationList>,
-    ) -> Arc<ScreenCalibrationList> {
+    /// positions if an estimate was accepted. A new list from the server drops the refinement,
+    /// since the list describes a pattern that has been measured again.
+    fn calibrations_for_frame(&mut self, loaded: Arc<Calibrations>) -> Arc<Calibrations> {
         let current = self
             .refinement
             .source
             .as_ref()
             .is_some_and(|source| Arc::ptr_eq(source, &loaded));
         if !current {
-            self.cameras.near_field = self.configured_near_field.clone();
             let followed = self.screen_scope.screens(&loaded);
             let scoped = (!loaded.iter().all(|(id, _)| followed.contains(*id))).then(|| {
                 Arc::new(
@@ -930,18 +1059,18 @@ impl DeviceTracker {
             };
             self.move_zero_with_optics();
         }
-        self.refinement
-            .calibrations
-            .clone()
-            .or_else(|| self.refinement.scoped.clone())
-            .unwrap_or(loaded)
+        match &self.refinement.accepted {
+            Some(accepted) => Arc::clone(&accepted.calibrations),
+            None => self.refinement.scoped.clone().unwrap_or(loaded),
+        }
     }
 
     /// The calibration of a screen with this connection's refined marker positions, if any. A
     /// screen that isn't followed has the server's.
     fn screen_in_use(&self, screen_id: u8) -> Option<&odyssey_common::ScreenCalibration<f32>> {
         let refinement = &self.refinement;
-        [&refinement.calibrations, &refinement.source]
+        let refined = refinement.accepted.as_ref().map(|it| &it.calibrations);
+        [refined, refinement.source.as_ref()]
             .into_iter()
             .flatten()
             .find_map(|list| ats_helpers::get_screen_calibration(list, screen_id))
@@ -959,7 +1088,7 @@ impl DeviceTracker {
                 // was taken. The frame says nothing about them then.
                 return;
             }
-            if let Some(rotation) = anchor.rezero(&self.cameras.near_field, screen) {
+            if let Some(rotation) = anchor.rezero(self.near_field(), screen) {
                 self.pending_zero = Some(rotation);
             }
         }
@@ -974,9 +1103,9 @@ impl DeviceTracker {
         matched: &[Option<usize>; MARKERS],
         near_markers: &[Marker],
         units_per_px: f64,
-        calibrations: &ScreenCalibrationList,
+        calibrations: &Calibrations,
     ) {
-        let near_field = &self.cameras.near_field;
+        let near_field = self.near_field();
         let (fx, fy) = (near_field.p.m11, near_field.p.m22);
         let (cx, cy) = (near_field.p.m13, near_field.p.m23);
         if self
@@ -1017,9 +1146,10 @@ impl DeviceTracker {
                 Vector2::new(f64::from(fx * n.x + cx), f64::from(fy * n.y + cy))
             })
         });
+        let filter = &self.timeline.at_frame().filter;
         let pose = Isometry3::from_parts(
-            Translation3::from(self.foveated.filter.position.coords.cast::<f64>()),
-            self.foveated.filter.orientation.cast::<f64>(),
+            Translation3::from(filter.position.coords.cast::<f64>()),
+            filter.orientation.cast::<f64>(),
         );
         estimator.observe(&pose, observations);
         if !estimator.ready() {
@@ -1036,11 +1166,10 @@ impl DeviceTracker {
         &mut self,
         screen_id: u8,
         refinement: &Refinement,
-        calibrations: &ScreenCalibrationList,
+        calibrations: &Calibrations,
     ) {
         self.refinement.estimator = None;
-        let Some(near_field) = refined_near_field(&self.cameras.near_field, &refinement.intrinsics)
-        else {
+        let Some(near_field) = refined_near_field(self.near_field(), &refinement.intrinsics) else {
             return;
         };
         let mut refined = calibrations.clone();
@@ -1052,13 +1181,15 @@ impl DeviceTracker {
         self.note_moved_markers(screen_id, refinement);
         info!(
             "Refined near-field optics for screen {screen_id}: focal x{:.4} (sd {:.4}), held-out RMS {:.2} -> {:.2}",
-            refinement.intrinsics.fx / f64::from(self.cameras.near_field.p.m11),
+            refinement.intrinsics.fx / f64::from(self.near_field().p.m11),
             refinement.focal_sd,
             refinement.rms_before,
             refinement.rms_after
         );
-        self.cameras.near_field = near_field;
-        self.refinement.calibrations = Some(Arc::new(refined));
+        self.refinement.accepted = Some(AcceptedRefinement {
+            near_field,
+            calibrations: Arc::new(refined),
+        });
         self.move_zero_with_optics();
     }
 
@@ -1127,17 +1258,9 @@ impl DeviceTracker {
         for moved in &confirmed {
             corrected.object_points[moved.marker] = refinement.markers[moved.marker].cast();
         }
-        let at_unix_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
         self.refinement.pending_save = Some((
             corrected,
-            Correction {
-                screen_id,
-                at_unix_ms,
-                moved: confirmed,
-                previous: stored.clone(),
-            },
+            Correction::of_moved_markers(screen_id, stored.clone(), confirmed),
         ));
     }
 }
@@ -1191,6 +1314,14 @@ impl ZeroAnchor {
     }
 }
 
+/// Whether `correction` is for the calibration that is saved now. The hub takes a second or two to
+/// notice that Odyssey Desktop has saved another one, so the file counts too.
+fn corrects_current(dir: &Path, screens: &Calibrations, correction: &Correction) -> bool {
+    let previous = Some(&correction.previous);
+    ats_helpers::get_screen_calibration(screens, correction.screen_id) == previous
+        && load_calibration(dir, correction.screen_id).ok().as_ref() == previous
+}
+
 /// Gravity direction in the frame the marker pipeline expects (y and z swapped).
 fn gravity_in_sensor_frame(orientation: &Rotation3<f32>) -> UnitVector3<f32> {
     let global_down = Vector3::z_axis().into_inner();
@@ -1237,32 +1368,31 @@ fn sight_pose(
     )
 }
 
-/// Zero offset quaternion from a client-side `TrackingEvent`. Its pose has been through
-/// `transform_pose_for_client`, so the flip is undone to recover the raw orientation and
-/// position before the offset is computed.
+/// The filter's pose behind a client-side `TrackingEvent`. The event's pose has been through
+/// `transform_pose_for_client`, so the flip is undone.
+fn tracker_pose(event: &TrackingEvent) -> Isometry3<f32> {
+    let flip = client_axis_flip();
+    let rotation = Rotation3::from_matrix_unchecked(flip * event.pose.rotation * flip);
+    Isometry3::from_parts(
+        (flip * event.pose.translation).into(),
+        UnitQuaternion::from_rotation_matrix(&rotation),
+    )
+}
+
+/// Zero offset quaternion from a client-side `TrackingEvent`.
 pub(super) fn calculate_zero_offset_from_tracking_event(
     zero_translation: Translation3<f32>,
     zero_target_in_screen_space: Point2<f32>,
-    screen_calibrations: &ScreenCalibrationList,
+    screen_calibrations: &Calibrations,
     te: &TrackingEvent,
 ) -> Option<UnitQuaternion<f32>> {
     let screen_id = u8::try_from(te.screen_id).ok()?;
     if screen_id > odyssey_common::MAX_SCREEN_ID {
         return None;
     }
-
-    let flip = client_axis_flip();
-    let raw_rotation = flip * te.pose.rotation * flip;
-    let raw_translation = flip * te.pose.translation;
-
-    let orientation = Rotation3::from_matrix_unchecked(raw_rotation);
-    let orientation = UnitQuaternion::from_rotation_matrix(&orientation);
-    let position: Vector3<f32> =
-        Vector3::new(raw_translation.x, raw_translation.y, raw_translation.z);
-
     let screen_calibration = ats_helpers::get_screen_calibration(screen_calibrations, screen_id)?;
     zero_rotation_for_pose(
-        &Isometry3::from_parts(position.into(), orientation),
+        &tracker_pose(te),
         screen_calibration,
         zero_translation,
         zero_target_in_screen_space,
@@ -1349,7 +1479,17 @@ fn refined_near_field(
 
 #[cfg(test)]
 mod tests {
+    use odyssey_autocalib::session::save_calibration;
+    use odyssey_hub_common::device::{
+        DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
+    };
+    use odyssey_hub_common::events::{DeviceEvent, Event};
+    use odyssey_hub_common::firmware_version::FirmwareVersion;
+    use odyssey_protocol::{ImpactReport, ImuReport};
+    use tokio::sync::broadcast;
+
     use super::*;
+    use crate::device_tasks::context::SavedSettings;
 
     #[test]
     fn only_the_screens_in_scope_are_matched() {
@@ -1367,7 +1507,7 @@ mod tests {
                 (3, screen(MarkerPower::Low)),
             ]
             .into_iter()
-            .collect::<ScreenCalibrationList>(),
+            .collect::<Calibrations>(),
         );
         let mut tracker = DeviceTracker::new(None);
         for (scope, expected) in [
@@ -1389,7 +1529,7 @@ mod tests {
 
     #[test]
     fn zeroing_aims_at_measured_surface_instead_of_fitted_plane() {
-        let mut calibrations = ScreenCalibrationList::new();
+        let mut calibrations = Calibrations::new();
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
@@ -1434,7 +1574,7 @@ mod tests {
 
     #[test]
     fn zeroing_does_not_wrap_a_screen_id_into_another_calibration() {
-        let mut calibrations = ScreenCalibrationList::new();
+        let mut calibrations = Calibrations::new();
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
@@ -1485,9 +1625,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_zero_from_the_client_pose_rotates_the_sight_origin_with_the_tracker() {
+        let screens = edge_calibrations();
+        let mut filter = FoveatedAimpointState::new();
+        let target = Point2::new(0.7, 0.4);
+        let zero = Isometry3::from_parts(
+            Translation3::new(0.019, -0.081, 0.0),
+            UnitQuaternion::from_scaled_axis(Vector3::new(0.018, 0.012, 0.0)),
+        );
+        for roll in [-0.55, 0.0, 0.55] {
+            let orientation = UnitQuaternion::from_euler_angles(0.15, -0.1, roll);
+            let on_screen = screens[0].1.point_at_uv(target).unwrap().coords;
+            filter.filter.orientation = orientation;
+            filter.filter.position =
+                (on_screen - orientation * (zero * Point3::new(0., 0., 2.5)).coords).into();
+            let (rotation, translation, aim) =
+                ats_helpers::get_raycast_aimpoint(&filter, &screens[0].1, Some(zero));
+            assert!((aim.unwrap().0 - target).norm() < 1e-5);
+            let pose = transform_pose_for_client(*rotation.matrix(), translation.vector);
+            let aim_pose = sight_pose(*rotation.matrix(), translation.vector, Some(zero));
+            let line = (client_axis_flip() * on_screen - aim_pose.translation).normalize();
+            assert!(
+                (line + aim_pose.rotation.column(2)).norm() < 1e-5,
+                "the sight line misses the aimpoint at roll {roll}"
+            );
+            let start = client_axis_flip() * zero.translation.vector;
+            assert!(
+                (aim_pose.translation - pose.translation - pose.rotation * start).norm() < 1e-5
+            );
+            let bare = sight_pose(*rotation.matrix(), translation.vector, None);
+            assert_eq!(
+                (bare.rotation, bare.translation),
+                (pose.rotation, pose.translation)
+            );
+            let event = TrackingEvent {
+                timestamp: 0,
+                screen_id: 0,
+                pose,
+                aim_pose,
+                distance: 2.5,
+                aimpoint: target.coords,
+            };
+            let fitted = calculate_zero_offset_from_tracking_event(
+                zero.translation,
+                target,
+                &screens,
+                &event,
+            )
+            .unwrap();
+            assert!(fitted.angle_to(&zero.rotation) < 1e-5);
+        }
+    }
+
     /// The calibration wizard's edge pattern on a 55 inch screen (see `tests/marker_order.rs`).
-    fn edge_calibrations() -> Arc<ScreenCalibrationList> {
-        let mut calibrations = ScreenCalibrationList::new();
+    fn edge_calibrations() -> Arc<Calibrations> {
+        let mut calibrations = Calibrations::new();
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
@@ -1520,7 +1713,7 @@ mod tests {
 
     /// Report coordinates of the pattern as a level camera 2.5 m in front of the screen sees it,
     /// listed out of pattern order.
-    fn seen_from_front(calibrations: &ScreenCalibrationList) -> Vec<Point2<f32>> {
+    fn seen_from_front(calibrations: &Calibrations) -> Vec<Point2<f32>> {
         let camera_at = Vector3::new(0.6, 0.612, -2.5);
         [3, 0, 5, 1, 4, 2]
             .map(|i| {
@@ -1538,8 +1731,9 @@ mod tests {
         let calibrations = edge_calibrations();
         let seen = seen_from_front(&calibrations);
         let mut tracker = lite1_tracker();
-        let matched = tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
-        assert!(tracker.foveated.init());
+        let matched =
+            tracker.observe_with(0, &seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
+        assert!(tracker.timeline.now().init());
         let mut expected: Vec<[u16; 2]> = seen
             .iter()
             .map(|p| [p.x.round() as u16, p.y.round() as u16])
@@ -1555,7 +1749,7 @@ mod tests {
         let calibrations = edge_calibrations();
         let tracker = lite1_tracker();
         let seen = seen_from_front(&calibrations);
-        let points = build_markers_from_points(&seen, &tracker.cameras.near_field, None)
+        let points = build_markers_from_points(&seen, tracker.near_field(), None)
             .iter()
             .map(|marker| marker.position)
             .collect();
@@ -1586,7 +1780,7 @@ mod tests {
         azimuths: std::ops::Range<i32>,
     }
 
-    fn refinement_moving_marker_4(stored: &ScreenCalibrationList, solve: &Solve) -> Refinement {
+    fn refinement_moving_marker_4(stored: &Calibrations, solve: &Solve) -> Refinement {
         let mut markers = stored[0].1.object_points;
         markers[4].x += solve.shift_x;
         Refinement {
@@ -1683,8 +1877,8 @@ mod tests {
     /// Marker 4 sits 3 cm from where the stored pattern says, and `seen` is what a camera in front
     /// of it reports.
     struct MovedMarker4 {
-        stored: Arc<ScreenCalibrationList>,
-        truth: Arc<ScreenCalibrationList>,
+        stored: Arc<Calibrations>,
+        truth: Arc<Calibrations>,
         seen: Vec<Point2<f32>>,
         target: Point2<f32>,
     }
@@ -1710,23 +1904,23 @@ mod tests {
                 Translation3::identity(),
                 self.target,
                 &self.stored,
-                &tracker.foveated,
+                tracker.timeline.now(),
             )
             .expect("zero");
-            tracker.record_zero(Translation3::identity(), self.target);
+            tracker.record_zero(Translation3::identity(), self.target, None);
             (tracker, zero)
         }
 
         /// Shows the tracker its frame with the server's list. A fresh solve stands in for the
         /// filter catching up with changed optics.
-        fn settle(&self, tracker: &mut DeviceTracker, server: &Arc<ScreenCalibrationList>) {
+        fn settle(&self, tracker: &mut DeviceTracker, server: &Arc<Calibrations>) {
             let list = tracker.calibrations_for_frame(Arc::clone(server));
-            tracker.foveated.reset();
-            tracker.observe_with(&self.seen, &[], MarkersReport::UNITS_PER_PX, &list);
+            tracker.timeline.reset();
+            tracker.observe_with(0, &self.seen, &[], MarkersReport::UNITS_PER_PX, &list);
         }
 
-        /// Applies a solve that finds marker 4 this far from where it is.
-        fn refine(&self, tracker: &mut DeviceTracker, error_m: f64) {
+        /// A solve that finds marker 4 this far from where it is.
+        fn refinement(&self, error_m: f64) -> Refinement {
             let mut refinement = Refinement {
                 intrinsics: Intrinsics {
                     fx: 12645.0,
@@ -1743,20 +1937,49 @@ mod tests {
                 view_directions: Vec::new(),
             };
             refinement.markers[4].x += error_m;
+            refinement
+        }
+
+        fn refine(&self, tracker: &mut DeviceTracker, error_m: f64) {
             let list = tracker.calibrations_for_frame(Arc::clone(&self.stored));
-            tracker.apply_refinement(0, &refinement, &list);
+            tracker.apply_refinement(0, &self.refinement(error_m), &list);
         }
 
         /// How far from the target the tracker aims with this zero.
         fn miss(&self, tracker: &DeviceTracker, zero: UnitQuaternion<f32>) -> f32 {
             let offset = Isometry3::from_parts(Translation3::identity(), zero);
             let aim = ats_helpers::get_raycast_aimpoint(
-                &tracker.foveated,
+                tracker.timeline.now(),
                 &self.truth[0].1,
                 Some(offset),
             );
             (aim.2.expect("aims at the screen").0 - self.target).norm()
         }
+    }
+
+    #[test]
+    fn a_correction_is_dropped_once_another_calibration_is_saved() {
+        let stored = edge_calibrations();
+        let (id, previous) = stored[0].clone();
+        let correction = Correction {
+            screen_id: id,
+            at_unix_ms: 1,
+            moved: Vec::new(),
+            previous: previous.clone(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = save_calibration(dir.path(), id, &previous).unwrap();
+        assert!(corrects_current(dir.path(), &stored, &correction));
+
+        // Hand edits are allowed, with comments as in the other settings files.
+        let json = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("// Checked in May\n{json}")).unwrap();
+        assert!(corrects_current(dir.path(), &stored, &correction));
+
+        let mut newer = previous;
+        newer.marker_power = MarkerPower::High;
+        save_calibration(dir.path(), id, &newer).unwrap();
+        assert!(!corrects_current(dir.path(), &stored, &correction));
     }
 
     /// A zero taken with the stored pattern absorbs part of its error. Once a refinement corrects
@@ -1792,6 +2015,75 @@ mod tests {
         );
     }
 
+    /// The tracker has moved by the time a zero from a shot arrives, for one from the recoil.
+    #[test]
+    fn a_zero_from_a_shot_follows_a_refinement_from_the_pose_of_the_shot() {
+        let screen = MovedMarker4::new();
+        let (mut tracker, _) = screen.zeroed();
+        screen.refine(&mut tracker, 0.0);
+        let expected = tracker.pending_zero.take().expect("zero recomputed");
+
+        let follow = |age_us: u32| {
+            let mut tracker = lite1_tracker();
+            screen.settle(&mut tracker, &screen.stored);
+            let filter = tracker.timeline.now();
+            let pose = transform_pose_for_client(
+                *filter.filter.orientation.to_rotation_matrix().matrix(),
+                filter.filter.position.coords,
+            );
+            let event = TrackingEvent {
+                timestamp: 0_u32.wrapping_sub(age_us),
+                aimpoint: Vector2::zeros(),
+                pose,
+                aim_pose: pose,
+                distance: 2.5,
+                screen_id: u32::from(filter.screen_id),
+            };
+            let kicked: Vec<_> = screen
+                .seen
+                .iter()
+                .map(|point| point + Vector2::new(300.0, 200.0))
+                .collect();
+            tracker.timeline.reset();
+            let list = tracker.calibrations_for_frame(Arc::clone(&screen.stored));
+            tracker.observe_with(50_000, &kicked, &[], MarkersReport::UNITS_PER_PX, &list);
+            tracker.record_zero(Translation3::identity(), screen.target, Some(&event));
+            screen.refine(&mut tracker, 0.0);
+            tracker.pending_zero.take()
+        };
+        let off = follow(0).expect("zero recomputed").angle_to(&expected);
+        assert!(off < 1e-3, "{off} rad");
+        assert_eq!(follow(200_000), None, "no frame shows that pose");
+    }
+
+    #[test]
+    fn frames_are_read_with_the_refined_camera_until_the_tracker_is_reset() {
+        let screen = MovedMarker4::new();
+        let distance = |tracker: &mut DeviceTracker| {
+            screen.settle(tracker, &screen.truth);
+            tracker.timeline.now().filter.position.z.abs()
+        };
+        let mut tracker = lite1_tracker();
+        let configured = distance(&mut tracker);
+        let Intrinsics { fx, fy, cx, cy } = screen.refinement(0.0).intrinsics;
+        let longer = Refinement {
+            intrinsics: Intrinsics {
+                fx: fx * 1.02,
+                fy: fy * 1.02,
+                cx,
+                cy,
+            },
+            ..screen.refinement(0.0)
+        };
+        tracker.apply_refinement(0, &longer, &screen.truth);
+        let refined = distance(&mut tracker);
+        assert!((refined / configured - 1.02).abs() < 1e-3, "{refined}");
+
+        tracker.reset_tracking();
+        assert_eq!(*tracker.near_field(), tracker.cameras.near_field);
+        assert!((distance(&mut tracker) / configured - 1.0).abs() < 1e-6);
+    }
+
     /// Each of these goes on with the stored pattern, where the zero as it was taken is right.
     #[test]
     fn the_zero_goes_back_when_a_refinement_is_dropped() {
@@ -1803,7 +2095,7 @@ mod tests {
                 tracker.select_screen_scope(ScreenScope::Automatic);
             }),
             ("new camera settings", |tracker| {
-                let near_field = tracker.configured_near_field.clone();
+                let near_field = tracker.cameras.near_field.clone();
                 tracker.set_cameras(CameraModels {
                     near_field,
                     ..CameraModels::placeholder()
@@ -1860,32 +2152,16 @@ mod tests {
         assert_eq!(tracker.pending_zero, None);
     }
 
-    #[tokio::test]
-    async fn a_tracker_turned_away_from_the_screen_has_no_aim() {
-        use odyssey_hub_common::device::{
-            DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
-        };
-        use odyssey_hub_common::events::{DeviceEvent, Event};
-        use odyssey_hub_common::firmware_version::FirmwareVersion;
-
-        let calibrations = edge_calibrations();
-        let mut tracker = lite1_tracker();
-        let seen = seen_from_front(&calibrations);
-        tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
-        let (event_sender, mut events) = tokio::sync::broadcast::channel(4);
-        let context = DeviceTaskContext {
-            message_channel: mpsc::channel(4).0,
+    /// What a tracker needs to handle events, and where it sends its own.
+    fn connected(
+        calibrations: Arc<Calibrations>,
+    ) -> (Device, DeviceTaskContext, broadcast::Receiver<Event>) {
+        let (event_sender, events) = broadcast::channel(8);
+        let saved = SavedSettings {
             screen_calibrations: Arc::new(arc_swap::ArcSwap::new(calibrations)),
-            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-            device_offsets: Arc::default(),
-            zero_bases: Arc::default(),
-            device_shot_delays: Arc::default(),
-            shot_delay_watch: Arc::default(),
-            event_sender,
-            direct_usb_handler_uuids: Arc::default(),
-            bond_names: Arc::default(),
-            screens_dir: None,
+            ..SavedSettings::default()
         };
+        let context = DeviceTaskContext::new(mpsc::channel(4).0, event_sender, saved);
         let device = Device {
             uuid: [1; 6],
             transport: Transport::UsbMux,
@@ -1904,21 +2180,166 @@ mod tests {
             gate: DeviceGate::None,
             availability: DeviceAvailability::default(),
         };
+        (device, context, events)
+    }
+
+    fn next_aim(events: &mut broadcast::Receiver<Event>) -> Option<TrackingEvent> {
+        while let Ok(event) = events.try_recv() {
+            if let Event::DeviceEvent(DeviceEvent(_, DeviceEventKind::TrackingEvent(aim))) = event {
+                return Some(aim);
+            }
+        }
+        None
+    }
+
+    /// What the camera reports in front of the screen.
+    fn seen_points(calibrations: &Calibrations) -> [Point2<u16>; 16] {
+        let mut points = [Point2::origin(); 16];
+        for (slot, seen) in points.iter_mut().zip(seen_from_front(calibrations)) {
+            *slot = Point2::new(seen.x.round() as u16, seen.y.round() as u16);
+        }
+        points
+    }
+
+    /// Motion of a tracker at rest.
+    fn motion(timestamp: u32, duration_us: u32) -> DeviceStreamEvent {
+        let report = ImuReport {
+            timestamp,
+            duration_us,
+            accel: Vector3::new(0.0, 0.0, 9.81),
+            gyro: Vector3::zeros(),
+        };
+        DeviceStreamEvent::Imu(report.into())
+    }
+
+    #[tokio::test]
+    async fn an_aim_carries_the_time_of_its_pose() {
+        let calibrations = edge_calibrations();
+        let points = seen_points(&calibrations);
+        let mut tracker = lite1_tracker();
+        let (device, context, mut events) = connected(calibrations);
+        let motion = |timestamp| motion(timestamp, 10_000);
+        let frame = |timestamp| DeviceStreamEvent::Markers(MarkersReport { timestamp, points });
+        for (event, aim_at) in [
+            (motion(10_000), None),
+            (frame(6_000), Some(10_000)),
+            // Waits for the motion around it.
+            (frame(15_000), None),
+            (motion(20_000), Some(20_000)),
+            // The motion around it is overdue, and then turns up after all.
+            (frame(35_000), Some(35_000)),
+            (motion(30_000), Some(35_000)),
+            (motion(40_000), Some(40_000)),
+        ] {
+            tracker.handle_reports(&device, vec![event], &context).await;
+            let aim = next_aim(&mut events);
+            assert_eq!(aim.map(|aim| aim.timestamp), aim_at);
+        }
+    }
+
+    #[tokio::test]
+    async fn frames_go_on_when_motion_stops() {
+        let calibrations = edge_calibrations();
+        let points = seen_points(&calibrations);
+        let mut tracker = lite1_tracker();
+        let (device, context, mut events) = connected(calibrations);
+        tracker
+            .handle_reports(&device, vec![motion(10_000, 10_000)], &context)
+            .await;
+        // 94 ms at 180 frames a second. The first frame still waits for its motion.
+        for (timestamp, aims) in (15_556..=104_452).step_by(5_556).zip(0..) {
+            let frame = DeviceStreamEvent::Markers(MarkersReport { timestamp, points });
+            tracker.handle_reports(&device, vec![frame], &context).await;
+            let aim = next_aim(&mut events).map(|aim| aim.timestamp);
+            assert_eq!(aim, (aims > 0).then_some(timestamp));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_frame_waits_for_its_motion_after_a_short_message() {
+        let calibrations = edge_calibrations();
+        let points = seen_points(&calibrations);
+        let mut tracker = lite1_tracker();
+        let (device, context, mut events) = connected(calibrations);
+        let frame = |timestamp| DeviceStreamEvent::Markers(MarkersReport { timestamp, points });
+        for (event, aim_at) in [
+            (motion(10_000, 10_000), None),
+            (frame(6_000), Some(10_000)),
+            // One sample, sent right after a full message.
+            (motion(11_000, 1_000), Some(11_000)),
+            (frame(13_000), None),
+            (motion(17_000, 6_000), Some(17_000)),
+        ] {
+            tracker.handle_reports(&device, vec![event], &context).await;
+            let aim = next_aim(&mut events);
+            assert_eq!(aim.map(|aim| aim.timestamp), aim_at);
+        }
+    }
+
+    #[tokio::test]
+    async fn motion_and_the_frame_after_it_give_one_aim() {
+        let calibrations = edge_calibrations();
+        let points = seen_points(&calibrations);
+        let mut tracker = lite1_tracker();
+        let (device, context, mut events) = connected(calibrations);
+        let frame = |timestamp| DeviceStreamEvent::Markers(MarkersReport { timestamp, points });
+        let shot = DeviceStreamEvent::Impact(ImpactReport { timestamp: 15_000 });
+        // A link that fell behind sends two frames with their motion, and a shot, in one transfer.
+        let behind = vec![
+            motion(16_000, 6_000),
+            frame(11_500),
+            shot,
+            motion(22_000, 6_000),
+            frame(17_500),
+        ];
+        for (transfer, expected) in [
+            (
+                vec![motion(10_000, 10_000), frame(5_500)],
+                vec![("aim", 10_000)],
+            ),
+            (
+                behind,
+                vec![("aim", 16_000), ("shot", 15_000), ("aim", 22_000)],
+            ),
+            (vec![motion(27_000, 5_000)], vec![("aim", 27_000)]),
+        ] {
+            tracker.handle_reports(&device, transfer, &context).await;
+            let mut got = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    Event::DeviceEvent(DeviceEvent(_, DeviceEventKind::TrackingEvent(aim))) => {
+                        got.push(("aim", aim.timestamp));
+                    }
+                    Event::DeviceEvent(DeviceEvent(_, DeviceEventKind::ImpactEvent(shot))) => {
+                        got.push(("shot", shot.timestamp));
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(got, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tracker_turned_away_from_the_screen_has_no_aim() {
+        let calibrations = edge_calibrations();
+        let mut tracker = lite1_tracker();
+        let seen = seen_from_front(&calibrations);
+        tracker.observe_with(0, &seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
+        let (device, context, mut events) = connected(calibrations);
 
         let solution = tracker.raycast(&device, &context).await;
-        DeviceTracker::publish_marker_solution(&device, solution, &context);
-        let Ok(Event::DeviceEvent(DeviceEvent(_, DeviceEventKind::TrackingEvent(aimed)))) =
-            events.try_recv()
-        else {
-            panic!("expected a tracking event");
-        };
+        tracker.publish_solution(&device, solution, &context);
+        let aimed = next_aim(&mut events).expect("aims at the screen");
         assert!((aimed.distance - 2.5).abs() < 0.01, "{}", aimed.distance);
 
         let half_turn = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), std::f32::consts::PI);
-        tracker.foveated.filter.orientation = half_turn * tracker.foveated.filter.orientation;
+        let mut turned = tracker.timeline.now().clone();
+        turned.filter.orientation = half_turn * turned.filter.orientation;
+        tracker.timeline = Timeline::new(turned, 0);
         let solution = tracker.raycast(&device, &context).await;
         assert!(solution.poses.is_some(), "the pose is still known");
-        DeviceTracker::publish_marker_solution(&device, solution, &context);
+        tracker.publish_solution(&device, solution, &context);
         assert!(events.is_empty(), "no event without an aim");
     }
 
@@ -1931,14 +2352,20 @@ mod tests {
         tracker.set_hint_sink(tx.downgrade());
 
         // Three of the six points cannot start the filter, so nothing is matched or sent.
-        let matched =
-            tracker.observe_with(&seen[..3], &[], MarkersReport::UNITS_PER_PX, &calibrations);
-        assert!(!tracker.foveated.init());
+        let matched = tracker.observe_with(
+            0,
+            &seen[..3],
+            &[],
+            MarkersReport::UNITS_PER_PX,
+            &calibrations,
+        );
+        assert!(!tracker.timeline.now().init());
         assert!(matched.is_empty());
         assert!(!tracker.hints.send(Instant::now(), &matched, 0));
         rx.try_recv().unwrap_err();
 
-        let matched = tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
+        let matched =
+            tracker.observe_with(0, &seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
         assert!(tracker.hints.send(Instant::now(), &matched, 0));
         assert!(matches!(
             rx.try_recv(),
@@ -1978,20 +2405,58 @@ mod tests {
     #[test]
     fn first_recovered_report_uses_its_own_motion_duration() {
         let mut tracker = DeviceTracker::new(None);
-        assert!(tracker.predict_report(&ImuReport {
+        assert!(tracker.predict_report(&Motion::from(ImuReport {
             timestamp: 1_000,
             duration_us: 1_000,
             accel: Vector3::z(),
             gyro: Vector3::z(),
-        }));
-        assert!(tracker.predict_report(&ImuReport {
+        })));
+        assert!(tracker.predict_report(&Motion::from(ImuReport {
             timestamp: 91_000,
             duration_us: 10_000,
             accel: Vector3::z(),
             gyro: Vector3::z() * 3.0,
-        }));
+        })));
         let expected = 2.0 * (0.0005_f32).atan() + 0.08 + 2.0 * (0.015_f32).atan();
         assert!((tracker.madgwick.quat.angle() - expected).abs() < 2e-6);
+    }
+
+    #[test]
+    fn the_tilt_is_right_at_once_after_a_long_gap() {
+        let mut tracker = lite1_tracker();
+        let held = |timestamp, tilt: &Rotation3<f32>, gyro| {
+            Motion::from(ImuReport {
+                timestamp,
+                duration_us: 10_000,
+                accel: tilt.inverse_transform_vector(&Vector3::z()) * 9.81,
+                gyro,
+            })
+        };
+        let off = |tracker: &DeviceTracker, tilt: &Rotation3<f32>| {
+            gravity_in_sensor_frame(&tracker.orientation)
+                .angle(&gravity_in_sensor_frame(tilt))
+                .to_degrees()
+        };
+        let first = Rotation3::from_axis_angle(&Vector3::y_axis(), 0.7);
+        assert!(tracker.predict_report(&held(10_000, &first, Vector3::zeros())));
+        assert!(off(&tracker, &first) < 0.5, "a tracker needn't start level");
+
+        // It turns fast when the motion stops coming, and holds still long before it is back.
+        let turning = Vector3::y() * 200_f32.to_radians();
+        assert!(tracker.predict_report(&held(20_000, &first, turning)));
+        let later = Rotation3::from_axis_angle(&Vector3::y_axis(), 0.9);
+        assert!(tracker.predict_report(&held(530_000, &later, Vector3::zeros())));
+        assert!(off(&tracker, &later) < 0.5, "it holds still");
+
+        // A shot right after the next gap says nothing about the tilt.
+        let mut recoil = held(1_030_000, &later, Vector3::zeros());
+        recoil.mean.accel += Vector3::new(50.0, 0.0, 0.0);
+        assert!(tracker.predict_report(&recoil));
+        let after_recoil = off(&tracker, &later);
+        assert!(after_recoil < 1.0, "{after_recoil} degrees");
+        let lowered = Rotation3::from_axis_angle(&Vector3::y_axis(), 0.3);
+        assert!(tracker.predict_report(&held(1_040_000, &lowered, Vector3::zeros())));
+        assert!(off(&tracker, &lowered) < 0.5, "it is steady again");
     }
 
     #[test]
@@ -2000,15 +2465,16 @@ mod tests {
         let seen = seen_from_front(&calibrations);
         for (gap_ms, remains_initialized) in [(20, true), (50, true), (100, false)] {
             let mut tracker = lite1_tracker();
-            tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
-            assert!(tracker.foveated.init());
-            assert!(tracker.coast(gap_ms * 1_000));
+            tracker.observe_with(0, &seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
+            assert!(tracker.timeline.now().init());
+            assert!(tracker.coast(gap_ms * 1_000, gap_ms * 1_000));
             assert!(
-                tracker.foveated.init(),
+                tracker.timeline.now().init(),
                 "coasting itself retains initialization"
             );
-            let attitude_sigma = tracker.foveated.filter.orientation_uncertainty().max();
-            let position_sigma = tracker.foveated.filter.position_uncertainty().max();
+            let filter = &tracker.timeline.now().filter;
+            let attitude_sigma = filter.orientation_uncertainty().max();
+            let position_sigma = filter.position_uncertainty().max();
             println!(
                 "gap={gap_ms}ms attitude_sigma={}deg position_sigma={position_sigma}m",
                 attitude_sigma.to_degrees(),
@@ -2016,12 +2482,70 @@ mod tests {
             if !remains_initialized {
                 assert!(attitude_sigma > 10.0_f32.to_radians());
             }
-            tracker.foveated.predict(
-                Vector3::new(0.0, -9.81, 0.0),
-                Vector3::zeros(),
-                Duration::from_millis(10),
+            tracker.timeline.predict(vec![Sample {
+                timestamp: (gap_ms + 10) * 1_000,
+                accel: Vector3::new(0.0, -9.81, 0.0),
+                gyro: Vector3::zeros(),
+            }]);
+            assert_eq!(
+                tracker.timeline.now().init(),
+                remains_initialized,
+                "{gap_ms}ms"
             );
-            assert_eq!(tracker.foveated.init(), remains_initialized, "{gap_ms}ms");
+        }
+    }
+
+    #[test]
+    fn a_frame_waits_for_its_motion_but_not_for_lost_motion() {
+        let mut tracker = lite1_tracker();
+        let still = |timestamp| {
+            Motion::from(ImuReport {
+                timestamp,
+                duration_us: 10_000,
+                accel: Vector3::z(),
+                gyro: Vector3::zeros(),
+            })
+        };
+        assert!(tracker.advance_to(5), "there is no motion to wait for yet");
+        let end = 4_000_u32;
+        assert!(tracker.predict_report(&still(end)));
+        assert!(tracker.advance_to(end.wrapping_sub(6_000)));
+        assert!(!tracker.advance_to(end + 9_999), "its motion is on the way");
+        assert_eq!(tracker.timeline.timestamp(), end);
+        assert!(tracker.advance_to(end + 12_000), "its motion is overdue");
+        assert_eq!(tracker.timeline.timestamp(), end + 12_000);
+        // The overdue report covers a part that was coasted through. Only the rest is new.
+        assert!(tracker.predict_report(&still(end + 10_000)));
+        assert_eq!(tracker.timeline.timestamp(), end + 12_000);
+        assert!(tracker.predict_report(&still(end + 20_000)));
+        assert_eq!(tracker.timeline.timestamp(), end + 20_000);
+        assert!(tracker.advance_to(end + 900_000), "motion has stopped");
+        assert_eq!(tracker.timeline.timestamp(), end + 20_000);
+    }
+
+    #[test]
+    fn gravity_turns_with_the_unit_through_motion_that_is_overdue() {
+        let mut tracker = lite1_tracker();
+        // Pitches up at 300 °/s.
+        let rate = Vector3::y() * 300_f32.to_radians();
+        let end = 10_000;
+        assert!(tracker.predict_report(&Motion::from(ImuReport {
+            timestamp: end,
+            duration_us: 10_000,
+            accel: Vector3::z(),
+            gyro: rate,
+        })));
+        let frame = end + 40_000;
+        assert!(tracker.advance_to(frame));
+        assert_eq!(tracker.timeline.timestamp(), frame);
+        for taken in [frame, end + 15_000, end, end - 5_000] {
+            let seconds = (f64::from(taken) - f64::from(end)) as f32 * 1e-6;
+            let turned = tracker.orientation * Rotation3::from_scaled_axis(rate * seconds);
+            let off = tracker
+                .gravity_at(taken)
+                .angle(&gravity_in_sensor_frame(&turned))
+                .to_degrees();
+            assert!(off < 0.1, "{off} degrees at {taken}");
         }
     }
 
@@ -2034,31 +2558,31 @@ mod tests {
             accel: Vector3::z(),
             gyro: Vector3::z(),
         };
-        assert!(tracker.predict_report(&report));
+        assert!(tracker.predict_report(&report.into()));
         let before = tracker.madgwick.quat;
         report.timestamp = 0;
         report.gyro.x = f32::NAN;
-        assert!(!tracker.predict_report(&report));
+        assert!(!tracker.predict_report(&report.into()));
         assert_eq!(tracker.madgwick.quat, before);
         report.gyro.x = 0.0;
-        assert!(tracker.predict_report(&report));
+        assert!(tracker.predict_report(&report.into()));
         assert!((tracker.madgwick.quat.angle() - 4.0 * (0.0005_f32).atan()).abs() < 2e-6);
 
         let anchored = tracker.madgwick.quat;
         report.timestamp = 500;
         assert!(
-            tracker.predict_report(&report),
+            tracker.predict_report(&report.into()),
             "overlap re-anchors instead of stalling"
         );
         assert_eq!(tracker.prev_imu_timestamp, Some(500));
         assert_eq!(tracker.madgwick.quat, anchored);
         report.timestamp = 500 + (1 << 31);
         assert!(
-            tracker.predict_report(&report),
+            tracker.predict_report(&report.into()),
             "long jump re-anchors instead of stalling"
         );
         report.timestamp += 1_000;
-        assert!(tracker.predict_report(&report));
+        assert!(tracker.predict_report(&report.into()));
         assert!((tracker.madgwick.quat.angle() - 6.0 * (0.0005_f32).atan()).abs() < 2e-6);
     }
 }

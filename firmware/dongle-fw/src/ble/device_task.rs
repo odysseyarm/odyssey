@@ -10,6 +10,7 @@ use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant};
+use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::{Channel as UnitChannel, MAX_RELAYED_TRANSFER};
 use trouble_host::Stack;
 use trouble_host::prelude::{
@@ -18,8 +19,8 @@ use trouble_host::prelude::{
 };
 
 use super::central::{
-    ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues,
-    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA, RADIO,
+    ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues, RADIO,
+    TRACKER_INTERVAL,
 };
 use super::security::{BOND_COMMANDS, BondCommand};
 use super::task_slots::{self, TaskSlot};
@@ -29,7 +30,12 @@ use crate::storage::BondData;
 /// Wait between the end of one connection attempt or session and the next
 /// connect, whatever ended it. A device that keeps failing pairing or
 /// encryption is retried at this pace, never in a tight loop.
-const RETRY_BACKOFF: core::time::Duration = core::time::Duration::from_secs(5);
+const RETRY_BACKOFF: core::time::Duration =
+    core::time::Duration::from_secs(marker_link::RETRY_PAUSE.as_secs());
+
+/// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
+const LINK_PAYLOAD: u16 = 251;
+const LINK_PAYLOAD_MICROS: u16 = 2_120;
 
 /// How long a tracker may take to pair or encrypt, once it is its turn.
 const SECURITY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -62,6 +68,7 @@ pub async fn device_connection_task(
         active_connections,
         device_queues,
         settings,
+        slot,
         target,
     };
 
@@ -108,6 +115,7 @@ struct Device {
     active_connections: &'static ActiveConnections,
     device_queues: &'static DeviceQueues,
     settings: &'static crate::storage::Settings,
+    slot: TaskSlot,
     target: BdAddr,
 }
 
@@ -151,14 +159,15 @@ impl Device {
             active_connections,
             device_queues,
             settings,
+            slot,
             target,
             ..
         } = self;
 
         let config = ConnectConfig {
             connect_params: RequestedConnParams {
-                min_connection_interval: Duration::from_micros(7500),
-                max_connection_interval: Duration::from_micros(7500),
+                min_connection_interval: Duration::from_micros(TRACKER_INTERVAL),
+                max_connection_interval: Duration::from_micros(TRACKER_INTERVAL),
                 max_latency: 0,
                 min_event_length: Duration::from_micros(0),
                 max_event_length: Duration::from_micros(0),
@@ -177,7 +186,8 @@ impl Device {
             .turn(crate::pairing::is_connecting(self.target.into_inner()))
             .await;
         let connect_result =
-            embassy_time::with_timeout(Duration::from_secs(10), central.connect(&config)).await;
+            embassy_time::with_timeout(marker_link::CONNECT_TIMEOUT, central.connect(&config))
+                .await;
         drop(turn);
 
         let conn = match connect_result {
@@ -245,32 +255,39 @@ impl Device {
             },
         }
 
+        // The tracker asks the same for its side. Without it, a link carries 27 bytes a packet.
+        if let Err(e) = conn
+            .update_data_length(stack, LINK_PAYLOAD, LINK_PAYLOAD_MICROS)
+            .await
+        {
+            warn!("Long packets refused: {:?}", defmt::Debug2Format(&e));
+        }
+
         // The largest SDU the relay forwards, so a unit's stack refuses a longer one instead of
         // the dongle dropping it.
         const L2CAP_SDU: u16 = MAX_RELAYED_TRANSFER as u16;
-        const L2CAP_MTU: u16 = 251;
 
         let l2cap_control_config = L2capChannelConfig {
             mtu: Some(L2CAP_SDU),
-            mps: Some(L2CAP_MTU - 4),
+            mps: Some(LINK_PAYLOAD - 4),
             flow_policy: CreditFlowPolicy::Every(4),
             initial_credits: Some(16),
         };
 
         let l2cap_data_config = L2capChannelConfig {
             mtu: Some(L2CAP_SDU),
-            mps: Some(L2CAP_MTU - 4),
+            mps: Some(LINK_PAYLOAD - 4),
             flow_policy: CreditFlowPolicy::Every(4),
             initial_credits: Some(16),
         };
 
         info!(
             "Setting up L2CAP control channel with PSM {:04x}",
-            L2CAP_PSM_CONTROL
+            PSM_CONTROL
         );
         let l2cap_control_channel = match embassy_time::with_timeout(
             Duration::from_secs(10),
-            L2capChannel::create(stack, conn, L2CAP_PSM_CONTROL, &l2cap_control_config),
+            L2capChannel::create(stack, conn, PSM_CONTROL, &l2cap_control_config),
         )
         .await
         {
@@ -288,13 +305,10 @@ impl Device {
             }
         };
 
-        info!(
-            "Setting up L2CAP data channel with PSM {:04x}",
-            L2CAP_PSM_DATA
-        );
+        info!("Setting up L2CAP data channel with PSM {:04x}", PSM_DATA);
         let l2cap_data_channel = match embassy_time::with_timeout(
             Duration::from_secs(10),
-            L2capChannel::create(stack, conn, L2CAP_PSM_DATA, &l2cap_data_config),
+            L2capChannel::create(stack, conn, PSM_DATA, &l2cap_data_config),
         )
         .await
         {
@@ -312,7 +326,7 @@ impl Device {
             }
         };
 
-        let Some(device_queue) = device_queues.register(&target.into_inner()).await else {
+        let Some(device_queue) = device_queues.register(slot, &target.into_inner()).await else {
             error!("Failed to register device queue for {:02x}", target);
             return;
         };
@@ -458,6 +472,13 @@ async fn run_connection(
                 }
                 trouble_host::prelude::ConnectionEvent::PhyUpdated { tx_phy, rx_phy } => {
                     info!("PHY updated tx={:?} rx={:?}", tx_phy, rx_phy);
+                }
+                trouble_host::prelude::ConnectionEvent::DataLengthUpdated {
+                    max_tx_octets,
+                    max_rx_octets,
+                    ..
+                } => {
+                    info!("Packets of tx={} rx={} bytes", max_tx_octets, max_rx_octets);
                 }
                 trouble_host::prelude::ConnectionEvent::PairingComplete {
                     security_level,

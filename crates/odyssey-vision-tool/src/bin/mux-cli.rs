@@ -12,12 +12,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use eros::{Context as _, Result};
 use nusb::MaybeFuture as _;
-use odyssey_usb::device::MuxDevice;
-
-/// Nordic Semiconductor's USB vendor id.
-const NORDIC_VENDOR_ID: u16 = 0x1915;
-/// USB product id of the mux (dongle).
-const MUX_PRODUCT_ID: u16 = 0x5212;
+use odyssey_protocol::USB_VENDOR_ID;
+use odyssey_usb::device::{MuxDevice, ProductId};
 
 /// USB endpoints probed by `usb-info` (address of each expected endpoint).
 const BULK_OUT_ENDPOINT: u8 = 0x01;
@@ -63,7 +59,10 @@ fn list_dongles() -> Result<Vec<nusb::DeviceInfo>> {
     let devices: Vec<_> = nusb::list_devices()
         .wait()
         .context("Failed to list USB devices")?
-        .filter(|info| info.vendor_id() == NORDIC_VENDOR_ID && info.product_id() == MUX_PRODUCT_ID)
+        .filter(|info| {
+            info.vendor_id() == USB_VENDOR_ID
+                && ProductId::from_u16(info.product_id()) == Some(ProductId::Mux)
+        })
         .collect();
 
     Ok(devices)

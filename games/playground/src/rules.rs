@@ -4,6 +4,7 @@
 use bevy::math::Vec3;
 use bevy::prelude::Resource;
 
+use crate::dice::Dice;
 use crate::optics::{self, Path, Shape};
 use crate::plates::{self, Plate, Sight};
 use crate::players::Shooter;
@@ -53,9 +54,6 @@ impl Mode {
         }
     }
 }
-
-/// The eye the scene is composed for: two screen heights back, looking slightly down.
-pub(crate) const DESIGN_EYE: Vec3 = Vec3::new(0.0, 0.08, 2.0);
 
 /// Fixed obstacles, as centers and half extents.
 pub(crate) const PILLARS: [(Vec3, Vec3); 2] = [
@@ -186,6 +184,19 @@ impl Score {
         &mut scores[index]
     }
 
+    /// Counts a shot. One without points is a miss, which ends the streak.
+    pub(crate) fn count(&mut self, points: u32) {
+        self.shots += 1;
+        if points > 0 {
+            self.points += points;
+            self.hits += 1;
+            self.streak += 1;
+            self.best_streak = self.best_streak.max(self.streak);
+        } else {
+            self.streak = 0;
+        }
+    }
+
     pub(crate) fn multiplier(&self) -> u32 {
         (1 + self.streak / HITS_PER_MULTIPLIER).min(MAX_MULTIPLIER)
     }
@@ -198,7 +209,7 @@ impl Score {
 
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct Round {
-    pub(crate) mode: Mode,
+    mode: Mode,
     /// The players of Steady, in the order of their numbers.
     seats: Vec<Shooter>,
     /// The players who can shoot now. Steady waits for all of them.
@@ -215,7 +226,7 @@ pub(crate) struct Round {
     pub(crate) rules: Rules,
     next_at: f32,
     next_id: u32,
-    random: u32,
+    dice: Dice,
 }
 
 /// Limits on the kinds of targets. They can change during a round, when a tracker joins or
@@ -239,9 +250,9 @@ impl Rules {
 }
 
 impl Round {
-    pub(crate) fn new(seed: u32, rules: Rules) -> Self {
+    pub(crate) fn new(mode: Mode, seed: u32, rules: Rules) -> Self {
         Self {
-            mode: Mode::Skim,
+            mode,
             seats: Vec::new(),
             present: Vec::new(),
             plates: Vec::new(),
@@ -253,8 +264,12 @@ impl Round {
             rules,
             next_at: 0.0,
             next_id: 0,
-            random: seed | 1,
+            dice: Dice::unmixed(seed),
         }
+    }
+
+    pub(crate) const fn mode(&self) -> Mode {
+        self.mode
     }
 
     pub(crate) fn finished(&self) -> bool {
@@ -422,19 +437,15 @@ impl Round {
         }
         let target = struck.map(|index| self.targets.remove(index));
         let score = self.score(by);
-        score.shots += 1;
         let Some(target) = target else {
-            score.streak = 0;
+            score.count(0);
             return (path, vec![Event::Missed { by }]);
         };
         let skips = path.skips;
         let bonus = if skips > 0 { SKIP_BONUS } else { 0 };
         let points = (target.kind.points() + bonus) * score.multiplier();
-        score.points += points;
-        score.hits += 1;
+        score.count(points);
         score.skip_hits += u32::from(skips > 0);
-        score.streak += 1;
-        score.best_streak = score.best_streak.max(score.streak);
         (
             path,
             vec![Event::Hit {
@@ -456,6 +467,7 @@ impl Round {
             return vec![Event::WrongPlate { by }];
         }
         let score = self.score(by);
+        // Not `Score::count`, because Steady has no streak, and the points would show a multiplier.
         score.shots += 1;
         let event = target.map_or(Event::Missed { by }, |target| {
             let out = at.distance(target.center) / target.radius * RINGS as f32;
@@ -470,7 +482,7 @@ impl Round {
     }
 
     fn appear(&mut self) -> Option<Target> {
-        let kind = match self.roll(10) {
+        let kind = match self.dice.roll(10) {
             0..=3 => Kind::Float,
             4..=5 => Kind::Sunk,
             6..=7 => Kind::Lean,
@@ -489,7 +501,7 @@ impl Round {
                     .any(|t| t.kind == kind && t.slot == *slot)
             })
             .collect();
-        let slot = *free.get(self.roll(free.len().max(1) as u32) as usize)?;
+        let slot = *free.get(self.dice.roll(free.len().max(1) as u32) as usize)?;
         Some(self.place(kind, slot, self.next_at + 5.0))
     }
 
@@ -519,14 +531,6 @@ impl Round {
         self.targets.push(target);
         target
     }
-
-    /// Xorshift: a round must replay the same way from the same seed.
-    fn roll(&mut self, sides: u32) -> u32 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 17;
-        self.random ^= self.random << 5;
-        self.random % sides
-    }
 }
 
 #[cfg(test)]
@@ -536,6 +540,7 @@ mod tests {
     use expect_test::expect;
 
     use super::*;
+    use crate::window::DESIGN_EYE;
 
     const ALL: Rules = Rules {
         reflections: true,
@@ -568,7 +573,7 @@ mod tests {
 
     /// Plays 12 s, shooting each target half a second after it appears.
     fn play(seed: u32, eye: Vec3) -> String {
-        let mut round = Round::new(seed, ALL);
+        let mut round = Round::new(Mode::Skim, seed, ALL);
         let mut pending: Vec<(f32, Target)> = Vec::new();
         let mut log = String::new();
         while round.clock < 12.0 {
@@ -674,7 +679,7 @@ mod tests {
         for &center in Kind::Mirror.slots() {
             let dir = center - DESIGN_EYE;
             let glass = DESIGN_EYE + dir * (DESIGN_EYE.z / -dir.z);
-            let mut round = Round::new(1, ALL);
+            let mut round = Round::new(Mode::Skim, 1, ALL);
             round.clock = 1.0;
             round.targets.push(Target {
                 id: 0,
@@ -705,6 +710,7 @@ mod tests {
     #[test]
     fn targets_nobody_could_see_never_appear() {
         let mut round = Round::new(
+            Mode::Skim,
             3,
             Rules {
                 reflections: false,
@@ -725,7 +731,7 @@ mod tests {
 
     #[test]
     fn a_player_joining_takes_lean_targets_away_until_they_leave() {
-        let mut round = Round::new(1, ALL);
+        let mut round = Round::new(Mode::Skim, 1, ALL);
         round.clock = 1.0;
         round.next_at = 1.5;
         let center = Kind::Lean.slots()[0];
@@ -758,7 +764,7 @@ mod tests {
 
     #[test]
     fn one_player_missing_keeps_the_streak_of_another() {
-        let mut round = Round::new(1, ALL);
+        let mut round = Round::new(Mode::Skim, 1, ALL);
         round.clock = 1.0;
         round.targets = vec![floating(0, 0), floating(1, 1)];
         let [first, second] = [round.targets[0], round.targets[1]];
@@ -771,7 +777,7 @@ mod tests {
 
     #[test]
     fn only_the_first_of_two_shots_takes_a_target() {
-        let mut round = Round::new(1, ALL);
+        let mut round = Round::new(Mode::Skim, 1, ALL);
         round.clock = 1.0;
         round.targets = vec![floating(0, 1)];
         let glass = aim(DESIGN_EYE, round.targets[0]);
@@ -788,7 +794,7 @@ mod tests {
 
     #[test]
     fn a_round_ends_once_and_clears_its_targets() {
-        let mut round = Round::new(5, ALL);
+        let mut round = Round::new(Mode::Skim, 5, ALL);
         let mut finishes = 0;
         for _ in 0..80 {
             finishes += round
@@ -809,8 +815,7 @@ mod tests {
     }
 
     fn steady(players: &[Shooter]) -> Round {
-        let mut round = Round::new(1, ALL);
-        round.mode = Mode::Steady;
+        let mut round = Round::new(Mode::Steady, 1, ALL);
         assert_eq!(
             round.seat(players.to_vec(), 16.0 / 9.0, None).len(),
             players.len()
@@ -880,8 +885,7 @@ mod tests {
 
     #[test]
     fn joining_moves_plates_only_during_the_countdown() {
-        let mut round = Round::new(1, ALL);
-        round.mode = Mode::Steady;
+        let mut round = Round::new(Mode::Steady, 1, ALL);
         round.seat(vec![ONE], 16.0 / 9.0, None);
         assert_eq!(round.seat(vec![ONE, TWO], 16.0 / 9.0, None).len(), 3);
         assert_eq!(round.plates().len(), 2);
@@ -901,7 +905,7 @@ mod tests {
 
     #[test]
     fn shots_during_the_countdown_do_not_count() {
-        let mut round = Round::new(5, ALL);
+        let mut round = Round::new(Mode::Skim, 5, ALL);
         assert!(round.shoot(ONE, DESIGN_EYE, Vec3::ZERO).1.is_empty());
         assert!(round.scores.is_empty());
     }

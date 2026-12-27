@@ -18,7 +18,7 @@ fn main() {
     let memoryspec = match MemorySpec::from_str(&content) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Failed to parse memory-atslite.kdl: {}", e);
+            eprintln!("Failed to parse memory-lite1.kdl: {}", e);
             std::process::exit(1);
         }
     };

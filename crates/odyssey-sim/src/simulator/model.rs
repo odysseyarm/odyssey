@@ -14,17 +14,18 @@ use odyssey_protocol::v1::{
 use tokio::sync::{broadcast, mpsc};
 
 use super::accessory::{self, Accessories, Accessory};
-use super::dongle::Dongle;
+use super::dongle::{Bond, Dongle};
 use super::unit::{Io, Link, Unit};
 use super::world::World;
 use super::{
-    AccessoryKind, Command, DONGLE_UUID, SensorModel, SimError, Snapshot, Target, UNIT_UUID, Uuid,
-    accessory_uuid, is_simulated,
+    AccessoryKind, Command, DONGLE_UUID, STEP_MS, SensorModel, SimError, Snapshot, Target,
+    UNIT_UUID, Uuid, accessory_uuid, is_simulated,
 };
 use crate::dataset::ScenePose;
 
 const MAX_UNITS: usize = 32;
-const MAX_DONGLES: usize = 8;
+/// Most dongles that can exist at once.
+pub const MAX_DONGLES: usize = 8;
 const MAX_ACCESSORIES: usize = 16;
 const BOND_KEY: [u8; 16] = [0x53; 16];
 
@@ -354,13 +355,10 @@ impl Model {
             Command::ClearBonds => {
                 let (unit, dongle) = (self.unit_id(target)?, self.dongle_id(target)?);
                 if let Some(unit) = self.units.get_mut(&unit) {
-                    unit.pairing_deadline = None;
                     unit.clear_bonds();
                 }
                 if let Some(dongle) = self.dongles.get_mut(&dongle) {
-                    dongle.pairing_deadline = None;
-                    dongle.bonds.clear();
-                    dongle.bond_names.clear();
+                    dongle.clear_bonds(&mut self.errors);
                 }
             }
             Command::Screens { screens } => {
@@ -382,7 +380,7 @@ impl Model {
             }
             Command::Aim { x, y } => self.on_unit(target, |unit, io| unit.aim(x, y, io))??,
             Command::Motion { accel, gyro } => {
-                self.on_unit(target, |unit, io| unit.set_motion(accel, gyro, io))??;
+                self.on_unit(target, |unit, _io| unit.set_motion(accel, gyro))??;
             }
             Command::Shot => self.on_unit(target, Unit::shot)?,
             Command::Battery { percent, charging } => {
@@ -395,7 +393,7 @@ impl Model {
                 // Fixed substeps make scripted reporting and timeout order independent of command
                 // batching.
                 while self.time_ms < end {
-                    self.tick(self.time_ms.saturating_add(10).min(end));
+                    self.tick(self.time_ms.saturating_add(STEP_MS).min(end));
                 }
             }
         }
@@ -414,13 +412,6 @@ impl Model {
                 .find(|unit| unit.in_range && unit.pairing_deadline.is_some()),
         ) {
             dongle.pairing_deadline = None;
-            if !dongle.has_room_for(unit.uuid) {
-                let full = DongleToHost::PairingResult(PairingResult {
-                    result: Err(PairingError::BondsFull),
-                });
-                dongle.emit(&full, &mut self.errors);
-                continue;
-            }
             let bond = |peer| BondEntry {
                 bd_addr: peer,
                 ltk: BOND_KEY,
@@ -430,9 +421,11 @@ impl Model {
             };
             unit.pairing_deadline = None;
             unit.bond = Some(bond(dongle.uuid));
-            dongle.bonds.insert(unit.uuid, bond(unit.uuid));
             let name = DeviceName::from_str_lossy(&unit.name);
-            dongle.bond_names.insert(unit.uuid, name.clone());
+            dongle.bond = Some(Bond {
+                entry: bond(unit.uuid),
+                name: name.clone(),
+            });
             unit.pairing_result(
                 Ok(BondedDevice {
                     addr: dongle.uuid,
@@ -465,10 +458,12 @@ impl Model {
                 .filter(|ours| ours.is_bonded)
                 .and_then(|ours| {
                     self.dongles.get(&ours.bd_addr).filter(|dongle| {
-                        dongle
-                            .bonds
-                            .get(&unit.uuid)
-                            .is_some_and(|theirs| theirs.is_bonded && theirs.ltk == ours.ltk)
+                        dongle.bond.as_ref().is_some_and(|bond| {
+                            let theirs = &bond.entry;
+                            theirs.bd_addr == unit.uuid
+                                && theirs.is_bonded
+                                && theirs.ltk == ours.ltk
+                        })
                     })
                 });
             unit.bonded = dongle.is_some();
@@ -534,14 +529,15 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use odyssey_protocol::accessory::{
-        self, Command as AccessoryCommand, Error as AccessoryError, Event as AccessoryEvent,
-        Profile, Reply, Request as AccessoryRequest,
+        self, BOND_CAPACITY, Command as AccessoryCommand, Error as AccessoryError,
+        Event as AccessoryEvent, Profile, Reply, Request as AccessoryRequest,
     };
     use odyssey_protocol::image::{ImageCommand, ImageStatusCode, ImageStreamConfig};
     use odyssey_protocol::marker_control::Mode;
     use odyssey_protocol::v1::{
-        BLE_SDU, Capabilities, DONGLE_RX, DeviceKind, DongleRequest, DongleResponse, HostHello,
-        MarkerOtaExchange, Request, Response, Stream, StreamAction, StreamUpdate, UnitMsg,
+        BLE_SDU, BondRecord, Capabilities, DONGLE_RX, DeviceKind, DongleRequest, DongleResponse,
+        HostHello, MarkerOtaExchange, PairingStart, Request, Response, Stream, StreamAction,
+        StreamUpdate, UnitMsg, UpdateBondName,
     };
     use odyssey_protocol::{List, Port, ota};
 
@@ -730,7 +726,8 @@ mod tests {
     fn dongle_advertises_its_family_but_refuses_control_until_compatible() {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
-        for protocol in [[0, 7, 9], [0, 9, 0]] {
+        let [major, minor, _] = odyssey_protocol::DEVICE_PROTOCOL;
+        for protocol in [[major, minor - 1, 9], [major, minor + 1, 0]] {
             let request = DongleRequest::Hello(HostHello { protocol });
             model.mux_transfer(DONGLE_UUID, &dongle_request(1, request));
             assert!(matches!(
@@ -824,6 +821,43 @@ mod tests {
         let hello = dongle_request(1, DongleRequest::Hello(host_hello()));
         model.mux_transfer(DONGLE_UUID, &hello);
         silent.try_recv().unwrap_err();
+    }
+
+    #[test]
+    fn a_dongle_reports_its_device_list_only_when_it_changes() {
+        let mut host = Host::new();
+        let subscribed = host.request(DongleRequest::SubscribeDevices);
+        assert!(
+            matches!(
+                subscribed.as_slice(),
+                [DongleToHost::Response {
+                    result: Ok(DongleResponse::Ok),
+                    ..
+                }]
+            ),
+            "{subscribed:?}"
+        );
+
+        run(
+            &mut host.model,
+            Target::default(),
+            Command::Pair { timeout_ms: 1000 },
+        );
+        let lists = |host: &mut Host| -> Vec<Vec<Uuid>> {
+            from_dongle(&mut host.transfers)
+                .into_iter()
+                .filter_map(|message| match message {
+                    DongleToHost::DevicesChanged(devices) => Some(devices.0.to_vec()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(lists(&mut host), [vec![UNIT_UUID]]);
+        let away = Command::BleRange { in_range: false };
+        run(&mut host.model, Target::default(), away.clone());
+        assert_eq!(lists(&mut host), [Vec::<Uuid>::new()]);
+        run(&mut host.model, Target::default(), away);
+        assert!(lists(&mut host).is_empty(), "nothing changed");
     }
 
     #[test]
@@ -1024,10 +1058,19 @@ mod tests {
             .unwrap();
 
         host.accessory(demand).0.unwrap();
+        let auto = AccessoryCommand::MarkerMode {
+            address: BOARD,
+            mode: Mode::Auto,
+        };
+        host.accessory(auto).0.unwrap();
         host.run(Command::Advance { millis: 5990 });
-        assert!(lit(&host));
+        assert!(lit(&host), "setting the same mode again changes nothing");
         host.run(Command::Advance { millis: 10 });
         assert!(!lit(&host), "an unrenewed demand expires");
+
+        host.accessory(demand).0.unwrap();
+        host.run(Command::MarkerPairing { uuid: BOARD });
+        assert!(!lit(&host), "opening the pairing window drops the demand");
 
         for (mode, expected) in [(Mode::On, true), (Mode::Off, false)] {
             let set = AccessoryCommand::MarkerMode {
@@ -1081,6 +1124,51 @@ mod tests {
             let status = ota::Status::decode(&reply.status.unwrap()).unwrap();
             assert_eq!((status.error, status.supported), (expected, 0));
         }
+    }
+
+    #[test]
+    fn a_dongle_stays_paired_with_a_limited_number_of_boards() {
+        let mut host = Host::new();
+        let boards: Vec<_> = (10..).map(accessory_uuid).take(BOND_CAPACITY + 1).collect();
+        let pair = |host: &mut Host, uuid| {
+            host.run(Command::MarkerPairing { uuid });
+            host.connect(uuid, Profile::MarkerControlBoard, true)?;
+            host.accessory(AccessoryCommand::Disconnect { address: uuid })
+                .0
+        };
+        for &uuid in &boards {
+            let kind = AccessoryKind::MarkerBoard;
+            host.run(Command::AddAccessory { uuid, kind });
+        }
+        let (&new, paired) = boards.split_last().unwrap();
+        for &board in paired {
+            pair(&mut host, board).unwrap();
+        }
+        assert_eq!(pair(&mut host, new), Err(AccessoryError::BondStorage));
+
+        let removed = paired[0];
+        let remove = DongleRequest::RemoveAccessoryBond(removed);
+        for expected in [true, false] {
+            let answer = host.request(remove.clone());
+            assert!(
+                matches!(answer.as_slice(), [DongleToHost::Response { result, .. }]
+                    if result.is_ok() == expected),
+                "{answer:?}"
+            );
+        }
+        pair(&mut host, new).unwrap();
+        assert_eq!(
+            host.connect(removed, Profile::MarkerControlBoard, false),
+            Err(AccessoryError::Security)
+        );
+        let answer = host.request(DongleRequest::ListAccessoryBonds);
+        assert!(
+            matches!(answer.as_slice(), [DongleToHost::Response {
+                result: Ok(DongleResponse::AccessoryBonds(listed)),
+                ..
+            }] if listed.0[..] == boards[1..]),
+            "{answer:?}"
+        );
     }
 
     #[test]
@@ -1283,7 +1371,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|message| matches!(message, (Channel::Data, UnitMsg::ImuReport(_)))),
+                .any(|message| matches!(message, (Channel::Data, UnitMsg::ImuBatch(_)))),
             "{messages:?}"
         );
         assert!(
@@ -1311,7 +1399,63 @@ mod tests {
     }
 
     #[test]
-    fn each_unit_connects_to_the_dongle_it_last_paired_with() {
+    fn a_dongle_keeps_the_name_of_a_unit_until_it_gets_another_one() {
+        let mut host = Host::new();
+        let bond = |unit| {
+            DongleRequest::AddBond(BondRecord {
+                addr: unit,
+                ltk: [0; 16],
+                security_level: 2,
+                bonded: true,
+                irk: None,
+            })
+        };
+        let name = |host: &mut Host| match host.request(DongleRequest::ListBonds).remove(0) {
+            DongleToHost::Response {
+                result: Ok(DongleResponse::Bonds(bonds)),
+                ..
+            } => bonds.first().map(|bond| bond.name.to_string()),
+            other => panic!("ListBonds is answered: {other:?}"),
+        };
+        host.request(bond(unit_uuid(0)));
+        host.request(DongleRequest::UpdateBondName(UpdateBondName {
+            unit: unit_uuid(0),
+            name: DeviceName::from_str_lossy("Left"),
+        }));
+        host.request(bond(unit_uuid(0)));
+        assert_eq!(name(&mut host).as_deref(), Some("Left"));
+        host.request(bond(unit_uuid(1)));
+        assert_eq!(name(&mut host).as_deref(), Some(""));
+        host.request(DongleRequest::ClearBonds);
+        assert_eq!(name(&mut host), None);
+    }
+
+    #[test]
+    fn clearing_the_bonds_of_a_dongle_cancels_its_pairing() {
+        let mut host = Host::new();
+        host.request(DongleRequest::StartPairing(PairingStart {
+            timeout_ms: 1000,
+        }));
+        let messages = host.request(DongleRequest::ClearBonds);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [
+                    DongleToHost::PairingResult(PairingResult {
+                        result: Err(PairingError::Cancelled)
+                    }),
+                    DongleToHost::Response {
+                        result: Ok(DongleResponse::Ok),
+                        ..
+                    }
+                ]
+            ),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn a_dongle_connects_only_the_unit_it_last_paired_with() {
         let mut model = model();
         let (second_unit, second_dongle) = (unit_uuid(1), dongle_uuid(1));
         run(
@@ -1336,7 +1480,10 @@ mod tests {
         let pair = Command::Pair { timeout_ms: 1000 };
         run(&mut model, Target::default(), pair.clone());
         run(&mut model, Target::unit(second_unit), pair.clone());
-        assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID, second_unit]);
+        assert_eq!(connected(&model, DONGLE_UUID), [second_unit]);
+        assert!(!model.units[&UNIT_UUID].bonded);
+        run(&mut model, Target::default(), pair.clone());
+        assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
 
         let moved = Target {
             unit: Some(second_unit),
@@ -1357,6 +1504,38 @@ mod tests {
         );
         assert_eq!(model.units[&UNIT_UUID].link, None);
         assert!(!model.units[&UNIT_UUID].bonded);
+    }
+
+    #[test]
+    fn a_restarted_unit_reconnects_and_forgets_its_sessions() {
+        let mut model = model();
+        let mut transfers = plugged_dongle(&mut model);
+        run(
+            &mut model,
+            Target::default(),
+            Command::Pair { timeout_ms: 1000 },
+        );
+        assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
+        let ask = |model: &mut Model, id, request| {
+            model.unit_transfer(UNIT_UUID, &encode_request(id, request));
+        };
+        let (sender, mut usb) = mpsc::channel(32);
+        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+        unit.plugged = true;
+        unit.usb = Some(sender);
+        unit.ble_negotiated = true;
+        ask(&mut model, 1, Request::Hello(host_hello()));
+        ask(&mut model, 2, Request::Reboot);
+        let _ = (from_dongle(&mut transfers), usb.try_recv());
+
+        model.tick(model.time_ms + 50);
+        let unit = &model.units[&UNIT_UUID];
+        assert!(unit.link.is_none() && !unit.ble_negotiated && !unit.usb_negotiated);
+        assert_eq!(connected(&model, DONGLE_UUID), &[] as &[Uuid]);
+
+        model.tick(model.time_ms + 50);
+        assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
+        assert!(!model.units[&UNIT_UUID].ble_negotiated);
     }
 
     #[test]
@@ -1414,12 +1593,13 @@ mod tests {
             let mut sum = 0.0;
             while let Ok(transfer) = transfers.try_recv() {
                 for message in read_all::<UnitMsg>(&transfer) {
-                    if let UnitMsg::ImuReport(report) = message {
-                        if let Some(at) = previous {
-                            sum +=
-                                f64::from(report.gyro.z) * f64::from(report.timestamp - at) / 1e6;
-                        }
-                        previous = Some(report.timestamp);
+                    let UnitMsg::ImuBatch(batch) = message else {
+                        continue;
+                    };
+                    assert!(previous.is_none_or(|end| end == batch.start()));
+                    previous = Some(batch.timestamp);
+                    for report in batch.reports() {
+                        sum += f64::from(report.gyro.z) * f64::from(report.duration_us) / 1e6;
                     }
                 }
             }

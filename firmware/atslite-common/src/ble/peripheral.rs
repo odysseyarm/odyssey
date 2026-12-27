@@ -6,12 +6,16 @@
 //! functions at the end of this module.
 
 use backon::{ConstantBuilder, EmbassySleeper, Retryable};
+use bt_hci::cmd::le::{LeReadLocalSupportedFeatures, LeSetDataLength};
+use bt_hci::controller::ControllerCmdSync;
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either3, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
+use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::frame::Writer;
+use odyssey_protocol::v1::rpc::tracker_requests;
 use odyssey_protocol::v1::{BLE_SDU, BondSlot, BondedDevice, PairingError, PairingResult};
 use trouble_host::prelude::*;
 
@@ -25,12 +29,14 @@ const L2CAP_CHANNELS_MAX: usize = 2;
 
 type Pool = DefaultPacketPool;
 const HOST_BONDS_MAX: usize = 2 * odyssey_protocol::control::MAX_BONDS;
-const L2CAP_PSM_CTRL: u16 = 0x0080;
-const L2CAP_PSM_DATA: u16 = 0x0081;
 
-/// Largest PDU payload on the data channel: a 251-byte link-layer payload less the four-byte
-/// L2CAP header.
-const DATA_MPS: u16 = 251 - 4;
+/// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
+const LINK_PAYLOAD: u16 = 251;
+const LINK_PAYLOAD_MICROS: u16 = 2_120;
+
+/// Largest PDU payload on either channel: a whole link-layer payload less the four-byte L2CAP
+/// header.
+const L2CAP_MPS: u16 = LINK_PAYLOAD - 4;
 
 #[gatt_server]
 struct Server {}
@@ -44,8 +50,10 @@ pub async fn run<C>(
     prod_prefix: &'static [u8],
 ) where
     C: Controller
-        + bt_hci::controller::ControllerCmdSync<super::netcore::ReadNetCoreVersion>
-        + bt_hci::controller::ControllerCmdSync<super::netcore::ReadNetCoreRelease>,
+        + ControllerCmdSync<super::netcore::ReadNetCoreVersion>
+        + ControllerCmdSync<super::netcore::ReadNetCoreRelease>
+        + ControllerCmdSync<LeSetDataLength>
+        + ControllerCmdSync<LeReadLocalSupportedFeatures>,
 {
     defmt::info!("[adv] advertising task starting");
     // A name set earlier through set_device_name_initial() wins over `device_name`.
@@ -67,8 +75,8 @@ pub async fn run<C>(
     ble_crypto::init(seed);
     let stack = trouble_host::new(controller, &mut resources)
         .set_random_address(address)
-        .register_l2cap_spsm(L2CAP_PSM_CTRL)
-        .register_l2cap_spsm(L2CAP_PSM_DATA)
+        .register_l2cap_spsm(PSM_CONTROL)
+        .register_l2cap_spsm(PSM_DATA)
         .build();
     let mut peripheral = stack.peripheral();
     let runner = stack.runner();
@@ -124,8 +132,8 @@ pub async fn run<C>(
                 continue;
             }
             match select3(
-                gatt_events_task(&server, &conn),
-                custom_task(&server, &conn, &stack),
+                gatt_events_task(&conn),
+                custom_task(&conn, &stack),
                 DISCONNECT_REQUEST.wait(),
             )
             .await
@@ -149,10 +157,7 @@ pub async fn run<C>(
             }
             // custom_task may have been cancelled by either of the other futures. Cleanup belongs
             // to this connection owner, not to the tail of a cancellable child future.
-            crate::ble::l2cap_bridge::channels().drain();
-            CONNECTED_PEER.lock(|peer| peer.set(None));
-            crate::pmic_leds::set_ble_connected(false);
-            crate::power_state::update_led_for_ble_state().await;
+            session_ended();
         }
     })
     .await;
@@ -168,10 +173,6 @@ const DISCONNECT_GRACE: Duration = Duration::from_secs(1);
 /// there is one. Run before each advertising cycle, so an `AddBond` or `RemoveBond` from
 /// device control takes effect on the next connection without a reboot.
 fn sync_bonds<C: Controller, P: PacketPool>(stack: &Stack<'_, C, P>) -> bool {
-    if !settings::is_initialized() {
-        defmt::warn!("[ble] Settings not initialized, bond storage disabled");
-        return false;
-    }
     let stored: heapless::Vec<BondInformation, HOST_BONDS_MAX> =
         settings::with_settings(|s| s.bond_infos().collect());
     let current: heapless::Vec<BondInformation, HOST_BONDS_MAX> =
@@ -222,10 +223,7 @@ async fn ble_task<C: Controller, P: PacketPool>(mut runner: Runner<'_, C, P>) {
     }
 }
 
-async fn gatt_events_task(
-    _server: &Server<'_>,
-    conn: &GattConnection<'_, '_, DefaultPacketPool>,
-) -> Result<(), Error> {
+async fn gatt_events_task(conn: &GattConnection<'_, '_, DefaultPacketPool>) -> Result<(), Error> {
     defmt::info!("[gatt_events_task] started");
     let reason = loop {
         match conn.next().await {
@@ -245,16 +243,14 @@ async fn gatt_events_task(
                 defmt::info!("[peripheral] Pairing complete!");
                 if let Some(bond) = bond {
                     let pairing_active = is_pairing_active();
-                    let known = settings::is_initialized()
-                        && settings::with_settings(|s| s.is_bonded_peer(&bond.identity));
+                    let known = settings::with_settings(|s| s.is_bonded_peer(&bond.identity));
                     if !pairing_active && !known {
                         // A cancelled/expired pairing must not add a bond later.
                         defmt::warn!("[peripheral] Rejecting bond outside the pairing window");
                         request_disconnect();
                         continue;
                     }
-                    let stored = !settings::is_initialized()
-                        || settings::with_settings(|s| s.bond_store_info(&bond).is_ok());
+                    let stored = settings::with_settings(|s| s.bond_store_info(&bond).is_ok());
                     if !stored {
                         defmt::warn!("[peripheral] Rejecting bond: every slot is in use");
                         if pairing_active {
@@ -274,6 +270,17 @@ async fn gatt_events_task(
                         ADVERTISING_STALE.signal(());
                     }
                 }
+            }
+            GattConnectionEvent::DataLengthUpdated {
+                max_tx_octets,
+                max_rx_octets,
+                ..
+            } => {
+                defmt::info!(
+                    "[peripheral] packets of tx={} rx={} bytes",
+                    max_tx_octets,
+                    max_rx_octets
+                );
             }
             GattConnectionEvent::PairingFailed(err) => {
                 defmt::warn!("[peripheral] Pairing failed: {:?}", err);
@@ -452,48 +459,49 @@ async fn accept_l2cap<'a, C: Controller, P: PacketPool>(
     }
 }
 
-async fn custom_task<'a, C: Controller, P: PacketPool>(
-    _server: &Server<'_>,
+async fn custom_task<'a, C, P: PacketPool>(
     conn: &GattConnection<'_, '_, P>,
     stack: &'a Stack<'_, C, P>,
-) {
+) where
+    C: Controller
+        + ControllerCmdSync<LeSetDataLength>
+        + ControllerCmdSync<LeReadLocalSupportedFeatures>,
+{
     defmt::info!("[custom_task] started");
-
-    const L2CAP_MTU_CTRL: u16 = 251;
 
     // The central sizes its SDUs to this MTU, so it never sends a transfer the unit would
     // close the link over.
     let l2cap_control_config = L2capChannelConfig {
         mtu: Some(BLE_SDU as u16),
-        mps: Some(L2CAP_MTU_CTRL - 4),
+        mps: Some(L2CAP_MPS),
         flow_policy: CreditFlowPolicy::Every(4),
         initial_credits: Some(16),
     };
 
     let l2cap_data_config = L2capChannelConfig {
         mtu: Some(BLE_SDU as u16),
-        mps: Some(DATA_MPS),
+        mps: Some(L2CAP_MPS),
         flow_policy: CreditFlowPolicy::Every(4),
         initial_credits: Some(16),
     };
 
     defmt::info!(
         "[custom_task] Accepting L2CAP channels on PSM {:04x} (control) and {:04x} (data)",
-        L2CAP_PSM_CTRL,
-        L2CAP_PSM_DATA
+        PSM_CONTROL,
+        PSM_DATA
     );
 
     let listener = L2capChannel::listen(stack, conn.raw());
     let configs = [
-        (L2CAP_PSM_CTRL, &l2cap_control_config),
-        (L2CAP_PSM_DATA, &l2cap_data_config),
+        (PSM_CONTROL, &l2cap_control_config),
+        (PSM_DATA, &l2cap_data_config),
     ];
     let (mut control, mut data) = (None, None);
     for which in 1..=2 {
         let Some((psm, channel)) = accept_l2cap(stack, &listener, &configs, which).await else {
             return;
         };
-        let slot = if psm == L2CAP_PSM_CTRL {
+        let slot = if psm == PSM_CONTROL {
             &mut control
         } else {
             &mut data
@@ -514,18 +522,28 @@ async fn custom_task<'a, C: Controller, P: PacketPool>(
         .security_level()
         .is_ok_and(|level| level.encrypted());
     let peer = conn.raw().peer_identity();
-    let known_peer =
-        settings::is_initialized() && settings::with_settings(|s| s.is_bonded_peer(&peer));
+    let known_peer = settings::with_settings(|s| s.is_bonded_peer(&peer));
     if !encrypted || !known_peer {
         defmt::warn!("[custom_task] Rejecting unencrypted or unknown L2CAP peer");
         return;
     }
-    CONNECTED_PEER.lock(|connected| connected.set(Some(peer)));
+    session_started(peer);
+
+    // Each side asks for its own direction. Without it, a link carries 27 bytes a packet.
+    if let Err(e) = conn
+        .raw()
+        .update_data_length(stack, LINK_PAYLOAD, LINK_PAYLOAD_MICROS)
+        .await
+    {
+        defmt::warn!(
+            "[custom_task] long packets refused: {:?}",
+            defmt::Debug2Format(&e)
+        );
+    }
 
     // The pumps run whatever transport carries reports. While USB does, object mode queues only
     // replies to requests that came over BLE, and the link otherwise idles until USB goes away.
     let l2cap_channels = crate::ble::l2cap_bridge::channels();
-    l2cap_channels.drain();
 
     defmt::info!("[custom_task] L2CAP bridge ready, splitting channels");
 
@@ -535,10 +553,6 @@ async fn custom_task<'a, C: Controller, P: PacketPool>(
     defmt::info!(
         "[custom_task] Spawning 4 independent tasks: control_tx, control_rx, data_tx, data_rx"
     );
-
-    crate::pmic_leds::set_ble_connected(true);
-    crate::power_state::update_led_for_ble_state().await;
-    defmt::info!("[custom_task] BLE connected - LED state updated");
 
     use embassy_futures::select::{Either4, select4};
     match select4(
@@ -605,7 +619,7 @@ async fn control_tx_task<'a, C: Controller, P: PacketPool>(
 async fn data_tx_task<'a, C: Controller, P: PacketPool>(
     stack: &'a Stack<'_, C, P>,
     mut channel: L2capChannelWriter<'a, P>,
-    tx_queue: &'static crate::ble::l2cap_bridge::L2capDataTxChannel,
+    tx_queue: &'static crate::ble::l2cap_bridge::L2capDataTxQueue,
 ) {
     defmt::info!("[data_tx_task] started");
     let mut tx_buf = [0u8; PACKING_TARGET];
@@ -616,7 +630,7 @@ async fn data_tx_task<'a, C: Controller, P: PacketPool>(
             None => tx_queue.receive().await,
         };
         let (used, next) =
-            match crate::packing::pack_queued(first, || tx_queue.try_receive().ok(), &mut tx_buf) {
+            match crate::packing::pack_queued(first, || tx_queue.try_receive(), &mut tx_buf) {
                 Ok(packed) => packed,
                 Err(error) => {
                     defmt::error!(
@@ -666,7 +680,7 @@ async fn control_rx_task<'a, C: Controller, P: PacketPool>(
         match channel.receive(stack, &mut rx_buf).await {
             Ok(len) => {
                 defmt::info!("[control_rx_task] RX control: {} bytes", len);
-                for request in crate::device_control::requests(&rx_buf[..len]) {
+                for request in tracker_requests(&rx_buf[..len]) {
                     match request {
                         Ok(msg) => rx_queue.send(msg).await,
                         Err(id) => crate::ble::l2cap_bridge::refuse(id),
@@ -692,7 +706,7 @@ async fn data_rx_task<'a, C: Controller, P: PacketPool>(
     loop {
         match channel.receive(stack, &mut rx_buf).await {
             Ok(len) => {
-                for request in crate::device_control::requests(&rx_buf[..len]) {
+                for request in tracker_requests(&rx_buf[..len]) {
                     match request {
                         Ok(msg) => {
                             if rx_queue.try_send(msg).is_err() {
@@ -733,9 +747,25 @@ static PAIRING_COMPLETE_SIGNAL: Signal<CriticalSectionRawMutex, Result<[u8; 6], 
 /// the host to pair only when the unit is actually connectable as a new peer.
 static PAIRING_ADVERTISING: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Identity of the bonded host whose L2CAP session is open.
+/// Identity of the bonded host whose L2CAP session is open. Only [`session_started`] and
+/// [`session_ended`] change it.
 static CONNECTED_PEER: BlockingMutex<BmRaw, core::cell::Cell<Option<Identity>>> =
     BlockingMutex::new(core::cell::Cell::new(None));
+
+/// Opens the L2CAP session of `peer`. From here on the queues belong to it, so they are emptied
+/// before it counts as connected and not again until it ends.
+fn session_started(peer: Identity) {
+    super::l2cap_bridge::channels().drain();
+    CONNECTED_PEER.lock(|connected| connected.set(Some(peer)));
+    crate::power_state::update_led_for_ble_state();
+}
+
+/// Undoes [`session_started`]. Also called for a connection that never got a session.
+fn session_ended() {
+    super::l2cap_bridge::channels().drain();
+    CONNECTED_PEER.lock(|connected| connected.set(None));
+    crate::power_state::update_led_for_ble_state();
+}
 
 static CURRENT_NAME: BlockingMutex<BmRaw, RefCell<heapless::String<32>>> =
     BlockingMutex::new(RefCell::new(heapless::String::new()));
@@ -810,21 +840,19 @@ pub async fn wait_for_pairing_complete() -> PairingResult {
 pub fn bond_slots() -> odyssey_protocol::List<BondSlot, { odyssey_protocol::control::MAX_BONDS }> {
     let connected = CONNECTED_PEER.lock(core::cell::Cell::get);
     let mut slots = odyssey_protocol::List::default();
-    if settings::is_initialized() {
-        settings::with_settings(|s| {
-            for bond in s.bond_infos() {
-                let mut addr = [0u8; 6];
-                addr.copy_from_slice(bond.identity.addr.addr.raw());
-                if slots.0.iter().any(|slot: &BondSlot| slot.addr == addr) {
-                    continue;
-                }
-                let _ = slots.0.push(BondSlot {
-                    addr,
-                    connected: connected.is_some_and(|peer| bond.identity.match_identity(&peer)),
-                });
+    settings::with_settings(|s| {
+        for bond in s.bond_infos() {
+            let mut addr = [0u8; 6];
+            addr.copy_from_slice(bond.identity.addr.addr.raw());
+            if slots.0.iter().any(|slot: &BondSlot| slot.addr == addr) {
+                continue;
             }
-        });
-    }
+            let _ = slots.0.push(BondSlot {
+                addr,
+                connected: connected.is_some_and(|peer| bond.identity.match_identity(&peer)),
+            });
+        }
+    });
     slots
 }
 
@@ -839,4 +867,47 @@ pub fn is_connected_peer(bd_addr: [u8; 6]) -> bool {
         peer.get()
             .is_some_and(|identity| identity.addr.addr.raw() == bd_addr.as_slice())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_protocol::v1::{Error, UnitMsg};
+
+    use super::*;
+    use crate::ble::l2cap_bridge::{CONTROL_TX_DRAINED, channels, session_generation};
+
+    #[test]
+    fn a_session_keeps_what_is_queued_from_its_start_to_its_end() {
+        let answer = |id| UnitMsg::Response {
+            id,
+            key: odyssey_protocol::v1::rpc::ERROR_KEY,
+            result: Err(Error::Busy),
+        };
+        let queue = channels();
+        let before = session_generation();
+        assert!(queue.try_send(answer(1)).is_ok());
+
+        session_started(Address::random([1, 2, 3, 4, 5, 6]).into());
+        assert!(is_connected());
+        assert_ne!(session_generation(), before);
+        assert!(queue.control_tx.is_empty());
+
+        assert!(queue.try_send(answer(2)).is_ok());
+        assert!(matches!(
+            queue.control_tx.try_receive(),
+            Ok(UnitMsg::Response { id: 2, .. })
+        ));
+
+        let during = session_generation();
+        assert!(queue.try_send(answer(3)).is_ok());
+        CONTROL_TX_DRAINED.reset();
+        session_ended();
+        assert!(
+            CONTROL_TX_DRAINED.signaled(),
+            "device control waits for a message that is gone"
+        );
+        assert!(!is_connected());
+        assert_ne!(session_generation(), during);
+        assert!(queue.control_tx.is_empty());
+    }
 }

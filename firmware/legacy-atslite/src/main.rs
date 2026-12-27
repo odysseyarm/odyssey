@@ -10,6 +10,8 @@
 
 use core::cell::RefCell;
 
+use atslite_common::ota::{FlashSlots, Product};
+use atslite_common::settings as shared_settings;
 use atslite_common::startup_diagnostics::{self, Phase};
 use better_dfu::application::DfuMarker;
 use better_dfu::consts::DfuAttributes;
@@ -18,12 +20,11 @@ use defmt_rtt as _;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
-use embassy_futures::select::select;
-use embassy_nrf::gpio::{self, Input, Pin};
+use embassy_nrf::gpio::{self, Input};
 use embassy_nrf::mode::Async;
 use embassy_nrf::nvmc::Nvmc;
+use embassy_nrf::peripherals;
 use embassy_nrf::twim::{self, Twim};
-use embassy_nrf::{pac, peripherals};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex as AsyncMutex;
@@ -39,6 +40,7 @@ use legacy_atslite::{
 use legacy_atslite_boot_api::BootConfirmation;
 use legacy_common::object_mode::{ObjectModeContext, object_mode};
 use legacy_common::odyssey_protocol::control::device::TransportMode;
+use legacy_common::platform::Platform as _;
 use legacy_common::{Paj, settings, usb};
 use npm1300_rs::{self, NPM1300};
 use static_cell::StaticCell;
@@ -112,84 +114,61 @@ impl<'a> DfuMarker for AppDfuMarker<'a> {
     }
 }
 
-fn ota_flash_slots(
-    flash: &'static Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>,
-) -> atslite_common::ota::FlashSlots {
-    unsafe extern "C" {
-        static __bootloader_app_a_start: u32;
-        static __bootloader_app_a_end: u32;
-        static __bootloader_app_b_start: u32;
-        static __bootloader_app_b_end: u32;
-        static __bootloader_dfu_start: u32;
-        static __bootloader_dfu_end: u32;
-        static __bootloader_state_start: u32;
-        static __bootloader_journal_start: u32;
-        static __stage2_bootloader_start: u32;
-        static __stage2_bootloader_end: u32;
-        static __stage1_state_start: u32;
-        static __netcore_primary_start: u32;
-        static __netcore_primary_end: u32;
-        static __ota_app_ram_start: u32;
-        static __ota_app_ram_end: u32;
-        static __ota_netcore_ram_start: u32;
-        static __ota_netcore_ram_end: u32;
+/// The general settings as object mode reads them. atslite-common stores them, as its device
+/// control changes them too. This function and [`store_general`] name every field, so a new one
+/// can't be left out.
+fn load_general(stored: &shared_settings::GeneralSettings) -> settings::GeneralSettings {
+    let shared_settings::GeneralSettings {
+        transport_mode,
+        impact_threshold,
+        suppress_ms,
+        accel_config,
+        gyro_config,
+        camera_model_nf,
+        camera_model_wf,
+        stereo_iso,
+        name,
+    } = stored.clone();
+    settings::GeneralSettings {
+        transport_mode,
+        impact_threshold,
+        suppress_ms,
+        accel_config,
+        gyro_config,
+        camera_model_nf,
+        camera_model_wf,
+        stereo_iso,
+        name,
     }
-    let addr = |symbol: *const u32| symbol as u32;
-    let (app_a, app_b, stage, boot_state, netcore, app_ram, netcore_ram) = {
-        (
-            addr(&raw const __bootloader_app_a_start)..addr(&raw const __bootloader_app_a_end),
-            addr(&raw const __bootloader_app_b_start)..addr(&raw const __bootloader_app_b_end),
-            addr(&raw const __bootloader_dfu_start)..addr(&raw const __bootloader_dfu_end),
-            addr(&raw const __bootloader_state_start),
-            addr(&raw const __netcore_primary_start)..addr(&raw const __netcore_primary_end),
-            addr(&raw const __ota_app_ram_start)..addr(&raw const __ota_app_ram_end),
-            addr(&raw const __ota_netcore_ram_start)..addr(&raw const __ota_netcore_ram_end),
-        )
-    };
-    let current = ota_flash_slots as *const () as usize as u32;
-    let running_app = if app_a.contains(&current) {
-        0
-    } else if app_b.contains(&current) {
-        1
-    } else {
-        unreachable!("app code address must belong to one linked bank")
-    };
-    atslite_common::ota::FlashSlots::new(atslite_common::ota::Layout {
-        flash,
-        app_banks: [app_a, app_b],
-        running_app,
-        app_ram,
-        netcore_stage: stage,
-        netcore_active: netcore,
-        netcore_ram,
-        stage2: addr(&raw const __stage2_bootloader_start)
-            ..addr(&raw const __stage2_bootloader_end),
-        stage1_state: addr(&raw const __stage1_state_start),
-        boot_state,
-        boot_journal: &raw const __bootloader_journal_start as u32,
-        product: atslite_common::ota::Product::LegacyAtslite,
-    })
 }
 
-/// Copies the general settings from legacy-common's settings into atslite-common and
-/// persists them through atslite-common's flash node.
-///
-/// Registered as the
-/// `GENERAL_WRITE_FN`, so a bulk `FlashSettings` over BLE ends up here.
-fn sync_and_write_general(general: &settings::GeneralSettings) {
-    atslite_common::settings::with_settings(|atslite_s| {
-        atslite_s.general.impact_threshold = general.impact_threshold;
-        atslite_s.general.suppress_ms = general.suppress_ms;
-        atslite_s.general.accel_config = general.accel_config.clone();
-        atslite_s.general.imu_config = general.imu_config;
-        atslite_s.general.gyro_config = general.gyro_config.clone();
-        atslite_s.general.camera_model_nf = general.camera_model_nf.clone();
-        atslite_s.general.camera_model_wf = general.camera_model_wf.clone();
-        atslite_s.general.stereo_iso = general.stereo_iso.clone();
-        atslite_s.general.name = general.name.clone();
-        // transport_mode is not copied: the device ignores it and picks its
-        // transport from the USB state.
-        atslite_s.general_write();
+/// Persists object mode's general settings through atslite-common's flash node.
+/// `Settings::write()` calls it for a `FlashSettings` request.
+fn store_general(general: &settings::GeneralSettings) {
+    let settings::GeneralSettings {
+        transport_mode,
+        impact_threshold,
+        suppress_ms,
+        accel_config,
+        gyro_config,
+        camera_model_nf,
+        camera_model_wf,
+        stereo_iso,
+        name,
+    } = general.clone();
+    shared_settings::with_settings(|stored| {
+        stored.general = shared_settings::GeneralSettings {
+            transport_mode,
+            impact_threshold,
+            suppress_ms,
+            accel_config,
+            gyro_config,
+            camera_model_nf,
+            camera_model_wf,
+            stereo_iso,
+            name,
+        };
+        stored.general_write();
     });
 }
 
@@ -208,7 +187,11 @@ async fn main(spawner: Spawner) {
     BootConfirmation::cache_boot_state();
     log_boot_state("at startup");
     spawner.spawn(
-        atslite_common::ota::task(ota_flash_slots(nvmc), BootConfirmation::mark_booted).unwrap(),
+        atslite_common::ota::task(
+            FlashSlots::new(nvmc, Product::LegacyAtslite),
+            BootConfirmation::mark_booted,
+        )
+        .unwrap(),
     );
 
     defmt::info!("Splitting board peripherals...");
@@ -251,34 +234,27 @@ async fn main(spawner: Spawner) {
     spawner.spawn(pmic_irq_task(board.pmic.irq, pmic).unwrap());
 
     defmt::info!("Creating PmicLedAnimator...");
-    let (anim, handle) = PmicLedAnimator::new(pmic, LedIdx::Ch0, LedIdx::Ch1, LedIdx::Ch2)
+    let (anim, pmic_leds) = PmicLedAnimator::new(pmic, LedIdx::Ch0, LedIdx::Ch1, LedIdx::Ch2)
         .await
         .unwrap();
     defmt::info!("Spawning led_task...");
     spawner.spawn(led_task(anim).unwrap());
-    static PMIC_LEDS_HANDLE: StaticCell<PmicLedsHandle> = StaticCell::new();
-    let pmic_leds = PMIC_LEDS_HANDLE.init(handle);
 
-    // The stage2 bootloader already started the watchdog.
-    use embassy_nrf::wdt::{Config as WdtConfig, HaltConfig, SleepConfig, Watchdog};
-    let mut wdt_config = WdtConfig::default();
-    wdt_config.timeout_ticks = 32768 * 60;
-    wdt_config.action_during_sleep = SleepConfig::Run;
-    wdt_config.action_during_debug_halt = HaltConfig::Pause;
-    let (_wdt, [wdt_handle]) = Watchdog::try_new(p.WDT0, wdt_config).expect("Watchdog init failed");
-    spawner.spawn(watchdog_feeder(wdt_handle).unwrap());
+    atslite_common::watchdog::spawn_feeder(&spawner, p.WDT0);
     let l2cap_channels = AtsliteL2capChannels::new();
 
     defmt::info!("Power button handling...");
     let mut pwr_btn = Input::new_async(board.pmic.pwr_btn, Irqs, gpio::Pull::Up);
     defmt::info!("handle_boot_vbus_policy...");
-    handle_boot_vbus_policy(pmic, pmic_leds).await.unwrap();
+    power::handle_boot_vbus_policy(pmic, pmic_leds)
+        .await
+        .unwrap();
     defmt::info!("handle_pending_ship...");
-    handle_pending_ship(pmic, pmic_leds, &mut pwr_btn)
+    power::handle_pending_ship(pmic, pmic_leds, &mut pwr_btn)
         .await
         .unwrap();
     defmt::info!("Setting LED state TurningOn...");
-    pmic_leds.set_state(LedState::TurningOn).await;
+    pmic_leds.set_state(LedState::TurningOn);
     let pwr_btn_task = pwr_btn;
     defmt::info!("Spawning power_button_task...");
     spawner.spawn(power_button_task(pwr_btn_task, pmic, pmic_leds).unwrap());
@@ -380,7 +356,7 @@ async fn main(spawner: Spawner) {
 
     let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
     let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
-        0x5210, // Atslite PID
+        AtslitePlatform::PRODUCT as u16,
         utils::device_id(),
         FIRMWARE_VERSION,
         odyssey_version::cargo_semver!(),
@@ -413,17 +389,16 @@ async fn main(spawner: Spawner) {
         // SAFETY: All NVMC access runs on the thread executor and uses blocking operations.
         BlockingAsync::new(unsafe { Nvmc::new(peripherals::NVMC::steal()) })
     });
-    use atslite_common::settings as shared_settings;
     shared_settings::init_core(&spawner, nvmc_async).await;
 
-    // The legacy nodes and atslite-common's nodes ("settings/general" among them, which
-    // device_control_task uses for FlashSettings, SetDeviceName and WriteConfig) share the
-    // worker's LIST, so loading them together costs one flash read.
-    let (settings_ref, atslite_settings) = join(
-        settings::init_legacy_settings(&shared_settings::LIST, shared_settings::settings_flush_now),
-        shared_settings::init_nodes(),
+    // The legacy nodes and atslite-common's nodes share the worker's list, so loading them
+    // together costs one flash read.
+    let (settings_ref, mut atslite_settings) = join(
+        settings::init_legacy_settings(&shared_settings::STORE, store_general),
+        shared_settings::init_nodes(shared_settings::GeneralSettings::two_cameras),
     )
     .await;
+    atslite_settings.general = atslite_settings.general.with_two_cameras();
     Phase::SensorSettings.publish();
     {
         let mut r2 = paj_r2_mutex.lock().await;
@@ -431,38 +406,16 @@ async fn main(spawner: Spawner) {
         settings_ref.apply(&mut r2, &mut r3).await.unwrap();
     }
 
-    // Copy general settings into legacy common settings, which object_mode
-    // reads through its &mut common::Settings.
-    {
-        let ag = &atslite_settings.general;
-        settings_ref.general.impact_threshold = ag.impact_threshold;
-        settings_ref.general.suppress_ms = ag.suppress_ms;
-        settings_ref.general.accel_config = ag.accel_config.clone();
-        settings_ref.general.imu_config = ag.imu_config;
-        settings_ref.general.gyro_config = ag.gyro_config.clone();
-        settings_ref.general.camera_model_nf = ag.camera_model_nf.clone();
-        settings_ref.general.camera_model_wf = ag.camera_model_wf.clone();
-        settings_ref.general.stereo_iso = ag.stereo_iso.clone();
-        settings_ref.general.name = ag.name.clone();
-    }
+    settings_ref.general = load_general(&atslite_settings.general);
     shared_settings::publish(atslite_settings);
-    settings::set_imu_report_hz(settings_ref.general.imu_config.report_hz);
-
-    // Round the report rate to the nearest rate this sensor supports.
-    settings_ref.general.imu_config.report_hz =
-        imu::round_report_hz(settings_ref.general.imu_config.report_hz);
 
     log_boot_state("after settings init");
     defmt::info!("Settings initialization complete");
 
-    // A BLE FlashSettings control frame, which legacy-common's object mode serves through
-    // `Settings::write()`, persists general settings through atslite-common's flash node.
-    settings::register_general_write_fn(sync_and_write_general);
-
     spawner.spawn(
         legacy_atslite::device_control_task::device_control_task(
             FIRMWARE_VERSION_STRING,
-            0x5210,
+            AtslitePlatform::PRODUCT as u16,
             active_transport,
         )
         .unwrap(),
@@ -530,7 +483,7 @@ async fn main(spawner: Spawner) {
     defmt::info!("Initialization complete; entering object mode");
     Phase::Tracking.publish();
     atslite_common::ota::TRACKING_STARTED.signal(());
-    let handoff = match object_mode(0x5210, ctx).await {
+    let handoff = match object_mode(ctx).await {
         Ok(handoff) => handoff,
         Err(e) => {
             atslite_common::ota::BOOT_FAILED.signal(());
@@ -571,68 +524,16 @@ async fn pmic_irq_task(
     irq_pin: embassy_nrf::Peri<'static, peripherals::P0_05>,
     pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
 ) {
-    let port = irq_pin.port();
-    let pin = irq_pin.pin();
-    utils::set_pin_sense(&port, pin, pac::gpio::vals::Sense::High);
     let mut irq = Input::new_async(irq_pin, Irqs, gpio::Pull::None);
 
-    loop {
-        irq.wait_for_high().await;
-        if !pmic
-            .lock()
-            .await
-            .get_vbus_in_status()
-            .await
-            .unwrap()
-            .is_vbus_in_present
-        {
-            pmic.lock()
-                .await
-                .clear_vbusin0_event_mask(npm1300_rs::mainreg::Vbusin0EventMask::VBUS_REMOVED)
-                .await
-                .unwrap();
-            defmt::debug!("VBUS removed");
-            power::notify_vbus_removed();
-        }
-        pmic.lock()
-            .await
-            .clear_vbusin1_event_mask(
-                npm1300_rs::mainreg::Vbusin1EventMask::CC1_STATE_CHANGE
-                    | npm1300_rs::mainreg::Vbusin1EventMask::CC2_STATE_CHANGE,
-            )
-            .await
-            .unwrap();
-        let cc_status = pmic.lock().await.get_vbus_cc_status().await.unwrap();
-        use npm1300_rs::sysreg::VbusInCcCmp;
-        let high_power = matches!(
-            cc_status.vbusin_cc1_status,
-            VbusInCcCmp::MA1500HighPower | VbusInCcCmp::MA3000HighPower
-        ) || matches!(
-            cc_status.vbusin_cc2_status,
-            VbusInCcCmp::MA1500HighPower | VbusInCcCmp::MA3000HighPower
-        );
-        if high_power {
-            defmt::debug!("High-power CC detected -> raising limit");
-            pmic.lock()
-                .await
-                .set_vbus_in_current_limit(npm1300_rs::sysreg::VbusInCurrentLimit::MA500)
-                .await
-                .unwrap();
-        }
-    }
+    let event = async || irq.wait_for_high().await;
+    let Err(error) = atslite_common::vbus_limit::follow_vbus(pmic, event).await;
+    defmt::panic!("PMIC access failed: {:?}", defmt::Debug2Format(&error));
 }
 
 #[embassy_executor::task]
 async fn led_task(mut anim: PmicLedAnimator<'static, Twim<'static, Async>, Delay>) -> ! {
     anim.run().await
-}
-
-#[embassy_executor::task]
-async fn watchdog_feeder(mut wdt_handle: embassy_nrf::wdt::WatchdogHandle) {
-    loop {
-        Timer::after_secs(30).await;
-        wdt_handle.feed();
-    }
 }
 
 #[embassy_executor::task]
@@ -664,81 +565,4 @@ async fn usb_pmic_config_task(
 
 fn active_transport() -> TransportMode {
     atslite_transport::report_transport(usb::is_active())
-}
-
-async fn handle_pending_ship(
-    pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
-    leds: &PmicLedsHandle,
-    pwr_btn: &mut Input<'_, Async>,
-) -> Result<
-    (),
-    npm1300_rs::NPM1300Error<<Twim<'static, Async> as embedded_hal_async::i2c::ErrorType>::Error>,
-> {
-    if !power::take_pending_ship_flag() {
-        return Ok(());
-    }
-    let vbus_present = pmic
-        .lock()
-        .await
-        .get_vbus_in_status()
-        .await?
-        .is_vbus_in_present;
-    if !vbus_present {
-        defmt::trace!("Pending ship with no VBUS -> ship now");
-        leds.set_state(LedState::Off).await;
-        pmic.lock().await.enter_ship_mode().await?;
-        loop {
-            cortex_m::asm::wfe();
-        }
-    }
-    defmt::trace!("Pending ship but VBUS present -> wait for removal");
-    // Faux-off with VBUS present keeps the red charging LED on.
-    leds.set_state(LedState::BattCharging).await;
-    select(
-        async {
-            power::VBUS_REMOVED_SIG.wait().await;
-            pmic.lock().await.enter_ship_mode().await.unwrap();
-            loop {}
-        },
-        power_button::wait_for_full_press(pwr_btn),
-    )
-    .await;
-    Ok(())
-}
-
-async fn handle_boot_vbus_policy(
-    pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
-    leds: &PmicLedsHandle,
-) -> Result<
-    (),
-    npm1300_rs::NPM1300Error<<Twim<'static, Async> as embedded_hal_async::i2c::ErrorType>::Error>,
-> {
-    use embassy_nrf::reset::ResetReason;
-    let rr = embassy_nrf::reset::read_reasons();
-    embassy_nrf::reset::clear_reasons();
-    defmt::trace!("Reset reasons: {:?}", defmt::Debug2Format(&rr));
-
-    let vbus_present = pmic
-        .lock()
-        .await
-        .get_vbus_in_status()
-        .await?
-        .is_vbus_in_present;
-    let woke_by_gpio = rr.contains(ResetReason::RESETPIN);
-    let woke_by_vbus = rr.contains(ResetReason::VBUS);
-
-    if woke_by_gpio {
-        defmt::trace!("Booted via GPIO");
-        return Ok(());
-    }
-
-    if woke_by_vbus || (rr.is_empty() && vbus_present) {
-        if vbus_present {
-            leds.set_state(LedState::BattCharging).await;
-        } else {
-            leds.set_state(LedState::Off).await;
-        }
-        power::set_pending_ship_flag();
-    }
-    Ok(())
 }

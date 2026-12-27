@@ -18,6 +18,14 @@ pub(super) fn requested_uuid(device: Option<Device>) -> Result<[u8; UUID_LEN], R
     uuid_from_bytes(&device.uuid)
 }
 
+/// The uuids of the trackers a request names, at least one.
+pub(super) fn requested_trackers(uuids: &[Vec<u8>]) -> Result<Vec<[u8; UUID_LEN]>, RpcError> {
+    if uuids.is_empty() {
+        return Err(RpcError::InvalidField("trackers"));
+    }
+    uuids.iter().map(|uuid| uuid_from_bytes(uuid)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

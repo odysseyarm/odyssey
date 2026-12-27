@@ -3,13 +3,11 @@
 
 use core::cell::Cell;
 
+use donger_common::links::{self, Link};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use odyssey_protocol::v1::frame::{Item, Reader};
-use odyssey_protocol::v1::{
-    BLE_SDU, Channel as WireChannel, HostMsg, Request, UNIT_USB_RX, UnitMsg,
-};
+use odyssey_protocol::v1::{BLE_SDU, Request, UNIT_USB_RX, UnitMsg};
 
 /// A decoded request from any transport.
 #[derive(Debug)]
@@ -20,81 +18,20 @@ pub(crate) struct Command {
 
 static CMD_CH: Channel<CriticalSectionRawMutex, (Command, Origin), 8> = Channel::new();
 
-/// The requests of one received transfer. A request whose body does not decode is `Err` with its
-/// id, for the caller to answer `Error::Unsupported`. Request id 0 and anything else unreadable
-/// is dropped.
-pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
-    Reader::<HostMsg>::new(WireChannel::Control, transfer).filter_map(|item| match item {
-        Item::Message(HostMsg::Request { id: 0, .. }) => {
-            defmt::warn!("Dropping a request with id 0");
-            None
-        }
-        Item::Message(message) => Some(Ok(message)),
-        Item::Undecodable(id) => Some(Err(id)),
-        Item::Unknown(tag) => {
-            defmt::warn!("Dropping unknown host message tag {=u16}", tag);
-            None
-        }
-        Item::Malformed(why) => {
-            defmt::warn!(
-                "Dropping malformed host message: {}",
-                defmt::Debug2Format(&why)
-            );
-            None
-        }
-    })
-}
-
-#[derive(Clone, Copy, Default)]
-struct NegotiatedLinks {
-    usb: Option<(u32, bool)>,
-    ble: Option<(u32, bool)>,
-}
-
-static NEGOTIATED: Mutex<CriticalSectionRawMutex, Cell<NegotiatedLinks>> =
-    Mutex::new(Cell::new(NegotiatedLinks {
-        usb: None,
-        ble: None,
-    }));
-
+/// Whether the host at `origin` speaks a compatible protocol.
 pub(crate) fn is_negotiated(origin: Origin) -> bool {
-    NEGOTIATED.lock(|state| {
-        let state = state.get();
-        match origin {
-            Origin::UsbBulk { generation } => state.usb == Some((generation, true)),
-            Origin::Ble {
-                session: Some(session),
-            } => state.ble == Some((session, true)),
-            Origin::Ble { session: None } => false,
-        }
-    })
+    origin.link().is_some_and(links::is_negotiated)
 }
 
+/// Whether the host at `origin` said `Hello`, which is enough to update the unit.
 pub(crate) fn ota_ready(origin: Origin) -> bool {
-    NEGOTIATED.lock(|state| {
-        let links = state.get();
-        match origin {
-            Origin::UsbBulk { generation } => links.usb.is_some_and(|(id, _)| id == generation),
-            Origin::Ble {
-                session: Some(session),
-            } => links.ble.is_some_and(|(id, _)| id == session),
-            Origin::Ble { session: None } => false,
-        }
-    })
+    origin.link().is_some_and(links::said_hello)
 }
 
 pub(crate) fn set_negotiated(origin: Origin, compatible: bool) {
-    NEGOTIATED.lock(|state| {
-        let mut links = state.get();
-        match origin {
-            Origin::UsbBulk { generation } => links.usb = Some((generation, compatible)),
-            Origin::Ble {
-                session: Some(session),
-            } => links.ble = Some((session, compatible)),
-            Origin::Ble { session: None } => {}
-        }
-        state.set(links);
-    });
+    if let Some(link) = origin.link() {
+        links::set_hello(link, compatible);
+    }
 }
 
 /// Where responses and events for USB bulk IN go. The board that owns the bulk IN endpoint
@@ -115,7 +52,7 @@ pub(crate) fn send_usb(msg: UnitMsg, generation: u32) {
 }
 
 /// Where a command came from, and so where its replies go.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, defmt::Format)]
 pub enum Origin {
     /// Read from USB bulk. Replies go to the bulk IN queue of the same USB connection.
     UsbBulk {
@@ -131,6 +68,14 @@ pub enum Origin {
 }
 
 impl Origin {
+    /// The link that this names. `None` for whichever BLE session is up.
+    fn link(self) -> Option<Link> {
+        match self {
+            Self::UsbBulk { generation } => Some(Link::Usb { generation }),
+            Self::Ble { session } => session.map(|session| Link::Ble { session }),
+        }
+    }
+
     /// Where an event that follows a request from this origin goes. A BLE event goes to
     /// whichever session is up, because pairing can drop the one that asked. A USB event keeps
     /// its connection, so a host that reconnected never receives it.

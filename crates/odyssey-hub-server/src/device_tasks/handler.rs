@@ -3,10 +3,10 @@
 //!
 //! The submodules split the work: attaching and detaching links (`connection_changes`),
 //! commands that act on the unit (`commands`), the sensor streams (`sensor_control`),
-//! zeroing (`zero_offset`) and image capture (`images`).
+//! zeroing (`zero_offset`), the exposure of the unit's screen group (`screen_groups`) or chosen
+//! by the unit (`auto_exposure`), and image capture (`images`).
 
 mod auto_exposure;
-mod calibration_exposure;
 mod commands;
 mod connection_changes;
 mod images;
@@ -19,18 +19,20 @@ mod zero_offset;
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use futures::stream::{Fuse, StreamExt as _};
 use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
 use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 use tracing::{debug, info, warn};
 
 use super::connection::streams_refused;
 use super::context::DeviceTaskContext;
-use super::messages::{DeviceTaskMessage, Message};
+use super::messages::{DeviceTaskMessage, ImageConflict, Message};
 use super::sensor_streams::{DeviceStreamEvent, SensorStreams, StreamRestartTimers};
 use super::tracking::DeviceTracker;
 use super::transport_selection::TransportSelection;
@@ -71,10 +73,12 @@ pub(super) struct DeviceHandlerInit {
     /// Lets the handler start work that reports back to itself without keeping its own
     /// channel open after every other owner has dropped theirs.
     pub(super) self_tx: mpsc::WeakSender<DeviceTaskMessage>,
+    /// Shared with the handler's [`RunningHandler`](super::device_handles::RunningHandler).
+    pub(super) cable_in_use: Arc<AtomicBool>,
 }
 
-/// Per-device handler: receives packets from the link, processes control messages,
-/// watches for shot-delay changes, and emits events.
+/// Per-device handler: receives packets from the link, processes control messages and emits
+/// events.
 ///
 /// The task ends when the unit has no connection left that it can serve, and reports
 /// that to the server with a final [`Message::Disconnect`].
@@ -89,17 +93,13 @@ pub(super) struct DeviceHandler {
     hub_device: Option<(MuxDevice, [u8; 6])>,
     events_owner: Option<Arc<()>>,
     self_tx: mpsc::WeakSender<DeviceTaskMessage>,
+    cable_in_use: Arc<AtomicBool>,
     tracker: DeviceTracker,
-    /// What the last reset or removal of the zero replaced, until the zero changes again.
-    replaced_zero: Option<zero_offset::ReplacedZero>,
     screen_groups: screen_groups::ScreenGroups,
-    /// Set while a calibration controls the exposure.
-    held_exposure: Option<calibration_exposure::HeldExposure>,
     sensors: SensorStreams,
     stream_timers: StreamRestartTimers,
     image_session: Option<images::ImageSession>,
     image_reboot_required: bool,
-    shot_delay_stream: Fuse<WatchStream<u32>>,
     /// Fires when anyone changes the screen groups.
     screen_groups_stream: Fuse<WatchStream<Arc<odyssey_hub_common::config::ScreenGroups>>>,
     control_stream: Fuse<ReceiverStream<DeviceTaskMessage>>,
@@ -107,7 +107,7 @@ pub(super) struct DeviceHandler {
 
 impl DeviceHandler {
     /// Runs a handler for `init` on its own task. The task is owned by the caller, which
-    /// watches for it finishing (see `UsbDeviceManager::forget_finished_handlers`).
+    /// watches for it finishing (see [`DeviceHandles`](super::device_handles::DeviceHandles)).
     pub(super) fn spawn(init: DeviceHandlerInit) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move { Box::pin(Self::start(init).await.run()).await })
     }
@@ -122,15 +122,10 @@ impl DeviceHandler {
             context,
             hub_device,
             self_tx,
+            cable_in_use,
         } = init;
         let uuid = device.uuid;
         info!("Starting device handler for device UUID {uuid:02x?}");
-
-        let shot_delay_rx = subscribe_to_shot_delay(&context, uuid).await;
-        info!(
-            "Initial shot delay for {uuid:02x?} = {} ms",
-            *shot_delay_rx.borrow()
-        );
 
         // All config (camera models, impact threshold, etc.) is readable over both
         // USB and BLE via packet protocol. Prefer the events device and fall back to
@@ -143,8 +138,7 @@ impl DeviceHandler {
 
         info!("Setting up camera models for device {uuid:02x?}");
         if general_settings.is_none() {
-            // Replaced by the real models when AddEventsDevice delivers a config.
-            info!("Device {uuid:02x?} starting in BLE mode with dummy camera models");
+            info!("Device {uuid:02x?} starts without its camera models");
         }
         let mut tracker = DeviceTracker::new(general_settings.as_ref());
         tracker.set_hint_sink(self_tx.clone());
@@ -156,12 +150,12 @@ impl DeviceHandler {
         screen_groups
             .restore(
                 connections.events_device.as_ref(),
-                false,
                 &mut tracker,
                 &context.screen_groups,
             )
             .await;
-        if let Some(basis) = context.zero_bases.lock().await.remove(&uuid) {
+        let basis = context.zero_bases.lock().await.remove(&uuid);
+        if let Some(basis) = basis {
             tracker.put_back_zero(basis);
         }
 
@@ -192,15 +186,13 @@ impl DeviceHandler {
             hub_device,
             events_owner: None,
             self_tx,
+            cable_in_use,
             tracker,
-            replaced_zero: None,
             sensors,
             screen_groups,
-            held_exposure: None,
             stream_timers: StreamRestartTimers::new(),
             image_session: None,
             image_reboot_required: false,
-            shot_delay_stream: WatchStream::new(shot_delay_rx).fuse(),
             screen_groups_stream,
             control_stream: ReceiverStream::new(control_rx).fuse(),
         }
@@ -214,17 +206,19 @@ impl DeviceHandler {
         );
 
         loop {
+            let resume_at = self.stream_timers.resume_at();
             tokio::select! {
                 biased;
                 maybe_message = self.control_stream.next() => {
-                    info!(
-                        "control_stream received '{:?}' for {:02x?}",
-                        maybe_message, self.device.uuid
-                    );
                     let Some(message) = maybe_message else {
                         info!("Control channel closed for {:02x?}", self.device.uuid);
                         break;
                     };
+                    if message.is_bulk() {
+                        debug!("Received {message:?} for {:02x?}", self.device.uuid);
+                    } else {
+                        info!("Received {message:?} for {:02x?}", self.device.uuid);
+                    }
                     if self.on_control_message(message).await.is_break() {
                         break;
                     }
@@ -243,27 +237,24 @@ impl DeviceHandler {
                 {
                     self.on_image_event(image_event).await;
                 }
-                Some(new_delay) = self.shot_delay_stream.next() => {
-                    self.on_shot_delay_changed(new_delay).await;
-                }
                 Some(_) = self.screen_groups_stream.next() => {
                     self.sync_screen_groups().await;
                 }
-                () = &mut self.stream_timers.resume_sleep, if self.stream_timers.resume_armed && !self.image_reboot_required => {
+                () = due(resume_at), if resume_at.is_some() && !self.image_reboot_required => {
                     self.on_streams_resume_due().await;
                 }
                 () = &mut self.stream_timers.retry_sleep,
-                    if !self.stream_timers.paused && self.has_stopped_streams() =>
+                    if !self.stream_timers.is_paused() && self.has_unusable_reports() =>
                 {
                     self.on_streams_retry_due().await;
                 }
-                maybe_event = self.sensors.next_event(), if self.sensors.is_running() => {
-                    self.on_sensor_event(maybe_event).await;
+                reports = self.sensors.next_transfer(), if self.sensors.is_running() => {
+                    self.on_sensor_reports(reports).await;
                 }
-                maybe_event = next_standby_event(&mut self.standby),
+                reports = next_standby_transfer(&mut self.standby),
                     if self.standby.as_ref().is_some_and(|link| link.sensors.is_running()) =>
                 {
-                    self.on_standby_event(maybe_event).await;
+                    self.on_standby_reports(reports).await;
                 }
                 else => {
                     warn!(
@@ -287,9 +278,9 @@ impl DeviceHandler {
             "Device handler task ending for {:02x?}, sending disconnect",
             self.device.uuid
         );
-        let disconnect_device = self.device.clone();
+        self.settle_state();
         self.context
-            .send_message(Message::Disconnect(disconnect_device))
+            .send_message(Message::Disconnect(self.device))
             .await;
     }
 
@@ -298,42 +289,16 @@ impl DeviceHandler {
         // Sensor operations and link replacement must never race the image session's
         // ownership of the camera mode. Capture ends before the control path below pauses
         // streams, changes transport or replaces an endpoint.
-        if self.image_session.is_some()
-            && matches!(
-                &message,
-                DeviceTaskMessage::ReadRegister { .. }
-                    | DeviceTaskMessage::WriteRegister { .. }
-                    | DeviceTaskMessage::ReadConfig { .. }
-                    | DeviceTaskMessage::WriteConfig { .. }
-                    | DeviceTaskMessage::FlashSettings { .. }
-                    | DeviceTaskMessage::OtaExchange { .. }
-                    | DeviceTaskMessage::WriteOtaObject { .. }
-                    | DeviceTaskMessage::SetTransportMode { .. }
-                    | DeviceTaskMessage::AddControlDevice { .. }
-                    | DeviceTaskMessage::RemoveControlDevice
-            )
-        {
+        let conflict = message.image_conflict();
+        if conflict != ImageConflict::None && self.image_session.is_some() {
             self.stop_image_session(Some(tonic::Status::aborted(
                 "image session ended for device control or transport change",
             )))
             .await;
         }
-        if self.image_reboot_required {
-            let refused = "Legacy image mode requires reboot/power-cycle and reconnect before sensor settings can be accessed.";
-            match message {
-                DeviceTaskMessage::ReadRegister { reply, .. }
-                | DeviceTaskMessage::ReadConfig { reply, .. } => {
-                    let _ = reply.send(Err(refused.to_owned()));
-                    return ControlFlow::Continue(());
-                }
-                DeviceTaskMessage::WriteRegister { reply, .. }
-                | DeviceTaskMessage::WriteConfig { reply, .. }
-                | DeviceTaskMessage::FlashSettings { reply } => {
-                    let _ = reply.send(Err(refused.to_owned()));
-                    return ControlFlow::Continue(());
-                }
-                _ => {}
-            }
+        if conflict == ImageConflict::NeedsSettings && self.image_reboot_required {
+            message.refuse_settings("Legacy image mode requires reboot/power-cycle and reconnect before sensor settings can be accessed.");
+            return ControlFlow::Continue(());
         }
         match message {
             DeviceTaskMessage::Reboot { reply } => {
@@ -393,28 +358,6 @@ impl DeviceHandler {
                 };
                 let _ = reply.send(self.set_exposure_mode(mode).await);
             }
-            DeviceTaskMessage::HoldExposure { reply } => {
-                let _ = reply.send(self.hold_calibration_exposure().await);
-            }
-            DeviceTaskMessage::SetHeldExposure { preset, reply } => {
-                let _ = reply.send(self.set_held_exposure(preset).await);
-            }
-            DeviceTaskMessage::ReleaseExposure { reply } => {
-                self.release_calibration_exposure().await;
-                let _ = reply.send(Ok(()));
-            }
-            DeviceTaskMessage::SubscribeAims(reply) => {
-                let _ = reply.send(Ok(self.tracker.subscribe_aims()));
-            }
-            DeviceTaskMessage::SaveAimCalibration {
-                screen_id,
-                screen,
-                zero,
-                reply,
-            } => {
-                let result = self.on_save_aim_calibration(screen_id, screen, zero).await;
-                let _ = reply.send(result);
-            }
             DeviceTaskMessage::GetSightOffset(reply) => {
                 let _ = reply.send(Ok(self.on_get_sight_offset().await));
             }
@@ -423,7 +366,6 @@ impl DeviceHandler {
             }
             DeviceTaskMessage::ClearZero => self.on_clear_zero().await,
             DeviceTaskMessage::UndoZeroChange => self.on_undo_zero_change().await,
-            DeviceTaskMessage::SetShotDelay(ms) => self.on_set_shot_delay(ms).await,
             DeviceTaskMessage::WriteVendor(tag, data) => self.on_write_vendor(tag, &data).await,
             DeviceTaskMessage::MarkerHint(hint) => self.on_marker_hint(hint).await,
             DeviceTaskMessage::OtaExchange { frame, reply } => {
@@ -506,36 +448,6 @@ impl DeviceHandler {
         ControlFlow::Continue(())
     }
 
-    async fn on_shot_delay_changed(&mut self, new_delay: u32) {
-        info!(
-            "Shot delay updated for {:02x?} = {} ms",
-            self.device.uuid, new_delay
-        );
-        self.context
-            .device_shot_delays
-            .write()
-            .await
-            .insert(self.device.uuid, new_delay as u16);
-    }
-
-    async fn on_set_shot_delay(&mut self, ms: u16) {
-        let uuid = self.device.uuid;
-        debug!("SetShotDelay requested for {uuid:02x?} = {ms} ms");
-        let mut watchers = self.context.shot_delay_watch.write().await;
-        self.context
-            .device_shot_delays
-            .write()
-            .await
-            .insert(uuid, ms);
-        if let Some(sender) = watchers.get(&uuid) {
-            sender.send_replace(u32::from(ms));
-        } else {
-            let (sender, _receiver) = watch::channel(u32::from(ms));
-            sender.send_replace(u32::from(ms));
-            watchers.insert(uuid, sender);
-        }
-    }
-
     /// Who picks the unit's link, read from the published device state so clients and the
     /// handler cannot disagree.
     fn transport_selection(&self) -> TransportSelection {
@@ -561,8 +473,9 @@ impl DeviceHandler {
         self.connections.control_device.is_some() && !self.control_over_radio()
     }
 
-    /// A link is attached whose sensor streams are not running and could be started.
-    fn has_stopped_streams(&self) -> bool {
+    /// A link is attached whose reports can't be used yet: its sensor streams are not running and
+    /// could be started, or the camera calibration is missing.
+    fn has_unusable_reports(&self) -> bool {
         if self.image_reboot_required {
             return false;
         }
@@ -572,7 +485,7 @@ impl DeviceHandler {
             .events_device
             .as_ref()
             .is_some_and(startable)
-            && !self.sensors.is_running();
+            && !(self.sensors.is_running() && self.tracker.has_cameras());
         let standby_stopped = self
             .standby
             .as_ref()
@@ -589,6 +502,15 @@ impl DeviceHandler {
             .chain(self.standby.as_ref().map(|link| &link.device))
             .cloned()
             .collect()
+    }
+
+    /// [`Self::packet_links`], or the control link of a tracker that has none.
+    fn packet_or_control_links(&self) -> Vec<VmDevice> {
+        let links = self.packet_links();
+        if links.is_empty() {
+            return self.connections.control_device.iter().cloned().collect();
+        }
+        links
     }
 
     /// The links an OTA frame can take, in the order to try them. A wired unit answers on
@@ -616,27 +538,11 @@ async fn closed(link: Option<&VmDevice>) {
     }
 }
 
-/// Subscribes to `uuid`'s shot-delay watch, creating the watch if there is none.
-async fn subscribe_to_shot_delay(
-    context: &DeviceTaskContext,
-    uuid: [u8; 6],
-) -> watch::Receiver<u32> {
-    let mut watchers = context.shot_delay_watch.write().await;
-    if let Some(sender) = watchers.get(&uuid) {
-        return sender.subscribe();
+async fn due(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
-    let current = u32::from(
-        context
-            .device_shot_delays
-            .read()
-            .await
-            .get(&uuid)
-            .copied()
-            .unwrap_or(0),
-    );
-    let (sender, receiver) = watch::channel(current);
-    watchers.insert(uuid, sender);
-    receiver
 }
 
 async fn read_initial_settings(
@@ -646,7 +552,7 @@ async fn read_initial_settings(
     if let Some(events_device) = connections.events_device.as_ref() {
         info!("Reading config for device {uuid:02x?} from events device");
         let read = tokio::time::timeout(SLOW_CALL_TIMEOUT, events_device.read_all_config()).await;
-        return log_config_read(read, uuid, "", "read_all_config");
+        return log_config_read(read, uuid, "");
     }
     if let Some(control_device) = connections.control_device.as_ref() {
         info!("Reading config for device {uuid:02x?} via control plane (no events device)");
@@ -655,7 +561,7 @@ async fn read_initial_settings(
             control_device.read_all_config(),
         )
         .await;
-        return log_config_read(read, uuid, " via control plane", "read_all_config");
+        return log_config_read(read, uuid, " via control plane");
     }
     info!("Skipping config for device {uuid:02x?} (no events or control device)");
     None
@@ -665,7 +571,6 @@ fn log_config_read(
     read: Result<odyssey_usb::Result<GeneralSettings>, tokio::time::error::Elapsed>,
     uuid: [u8; 6],
     via: &str,
-    call_name: &str,
 ) -> Option<GeneralSettings> {
     match read {
         Ok(Ok(settings)) => {
@@ -677,7 +582,7 @@ fn log_config_read(
             None
         }
         Err(_) => {
-            warn!("{call_name} timed out for device {uuid:02x?}, proceeding with defaults");
+            warn!("Reading config for device {uuid:02x?}{via} timed out, proceeding with defaults");
             None
         }
     }
@@ -724,9 +629,11 @@ where
     result
 }
 
-async fn next_standby_event(standby: &mut Option<StandbyLink>) -> Option<DeviceStreamEvent> {
+async fn next_standby_transfer(
+    standby: &mut Option<StandbyLink>,
+) -> Option<Vec<DeviceStreamEvent>> {
     match standby {
-        Some(link) => link.sensors.next_event().await,
+        Some(link) => link.sensors.next_transfer().await,
         None => std::future::pending().await,
     }
 }

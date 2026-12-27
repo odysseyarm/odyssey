@@ -5,12 +5,15 @@ use crate::Address;
 
 pub type Name = String<32>;
 
+/// Places for the paired trackers and the one being paired.
+const PLACES: usize = MAX_DEVICES + 1;
+
 /// The names the dongle's own trackers advertise.
 ///
 /// Every Bluetooth device nearby advertises, so names are kept only for addresses the dongle
 /// connects to. Otherwise strangers would take the few places first.
 #[derive(Debug, Default)]
-pub struct Names(Vec<(Address, Name), MAX_DEVICES>);
+pub struct Names(Vec<(Address, Name), PLACES>);
 
 impl Names {
     #[must_use]
@@ -85,9 +88,9 @@ mod tests {
         names.retain(&[A, B]);
         names.heard(A, name("A"));
         names.heard(B, name("B"));
-        names.retain(&[B, STRANGERS[0], STRANGERS[1]]);
+        names.retain(&[B, STRANGERS[0]]);
         assert_eq!(names.get(A), None);
         assert_eq!(names.get(B), Some(&name("B")));
-        assert_eq!(names.get(STRANGERS[1]), Some(&Name::new()));
+        assert_eq!(names.get(STRANGERS[0]), Some(&Name::new()));
     }
 }

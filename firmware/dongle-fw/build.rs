@@ -51,7 +51,7 @@ fn main() {
     let memory_file = memory_path.display().to_string();
     let content = fs::read_to_string(&memory_kdl_path).unwrap_or_else(|e| {
         panic!(
-            "Failed to read {}: {}. Set CARGO_CFG_BOARD=dk or CARGO_CFG_BOARD=dongle",
+            "Failed to read {}: {}. Set BOARD=dk or BOARD=dongle",
             memory_file, e
         )
     });
@@ -59,7 +59,7 @@ fn main() {
     let memoryspec = match MemorySpec::from_str(&content) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Failed to parse memory.kdl: {}", e);
+            eprintln!("Failed to parse {memory_file}: {e}");
             std::process::exit(1);
         }
     };

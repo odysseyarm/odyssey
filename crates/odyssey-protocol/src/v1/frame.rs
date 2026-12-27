@@ -9,7 +9,7 @@ use core::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
 
-use super::{Channel, MAX_MESSAGE, UnitMsg};
+use super::{Channel, MAX_MESSAGE, ReportKind, ReportSupport, UnitMsg};
 
 /// A message a [`Writer`] encodes.
 ///
@@ -73,7 +73,7 @@ pub struct Reader<'a, M> {
     rest: &'a [u8],
     channel: Channel,
     message: PhantomData<fn() -> M>,
-    report_support: Option<[bool; 7]>,
+    report_support: Option<ReportSupport>,
 }
 
 impl<'a, M> Reader<'a, M> {
@@ -90,7 +90,7 @@ impl<'a, M> Reader<'a, M> {
 
     /// Creates a reader that skips unsupported compact-report tags before decoding payloads.
     #[must_use]
-    pub const fn with_report_support(mut self, report_support: [bool; 7]) -> Self {
+    pub const fn with_report_support(mut self, report_support: ReportSupport) -> Self {
         self.report_support = Some(report_support);
         self
     }
@@ -132,7 +132,7 @@ impl<M: Decode> Iterator for Reader<'_, M> {
                 if channel == Channel::Data
                     && let Some(support) = report_support
                     && let Some(&tag) = message.first()
-                    && support.get(usize::from(tag)) == Some(&false)
+                    && ReportKind::from_tag(tag).is_some_and(|kind| !support.contains(kind))
                 {
                     return Item::Unknown(u16::from(tag));
                 }
@@ -287,10 +287,11 @@ impl Batch for UnitMsg {
     }
 }
 
-/// Encodes one message per transfer, merging adjacent reports that [`Batch::join`] accepts.
+/// Fills one transfer with `first` and the queued messages after it, in order. Adjacent reports
+/// that [`Batch::join`] accepts become one message.
 ///
-/// Returns the bytes used and the first item that does not join or fit. That item starts the
-/// next transfer, so queue order is preserved.
+/// It takes only what is already queued. Returns the bytes used and the first message that does
+/// not fit, which starts the next transfer.
 ///
 /// # Errors
 ///
@@ -306,18 +307,25 @@ pub fn pack_queued<M: Message + Batch>(
 ) -> Result<(usize, Option<M>), WriteError> {
     let mut writer = Writer::new(buf, limit);
     writer.push(&first)?;
-    let mut message = first;
+    let mut last = first;
+    let mut last_start = 0;
     while writer.len() < limit {
         let Some(next) = queued() else { break };
-        let Some(joined) = message.join(&next) else {
-            return Ok((writer.len(), Some(next)));
-        };
-        writer.truncate(0);
-        if writer.push(&joined).is_err() {
-            writer.push(&message)?;
-            return Ok((writer.len(), Some(next)));
+        if let Some(joined) = last.join(&next) {
+            writer.truncate(last_start);
+            if writer.push(&joined).is_err() {
+                writer.push(&last)?;
+                return Ok((writer.len(), Some(next)));
+            }
+            last = joined;
+        } else {
+            let start = writer.len();
+            if writer.push(&next).is_err() {
+                return Ok((start, Some(next)));
+            }
+            last = next;
+            last_start = start;
         }
-        message = joined;
     }
     Ok((writer.len(), None))
 }

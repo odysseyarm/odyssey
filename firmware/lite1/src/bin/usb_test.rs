@@ -9,6 +9,7 @@ use embassy_executor::Spawner;
 use embassy_nrf::{bind_interrupts, peripherals, usb};
 use embassy_time::Timer;
 use embassy_usb::msos;
+use odyssey_protocol::ProductId;
 use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
@@ -35,7 +36,7 @@ async fn main(spawner: Spawner) {
     let driver = usb::Driver::new(p.USBD, Irqs, vbus);
 
     // Must match the `donger_common::usb_device` configuration exactly.
-    let mut usb_config = embassy_usb::Config::new(0x1915, 0x5211);
+    let mut usb_config = embassy_usb::Config::new(0x1915, ProductId::AtsPro as u16);
     usb_config.manufacturer = Some("Odyssey Arm");
     usb_config.product = Some("ATS USB");
     usb_config.max_power = 310;

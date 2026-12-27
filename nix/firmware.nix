@@ -505,7 +505,7 @@ let
       target = triple.nrf52;
       buildStd = true;
     };
-    # Its build script and two modules are the app's.
+    # Its build script and a module are the app's.
     bootloader = mkCrate {
       dir = "firmware/marker-control-board-bootloader";
       bin = "marker-control-board-bootloader";
@@ -514,7 +514,6 @@ let
       files = map (file: "firmware/marker-control-board/${file}") [
         "build_support.rs"
         "src/hardware.rs"
-        "src/valid_vectors.rs"
       ];
     };
   };
@@ -879,6 +878,11 @@ in
     dongle-link-tests = testArgs {
       dir = "firmware/dongle-link";
       pname = "dongle-link-tests";
+      cargoExtraArgs = "--locked --offline";
+    };
+    report-queue-tests = testArgs {
+      dir = "firmware/report-queue";
+      pname = "report-queue-tests";
       cargoExtraArgs = "--locked --offline";
     };
     firmware-image-tests = testArgs {

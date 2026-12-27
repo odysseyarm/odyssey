@@ -197,7 +197,7 @@ impl SceneDescription {
                 || frame.elapsed_us < previous
                 || !camera_ids.contains(frame.camera_id.as_str())
                 || frame.elapsed_us.checked_add(frame.exposure_us).is_none()
-                || !valid_pose(pose)
+                || !pose.is_valid()
                 || (labels
                     && (!finite(&frame.truth.aimpoint)
                         || frame
@@ -261,7 +261,7 @@ impl SceneDescription {
         let mut labels = Vec::with_capacity(self.frames.len());
         for frame in &self.frames {
             let pose = &frame.camera_to_world;
-            let rotation = pose_rotation(pose);
+            let rotation = pose.rotation();
             let direction = rotation.transform_vector(&Vector3::z()).into();
             let target = self
                 .screens
@@ -321,17 +321,22 @@ impl SceneDescription {
     }
 }
 
-fn valid_pose(pose: &ScenePose) -> bool {
-    pose.position_m
-        .iter()
-        .chain(&pose.orientation_xyzw)
-        .all(|v| v.is_finite())
-        && (pose.orientation_xyzw.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() <= 1e-6
-}
+impl ScenePose {
+    fn quaternion(&self) -> Quaternion<f64> {
+        let [x, y, z, w] = self.orientation_xyzw;
+        Quaternion::new(w, x, y, z)
+    }
 
-fn pose_rotation(pose: &ScenePose) -> UnitQuaternion<f64> {
-    let [x, y, z, w] = pose.orientation_xyzw;
-    UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z))
+    /// Whether the position is finite and the orientation is a unit quaternion.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.position_m.iter().all(|value| value.is_finite())
+            && (self.quaternion().norm() - 1.0).abs() <= 1e-6
+    }
+
+    /// The rotation from the camera's axes to those of the world.
+    pub fn rotation(&self) -> UnitQuaternion<f64> {
+        UnitQuaternion::new_normalize(self.quaternion())
+    }
 }
 
 impl SceneCamera {
@@ -356,7 +361,8 @@ pub fn project_world(
     pose: &ScenePose,
     point_world_m: [f64; 3],
 ) -> Option<[f64; 2]> {
-    let local = pose_rotation(pose)
+    let local = pose
+        .rotation()
         .inverse_transform_vector(&(Vector3::from(point_world_m) - Vector3::from(pose.position_m)));
     if local.z <= 0.0 {
         return None;

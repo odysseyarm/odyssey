@@ -60,12 +60,12 @@ impl DongleIdentity {
 
 impl HubManager {
     /// Lists the dongle's bonds on startup and adopts their names, overwriting what is known.
-    pub(super) async fn list_bonds_at_startup(&self) -> Vec<DeviceAddress> {
+    pub(super) async fn list_bonds_at_startup(&mut self) {
         let bonds = match self.hub.list_bonds().await {
             Ok(bonds) => bonds,
             Err(e) => {
                 tracing::warn!("Failed to list dongle bonds: {}", e);
-                return Vec::new();
+                return;
             }
         };
         tracing::info!("list_bonds (startup): {} bonds returned", bonds.len());
@@ -84,20 +84,19 @@ impl HubManager {
             "bond_names after startup list_bonds: {:?}",
             bond_names.keys().collect::<Vec<_>>()
         );
-        bonds.iter().map(|bond| bond.addr).collect()
+        drop(bond_names);
+        self.bonded = bonds.iter().map(|bond| bond.addr).collect();
     }
 
-    /// Lists the dongle's bonds for a dongle-list update. Empty if the dongle fails to.
-    pub(super) async fn refresh_bonded_devices(&self) -> Vec<DeviceAddress> {
+    /// Lists the dongle's bonds for a dongle-list update. If the dongle fails to, the last ones
+    /// stay.
+    pub(super) async fn refresh_bonded_devices(&mut self) {
         match self.hub.list_bonds().await {
             Ok(bonds) => {
                 self.remember_missing_bond_names(&bonds).await;
-                bonds.iter().map(|bond| bond.addr).collect()
+                self.bonded = bonds.iter().map(|bond| bond.addr).collect();
             }
-            Err(e) => {
-                tracing::warn!("Failed to refresh dongle bonds: {}", e);
-                Vec::new()
-            }
+            Err(e) => tracing::warn!("Failed to refresh dongle bonds: {}", e),
         }
     }
 

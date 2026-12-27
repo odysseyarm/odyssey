@@ -10,16 +10,15 @@ use bevy::world_serialization::WorldInstanceReady;
 
 use super::hurtbox::Hurtbox;
 use super::run::{Aimed, COLUMN, Event, Kind, Run, Site, Stage, Theme};
-use super::sounds::Bank;
 use super::{
-    BACK, Body, FLOOR, LAYER, Models, Pieces, Place, Pose, Target, assemble, furnish, placed,
+    BACK, Body, FLOOR, LAYER, Models, Pieces, Place, Pose, Speaker, Target, assemble, furnish,
     props, sewer,
 };
 use crate::game::Screen;
 use crate::players::Hub;
 use crate::settings::Settings;
 use crate::ui::{Popup, tag};
-use crate::window::{Eye, screen_point};
+use crate::window::{Eye, aspect};
 
 /// Depth at which a pedestal and its prize are below the floor.
 const BURIED: f32 = 1.5;
@@ -141,13 +140,13 @@ pub(super) struct Tag(Vec3);
 
 /// The middle of each door in the far wall.
 fn doors(run: &Run) -> impl Iterator<Item = (usize, f32)> {
-    let apart = match (run.doors.len(), run.site) {
+    let apart = match (run.room.doors.len(), run.site) {
         (1, _) => 0.0,
         (_, Site::Dungeon) => 4.0,
         (_, Site::Sewer) => sewer::OUTLET,
     };
     let places = [-apart, apart].into_iter().enumerate();
-    places.take(run.doors.len())
+    places.take(run.room.doors.len())
 }
 
 /// Lets players shoot a door.
@@ -185,7 +184,7 @@ pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
     }
     for (index, x) in doors(run) {
         let at = Vec3::new(x, 0.0, -BACK);
-        let jailer = run.doors[index].is_none();
+        let jailer = run.room.doors[index].is_none();
         pieces.put(place, "doorway", at, 0.0);
         pieces
             .put(place, if jailer { "gate" } else { "door" }, at, 0.0)
@@ -200,7 +199,7 @@ pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
         pieces.put(place, "wall", behind + Vec3::X * 2.0, -1.0);
     }
     aim_at_doors(pieces.commands, place, run);
-    let columns = [(2.9, 5.0), (run.columns, COLUMN)];
+    let columns = [(2.9, 5.0), (run.room.columns, COLUMN)];
     for (x, away) in columns
         .into_iter()
         .flat_map(|(x, away)| [(-x, away), (x, away)])
@@ -220,10 +219,10 @@ pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
     // The things at the far wall stand beside the only door, or between the two. The others show
     // when a player leans.
     let wall = |x: f32| {
-        let aside = if run.doors.len() == 1 { -3.9 } else { 0.0 };
+        let aside = if run.room.doors.len() == 1 { -3.9 } else { 0.0 };
         Vec3::new(x + aside, 0.0, -11.55)
     };
-    match run.theme {
+    match run.room.theme {
         Theme::Nest => vec![
             ("bones", Vec3::new(-3.9, 0.0, -7.4), 0.3),
             ("bones", Vec3::new(4.0, 0.0, -8.0), 1.4),
@@ -313,11 +312,11 @@ pub(super) fn follow(
     mut bodies: Query<(Entity, &Lives, &mut Transform, &mut Pose)>,
 ) {
     let (place, Place(room)) = *place;
-    if *room != run.room {
+    if *room != run.room.number {
         return;
     }
     let pose = |id: usize| {
-        let creature = &run.creatures[id];
+        let creature = &run.room.creatures[id];
         let (clip, skipped, repeats) = creature.clip();
         let at = creature.at();
         let turn = Quat::from_rotation_y(creature.yaw()) * Quat::from_rotation_z(creature.roll());
@@ -335,18 +334,18 @@ pub(super) fn follow(
             },
         )
     };
-    let mut missing: Vec<_> = (0..run.creatures.len()).collect();
-    missing.retain(|id| !run.creatures[*id].gone());
+    let mut missing: Vec<_> = (0..run.room.creatures.len()).collect();
+    missing.retain(|id| !run.room.creatures[*id].gone());
     for (entity, Lives(id), mut at, mut posed) in &mut bodies {
         missing.retain(|other| other != id);
-        if run.creatures[*id].gone() {
+        if run.room.creatures[*id].gone() {
             commands.entity(entity).despawn();
         } else {
             (*at, *posed) = pose(*id);
         }
     }
     for id in missing {
-        let file = run.creatures[id].kind.file();
+        let file = run.room.creatures[id].kind.file();
         let Some(gltf) = gltfs.get(models.get(file)) else {
             continue;
         };
@@ -368,11 +367,10 @@ pub(super) fn respond(
     mut commands: Commands,
     mut passed: MessageReader<Passed>,
     run: Res<Run>,
-    bank: Res<Bank>,
+    speaker: Speaker,
     hub: Res<Hub>,
     models: Res<Models>,
     gltfs: Res<Assets<Gltf>>,
-    settings: Res<Settings>,
     place: Single<Entity, With<Place>>,
     bodies: Query<(Entity, &Lives)>,
     hurtboxes: Query<(), With<Hurtbox>>,
@@ -382,14 +380,13 @@ pub(super) fn respond(
     children: Query<&Children>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    let volume = settings.volume as f32 / 100.0;
     let floor = Vec3::Y * FLOOR;
     for Passed { event, shot } in passed.read() {
         let far = Vec3::new(0.0, FLOOR + 1.0, -8.0);
         let (aim, end) = shot.unwrap_or((Vec2::splat(0.5), far));
         let (sound, at) = match *event {
             Event::Hit { id, .. } => {
-                let sound = match run.creatures[id].kind {
+                let sound = match run.room.creatures[id].kind {
                     Kind::Skeleton => "bones_step",
                     Kind::Mimic => "wood_break",
                     _ => "flesh_hit",
@@ -400,21 +397,21 @@ pub(super) fn respond(
             // `effects` answers a shot at the water.
             Event::Missed if run.site == Site::Sewer && sewer::wets(end - floor) => (None, end),
             Event::Threatened(id) => {
-                let creature = &run.creatures[id];
+                let creature = &run.room.creatures[id];
                 (Some(creature.kind.call()), creature.at() + floor)
             }
             Event::Missed => (Some("stone_hit"), end),
-            Event::Hurt(id) => (Some("flesh_hit"), run.creatures[id].at() + floor),
+            Event::Hurt(id) => (Some("flesh_hit"), run.room.creatures[id].at() + floor),
             Event::Cleared if run.site == Site::Sewer => (Some("worm_sink"), end),
             Event::Cleared => (Some("brazier_light"), end),
             Event::Broke { prop, .. } => (props::sound(&run, prop), end),
             Event::Took(_) | Event::Opened { .. } => (Some("prize"), end),
-            Event::Chose(door) if run.doors[door].is_none() => (Some("gate_rise"), end),
+            Event::Chose(door) if run.room.doors[door].is_none() => (Some("gate_rise"), end),
             Event::Chose(_) => (Some("door_open"), end),
             _ => (None, end),
         };
         if let Some(sound) = sound {
-            commands.spawn(placed(bank.get(sound), at, 1.0, volume));
+            speaker.play(&mut commands, sound, at);
         }
         match *event {
             Event::Killed(id) => {
@@ -471,7 +468,7 @@ pub(super) fn respond(
                     commands.entity(tag).despawn();
                 }
                 for (index, x) in doors(&run) {
-                    let sign = run.doors[index].map_or("The jailer", Theme::sign);
+                    let sign = run.room.doors[index].map_or("The jailer", Theme::sign);
                     let at = Vec3::new(x, 1.5, -run.site.back()) + floor;
                     commands.spawn((DespawnOnExit(Screen::Dungeon), Tag(at), tag(sign)));
                 }
@@ -490,7 +487,7 @@ pub(super) fn respond(
             | Event::Broke { points, .. } => format!("+{points}"),
             Event::Clang(_) => "Shield".into(),
             Event::Stopped { .. } => "Stopped!".into(),
-            Event::Took(index) => run.prizes[index].sign().into(),
+            Event::Took(index) => run.room.prizes[index].sign().into(),
             _ => continue,
         };
         // A second note about the same shot goes below the first.
@@ -509,7 +506,7 @@ pub(super) fn respond(
 /// Puts the prizes on pedestals below the floor.
 fn offer(pieces: &mut Pieces, place: Entity, run: &Run) {
     let stand = run.site.stand();
-    for (index, prize) in run.prizes.iter().enumerate() {
+    for (index, prize) in run.room.prizes.iter().enumerate() {
         let x = (index as f32 - 1.0) * stand.apart;
         let at = Vec3::new(x, stand.base - BURIED, -stand.away);
         let pedestal = pieces.commands.spawn((
@@ -594,14 +591,158 @@ pub(super) fn place_tags(
     window: Single<&Window>,
     mut tags: Query<(&Tag, &mut Node, &mut Visibility)>,
 ) {
-    let aspect = window.width() / window.height().max(1.0);
+    let aspect = aspect(&window);
     for (Tag(at), mut node, mut visibility) in &mut tags {
-        let at = screen_point(super::on_glass(&eye, *at), aspect);
+        let at = eye.sees(*at, aspect);
         (node.left, node.top) = (percent(at.x * 100.0), percent(at.y * 100.0));
         visibility.set_if_neq(if run.offers() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
+        });
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use bevy::ecs::world::CommandQueue;
+    use bevy::platform::collections::HashMap;
+    use bevy::world_serialization::{WorldAsset, WorldSerializationPlugin};
+    use serde_json::Value;
+
+    use super::super::FURNITURE;
+    use super::super::run::{Prize, ROOMS, Room};
+    use super::super::sounds::tests::json;
+    use super::*;
+    use crate::dice::Dice;
+
+    /// The scenes of a kit, with the names and places of their parts but without their meshes.
+    fn kit(app: &mut App, site: Site) -> Gltf {
+        let model = json(site.name());
+        let list = |key: &str| model[key].as_array().expect("a list").clone();
+        let name = |thing: &Value| thing["name"].as_str().expect("a name").to_owned();
+        let mut scenes = app.world_mut().resource_mut::<Assets<WorldAsset>>();
+        let named_scenes = list("scenes")
+            .into_iter()
+            .map(|scene| name(&scene))
+            .map(|scene| {
+                let mut parts = World::new();
+                let own = format!("{scene}.");
+                for part in list("nodes").iter().map(name) {
+                    if part.starts_with(&own) {
+                        parts.spawn((Name::new(part), Transform::default()));
+                    }
+                }
+                (scene.into(), scenes.add(WorldAsset::new(parts)))
+            });
+        Gltf {
+            named_scenes: named_scenes.collect(),
+            scenes: Vec::new(),
+            meshes: Vec::new(),
+            named_meshes: HashMap::default(),
+            materials: Vec::new(),
+            named_materials: HashMap::default(),
+            nodes: Vec::new(),
+            named_nodes: HashMap::default(),
+            skins: Vec::new(),
+            named_skins: HashMap::default(),
+            default_scene: None,
+            animations: Vec::new(),
+            named_animations: HashMap::default(),
+            source: None,
+        }
+    }
+
+    /// An app with the kits of a site, in the order of `Models::kits`.
+    pub(in super::super) fn app(site: Site) -> (App, [Gltf; 2]) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+        ));
+        app.register_type::<Name>().register_type::<Transform>();
+        let sites = match site {
+            Site::Dungeon => [Site::Dungeon, Site::Sewer],
+            Site::Sewer => [Site::Sewer, Site::Dungeon],
+        };
+        let kits = sites.map(|site| kit(&mut app, site));
+        (app, kits)
+    }
+
+    /// Fills a new room, and lets the models arrive.
+    pub(in super::super) fn build(
+        app: &mut App,
+        [first, other]: &[Gltf; 2],
+        fill: impl FnOnce(&mut Pieces, Entity),
+    ) -> Entity {
+        let place = app.world_mut().spawn(Transform::default()).id();
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, app.world());
+        let mut pieces = Pieces {
+            commands: &mut commands,
+            kits: [first, other],
+        };
+        fill(&mut pieces, place);
+        queue.apply(app.world_mut());
+        app.update();
+        place
+    }
+
+    #[test]
+    fn every_room_finds_its_pieces_and_what_moves_in_them() {
+        for site in [Site::Dungeon, Site::Sewer] {
+            let (mut app, kits) = app(site);
+            let all = |number| Theme::all(site).iter().map(move |theme| (number, *theme));
+            let mut rooms: Vec<_> = (0..ROOMS).flat_map(all).collect();
+            if site == Site::Sewer {
+                rooms.push((ROOMS, Theme::Lair));
+            }
+            for (seed, (number, theme)) in rooms.repeat(8).into_iter().enumerate() {
+                let mut run = Run::new(site, 0, 1);
+                run.room = Room::new(site, number, theme, 1, &mut Dice::new(seed as u32));
+                run.room.prizes = Prize::ALL.to_vec();
+                let place = build(&mut app, &kits, |pieces, place| {
+                    match site {
+                        Site::Dungeon => fill(pieces, place, &run),
+                        Site::Sewer => sewer::fill(pieces, place, &run),
+                    }
+                    offer(pieces, place, &run);
+                });
+
+                let world = app.world_mut();
+                // The wall behind the giant worm has a grate too, which no door belongs to.
+                for (index, door) in run.room.doors.iter().enumerate() {
+                    let mut leaves = world.query::<&Leaf>();
+                    let leaves = leaves.iter(world).filter(|leaf| leaf.door == index);
+                    let double = site == Site::Dungeon && door.is_some();
+                    let count = if double { 2 } else { 1 };
+                    assert_eq!(leaves.count(), count, "{theme:?} {number}");
+                }
+                let (mut coals, mut flames) = (0, 0);
+                for fire in world.query::<&Fire>().iter(world) {
+                    match fire {
+                        Fire::Coals => coals += 1,
+                        Fire::Flame => flames += 1,
+                    }
+                }
+                let lamps = match site {
+                    Site::Dungeon => (2, 2),
+                    Site::Sewer => (0, 4),
+                };
+                assert_eq!((coals, flames), lamps, "{theme:?} {number}");
+                world.despawn(place);
+            }
+        }
+    }
+
+    #[test]
+    fn the_room_of_the_jailer_finds_its_pieces() {
+        let (mut app, kits) = app(Site::Dungeon);
+        build(&mut app, &kits, |pieces, place| {
+            for (name, at, quarters) in FURNITURE {
+                pieces.put(place, name, at, quarters);
+            }
         });
     }
 }

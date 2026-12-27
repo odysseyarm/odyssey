@@ -11,6 +11,7 @@ use embassy_time::{Delay, Duration, Ticker, Timer};
 use npm1300_rs::NPM1300;
 use nrf_fuel_gauge as fg;
 
+use crate::pmic_leds::{BatteryLevel, LedState, PMIC_LEDS, PmicLedsHandle};
 use crate::power;
 
 pub static SOC_PERCENT: AtomicU8 = AtomicU8::new(0);
@@ -19,15 +20,19 @@ pub static CHARGE_COMPLETE: AtomicBool = AtomicBool::new(false);
 
 /// Re-derives the LED state from the last battery reading and the BLE connection. Call it when
 /// the BLE connection changes so the LED reacts without waiting for the next battery tick.
-pub async fn update_led_for_ble_state() {
+pub fn update_led_for_ble_state() {
     let vbus_present = VBUS_PRESENT.load(Ordering::Relaxed);
     let soc = SOC_PERCENT.load(Ordering::Relaxed) as f32;
-    let ble_connected = crate::pmic_leds::is_ble_connected();
-
     let charged = CHARGE_COMPLETE.load(Ordering::Relaxed);
-    let led_state =
-        crate::pmic_leds::LedState::from_battery(vbus_present, charged, soc, ble_connected);
-    crate::pmic_leds::set_state_seamless_global(led_state).await;
+    let state = led_state(vbus_present, charged, soc);
+    PMIC_LEDS.set_state_seamless(state);
+}
+
+fn led_state(vbus_present: bool, charged: bool, soc: f32) -> LedState {
+    LedState::Battery {
+        level: BatteryLevel::new(vbus_present, charged, soc),
+        ble_connected: crate::ble::peripheral::is_connected(),
+    }
 }
 
 /// Returns the seconds from `last_us` to `now_us`. A failed or skipped sample must not advance
@@ -80,7 +85,7 @@ pub async fn power_state_task(
         embassy_sync::blocking_mutex::raw::NoopRawMutex,
         NPM1300<Twim<'static, Async>, Delay>,
     >,
-    leds: &'static crate::pmic_leds::PmicLedsHandle,
+    leds: &'static PmicLedsHandle,
     battery_model: &'static nrfxlib_sys::battery_model,
 ) -> ! {
     use embassy_time::Instant;
@@ -208,8 +213,7 @@ pub async fn power_state_task(
         battery_low_since = low_since(low_before, now.as_micros(), v, vbus_present);
         if battery_low_since.is_some_and(|since| now.as_micros() - since >= EMPTY_BATTERY_US) {
             defmt::warn!("Battery empty at {} V - powering off", v);
-            leds.lock_and_set_state(crate::pmic_leds::LedState::TurningOff)
-                .await;
+            let _hold = leds.hold(LedState::TurningOff);
             Timer::after_millis(1000).await;
             match power::power_off_unplugged(pmic).await {
                 Ok(()) => defmt::info!("USB connected - staying on"),
@@ -217,7 +221,6 @@ pub async fn power_state_task(
                     defmt::error!("Power-off failed: {:?}", defmt::Debug2Format(&error));
                 }
             }
-            leds.unlock_state().await;
         }
 
         // A failed read leaves the light on plain charging; the fuel gauge sample is still valid.
@@ -248,9 +251,6 @@ pub async fn power_state_task(
 
         defmt::trace!("[fg] soc={} %  vbus={}", soc, vbus_present);
 
-        let ble_connected = crate::pmic_leds::is_ble_connected();
-        let led_state =
-            crate::pmic_leds::LedState::from_battery(vbus_present, charged, soc, ble_connected);
-        leds.set_state_seamless(led_state).await;
+        leds.set_state_seamless(led_state(vbus_present, charged, soc));
     }
 }

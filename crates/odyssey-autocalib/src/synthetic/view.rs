@@ -7,10 +7,11 @@ use std::ops::Range;
 
 use image::{Rgb, RgbImage};
 use nalgebra::{Point2, Vector2, Vector3};
+use odyssey_common::EDGE_MARKERS;
 use rand::Rng as _;
 use rand::rngs::StdRng;
 
-use super::scene::{Pose, SIMULATED_MARKERS, SyntheticScene};
+use super::scene::{Pose, SyntheticScene};
 use crate::camera::{CameraGeometry, CaptureSettings, Extrinsics};
 use crate::plane::{Plane, pixel_ray, project};
 
@@ -367,7 +368,7 @@ impl View {
         let depth_from_color = self.geometry.color_to_depth;
         let ir_from_depth = self.geometry.ir_to_depth.inverse();
         let mut out = Vec::new();
-        for [u, v] in SIMULATED_MARKERS {
+        for [u, v] in EDGE_MARKERS {
             // The standoff points toward the viewer, which is -z in the screen frame.
             let p_screen = Vector3::new(u * sw, v * sh, -self.scene.marker_standoff_m);
             let p_ir = ir_from_depth.apply(&depth_from_color.apply(&to_camera.apply(&p_screen)));

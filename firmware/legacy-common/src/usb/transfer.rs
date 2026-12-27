@@ -1,4 +1,4 @@
-//! Assembly of bulk OUT transfers that survives a cancelled read.
+//! Assembly of bulk OUT transfers from their packets.
 
 use core::cmp::max;
 
@@ -6,7 +6,7 @@ use embassy_usb::driver::{EndpointError, EndpointOut};
 
 pub(super) const BULK_MAX_PACKET_SIZE: u16 = 64;
 
-/// Retains a partial bulk transfer when another transport cancels a pending read.
+/// Collects the packets of one bulk transfer at a time.
 ///
 /// Use with the endpoints created by `usb_device`. A short packet (including a
 /// ZLP) terminates the transfer. Oversized transfers are drained to that boundary
@@ -27,8 +27,9 @@ impl<const N: usize> TransferReader<N> {
         }
     }
 
-    /// Reads one packet at a time. A cancelled read can lose the packet the driver already
-    /// copied, so keep one read future alive instead of racing it against other sources.
+    /// Reads one packet at a time. A cancelled read keeps the packets before, but can lose the one
+    /// the driver is copying. So keep one read future alive instead of racing it against other
+    /// sources.
     pub async fn read<'a>(
         &'a mut self,
         ep: &mut impl EndpointOut,
@@ -90,7 +91,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    use embassy_usb::driver::{Endpoint, EndpointInfo, EndpointType};
+    use embassy_usb::driver::{Endpoint, EndpointInfo, EndpointInterval, EndpointType};
 
     use super::*;
 
@@ -108,23 +109,33 @@ mod tests {
     impl EndpointStub {
         fn new(reads: impl IntoIterator<Item = Read>) -> Self {
             Self {
-                info: EndpointInfo {
-                    addr: 1.into(),
-                    ep_type: EndpointType::Bulk,
-                    max_packet_size: BULK_MAX_PACKET_SIZE,
-                    interval_ms: 0,
-                },
+                info: EndpointInfo::new(
+                    1.into(),
+                    EndpointType::Bulk,
+                    BULK_MAX_PACKET_SIZE,
+                    EndpointInterval::NONE,
+                ),
                 reads: reads.into_iter().collect(),
             }
         }
     }
 
     impl Endpoint for EndpointStub {
-        fn info(&self) -> &EndpointInfo {
-            &self.info
+        fn info(&self) -> EndpointInfo {
+            self.info
         }
 
         async fn wait_enabled(&mut self) {}
+
+        fn is_enabled(&self) -> bool {
+            true
+        }
+
+        async fn set_stalled(&mut self, _stalled: bool) {}
+
+        fn is_stalled(&self) -> bool {
+            false
+        }
     }
 
     impl EndpointOut for EndpointStub {

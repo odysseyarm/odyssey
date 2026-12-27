@@ -17,14 +17,15 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::{Driver as NrfUsbDriver, Endpoint, In, Out};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
+use embassy_sync::signal::Signal;
 use embassy_sync::watch::{DynReceiver, Watch};
 use embassy_time::Duration;
 use embassy_usb::msos::windows_version;
 use embassy_usb::types::StringIndex;
 use embassy_usb::{Builder, Config as UsbConfig, EndpointOptions, msos};
-use odyssey_protocol::USB_INTERFACE_PROTOCOL;
 use odyssey_protocol::usb_diagnostics::{STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX};
 use odyssey_protocol::v1::EP0_TRANSFER;
+use odyssey_protocol::{USB_INTERFACE_PROTOCOL, link};
 use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::Irqs;
@@ -36,8 +37,24 @@ pub(crate) const PID: u16 = 0x5212;
 
 static GENERATION: AtomicU32 = AtomicU32::new(0);
 
+/// Counts the hosts the dongle has lost. Work for one host is dropped once the number changes.
 pub(crate) fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
+}
+
+/// Ends the wait of the task that sends [`crate::HOST_RESPONSES`].
+pub(crate) static TX_RESET: Signal<ThreadModeRawMutex, ()> = Signal::new();
+
+/// Drops everything that belongs to the host that is gone.
+fn connection_lost() {
+    // Goes first, because work that is still under way checks it.
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    USB_CONFIG_WATCH.sender().send(false);
+    TX_RESET.signal(());
+    crate::HOST_RESPONSES.clear();
+    crate::DEVICE_LIST_CHANGED.reset();
+    crate::DEVICE_LIST_SUBSCRIBED.store(false, Ordering::Relaxed);
+    crate::ble::accessories::usb_lost();
 }
 
 const DEVICE_INTERFACE_GUIDS: &[&str] = &["{B0714FF4-0D68-4222-A73A-7CE3B8B9A601}"];
@@ -60,12 +77,18 @@ macro_rules! static_byte_buffer {
     }};
 }
 
+/// The 64-bit FICR DEVICEID.
+fn device_id() -> [u8; 8] {
+    let ficr = embassy_nrf::pac::FICR;
+    let [a, b, c, d] = ficr.deviceid(0).read().to_le_bytes();
+    let [e, f, g, h] = ficr.deviceid(1).read().to_le_bytes();
+    [a, b, c, d, e, f, g, h]
+}
+
 /// First six FICR DEVICEID bytes, used in `Hello` and to derive the static-random BLE address.
 pub(crate) fn device_serial() -> [u8; 6] {
-    let ficr = embassy_nrf::pac::FICR;
-    let low = ficr.deviceid(0).read().to_le_bytes();
-    let high = ficr.deviceid(1).read().to_le_bytes();
-    [low[0], low[1], low[2], low[3], high[0], high[1]]
+    let [a, b, c, d, e, f, ..] = device_id();
+    [a, b, c, d, e, f]
 }
 
 /// Builds the USB device: the vendor interface and the DFU runtime interface.
@@ -83,22 +106,12 @@ pub(crate) fn usb_device(
     let vbus = HardwareVbusDetect::new(Irqs);
     let driver = UsbDriver::new(usbd, Irqs, vbus);
 
-    // Serial number is the 64-bit FICR DEVICEID as 16 hex digits.
     static SERIAL_BUF: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; 16]);
-    let serial_buf = SERIAL_BUF.take();
-    let ficr = embassy_nrf::pac::FICR;
-    let low = ficr.deviceid(0).read().to_le_bytes();
-    let high = ficr.deviceid(1).read().to_le_bytes();
-    let id_bytes: [u8; 8] = [
-        low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
-    ];
-    for (i, &b) in id_bytes.iter().enumerate() {
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
-        serial_buf[i * 2] = HEX[(b >> 4) as usize];
-        serial_buf[i * 2 + 1] = HEX[(b & 0xf) as usize];
-    }
-    // SAFETY: serial_buf holds only ASCII hex digits, which are valid UTF-8.
-    let serial = unsafe { core::str::from_utf8_unchecked(serial_buf) };
+    let serial = better_dfu::serial_number(
+        device_id(),
+        better_dfu::Digits::Uppercase,
+        SERIAL_BUF.take(),
+    );
 
     let mut config = UsbConfig::new(VID, PID);
     config.manufacturer = Some("Odyssey Arm");
@@ -152,9 +165,9 @@ pub(crate) fn usb_device(
     ));
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(0xFF, 0, USB_INTERFACE_PROTOCOL, None);
-    let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), EndpointOptions::new());
-    let ep_in = alt.endpoint_bulk_in(Some(1u8.into()), EndpointOptions::new());
-    let ep_data = alt.endpoint_bulk_in(Some(2u8.into()), EndpointOptions::new());
+    let ep_out = alt.endpoint_bulk_out(Some(link::BULK_OUT.into()), EndpointOptions::new());
+    let ep_in = alt.endpoint_bulk_in(Some(link::BULK_CONTROL_IN.into()), EndpointOptions::new());
+    let ep_data = alt.endpoint_bulk_in(Some(link::BULK_DATA_IN.into()), EndpointOptions::new());
     drop(function);
     static DFU_CONTROL: StaticCell<DfuControl<AppDfuMarker, ResetDeferred>> = StaticCell::new();
     let dfu_control = DFU_CONTROL.init(DfuControl::new(
@@ -210,20 +223,15 @@ impl embassy_usb::Handler for MyHandler {
 
     fn enabled(&mut self, enabled: bool) {
         if !enabled {
-            GENERATION.fetch_add(1, Ordering::Relaxed);
-            USB_CONFIG_WATCH.sender().send(false);
-            crate::ble::accessories::usb_lost();
+            connection_lost();
         }
     }
 
     fn reset(&mut self) {
         defmt::warn!("USB bus reset");
-        GENERATION.fetch_add(1, Ordering::Relaxed);
-        // Report deconfigured on bus reset so the tasks re-arm and re-enumeration
-        // starts clean when the dongle is plugged in before the PC boots or after a
-        // failed enumeration.
-        USB_CONFIG_WATCH.sender().send(false);
-        crate::ble::accessories::usb_lost();
+        // The tasks re-arm and re-enumeration starts clean when the dongle is plugged in before
+        // the PC boots or after a failed enumeration.
+        connection_lost();
     }
 
     fn addressed(&mut self, addr: u8) {
@@ -232,10 +240,10 @@ impl embassy_usb::Handler for MyHandler {
 
     fn configured(&mut self, configured: bool) {
         defmt::info!("USB configured: {}", configured);
-        USB_CONFIG_WATCH.sender().send(configured);
-        if !configured {
-            GENERATION.fetch_add(1, Ordering::Relaxed);
-            crate::ble::accessories::usb_lost();
+        if configured {
+            USB_CONFIG_WATCH.sender().send(true);
+        } else {
+            connection_lost();
         }
     }
 
@@ -250,10 +258,9 @@ impl embassy_usb::Handler for MyHandler {
     ) -> Option<embassy_usb::control::OutResponse> {
         use embassy_usb::control::{OutResponse, Recipient, RequestType};
 
-        // Vendor|Interface, request SEND=0x30, wIndex=0
         if req.request_type == RequestType::Vendor
             && req.recipient == Recipient::Interface
-            && req.request == 0x30
+            && req.request == link::EP0_SEND
             && req.index == 0
         {
             let Ok(bytes) = heapless::Vec::from_slice(data) else {
@@ -283,10 +290,9 @@ impl embassy_usb::Handler for MyHandler {
         use embassy_usb::control::{InResponse, Recipient, RequestType};
         use odyssey_protocol::v1::frame::Writer;
 
-        // Vendor|Interface, request RECV=0x31, wIndex=0
         if req.request_type == RequestType::Vendor
             && req.recipient == Recipient::Interface
-            && req.request == 0x31
+            && req.request == link::EP0_RECV
             && req.index == 0
         {
             let Some(response) = crate::control::try_recv_response() else {

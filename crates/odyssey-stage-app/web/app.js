@@ -155,10 +155,11 @@ function selectDevice(id) {
 const run = (body) => api('POST', '/api/run', body).catch(fail('top'));
 
 /* ---------- form controls (register sync functions in the current zone) ---------- */
+// `o.on` is the event that applies the value: every key ('input'), or the finished one ('change').
 function num(label, acc, o = {}) {
   const input = mk('input', { type: 'number', min: o.min, max: o.max, step: o.step ?? 'any', title: o.title || label });
   const k = o.scale ?? 1;
-  input.addEventListener('input', () => {
+  input.addEventListener(o.on ?? 'input', () => {
     const v = input.valueAsNumber;
     if (Number.isFinite(v)) edit((d) => { const [c, key] = acc(d); if (c) c[key] = v / k; }, o.sec);
   });
@@ -239,12 +240,13 @@ zone($('#z-display'), () => 1, (root) => {
   sync(() => { imp.hidden = !cur().display.imported; });
   const off = () => !!cur().display.imported;
   const sized = (k) => (d) => [{ get v() { return d.display[k]; }, set v(x) { if (x >= 0.1) applyDisplay(d, { ...d.display, [k]: x }); } }, 'v'];
+  // The size also moves the devices, so a half-typed one must not be applied.
   const w = sized('width_m'), h = sized('height_m');
   const keys = (k) => (d) => [d.display.waviness, k], ks = (k) => (d) => [d.display.keystone, k];
   root.append(cards, imp,
     mk('div', { class: 'grid2' },
-      num('Width', w, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', off, title: 'Display width in meters (picture area)' }),
-      num('Height', h, { min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', off, title: 'Display height in meters (picture area)' })),
+      num('Width', w, { on: 'change', min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', off, title: 'Display width in meters (picture area)' }),
+      num('Height', h, { on: 'change', min: 0.1, max: 30, step: 0.05, unit: 'm', sec: 'display', off, title: 'Display height in meters (picture area)' })),
     mk('div', { class: 'detailed-only' },
       mk('div', { class: 'sub' }, 'Surface shape'),
       slide('Ripple height', keys('amplitude_m'), { min: 0, max: 100, step: 1, scale: 1000, fmt: (v) => `${rnd(v, 0)} mm`, sec: 'display', off, hint: 'How far the surface bulges toward or away from you. 0 = perfectly flat.' }),
@@ -728,7 +730,7 @@ function bindBar() {
   };
   for (const id of ['simple', 'detailed']) $(`#mode-${id}`).onclick = () => setMode(id === 'detailed');
   $('#shade').onchange = (e) => { S.shade = e.target.checked; markDirty(); refresh(); };
-  $('#addwall').onclick = () => { S.tool = S.tool === 'wall' ? null : 'wall'; $('#top').classList.toggle('tool', !!S.tool); refresh(); };
+  $('#addwall').onclick = () => { setTool(S.tool === 'wall' ? null : 'wall'); refresh(); };
   document.addEventListener('change', settle);
   document.addEventListener('pointerdown', (e) => { if (e.target.type === 'range') S.sliding = true; });
   document.addEventListener('pointerup', () => { if (S.sliding) { S.sliding = false; refresh(); } });
@@ -737,10 +739,11 @@ function bindBar() {
   });
   window.addEventListener('focus', () => api('GET', '/api/state').then((s) => { if (!S.draft && !putBusy) { S.hub = s.hub; applyReply(s); } }).catch(() => {}));
 }
+function setTool(tool) { S.tool = tool; $('#top').classList.toggle('tool', !!tool); }
 function setMode(detailed) {
   S.detailed = detailed; localStorage.setItem('odyssey.detailed', detailed ? '1' : '0');
   document.body.classList.toggle('detailed', detailed);
-  if (!detailed) S.tool = null;
+  if (!detailed) setTool(null);
   markDirty(); refresh();
 }
 
@@ -798,7 +801,7 @@ function topPoint(ev) {
   const r = $('#top').getBoundingClientRect(), [x, v] = T.V.inv(ev.clientX - r.left, ev.clientY - r.top);
   return [x, -v];
 }
-function dragger(node, start, move, done) {
+function dragger(node, start, move, began) {
   node.addEventListener('pointerdown', (e) => {
     if (e.button || S.tool) return;
     e.preventDefault(); e.stopPropagation(); node.setPointerCapture(e.pointerId);
@@ -810,7 +813,7 @@ function dragger(node, start, move, done) {
       S.drag = false; S.dragId = null; markDirty();
     };
     node.addEventListener('pointermove', mv); node.addEventListener('pointerup', up); node.addEventListener('pointercancel', up);
-    done?.();
+    began?.();
   });
 }
 const snap = (v) => Math.round(v * 100) / 100;
@@ -870,16 +873,16 @@ function buildTop() {
     }
     o.lbl = mk('text', { y: 25, 'text-anchor': 'middle' }, dev.name); o.prob = mk('text', { class: 'problem', y: 38, 'text-anchor': 'middle' });
     g.append(o.lbl, o.prob);
-    g.addEventListener('pointerdown', () => { S.dragId = dev.id; selectDevice(dev.id); });
+    g.addEventListener('pointerdown', () => selectDevice(dev.id));
     g.addEventListener('keydown', (e) => {
       const dx = { ArrowLeft: -1, ArrowRight: 1 }[e.key] || 0, dz = { ArrowUp: 1, ArrowDown: -1 }[e.key] || 0;
       if (!dx && !dz) return;
       e.preventDefault();
       edit((d) => { const p = d.devices.find((x) => x.id === dev.id).position_m; p[0] = snap(p[0] + dx * 0.05); p[2] = Math.min(-0.3, snap(p[2] + dz * 0.05)); }, 'devices');
     });
-    if (S.tool !== 'wall') dragger(g, () => [...dev.position_m], (p, p0, s) => edit((d) => {
+    dragger(g, () => [...dev.position_m], (p, p0, s) => edit((d) => {
       const q = d.devices.find((x) => x.id === dev.id).position_m; q[0] = snap(s[0] + p[0] - p0[0]); q[2] = Math.min(-0.3, snap(s[2] + p[1] - p0[1]));
-    }, 'devices'));
+    }, 'devices'), () => { S.dragId = dev.id; });
     T.devG.append(g); T.gl[dev.id] = o;
   });
 }
@@ -1087,7 +1090,7 @@ function svgTool() {
     };
     const up = () => {
       svg.removeEventListener('pointermove', mv); svg.removeEventListener('pointerup', up);
-      S.drag = false; S.tool = null; svg.classList.remove('tool'); markDirty(); refresh();
+      S.drag = false; setTool(null); markDirty(); refresh();
     };
     svg.addEventListener('pointermove', mv); svg.addEventListener('pointerup', up);
   });

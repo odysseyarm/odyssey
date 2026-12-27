@@ -4,6 +4,7 @@ use gpui::{App, Div, Entity, FontWeight, ParentElement as _, Styled as _, div};
 
 use super::size_box::SizeBox;
 use crate::theme::Palette;
+use crate::views::calibrate::automatic::kind::SizeOrigin;
 use crate::views::calibrate::automatic::settings::SizeField;
 use crate::views::calibrate::automatic::ui::{act_boxed, segmented};
 use crate::views::calibrate::automatic::wizard::Wizard;
@@ -14,7 +15,13 @@ pub(super) fn projector_size(
     size_box: &Entity<SizeBox>,
     cx: &App,
 ) -> Div {
-    let field = wizard.read(cx).field();
+    let state = wizard.read(cx);
+    let field = state.field();
+    let headline = match state.size_origin() {
+        Some(SizeOrigin::Entered) => "Using the size you entered.",
+        Some(SizeOrigin::Reference) => "Using your tape or card measurement.",
+        Some(SizeOrigin::Panel) | None => "The camera will measure the picture.",
+    };
     let options = [
         (SizeField::Diagonal, "Diagonal"),
         (SizeField::Width, "Width"),
@@ -26,7 +33,7 @@ pub(super) fn projector_size(
             option == field,
             act_boxed(wizard, move |w, cx| {
                 if w.size_field != option {
-                    w.size_text.clear();
+                    w.clear_typed_size();
                     w.size_field = option;
                     cx.notify();
                 }
@@ -43,7 +50,7 @@ pub(super) fn projector_size(
                 .text_lg()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.fg_strong)
-                .child("The camera will measure the picture."),
+                .child(headline),
         )
         .child(
             div()

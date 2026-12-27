@@ -95,29 +95,32 @@ let
   appCommon = common.cargoArgs {
     pname = "odyssey-desktop-windows";
   };
-  appBase = appCommon // {
-    cargoDeps = gpuiVendor;
-    cargoVendorDir = null;
-    nativeBuildInputs =
-      appCommon.nativeBuildInputs
-      ++ [
-        rustPlatform.cargoSetupHook
-        pkgs.removeReferencesTo
-        pkgs.jq
-      ]
-      ++ xwin.tools;
-    GPUI_SHADERS_DIR = gpuiShaders;
-    # Build scripts record absolute paths, so the dependency layer and the app must build in the same directory.
-    postUnpack = appCommon.postUnpack + ''
-      mv "$sourceRoot" odyssey-source
-      sourceRoot=odyssey-source
-    '';
-    # The Cargo setup hook copies vendor files with fresh mtimes; Crane restores timestamps at epoch + 1.
-    preBuild = sandbox + ''
-      find ../cargo-vendor-dir -exec touch -h -m -d @1 {} +
-    '';
-    doCheck = false;
-  };
+  appBase =
+    appCommon
+    // xwin.standaloneProgram
+    // {
+      cargoDeps = gpuiVendor;
+      cargoVendorDir = null;
+      nativeBuildInputs =
+        appCommon.nativeBuildInputs
+        ++ [
+          rustPlatform.cargoSetupHook
+          pkgs.removeReferencesTo
+          pkgs.jq
+        ]
+        ++ xwin.tools;
+      GPUI_SHADERS_DIR = gpuiShaders;
+      # Build scripts record absolute paths, so the dependency layer and the app must build in the same directory.
+      postUnpack = appCommon.postUnpack + ''
+        mv "$sourceRoot" odyssey-source
+        sourceRoot=odyssey-source
+      '';
+      # The Cargo setup hook copies vendor files with fresh mtimes; Crane restores timestamps at epoch + 1.
+      preBuild = sandbox + ''
+        find ../cargo-vendor-dir -exec touch -h -m -d @1 {} +
+      '';
+      doCheck = false;
+    };
   guiTest = "cargo xwin test --release --locked --offline --target ${target} -p odyssey-desktop --no-default-features --features ui-automation,sim --test gui_smoke --no-run";
   # Third-party crates against stub workspace sources, so a commit that leaves the manifests
   # and lockfile alone reuses them.
@@ -214,6 +217,30 @@ let
         sha256sum app/odyssey-desktop.exe tests/gui_smoke.exe \
           | jq -Rn '{sha256: ([inputs | capture("^(?<hash>[0-9a-f]{64})  (?<file>.+)$") | {key: .file, value: .hash}] | from_entries)}' > manifest.json
       '';
+
+  # ---- developer tools ---------------------------------------------------------------
+  tools = import ./tools.nix { inherit pkgs common; };
+  toolsDeps = depsFor "odyssey-tools-windows-deps" "${cargoXwin} ${tools.packages}";
+  toolsPrograms = build {
+    pname = "odyssey-tools-windows";
+    cargoArtifacts = toolsDeps;
+    command = "${cargoXwin} ${tools.packages}";
+    install = ''
+      mkdir -p $out/bin
+      for program in ${toString tools.programs}; do
+        cp target/${target}/release/$program.exe $out/bin/
+        remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/bin/$program.exe"
+      done
+    '';
+  };
+  toolsWindows = tools.zip {
+    platform = "win-x64";
+    files = map (program: "${toolsPrograms}/bin/${program}.exe") tools.programs;
+    tools = [ pkgs.llvmPackages.llvm ];
+    check = lib.concatMapStringsSep "\n" (
+      program: xwin.checkStandalone "${program}.exe"
+    ) tools.programs;
+  };
 
   # ---- xtask (its own workspace and lockfile) ---------------------------------------
   xtaskArgs = common.cargoArgs {
@@ -367,6 +394,7 @@ let
         for exe in $out/online/odyssey-desktop.exe $out/full/odyssey-desktop.exe; do
           llvm-objdump -h "$exe" | grep -q ' \.rsrc ' \
             || { echo "$exe has no resource section (icon, manifest)" >&2; exit 1; }
+          ${xwin.checkStandalone "\"$exe\""}
         done
 
         cd $out
@@ -388,6 +416,8 @@ in
     desktop-windows-deps = deps;
     desktop-windows-gui-deps = guiDeps;
     desktop-windows-full = full;
+    tools-windows = toolsWindows;
+    tools-windows-deps = toolsDeps;
     xtask-windows = xtask;
     xtask-windows-deps = xtaskDeps;
     cargo-packager-windows = cargoPackager;

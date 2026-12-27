@@ -8,8 +8,7 @@ use bevy::prelude::*;
 
 use super::rooms::Passed;
 use super::run::{Act, Event, RIPPLE, Run};
-use super::sounds::Bank;
-use super::{LAYER, Place, placed, sewer};
+use super::{LAYER, Place, Speaker, sewer};
 use crate::dice::Dice;
 use crate::settings::Settings;
 
@@ -73,18 +72,17 @@ pub(super) fn splash(
     mut passed: MessageReader<Passed>,
     time: Res<Time>,
     run: Res<Run>,
-    bank: Res<Bank>,
+    speaker: Speaker,
     settings: Res<Settings>,
     shapes: Res<Shapes>,
     place: Single<(Entity, &Transform), With<Place>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let (place, room) = *place;
-    let volume = settings.volume as f32 / 100.0;
     let now = time.elapsed_secs();
     for Passed { event, shot } in passed.read() {
         let worm = |id: usize| {
-            let creature = &run.creatures[id];
+            let creature = &run.room.creatures[id];
             Some((creature.pool()?, creature.kind.scale()))
         };
         // The place on the water, the size, whether something breaks the surface, and the sound.
@@ -92,7 +90,7 @@ pub(super) fn splash(
             Event::Rippled(id) => worm(id).map(|(at, size)| (at, size, false, Some("ripple"))),
             // It rises with the sound of its clip.
             Event::Splashed(id) => worm(id).map(|(at, size)| {
-                let sinks = run.creatures[id].act == Act::Diving;
+                let sinks = run.room.creatures[id].act == Act::Diving;
                 (at, size, true, sinks.then_some("worm_sink"))
             }),
             Event::Killed(id) => worm(id).map(|(at, size)| (at, size, true, None)),
@@ -106,8 +104,7 @@ pub(super) fn splash(
             continue;
         };
         if let Some(sound) = sound {
-            let at = at + room.translation;
-            commands.spawn(placed(bank.get(sound), at, now, volume));
+            speaker.play(&mut commands, sound, at + room.translation);
         }
         let ring = |delay: f32, life: f32, radius: [f32; 2], strength: f32| Ring {
             age: -delay,

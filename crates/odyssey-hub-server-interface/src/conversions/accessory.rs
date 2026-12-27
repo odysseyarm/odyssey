@@ -319,6 +319,15 @@ impl TryFrom<crate::AccessoryRadiosReply> for Vec<common::accessory::AccessoryRa
     }
 }
 
+impl From<([u8; 6], common::accessory::AccessoryInfo)> for crate::EnrollAccessoryRequest {
+    fn from((address, info): ([u8; 6], common::accessory::AccessoryInfo)) -> Self {
+        Self {
+            address: address_to_key(address),
+            info: Some(info.into()),
+        }
+    }
+}
+
 impl TryFrom<crate::EnrollAccessoryRequest> for ([u8; 6], common::accessory::AccessoryInfo) {
     type Error = &'static str;
 
@@ -333,6 +342,14 @@ impl TryFrom<crate::EnrollAccessoryRequest> for ([u8; 6], common::accessory::Acc
     }
 }
 
+impl From<[u8; 6]> for crate::ResetMarkerModeRequest {
+    fn from(address: [u8; 6]) -> Self {
+        Self {
+            address: address_to_key(address),
+        }
+    }
+}
+
 impl TryFrom<crate::ResetMarkerModeRequest> for [u8; 6] {
     type Error = &'static str;
 
@@ -341,11 +358,47 @@ impl TryFrom<crate::ResetMarkerModeRequest> for [u8; 6] {
     }
 }
 
+impl From<([u8; 6], String)> for crate::MarkerOtaRequest {
+    fn from((address, desktop_version): ([u8; 6], String)) -> Self {
+        Self {
+            address: address_to_key(address),
+            desktop_version,
+        }
+    }
+}
+
+impl TryFrom<crate::MarkerOtaRequest> for ([u8; 6], String) {
+    type Error = &'static str;
+
+    fn try_from(value: crate::MarkerOtaRequest) -> Result<Self, Self::Error> {
+        let address = address_from_key(value.address)
+            .map_err(|_too_long| "marker address exceeds 48 bits")?;
+        Ok((address, value.desktop_version))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use prost::Message as _;
 
     use super::*;
+
+    #[test]
+    fn requests_for_one_accessory_carry_its_whole_address() {
+        let address = [1, 2, 3, 4, 5, 0xff];
+        let reset = crate::ResetMarkerModeRequest::from(address);
+        assert_eq!(<[u8; 6]>::try_from(reset), Ok(address));
+        let update = crate::MarkerOtaRequest::from((address, "1.2.3".to_owned()));
+        assert_eq!(
+            <([u8; 6], String)>::try_from(update.clone()),
+            Ok((address, "1.2.3".to_owned()))
+        );
+        <([u8; 6], String)>::try_from(crate::MarkerOtaRequest {
+            address: 1 << 48,
+            ..update
+        })
+        .expect_err("a longer address must not become another board's");
+    }
 
     #[test]
     fn pairing_window_wire_presence_distinguishes_unknown_closed_and_open() {

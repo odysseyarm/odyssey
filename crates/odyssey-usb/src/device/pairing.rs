@@ -76,25 +76,66 @@ impl Attempt {
 #[derive(Debug, Default)]
 pub(super) struct Pairing {
     current: Mutex<Option<Arc<Attempt>>>,
+    /// Held while the peer is asked to pair, so that one request at a time decides which attempt
+    /// is the newest.
+    starting: tokio::sync::Mutex<()>,
+}
+
+/// A new attempt while the peer is asked for it. Unless the peer acknowledged it, dropping this
+/// puts the previous one back, which the peer is still on.
+struct Starting<'a> {
+    current: &'a Mutex<Option<Arc<Attempt>>>,
+    previous: Option<Arc<Attempt>>,
+    acknowledged: bool,
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        let mut current = self.current.lock();
+        let previous = self.previous.take();
+        let end = if self.acknowledged {
+            Some(End::Replaced)
+        } else {
+            let failed = std::mem::replace(&mut *current, previous.clone());
+            // A report that came meanwhile was about the attempt that is back.
+            failed.and_then(|failed| failed.end.borrow().clone())
+        };
+        if let (Some(previous), Some(end)) = (previous, end) {
+            previous.finish(end);
+        }
+    }
 }
 
 impl Pairing {
-    /// Begins an attempt that the peer gives up after `timeout_ms`. Whoever waits for the
-    /// previous one gets [`Error::PairingReplaced`].
+    /// Runs `request`, which asks the peer to pair and to give up after `timeout_ms`.
     ///
-    /// Call it before asking the peer to pair, whose report can follow its answer at once.
-    pub(super) fn begin(&self, timeout_ms: u32) {
+    /// Once the peer acknowledges it, whoever waits for the previous attempt gets
+    /// [`Error::PairingReplaced`]. If `request` fails, the previous attempt goes on.
+    pub(super) async fn start(
+        &self,
+        timeout_ms: u32,
+        request: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let _turn = self.starting.lock().await;
+        // It has to be the newest before the request goes out: the report can follow the answer
+        // at once.
         let attempt = Attempt::new(Duration::from_millis(timeout_ms.into()));
-        let previous = self.current.lock().replace(Arc::new(attempt));
-        if let Some(previous) = previous {
-            previous.finish(End::Replaced);
-        }
+        let mut starting = Starting {
+            previous: self.current.lock().replace(Arc::new(attempt)),
+            current: &self.current,
+            acknowledged: false,
+        };
+        request.await?;
+        starting.acknowledged = true;
+        Ok(())
     }
 
     /// Ends the attempt as the peer reported.
     pub(super) fn report(&self, result: PairingResult) {
         let delivered = self
-            .current()
+            .current
+            .lock()
+            .as_ref()
             .is_some_and(|attempt| attempt.finish(End::Reported(result.result)));
         if !delivered {
             debug!("pairing result ignored: no attempt is running");
@@ -134,7 +175,7 @@ impl Pairing {
 
     /// Ends the attempt because the link is gone.
     pub(super) fn close(&self) {
-        if let Some(attempt) = self.current() {
+        if let Some(attempt) = &*self.current.lock() {
             attempt.finish(End::LinkClosed);
         }
     }

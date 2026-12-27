@@ -10,7 +10,7 @@ use gpui::{
 use odyssey_autocalib::session::{EdgeCheck, SizeCheck, SizeSource};
 
 use super::notices::{
-    disagreement_notice, overscan_notice, replaces_notice, save_error, undone_notice,
+    demo_notice, disagreement_notice, overscan_notice, replaces_notice, save_error, undone_notice,
     using_measured_notice,
 };
 use super::result_overlay::{outline_color, result_overlay};
@@ -48,6 +48,7 @@ fn review_footer(
     wizard: &Entity<Wizard>,
     poor: bool,
     saving: bool,
+    can_save: bool,
 ) -> Vec<AnyElement> {
     let (save_kind, redo_kind) = if poor {
         (ButtonKind::Secondary, ButtonKind::Primary)
@@ -62,7 +63,7 @@ fn review_footer(
         "Save calibration"
     };
     let save_button = button("save", save_label, save_kind, p)
-        .disabled(saving)
+        .disabled(saving || !can_save)
         .on_click(act(wizard, Wizard::save))
         .into_any_element();
     let redo_button = button("redo", "Recalibrate", redo_kind, p)
@@ -88,11 +89,11 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     cx: &App,
 ) -> Div {
     let state = wizard.read(cx);
-    let Some(finished) = state.finished.clone() else {
+    let Some(review) = &state.review else {
         return div();
     };
-    let use_measured = state.use_measured;
-    let outcome = finished.outcome(use_measured);
+    let finished = &review.finished;
+    let outcome = review.outcome();
     let quality = assess(&outcome.measures);
     let disagreement = outcome.size_check.filter(SizeCheck::disagrees);
     let can_use_measured = finished.measured.is_some();
@@ -122,7 +123,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     if camera_sized_and_cropped {
         content.push(overscan_notice(p));
     }
-    if use_measured && can_use_measured {
+    if review.use_measured && can_use_measured {
         content.push(using_measured_notice(p, wizard, cx));
     }
 
@@ -194,19 +195,21 @@ pub(in crate::views::calibrate::automatic) fn review_step(
             .into_any_element(),
     );
 
-    if let Some(undone) = state.undone {
+    if !state.can_save() {
+        content.push(demo_notice(p));
+    } else if let Some(undone) = review.undone {
         content.push(undone_notice(p, undone).into_any_element());
-    } else if state.replaces() {
-        content.push(replaces_notice(p, &screen).into_any_element());
+    } else if state.replaces(cx) {
+        content.push(replaces_notice(p, state.screen_id()).into_any_element());
     }
-    if let Some(error) = state.save_error.as_deref() {
+    if let Some(error) = review.save_error.as_deref() {
         content.push(save_error(p, error).into_any_element());
     }
 
     let mut facts: Vec<AnyElement> = quality
         .checks
         .iter()
-        .map(|check| fact(p, check.label, check.value.clone()))
+        .map(|check| fact(p, check.kind.label(), check.value.clone()))
         .collect();
     facts.push(fact(
         p,
@@ -233,6 +236,6 @@ pub(in crate::views::calibrate::automatic) fn review_step(
         "Check the result",
         Some("This is what the camera measured.".into()),
         content,
-        review_footer(p, wizard, poor, saving),
+        review_footer(p, wizard, poor, saving, state.can_save()),
     )
 }

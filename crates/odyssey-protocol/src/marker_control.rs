@@ -162,6 +162,193 @@ pub fn parse_demand(data: &[u8]) -> Result<bool, WriteError> {
     }
 }
 
+/// The board's output: its [`Mode`], and the lease that a demand holds in [`Mode::Auto`].
+///
+/// Times are milliseconds on any clock that only moves forward.
+///
+/// Since: Unreleased.
+#[derive(Debug, Default)]
+pub struct OutputState {
+    mode: Mode,
+    deadline: Option<u64>,
+}
+
+impl OutputState {
+    /// Returns the state of a board that just started: [`Mode::Auto`] without a demand.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            mode: Mode::Auto,
+            deadline: None,
+        }
+    }
+
+    /// Returns the mode.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Returns the end of the demand's lease, or `None` without a demand.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn deadline(&self) -> Option<u64> {
+        self.deadline
+    }
+
+    /// Drops a demand whose lease has run out.
+    ///
+    /// Since: Unreleased.
+    pub fn expire(&mut self, now: u64) {
+        if self.deadline.is_some_and(|deadline| now >= deadline) {
+            self.deadline = None;
+        }
+    }
+
+    /// Returns whether the markers are on.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn on(&self) -> bool {
+        self.mode == Mode::On || (self.mode == Mode::Auto && self.deadline.is_some())
+    }
+
+    /// Renews or clears the demand. Outside [`Mode::Auto`], a demand has no effect, also not after
+    /// a later change to `Auto`.
+    ///
+    /// Since: Unreleased.
+    pub fn set_demand(&mut self, active: bool, now: u64) {
+        self.deadline =
+            (active && self.mode == Mode::Auto).then(|| now.saturating_add(LEASE_MILLIS));
+    }
+
+    /// Applies a write to the Demand characteristic. See [`parse_demand`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError`] when `data` is not a valid demand, and changes nothing.
+    ///
+    /// Since: Unreleased.
+    pub fn write_demand(&mut self, data: &[u8], now: u64) -> Result<(), WriteError> {
+        self.set_demand(parse_demand(data)?, now);
+        Ok(())
+    }
+
+    /// Changes the mode, which drops the demand. Setting the current mode again keeps it.
+    ///
+    /// Since: Unreleased.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            self.deadline = None;
+            self.mode = mode;
+        }
+    }
+
+    /// Applies a write to the Mode characteristic. See [`Mode::parse`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError`] when `data` is not a valid mode, and changes nothing.
+    ///
+    /// Since: Unreleased.
+    pub fn write_mode(&mut self, data: &[u8]) -> Result<(), WriteError> {
+        self.set_mode(Mode::parse(data)?);
+        Ok(())
+    }
+
+    /// Cycles the mode Auto → On → Off → Auto, as a short button click does.
+    ///
+    /// Since: Unreleased.
+    pub fn click(&mut self) {
+        self.set_mode(match self.mode {
+            Mode::Auto => Mode::On,
+            Mode::On => Mode::Off,
+            Mode::Off => Mode::Auto,
+        });
+    }
+
+    /// Drops the demand, as when its host disconnects or the pairing window opens.
+    ///
+    /// Since: Unreleased.
+    pub fn clear_demand(&mut self) {
+        self.deadline = None;
+    }
+}
+
+/// The board's pairing window, open for [`ENROLLMENT_SECONDS`].
+///
+/// Times are milliseconds on any clock that only moves forward.
+///
+/// Since: Unreleased.
+#[derive(Debug, Default)]
+pub struct Enrollment {
+    deadline: Option<u64>,
+}
+
+impl Enrollment {
+    /// Returns a closed window.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { deadline: None }
+    }
+
+    /// Opens the window, or starts its time over.
+    ///
+    /// Since: Unreleased.
+    pub fn open(&mut self, now: u64) {
+        self.deadline = Some(now.saturating_add(u64::from(ENROLLMENT_SECONDS) * 1000));
+    }
+
+    /// Returns whether the window is open.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn active(&self, now: u64) -> bool {
+        self.deadline.is_some_and(|deadline| now < deadline)
+    }
+
+    /// Returns when the window ends or ended, or `None` if it was closed.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn deadline(&self) -> Option<u64> {
+        self.deadline
+    }
+
+    /// Returns the seconds left, rounded up, which the board advertises. See
+    /// [`parse_pairing_state`].
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn remaining_seconds(&self, now: u64) -> u8 {
+        let remaining = self.deadline.unwrap_or(now).saturating_sub(now);
+        remaining.div_ceil(1000).min(u64::from(ENROLLMENT_SECONDS)) as u8
+    }
+
+    /// Returns when [`Self::remaining_seconds`] changes next, or `None` if the window is not open.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn next_change_at(&self, now: u64) -> Option<u64> {
+        let left_after = u64::from(self.remaining_seconds(now)).checked_sub(1)?;
+        Some(self.deadline? - left_after * 1000)
+    }
+
+    /// Closes the window.
+    ///
+    /// Since: Unreleased.
+    pub fn close(&mut self) {
+        self.deadline = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +372,122 @@ mod tests {
         ] {
             assert_eq!(parse_pairing_state(data), None);
         }
+    }
+
+    #[test]
+    fn automatic_lease_renew_clear_and_exact_expiry() {
+        let mut state = OutputState::default();
+        assert_eq!(state.mode(), Mode::Auto);
+        assert!(!state.on());
+        state.write_demand(&[1], 100).unwrap();
+        assert!(state.on());
+        state.expire(6099);
+        assert!(state.on());
+        state.write_demand(&[1], 6100).unwrap();
+        assert_eq!(state.deadline(), Some(12100));
+        state.expire(12100);
+        assert!(!state.on());
+        assert_eq!(state.deadline(), None);
+        state.write_demand(&[1], 13000).unwrap();
+        state.write_demand(&[0], 13001).unwrap();
+        assert!(!state.on());
+        assert_eq!(state.deadline(), None);
+    }
+
+    #[test]
+    fn manual_modes_override_and_never_revive_stale_demand() {
+        let mut state = OutputState::new();
+        state.write_demand(&[1], 0).unwrap();
+        state.click();
+        assert_eq!(state.mode(), Mode::On);
+        assert_eq!(state.deadline(), None);
+        state.expire(9000);
+        assert!(state.on());
+        state.click();
+        assert_eq!(state.mode(), Mode::Off);
+        state.write_demand(&[1], 10000).unwrap();
+        assert!(!state.on());
+        state.click();
+        assert_eq!(state.mode(), Mode::Auto);
+        assert!(!state.on());
+        state.write_demand(&[1], 11000).unwrap();
+        state.write_mode(&[1]).unwrap();
+        state.write_mode(&[0]).unwrap();
+        assert!(!state.on());
+        state.write_mode(&[2]).unwrap();
+        state.clear_demand();
+        assert!(state.on());
+        state.write_mode(&[0]).unwrap();
+        assert!(!state.on());
+    }
+
+    #[test]
+    fn cleared_demand_stays_off_until_fresh_demand() {
+        let mut state = OutputState::new();
+        state.write_demand(&[1], 0).unwrap();
+        state.clear_demand();
+        assert!(!state.on());
+        assert_eq!(state.deadline(), None);
+        state.write_mode(&[0]).unwrap();
+        assert!(!state.on());
+        state.write_demand(&[1], 5).unwrap();
+        assert!(state.on());
+    }
+
+    #[test]
+    fn invalid_writes_leave_mode_and_lease_unchanged() {
+        let mut state = OutputState::new();
+        state.write_demand(&[1], 100).unwrap();
+        for bytes in [&[][..], &[0, 1], &[2], &[255]] {
+            assert!(state.write_demand(bytes, 200).is_err());
+            assert_eq!(state.deadline(), Some(6100));
+            assert!(state.on());
+        }
+        for bytes in [&[][..], &[0, 1], &[3], &[255]] {
+            assert!(state.write_mode(bytes).is_err());
+            assert_eq!(state.mode(), Mode::Auto);
+            assert_eq!(state.deadline(), Some(6100));
+        }
+    }
+
+    #[test]
+    fn physical_window_reports_exact_countdown_boundaries() {
+        let mut enrollment = Enrollment::default();
+        assert_eq!(enrollment.remaining_seconds(0), 0);
+        assert_eq!(enrollment.next_change_at(0), None);
+        enrollment.open(100);
+        for elapsed in 0..180 {
+            let now = 100 + elapsed * 1000;
+            assert_eq!(enrollment.remaining_seconds(now), (180 - elapsed) as u8);
+            assert_eq!(
+                enrollment.remaining_seconds(now + 999),
+                (180 - elapsed) as u8
+            );
+            assert_eq!(enrollment.next_change_at(now), Some(now + 1000));
+            assert!(enrollment.active(now + 999));
+        }
+        assert!(!enrollment.active(180_100));
+        assert_eq!(enrollment.remaining_seconds(180_100), 0);
+        assert_eq!(enrollment.next_change_at(180_100), None);
+    }
+
+    #[test]
+    fn physical_window_reopens_closes_and_saturates() {
+        let mut enrollment = Enrollment::new();
+        enrollment.open(100);
+        assert_eq!(enrollment.remaining_seconds(1100), 179);
+        enrollment.open(1100);
+        assert_eq!(enrollment.remaining_seconds(1100), 180);
+        assert_eq!(enrollment.next_change_at(1100), Some(2100));
+        enrollment.close();
+        assert!(!enrollment.active(1100));
+        assert_eq!(enrollment.remaining_seconds(1100), 0);
+        assert_eq!(enrollment.next_change_at(1100), None);
+        enrollment.open(2100);
+        assert_eq!(enrollment.remaining_seconds(2100), 180);
+        enrollment.open(u64::MAX - 1);
+        assert_eq!(enrollment.remaining_seconds(u64::MAX - 1), 1);
+        assert_eq!(enrollment.next_change_at(u64::MAX - 1), Some(u64::MAX));
+        assert_eq!(enrollment.remaining_seconds(u64::MAX), 0);
     }
 }

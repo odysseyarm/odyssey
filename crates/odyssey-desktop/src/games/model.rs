@@ -9,6 +9,7 @@ use gpui::{AppContext as _, Context, Entity, Task};
 use odyssey_hub_common::config;
 use semver::Version;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::archive::{self, LIMITS, Manifest};
@@ -256,6 +257,29 @@ impl Games {
         }));
     }
 
+    /// Shows game `id` as `running` until `work` ends, then gives the result to `done`.
+    fn run_job<T: 'static>(
+        &mut self,
+        id: String,
+        running: Running,
+        work: JoinHandle<Result<T, Failure>>,
+        done: impl FnOnce(&mut Self, String, Result<T, Failure>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.failures.remove(&id);
+        self.jobs.insert(id.clone(), running);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = joined(work.await).and_then(|result| result);
+            let _ = this.update(cx, |this, cx| {
+                this.jobs.remove(&id);
+                done(this, id, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Downloads the listed version of `id` and installs or updates it.
     pub(crate) fn install(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.jobs.contains_key(id) {
@@ -292,8 +316,14 @@ impl Games {
             progress,
             cancel.clone(),
         ));
-        self.failures.remove(&id);
-        self.jobs.insert(id.clone(), Running { name, job });
+        let done = move |this: &mut Self, id, result| match result {
+            Ok(Some(game)) => this.store(game),
+            Ok(None) => {}
+            Err(failure) => {
+                this.failures.insert(id, (action, failure));
+            }
+        };
+        self.run_job(id.clone(), Running { name, job }, work, done, cx);
         cx.spawn(async move |this, cx| {
             while received.changed().await.is_ok() {
                 let bytes = *received.borrow_and_update();
@@ -318,21 +348,8 @@ impl Games {
                     }
                 });
             }
-            let result = joined(work.await).and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                this.jobs.remove(&id);
-                match result {
-                    Ok(Some(game)) => this.store(game),
-                    Ok(None) => {}
-                    Err(failure) => {
-                        this.failures.insert(id, (action, failure));
-                    }
-                }
-                cx.notify();
-            });
         })
         .detach();
-        cx.notify();
     }
 
     pub(crate) fn cancel(&mut self, id: &str) {
@@ -364,37 +381,25 @@ impl Games {
             return;
         };
         let id = id.to_owned();
-        self.failures.remove(&id);
-        self.jobs.insert(
-            id.clone(),
-            Running {
-                name,
-                job: Job::Removing,
-            },
-        );
+        let running = Running {
+            name,
+            job: Job::Removing,
+        };
         let game = id.clone();
         let work = runtime::spawn_blocking(move || library::remove(&root, &game));
-        cx.spawn(async move |this, cx| {
-            let result = joined(work.await).and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                this.jobs.remove(&id);
-                match result {
-                    Ok(()) => {
-                        if let Some(installed) = &mut this.installed {
-                            installed.retain(|game| game.id != id);
-                        }
-                        // The game may have crashed while its files were being removed.
-                        this.failures.remove(&id);
-                    }
-                    Err(failure) => {
-                        this.failures.insert(id, (Action::Remove, failure));
-                    }
+        let done = |this: &mut Self, id, result| match result {
+            Ok(()) => {
+                if let Some(installed) = &mut this.installed {
+                    installed.retain(|game| game.id != id);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+                // The game may have crashed while its files were being removed.
+                this.failures.remove(&id);
+            }
+            Err(failure) => {
+                this.failures.insert(id, (Action::Remove, failure));
+            }
+        };
+        self.run_job(id, running, work, done, cx);
     }
 
     /// The screen `game` starts on: the one chosen for it last if it is still calibrated, or else
@@ -461,10 +466,16 @@ impl Games {
         cx.notify();
     }
 
+    /// Whether the last file is done with and the installed games are known, which the next one is
+    /// compared with.
+    pub(crate) const fn can_add_file(&self) -> bool {
+        self.installed.is_some() && !matches!(self.file, FileStep::Checking | FileStep::Confirm(_))
+    }
+
     /// Asks for a game's zip file and installs it, after confirmation if the list can't vouch
     /// for it.
     pub(crate) fn add_from_file(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.file, FileStep::Checking | FileStep::Confirm(_)) {
+        if !self.can_add_file() {
             return;
         }
         self.file = FileStep::Checking;
@@ -575,30 +586,19 @@ impl Games {
             }
         };
         self.file = FileStep::Idle;
-        self.failures.remove(&id);
-        self.jobs.insert(
-            id.clone(),
-            Running {
-                name: manifest.name,
-                job: Job::Installing,
-            },
-        );
+        let running = Running {
+            name: manifest.name,
+            job: Job::Installing,
+        };
         let (game, version) = (id.clone(), manifest.version);
         let work = runtime::spawn_blocking(move || {
             library::install(&root, &game, &version, &file, LIMITS, &rename_fs)
         });
-        cx.spawn(async move |this, cx| {
-            let result = joined(work.await).and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                this.jobs.remove(&id);
-                match result {
-                    Ok(game) => this.store(game),
-                    Err(failure) => this.file = FileStep::Failed { file_name, failure },
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let done = |this: &mut Self, _, result| match result {
+            Ok(game) => this.store(game),
+            Err(failure) => this.file = FileStep::Failed { file_name, failure },
+        };
+        self.run_job(id, running, work, done, cx);
     }
 }
 
@@ -644,6 +644,48 @@ mod tests {
                 expected.extend(["--odyssey-display".to_owned(), port.to_owned()]);
             }
             assert_eq!(screen_arguments(screen, display), expected);
+        }
+    }
+
+    #[cfg(feature = "ui-automation")]
+    #[gpui::test]
+    fn a_failed_job_ends_and_says_why(cx: &mut gpui::TestAppContext) {
+        crate::test_app::start(cx);
+        let games = cx.new(|_| Games {
+            root: None,
+            installed: Some(Vec::new()),
+            catalog: Catalog::Loading,
+            jobs: BTreeMap::new(),
+            failures: HashMap::new(),
+            file: FileStep::Idle,
+            screens: BTreeMap::new(),
+            listing: None,
+        });
+        let failed = runtime::spawn(async { Err(Failure::new(Reason::InUse, "it is open")) });
+        let panicked = runtime::spawn(async { panic!("a bug in the job") });
+        for (work, reason) in [(failed, Reason::InUse), (panicked, Reason::Disk)] {
+            games.update(cx, |games, cx| {
+                let running = Running {
+                    name: "Game".to_owned(),
+                    job: Job::Removing,
+                };
+                let done = |games: &mut Games, id, result: Result<(), Failure>| {
+                    let failure = result.expect_err("the job failed");
+                    games.failures.insert(id, (Action::Remove, failure));
+                };
+                games.run_job("game".to_owned(), running, work, done, cx);
+                assert_eq!(games.jobs.len(), 1);
+                assert_eq!(games.failures.len(), 0);
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while games.read_with(cx, |games, _| games.jobs.len() == 1) {
+                assert!(std::time::Instant::now() < deadline, "the job never ended");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            games.read_with(cx, |games, _| {
+                assert_eq!(games.failures["game"].1.reason, reason);
+            });
         }
     }
 }

@@ -173,6 +173,45 @@ impl BootStateManager {
         Ok(chosen)
     }
 
+    /// Drops an update that waits for its trial or has started it. The confirmed bank is then the
+    /// one to boot, and the other one can be written again. Without an update this does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns state/configuration or flash errors.
+    pub fn cancel_update<F: NorFlash>(
+        &self,
+        flash: &mut F,
+        page_size: u32,
+    ) -> Result<(), DirectXipError> {
+        let mut buffer = AlignedBuffer([0; 32]);
+        let mut journal = self.journal(flash, &mut buffer.0)?;
+        if journal.update_slot().is_ok() {
+            return Ok(());
+        }
+        let active = if journal.is_booted(Slot::A)? {
+            Slot::A
+        } else {
+            Slot::B
+        };
+        // A bank that isn't valid can't start or keep a trial.
+        let mut only_active = [false; 2];
+        only_active[active.index()] = true;
+        journal.prepare_boot(only_active)?;
+        self.write_boot_state(
+            flash,
+            &BootState {
+                magic: STATE_MAGIC,
+                active_slot: active.index() as u8,
+                pending_slot: active.index() as u8,
+                boot_counter: 0,
+                reserved: 0,
+            },
+            page_size,
+        )?;
+        Ok(())
+    }
+
     /// Confirms the slot this application actually executes from.
     ///
     /// # Errors
@@ -322,6 +361,34 @@ mod tests {
             manager.prepare_boot(&mut flash, [false, false], 256),
             Err(DirectXipError::NoValidImage)
         );
+    }
+
+    #[test]
+    fn a_cancelled_update_leaves_its_bank_writable() {
+        let mut flash = Flash {
+            bytes: [0xff; 768],
+            interrupt_write: false,
+        };
+        let manager = BootStateManager::new(0, 256);
+        manager.mark_bank_updated(&mut flash, 1, 256).unwrap();
+        manager.prepare_boot(&mut flash, [true; 2], 256).unwrap();
+        manager.mark_running_booted(&mut flash, 1, 256).unwrap();
+
+        // Once while it waits, once on its trial.
+        for trial in [false, true] {
+            manager.mark_bank_updated(&mut flash, 0, 256).unwrap();
+            if trial {
+                assert_eq!(manager.prepare_boot(&mut flash, [true; 2], 256), Ok(0));
+            }
+            assert_eq!(manager.cancel_update(&mut flash, 256), Ok(()));
+            assert_eq!(flash.bytes[8..11], [1, 1, 0]);
+            assert_eq!(manager.update_slot(&mut flash), Ok(0));
+            assert_eq!(manager.prepare_boot(&mut flash, [true; 2], 256), Ok(1));
+        }
+
+        let before = flash.bytes;
+        assert_eq!(manager.cancel_update(&mut flash, 256), Ok(()));
+        assert!(flash.bytes == before);
     }
 
     #[test]

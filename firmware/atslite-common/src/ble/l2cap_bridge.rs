@@ -10,6 +10,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, TrySendError};
 use odyssey_protocol::v1::rpc::ERROR_KEY;
 use odyssey_protocol::v1::{Error, HostMsg, UnitMsg};
+use report_queue::ReportQueue;
 
 /// Host messages received on the control L2CAP channel. 16 deep to match the initial L2CAP
 /// credits.
@@ -22,17 +23,18 @@ pub type L2capDataRxChannel = Channel<CriticalSectionRawMutex, HostMsg, 16>;
 /// queries.
 pub type L2capControlTxChannel = Channel<CriticalSectionRawMutex, UnitMsg, 16>;
 
-/// Reports to send on the data L2CAP channel. Kept at 8 to save RAM. The sender drains it
-/// quickly.
-pub type L2capDataTxChannel = Channel<CriticalSectionRawMutex, UnitMsg, 8>;
+/// Reports to send on the data L2CAP channel. Room for six camera frames with their motion, 33 ms
+/// at 180 frames a second. One transfer takes as many as fit, and a stalled link loses the oldest.
+pub type L2capDataTxQueue = ReportQueue<CriticalSectionRawMutex, 12>;
 
 static L2CAP_CONTROL_RX: L2capControlRxChannel = Channel::new();
 static L2CAP_DATA_RX: L2capDataRxChannel = Channel::new();
 static L2CAP_CONTROL_TX: L2capControlTxChannel = Channel::new();
-static L2CAP_DATA_TX: L2capDataTxChannel = Channel::new();
+static L2CAP_DATA_TX: L2capDataTxQueue = ReportQueue::new();
 
-/// Raised by the control writer when a send leaves the control queue empty.
-static CONTROL_TX_DRAINED: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+/// Raised when nothing is left to wait for in the control queue: the writer sent its last message,
+/// or the session ended.
+pub(super) static CONTROL_TX_DRAINED: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
     embassy_sync::signal::Signal::new();
 
 static SESSION_GENERATION: AtomicU32 = AtomicU32::new(0);
@@ -63,7 +65,8 @@ pub(crate) fn control_sent(queue_empty: bool) {
 }
 
 /// Queues `msg` on the control channel and waits until it has been written to L2CAP, so the
-/// caller may drop the link next. Gives up after the writer's own send timeout.
+/// caller may drop the link next. Gives up when the session ends, and after the writer's own send
+/// timeout.
 pub async fn send_control_flushed(msg: UnitMsg) {
     CONTROL_TX_DRAINED.reset();
     L2CAP_CONTROL_TX.send(msg).await;
@@ -81,7 +84,7 @@ pub struct L2capChannels {
     pub control_rx: &'static L2capControlRxChannel,
     pub data_rx: &'static L2capDataRxChannel,
     pub control_tx: &'static L2capControlTxChannel,
-    pub data_tx: &'static L2capDataTxChannel,
+    pub data_tx: &'static L2capDataTxQueue,
 }
 
 impl L2capChannels {
@@ -90,10 +93,11 @@ impl L2capChannels {
     ///
     /// # Errors
     ///
-    /// Returns the message when that queue is full.
+    /// Returns the message when the control queue is full. The data queue makes room.
     pub fn try_send(&self, msg: UnitMsg) -> Result<(), TrySendError<UnitMsg>> {
         if msg.is_report() {
-            self.data_tx.try_send(msg)
+            self.data_tx.push(msg);
+            Ok(())
         } else {
             self.control_tx.try_send(msg)
         }
@@ -107,6 +111,7 @@ impl L2capChannels {
         self.data_rx.clear();
         self.control_tx.clear();
         self.data_tx.clear();
+        CONTROL_TX_DRAINED.signal(());
     }
 }
 

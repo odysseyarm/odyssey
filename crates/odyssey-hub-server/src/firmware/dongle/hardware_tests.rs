@@ -33,7 +33,7 @@ async fn recovery_then_runtime_detach_reaches_hello() -> eros::Result<()> {
         let info = nusb::list_devices()
             .await?
             .find(|info| {
-                info.vendor_id() == VID
+                info.vendor_id() == USB_VENDOR_ID
                     && info.product_id() == APP_PID
                     && info
                         .serial_number()

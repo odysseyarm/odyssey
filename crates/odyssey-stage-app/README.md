@@ -26,11 +26,11 @@ add simulated devices next to them. When you bind stage trackers and dongles to
 **Hub simulator**, each one becomes a simulated tracker or dongle of that hub.
 
 The stage does the setup for you. It adds the devices, plugs the dongles in, and
-pairs every tracker with the dongle that hears it best, or plugs the tracker in
-over USB when no dongle is bound. From then on it sends each tracker's position
-and direction, trigger pulls, and radio range. The hub handles them through the
-same path as hardware, and the page shows the aim the hub's tracker reports next
-to the staged truth.
+pairs each tracker with the free dongle that hears it best. A dongle holds one
+tracker, so a tracker without a dongle is plugged in over USB. From then on it
+sends each tracker's position and direction, trigger pulls, and radio range. The
+hub handles them through the same path as hardware, and the page shows the aim
+the hub's tracker reports next to the staged truth.
 
 The simulated trackers look at a display, and the hub's tracker assumes a display.
 Both must be the same display. There are two ways to set this up.

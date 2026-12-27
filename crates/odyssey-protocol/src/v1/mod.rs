@@ -1,4 +1,4 @@
-//! Protocol wire family `v1`, used by protocol 0.8.1.
+//! Protocol wire family `v1`, used by protocol 0.10.0.
 //!
 //! `v1` is the name of the wire format, not protocol `SemVer` 1.0.0.
 //!
@@ -41,6 +41,7 @@ mod dongle;
 mod hello;
 mod limits;
 mod ota;
+mod report_kind;
 mod storage;
 mod tracker;
 mod vendor;
@@ -64,7 +65,7 @@ pub use capabilities::Capabilities;
 pub use codes::{
     ConfigId, DeviceKind, Error, PairingError, PropId, Stream, StreamAction, TransportMode,
 };
-pub use config::{AccelConfig, CameraConfig, ConfigValue, GyroConfig, ImuConfig, StereoConfig};
+pub use config::{AccelConfig, CameraConfig, ConfigValue, GyroConfig, StereoConfig};
 pub use dongle::{
     Channel, DongleRequest, DongleResponse, DongleToHost, HostToDongle, MAX_DEVICES,
     MarkerOtaExchange, MarkerOtaReply, UpdateBondName,
@@ -75,5 +76,6 @@ pub use limits::{
     MAX_RELAYED_TRANSFER, UNIT_USB_RX,
 };
 pub use ota::{MAX_OTA_DATA, MAX_OTA_FRAME, OtaRequest, OtaStatus};
+pub use report_kind::{ReportKind, ReportSupport};
 pub use tracker::{HostMsg, Prop, Request, Response, StreamUpdate, TrackingExposure, UnitMsg};
 pub use vendor::{Vendor, VendorData};

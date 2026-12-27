@@ -9,7 +9,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 use super::paint;
-use super::rules::{PAPER, Place};
+use super::rules::{PAPER, Place, YARD};
 use crate::game::Screen;
 
 /// The lagoon stays loaded, so the ranges are drawn on a layer of their own.
@@ -17,6 +17,8 @@ pub(crate) const LAYER: usize = 1;
 /// The floor, below the center of the screen.
 pub(crate) const FLOOR: f32 = -1.35;
 const NIGHT: f32 = 0.025;
+/// Distance between two marks on the way to the targets.
+const MARKS: f32 = 5.0 * YARD;
 const SUN: Color = Color::srgb(1.0, 0.95, 0.87);
 const MOON: Color = Color::srgb(0.42, 0.58, 1.0);
 /// Heading of the sun, behind the player's left shoulder, so that the targets are lit.
@@ -611,7 +613,7 @@ fn outdoor(b: &mut Builder, sheet: Option<&Skin>, look: &mut Look) {
     let band = b.skin(matte(Color::srgb(0.93, 0.92, 0.88)));
     for step in 1..=5_u8 {
         for side in [-1.0, 1.0] {
-            let z = -f32::from(step) * 4.572;
+            let z = -f32::from(step) * MARKS;
             let foot = Vec3::new(side * 6.2, ground(side * 6.2, z, field), z);
             b.block(&timber, foot + Vec3::Y * 0.42, Vec3::new(0.1, 0.9, 0.1));
             for mark in 0..step {
@@ -820,7 +822,7 @@ fn indoor(b: &mut Builder, sheet: &Skin, look: &mut Look) {
         b.block(&line, center, Vec3::new(0.05, 0.004, 24.0));
     }
     for step in 1..=4_u8 {
-        let center = Vec3::new(0.0, FLOOR + 0.002, -f32::from(step) * 4.572);
+        let center = Vec3::new(0.0, FLOOR + 0.002, -f32::from(step) * MARKS);
         b.block(&line, center, Vec3::new(2.95, 0.004, 0.04));
     }
 

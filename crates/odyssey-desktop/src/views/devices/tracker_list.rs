@@ -159,8 +159,11 @@ impl DevicesView {
         let entries = self.entries(cx);
         let total = entries.len();
         let search = self.search.read(cx).value().to_string();
-        let filters = self.filters(&entries, p, cx);
-        let shown = shown(entries, self.filter, &search);
+        let filter = self.shown_filter(cx);
+        // What hides devices has to show, also when only a few are left.
+        let findable = total > FEW || filter != Filter::All || !search.is_empty();
+        let filters = self.filters(&entries, filter, p, cx);
+        let shown = shown(entries, filter, &search);
         let ids: Vec<[u8; 6]> = shown.iter().map(|entry| entry.uuid).collect();
         // In a small window, or beside the settings, there is room for the name and what sets a
         // tracker apart.
@@ -199,23 +202,18 @@ impl DevicesView {
                     .child(ui::card_title(p, format!("Connected devices · {total}")))
                     .child(self.pair_tracker_button(ButtonKind::Secondary, p, cx)),
             )
-            .when(total > FEW, |card| {
+            .when(findable, |card| {
                 card.child(Input::new(&self.search).small().cleanable(true))
                     .children(filters)
             })
             .child(self.list_header(&ids, compact, total > 1, p, cx))
-            .when(empty, |card| {
-                card.child(
-                    div()
-                        .text_sm()
-                        .text_color(p.fg_muted)
-                        .child(match self.filter {
-                            Filter::Group(_) if search.is_empty() => {
-                                "No connected tracker is on this screen."
-                            }
-                            _ => "No device matches. Clear the search or select All.",
-                        }),
-                )
+            .when(empty && total > 0, |card| {
+                card.child(div().text_sm().text_color(p.fg_muted).child(match filter {
+                    Filter::Group(_) if search.is_empty() => {
+                        "No connected tracker is on this screen."
+                    }
+                    _ => "No device matches. Clear the search or select All.",
+                }))
             })
             .child(scroll_area(
                 "device-rows-scroll",
@@ -233,11 +231,34 @@ impl DevicesView {
             .children(self.bulk_actions(&ids, p, cx))
     }
 
+    /// The chosen filter, or all devices when the screen it is for is gone.
+    fn shown_filter(&self, cx: &Context<'_, Self>) -> Filter {
+        match self.filter {
+            Filter::Group(id)
+                if !self
+                    .groups
+                    .read(cx)
+                    .groups()
+                    .iter()
+                    .any(|group| group.id == id) =>
+            {
+                Filter::All
+            }
+            filter => filter,
+        }
+    }
+
     /// Buttons for the devices on one screen and for the ones with a problem.
-    fn filters(&self, entries: &[Entry], p: &Palette, cx: &mut Context<'_, Self>) -> Option<Div> {
+    fn filters(
+        &self,
+        entries: &[Entry],
+        chosen: Filter,
+        p: &Palette,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Div> {
         let count = |filter: Filter| entries.iter().filter(|entry| filter.keeps(entry)).count();
         let mut choices = vec![(Filter::All, "All".to_owned())];
-        if count(Filter::Problems) > 0 || self.filter == Filter::Problems {
+        if count(Filter::Problems) > 0 || chosen == Filter::Problems {
             choices.push((Filter::Problems, "Problems".to_owned()));
         }
         let groups = self.groups.read(cx).groups();
@@ -246,7 +267,7 @@ impl DevicesView {
                 .iter()
                 .map(|group| (Filter::Group(group.id), group.name.clone())),
         );
-        (choices.len() > 2).then(|| {
+        (choices.len() > 2 || chosen != Filter::All).then(|| {
             div()
                 .flex()
                 .flex_wrap()
@@ -260,7 +281,7 @@ impl DevicesView {
                     button(
                         ("device-filter", id),
                         format!("{name} · {}", count(filter)),
-                        if self.filter == filter {
+                        if chosen == filter {
                             ButtonKind::Selected
                         } else {
                             ButtonKind::Ghost

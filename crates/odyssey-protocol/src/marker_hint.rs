@@ -8,6 +8,8 @@
 //!
 //! Since: Unreleased.
 
+use core::time::Duration;
+
 use odyssey_protocol_macros::protocol_type;
 
 /// [`MarkerHint::brightness`] for markers `relative` times as bright as a low-power marker at
@@ -27,6 +29,18 @@ pub fn brightness_units(relative: f32) -> u32 {
 ///
 /// Since: Unreleased.
 pub const MAX_POINTS: usize = 6;
+
+/// Fewest points worth sending. Fewer matched markers than a pose solve needs are not worth
+/// steering exposure by.
+///
+/// Since: Unreleased.
+pub const MIN_POINTS: usize = 4;
+
+/// Shortest time between two hints. The tracker only needs a hint to be fresher than its own expiry
+/// of about 300 ms, and every hint costs a packet on a link that also carries the sensor streams.
+///
+/// Since: Unreleased.
+pub const MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Positions of the spots the hub matched to the marker pattern, in sensor-report units of 1/64
 /// native pixel.

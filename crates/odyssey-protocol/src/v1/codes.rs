@@ -56,7 +56,6 @@ code_enum! {
         CameraNf = 4,
         CameraWf = 5,
         StereoIso = 6,
-        Imu = 7,
     }
 }
 

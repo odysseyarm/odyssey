@@ -3,6 +3,11 @@
 
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
+pub mod advertisement;
+pub mod bonds;
 mod names;
 mod pairing;
 mod radio;

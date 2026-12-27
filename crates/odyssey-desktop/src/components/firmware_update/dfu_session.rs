@@ -38,6 +38,14 @@ pub(super) struct DfuSession<'a> {
 }
 
 impl DfuSession<'_> {
+    pub(super) fn unit(&self) -> firmware::UsbUnit {
+        firmware::UsbUnit {
+            uuid: self.uuid,
+            vid: self.vid,
+            app_pid: self.pid,
+        }
+    }
+
     pub(super) fn set_state(&self, state: FirmwareUpdateState) {
         self.manager.set_state(self.uuid, state);
     }
@@ -51,14 +59,10 @@ impl DfuSession<'_> {
     pub(super) async fn wait_for_app_mode(&self, timeout: Duration) -> bool {
         let backoff = poll_window(timeout, APP_MODE_POLL_INTERVAL);
         tokio::time::sleep(APP_MODE_POLL_INTERVAL).await;
-        (|| async {
-            ready(firmware::is_device_in_app_mode(
-                &self.uuid, self.vid, self.pid,
-            ))
-        })
-        .retry(backoff)
-        .await
-        .is_ok()
+        (|| async { ready(self.unit().is_in_app_mode()) })
+            .retry(backoff)
+            .await
+            .is_ok()
     }
 
     /// Puts the device into DFU mode, detaching it first when it is running its
@@ -68,7 +72,7 @@ impl DfuSession<'_> {
         // that takes the detach), so only the DFU-mode protocol means the bootloader
         // is already running and waiting for a download. It enumerates under its own
         // product id, which is why the application's id alone cannot find it.
-        let already_in_dfu = firmware::is_device_in_dfu_mode(&self.uuid, self.vid, self.pid);
+        let already_in_dfu = self.unit().is_in_dfu_mode();
 
         if already_in_dfu {
             tracing::info!(
@@ -85,13 +89,12 @@ impl DfuSession<'_> {
             self.uuid
         );
         self.set_state(FirmwareUpdateState::Detaching);
-        firmware::send_dfu_detach(&self.uuid, self.vid, self.pid)
-            .await
-            .context("DFU detach failed")?;
+        self.unit().detach().await.context("DFU detach failed")?;
 
         tracing::info!("Waiting for device to enter DFU mode");
         self.set_state(FirmwareUpdateState::WaitingForDfu);
-        firmware::wait_for_dfu_device(&self.uuid, self.vid, self.pid, DFU_ENUMERATION_TIMEOUT)
+        self.unit()
+            .wait_for_dfu_mode(DFU_ENUMERATION_TIMEOUT)
             .await
             .context("Device did not enter DFU mode")?;
         Ok(())
@@ -145,17 +148,10 @@ impl DfuSession<'_> {
             }
         };
 
-        let flash_result = firmware::flash_firmware_with_progress(
-            &self.uuid,
-            self.vid,
-            self.pid,
-            slot,
-            alt,
-            data,
-            metadata,
-            progress_callback,
-        )
-        .await;
+        let flash_result = self
+            .unit()
+            .flash(slot, alt, data, metadata, progress_callback)
+            .await;
 
         if let Err(error) = &flash_result
             && error.is_status_refusal()
@@ -175,14 +171,10 @@ impl DfuSession<'_> {
 
     /// Polls until the device stops enumerating as a bootloader. Returns `false` on timeout.
     pub(super) async fn wait_for_bootloader_reset(&self, timeout: Duration) -> bool {
-        (|| async {
-            ready(!firmware::is_device_in_dfu_mode(
-                &self.uuid, self.vid, self.pid,
-            ))
-        })
-        .retry(poll_window(timeout, BOOTLOADER_RESET_POLL_INTERVAL))
-        .await
-        .is_ok()
+        (|| async { ready(!self.unit().is_in_dfu_mode()) })
+            .retry(poll_window(timeout, BOOTLOADER_RESET_POLL_INTERVAL))
+            .await
+            .is_ok()
     }
 
     /// Waits for a device that has just reset to come back and puts it in DFU mode,

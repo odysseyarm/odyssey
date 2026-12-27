@@ -10,6 +10,8 @@ rustflags = [
   #"-Z", "trap-unreachable=no",
   #"-C", "no-vectorize-loops",
   "-C", "force-frame-pointers=yes",
+  # The default SHA-256 doesn't fit in the bootloader's 32K.
+  '--cfg=sha2_backend_soft="compact"',
 ]
 
 [build]

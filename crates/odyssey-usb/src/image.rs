@@ -157,6 +157,9 @@ impl Drop for FrameSender {
     }
 }
 
+/// Only this sensor's pictures are 98 pixels wide.
+const PAJ7025_WIDTH: u16 = 98;
+
 /// Reassembles image chunks into whole frames.
 ///
 /// At most one frame and 16 sensor features can be in progress. Frame ids use
@@ -240,7 +243,10 @@ impl Reassembler {
             return Ok(None);
         }
         let total = usize::from(chunk.width) * usize::from(chunk.height);
-        let valid_dimensions = matches!((chunk.width, chunk.height), (320, 240) | (98, 98));
+        let valid_dimensions = matches!(
+            (chunk.width, chunk.height),
+            (320, 240) | (PAJ7025_WIDTH, 98)
+        );
         let len = usize::from(chunk.len);
         if !valid_dimensions
             || total > MAX_IMAGE_PIXELS
@@ -295,10 +301,42 @@ impl Reassembler {
             return Err(self.invalidate("mixed frame headers or noncontiguous pixel offset"));
         }
         frame.pixels.extend_from_slice(&chunk.data[..len]);
-        if frame.pixels.len() == total {
-            return Ok(self.current.take().and_then(|p| p.frame));
+        if frame.pixels.len() < total {
+            return Ok(None);
         }
-        Ok(None)
+        let mut frame = self.current.take().and_then(|p| p.frame);
+        if let Some(frame) = frame.as_mut().filter(|frame| frame.width == PAJ7025_WIDTH) {
+            turn_like_reports(frame);
+        }
+        Ok(frame)
+    }
+}
+
+/// Turns the picture of a PAJ7025 the way the points in its tracker's reports are.
+///
+/// The sensor sends the picture mirrored. For the reports it flips its rows, and the firmware then
+/// turns the points of the wide camera by 180 degrees, because that sensor is mounted the other way
+/// around. So the near picture is upside down and the wide one is reversed from left to right.
+///
+/// This is done here because every firmware sends the pictures like that. They come without
+/// objects.
+fn turn_like_reports(frame: &mut ImageFrame) {
+    let width = usize::from(frame.width);
+    match frame.camera {
+        Port::Nf => {
+            let half = width * usize::from(frame.height / 2);
+            let (top, bottom) = frame.pixels.split_at_mut(half);
+            for (row, opposite) in top
+                .chunks_exact_mut(width)
+                .zip(bottom.rchunks_exact_mut(width))
+            {
+                row.swap_with_slice(opposite);
+            }
+        }
+        Port::Wf => frame
+            .pixels
+            .chunks_exact_mut(width)
+            .for_each(<[u8]>::reverse),
     }
 }
 
