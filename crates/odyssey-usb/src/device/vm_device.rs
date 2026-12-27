@@ -158,7 +158,7 @@ impl Core {
     fn check_request(&self, request: &Request) -> Result<()> {
         if self.hello.get().is_some_and(|hello| {
             (self.relay_only || !hello.protocol_compatibility().is_eq())
-                && !matches!(request, Request::Ota(_) | Request::NrfDfu(_))
+                && !request.allowed_for_update()
         }) {
             return Err(Error::UpdateRequired);
         }

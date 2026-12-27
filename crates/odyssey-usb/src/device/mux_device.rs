@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
 use nusb::DeviceInfo;
-use odyssey_protocol::accessory::{Command, Event, Profile as AccessoryProfile, Reply};
-use odyssey_protocol::v1::frame::{Item, Reader};
+use odyssey_protocol::accessory::{Command, Event, Reply};
+use odyssey_protocol::v1::rpc::is_update_transfer;
 use odyssey_protocol::v1::{
     BondRecord, BondedDevice, Channel, DONGLE_TX, DongleRequest, DongleResponse, DongleToHost,
-    Hello, HostHello, HostMsg, HostToDongle, MAX_DEVICES, MAX_RELAYED_TRANSFER, MarkerOtaExchange,
-    MarkerOtaReply, PairingError, PairingStart, Request as TrackerRequest, UpdateBondName, WireKey,
+    Hello, HostHello, HostToDongle, MAX_DEVICES, MAX_RELAYED_TRANSFER, MarkerOtaExchange,
+    MarkerOtaReply, PairingError, PairingStart, UpdateBondName, WireKey,
 };
 use odyssey_protocol::{DeviceName, List};
 use tokio::sync::{broadcast, mpsc};
@@ -98,42 +98,6 @@ fn request_timeout(request: &DongleRequest) -> Duration {
 
 fn update_only_hello(hello: &Hello) -> bool {
     hello.protocol_compatibility() == std::cmp::Ordering::Less
-}
-
-fn update_only_request(request: &DongleRequest) -> bool {
-    match request {
-        DongleRequest::SupportedEndpoints
-        | DongleRequest::ListDevices
-        | DongleRequest::SubscribeDevices
-        | DongleRequest::UnsubscribeDevices
-        | DongleRequest::MarkerOta(_) => true,
-        DongleRequest::Accessory(request) => matches!(
-            request.command,
-            Command::Capabilities()
-                | Command::Scan { .. }
-                | Command::Connect {
-                    profile: AccessoryProfile::MarkerControlBoard,
-                    enroll: false,
-                    ..
-                }
-                | Command::Disconnect { .. }
-        ),
-        _ => false,
-    }
-}
-
-fn update_only_tracker_transfer(transfer: &[u8]) -> bool {
-    let mut found = false;
-    for item in Reader::<HostMsg>::new(Channel::Control, transfer) {
-        match item {
-            Item::Message(HostMsg::Request {
-                id,
-                body: TrackerRequest::Hello(_) | TrackerRequest::Ota(_),
-            }) if id != 0 => found = true,
-            _ => return false,
-        }
-    }
-    found
 }
 
 impl MuxDevice {
@@ -342,7 +306,7 @@ impl MuxDevice {
 
     /// Sends `body` and waits for its response, [`request_timeout`] for both together.
     async fn request(&self, body: DongleRequest) -> Result<DongleResponse> {
-        if self.core.hello.get().is_some_and(update_only_hello) && !update_only_request(&body) {
+        if self.core.hello.get().is_some_and(update_only_hello) && !body.allowed_for_update() {
             return Err(Error::UpdateRequired);
         }
         let _poll = self.core.interest.as_ref().map(Interest::hold);
@@ -373,9 +337,7 @@ impl MuxDevice {
         transfer: &[u8],
         cancel: &CancellationToken,
     ) -> Result<()> {
-        if self.core.hello.get().is_some_and(update_only_hello)
-            && !update_only_tracker_transfer(transfer)
-        {
+        if self.core.hello.get().is_some_and(update_only_hello) && !is_update_transfer(transfer) {
             return Err(Error::UpdateRequired);
         }
         let bytes = heapless::Vec::<u8, MAX_RELAYED_TRANSFER>::from_slice(transfer).map_err(
@@ -665,6 +627,7 @@ pub(super) mod test_dongle {
     use std::collections::HashMap;
 
     use odyssey_protocol::FirmwareVersion;
+    use odyssey_protocol::v1::frame::{Item, Reader};
     use odyssey_protocol::v1::{Capabilities, DeviceKind, Error as WireError};
 
     use super::*;
@@ -770,37 +733,15 @@ pub(super) mod test_dongle {
 mod tests {
     use std::collections::HashMap;
 
-    use odyssey_protocol::v1::PairingResult as WirePairingResult;
+    use odyssey_protocol::v1::frame::{Item, Reader};
     use odyssey_protocol::v1::rpc::{HELLO_KEY, OTA_KEY};
+    use odyssey_protocol::v1::{
+        HostMsg, PairingResult as WirePairingResult, Request as TrackerRequest,
+    };
 
     use super::test_dongle::{dongle, dongle_hello};
     use super::*;
     use crate::device::vm_device::VmDevice;
-
-    #[test]
-    fn update_only_relay_accepts_tracker_handshake_and_ota_only() {
-        fn transfer(request: TrackerRequest) -> Vec<u8> {
-            let mut bytes = [0; 256];
-            let mut writer = odyssey_protocol::v1::frame::Writer::new(&mut bytes, 256);
-            writer
-                .push(&HostMsg::Request {
-                    id: 1,
-                    body: request,
-                })
-                .unwrap();
-            writer.finish().to_vec()
-        }
-
-        assert!(update_only_tracker_transfer(&transfer(
-            TrackerRequest::Hello(HostHello::CURRENT)
-        )));
-        assert!(update_only_tracker_transfer(&transfer(
-            TrackerRequest::Ota(List::default())
-        )));
-        assert!(!update_only_tracker_transfer(&transfer(
-            TrackerRequest::PowerOff
-        )));
-    }
 
     #[tokio::test]
     async fn the_interface_protocol_decides_before_any_message_is_sent() {

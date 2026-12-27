@@ -152,6 +152,23 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// Whether a dongle takes this command from a host of another protocol version. These are
+    /// the commands that a host needs to update a marker board that is already enrolled.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn allowed_for_update(&self) -> bool {
+        match self {
+            Self::Capabilities() | Self::Scan { .. } | Self::Disconnect { .. } => true,
+            Self::Connect {
+                profile, enroll, ..
+            } => matches!(profile, Profile::MarkerControlBoard) && !*enroll,
+            Self::MarkerDemand { .. } | Self::MarkerMode { .. } => false,
+        }
+    }
+}
+
 /// Successful result of an accessory [`Command`].
 ///
 /// Since: Odyssey Desktop 0.7.4.

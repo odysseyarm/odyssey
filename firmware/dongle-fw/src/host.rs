@@ -5,10 +5,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use defmt::{info, warn};
 use odyssey_protocol::List;
-use odyssey_protocol::accessory::{
-    Command as AccessoryCommand, Event as AccessoryEvent, Profile as AccessoryProfile,
-    Request as AccessoryRequest,
-};
+use odyssey_protocol::accessory::{Event as AccessoryEvent, Profile as AccessoryProfile};
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY, HELLO_KEY, OTA_KEY, WireKey, control_headers};
 use odyssey_protocol::v1::{
@@ -70,31 +67,6 @@ fn update_only_accessory_event(event: &AccessoryEvent) -> bool {
     }
 }
 
-fn tracker_ota_request(transfer: &[u8]) -> bool {
-    let mut found = false;
-    for header in control_headers(transfer) {
-        match header {
-            Some((HELLO_KEY | OTA_KEY, id)) if id != 0 => found = true,
-            _ => return false,
-        }
-    }
-    found
-}
-
-fn update_only_accessory_request(request: &AccessoryRequest) -> bool {
-    matches!(
-        request.command,
-        AccessoryCommand::Capabilities()
-            | AccessoryCommand::Scan { .. }
-            | AccessoryCommand::Connect {
-                profile: AccessoryProfile::MarkerControlBoard,
-                enroll: false,
-                ..
-            }
-            | AccessoryCommand::Disconnect { .. }
-    )
-}
-
 /// Where a request arrived, and so where its response goes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Link {
@@ -152,7 +124,7 @@ impl Host {
                     unit,
                     channel: Channel::Control,
                     bytes,
-                }) if negotiated || (update_only && tracker_ota_request(&bytes.0)) => {
+                }) if negotiated || (update_only && rpc::is_update_transfer(&bytes.0)) => {
                     self.relay(unit, Channel::Control, bytes).await;
                 }
                 Item::Message(HostToDongle::Relay { .. }) => {
@@ -178,36 +150,21 @@ impl Host {
         let key = body.key();
         if !matches!(&body, DongleRequest::Hello(_))
             && !negotiated
-            && !(update_only
-                && match &body {
-                    DongleRequest::SupportedEndpoints
-                    | DongleRequest::ListDevices
-                    | DongleRequest::SubscribeDevices
-                    | DongleRequest::UnsubscribeDevices
-                    | DongleRequest::MarkerOta(_) => true,
-                    DongleRequest::Accessory(request) => update_only_accessory_request(request),
-                    _ => false,
-                })
+            && !(update_only && body.allowed_for_update())
         {
             link.reply(id, key, Err(Error::Unsupported));
             return;
         }
         let result = match body {
             DongleRequest::SupportedEndpoints => {
-                let update_endpoints = [
-                    rpc::endpoint_key::<rpc::dongle_endpoints::SupportedEndpointsEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::HelloEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::ListDevicesEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::SubscribeDevicesEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::UnsubscribeDevicesEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::AccessoryEp>(),
-                    rpc::endpoint_key::<rpc::dongle_endpoints::MarkerOtaEp>(),
-                ];
+                let endpoints = if update_only {
+                    rpc::DONGLE_UPDATE_ENDPOINT_KEYS
+                } else {
+                    rpc::DONGLE_ENDPOINT_KEYS
+                };
                 let mut supported = List::default();
-                for endpoint in rpc::DONGLE_ENDPOINT_KEYS {
-                    if !update_only || update_endpoints.contains(endpoint) {
-                        let _ = supported.0.push(*endpoint);
-                    }
+                for endpoint in endpoints {
+                    let _ = supported.0.push(*endpoint);
                 }
                 Ok(DongleResponse::SupportedEndpoints(supported))
             }
@@ -423,34 +380,5 @@ async fn register(bond: BondData) {
         .await;
     if crate::HOST_MGMT_ADD_RESULT.wait().await.is_err() {
         warn!("Failed to register the bond of {:02x}", bond.bd_addr);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use odyssey_protocol::v1::frame::Writer;
-    use odyssey_protocol::v1::{HostMsg, Request as TrackerRequest};
-
-    use super::*;
-
-    #[test]
-    fn update_only_relay_rejects_non_ota_tracker_commands() {
-        fn accepted(request: TrackerRequest) -> bool {
-            let mut bytes = [0; 256];
-            let len = {
-                let mut writer = Writer::new(&mut bytes, 256);
-                writer
-                    .push(&HostMsg::Request {
-                        id: 1,
-                        body: request,
-                    })
-                    .unwrap();
-                writer.finish().len()
-            };
-            tracker_ota_request(&bytes[..len])
-        }
-
-        assert!(accepted(TrackerRequest::Ota(List::default())));
-        assert!(!accepted(TrackerRequest::PowerOff));
     }
 }

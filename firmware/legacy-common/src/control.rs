@@ -88,7 +88,7 @@ impl Control {
     ) -> Result<Handled, Request> {
         if !matches!(&request, Request::Hello(_))
             && !self.negotiated(link)
-            && !(matches!(&request, Request::Ota(_) | Request::NrfDfu(_)) && self.ota_ready(link))
+            && !(request.allowed_for_update() && self.ota_ready(link))
         {
             return Ok(Handled::answer(Err(Error::Unsupported)));
         }
