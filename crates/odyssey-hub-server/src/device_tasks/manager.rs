@@ -53,6 +53,12 @@ async fn read_firmware_identity(info: &nusb::DeviceInfo) -> Option<FirmwareVersi
         .ok()
 }
 
+/// What `find` says about the product behind a USB product id, whether the unit runs its
+/// application or its bootloader, whose id is 0x10 higher.
+fn in_either_mode<T>(product_id: u16, find: impl Fn(u16) -> Option<T>) -> Option<T> {
+    find(product_id).or_else(|| product_id.checked_sub(0x10).and_then(&find))
+}
+
 /// Pause between USB scans. A plug or unplug the OS reports starts a scan at once.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -292,25 +298,16 @@ impl UsbDeviceManager {
             if dev_info.vendor_id() != USB_VENDOR_ID {
                 continue;
             }
-            let device_type =
-                |pid| crate::firmware::device_type_from_vid_pid(dev_info.vendor_id(), pid);
-            if device_type(dev_info.product_id()).or_else(|| {
-                dev_info
-                    .product_id()
-                    .checked_sub(0x10)
-                    .and_then(device_type)
-            }) == Some("marker-control-board")
-            {
+            let device_type = in_either_mode(dev_info.product_id(), |pid| {
+                crate::firmware::device_type_from_vid_pid(dev_info.vendor_id(), pid)
+            });
+            if device_type == Some("marker-control-board") {
                 self.on_marker_control_board(dev_info, &mut present);
                 continue;
             }
-            // Anything without an Odyssey product id, as application or bootloader, is skipped.
-            let Some(product_id) = ProductId::from_u16(dev_info.product_id()).or_else(|| {
-                dev_info
-                    .product_id()
-                    .checked_sub(0x10)
-                    .and_then(ProductId::from_u16)
-            }) else {
+            // Anything without an Odyssey product id is skipped.
+            let Some(product_id) = in_either_mode(dev_info.product_id(), ProductId::from_u16)
+            else {
                 continue;
             };
             // ATS Lites in BLE mode are enumerated too, for DFU/pairing support: a unit is
