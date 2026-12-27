@@ -211,10 +211,7 @@ fn press(
     buttons: Query<(&Choice, &Action, &ComputedNode, &UiGlobalTransform)>,
     mut presses: MessageWriter<Press>,
 ) {
-    if matches!(
-        screen.get(),
-        Screen::Playing | Screen::Shotgun | Screen::Dungeon
-    ) {
+    if !screen.traits().buttons {
         shots.clear();
         return;
     }
@@ -1904,10 +1901,7 @@ fn place_crosshairs(
     screen: Res<State<Screen>>,
     mut crosshairs: Query<(Entity, &Crosshair, &mut Node)>,
 ) {
-    let playing = matches!(
-        screen.get(),
-        Screen::Playing | Screen::Range | Screen::Shotgun | Screen::Dungeon
-    );
+    let playing = screen.traits().plays;
     let mouse_plays = hub.mouse_plays(&settings);
     let mut aims = aims(&hub, &mouse, playing && mouse_plays);
     aims.retain(|(shooter, _)| {

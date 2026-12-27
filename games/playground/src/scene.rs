@@ -156,10 +156,7 @@ impl Plugin for ScenePlugin {
                 Update,
                 (
                     move_camera,
-                    animate_water
-                        .run_if(not(in_state(Screen::Shotgun)))
-                        .run_if(not(in_state(Screen::Range)))
-                        .run_if(not(in_state(Screen::Dungeon))),
+                    animate_water.run_if(|screen: Res<State<Screen>>| screen.traits().lagoon),
                     animate_targets,
                     animate_shards,
                     animate_tracers,

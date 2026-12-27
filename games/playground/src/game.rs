@@ -36,6 +36,54 @@ pub(crate) enum Screen {
     Choose,
 }
 
+impl Screen {
+    /// Where Escape goes.
+    const fn back(self) -> Option<Self> {
+        match self {
+            Self::Title => None,
+            Self::Range | Self::Loads | Self::Shotgun | Self::Dungeon => Some(Self::Games),
+            Self::Games
+            | Self::Connection
+            | Self::Settings
+            | Self::Playing
+            | Self::Results
+            | Self::Quit
+            | Self::Choose => Some(Self::Title),
+        }
+    }
+
+    pub(crate) const fn traits(self) -> Traits {
+        let (buttons, plays, lagoon) = match self {
+            Self::Title
+            | Self::Games
+            | Self::Connection
+            | Self::Settings
+            | Self::Loads
+            | Self::Results
+            | Self::Quit
+            | Self::Choose => (true, false, true),
+            Self::Playing => (false, true, true),
+            Self::Range => (true, true, false),
+            Self::Shotgun | Self::Dungeon => (false, true, false),
+        };
+        Traits {
+            buttons,
+            plays,
+            lagoon,
+        }
+    }
+}
+
+/// What the other modules need to know about a screen.
+pub(crate) struct Traits {
+    /// Shots press its buttons.
+    pub(crate) buttons: bool,
+    /// Players shoot at something other than buttons.
+    pub(crate) plays: bool,
+    /// The lagoon is behind it, and not a place of its own.
+    pub(crate) lagoon: bool,
+}
+
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Open(Screen),
@@ -79,15 +127,8 @@ fn leave_with_escape(
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    if !keys.just_pressed(KeyCode::Escape) {
-        return;
-    }
-    match screen.get() {
-        Screen::Title => {}
-        Screen::Range | Screen::Dungeon | Screen::Loads | Screen::Shotgun => {
-            next.set(Screen::Games);
-        }
-        _ => next.set(Screen::Title),
+    if let Some(back) = screen.back().filter(|_| keys.just_pressed(KeyCode::Escape)) {
+        next.set(back);
     }
 }
 
