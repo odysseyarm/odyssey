@@ -24,18 +24,6 @@ pub trait Reset {
     fn sys_reset(&self);
 }
 
-/// Resets the device as soon as [`Reset::sys_reset`] is called.
-#[cfg(feature = "esp32c3-hal")]
-pub struct ResetImmediate;
-
-#[cfg(feature = "esp32c3-hal")]
-impl Reset for ResetImmediate {
-    fn sys_reset(&self) {
-        esp32c3_hal::reset::software_reset();
-        loop {}
-    }
-}
-
 /// Milliseconds between a reset request and the reset.
 ///
 /// Nordic USBD raises no event when the host acknowledges a status stage, so
