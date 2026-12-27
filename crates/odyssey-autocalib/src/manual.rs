@@ -16,10 +16,10 @@ pub const TICKS: [[f64; 2]; 6] = [
     [0.8, 1.0],
 ];
 
-/// How many of the last [`TARGETS`] only check the solution. The others are fitted.
-const CHECKS: usize = 3;
+/// How many of the last [`TARGETS`] are left out of the fit, to check it with them.
+pub const CHECKS: usize = 3;
 
-/// Where to aim, in order. The texts in Odyssey Desktop name these numbers too.
+/// Where to aim on the display, in order.
 pub const TARGETS: [[f64; 2]; 15] = [
     [0.12, 0.12],
     [0.50, 0.12],

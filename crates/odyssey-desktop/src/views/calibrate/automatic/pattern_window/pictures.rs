@@ -15,6 +15,7 @@ use odyssey_autocalib::pattern::Pattern;
 
 use crate::theme::{MOTION_FEEDBACK, Palette, RADIUS_LG};
 use crate::views::calibrate::automatic::reference;
+use crate::views::calibrate::manual::{Distance, aim, target_place};
 
 const HINT_FONT_SIZE: f32 = 28.0;
 
@@ -124,7 +125,7 @@ pub(super) fn manual_aim_picture(
     brightness: Option<&super::mode::BrightnessView>,
 ) -> AnyElement {
     let palette = Palette::for_appearance(WindowAppearance::Dark);
-    let aim = crate::views::calibrate::manual::aim(index);
+    let aim = aim(index);
     let x = scale.px_x(aim.target[0] * scale.width);
     let y = scale.px_y(aim.target[1] * scale.height);
     let fraction = progress.clamp(0.0, 1.0);
@@ -186,16 +187,6 @@ pub(super) fn manual_aim_picture(
     )
     .size_full();
     let top_prompt = aim.target[1] >= 0.5;
-    let distance_step = match aim.distance {
-        "Near" => 0,
-        "Midway" => 1,
-        _ => 2,
-    };
-    let tilt = match aim.tilt {
-        -25 => "Tilt about 25° left",
-        25 => "Tilt about 25° right",
-        _ => "No tilt",
-    };
     let tracker = svg()
         .data(TRACKER)
         .size(px(48.))
@@ -205,7 +196,7 @@ pub(super) fn manual_aim_picture(
             Animation::new(MOTION_FEEDBACK).with_easing(gpui::ease_out_quint()),
             move |icon, t| {
                 icon.with_transformation(Transformation::rotate(radians(
-                    t * f32::from(aim.tilt).to_radians(),
+                    t * f32::from(aim.tilt.degrees()).to_radians(),
                 )))
             },
         );
@@ -233,8 +224,8 @@ pub(super) fn manual_aim_picture(
                         .rounded_full()
                         .bg(palette.fg_muted),
                 )
-                .children((0..3).map(|i| {
-                    let active = i == distance_step;
+                .children(Distance::ALL.map(|distance| {
+                    let active = distance == aim.distance;
                     div()
                         .size(px(12.))
                         .flex()
@@ -252,12 +243,12 @@ pub(super) fn manual_aim_picture(
                         )
                 })),
         )
-        .child(aim.distance)
+        .child(aim.distance.label())
         .child(div().w(px(1.)).h(px(32.)).bg(palette.line_strong))
-        .child(crate::views::calibrate::manual::target_place(aim.target))
+        .child(target_place(aim.target))
         .child(div().w(px(1.)).h(px(32.)).bg(palette.line_strong))
         .child(tracker)
-        .child(tilt);
+        .child(aim.tilt.label());
     let progress = div()
         .flex()
         .items_center()

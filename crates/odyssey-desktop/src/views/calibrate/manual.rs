@@ -60,6 +60,8 @@ use crate::views::calibrate::screen_number_picker::screen_number_picker;
 use crate::views::device_label_in;
 use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
 
+/// The aims that the screen is fitted to. The others check it.
+const FITTED_AIMS: usize = manual::TARGETS.len() - manual::CHECKS;
 /// Screen diagonal assumed when the size is left empty, a typical TV.
 const NOMINAL_DIAGONAL_MM: f64 = 1651.0;
 /// Smallest measured sight offset the scale can be recovered from.
@@ -1014,7 +1016,7 @@ impl Render for ManualView {
                         "Aim {} of {} · {} · {}",
                         index + 1,
                         step.total,
-                        step.distance,
+                        step.distance.label(),
                         target_place(step.target)
                     )
                 });
@@ -1048,12 +1050,13 @@ impl Render for ManualView {
                     .map(|shared| self.shared_exposure_choice(&shared, cx));
                 panel = panel
                     .child(format!(
-                        "Screen fit: {:.1} mm RMS across six markers and 12 aims.",
+                        "Screen fit: {:.1} mm RMS across six markers and {FITTED_AIMS} aims.",
                         fit.screen_mm
                     ))
                     .child(format!(
-                        "Aim check: {:.1} mm RMS from the three dots left out of the fit.",
-                        fit.validation_mm
+                        "Aim check: {:.1} mm RMS from the {} dots left out of the fit.",
+                        fit.validation_mm,
+                        manual::CHECKS
                     ))
                     .child(quality);
                 if fit.quality >= Quality::Poor {
@@ -1156,7 +1159,7 @@ impl ManualView {
             self.size_card(p, cx).into_any_element(),
             self.tracker_card(p, cx).into_any_element(),
             div()
-                .child("Next, place six markers, then follow 15 targets. Hold steady until each ring fills. No shots needed. The result is better if you stand at a different distance for each target.")
+                .child(format!("Next, place six markers, then follow {} targets. Hold steady until each ring fills. No shots needed. The result is better if you stand at a different distance for each target.", manual::TARGETS.len()))
                 .into_any_element(),
         ]
     }
@@ -1334,10 +1337,57 @@ fn field(label: &'static str, input: &Entity<InputState>) -> Div {
         .child(div().w(px(140.)).child(Input::new(input)))
 }
 
+/// How far from the display to stand for an aim, compared with the other aims.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Distance {
+    Near,
+    Midway,
+    Far,
+}
+
+impl Distance {
+    pub(crate) const ALL: [Self; 3] = [Self::Near, Self::Midway, Self::Far];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Near => "Near",
+            Self::Midway => "Midway",
+            Self::Far => "Far",
+        }
+    }
+}
+
+/// How to roll the tracker for an aim.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tilt {
+    Left,
+    Level,
+    Right,
+}
+
+impl Tilt {
+    /// Right is positive.
+    pub(crate) fn degrees(self) -> i8 {
+        match self {
+            Self::Left => -25,
+            Self::Level => 0,
+            Self::Right => 25,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Tilt about 25° left",
+            Self::Level => "No tilt",
+            Self::Right => "Tilt about 25° right",
+        }
+    }
+}
+
 pub(crate) struct Aim {
     pub(crate) target: [f64; 2],
-    pub(crate) distance: &'static str,
-    pub(crate) tilt: i8,
+    pub(crate) distance: Distance,
+    pub(crate) tilt: Tilt,
     pub(crate) total: usize,
     pub(crate) check: bool,
 }
@@ -1373,35 +1423,32 @@ pub(crate) fn target_place([x, y]: [f64; 2]) -> &'static str {
 }
 
 pub(crate) fn aim(index: usize) -> Aim {
-    const SCREEN: [(&str, i8); manual::TARGETS.len()] = [
-        ("Near", -25),
-        ("Midway", 25),
-        ("Far", 0),
-        ("Far", 25),
-        ("Near", -25),
-        ("Midway", 25),
-        ("Near", 0),
-        ("Far", -25),
-        ("Midway", 0),
-        ("Far", -25),
-        ("Near", 25),
-        ("Midway", -25),
-        ("Far", 25),
-        ("Near", -25),
-        ("Midway", 0),
+    use Distance::{Far, Midway, Near};
+    use Tilt::{Left, Level, Right};
+    const POSES: [(Distance, Tilt); manual::TARGETS.len()] = [
+        (Near, Left),
+        (Midway, Right),
+        (Far, Level),
+        (Far, Right),
+        (Near, Left),
+        (Midway, Right),
+        (Near, Level),
+        (Far, Left),
+        (Midway, Level),
+        (Far, Left),
+        (Near, Right),
+        (Midway, Left),
+        (Far, Right),
+        (Near, Left),
+        (Midway, Level),
     ];
-    let (target, (distance, tilt), total, check) = (
-        manual::TARGETS[index],
-        SCREEN[index],
-        SCREEN.len(),
-        index >= SCREEN.len() - 3,
-    );
+    let (distance, tilt) = POSES[index];
     Aim {
-        target,
+        target: manual::TARGETS[index],
         distance,
         tilt,
-        total,
-        check,
+        total: POSES.len(),
+        check: index >= FITTED_AIMS,
     }
 }
 
