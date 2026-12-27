@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn import_sums_an_imu_batch_as_the_live_hub_does() {
+    fn import_makes_one_report_of_an_imu_batch() {
         let mut batcher = ImuBatcher::default();
         let rate = nalgebra::Vector3::new(0.0, 0.0, 1.0);
         let batch = (0..=12)
