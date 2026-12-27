@@ -74,11 +74,16 @@ impl Wizard {
     /// Forgets what was answered about the last display.
     pub(super) fn forget_answers(&mut self) {
         self.screen_choice = None;
-        self.size_text.clear();
-        self.manual_size = false;
+        self.clear_typed_size();
         self.size_field = SizeField::Diagonal;
         self.kind_choice = None;
         self.power_choice = None;
+    }
+
+    /// Forgets a typed size and closes the field it was typed in.
+    pub(crate) fn clear_typed_size(&mut self) {
+        self.size_text.clear();
+        self.manual_size = false;
     }
 
     /// Answers "How are the markers powered?".
@@ -91,8 +96,7 @@ impl Wizard {
     /// for the other kind.
     pub(crate) fn set_kind(&mut self, kind: DisplayKind, cx: &mut Context<Self>) {
         if self.kind() != kind {
-            self.size_text.clear();
-            self.manual_size = false;
+            self.clear_typed_size();
             self.size_field = SizeField::Diagonal;
         }
         self.kind_choice = Some(kind);

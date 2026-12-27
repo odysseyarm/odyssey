@@ -33,7 +33,7 @@ pub(super) fn projector_size(
             option == field,
             act_boxed(wizard, move |w, cx| {
                 if w.size_field != option {
-                    w.size_text.clear();
+                    w.clear_typed_size();
                     w.size_field = option;
                     cx.notify();
                 }

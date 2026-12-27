@@ -61,8 +61,7 @@ impl Wizard {
             HandMeasureEvent::Applied(monitor, reading) => {
                 self.reference = Some((monitor.clone(), *reading));
                 // A hand measurement replaces anything typed before it.
-                self.size_text.clear();
-                self.manual_size = false;
+                self.clear_typed_size();
                 cx.notify();
             }
             HandMeasureEvent::Stopped(loss) => self.note(stopped_advice(*loss).into(), cx),

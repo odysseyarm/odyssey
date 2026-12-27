@@ -66,8 +66,7 @@ pub(super) fn flat_size(
                 p,
                 "Use the TV's own size instead",
                 act(wizard, |w, cx| {
-                    w.size_text.clear();
-                    w.manual_size = false;
+                    w.clear_typed_size();
                     cx.notify();
                 }),
             )));
