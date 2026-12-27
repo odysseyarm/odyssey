@@ -774,7 +774,8 @@ impl Unit {
                 Response::Hello(self.hello(link))
             }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
-            Request::GetTransportMode | Request::SetTransportMode(_) => {
+            Request::GetTransportMode
+            | Request::SetTransportMode(TransportMode::Usb | TransportMode::Ble) => {
                 Response::TransportMode(if self.plugged {
                     TransportMode::Usb
                 } else {
@@ -785,7 +786,7 @@ impl Unit {
                 self.configs
                     .get(usize::from(id.code()))
                     .copied()
-                    .ok_or(Error::InvalidArgument)?,
+                    .ok_or(Error::Unsupported)?,
             ),
             Request::WriteConfig(value) => {
                 self.write_config(value);
@@ -817,15 +818,16 @@ impl Unit {
                 Response::Ok
             }
             Request::CancelPairing => {
-                *follow_up = self.pairing_deadline.take().map(|_deadline| {
-                    UnitMsg::PairingResult(PairingResult {
-                        result: Err(PairingError::Cancelled),
-                    })
-                });
+                // Whoever asks gets the result, also when no window was open.
+                self.pairing_deadline = None;
+                *follow_up = Some(UnitMsg::PairingResult(PairingResult {
+                    result: Err(PairingError::Cancelled),
+                }));
                 Response::Ok
             }
             Request::StartPairing(start) => {
-                if self.bond_count() >= MAX_BONDS {
+                // A repeated request only restarts the timeout.
+                if self.pairing_deadline.is_none() && self.bond_count() >= MAX_BONDS {
                     *follow_up = Some(UnitMsg::PairingResult(PairingResult {
                         result: Err(PairingError::BondsFull),
                     }));
@@ -866,10 +868,10 @@ impl Unit {
                                 return Err(Error::Unsupported);
                             }
                             Some(index) => self.streams[index] = enable,
-                            None => return Err(Error::InvalidArgument),
+                            None => return Err(Error::Unsupported),
                         }
                     }
-                    StreamAction::Unknown(_) => return Err(Error::InvalidArgument),
+                    StreamAction::Unknown(_) => return Err(Error::Unsupported),
                 }
                 Response::Ok
             }
@@ -936,7 +938,10 @@ impl Unit {
                 return Err(Error::Unsupported);
             }
             // No update slot to stage an image in, and no power switch to cut.
-            Request::Ota(_) | Request::NrfDfu(_) | Request::PowerOff => {
+            Request::Ota(_)
+            | Request::NrfDfu(_)
+            | Request::PowerOff
+            | Request::SetTransportMode(TransportMode::Unknown(_)) => {
                 return Err(Error::Unsupported);
             }
         })
@@ -1239,7 +1244,7 @@ fn timestamp(now_ms: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use odyssey_protocol::marker_hint::MarkerHint;
-    use odyssey_protocol::v1::{BondRecord, BondRef, StreamUpdate};
+    use odyssey_protocol::v1::{BondRecord, BondRef, ConfigId, StreamUpdate};
     use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MarkersReport};
     use tokio::sync::broadcast;
 
@@ -1718,6 +1723,61 @@ mod tests {
             "{messages:?}"
         );
         assert!(model.units[&UNIT_UUID].pairing_deadline.is_none());
+    }
+
+    #[test]
+    fn a_cancel_is_reported_also_when_no_pairing_runs() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let messages = ask(&mut model, &mut transfers, Request::CancelPairing);
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        assert!(
+            matches!(
+                messages.get(1),
+                Some(UnitMsg::PairingResult(PairingResult {
+                    result: Err(PairingError::Cancelled)
+                }))
+            ),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn starting_pairing_again_only_restarts_its_timeout() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let start =
+            |timeout_ms| Request::StartPairing(odyssey_protocol::v1::PairingStart { timeout_ms });
+        ask(&mut model, &mut transfers, start(1000));
+        for last in 0..MAX_BONDS as u8 {
+            ask(&mut model, &mut transfers, add_bond(last));
+        }
+        let messages = ask(&mut model, &mut transfers, start(5000));
+        assert!(matches!(
+            messages.as_slice(),
+            [UnitMsg::Response {
+                result: Ok(Response::Ok),
+                ..
+            }]
+        ));
+        let deadline = model.units[&UNIT_UUID].pairing_deadline;
+        assert_eq!(deadline, Some(model.time_ms + 5000));
+    }
+
+    #[test]
+    fn values_the_firmware_does_not_know_are_unsupported() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let update = |stream, action| Request::StreamUpdate(StreamUpdate { stream, action });
+        for request in [
+            Request::ReadConfig(ConfigId::Unknown(99)),
+            Request::SetTransportMode(TransportMode::Unknown(99)),
+            update(Stream::Unknown(99), StreamAction::Enable),
+            update(Stream::Imu, StreamAction::Unknown(99)),
+        ] {
+            let messages = ask(&mut model, &mut transfers, request);
+            assert!(
+                matches!(answered(&messages), Err(Error::Unsupported)),
+                "{messages:?}"
+            );
+        }
     }
 
     #[test]

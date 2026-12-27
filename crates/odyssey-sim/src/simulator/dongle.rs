@@ -213,7 +213,6 @@ impl Dongle {
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(self.devices())),
             DongleRequest::SubscribeDevices => {
                 self.list_subscribed = true;
-                follow_up.push(DongleToHost::DevicesChanged(self.devices()));
                 Ok(DongleResponse::Ok)
             }
             DongleRequest::UnsubscribeDevices => {

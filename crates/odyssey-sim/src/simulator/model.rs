@@ -821,6 +821,22 @@ mod tests {
     }
 
     #[test]
+    fn a_dongle_reports_its_device_list_only_when_it_changes() {
+        let mut host = Host::new();
+        let subscribed = host.request(DongleRequest::SubscribeDevices);
+        assert!(
+            matches!(
+                subscribed.as_slice(),
+                [DongleToHost::Response {
+                    result: Ok(DongleResponse::Ok),
+                    ..
+                }]
+            ),
+            "{subscribed:?}"
+        );
+    }
+
+    #[test]
     fn an_undecodable_dongle_request_is_answered_unsupported() {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
