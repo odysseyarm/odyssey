@@ -50,7 +50,7 @@ use trouble_host::prelude::{
     appearance, gatt_server, gatt_service,
 };
 
-use crate::security::{BondStore, OwnerAddressKind, OwnerBond};
+use crate::security::{BondSecurity, BondStore, OwnerAddressKind, OwnerBond};
 
 // The flash and RAM layout from `firmware/memory/memory-marker-control-board.kdl`.
 include!(concat!(env!("OUT_DIR"), "/layout.rs"));
@@ -125,10 +125,10 @@ fn stored_bond(bond: &BondInformation) -> Option<OwnerBond> {
         }),
         ltk: bond.ltk.to_le_bytes(),
         irk: bond.identity.irk.map(|irk| irk.to_le_bytes()),
-        security_level: match bond.security_level {
+        security: match bond.security_level {
             SecurityLevel::NoEncryption => return None,
-            SecurityLevel::Encrypted => 1,
-            SecurityLevel::EncryptedAuthenticated => 2,
+            SecurityLevel::Encrypted => BondSecurity::Encrypted,
+            SecurityLevel::EncryptedAuthenticated => BondSecurity::Authenticated,
         },
     })
 }
@@ -149,9 +149,9 @@ fn bond_information(bond: OwnerBond, kind: OwnerAddressKind) -> BondInformation 
     BondInformation::new(
         identity,
         LongTermKey::from_le_bytes(bond.ltk),
-        match bond.security_level {
-            2 => SecurityLevel::EncryptedAuthenticated,
-            _ => SecurityLevel::Encrypted,
+        match bond.security {
+            BondSecurity::Encrypted => SecurityLevel::Encrypted,
+            BondSecurity::Authenticated => SecurityLevel::EncryptedAuthenticated,
         },
         true,
     )
@@ -825,7 +825,7 @@ mod tests {
             address_kind: None,
             ltk: [3; 16],
             irk: Some([9; 16]),
-            security_level: 1,
+            security: BondSecurity::Encrypted,
         };
         let public = bond_information(owner, OwnerAddressKind::Public);
         let random = bond_information(owner, OwnerAddressKind::Random);

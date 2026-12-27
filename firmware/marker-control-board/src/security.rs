@@ -19,6 +19,25 @@ pub enum OwnerAddressKind {
     Random,
 }
 
+/// How the link was secured when the bond was made. The numbers are the ones in flash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BondSecurity {
+    Encrypted = 1,
+    /// Encrypted, and protected against a third party between the two while pairing.
+    Authenticated = 2,
+}
+
+impl BondSecurity {
+    fn from_stored(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::Encrypted),
+            2 => Some(Self::Authenticated),
+            _ => None,
+        }
+    }
+}
+
 #[cfg_attr(
     not(test),
     expect(
@@ -32,7 +51,7 @@ pub struct OwnerBond {
     pub address_kind: Option<OwnerAddressKind>,
     pub ltk: [u8; 16],
     pub irk: Option<[u8; 16]>,
-    pub security_level: u8,
+    pub security: BondSecurity,
 }
 
 // Test assertions need Debug; keys stay out of the output.
@@ -42,7 +61,7 @@ impl core::fmt::Debug for OwnerBond {
         f.debug_struct("OwnerBond")
             .field("address", &self.address)
             .field("address_kind", &self.address_kind)
-            .field("security_level", &self.security_level)
+            .field("security", &self.security)
             .field("has_irk", &self.irk.is_some())
             .finish_non_exhaustive()
     }
@@ -50,9 +69,7 @@ impl core::fmt::Debug for OwnerBond {
 
 impl OwnerBond {
     fn matches_address_key_security(&self, other: &Self) -> bool {
-        self.address == other.address
-            && self.ltk == other.ltk
-            && self.security_level == other.security_level
+        self.address == other.address && self.ltk == other.ltk && self.security == other.security
     }
 
     /// Compares the peer address, keys and security level, ignoring the address kind, which
@@ -122,13 +139,10 @@ fn encode(bond: OwnerBond, generation: u32) -> Option<Record> {
         OwnerAddressKind::Public => 0,
         OwnerAddressKind::Random => 0x80,
     };
-    if !matches!(bond.security_level, 1..=2) {
-        return None;
-    }
     let mut bytes = [0xff; RECORD_SIZE];
     bytes[4..8].copy_from_slice(&generation.to_le_bytes());
     bytes[8..14].copy_from_slice(&bond.address);
-    bytes[14] = bond.security_level | kind_bit;
+    bytes[14] = bond.security as u8 | kind_bit;
     bytes[15] = u8::from(bond.irk.is_some());
     bytes[16..32].copy_from_slice(&bond.ltk);
     bytes[32..48].copy_from_slice(&bond.irk.unwrap_or([0; 16]));
@@ -150,7 +164,7 @@ fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(OwnerBond, u32)> {
     } else {
         return None;
     };
-    let security_level = if address_kind.is_some() {
+    let security = if address_kind.is_some() {
         if bytes[14] & 0x7c != 0 {
             return None;
         }
@@ -158,10 +172,7 @@ fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(OwnerBond, u32)> {
     } else {
         bytes[14]
     };
-    if bytes[15] > 1
-        || (4..48).any(|index| bytes[index + 44] != !bytes[index])
-        || !matches!(security_level, 1..=2)
-    {
+    if bytes[15] > 1 || (4..48).any(|index| bytes[index + 44] != !bytes[index]) {
         return None;
     }
     Some((
@@ -170,7 +181,7 @@ fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(OwnerBond, u32)> {
             address_kind,
             ltk: bytes[16..32].try_into().ok()?,
             irk: (bytes[15] == 1).then(|| bytes[32..48].try_into().unwrap()),
-            security_level,
+            security: BondSecurity::from_stored(security)?,
         },
         u32::from_le_bytes(bytes[4..8].try_into().ok()?),
     ))
@@ -238,9 +249,6 @@ impl<F: NorFlash> BondStore<F> {
         bond: OwnerBond,
         allowed: impl Fn() -> bool,
     ) -> Result<(), StoreError<F::Error>> {
-        if !matches!(bond.security_level, 1..=2) || bond.address_kind.is_none() {
-            return Err(StoreError::Verification);
-        }
         let slot = 1 - self.slot;
         let address = self.start + slot as u32 * BOND_PAGE_SIZE;
         let generation = self.generation.wrapping_add(1);
@@ -372,7 +380,7 @@ mod tests {
             address_kind: Some(OwnerAddressKind::Random),
             ltk: [key; 16],
             irk: Some([9; 16]),
-            security_level: 1,
+            security: BondSecurity::Encrypted,
         }
     }
     fn committed_record(bond: OwnerBond, generation: u32) -> Record {
@@ -384,7 +392,7 @@ mod tests {
     #[test]
     fn legacy_record_keeps_unknown_address_kind() {
         let mut record = committed_record(bond(1), 4);
-        record.0[14] = bond(1).security_level;
+        record.0[14] = bond(1).security as u8;
         record.0[58] = !record.0[14];
         record.0[..4].copy_from_slice(&MCB1);
         let mut expected = bond(1);
@@ -400,10 +408,18 @@ mod tests {
             let record = committed_record(owner, 5);
             assert_eq!(decode(&record.0), Some((owner, 5)));
         }
-        let mut invalid = committed_record(bond(1), 6);
-        invalid.0[14] = 0x41;
-        invalid.0[58] = !0x41;
-        assert_eq!(decode(&invalid.0), None);
+        // An unknown flag, and security levels outside 1 and 2.
+        for byte in [0x41, 0x80, 0x83] {
+            let mut invalid = committed_record(bond(1), 6);
+            invalid.0[14] = byte;
+            invalid.0[58] = !byte;
+            assert_eq!(decode(&invalid.0), None, "{byte:#x}");
+        }
+        let mut authenticated = bond(1);
+        authenticated.security = BondSecurity::Authenticated;
+        let record = committed_record(authenticated, 7);
+        assert_eq!(record.0[14], 0x82);
+        assert_eq!(decode(&record.0), Some((authenticated, 7)));
     }
 
     #[test]
@@ -454,7 +470,7 @@ mod tests {
         };
         let mut store = run(BondStore::load(flash, 0)).unwrap();
         run(store.persist(bond(1), || true)).unwrap();
-        store.flash.bytes[14] = bond(1).security_level;
+        store.flash.bytes[14] = bond(1).security as u8;
         store.flash.bytes[58] = !store.flash.bytes[14];
         store.flash.bytes[..4].copy_from_slice(&MCB1);
         let mut store = run(BondStore::load(store.flash, 0)).unwrap();

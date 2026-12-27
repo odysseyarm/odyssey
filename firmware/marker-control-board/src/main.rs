@@ -20,10 +20,9 @@ compile_error!("Select exactly one marker firmware: standalone or dev-ble");
 mod ble;
 mod hardware;
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 #[cfg(feature = "dev-ble")]
-use core::sync::atomic::AtomicBool;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use better_dfu::consts::DfuAttributes;
 use better_dfu::{Reset, application};
@@ -61,7 +60,25 @@ use static_cell::StaticCell;
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
 const FIRMWARE_BCD_DEVICE: u16 = odyssey_version::firmware_bcd_device(FIRMWARE_VERSION[0]);
 
-static STARTUP: AtomicU8 = AtomicU8::new(0);
+/// How far the board has started, as USB diagnostics show it.
+#[derive(Clone, Copy)]
+enum Startup {
+    Starting,
+    OutputsFailed,
+    #[cfg(feature = "dev-ble")]
+    StartingController,
+    #[cfg(feature = "dev-ble")]
+    StartingServices,
+    #[cfg(not(feature = "dev-ble"))]
+    Manual,
+}
+
+static STARTUP: Mutex<CriticalSectionRawMutex, Cell<Startup>> =
+    Mutex::new(Cell::new(Startup::Starting));
+
+fn publish_startup(phase: Startup) {
+    STARTUP.lock(|startup| startup.set(phase));
+}
 
 struct Diagnostics {
     version: StringIndex,
@@ -83,28 +100,24 @@ impl embassy_usb::Handler for Diagnostics {
         }
         self.text.clear();
         self.text.push_str(STARTUP_PREFIX).ok()?;
-        let startup = STARTUP.load(Ordering::Relaxed);
-        #[cfg(feature = "dev-ble")]
-        let ready = startup == 3 && ADVERTISED.load(Ordering::Relaxed);
-        #[cfg(not(feature = "dev-ble"))]
-        let ready = startup == 2;
-        self.text
-            .push_str(match startup {
-                1 => "Marker output initialization failed",
-                #[cfg(feature = "dev-ble")]
-                2 => "Initializing Bluetooth controller",
-                #[cfg(feature = "dev-ble")]
-                3 if ready => "Bluetooth and output services started",
-                #[cfg(feature = "dev-ble")]
-                3 => "Starting Bluetooth and output services",
-                #[cfg(feature = "dev-ble")]
-                _ => "Initializing radio scheduler",
-                #[cfg(not(feature = "dev-ble"))]
-                2 => "Manual control (Bluetooth disabled)",
-                #[cfg(not(feature = "dev-ble"))]
-                _ => "Starting manual control",
-            })
-            .ok()?;
+        let (text, ready) = match STARTUP.lock(Cell::get) {
+            Startup::OutputsFailed => ("Marker output initialization failed", false),
+            #[cfg(feature = "dev-ble")]
+            Startup::Starting => ("Initializing radio scheduler", false),
+            #[cfg(feature = "dev-ble")]
+            Startup::StartingController => ("Initializing Bluetooth controller", false),
+            #[cfg(feature = "dev-ble")]
+            Startup::StartingServices if ADVERTISED.load(Ordering::Relaxed) => {
+                ("Bluetooth and output services started", true)
+            }
+            #[cfg(feature = "dev-ble")]
+            Startup::StartingServices => ("Starting Bluetooth and output services", false),
+            #[cfg(not(feature = "dev-ble"))]
+            Startup::Starting => ("Starting manual control", false),
+            #[cfg(not(feature = "dev-ble"))]
+            Startup::Manual => ("Manual control (Bluetooth disabled)", true),
+        };
+        self.text.push_str(text).ok()?;
         if ready {
             self.text.push_str(STARTUP_READY).ok()?;
         }
@@ -185,7 +198,7 @@ async fn main(spawner: Spawner) {
     // A transient NAK at startup needn't cause a trial rollback.
     let hardware_ready = (0..3).any(|_| markers.configure_off().is_ok());
     if !hardware_ready {
-        STARTUP.store(1, Ordering::Relaxed);
+        publish_startup(Startup::OutputsFailed);
     }
 
     {
@@ -284,7 +297,7 @@ async fn main(spawner: Spawner) {
             let mut clicks = PowerButton::default();
             let mut on = false;
             let _ = markers.set_led(Led::manual(on).bits());
-            STARTUP.store(2, Ordering::Relaxed);
+            publish_startup(Startup::Manual);
             loop {
                 let low = button.is_low();
                 Timer::after_millis(30).await;
@@ -356,7 +369,7 @@ async fn main(spawner: Spawner) {
             if !hardware_ready {
                 core::future::pending::<()>().await;
             }
-            STARTUP.store(2, Ordering::Relaxed);
+            publish_startup(Startup::StartingController);
             let sdc_p = sdc::Peripherals::new(
                 p.PPI_CH17, p.PPI_CH18, p.PPI_CH20, p.PPI_CH21, p.PPI_CH22, p.PPI_CH23, p.PPI_CH24,
                 p.PPI_CH25, p.PPI_CH26, p.PPI_CH27, p.PPI_CH28, p.PPI_CH29,
@@ -379,7 +392,7 @@ async fn main(spawner: Spawner) {
             let Ok(controller) = builder.build(sdc_p, &mut rng, mpsl, &mut mem) else {
                 reset_safe();
             };
-            STARTUP.store(3, Ordering::Relaxed);
+            publish_startup(Startup::StartingServices);
             embassy_futures::join::join3(
                 ble::run(
                     controller,
