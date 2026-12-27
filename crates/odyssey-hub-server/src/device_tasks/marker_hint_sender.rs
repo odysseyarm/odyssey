@@ -8,19 +8,12 @@
 //! back to shape heuristics. The handler drops hints for units whose protocol predates the
 //! `MarkerHint` packet.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use odyssey_protocol::marker_hint::MarkerHint;
+use odyssey_protocol::marker_hint::{MIN_INTERVAL, MIN_POINTS, MarkerHint};
 use tokio::sync::mpsc;
 
 use super::messages::DeviceTaskMessage;
-
-/// The firmware only needs the hint to be fresher than its own expiry, and every hint costs a
-/// packet on a link that also carries the sensor streams.
-const MIN_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Fewer matched markers than a pose solve needs are not worth steering exposure by.
-pub(super) const MIN_POINTS: usize = 4;
 
 /// Sends hints through the unit handler's own control channel, so the write never runs on
 /// the tracking path.
@@ -63,6 +56,8 @@ impl MarkerHintSender {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const POINTS: [[u16; 2]; 4] = [[100, 200], [300, 400], [500, 600], [700, 800]];

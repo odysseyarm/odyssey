@@ -12,7 +12,7 @@ use odyssey_cv::{
     calculate_rotational_offset, helpers as ats_helpers, to_normalized_image_coordinates,
 };
 use odyssey_protocol::legacy::CombinedMarkersReport;
-use odyssey_protocol::marker_hint::MarkerHint;
+use odyssey_protocol::marker_hint::{self, MarkerHint};
 use odyssey_protocol::v1::{Capabilities, UnitMsg};
 use odyssey_protocol::{ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use odyssey_usb::device::{GeneralSettings, MarkerReport, MotionReport, VmDevice};
@@ -27,14 +27,9 @@ use crate::{Marker, TestFrame};
 /// Most markers either sensor reports in one frame.
 const MAX_MARKERS: usize = 16;
 
-/// Fewer matched markers than a pose solve needs are not worth steering exposure by.
-const MIN_HINT_POINTS: usize = 4;
-/// The tracker needs a hint fresher than its own 300 ms expiry, and each hint costs a packet.
-const HINT_INTERVAL: Duration = Duration::from_millis(100);
 /// A hint older than this describes markers that may have moved, so it is not repeated.
 const HINT_FRESH: Duration = Duration::from_millis(300);
 const HINT_TIMEOUT: Duration = Duration::from_millis(500);
-const MARKER_HINT_MAX: usize = odyssey_protocol::marker_hint::MAX_POINTS;
 
 /// When the filter last matched enough markers, and the hint it produced.
 type MarkerHintState = Option<(Instant, MarkerHint)>;
@@ -270,7 +265,7 @@ fn matched_report_points(
     runner: &MotRunner,
     near_markers: &[odyssey_cv::foveated::Marker],
     raw_points: &[(u8, Point2<f32>)],
-) -> ArrayVec<[u16; 2], MARKER_HINT_MAX> {
+) -> ArrayVec<[u16; 2], { marker_hint::MAX_POINTS }> {
     let filter = runner.state.timeline.at_frame();
     if !filter.init() {
         return ArrayVec::new();
@@ -301,7 +296,7 @@ async fn hint_loop(hints: watch::Receiver<MarkerHintState>, device: &VmDevice) -
     {
         return std::future::pending().await;
     }
-    let mut tick = tokio::time::interval(HINT_INTERVAL);
+    let mut tick = tokio::time::interval(marker_hint::MIN_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
@@ -428,9 +423,7 @@ fn observe_frame(runner: &mut MotRunner, frame: Frame, time: u32) -> MarkerHintS
         filter.screen_id,
     )
     .map_or(0, |calibration| {
-        odyssey_protocol::marker_hint::brightness_units(
-            calibration.marker_brightness(&filter.filter.position.coords),
-        )
+        marker_hint::brightness_units(calibration.marker_brightness(&filter.filter.position.coords))
     });
 
     update_raycast(runner);
@@ -440,7 +433,7 @@ fn observe_frame(runner: &mut MotRunner, frame: Frame, time: u32) -> MarkerHintS
     runner.state.wf_markers2 = wide.markers;
     runner.state.last_frame_aim = runner.state.aim();
 
-    (matched.len() >= MIN_HINT_POINTS)
+    (matched.len() >= marker_hint::MIN_POINTS)
         .then(|| (Instant::now(), MarkerHint::new(&matched, brightness)))
 }
 
