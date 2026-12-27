@@ -15,11 +15,10 @@ use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Duration;
-use odyssey_protocol::v1::{DongleToHost, MAX_DEVICES};
+use odyssey_protocol::v1::MAX_DEVICES;
 use static_cell::StaticCell;
 use trouble_host::Stack;
 
-use crate::DEVICE_LIST_SUBSCRIBED;
 use crate::ble::{Transfer, task_slots};
 use crate::storage::Settings;
 
@@ -228,12 +227,8 @@ impl ActiveConnections {
         let result = map.insert(*uuid, ()).is_ok();
         drop(map);
 
-        if result && DEVICE_LIST_SUBSCRIBED.load(Ordering::Relaxed) {
-            let devices = self.get_all().await;
-            let response = DongleToHost::DevicesChanged(devices.into());
-            if crate::HOST_RESPONSES.try_send(response).is_err() {
-                defmt::warn!("HOST_RESPONSES full, dropped DevicesChanged (add)");
-            }
+        if result {
+            crate::DEVICE_LIST_CHANGED.signal(());
         }
 
         result
@@ -244,12 +239,8 @@ impl ActiveConnections {
         let removed = map.remove(uuid).is_some();
         drop(map);
 
-        if removed && DEVICE_LIST_SUBSCRIBED.load(Ordering::Relaxed) {
-            let devices = self.get_all().await;
-            let response = DongleToHost::DevicesChanged(devices.into());
-            if crate::HOST_RESPONSES.try_send(response).is_err() {
-                defmt::warn!("HOST_RESPONSES full, dropped DevicesChanged (remove)");
-            }
+        if removed {
+            crate::DEVICE_LIST_CHANGED.signal(());
         }
     }
 

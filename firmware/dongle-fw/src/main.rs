@@ -43,6 +43,10 @@ pub static HOST_RESPONSES: HostResponseChannel = Channel::new();
 
 // Set while the host wants a DevicesChanged on every connect and disconnect.
 pub static DEVICE_LIST_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
+
+// Raised when a tracker connects or disconnects. The host then gets the list as it is when it is
+// sent, so a full queue can't lose a change.
+pub static DEVICE_LIST_CHANGED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 use embassy_usb::driver::{EndpointDisabledError, EndpointError, EndpointIn, EndpointOut};
 use nrf_sdc::{self as sdc, mpsl};
 use odyssey_protocol::v1::frame::Writer;
@@ -323,7 +327,10 @@ async fn main(mut spawner: Spawner) {
     // Both TX tasks share the bulk IN endpoint `ep_in` through EP_MUTEX. It carries host
     // responses and relayed control packets. Relayed data packets go on `ep_data`.
     let ep_mutex = EP_MUTEX.init(embassy_sync::mutex::Mutex::new(Some(ep_in)));
-    spawner.spawn(unwrap!(host_responses_tx_task(ep_mutex)));
+    spawner.spawn(unwrap!(host_responses_tx_task(
+        ep_mutex,
+        active_connections
+    )));
     spawner.spawn(unwrap!(device_packets_tx_task(
         ep_mutex,
         ep_data,
@@ -695,6 +702,7 @@ async fn host_responses_tx_task(
         ThreadModeRawMutex,
         Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
     >,
+    active_connections: &'static ActiveConnections,
 ) {
     let mut write_buf = [0u8; DONGLE_TX];
 
@@ -711,15 +719,22 @@ async fn host_responses_tx_task(
             // Bounded wait so a deconfigure is noticed while idle.
             let response = match embassy_time::with_timeout(
                 embassy_time::Duration::from_millis(250),
-                embassy_futures::select::select(
+                embassy_futures::select::select3(
                     ble::accessories::TX_RESET.wait(),
                     HOST_RESPONSES.receive(),
+                    DEVICE_LIST_CHANGED.wait(),
                 ),
             )
             .await
             {
-                Ok(embassy_futures::select::Either::First(())) => break,
-                Ok(embassy_futures::select::Either::Second(msg)) => msg,
+                Ok(embassy_futures::select::Either3::First(())) => break,
+                Ok(embassy_futures::select::Either3::Second(msg)) => msg,
+                Ok(embassy_futures::select::Either3::Third(())) => {
+                    if !DEVICE_LIST_SUBSCRIBED.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    DongleToHost::DevicesChanged(active_connections.get_all().await.into())
+                }
                 Err(_) => {
                     if let Some(v) = cfg.try_get() {
                         if !v {
