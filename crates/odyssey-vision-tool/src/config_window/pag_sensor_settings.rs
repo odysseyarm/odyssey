@@ -14,9 +14,13 @@ use super::{
     FIELD_WIDTH, experimental_form_row, form_grid, form_row, register_value, retry_checked,
 };
 
-/// Exposure is written in steps of 100 µs, in a 7-bit register field.
+/// Exposure is written in steps of 100 µs, in a 7-bit register field. The field's 0 means 1000 µs.
 const EXPOSURE_STEP_US: i32 = 100;
-const EXPOSURE_MAX_US: i32 = 12_700;
+const EXPOSURES_US: std::ops::RangeInclusive<i32> = EXPOSURE_STEP_US..=12_700;
+/// The sensor stops at a frame rate, a gain or a largest area of 0.
+const FRAME_RATES: std::ops::RangeInclusive<i32> = 1..=255;
+const GAINS: std::ops::RangeInclusive<i32> = 1..=255;
+const LARGEST_AREAS: std::ops::RangeInclusive<i32> = 1..=u16::MAX as i32;
 /// `LED_Always_ON`, the top bit of the exposure register. Without it the sensor subtracts frames
 /// from each other, and the markers only show while the tracker moves.
 const EXPOSURE_LED_ALWAYS_ON: u8 = 0x80;
@@ -59,7 +63,7 @@ impl PagSensorSettingsForm {
                 ui.label(egui::RichText::new(&self.cid).monospace());
             });
             form_row(ui, "FPS", |ui| {
-                ui.add(egui::DragValue::new(&mut self.fps).range(0..=255));
+                ui.add(egui::DragValue::new(&mut self.fps).range(FRAME_RATES));
             });
             if let Some(enabled) = &mut self.auto_exposure {
                 experimental_form_row(
@@ -74,13 +78,13 @@ impl PagSensorSettingsForm {
             form_row(ui, "Exposure time", |ui| {
                 ui.add(
                     egui::DragValue::new(&mut self.exposure_us)
-                        .range(0..=EXPOSURE_MAX_US)
+                        .range(EXPOSURES_US)
                         .speed(EXPOSURE_STEP_US)
                         .suffix(" µs"),
                 );
             });
             form_row(ui, "Gain", |ui| {
-                ui.add(egui::DragValue::new(&mut self.gain).range(0..=255));
+                ui.add(egui::DragValue::new(&mut self.gain).range(GAINS));
             });
             form_row(ui, "Light threshold", |ui| {
                 ui.add(egui::DragValue::new(&mut self.light_threshold).range(0..=255));
@@ -92,10 +96,7 @@ impl PagSensorSettingsForm {
                 );
             });
             form_row(ui, "Area threshold max", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut self.area_threshold_max)
-                        .range(0..=i32::from(u16::MAX)),
-                );
+                ui.add(egui::DragValue::new(&mut self.area_threshold_max).range(LARGEST_AREAS));
             });
             if self.pag7665 && self.circle_error.is_none() {
                 circle_row(ui, "Circle R min", &mut self.circle_r_min);
@@ -235,23 +236,20 @@ impl PagSensorSettingsForm {
     }
 
     pub(super) fn validate(&self, errors: &mut Vec<String>) {
-        for (name, value, max) in [
-            ("fps", self.fps, 255),
-            ("gain", self.gain, 255),
-            ("light threshold", self.light_threshold, 255),
+        for (name, value, range) in [
+            ("fps", self.fps, FRAME_RATES),
+            ("gain", self.gain, GAINS),
+            ("light threshold", self.light_threshold, 0..=255),
             (
                 "area threshold min",
                 self.area_threshold_min,
-                i32::from(u16::MAX),
+                0..=i32::from(u16::MAX),
             ),
-            (
-                "area threshold max",
-                self.area_threshold_max,
-                i32::from(u16::MAX),
-            ),
+            ("area threshold max", self.area_threshold_max, LARGEST_AREAS),
         ] {
-            if !(0..=max).contains(&value) {
-                errors.push(format!("{name}: must be between 0 and {max}"));
+            if !range.contains(&value) {
+                let (min, max) = range.into_inner();
+                errors.push(format!("{name}: must be between {min} and {max}"));
             }
         }
         if self.area_threshold_min > self.area_threshold_max {
@@ -275,10 +273,9 @@ impl PagSensorSettingsForm {
                 "exposure time: must be a multiple of {EXPOSURE_STEP_US} µs"
             ));
         }
-        if !(0..=EXPOSURE_MAX_US).contains(&self.exposure_us) {
-            errors.push(format!(
-                "exposure time: must be between 0 and {EXPOSURE_MAX_US} µs"
-            ));
+        if !EXPOSURES_US.contains(&self.exposure_us) {
+            let (min, max) = EXPOSURES_US.into_inner();
+            errors.push(format!("exposure time: must be between {min} and {max} µs"));
         }
     }
 
@@ -398,7 +395,7 @@ mod tests {
 
     #[test]
     fn every_exposure_is_written_with_the_led_bit() {
-        for (time, register) in [(0, 0x80), (100, 0x81), (EXPOSURE_MAX_US, 0xff)] {
+        for (time, register) in [(100, 0x81), (12_700, 0xff)] {
             let form = PagSensorSettingsForm {
                 exposure_us: time,
                 ..Default::default()
@@ -410,7 +407,7 @@ mod tests {
 
     #[test]
     fn exposure_validation_rejects_rounding_and_register_overflow() {
-        for exposure_us in [-100, 99, 12_701, 12_800] {
+        for exposure_us in [-100, 0, 99, 12_701, 12_800] {
             let form = PagSensorSettingsForm {
                 exposure_us,
                 ..Default::default()
@@ -424,6 +421,28 @@ mod tests {
                 "{exposure_us}"
             );
         }
+    }
+
+    #[test]
+    fn values_that_stop_the_sensor_are_rejected() {
+        let mut form = PagSensorSettingsForm::default();
+        form.load_defaults();
+        let errors = |form: &PagSensorSettingsForm| {
+            let mut errors = Vec::new();
+            form.validate(&mut errors);
+            errors
+        };
+        assert_eq!(errors(&form), [""; 0]);
+        (form.fps, form.gain) = (0, 0);
+        (form.area_threshold_min, form.area_threshold_max) = (0, 0);
+        assert_eq!(
+            errors(&form),
+            [
+                "fps: must be between 1 and 255",
+                "gain: must be between 1 and 255",
+                "area threshold max: must be between 1 and 65535",
+            ]
+        );
     }
 
     #[test]
