@@ -21,7 +21,9 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use super::pattern_window::{
     self, HostWindow, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
 };
-use super::reference::{self, Agreement, CARD_STEP_PX, Method, Reference, ReferenceError, Unit};
+use super::reference::{
+    self, Agreement, CARD_STEP_PX, CardFrame, Method, Reference, ReferenceError, Unit,
+};
 use super::ui::{amber_alert, segmented};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::components::ui::{ButtonKind, button};
@@ -219,13 +221,12 @@ impl HandMeasure {
         let covers = self.covers_host(cx);
         let width_mm = target.panel_size_m.map(|[width_m, _]| width_m * 1000.0);
         let key = &monitor.key;
-        let start = reference::card_start_px(width_mm, key.width, target.projected);
-        let card_bounds = reference::card_bounds_px(start, key.width, key.height);
+        let card = CardFrame::new(width_mm, key.width, key.height, target.projected);
         let open = Open {
             monitor,
             method,
-            card_px: start.clamp(card_bounds.0, card_bounds.1),
-            card_bounds,
+            card_px: card.start,
+            card_bounds: (card.narrowest, card.widest),
             tape_text: String::new(),
             tape_unit: Unit::Inches,
             covers,
