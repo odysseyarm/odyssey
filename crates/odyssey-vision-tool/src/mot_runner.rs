@@ -149,9 +149,14 @@ fn update_raycast(runner: &mut MotRunner) {
         runner.state.rotation_mat = *rot.matrix();
         runner.state.translation_mat = trans.vector;
     }
-    if let Some(aimpoint_and_d) = aimpoint_and_d {
-        runner.state.fv_aimpoint = aimpoint_and_d.0;
-        runner.state.distance = aimpoint_and_d.1;
+    // Turned away from the screen, the line of sight meets its plane behind the tracker. As in the
+    // hub, that is no aim, and the last one stays.
+    if let Some((aimpoint, distance)) = aimpoint_and_d
+        && distance.is_finite()
+        && distance > 0.0
+    {
+        runner.state.fv_aimpoint = aimpoint;
+        runner.state.distance = distance;
     }
 }
 
