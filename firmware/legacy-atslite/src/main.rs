@@ -20,11 +20,11 @@ use defmt_rtt as _;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
-use embassy_nrf::gpio::{self, Input, Pin};
+use embassy_nrf::gpio::{self, Input};
 use embassy_nrf::mode::Async;
 use embassy_nrf::nvmc::Nvmc;
+use embassy_nrf::peripherals;
 use embassy_nrf::twim::{self, Twim};
-use embassy_nrf::{pac, peripherals};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex as AsyncMutex;
@@ -524,9 +524,6 @@ async fn pmic_irq_task(
     irq_pin: embassy_nrf::Peri<'static, peripherals::P0_05>,
     pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
 ) {
-    let port = irq_pin.port();
-    let pin = irq_pin.pin();
-    utils::set_pin_sense(&port, pin, pac::gpio::vals::Sense::High);
     let mut irq = Input::new_async(irq_pin, Irqs, gpio::Pull::None);
 
     let event = async || irq.wait_for_high().await;

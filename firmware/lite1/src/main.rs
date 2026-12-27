@@ -19,12 +19,12 @@ use defmt_rtt as _;
 use donger_common::usb_device as usb;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
-use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
+use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::mode::Async;
 use embassy_nrf::nvmc::Nvmc;
+use embassy_nrf::peripherals;
 use embassy_nrf::spim::{self, Spim};
 use embassy_nrf::twim::{self, Twim};
-use embassy_nrf::{pac, peripherals};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex as AsyncMutex;
@@ -399,9 +399,6 @@ async fn pmic_irq_task(
     irq_pin: embassy_nrf::Peri<'static, peripherals::P0_05>,
     pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
 ) {
-    let port = irq_pin.port();
-    let pin = irq_pin.pin();
-    utils::set_pin_sense(&port, pin, pac::gpio::vals::Sense::High);
     let mut irq = Input::new_async(irq_pin, Irqs, Pull::None);
 
     let event = async || irq.wait_for_high().await;
