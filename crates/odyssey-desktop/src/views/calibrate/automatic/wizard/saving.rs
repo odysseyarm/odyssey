@@ -181,9 +181,19 @@ impl Wizard {
         self.saved[usize::from(self.screen_id())]
     }
 
+    /// Whether the calibration can be saved. The demo's is made up, so only temporary settings
+    /// take it.
+    pub(crate) fn can_save(&self) -> bool {
+        #[cfg(feature = "sim")]
+        let temporary = odyssey_hub_server::sim::uses_temp_config();
+        #[cfg(not(feature = "sim"))]
+        let temporary = false;
+        !self.demo || temporary
+    }
+
     /// Saves the calibration. One it replaces can be put back with [`Self::undo_save`].
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || !self.can_save() {
             return;
         }
         let Some(finished) = self.finished.clone() else {

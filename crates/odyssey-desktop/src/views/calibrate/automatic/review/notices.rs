@@ -142,6 +142,14 @@ pub(super) fn replaces_notice(p: &Palette, screen: &str) -> Div {
     ))
 }
 
+/// The demo's calibration is made up.
+pub(super) fn demo_notice(p: &Palette) -> AnyElement {
+    info_note(
+        p,
+        div().child("This is the demo. Its camera and screen are simulated, so you can't save this calibration."),
+    )
+}
+
 /// An undone save left the screen as it was.
 pub(super) fn undone_notice(p: &Palette, screen: u8) -> Div {
     let text = format!(
