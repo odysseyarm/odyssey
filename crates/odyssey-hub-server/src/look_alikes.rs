@@ -244,8 +244,10 @@ fn find_move(screen: &Screen, others: &[&Screen]) -> Option<(MarkerMove, Screen)
 
 /// Which markers can slide where: along the nearest edge of the picture, in both directions.
 fn slides(screen: &Screen) -> Option<Vec<(usize, nalgebra::Vector2<f64>)>> {
-    let [top_left, top_right, bottom_left, _] = screen.bounds()?.map(nalgebra::OPoint::cast::<f64>);
-    let (across, down) = (top_right - top_left, bottom_left - top_left);
+    let corners = screen.bounds()?;
+    let top_left = corners.top_left.cast::<f64>();
+    let across = corners.top_right.cast() - top_left;
+    let down = corners.bottom_left.cast() - top_left;
     let (width, height) = (across.norm(), down.norm());
     let mut slides = Vec::new();
     for (marker, point) in screen.object_points.iter().enumerate() {
@@ -276,7 +278,7 @@ fn moved(screen: &Screen, marker: usize, by: nalgebra::Vector2<f64>, width: f64)
     let [low, high] = [f64::min, f64::max].map(|pick| {
         let start = screen
             .bounds()
-            .map(|corners| corners.map(nalgebra::OPoint::cast::<f64>));
+            .map(|corners| corners.points().map(nalgebra::OPoint::cast::<f64>));
         let corners = start.into_iter().flatten();
         corners
             .chain(markers)

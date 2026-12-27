@@ -29,6 +29,7 @@ pub use plane::Plane;
 pub use screen_calibration::screen_file_name;
 pub use screen_calibration::{
     MARKER_PATTERN_LEN, MAX_SCREEN_ID, MarkerPower, ScreenCalibration, ScreenCalibrationError,
+    ScreenCorners,
 };
 #[cfg(feature = "std")]
 pub use screen_surface::{

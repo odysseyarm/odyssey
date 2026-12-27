@@ -250,6 +250,7 @@ pub fn undo_restore(screens_dir: &Path, restored: &Restored) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use nalgebra::{Matrix3, Point2, Point3, UnitQuaternion};
+    use odyssey_common::ScreenCorners;
 
     use super::*;
 
@@ -293,13 +294,14 @@ mod tests {
         assert_eq!(back.homography, cal.homography);
         assert_eq!(back.object_points, cal.object_points);
         assert!((back.rotation.angle_to(&cal.rotation)).abs() < 1e-6);
-        let expected = [
-            Point2::new(0.0, 0.0),
-            Point2::new(1.0 / 0.82, 0.0),
-            Point2::new(0.0, 1.0 / 1.46),
-            Point2::new(1.0 / 0.82, 1.0 / 1.46),
-        ];
-        for (got, want) in back.bounds().unwrap().iter().zip(expected) {
+        let expected = ScreenCorners {
+            top_left: Point2::new(0.0, 0.0),
+            top_right: Point2::new(1.0 / 0.82, 0.0),
+            bottom_left: Point2::new(0.0, 1.0 / 1.46),
+            bottom_right: Point2::new(1.0 / 0.82, 1.0 / 1.46),
+        };
+        let corners = back.bounds().unwrap().points();
+        for (got, want) in corners.iter().zip(expected.points()) {
             assert!((got - want).norm() < 1e-6, "{got:?} vs {want:?}");
         }
     }

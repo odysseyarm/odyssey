@@ -324,10 +324,10 @@ impl Service for HubServer {
         Ok(Response::new(ScreenInfoReply {
             id: u32::from(id),
             bounds: Some(ScreenBounds {
-                tl: Some(Vector2::from(bounds[0].coords)),
-                tr: Some(Vector2::from(bounds[1].coords)),
-                bl: Some(Vector2::from(bounds[2].coords)),
-                br: Some(Vector2::from(bounds[3].coords)),
+                tl: Some(Vector2::from(bounds.top_left.coords)),
+                tr: Some(Vector2::from(bounds.top_right.coords)),
+                bl: Some(Vector2::from(bounds.bottom_left.coords)),
+                br: Some(Vector2::from(bounds.bottom_right.coords)),
             }),
         }))
     }

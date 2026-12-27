@@ -193,8 +193,9 @@ mod tests {
         calibration.homography *= Matrix3::new(1.0, 0.0, -dx, 0.0, 1.0, -dy, 0.0, 0.0, 1.0);
         let adopted = Display::from_scene(&scene).unwrap();
         // The adopted origin is the planar fit's top-left corner, wherever the editor put it.
-        let [top_left, top_right, ..] = compiled.screen().calibration.bounds().unwrap();
-        assert!((f64::from((top_right - top_left).norm()) - adopted.width_m).abs() < 1e-3);
+        let corners = compiled.screen().calibration.bounds().unwrap();
+        let top_left = corners.top_left;
+        assert!((f64::from((corners.top_right - top_left).norm()) - adopted.width_m).abs() < 1e-3);
         let before = compiled.screen().calibration.surface.as_ref().unwrap();
         let imported = adopted.imported.as_ref().unwrap();
         let after = imported.calibration.surface.as_ref().unwrap();

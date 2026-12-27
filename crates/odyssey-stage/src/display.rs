@@ -2,7 +2,7 @@
 //! tracker, simulator and Blender tools already share.
 
 use nalgebra::{Matrix3, Point3, Quaternion, SMatrix, SVector, UnitQuaternion, Vector3};
-use odyssey_common::{ScreenCalibration, ScreenSurface};
+use odyssey_common::{ScreenCalibration, ScreenCorners, ScreenSurface};
 use odyssey_sim::dataset::{SceneDescription, SceneScreen};
 use serde::{Deserialize, Serialize};
 
@@ -294,7 +294,12 @@ impl Display {
         let mut calibration = screen.calibration.clone();
         let rotation = calibration.rotation.cast::<f64>();
         calibration.rotation = UnitQuaternion::identity();
-        let [top_left, top_right, bottom_left, _] = calibration
+        let ScreenCorners {
+            top_left,
+            top_right,
+            bottom_left,
+            ..
+        } = calibration
             .bounds()
             .ok_or_else(|| StageError::invalid("the display has no usable bounds"))?;
         let (width_m, height_m) = (

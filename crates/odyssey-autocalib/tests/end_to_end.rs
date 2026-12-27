@@ -15,6 +15,7 @@ use odyssey_autocalib::session::{
 };
 use odyssey_autocalib::solve::SolveError;
 use odyssey_autocalib::synthetic::{SyntheticBackend, SyntheticScene, Truth};
+use odyssey_common::ScreenCorners;
 
 fn open(scene: &SyntheticScene, settings: &CaptureSettings, options: SessionOptions) -> Session {
     let backend = SyntheticBackend::new(scene.clone());
@@ -68,10 +69,15 @@ fn assert_matches_truth(cal: &Calibration, truth: &Truth, alignment: &Matrix3<f6
     let expected = truth.calibration(alignment);
     let got = &cal.calibration;
 
-    // bounds() order is tl, tr, bl, br.
-    let corners = truth.corners_m();
-    let truth_bounds = [corners[0], corners[1], corners[3], corners[2]];
-    for (g, t) in got.bounds().unwrap().iter().zip(truth_bounds) {
+    let [top_left, top_right, bottom_right, bottom_left] = truth.corners_m();
+    let truth_corners = ScreenCorners {
+        top_left,
+        top_right,
+        bottom_left,
+        bottom_right,
+    };
+    let corners = got.bounds().unwrap().points();
+    for (g, t) in corners.iter().zip(truth_corners.points()) {
         let (gx, gy) = (f64::from(g.x), f64::from(g.y));
         let err = ((gx - t.x).powi(2) + (gy - t.y).powi(2)).sqrt();
         assert!(err < tol_m, "corner {g:?} vs {t:?}: {err} m");
