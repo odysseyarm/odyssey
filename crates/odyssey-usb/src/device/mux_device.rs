@@ -628,7 +628,7 @@ pub(super) mod test_dongle {
     pub(in crate::device) struct Dongle {
         pub(in crate::device) requests: mpsc::Receiver<Vec<u8>>,
         pub(in crate::device) replies: mpsc::Sender<(Channel, Vec<u8>)>,
-        pub(super) keys: HashMap<u16, WireKey>,
+        keys: HashMap<u16, WireKey>,
     }
 
     pub(in crate::device) fn dongle_hello() -> Hello {
@@ -642,8 +642,8 @@ pub(super) mod test_dongle {
         )
     }
 
-    /// A connected dongle and the hand that plays it.
-    pub(in crate::device) async fn dongle() -> (MuxDevice, Dongle) {
+    /// What comes of connecting to a dongle that answers with `hello`, and the hand that plays it.
+    pub(super) async fn answering(hello: Hello) -> (Result<Session<MuxDevice>>, Dongle) {
         let (outgoing, requests) = mpsc::channel(64);
         let (replies, incoming) = mpsc::channel(64);
         let mut dongle = Dongle {
@@ -658,10 +658,13 @@ pub(super) mod test_dongle {
         ));
         let (id, body) = dongle.request().await;
         assert!(matches!(body, DongleRequest::Hello(_)));
-        dongle
-            .answer(id, Ok(DongleResponse::Hello(dongle_hello())))
-            .await;
-        let Ok(Session::Ready { device, .. }) = connecting.await.unwrap() else {
+        dongle.answer(id, Ok(DongleResponse::Hello(hello))).await;
+        (connecting.await.unwrap(), dongle)
+    }
+
+    /// A connected dongle and the hand that plays it.
+    pub(in crate::device) async fn dongle() -> (MuxDevice, Dongle) {
+        let (Ok(Session::Ready { device, .. }), dongle) = answering(dongle_hello()).await else {
             panic!("the dongle connects");
         };
         (device, dongle)
@@ -724,15 +727,13 @@ pub(super) mod test_dongle {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use odyssey_protocol::v1::frame::{Item, Reader};
     use odyssey_protocol::v1::rpc::{HELLO_KEY, OTA_KEY};
     use odyssey_protocol::v1::{
         HostMsg, PairingResult as WirePairingResult, Request as TrackerRequest,
     };
 
-    use super::test_dongle::{dongle, dongle_hello};
+    use super::test_dongle::{answering, dongle, dongle_hello};
     use super::*;
     use crate::device::transport::LinkKind;
     use crate::device::vm_device::VmDevice;
@@ -760,24 +761,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_dongle_allows_discovery_and_marker_ota_but_blocks_normal_control() {
-        let (outgoing, requests) = mpsc::channel(8);
-        let (replies, incoming) = mpsc::channel(8);
-        let mut dongle = test_dongle::Dongle {
-            requests,
-            replies,
-            keys: HashMap::new(),
-        };
-        let connecting = tokio::spawn(MuxDevice::connect_simulated(
-            odyssey_protocol::USB_INTERFACE_PROTOCOL,
-            outgoing,
-            incoming,
-        ));
-        let (id, _) = dongle.request().await;
         let mut older = dongle_hello();
         older.protocol = [0, 5, 0];
         older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
-        dongle.answer(id, Ok(DongleResponse::Hello(older))).await;
-        let Ok(Session::UpdateOnly { device, .. }) = connecting.await.unwrap() else {
+        let (Ok(Session::UpdateOnly { device, .. }), mut dongle) = answering(older).await else {
             panic!("dongle exposes OTA-only relay session");
         };
 
@@ -848,26 +835,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_dongle_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
-        let (outgoing, requests) = mpsc::channel(8);
-        let (replies, incoming) = mpsc::channel(8);
-        let mut dongle = test_dongle::Dongle {
-            requests,
-            replies,
-            keys: HashMap::new(),
-        };
-        let connecting = tokio::spawn(MuxDevice::connect_simulated(
-            odyssey_protocol::USB_INTERFACE_PROTOCOL,
-            outgoing,
-            incoming,
-        ));
-        let (id, _) = dongle.request().await;
         let mut newer = dongle_hello();
         newer.protocol[1] += 1;
-        dongle.answer(id, Ok(DongleResponse::Hello(newer))).await;
-        assert!(matches!(
-            connecting.await.unwrap(),
-            Ok(Session::DesktopUpdateRequired)
-        ));
+        let (session, _dongle) = answering(newer).await;
+        assert!(matches!(session, Ok(Session::DesktopUpdateRequired)));
     }
 
     #[tokio::test]

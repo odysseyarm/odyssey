@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use odyssey_protocol::v1::{
     Channel, Error as WireError, PairingError, PairingResult, Prop, PropId, Stream,
 };
@@ -11,20 +9,12 @@ use crate::device::transport::encode;
 use crate::device::usb_bulk_io::BulkEndpoints;
 use crate::device::usb_bulk_io::test_bus::{FakeOut, fake_in};
 
-/// Plays `peer` through the hello of a fresh simulated link.
-async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
-    let (outgoing, requests) = mpsc::channel(64);
-    let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer {
-        requests,
-        keys: HashMap::new(),
-        replies,
-    };
-    let connecting = tokio::spawn(VmDevice::connect_simulated(
-        interface_protocol,
-        outgoing,
-        incoming,
-    ));
+/// Opens a simulated link to a unit that answers with `hello`.
+async fn open(interface_protocol: u8, hello: Hello) -> (Result<Session>, Peer) {
+    let (connecting, mut peer) = Peer::behind(|outgoing, incoming| {
+        let session = VmDevice::connect_simulated(interface_protocol, outgoing, incoming);
+        tokio::spawn(session)
+    });
     if interface_protocol == odyssey_protocol::USB_INTERFACE_PROTOCOL {
         let (id, body) = peer.request().await;
         assert!(
@@ -32,7 +22,7 @@ async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
             "the first message is Hello"
         );
         assert_ne!(id, 0);
-        peer.answer(id, Ok(Response::Hello(hello(512)))).await;
+        peer.answer(id, Ok(Response::Hello(hello))).await;
     }
     (connecting.await.unwrap(), peer)
 }
@@ -40,7 +30,7 @@ async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
 #[tokio::test]
 async fn the_interface_protocol_decides_before_any_message_is_sent() {
     for protocol in 0..odyssey_protocol::USB_INTERFACE_PROTOCOL {
-        let (below, mut peer) = open(protocol).await;
+        let (below, mut peer) = open(protocol, hello(512)).await;
         assert!(matches!(below, Ok(Session::UpdateRequired)));
         assert!(
             peer.try_request().is_none(),
@@ -49,11 +39,11 @@ async fn the_interface_protocol_decides_before_any_message_is_sent() {
     }
 
     let newer = odyssey_protocol::USB_INTERFACE_PROTOCOL + 1;
-    let (ahead, mut peer) = open(newer).await;
+    let (ahead, mut peer) = open(newer, hello(512)).await;
     assert!(matches!(ahead, Ok(Session::DesktopUpdateRequired)));
     assert!(peer.try_request().is_none());
 
-    let (ready, _peer) = open(odyssey_protocol::USB_INTERFACE_PROTOCOL).await;
+    let (ready, _peer) = open(odyssey_protocol::USB_INTERFACE_PROTOCOL, hello(512)).await;
     let Ok(Session::Ready {
         device,
         hello: reported,
@@ -67,43 +57,21 @@ async fn the_interface_protocol_decides_before_any_message_is_sent() {
 
 #[tokio::test]
 async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
-    let (outgoing, requests) = mpsc::channel(64);
-    let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer {
-        requests,
-        keys: HashMap::new(),
-        replies,
-    };
-    let connecting = tokio::spawn(VmDevice::connect_simulated(
-        odyssey_protocol::USB_INTERFACE_PROTOCOL,
-        outgoing,
-        incoming,
-    ));
-    let (id, _) = peer.request().await;
     let mut newer = hello(512);
     newer.protocol[1] += 1;
-    peer.answer(id, Ok(Response::Hello(newer))).await;
-    assert!(matches!(
-        connecting.await.unwrap(),
-        Ok(Session::DesktopUpdateRequired)
-    ));
+    let (session, _peer) = open(odyssey_protocol::USB_INTERFACE_PROTOCOL, newer).await;
+    assert!(matches!(session, Ok(Session::DesktopUpdateRequired)));
 }
 
 #[tokio::test]
 async fn update_only_link_sends_ota_frames_but_no_regular_requests() {
     use odyssey_protocol::ota::{Code, QUERY_FRAME, Status};
 
-    let (outgoing, requests) = mpsc::channel(64);
-    let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer {
-        requests,
-        keys: HashMap::new(),
-        replies,
-    };
     let mut older = hello(512);
     older.protocol = [0, 5, 0];
     older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
-    let device = VmDevice::from_hello_channels(older, outgoing, incoming);
+    let (device, mut peer) =
+        Peer::behind(|outgoing, incoming| VmDevice::from_hello_channels(older, outgoing, incoming));
     assert!(matches!(
         device.read_uuid().await,
         Err(Error::UpdateRequired)
@@ -700,16 +668,11 @@ async fn an_attempt_goes_on_when_the_caller_gives_up_on_a_restart() {
 
 /// Opens a radio link to a unit that has not answered `Hello` yet.
 fn open_over_radio() -> (tokio::task::JoinHandle<Result<Session>>, Peer) {
-    let (outgoing, requests) = mpsc::channel(8);
-    let (replies, incoming) = mpsc::channel(8);
-    let mut transport = Transport::from_channels(outgoing, incoming);
-    transport.kind = LinkKind::Relayed;
-    let peer = Peer {
-        requests,
-        keys: HashMap::new(),
-        replies,
-    };
-    (tokio::spawn(VmDevice::open(transport)), peer)
+    Peer::behind(|outgoing, incoming| {
+        let mut transport = Transport::from_channels(outgoing, incoming);
+        transport.kind = LinkKind::Relayed;
+        tokio::spawn(VmDevice::open(transport))
+    })
 }
 
 #[tokio::test(start_paused = true)]
