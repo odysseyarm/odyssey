@@ -257,15 +257,20 @@ impl HubManager {
         (snapshots, retry_ticks, command_events).merge().boxed()
     }
 
-    /// A tick only matters while some device failed to connect and still has attempts
-    /// left. Then the last snapshot runs again so the device is retried even though the
-    /// dongle sends no new snapshot.
+    /// A tick only matters while some device failed to connect and still has attempts left, or
+    /// lost its handler while the dongle kept the link. Then the last snapshot runs again so the
+    /// device is retried even though the dongle sends no new snapshot.
     async fn on_retry_tick(&mut self) {
-        if !self
+        let failed = self
             .failed_adds
             .values()
-            .any(|attempts| *attempts < MAX_HUB_CONNECT_ATTEMPTS)
-        {
+            .any(|attempts| *attempts < MAX_HUB_CONNECT_ATTEMPTS);
+        // A handler that ends drops the messages it hasn't read, this dongle's link among them.
+        let lost_handler = self
+            .managed_devices
+            .values()
+            .any(|device| device.commands.is_closed());
+        if !failed && !lost_handler {
             return;
         }
         let snapshot = self.last_snapshot.clone();
