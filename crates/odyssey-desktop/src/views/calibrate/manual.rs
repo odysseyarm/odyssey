@@ -55,6 +55,7 @@ use crate::views::calibrate::automatic::pattern_window::{
 use crate::views::calibrate::automatic::reference::{self, Method, Unit};
 use crate::views::calibrate::automatic::screens::{replaces_note, screen_label};
 use crate::views::calibrate::automatic::settings::MANUAL_DIAGONAL_RANGE_IN;
+use crate::views::calibrate::marker_light::hold_markers_lit;
 use crate::views::calibrate::screen_number_picker::screen_number_picker;
 use crate::views::device_label_in;
 use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
@@ -208,7 +209,13 @@ impl ManualView {
             cx.notify();
         })
         .detach();
-        cx.observe_in(&hub, window, |this, _, window, cx| {
+        cx.observe_in(&hub, window, |this, hub, window, cx| {
+            if let Some(light) = &mut this.marker_light
+                && light.is_finished()
+                && let Some(client) = hub.read(cx).client()
+            {
+                *light = hold_markers_lit(client, this.screen_id);
+            }
             this.load_sight(window, cx);
             cx.notify();
         })
@@ -524,13 +531,7 @@ impl ManualView {
             self.error = Some("Could not open the target on the selected display.".into());
             return;
         }
-        let id = self.screen_id;
-        self.marker_light = Some(AbortOnDropHandle::new(runtime::spawn(async move {
-            match client.hold_markers(id).await {
-                Ok(_hold) => std::future::pending::<()>().await,
-                Err(error) => tracing::warn!(%error, "Could not light the marker board"),
-            }
-        })));
+        self.marker_light = Some(hold_markers_lit(client, self.screen_id));
         let slot = self.screen_id;
         let read = runtime::spawn(async move {
             config::screen_calibrations_async()

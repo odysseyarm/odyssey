@@ -2,15 +2,14 @@
 
 use gpui::Context;
 use odyssey_autocalib::session::Step;
-use tokio_util::task::AbortOnDropHandle;
 
 use super::{AttemptFile, Stage, Wizard};
 use crate::hub::HubHandle;
-use crate::runtime;
 use crate::views::calibrate::automatic::hand_measure::HandMeasure;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::quality::{Verdict, assess};
 use crate::views::calibrate::automatic::worker::{Command, Failure, NextStep};
+use crate::views::calibrate::marker_light::hold_markers_lit;
 
 /// What the recommended button of a step does. Enter does the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +70,8 @@ impl Wizard {
     /// The hub lights a screen's markers only on request, so the wizard holds one for the screen
     /// chosen in Setup. It starts once the color frames are captured and the screen is being
     /// solved, so the markers have that time to connect and their light never lands in the
-    /// capture. Runs again when the hub connects, in case a stage began before it.
+    /// capture. Runs again when the hub changes, in case a stage began before it connected or it
+    /// stopped lighting the markers.
     pub(super) fn sync_marker_light(&mut self, cx: &mut Context<Self>) {
         let wanted = !self.demo
             && match self.stage {
@@ -94,15 +94,7 @@ impl Wizard {
             tracing::warn!("Markers not requested yet: the hub client is not connected");
             return;
         };
-        let screen = self.screen_id();
-        self.marker_light = Some(AbortOnDropHandle::new(runtime::spawn(async move {
-            match client.hold_markers(screen).await {
-                Ok(_hold) => std::future::pending::<()>().await,
-                Err(error) => {
-                    tracing::warn!(screen, %error, "Could not ask the hub to light the markers");
-                }
-            }
-        })));
+        self.marker_light = Some(hold_markers_lit(client, self.screen_id()));
     }
 
     /// Stops the camera and takes the pattern down.

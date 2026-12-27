@@ -45,10 +45,17 @@ pub struct DeviceClient {
 ///
 /// Since: Unreleased.
 #[derive(Debug)]
-pub struct MarkerHold(
-    #[expect(dead_code, reason = "dropping the stream ends the hold")]
-    tonic::Streaming<proto::EmptyReply>,
-);
+pub struct MarkerHold(tonic::Streaming<proto::EmptyReply>);
+
+impl MarkerHold {
+    /// Waits until the hub stops keeping the markers lit, for example because the connection to
+    /// it is lost. To light them again, call [`Client::hold_markers`] again.
+    ///
+    /// Since: Unreleased.
+    pub async fn ended(&mut self) {
+        while let Ok(Some(_)) = self.0.message().await {}
+    }
+}
 
 /// Lets a calibration tune a tracker's exposure while it lives. See
 /// [`DeviceClient::hold_calibration_exposure`].
@@ -1717,7 +1724,22 @@ impl DeviceClient {
 
 #[cfg(test)]
 mod tests {
+    use tonic::codec::{Codec as _, ProstCodec};
+
     use super::*;
+
+    #[tokio::test]
+    async fn a_marker_hold_ends_with_its_stream() {
+        let mut hold = MarkerHold(tonic::Streaming::new_request(
+            ProstCodec::<proto::EmptyReply, proto::EmptyReply>::default().decoder(),
+            tonic::body::empty_body(),
+            None,
+            None,
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(5), hold.ended())
+            .await
+            .expect("the hub closed the stream");
+    }
 
     #[tokio::test]
     async fn malformed_events_are_skipped_without_losing_subsequent_events_or_rpc_errors() {
