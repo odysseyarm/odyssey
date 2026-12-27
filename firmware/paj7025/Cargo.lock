@@ -132,16 +132,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crypto-bigint"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96272c2ff28b807e09250b180ad1fb7889a3258f7455759b5c3c58b719467130"
-dependencies = [
- "num-traits",
- "subtle",
-]
-
-[[package]]
 name = "defmt"
 version = "0.3.100"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -385,7 +375,6 @@ dependencies = [
  "arbitrary-int 2.0.0",
  "bitbybit",
  "bytemuck",
- "crypto-bigint",
  "defmt 1.0.1",
  "device-driver",
  "embedded-hal-async",
@@ -497,12 +486,6 @@ dependencies = [
  "serde",
  "serde_core",
 ]
-
-[[package]]
-name = "subtle"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"
