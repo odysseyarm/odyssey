@@ -173,9 +173,9 @@ pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
 
 pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
     const HALF_TURN: f32 = 2.0;
-    let [near, far] = run.room.tunnel;
-    let straight = Piece::Straight;
-    for (piece, start) in [(straight, -3.0), (straight, 1.0), (near, 5.0), (far, 9.0)] {
+    let front = [(Piece::Straight, -3.0), (Piece::Straight, 1.0)];
+    let behind = run.room.tunnel.into_iter().zip(STARTS);
+    for (piece, start) in front.into_iter().chain(behind) {
         pieces
             .put(place, piece.name(), Vec3::Z * -start, 0.0)
             .observe(wet);
