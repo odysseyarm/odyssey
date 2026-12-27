@@ -725,6 +725,8 @@ pub(crate) struct Run {
     pub(crate) stage: Stage,
     /// Seconds in this stage.
     since: f32,
+    /// Seconds in this stage without a shot.
+    quiet: f32,
     clock: f32,
     /// Counts from 0. The last one is `ROOMS`.
     pub(crate) room: usize,
@@ -756,6 +758,7 @@ impl Run {
             site,
             stage: Stage::Fighting,
             since: 0.0,
+            quiet: 0.0,
             clock: 0.0,
             room: 0,
             started: false,
@@ -908,6 +911,7 @@ impl Run {
     const fn begin(&mut self, stage: Stage) {
         self.stage = stage;
         self.since = 0.0;
+        self.quiet = 0.0;
     }
 
     fn fill(&mut self, theme: Theme, players: usize) {
@@ -1035,6 +1039,7 @@ impl Run {
         let mut events = Vec::new();
         self.started = true;
         self.since += seconds;
+        self.quiet += seconds;
         self.clock += seconds;
         self.group.heal(seconds);
         for creature in &mut self.creatures {
@@ -1061,12 +1066,12 @@ impl Run {
                     events.push(Event::Cleared);
                 }
             }
-            Stage::Prizes if self.since >= IDLE => {
+            Stage::Prizes if self.quiet >= IDLE => {
                 self.take(None, self.prizes[0]);
                 self.begin(Stage::Doors);
                 events.push(Event::Took(0));
             }
-            Stage::Doors if self.since >= IDLE => {
+            Stage::Doors if self.quiet >= IDLE => {
                 self.begin(Stage::Leaving(0));
                 events.push(Event::Chose(0));
             }
@@ -1219,6 +1224,7 @@ impl Run {
         if self.clock < GRACE || self.group.fallen() {
             return Vec::new();
         }
+        self.quiet = 0.0;
         if let Some(Aimed::Creature { id, .. }) = aimed
             && let chest = &mut self.creatures[id]
             && (chest.kind, chest.act) == (Kind::Chest, Act::Dormant)
@@ -1414,6 +1420,27 @@ mod tests {
             group.hearts, group.most
         );
         (run, log)
+    }
+
+    #[test]
+    fn nobody_chooses_for_a_group_that_shoots() {
+        for stage in [Stage::Prizes, Stage::Doors] {
+            let mut run = Run::new(Site::Dungeon, 1, 1);
+            run.prizes = vec![Prize::ALL[0]];
+            run.begin(stage);
+            let seconds = |run: &mut Run, seconds: f32| {
+                for _ in 0..(seconds / FRAME) as u32 {
+                    run.advance(FRAME, 1);
+                }
+            };
+            for _ in 0..4 {
+                seconds(&mut run, IDLE - 1.0);
+                assert_eq!(run.stage, stage);
+                run.shoot(ONE, None, 0.0);
+            }
+            seconds(&mut run, IDLE + 1.0);
+            assert_ne!(run.stage, stage);
+        }
     }
 
     fn room(run: &Run) -> String {
