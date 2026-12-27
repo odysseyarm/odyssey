@@ -9,6 +9,7 @@ use odyssey_autocalib::session::{
 };
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorDisplayKind, MonitorScreen, UiState};
+use odyssey_hub_server::lock_calibrations_blocking;
 
 #[cfg(all(test, feature = "sim"))]
 mod tests;
@@ -69,6 +70,7 @@ async fn write_calibration(
     writer: UiStateWriter,
 ) -> eros::Result<Written> {
     let (path, correction) = tokio::task::spawn_blocking(move || -> eros::Result<_> {
+        let _guard = lock_calibrations_blocking();
         let dir = config::screens_dir()?;
         calibration.validate()?;
         match load_calibration(&dir, screen_id) {
@@ -119,6 +121,7 @@ async fn undo_save(replaced: Replaced, writer: UiStateWriter) -> eros::Result<Op
         displays,
     } = replaced;
     tokio::task::spawn_blocking(move || -> eros::Result<_> {
+        let _guard = lock_calibrations_blocking();
         Ok(restore(&config::screens_dir()?, &correction)?)
     })
     .await

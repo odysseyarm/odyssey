@@ -916,7 +916,7 @@ impl DeviceTracker {
         };
         let screens = Arc::clone(&context.screen_calibrations);
         tokio::task::spawn_blocking(move || {
-            let _guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.blocking_lock();
+            let _guard = crate::screen_watch::lock_calibrations_blocking();
             if !corrects_current(&dir, &screens.load(), &correction) {
                 return;
             }

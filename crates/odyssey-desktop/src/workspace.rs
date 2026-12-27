@@ -12,6 +12,7 @@ use gpui::{App, AppContext as _, Context, DisplayId, Entity, Global, Subscriptio
 use odyssey_autocalib::session::{Correction, Restored, corrections, restore, undo_restore};
 use odyssey_common::{MarkerPower, ScreenCalibration};
 use odyssey_hub_common::config::{self, MonitorKey, MonitorScreen};
+use odyssey_hub_server::lock_calibrations_blocking;
 use odyssey_hub_server_interface::ScreenGroupListReply;
 
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
@@ -433,6 +434,7 @@ impl Workspace {
         cx.notify();
         let done = runtime::spawn(async move {
             tokio::task::spawn_blocking(move || {
+                let _guard = lock_calibrations_blocking();
                 change(&config::screens_dir().map_err(std::io::Error::other)?)
             })
             .await

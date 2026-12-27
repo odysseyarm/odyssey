@@ -14,12 +14,26 @@ use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{
     ScreenCalibrationsResult, screen_calibrations_from_dir_async, screen_file_name,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::calibrated_screens;
 
 pub(crate) static CALIBRATION_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
+
+/// Waits until the hub neither reads nor writes screen calibrations, and keeps it that way until
+/// the guard drops.
+///
+/// An app that runs the hub takes this for each calibration it writes. The hub checks that a
+/// correction still belongs to the saved calibration and then writes it, and a calibration that
+/// was saved in between would be lost.
+///
+/// # Panics
+///
+/// Panics in async code, because it blocks the thread.
+pub fn lock_calibrations_blocking() -> MutexGuard<'static, ()> {
+    CALIBRATION_WRITE_LOCK.blocking_lock()
+}
 
 /// One slot per screen id, `0..=MAX_SCREEN_ID`.
 pub(crate) const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
