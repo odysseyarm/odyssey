@@ -528,7 +528,7 @@ fn a_known_panel_size_removes_depth_scale_error() {
         ..SyntheticScene::default()
     };
 
-    let (unanchored, truth, alignment) = calibrate(&scene, SessionOptions::default());
+    let (unanchored, truth, _) = calibrate(&scene, SessionOptions::default());
     let drift = size_error(&unanchored, &truth);
     eprintln!(
         "1% depth scale error, depth only: size error {:.3}%",
@@ -560,7 +560,6 @@ fn a_known_panel_size_removes_depth_scale_error() {
         "{check:?}"
     );
     assert!(!check.disagrees());
-    let _ = alignment;
 }
 
 #[test]
