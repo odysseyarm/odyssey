@@ -28,7 +28,7 @@ use crate::scene::{self, Kit};
 use crate::settings::{Setting, Settings};
 use crate::sound::Sound;
 use crate::trace::Frame;
-use crate::ui::{Choice, Popup, Press};
+use crate::ui::{Choice, Popup, Press, on_button};
 use crate::window::{Eye, aspect, glass_point};
 
 /// Length of a shot that hits nothing, in meters.
@@ -446,13 +446,13 @@ fn shoot(
         shots.clear();
         return;
     };
-    let size = window.physical_size().as_vec2();
     let aspect = aspect(&window);
     for shot in shots.read() {
-        let on_button = buttons
+        // `ui` takes it as a press.
+        let pressed = buttons
             .iter()
-            .any(|(node, at)| node.contains_point(*at, shot.aim * size));
-        if on_button || (shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings)) {
+            .any(|button| on_button(&window, shot.aim, button));
+        if pressed || (shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings)) {
             continue;
         }
         let standing = |plate: Option<&Plate>| {

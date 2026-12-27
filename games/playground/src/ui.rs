@@ -202,6 +202,15 @@ impl Plugin for UiPlugin {
     }
 }
 
+/// Whether an aim or a shot is on a button.
+pub(crate) fn on_button(
+    window: &Window,
+    aim: Vec2,
+    (node, at): (&ComputedNode, &UiGlobalTransform),
+) -> bool {
+    node.contains_point(*at, aim * window.physical_size().as_vec2())
+}
+
 fn press(
     screen: Res<State<Screen>>,
     window: Single<&Window>,
@@ -215,11 +224,10 @@ fn press(
         shots.clear();
         return;
     }
-    let size = window.physical_size().as_vec2();
     for shot in shots.read() {
         let hit = buttons
             .iter()
-            .find(|(_, _, node, at)| node.contains_point(**at, shot.aim * size));
+            .find(|(_, _, node, at)| on_button(&window, shot.aim, (node, at)));
         if let Some((_, action, ..)) = hit {
             presses.write(Press(*action));
         }
@@ -1874,12 +1882,11 @@ fn paint_buttons(
         &mut Outline,
     )>,
 ) {
-    let size = window.physical_size().as_vec2();
     let aims = aims(&hub, &mouse, false);
     for (choice, node, at, mut fill, mut border, mut outline) in &mut buttons {
         let aimed = aims
             .iter()
-            .find(|(_, aim)| node.contains_point(*at, *aim * size));
+            .find(|(_, aim)| on_button(&window, *aim, (node, at)));
         let lit = choice.primary || choice.on;
         fill.0 = match (lit, aimed.is_some()) {
             (true, true) => theme::ACCENT_STRONG,
