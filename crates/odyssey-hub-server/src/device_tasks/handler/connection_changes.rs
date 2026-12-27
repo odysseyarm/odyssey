@@ -109,8 +109,7 @@ impl DeviceHandler {
         }
         self.connections.events_device = Some(events_device.clone());
         self.events_owner = Some(owner);
-        self.stream_timers.paused = false;
-        self.stream_timers.resume_armed = false;
+        self.stream_timers.end_pause();
         self.sensors = SensorStreams::stopped();
         if !self.image_reboot_required {
             self.restore_exposure(&events_device).await;

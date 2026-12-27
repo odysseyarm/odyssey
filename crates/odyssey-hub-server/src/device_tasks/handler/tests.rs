@@ -1182,6 +1182,34 @@ async fn streams_start_again_when_the_markers_did_not() {
     }
 }
 
+/// The unit can't answer a settings request while it reports, so the hub stops the reports first.
+#[tokio::test(start_paused = true)]
+async fn reports_come_back_after_a_refused_request() {
+    let mut ble = FakeLink::new();
+    let harness = start_auto_unit_over_ble(&ble);
+    harness.barrier().await;
+    ble.requests();
+    let (reply, answer) = oneshot::channel();
+    harness
+        .send(DeviceTaskMessage::ReadConfig { kind: 0, reply })
+        .await;
+    tokio::time::timeout(WAIT, answer)
+        .await
+        .expect("handler answers")
+        .expect("handler replies")
+        .expect_err("the fake unit refuses it");
+    let actions = ble.stream_actions();
+    assert!(actions.contains(&StreamAction::DisableAll));
+    assert!(!actions.contains(&StreamAction::Enable));
+    assert!(
+        ble.receives(|request| matches!(
+            request,
+            Request::StreamUpdate(update) if update.action == StreamAction::Enable
+        ))
+        .await
+    );
+}
+
 fn stops_a_stream(action: StreamAction) -> bool {
     matches!(action, StreamAction::Disable | StreamAction::DisableAll)
 }

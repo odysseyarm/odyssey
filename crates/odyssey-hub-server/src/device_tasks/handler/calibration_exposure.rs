@@ -97,7 +97,6 @@ impl DeviceHandler {
         self.pause_sensor_streams(&links, "calibration exposure")
             .await;
         let result = send_exposure(link, request).await;
-        self.stream_timers.arm_resume();
         // A failed write may still have reached the tracker, so only an unchanged one skips
         // the restore.
         if let Some(held) = &mut self.held_exposure
@@ -124,7 +123,6 @@ impl DeviceHandler {
             self.pause_sensor_streams(&links, "calibration exposure")
                 .await;
             self.restore_exposure(link).await;
-            self.stream_timers.arm_resume();
         } else if held.changed {
             match self.put_back(link, held).await {
                 Ok(()) => self.remember_before_calibration(None).await,

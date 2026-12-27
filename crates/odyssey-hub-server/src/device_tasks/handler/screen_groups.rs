@@ -484,7 +484,6 @@ impl DeviceHandler {
             };
             self.pause_sensor_streams(&links, "exposure change").await;
             let result = self.screen_groups.settle_own(link, &store).await;
-            self.stream_timers.arm_resume();
             if let Err(error) = result {
                 self.exposure_failed(error);
                 return Err(error.into());
@@ -668,12 +667,9 @@ impl DeviceHandler {
             .cloned()
             .ok_or(ExposureError::NoLink)?;
         self.pause_sensor_streams(&links, "exposure change").await;
-        let result = self
-            .screen_groups
+        self.screen_groups
             .send(&link, &self.context.screen_groups, preset)
-            .await;
-        self.stream_timers.arm_resume();
-        result
+            .await
     }
 
     /// Replaces the exposure in use with one of the tracker's own.
@@ -765,6 +761,7 @@ async fn read_configured(
     if let Some(before) = before_calibration {
         return Ok(before);
     }
+    // The streams go on: this bank is answered from memory, without waiting for the sensor.
     call_with_timeout(CALL_TIMEOUT, "Reading tracker exposure", async {
         let exposure = device
             .read_register(Port::Wf, CONFIGURED_BANK, EXPOSURE_REGISTER)

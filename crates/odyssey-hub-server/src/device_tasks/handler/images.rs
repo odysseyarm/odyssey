@@ -122,7 +122,7 @@ impl DeviceHandler {
             .ok_or_else(|| Status::failed_precondition("USB events endpoint is unavailable"))?;
         // Firmware owns marker/image interleaving. Keep IMU, impact and battery
         // subscriptions alive rather than disabling every sensor for diagnostics.
-        if self.stream_timers.paused {
+        if self.stream_timers.is_paused() {
             self.on_streams_resume_due().await;
         }
         let result =

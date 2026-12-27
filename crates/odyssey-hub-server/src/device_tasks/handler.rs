@@ -26,6 +26,7 @@ use futures::stream::{Fuse, StreamExt as _};
 use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
 use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 use tracing::{info, warn};
 
@@ -207,6 +208,7 @@ impl DeviceHandler {
         );
 
         loop {
+            let resume_at = self.stream_timers.resume_at();
             tokio::select! {
                 biased;
                 maybe_message = self.control_stream.next() => {
@@ -239,11 +241,11 @@ impl DeviceHandler {
                 Some(_) = self.screen_groups_stream.next() => {
                     self.sync_screen_groups().await;
                 }
-                () = &mut self.stream_timers.resume_sleep, if self.stream_timers.resume_armed && !self.image_reboot_required => {
+                () = due(resume_at), if resume_at.is_some() && !self.image_reboot_required => {
                     self.on_streams_resume_due().await;
                 }
                 () = &mut self.stream_timers.retry_sleep,
-                    if !self.stream_timers.paused && self.has_unusable_reports() =>
+                    if !self.stream_timers.is_paused() && self.has_unusable_reports() =>
                 {
                     self.on_streams_retry_due().await;
                 }
@@ -572,6 +574,13 @@ impl DeviceHandler {
 async fn closed(link: Option<&VmDevice>) {
     match link {
         Some(link) => link.closed().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn due(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
 }

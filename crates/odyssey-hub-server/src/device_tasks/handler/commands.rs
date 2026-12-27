@@ -191,7 +191,6 @@ impl DeviceHandler {
         )
         .await;
         let _ = reply.send(result);
-        self.stream_timers.arm_resume();
     }
 
     /// Changes the exposure and gain kept for the tracker the way this register write does.
@@ -263,7 +262,6 @@ impl DeviceHandler {
             other => other,
         };
         let _ = reply.send(result);
-        self.stream_timers.arm_resume();
     }
 
     pub(super) async fn on_read_config(&mut self, kind: u8, reply: Reply<u8>) {
@@ -285,7 +283,6 @@ impl DeviceHandler {
             .await
             .map(|config| config_value(&config));
             let _ = reply.send(result);
-            self.stream_timers.arm_resume();
         } else if let Some(device) = self.connections.control_device.as_ref() {
             let result =
                 call_with_timeout(CALL_TIMEOUT, "read_config", device.read_config(config_id))
@@ -318,7 +315,6 @@ impl DeviceHandler {
             )
             .await;
             let _ = reply.send(result);
-            self.stream_timers.arm_resume();
         } else if let Some(device) = self.connections.control_device.as_ref() {
             let result =
                 call_with_timeout(CALL_TIMEOUT, "write_config", device.write_config(config)).await;
