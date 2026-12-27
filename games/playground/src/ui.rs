@@ -326,6 +326,23 @@ impl Builder<'_> {
         );
     }
 
+    /// What every button has. The keys step through the buttons by index, so each needs its own.
+    fn choice(&mut self, action: Action, primary: bool, on: bool) -> impl Bundle + use<> {
+        let index = self.buttons;
+        self.buttons += 1;
+        (
+            Choice { index, primary, on },
+            action,
+            BackgroundColor(theme::MENU),
+            BorderColor::from(theme::LINE_STRONG),
+            Outline {
+                width: vh(0.4),
+                offset: vh(0.4),
+                color: Color::NONE,
+            },
+        )
+    }
+
     fn sized_button(
         &mut self,
         parent: &mut ChildSpawnerCommands,
@@ -335,8 +352,6 @@ impl Builder<'_> {
         height: Val,
         padding: Val,
     ) {
-        let index = self.buttons;
-        self.buttons += 1;
         let color = if primary {
             theme::ON_ACCENT
         } else {
@@ -344,12 +359,7 @@ impl Builder<'_> {
         };
         parent
             .spawn((
-                Choice {
-                    index,
-                    primary,
-                    on: false,
-                },
-                action,
+                self.choice(action, primary, false),
                 Node {
                     height,
                     min_width: height,
@@ -359,13 +369,6 @@ impl Builder<'_> {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     ..default()
-                },
-                BackgroundColor(theme::MENU),
-                BorderColor::from(theme::LINE_STRONG),
-                Outline {
-                    width: vh(0.4),
-                    offset: vh(0.4),
-                    color: Color::NONE,
                 },
             ))
             .with_child(self.text(label, theme::BODY, color, true));
@@ -380,8 +383,6 @@ impl Builder<'_> {
         action: Action,
         on: bool,
     ) {
-        let index = self.buttons;
-        self.buttons += 1;
         let (color, key_color) = if on {
             (theme::ON_ACCENT, theme::ON_ACCENT)
         } else {
@@ -389,12 +390,7 @@ impl Builder<'_> {
         };
         parent
             .spawn((
-                Choice {
-                    index,
-                    primary: false,
-                    on,
-                },
-                action,
+                self.choice(action, false, on),
                 Node {
                     height: vh(5.6),
                     padding: UiRect::horizontal(vh(1.8)),
@@ -402,13 +398,6 @@ impl Builder<'_> {
                     border_radius: BorderRadius::MAX,
                     justify_content: JustifyContent::Center,
                     ..row(1.0)
-                },
-                BackgroundColor(theme::MENU),
-                BorderColor::from(theme::LINE_STRONG),
-                Outline {
-                    width: vh(0.4),
-                    offset: vh(0.4),
-                    color: Color::NONE,
                 },
             ))
             .with_children(|button| {
@@ -425,29 +414,15 @@ impl Builder<'_> {
         action: Action,
         [name, summary, length]: [&str; 3],
     ) {
-        let index = self.buttons;
-        self.buttons += 1;
         parent
             .spawn((
-                Choice {
-                    index,
-                    primary: false,
-                    on: false,
-                },
-                action,
+                self.choice(action, false, false),
                 Node {
                     min_height: vh(26.0),
                     padding: vh(2.2).all(),
                     border: vh(0.3).all(),
                     border_radius: BorderRadius::all(vh(1.6)),
                     ..column(1.0)
-                },
-                BackgroundColor(theme::MENU),
-                BorderColor::from(theme::LINE_STRONG),
-                Outline {
-                    width: vh(0.4),
-                    offset: vh(0.4),
-                    color: Color::NONE,
                 },
             ))
             .with_children(|card| {
