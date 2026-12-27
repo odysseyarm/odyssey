@@ -35,6 +35,7 @@ use super::context::{DeviceAddress, DeviceTaskContext, SavedSettings};
 use super::device_handles::DeviceHandles;
 use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
 use super::messages::{DongleState, Message};
+use crate::firmware::BOOTLOADER_PID_OFFSET;
 
 /// The application version in USB string descriptor 4, `None` when it is missing or
 /// is not an Odyssey release version.
@@ -54,9 +55,13 @@ async fn read_firmware_identity(info: &nusb::DeviceInfo) -> Option<FirmwareVersi
 }
 
 /// What `find` says about the product behind a USB product id, whether the unit runs its
-/// application or its bootloader, whose id is 0x10 higher.
+/// application or its bootloader.
 fn in_either_mode<T>(product_id: u16, find: impl Fn(u16) -> Option<T>) -> Option<T> {
-    find(product_id).or_else(|| product_id.checked_sub(0x10).and_then(&find))
+    find(product_id).or_else(|| {
+        product_id
+            .checked_sub(BOOTLOADER_PID_OFFSET)
+            .and_then(&find)
+    })
 }
 
 /// Pause between USB scans. A plug or unplug the OS reports starts a scan at once.

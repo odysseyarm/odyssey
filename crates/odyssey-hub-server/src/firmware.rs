@@ -34,20 +34,22 @@ pub const DEVICE_MAP: &[(u16, u16, &str)] = &[
     (USB_VENDOR_ID, 0x5213, "marker-control-board"),
 ];
 
-/// The product id a device enumerates under while its bootloader is running.
+/// What the bootloaders add to the application's product id.
 ///
-/// The bootloaders add 0x10 to the application's id. That tells the two modes
-/// apart from the device descriptor alone, so bcdDevice can carry the
-/// bootloader's own version while it is in charge. It is an offset because
+/// That tells the two modes apart from the device descriptor alone, so bcdDevice can
+/// carry the bootloader's own version while it is in charge. It is an offset because
 /// 0x5210 and 0x5211 already have bit 4 set, so setting the bit would not be
 /// reversible.
+pub(crate) const BOOTLOADER_PID_OFFSET: u16 = 0x10;
+
+/// The product id a device enumerates under while its bootloader is running.
 pub const fn bootloader_pid(app_pid: u16) -> u16 {
-    app_pid + 0x10
+    app_pid + BOOTLOADER_PID_OFFSET
 }
 
 /// The application's product id for a device currently in its bootloader.
 pub const fn app_pid(pid: u16) -> u16 {
-    pid - 0x10
+    pid - BOOTLOADER_PID_OFFSET
 }
 
 fn legacy_bootloader_semver(bcd_device: u16) -> Option<semver::Version> {
