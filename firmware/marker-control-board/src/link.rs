@@ -70,8 +70,6 @@ pub static ADVERTISED: AtomicBool = AtomicBool::new(false);
 pub static OTA_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The running application is a trial that a host has yet to confirm.
 pub static OTA_TRIAL: AtomicBool = AtomicBool::new(false);
-/// A verified image is being marked for the bootloader.
-pub static OTA_COMMITTING: AtomicBool = AtomicBool::new(false);
 /// Asks the board to mark the staged image. The board answers on [`OTA_COMMIT_RESULT`].
 pub static OTA_COMMIT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 pub static OTA_COMMIT_RESULT: Signal<CriticalSectionRawMutex, bool> = Signal::new();
@@ -315,7 +313,6 @@ impl<O: NorFlash> Slots for MarkerSlots<'_, O> {
         if staged.app.is_none() || staged.netcore.is_some() || staged.bootloader.is_some() {
             return Err(Code::Unsupported);
         }
-        OTA_COMMITTING.store(true, Ordering::Release);
         OTA_COMMIT_REQUEST.signal(());
         if OTA_COMMIT_RESULT.wait().await {
             Ok(())

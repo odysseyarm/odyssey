@@ -47,8 +47,8 @@ use firmware_image::manufacturing::{Product, usb_serial_from_flash};
 use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_safe};
 #[cfg(feature = "dev-ble")]
 use marker_control_board::link::{
-    ADVERTISED, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING, OTA_CONFIRM_REQUEST,
-    OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL, OWNER_BONDS,
+    ADVERTISED, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_CONFIRM_REQUEST, OTA_CONFIRMED,
+    OTA_RESET_REQUEST, OTA_TRIAL, OWNER_BONDS,
 };
 #[cfg(feature = "dev-ble")]
 use nrf_sdc::{self as sdc, mpsl};
@@ -118,8 +118,6 @@ static DFU_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 #[cfg(feature = "dev-ble")]
 static DFU_PENDING: AtomicBool = AtomicBool::new(false);
-#[cfg(feature = "dev-ble")]
-static DFU_DEFERRED: AtomicBool = AtomicBool::new(false);
 
 impl Reset for DeferredDfuReset {
     fn sys_reset(&self) {
@@ -400,18 +398,30 @@ async fn main(spawner: Spawner) {
         };
         let detach = async {
             loop {
+                // An update that is ready goes first. A DFU request that comes with it or while
+                // it is being marked waits, and is only answered if the update fails.
                 match select3(
-                    DFU_REQUEST.wait(),
                     OTA_COMMIT_REQUEST.wait(),
+                    DFU_REQUEST.wait(),
                     OTA_CONFIRM_REQUEST.wait(),
                 )
                 .await
                 {
                     Either3::First(()) => {
-                        if OTA_COMMITTING.load(Ordering::Acquire) {
-                            DFU_DEFERRED.store(true, Ordering::Release);
-                            continue;
+                        DFU_PENDING.store(true, Ordering::Release);
+                        force_markers_off();
+                        ble::CHANGED.signal(());
+                        let committed = updater.lock().await.mark_updated().await.is_ok();
+                        if !committed {
+                            DFU_PENDING.store(false, Ordering::Release);
                         }
+                        OTA_COMMIT_RESULT.signal(committed);
+                        if committed {
+                            OTA_RESET_REQUEST.wait().await;
+                            reset_safe();
+                        }
+                    }
+                    Either3::Second(()) => {
                         DFU_PENDING.store(true, Ordering::Release);
                         force_markers_off();
                         ble::CHANGED.signal(());
@@ -420,25 +430,6 @@ async fn main(spawner: Spawner) {
                         }
                         Timer::after_millis(u64::from(better_dfu::USB_STATUS_GRACE_MS)).await;
                         reset_safe();
-                    }
-                    Either3::Second(()) => {
-                        OTA_COMMITTING.store(true, Ordering::Release);
-                        DFU_PENDING.store(true, Ordering::Release);
-                        force_markers_off();
-                        ble::CHANGED.signal(());
-                        let committed = updater.lock().await.mark_updated().await.is_ok();
-                        if !committed {
-                            OTA_COMMITTING.store(false, Ordering::Release);
-                            DFU_PENDING.store(false, Ordering::Release);
-                            if DFU_DEFERRED.swap(false, Ordering::AcqRel) {
-                                DFU_REQUEST.signal(());
-                            }
-                        }
-                        OTA_COMMIT_RESULT.signal(committed);
-                        if committed {
-                            OTA_RESET_REQUEST.wait().await;
-                            reset_safe();
-                        }
                     }
                     Either3::Third(()) => {
                         if updater.lock().await.mark_booted().await.is_err() {

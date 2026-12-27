@@ -12,8 +12,8 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use marker_control_board::link::{
-    self, CHANGED, OTA_ACTIVE, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING,
-    OTA_CONFIRM_REQUEST, OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL,
+    self, CHANGED, OTA_ACTIVE, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_CONFIRM_REQUEST,
+    OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL,
 };
 use odyssey_protocol::marker_control::OutputState;
 
@@ -70,7 +70,6 @@ pub(crate) async fn run(transport: &UnixTransport, serial: [u8; 6]) {
         }
         // RAM starts over at boot. Flash does not.
         OTA_ACTIVE.store(false, Ordering::Release);
-        OTA_COMMITTING.store(false, Ordering::Release);
         link::state(|state| *state = OutputState::new());
         log::info!("[marker] booted");
     }
