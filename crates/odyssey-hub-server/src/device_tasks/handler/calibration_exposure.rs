@@ -4,6 +4,7 @@
 use odyssey_hub_common::config::ScreenExposurePreset;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::{Request, Response};
+use odyssey_usb::device::VmDevice;
 
 use super::screen_groups::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, ExposureError, GAIN_REGISTER, exposure_request,
@@ -15,10 +16,24 @@ use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 #[derive(Clone, Copy, Debug)]
 pub(super) struct HeldExposure {
     before: ScreenExposurePreset,
+    /// What the calibration shows.
+    current: ScreenExposurePreset,
     /// Whether the experimental auto exposure was running. Fixing the exposure turns it off.
     auto: bool,
     /// Whether the calibration wrote anything, so there is something to restore.
     changed: bool,
+    /// Whether reports come over another link now. The tracker can have restarted in between, and
+    /// nothing gave it the exposure it should have after the calibration.
+    reconnected: bool,
+}
+
+impl HeldExposure {
+    /// Takes in that another link is in use. Returns the exposure to keep on it, `None` while auto
+    /// exposure chooses it.
+    pub(super) fn reconnected(&mut self) -> Option<ScreenExposurePreset> {
+        self.reconnected = true;
+        (self.changed || !self.auto).then_some(self.current)
+    }
 }
 
 impl DeviceHandler {
@@ -47,13 +62,16 @@ impl DeviceHandler {
                 link.request(Request::GetAutoExposure).await,
                 Ok(Response::AutoExposure(true))
             );
+            let current = ScreenExposurePreset {
+                exposure_us: exposure_us(exposure),
+                gain,
+            };
             Ok::<_, odyssey_usb::Error>(HeldExposure {
-                before: ScreenExposurePreset {
-                    exposure_us: exposure_us(exposure),
-                    gain,
-                },
+                before: current,
+                current,
                 auto,
                 changed: false,
+                reconnected: false,
             })
         })
         .await?;
@@ -63,7 +81,7 @@ impl DeviceHandler {
             before: before.unwrap_or(held.before),
             ..held
         });
-        Ok(held.before)
+        Ok(held.current)
     }
 
     pub(super) async fn set_held_exposure(
@@ -88,6 +106,7 @@ impl DeviceHandler {
             && matches!(result, Ok(()) | Err(ExposureError::Unconfirmed))
         {
             held.changed = true;
+            held.current = preset;
             let before = held.before;
             self.remember_before_calibration(Some(before)).await;
         }
@@ -98,33 +117,32 @@ impl DeviceHandler {
         let Some(held) = self.held_exposure.take() else {
             return;
         };
-        if !held.changed {
-            return;
-        }
         let links = self.packet_links();
         let Some(link) = links.first() else {
+            // What to put back is saved for the next connection.
             return;
         };
-        let request = match exposure_request(held.before) {
-            Ok(request) => request,
-            Err(error) => {
-                tracing::warn!(%error, "Could not restore the tracker's exposure");
-                return;
+        if held.reconnected {
+            self.pause_sensor_streams(&links, "calibration exposure")
+                .await;
+            self.restore_exposure(link).await;
+            self.stream_timers.arm_resume();
+        } else if held.changed {
+            match self.put_back(link, held).await {
+                Ok(()) => self.remember_before_calibration(None).await,
+                Err(error) => {
+                    tracing::warn!(%error, "Could not restore the tracker's exposure yet");
+                    self.exposure_failed(error);
+                }
             }
-        };
-        self.pause_sensor_streams(&links, "calibration exposure")
-            .await;
-        let restored = send_exposure(link, request).await;
-        if let Err(error) = restored {
-            tracing::warn!(%error, "Could not restore the tracker's exposure");
-        } else if held.auto
-            && let Err(error) = link.request(Request::SetAutoExposure(true)).await
-        {
-            tracing::warn!(%error, "Could not turn auto exposure back on");
         }
-        self.stream_timers.arm_resume();
-        if restored.is_ok() {
-            self.remember_before_calibration(None).await;
+    }
+
+    async fn put_back(&mut self, link: &VmDevice, held: HeldExposure) -> Result<(), ExposureError> {
+        self.write_exposure(held.before).await?;
+        if held.auto {
+            send_exposure(link, Request::SetAutoExposure(true)).await?;
         }
+        Ok(())
     }
 }

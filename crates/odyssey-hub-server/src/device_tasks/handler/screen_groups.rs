@@ -26,10 +26,10 @@ use crate::screen_group_store::{
 /// reports for a moment.
 pub(super) const EXPOSURE_RETRY_DELAY: Duration = Duration::from_secs(2);
 
-/// A group's exposure, or the tracker's own after one, that the tracker doesn't have yet.
+/// An exposure that the tracker should have and doesn't, or may not have.
 struct Failed {
     error: ExposureError,
-    /// What the group wanted. `None` is the tracker's own.
+    /// The group's then. `None` when it had none.
     wanted: Option<ScreenExposurePreset>,
     /// `None` until something changes, because the tracker would refuse it again.
     retry_at: Option<Instant>,
@@ -43,6 +43,8 @@ pub(super) struct ScreenGroups {
     groups: Vec<ScreenGroup>,
     /// The group the tracker is in. It can be gone or without a screen.
     group: Option<u32>,
+    /// What Odyssey remembers about the tracker. `None` before it first connects.
+    saved: Option<TrackerGroups>,
     applied: Option<(u32, ScreenExposurePreset)>,
     mode: ExposureMode,
     supported: bool,
@@ -77,6 +79,7 @@ impl ScreenGroups {
             uuid,
             groups,
             group,
+            saved: shared.tracker(uuid).cloned(),
             shared,
             screens,
             applied: None,
@@ -88,7 +91,7 @@ impl ScreenGroups {
     }
 
     fn saved(&self) -> Option<&TrackerGroups> {
-        self.shared.tracker(self.uuid)
+        self.saved.as_ref()
     }
 
     /// The group the tracker is in, or the first with a screen when that one has none left. `None`
@@ -98,23 +101,25 @@ impl ScreenGroups {
     }
 
     /// Finds out what a tracker that just connected supports and gives it the exposure it should
-    /// have. `held` is whether a calibration controls the exposure.
+    /// have.
     pub(super) async fn restore(
         &mut self,
         device: Option<&VmDevice>,
-        held: bool,
         tracker: &mut DeviceTracker,
         store: &ScreenGroupStore,
     ) {
         // A tracker that was here once stays where it is when others are moved.
         self.edit_saved(store, |_| {}).await;
-        self.supported = false;
         self.mode = self
             .saved()
             .map_or(ExposureMode::Group, |saved| saved.exposure);
         self.applied = None;
         self.failed = None;
-        if let Some(device) = device.filter(|device| device.control_ready()) {
+        let device = device.filter(|device| device.control_ready());
+        if device.is_none() {
+            self.supported = false;
+        }
+        if let Some(device) = device {
             match call_with_timeout(
                 CALL_TIMEOUT,
                 "Reading tracker features",
@@ -133,33 +138,25 @@ impl ScreenGroups {
                         )
                     });
                 }
+                // What it said on an earlier link still holds.
                 Err(error) => tracing::warn!(%error, "Could not discover screen group support"),
             }
             if self.mode != ExposureMode::Group {
-                let auto = self.mode == ExposureMode::Auto;
-                if self.supported && !held {
-                    self.undo_calibration(device, store).await;
-                }
-                if let Err(error) = send_exposure(device, Request::SetAutoExposure(auto)).await {
-                    tracing::warn!(%error, "Could not restore the exposure mode");
-                }
-                if let Some(own) = self
-                    .saved()
-                    .and_then(|saved| saved.own)
-                    .filter(|_| self.supported && !auto)
-                    && let Err(error) = apply(device, own).await
-                {
+                if let Err(error) = self.settle_own(device, store).await {
                     tracing::warn!(%error, "Could not restore the tracker's own exposure");
+                    if self.supported {
+                        self.failed(error);
+                    }
                 }
             } else if let Some((group, preset)) = self.active_preset() {
                 self.keep_own_exposure(device, store).await;
-                match apply(device, preset).await {
+                match self.send(device, store, preset).await {
                     Ok(()) => {
                         self.applied = Some((group, preset));
                         self.edit_saved(store, |saved| saved.note_replaced_by(Some(preset)))
                             .await;
                     }
-                    Err(error) => self.failed(Some(preset), error),
+                    Err(error) => self.failed(error),
                 }
             } else if self.supported
                 && let Err(error) = send_exposure(device, Request::SetAutoExposure(false)).await
@@ -172,19 +169,50 @@ impl ScreenGroups {
         self.publish();
     }
 
-    /// Puts back what a calibration replaced when the tracker left before the calibration could.
-    async fn undo_calibration(&mut self, device: &VmDevice, store: &ScreenGroupStore) {
-        let Some(before) = self.before_calibration() else {
-            return;
-        };
-        match apply(device, before).await {
-            Ok(()) => {
-                self.edit_saved(store, |saved| saved.before_calibration = None)
-                    .await;
+    /// Brings a tracker that doesn't use a group's exposure in line with its mode: first its own
+    /// exposure or what a calibration replaced, then auto exposure on or off.
+    async fn settle_own(
+        &mut self,
+        device: &VmDevice,
+        store: &ScreenGroupStore,
+    ) -> Result<(), ExposureError> {
+        let auto = self.mode == ExposureMode::Auto;
+        if self.supported {
+            let exposure = self.saved().and_then(|saved| {
+                if auto {
+                    // Auto exposure moves the values, so they matter only if others replaced them.
+                    let own = saved.own.filter(|_| saved.unconfirmed.is_some());
+                    saved.before_calibration.or(own)
+                } else {
+                    saved.own.or(saved.before_calibration)
+                }
+            });
+            if let Some(exposure) = exposure {
+                self.send(device, store, exposure).await?;
             }
-            Err(error) => {
-                tracing::warn!(%error, "Could not undo a calibration's exposure");
-            }
+        }
+        // The exposure turns auto exposure off, so this comes after it.
+        send_exposure(device, Request::SetAutoExposure(auto)).await?;
+        self.edit_saved(store, |saved| {
+            saved.before_calibration = None;
+            saved.unconfirmed = None;
+        })
+        .await;
+        Ok(())
+    }
+
+    /// Gives a link that replaced another one during a calibration the exposure that the
+    /// calibration shows. The tracker can have restarted in between.
+    pub(super) async fn keep_calibration_exposure(
+        &self,
+        device: &VmDevice,
+        preset: ScreenExposurePreset,
+    ) {
+        if self.supported
+            && device.control_ready()
+            && let Err(error) = apply(device, preset).await
+        {
+            tracing::warn!(%error, "Could not keep the calibration's exposure");
         }
     }
 
@@ -194,15 +222,51 @@ impl ScreenGroups {
 
     /// Remembers the tracker's own exposure and gain before a group's replace them.
     async fn keep_own_exposure(&mut self, device: &VmDevice, store: &ScreenGroupStore) {
-        let reported = match read_configured(device, self.before_calibration()).await {
-            Ok(reported) => reported,
+        match read_configured(device, self.before_calibration()).await {
+            Ok(reported) => {
+                self.edit_saved(store, |saved| saved.note_own(reported))
+                    .await;
+            }
             Err(error) => {
                 tracing::warn!(%error, "Could not read the tracker's own exposure");
-                return;
             }
-        };
-        self.edit_saved(store, |saved| saved.note_own(reported))
+        }
+    }
+
+    /// Sends an exposure and gain. What the tracker may have is saved before, because its answer
+    /// can get lost. What it had before a calibration is saved already, and may be its own.
+    async fn send(
+        &mut self,
+        device: &VmDevice,
+        store: &ScreenGroupStore,
+        preset: ScreenExposurePreset,
+    ) -> Result<(), ExposureError> {
+        let request = exposure_request(preset)?;
+        if !self.supported || self.before_calibration() == Some(preset) {
+            return send_exposure(device, request).await;
+        }
+        let earlier = self.saved().and_then(|saved| saved.unconfirmed);
+        self.edit_saved(store, |saved| saved.unconfirmed = Some(preset))
             .await;
+        let result = send_exposure(device, request).await;
+        match result {
+            Ok(()) => self.note(store, |saved| saved.unconfirmed = None),
+            Err(ExposureError::Unconfirmed) => false,
+            // It refused this one, so it still has what it had.
+            Err(_) => self.note(store, |saved| saved.unconfirmed = earlier),
+        };
+        result
+    }
+
+    /// Changes what is remembered about the tracker, without saving it yet. Returns whether that
+    /// changed anything.
+    ///
+    /// Someone may have moved the tracker since the last [`Self::refresh`], so `edit` gets what is
+    /// there now. It must leave the tracker's group and screens alone.
+    fn note(&mut self, store: &ScreenGroupStore, edit: impl FnOnce(&mut TrackerGroups)) -> bool {
+        let changed = store.edit_tracker(self.uuid, edit);
+        self.saved = store.current().tracker(self.uuid).cloned();
+        changed
     }
 
     async fn edit_saved(
@@ -210,17 +274,10 @@ impl ScreenGroups {
         store: &ScreenGroupStore,
         edit: impl FnOnce(&mut TrackerGroups),
     ) {
-        let mut saved = self
-            .saved()
-            .cloned()
-            .unwrap_or_else(|| TrackerGroups::new(self.uuid));
-        edit(&mut saved);
-        if self.saved() != Some(&saved) {
-            store.set_tracker(saved);
-            self.shared = store.current();
-            if let Err(error) = store.save().await {
-                tracing::warn!(%error, "Could not save what the tracker uses");
-            }
+        if self.note(store, edit)
+            && let Err(error) = store.save().await
+        {
+            tracing::warn!(%error, "Could not save what the tracker uses");
         }
     }
 
@@ -284,6 +341,7 @@ impl ScreenGroups {
             return;
         }
         let before = self.active().map(|group| group.id);
+        self.saved = shared.tracker(self.uuid).cloned();
         self.shared = shared;
         self.screens = screens;
         (self.groups, self.group) = placed(self.uuid, &self.shared, &self.screens);
@@ -310,11 +368,12 @@ impl ScreenGroups {
         self.publish();
     }
 
-    fn failed(&mut self, wanted: Option<ScreenExposurePreset>, error: ExposureError) {
+    /// The tracker doesn't have the exposure it should have, or may not.
+    fn failed(&mut self, error: ExposureError) {
         self.applied = None;
         self.failed = Some(Failed {
             error,
-            wanted,
+            wanted: self.active_preset().map(|(_, preset)| preset),
             retry_at: (!error.is_final()).then(|| Instant::now() + EXPOSURE_RETRY_DELAY),
         });
     }
@@ -395,71 +454,114 @@ impl DeviceHandler {
         result
     }
 
-    /// Sends the tracker its group's exposure and gain, or its own when the group has none.
+    /// Gives the tracker the exposure it should have, unless it has it: its group's, or its own
+    /// when the group has none or the tracker doesn't use the group's.
     async fn apply_group_exposure(&mut self) -> Result<(), String> {
         let groups = &mut self.screen_groups;
-        if groups.mode != ExposureMode::Group || !groups.supported {
+        if !groups.supported {
             groups.failed = None;
             return Ok(());
         }
         let wanted = groups.active_preset();
         let applied = groups.applied.map(|(_, preset)| preset);
+        let group = groups.mode == ExposureMode::Group;
         if groups.failed.is_none()
-            && wanted.map(|(_, preset)| preset) == applied
+            && (!group || wanted.map(|(_, preset)| preset) == applied)
             && !self.has_leftover_exposure()
         {
-            self.screen_groups.applied = wanted;
+            if group {
+                self.screen_groups.applied = wanted;
+            }
             return Ok(());
         }
         self.exposure_in_use()?;
-        let mut saved = self.saved_groups();
-        if applied.is_none() {
-            let link = self.packet_links().first().cloned();
-            if link.is_none() && wanted.is_some() {
-                return Err("Reconnect the tracker before you move it to another screen.".into());
+        let links = self.packet_links();
+        let store = self.context.screen_groups.clone();
+        if !group {
+            let Some(link) = links.first() else {
+                return Ok(());
+            };
+            self.pause_sensor_streams(&links, "exposure change").await;
+            let result = self.screen_groups.settle_own(link, &store).await;
+            self.stream_timers.arm_resume();
+            if let Err(error) = result {
+                self.exposure_failed(error);
+                return Err(error.into());
             }
-            if let Some(link) = link {
-                match read_configured(&link, saved.before_calibration).await {
-                    Ok(own) => saved.note_own(own),
-                    Err(error) => {
-                        tracing::warn!(error, "Could not read the tracker's own exposure");
-                    }
-                }
-                self.remember_groups(saved.clone());
+            self.screen_groups.failed = None;
+            self.screen_groups.publish();
+            return Ok(());
+        }
+        if applied.is_none() {
+            if let Some(link) = links.first() {
+                self.screen_groups.keep_own_exposure(link, &store).await;
+            } else if wanted.is_some() {
+                return Err("Reconnect the tracker before you move it to another screen.".into());
             }
         }
         let target = match wanted {
             Some((_, preset)) => Some(preset),
             // The group's stays in the tracker until its own is back, also after a failed try.
-            None => saved.own.filter(|_| saved.is_replaced()),
+            None => self
+                .screen_groups
+                .saved()
+                .and_then(|saved| saved.own.filter(|_| saved.is_replaced())),
         };
         if let Some(target) = target
             && let Err(error) = self.write_exposure(target).await
         {
-            self.screen_groups
-                .failed(wanted.map(|(_, preset)| preset), error);
+            self.exposure_failed(error);
             return Err(error.into());
         }
-        saved.note_replaced_by(wanted.map(|(_, preset)| preset));
-        self.remember_groups(saved);
+        self.screen_groups.note(&store, |saved| {
+            saved.note_replaced_by(wanted.map(|(_, preset)| preset));
+        });
         self.screen_groups.applied = wanted;
         self.screen_groups.failed = None;
         // Streams restarted with another exposure see the markers anew.
         self.tracker.select_screen_scope(self.screen_groups.scope());
         self.screen_groups.publish();
-        save(&self.context.screen_groups).await
+        save(&store).await
     }
 
-    /// Whether the tracker came back with the exposure of a group it is no longer in, or with a
-    /// calibration's.
+    /// Whether the tracker can have the exposure of a group it is no longer in, a calibration's, or
+    /// one that it never confirmed.
     fn has_leftover_exposure(&self) -> bool {
         let groups = &self.screen_groups;
         self.held_exposure.is_none()
             && !self.packet_links().is_empty()
             && groups.saved().is_some_and(|saved| {
-                saved.before_calibration.is_some()
-                    || (saved.replaced_by.is_some() && groups.active_preset().is_none())
+                if groups.mode == ExposureMode::Group {
+                    saved.before_calibration.is_some()
+                        || (saved.is_replaced() && groups.active_preset().is_none())
+                } else {
+                    saved.before_calibration.is_some() || saved.unconfirmed.is_some()
+                }
             })
+    }
+
+    /// Tries again later, and follows no screens meanwhile if the group's exposure is missing.
+    pub(super) fn exposure_failed(&mut self, error: ExposureError) {
+        if self.screen_groups.supported {
+            self.screen_groups.failed(error);
+            self.tracker.select_screen_scope(self.screen_groups.scope());
+            self.screen_groups.publish();
+        }
+    }
+
+    /// Gives the link that reports now come over the exposure that the tracker should have.
+    pub(super) async fn restore_exposure(&mut self, link: &VmDevice) {
+        if let Some(held) = &mut self.held_exposure {
+            if let Some(preset) = held.reconnected() {
+                self.screen_groups
+                    .keep_calibration_exposure(link, preset)
+                    .await;
+            }
+            return;
+        }
+        self.screen_groups
+            .restore(Some(link), &mut self.tracker, &self.context.screen_groups)
+            .await;
     }
 
     /// Remembers what a calibration replaced in case the tracker disconnects before it is put
@@ -468,29 +570,14 @@ impl DeviceHandler {
         &mut self,
         before: Option<ScreenExposurePreset>,
     ) {
-        let mut saved = self.saved_groups();
-        if !self.screen_groups.supported || saved.before_calibration == before {
-            return;
+        if self.screen_groups.supported {
+            // A save that fails is logged. The calibration works all the same.
+            self.screen_groups
+                .edit_saved(&self.context.screen_groups, |saved| {
+                    saved.before_calibration = before;
+                })
+                .await;
         }
-        saved.before_calibration = before;
-        self.remember_groups(saved);
-        // Saving logs why it failed. The calibration works all the same.
-        let _ = save(&self.context.screen_groups).await;
-    }
-
-    /// Shares this tracker's choice, without telling subscribers yet.
-    fn remember_groups(&mut self, saved: TrackerGroups) {
-        if self.screen_groups.saved() != Some(&saved) {
-            self.context.screen_groups.set_tracker(saved);
-            self.screen_groups.shared = self.context.screen_groups.current();
-        }
-    }
-
-    fn saved_groups(&self) -> TrackerGroups {
-        self.screen_groups
-            .saved()
-            .cloned()
-            .unwrap_or_else(|| TrackerGroups::new(self.device.uuid))
     }
 
     /// Why the exposure can't change right now, if so.
@@ -515,18 +602,20 @@ impl DeviceHandler {
         if mode == ExposureMode::Group && self.screen_groups.mode == ExposureMode::Group {
             return self.follow_screen_group().await;
         }
-        let mut saved = self.saved_groups();
+        let store = self.context.screen_groups.clone();
+        let own = self.screen_groups.saved().and_then(|saved| saved.own);
         let leaves_group = self.screen_groups.applied.is_some();
         if mode != ExposureMode::Group
             && (leaves_group || mode == ExposureMode::Fixed)
-            && let Some(own) = saved.own
+            && let Some(own) = own
         {
             // Setting it also turns off auto exposure, so the tracker is on its own values even
             // when turning auto exposure on fails below.
-            self.write_exposure(own).await?;
-            saved.note_replaced_by(None);
-            saved.exposure = ExposureMode::Fixed;
-            self.remember_groups(saved.clone());
+            self.write_own_exposure(own).await?;
+            self.screen_groups.note(&store, |saved| {
+                saved.note_replaced_by(None);
+                saved.exposure = ExposureMode::Fixed;
+            });
             self.screen_groups
                 .leave_group_exposure(ExposureMode::Fixed, &mut self.tracker);
         }
@@ -534,8 +623,8 @@ impl DeviceHandler {
             self.set_firmware_auto_exposure(mode == ExposureMode::Auto)
                 .await?;
         }
-        saved.exposure = mode;
-        self.remember_groups(saved);
+        self.screen_groups
+            .note(&store, |saved| saved.exposure = mode);
         self.screen_groups
             .leave_group_exposure(mode, &mut self.tracker);
         let followed = if mode == ExposureMode::Group {
@@ -543,7 +632,7 @@ impl DeviceHandler {
         } else {
             Ok(())
         };
-        save(&self.context.screen_groups).await?;
+        save(&store).await?;
         followed
     }
 
@@ -554,19 +643,23 @@ impl DeviceHandler {
     ) -> Result<(), String> {
         self.exposure_in_use()?;
         self.refresh_screen_groups();
-        self.write_exposure(preset).await?;
-        let mut saved = self.saved_groups();
-        saved.own = Some(preset);
-        saved.note_replaced_by(None);
-        saved.exposure = ExposureMode::Fixed;
-        self.remember_groups(saved);
+        self.write_own_exposure(preset).await?;
+        self.screen_groups
+            .note(&self.context.screen_groups, |saved| {
+                saved.own = Some(preset);
+                saved.note_replaced_by(None);
+                saved.exposure = ExposureMode::Fixed;
+            });
         self.screen_groups
             .leave_group_exposure(ExposureMode::Fixed, &mut self.tracker);
         save(&self.context.screen_groups).await
     }
 
-    async fn write_exposure(&mut self, preset: ScreenExposurePreset) -> Result<(), ExposureError> {
-        let request = exposure_request(preset)?;
+    pub(super) async fn write_exposure(
+        &mut self,
+        preset: ScreenExposurePreset,
+    ) -> Result<(), ExposureError> {
+        exposure_request(preset)?;
         let links = self.packet_links();
         let link = links
             .first()
@@ -574,8 +667,24 @@ impl DeviceHandler {
             .cloned()
             .ok_or(ExposureError::NoLink)?;
         self.pause_sensor_streams(&links, "exposure change").await;
-        let result = send_exposure(&link, request).await;
+        let result = self
+            .screen_groups
+            .send(&link, &self.context.screen_groups, preset)
+            .await;
         self.stream_timers.arm_resume();
+        result
+    }
+
+    /// Replaces the exposure in use with one of the tracker's own.
+    async fn write_own_exposure(
+        &mut self,
+        preset: ScreenExposurePreset,
+    ) -> Result<(), ExposureError> {
+        let result = self.write_exposure(preset).await;
+        // Nobody knows what the tracker has now, so it gets what it had until now again.
+        if result == Err(ExposureError::Unconfirmed) {
+            self.exposure_failed(ExposureError::Unconfirmed);
+        }
         result
     }
 
@@ -585,13 +694,17 @@ impl DeviceHandler {
         &mut self,
         edit: impl FnOnce(&mut ScreenExposurePreset),
     ) -> Result<(), String> {
-        let mut saved = self.saved_groups();
-        let Some(own) = &mut saved.own else {
-            return Ok(());
-        };
-        edit(own);
-        self.remember_groups(saved);
-        save(&self.context.screen_groups).await
+        let changed = self
+            .screen_groups
+            .note(&self.context.screen_groups, |saved| {
+                if let Some(own) = &mut saved.own {
+                    edit(own);
+                }
+            });
+        if changed {
+            save(&self.context.screen_groups).await?;
+        }
+        Ok(())
     }
 
     /// Runs before the tracker saves its settings. It saves the exposure it is using, so a group's
@@ -602,16 +715,14 @@ impl DeviceHandler {
         let Some((own, group)) = self.screen_groups.replaced_exposure() else {
             return Ok(None);
         };
-        self.write_exposure(own).await?;
+        self.write_own_exposure(own).await?;
         Ok(Some(group))
     }
 
     pub(super) async fn restore_group_exposure(&mut self, group: ScreenExposurePreset) {
         if let Err(error) = self.write_exposure(group).await {
             tracing::warn!(%error, "Could not put the screen group's exposure back");
-            self.screen_groups.failed(Some(group), error);
-            self.tracker.select_screen_scope(self.screen_groups.scope());
-            self.screen_groups.publish();
+            self.exposure_failed(error);
         }
     }
 }

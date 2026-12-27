@@ -162,11 +162,20 @@ impl ScreenGroupStore {
         }
     }
 
-    /// Replaces what one tracker remembers about the groups.
-    pub(crate) fn set_tracker(&self, tracker: TrackerGroups) {
-        self.groups.send_modify(|current| {
-            Arc::make_mut(current).set_tracker(tracker);
-        });
+    /// Changes what is remembered about one tracker and returns whether that changed anything.
+    ///
+    /// `edit` gets what is there now. Someone may have moved the tracker since the caller looked.
+    pub(crate) fn edit_tracker(
+        &self,
+        uuid: [u8; 6],
+        edit: impl FnOnce(&mut TrackerGroups),
+    ) -> bool {
+        self.edit(|groups| {
+            let before = groups.tracker(uuid).cloned();
+            groups.edit_tracker(uuid, edit);
+            Ok(groups.tracker(uuid) != before.as_ref())
+        })
+        .unwrap_or(false)
     }
 
     /// Writes the newest groups to disk.
@@ -356,7 +365,7 @@ mod tests {
         let everyone = |id| store.change(move |groups| groups.move_all(id, &screens()));
         let ((), moved) = everyone(SECOND).unwrap();
         // What a tracker remembers about its exposure isn't a move.
-        store.set_tracker(TrackerGroups::new([7; 6]));
+        store.edit_tracker([7; 6], |_| {});
         store.undo(moved).unwrap();
         assert_eq!(store.current().arrangement(), start);
         assert_eq!(store.undo(moved), Err(ScreenGroupError::ChangedSince));

@@ -95,8 +95,7 @@ pub(super) struct CameraModels {
 }
 
 impl CameraModels {
-    /// Placeholder optics for a unit whose config could not be read (e.g. it starts in
-    /// BLE mode). Replaced by [`Self::from_settings`] once an events device attaches.
+    /// Placeholder optics for a unit whose config could not be read yet. No aim comes from them.
     fn placeholder() -> Self {
         Self {
             near_field: RosOpenCvIntrinsics::from_params(1.0, 0.0, 1.0, 0.0, 0.0),
@@ -178,6 +177,8 @@ pub(super) struct DeviceTracker {
     madgwick: ahrs::Madgwick<f32>,
     orientation: Rotation3<f32>,
     cameras: CameraModels,
+    /// Whether `cameras` are the unit's own.
+    has_cameras: bool,
     /// The near-field camera as configured, restored when the refinement is discarded.
     configured_near_field: RosOpenCvIntrinsics<f32>,
     refinement: NearFieldRefinement,
@@ -392,6 +393,7 @@ impl DeviceTracker {
             accel: Vector3::zeros(),
             madgwick: ahrs::Madgwick::<f32>::new(MADGWICK_INITIAL_SAMPLE_PERIOD_S, MADGWICK_BETA),
             orientation: Rotation3::identity(),
+            has_cameras: settings.is_some(),
             configured_near_field: cameras.near_field.clone(),
             cameras,
             refinement: NearFieldRefinement::default(),
@@ -458,7 +460,13 @@ impl DeviceTracker {
         self.move_zero_with_optics();
     }
 
+    /// Whether the unit's own camera models are known.
+    pub(super) fn has_cameras(&self) -> bool {
+        self.has_cameras
+    }
+
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
+        self.has_cameras = true;
         let _ = self.aim_frames.send(AimView::default());
         self.configured_near_field = cameras.near_field.clone();
         self.cameras = cameras;
