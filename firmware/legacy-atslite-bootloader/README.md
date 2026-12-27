@@ -1,6 +1,6 @@
 # Legacy ATS Lite stage2 bootloader (nRF5340)
 
-The second-stage (stage 2) bootloader for the legacy ATS Lite updates firmware over USB DFU (Device Firmware Update). It uses `embassy-boot` to access flash and `embassy-usb-dfu` for the USB DFU protocol.
+The second-stage (stage 2) bootloader for the legacy ATS Lite updates firmware over USB DFU (Device Firmware Update). It uses [`better-boot`](../better-boot/src/lib.rs) for the boot state and [`better-dfu`](../better-dfu/src/lib.rs) for the USB DFU protocol.
 
 ## Flash layout
 
@@ -8,8 +8,8 @@ This bootloader is stage 2 of a two-stage boot system. The [memory map](../memor
 
 | Region | Size | Start | Contents |
 |---|---|---|---|
-| Stage 1 | 8K | `0x00000000` | Validates and boots images using DirectXIP. |
-| Stage 2 | 44K | `0x00002000` | This bootloader. It handles USB DFU updates. |
+| Stage 1 | 8K | `0x00000000` | Installs a staged stage 2 and starts stage 2. |
+| Stage 2 | 44K | `0x00002000` | This bootloader. It picks the application bank and handles USB DFU updates. |
 | Application bank A | 376K | `0x0000D000` | One of the two application banks. |
 | Application bank B | 376K | `0x0006B000` | The other application bank. |
 | DFU staging area | 176K | `0x000C9000` | Where new stage2 and net core images are staged. |
@@ -26,28 +26,27 @@ The bootloader is compatible with USB DFU 1.1 and exposes three alt interfaces:
 | 1 | Network core | Net core updates |
 | 2 | Bootloader | Bootloader self-updates by swap |
 
-On Windows, the WinUSB driver is assigned automatically. Each DFU transfer begins with the firmware-image integrity header (component, payload length, and SHA-256). The bootloader verifies the payload hash before it marks the image for boot. The header detects corruption but does not authenticate the publisher. The bootloader updates itself by swap with rollback protection, and it calls `mark_booted()` after a successful boot to prevent rollback.
+On Windows, the WinUSB driver is assigned automatically. Each DFU transfer begins with the firmware-image integrity header (component, payload length, and SHA-256). The bootloader verifies the payload hash before it marks the image for boot. The header detects corruption but does not authenticate the publisher. A new stage 2 goes to the staging area, and stage 1 swaps it in on the next boot. Stage 1 swaps the old one back unless the application confirms the new one.
 
 ## DirectXIP mode
 
-The system uses DirectXIP (eXecute-In-Place): each image runs directly from its flash slot. Application images are not swapped or copied between banks. The first-stage bootloader selects which image to boot. This stage mostly downloads and validates DFU images.
+The system uses DirectXIP (eXecute-In-Place): each image runs directly from its flash slot. Application images are not swapped or copied between banks. This stage selects which bank to boot. A new image gets one trial boot. Unless the application confirms it, the next boot uses the other bank again.
 
 This stage2 is version 0.0.6, the first with the integrity-header format. Legacy ATS Lite's flash layout did not change from earlier stage2 releases (`0.0.1` to `0.0.5`), so there is no factory-update boundary and units update over USB.
 
 ## DFU mode
 
-The bootloader enters DFU mode in two cases:
+The bootloader enters DFU mode when:
 
-- The application calls `embassy_boot::FirmwareUpdater::mark_dfu()` and resets.
-- No valid application image exists to boot.
+- The application requests it with `BootConfirmation::request_dfu_with` and resets.
+- No valid application image exists to boot, or the boot state cannot be written.
+- It could not install a network core update.
 
-In DFU mode, the bootloader exposes a USB DFU interface, downloads new firmware to the inactive application bank or the DFU staging area, and marks the image for boot. It then resets, and stage 1 boots the new firmware.
+In DFU mode, the bootloader exposes a USB DFU interface, downloads new firmware to the inactive application bank or the DFU staging area, and marks the image for boot. It then resets, and the next boot starts the new firmware.
 
 ## Network core updates
 
-The application updates the network core, not the bootloader, because of DirectXIP constraints. The application downloads net core firmware through its normal update mechanism and sends the image over IPC to the network core. The network core can then be updated by RAM boot or by a direct flash write.
-
-For net core update procedures, see the main application documentation.
+The application (OTA) or this bootloader (USB DFU) writes the new image to the staging area and records it in the state page. On the next boot, this bootloader asks the [network core bootloader](../legacy-atslite-netcore-bootloader/README.md) to install it and waits for the result. After three attempts without a result, it gives up and enters DFU mode.
 
 ## Watchdog
 
@@ -133,5 +132,5 @@ This builds and writes the whole firmware, with stage 1 at `0x00000000` and stag
 
 ## See also
 
-- [`firmware/legacy-atslite-stage1-bootloader/`](../legacy-atslite-stage1-bootloader/README.md): the first-stage bootloader, with the DirectXIP logic.
+- [`firmware/legacy-atslite-stage1-bootloader/`](../legacy-atslite-stage1-bootloader/README.md): the first-stage bootloader.
 - [`firmware/memory/memory-atslite.kdl`](../memory/memory-atslite.kdl): the complete memory layout specification.
