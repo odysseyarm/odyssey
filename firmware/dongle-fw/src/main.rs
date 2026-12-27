@@ -316,7 +316,7 @@ async fn main(mut spawner: Spawner) {
     spawner.spawn(unwrap!(usb_rx_task(ep_out, host)));
     // Both TX tasks share the bulk IN endpoint `ep_in` through EP_MUTEX. It carries host
     // responses and relayed control packets. Relayed data packets go on `ep_data`.
-    let ep_mutex = EP_MUTEX.init(embassy_sync::mutex::Mutex::new(Some(ep_in)));
+    let ep_mutex = EP_MUTEX.init(SharedEndpoint::new(ep_in));
     spawner.spawn(unwrap!(host_responses_tx_task(
         ep_mutex,
         active_connections
@@ -620,11 +620,7 @@ async fn usb_rx_task(
 ) {
     loop {
         info!("USB RX task: waiting for USB configuration");
-        let mut cfg = usb::usb_config_receiver();
-        if cfg.try_get().unwrap_or(false) {
-        } else {
-            cfg.changed_and(|&v| v).await;
-        }
+        usb::usb_config_receiver().get_and(|&active| active).await;
 
         let mut read_buf = [0u8; DONGLE_RX];
 
@@ -645,31 +641,24 @@ async fn usb_rx_task(
     }
 }
 
-// The bulk IN endpoint, shared by both USB TX tasks.
-static EP_MUTEX: StaticCell<
-    embassy_sync::mutex::Mutex<
-        ThreadModeRawMutex,
-        Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
-    >,
-> = StaticCell::new();
+/// The bulk IN endpoint, shared by both USB TX tasks.
+type SharedEndpoint = embassy_sync::mutex::Mutex<
+    ThreadModeRawMutex,
+    embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>,
+>;
+static EP_MUTEX: StaticCell<SharedEndpoint> = StaticCell::new();
 
 // Sends HOST_RESPONSES (responses, device list changes, accessory messages) on the IN endpoint.
 #[embassy_executor::task]
 async fn host_responses_tx_task(
-    ep_mutex: &'static embassy_sync::mutex::Mutex<
-        ThreadModeRawMutex,
-        Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
-    >,
+    ep_mutex: &'static SharedEndpoint,
     active_connections: &'static ActiveConnections,
 ) {
     let mut write_buf = [0u8; DONGLE_TX];
 
     loop {
         let mut cfg = usb::usb_config_receiver();
-        if cfg.try_get().unwrap_or(false) {
-        } else {
-            cfg.changed_and(|&v| v).await;
-        }
+        cfg.get_and(|&active| active).await;
         info!("USB TX host task: configured");
 
         loop {
@@ -712,9 +701,7 @@ async fn host_responses_tx_task(
             }
             let data = writer.finish();
 
-            // Hold the lock across the write. The other task then waits for the
-            // endpoint instead of finding None and dropping its message.
-            let mut ep_guard = match embassy_futures::select::select(
+            let mut endpoint = match embassy_futures::select::select(
                 usb::TX_RESET.wait(),
                 ep_mutex.lock(),
             )
@@ -726,19 +713,14 @@ async fn host_responses_tx_task(
             if usb::generation() != generation {
                 continue;
             }
-            if let Some(endpoint) = &mut *ep_guard {
-                let result = EndpointIn::write_transfer(endpoint, data, true).await;
-                drop(ep_guard);
-                if let Err(e) = result {
-                    warn!(
-                        "USB TX: error sending host response: {:?}",
-                        defmt::Debug2Format(&e)
-                    );
-                    break;
-                }
-            } else {
-                drop(ep_guard);
-                warn!("USB TX host: endpoint not initialized");
+            let result = EndpointIn::write_transfer(&mut *endpoint, data, true).await;
+            drop(endpoint);
+            if let Err(e) = result {
+                warn!(
+                    "USB TX: error sending host response: {:?}",
+                    defmt::Debug2Format(&e)
+                );
+                break;
             }
         }
         warn!("USB TX host task: deconfigured");
@@ -747,17 +729,12 @@ async fn host_responses_tx_task(
 
 #[embassy_executor::task]
 async fn device_packets_tx_task(
-    ep_mutex: &'static embassy_sync::mutex::Mutex<
-        ThreadModeRawMutex,
-        Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
-    >,
+    ep_mutex: &'static SharedEndpoint,
     mut ep_data: nrf_usb::Endpoint<'static, nrf_usb::In>,
     packets: &'static DevicePacketChannel,
 ) {
     let control = relay_loop(&packets.control, async |data| {
-        let mut guard = ep_mutex.lock().await;
-        let endpoint = guard.as_mut().ok_or(EndpointDisabledError)?;
-        EndpointIn::write_transfer(endpoint, data, true).await
+        EndpointIn::write_transfer(&mut *ep_mutex.lock().await, data, true).await
     });
     let reports = relay_loop(&packets.data, async |data| {
         EndpointIn::write_transfer(&mut ep_data, data, true).await
