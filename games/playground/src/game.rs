@@ -69,6 +69,7 @@ impl Plugin for GamePlugin {
                 )
                     .chain(),
             )
+            .add_systems(Update, forget_focus.run_if(state_changed::<Screen>))
             .add_systems(OnExit(Screen::Playing), clear_targets);
     }
 }
@@ -90,20 +91,16 @@ fn leave_with_escape(
     }
 }
 
+/// The focus is the index of a button, and every screen has its own buttons.
+fn forget_focus(mut focus: ResMut<Focus>) {
+    focus.0 = None;
+}
+
 /// Opens the question while the screen is unknown, and closes it once only one is left.
-fn ask(
-    hub: Res<Hub>,
-    screen: Res<State<Screen>>,
-    mut focus: ResMut<Focus>,
-    mut next: ResMut<NextState<Screen>>,
-) {
+fn ask(hub: Res<Hub>, screen: Res<State<Screen>>, mut next: ResMut<NextState<Screen>>) {
     if hub.target == Target::Ask {
-        if *screen.get() != Screen::Choose {
-            focus.0 = None;
-        }
         next.set_if_different(Screen::Choose);
     } else if *screen.get() == Screen::Choose && !hub.several_screens() {
-        focus.0 = None;
         next.set(Screen::Title);
     }
 }
@@ -117,7 +114,6 @@ fn act(
     mut settings: ResMut<Settings>,
     mut arguments: ResMut<Arguments>,
     mut next: ResMut<NextState<Screen>>,
-    mut focus: ResMut<Focus>,
     mut sounds: MessageWriter<Sound>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -125,12 +121,8 @@ fn act(
         info!("{action:?}");
         sounds.write(Sound::Select);
         match *action {
-            Action::Open(screen) => {
-                focus.0 = None;
-                next.set(screen);
-            }
+            Action::Open(screen) => next.set(screen),
             Action::Play(mode) => {
-                focus.0 = None;
                 let seed = time.elapsed().subsec_nanos();
                 let mut round = Round::new(seed, rules(&hub, &settings, *supported));
                 round.mode = mode;
@@ -139,21 +131,18 @@ fn act(
                 next.set(Screen::Playing);
             }
             Action::Shotgun(load) => {
-                focus.0 = None;
                 let seed = time.elapsed().subsec_nanos();
                 clear_games(&mut commands);
                 commands.insert_resource(shotgun::Round::new(load, seed));
                 next.set(Screen::Shotgun);
             }
             Action::Clays => {
-                focus.0 = None;
                 let seed = time.elapsed().subsec_nanos();
                 clear_games(&mut commands);
                 commands.insert_resource(Clays::new(seed));
                 next.set(Screen::Shotgun);
             }
             Action::Explore(site) => {
-                focus.0 = None;
                 let players = hub.present(&settings).len();
                 let seed = time.elapsed().subsec_nanos();
                 clear_games(&mut commands);
@@ -173,7 +162,6 @@ fn act(
                 hub.play_on(id);
                 settings.screen = Some(id);
                 settings.save();
-                focus.0 = None;
                 next.set(Screen::Title);
             }
             Action::Quit => {
@@ -339,8 +327,41 @@ mod tests {
     use std::time::Duration;
 
     use bevy::ecs::system::RunSystemOnce as _;
+    use bevy::state::app::StatesPlugin;
 
     use super::*;
+
+    #[test]
+    fn escape_forgets_the_focused_button() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, GamePlugin))
+            .init_resource::<Hub>()
+            .insert_resource(Settings::default())
+            .insert_resource(Supported(false))
+            .init_resource::<Arguments>()
+            .init_resource::<Focus>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<Press>()
+            .add_message::<Sound>();
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Games);
+        app.update();
+        app.world_mut().resource_mut::<Focus>().0 = Some(3);
+        app.update();
+        assert_eq!(app.world().resource::<Focus>().0, Some(3));
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().resource::<State<Screen>>().get(),
+            &Screen::Title
+        );
+        assert_eq!(app.world().resource::<Focus>().0, None);
+    }
 
     #[test]
     fn a_shot_where_a_target_is_about_to_appear_does_not_strand_its_body() {
