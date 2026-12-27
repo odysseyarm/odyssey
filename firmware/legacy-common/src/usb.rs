@@ -16,6 +16,7 @@ use embassy_usb::driver::{EndpointError, EndpointIn as _};
 use embassy_usb::msos::windows_version;
 use embassy_usb::types::StringIndex;
 use embassy_usb::{Config as UsbConfig, UsbDevice, msos};
+use odyssey_protocol::link;
 use odyssey_protocol::v1::UnitMsg;
 use static_cell::{ConstStaticCell, StaticCell};
 
@@ -218,9 +219,9 @@ where
     let mut interface = function.interface();
     // A host reads the protocol generation from here before it sends a byte.
     let mut alt = interface.alt_setting(0xFF, 0, odyssey_protocol::USB_INTERFACE_PROTOCOL, None);
-    let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), bulk_endpoint());
-    let control = alt.endpoint_bulk_in(Some(1u8.into()), bulk_endpoint());
-    let data = alt.endpoint_bulk_in(Some(2u8.into()), bulk_endpoint());
+    let ep_out = alt.endpoint_bulk_out(Some(link::BULK_OUT.into()), bulk_endpoint());
+    let control = alt.endpoint_bulk_in(Some(link::BULK_CONTROL_IN.into()), bulk_endpoint());
+    let data = alt.endpoint_bulk_in(Some(link::BULK_DATA_IN.into()), bulk_endpoint());
     drop(function);
 
     let usb = builder.build();

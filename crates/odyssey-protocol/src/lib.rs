@@ -55,6 +55,7 @@ pub mod control;
 pub mod defaults;
 pub mod image;
 pub mod legacy;
+pub mod link;
 pub mod marker_control;
 pub mod marker_hint;
 pub mod pag7665;

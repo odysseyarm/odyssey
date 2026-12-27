@@ -22,9 +22,9 @@ use embassy_time::Duration;
 use embassy_usb::msos::windows_version;
 use embassy_usb::types::StringIndex;
 use embassy_usb::{Builder, Config as UsbConfig, EndpointOptions, msos};
-use odyssey_protocol::USB_INTERFACE_PROTOCOL;
 use odyssey_protocol::usb_diagnostics::{STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX};
 use odyssey_protocol::v1::EP0_TRANSFER;
+use odyssey_protocol::{USB_INTERFACE_PROTOCOL, link};
 use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::Irqs;
@@ -152,9 +152,9 @@ pub(crate) fn usb_device(
     ));
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(0xFF, 0, USB_INTERFACE_PROTOCOL, None);
-    let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), EndpointOptions::new());
-    let ep_in = alt.endpoint_bulk_in(Some(1u8.into()), EndpointOptions::new());
-    let ep_data = alt.endpoint_bulk_in(Some(2u8.into()), EndpointOptions::new());
+    let ep_out = alt.endpoint_bulk_out(Some(link::BULK_OUT.into()), EndpointOptions::new());
+    let ep_in = alt.endpoint_bulk_in(Some(link::BULK_CONTROL_IN.into()), EndpointOptions::new());
+    let ep_data = alt.endpoint_bulk_in(Some(link::BULK_DATA_IN.into()), EndpointOptions::new());
     drop(function);
     static DFU_CONTROL: StaticCell<DfuControl<AppDfuMarker, ResetDeferred>> = StaticCell::new();
     let dfu_control = DFU_CONTROL.init(DfuControl::new(
@@ -250,10 +250,9 @@ impl embassy_usb::Handler for MyHandler {
     ) -> Option<embassy_usb::control::OutResponse> {
         use embassy_usb::control::{OutResponse, Recipient, RequestType};
 
-        // Vendor|Interface, request SEND=0x30, wIndex=0
         if req.request_type == RequestType::Vendor
             && req.recipient == Recipient::Interface
-            && req.request == 0x30
+            && req.request == link::EP0_SEND
             && req.index == 0
         {
             let Ok(bytes) = heapless::Vec::from_slice(data) else {
@@ -283,10 +282,9 @@ impl embassy_usb::Handler for MyHandler {
         use embassy_usb::control::{InResponse, Recipient, RequestType};
         use odyssey_protocol::v1::frame::Writer;
 
-        // Vendor|Interface, request RECV=0x31, wIndex=0
         if req.request_type == RequestType::Vendor
             && req.recipient == Recipient::Interface
-            && req.request == 0x31
+            && req.request == link::EP0_RECV
             && req.index == 0
         {
             let Some(response) = crate::control::try_recv_response() else {

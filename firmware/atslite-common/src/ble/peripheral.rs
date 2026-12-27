@@ -13,6 +13,7 @@ use embassy_futures::select::{Either3, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
+use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::frame::Writer;
 use odyssey_protocol::v1::{BLE_SDU, BondSlot, BondedDevice, PairingError, PairingResult};
 use trouble_host::prelude::*;
@@ -27,8 +28,6 @@ const L2CAP_CHANNELS_MAX: usize = 2;
 
 type Pool = DefaultPacketPool;
 const HOST_BONDS_MAX: usize = 2 * odyssey_protocol::control::MAX_BONDS;
-const L2CAP_PSM_CTRL: u16 = 0x0080;
-const L2CAP_PSM_DATA: u16 = 0x0081;
 
 /// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
 const LINK_PAYLOAD: u16 = 251;
@@ -75,8 +74,8 @@ pub async fn run<C>(
     ble_crypto::init(seed);
     let stack = trouble_host::new(controller, &mut resources)
         .set_random_address(address)
-        .register_l2cap_spsm(L2CAP_PSM_CTRL)
-        .register_l2cap_spsm(L2CAP_PSM_DATA)
+        .register_l2cap_spsm(PSM_CONTROL)
+        .register_l2cap_spsm(PSM_DATA)
         .build();
     let mut peripheral = stack.peripheral();
     let runner = stack.runner();
@@ -500,21 +499,21 @@ async fn custom_task<'a, C, P: PacketPool>(
 
     defmt::info!(
         "[custom_task] Accepting L2CAP channels on PSM {:04x} (control) and {:04x} (data)",
-        L2CAP_PSM_CTRL,
-        L2CAP_PSM_DATA
+        PSM_CONTROL,
+        PSM_DATA
     );
 
     let listener = L2capChannel::listen(stack, conn.raw());
     let configs = [
-        (L2CAP_PSM_CTRL, &l2cap_control_config),
-        (L2CAP_PSM_DATA, &l2cap_data_config),
+        (PSM_CONTROL, &l2cap_control_config),
+        (PSM_DATA, &l2cap_data_config),
     ];
     let (mut control, mut data) = (None, None);
     for which in 1..=2 {
         let Some((psm, channel)) = accept_l2cap(stack, &listener, &configs, which).await else {
             return;
         };
-        let slot = if psm == L2CAP_PSM_CTRL {
+        let slot = if psm == PSM_CONTROL {
             &mut control
         } else {
             &mut data

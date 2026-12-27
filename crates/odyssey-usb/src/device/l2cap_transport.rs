@@ -11,6 +11,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -18,12 +19,6 @@ use tracing::{debug, error, info, warn};
 
 use self::sys::Socket;
 use crate::{Error, Result};
-
-/// PSM of the control channel: commands and their responses
-/// (`firmware/atslite-common/src/ble/peripheral.rs`, `firmware/dongle-fw/src/ble/central.rs`).
-const PSM_CONTROL: u16 = 0x0080;
-/// PSM of the data channel: streamed reports.
-const PSM_DATA: u16 = 0x0081;
 
 /// Larger than the biggest SDU the unit sends (`BLE_SDU`), so `recv` never truncates a
 /// transfer.

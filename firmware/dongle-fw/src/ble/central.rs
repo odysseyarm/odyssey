@@ -26,11 +26,6 @@ use crate::storage::Settings;
 pub(crate) static DROPPED_DATA_TO_HOST: AtomicU32 = AtomicU32::new(0);
 pub(crate) static DISCONNECT_COUNT: AtomicU32 = AtomicU32::new(0);
 
-// L2CAP PSMs for the ATS control and data channels. 0x0080 and up is the
-// dynamic LE PSM range.
-pub(crate) const L2CAP_PSM_CONTROL: u16 = 0x0080;
-pub(crate) const L2CAP_PSM_DATA: u16 = 0x0081;
-
 // Pairing only accepts advertisements whose Manufacturer Specific Data carries
 // this company ID followed by one of these product prefixes.
 pub(crate) const TARGET_COMPANY_ID: u16 = 1674; // 0x068A Raytac

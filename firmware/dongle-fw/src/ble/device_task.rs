@@ -10,6 +10,7 @@ use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant};
+use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::{Channel as UnitChannel, MAX_RELAYED_TRANSFER};
 use trouble_host::Stack;
 use trouble_host::prelude::{
@@ -18,8 +19,8 @@ use trouble_host::prelude::{
 };
 
 use super::central::{
-    ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues,
-    L2CAP_PSM_CONTROL, L2CAP_PSM_DATA, RADIO, TRACKER_INTERVAL,
+    ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues, RADIO,
+    TRACKER_INTERVAL,
 };
 use super::security::{BOND_COMMANDS, BondCommand};
 use super::task_slots::{self, TaskSlot};
@@ -277,11 +278,11 @@ impl Device {
 
         info!(
             "Setting up L2CAP control channel with PSM {:04x}",
-            L2CAP_PSM_CONTROL
+            PSM_CONTROL
         );
         let l2cap_control_channel = match embassy_time::with_timeout(
             Duration::from_secs(10),
-            L2capChannel::create(stack, conn, L2CAP_PSM_CONTROL, &l2cap_control_config),
+            L2capChannel::create(stack, conn, PSM_CONTROL, &l2cap_control_config),
         )
         .await
         {
@@ -299,13 +300,10 @@ impl Device {
             }
         };
 
-        info!(
-            "Setting up L2CAP data channel with PSM {:04x}",
-            L2CAP_PSM_DATA
-        );
+        info!("Setting up L2CAP data channel with PSM {:04x}", PSM_DATA);
         let l2cap_data_channel = match embassy_time::with_timeout(
             Duration::from_secs(10),
-            L2capChannel::create(stack, conn, L2CAP_PSM_DATA, &l2cap_data_config),
+            L2capChannel::create(stack, conn, PSM_DATA, &l2cap_data_config),
         )
         .await
         {

@@ -1,8 +1,8 @@
 //! Vendor control transfers on EP0 (interface recipient), the dongle's request side channel
 //! next to its bulk endpoints.
 //!
-//! EP0 is request/reply only: a transfer is pushed with a vendor `SEND` request and its response
-//! is read with a vendor `RECV` request. Nothing unsolicited ever arrives here; events come on
+//! EP0 is request/reply only: a transfer is pushed with a vendor [`EP0_SEND`] request and its response
+//! is read with a vendor [`EP0_RECV`] request. Nothing unsolicited ever arrives here; events come on
 //! bulk IN. One task owns the endpoint: control transfers share one pipe, so a poll that is
 //! waiting would hold up a send. The task therefore polls only while [`Interest`] says a request
 //! awaits its response, in short slices, and sends between slices.
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use nusb::Interface;
 use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient, TransferError};
+use odyssey_protocol::link::{EP0_RECV, EP0_SEND};
 use odyssey_protocol::v1::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -19,10 +20,6 @@ use tracing::{debug, error};
 
 use super::transport::{Incoming, Interest};
 
-/// Vendor request that delivers a transfer to the device.
-const REQUEST_SEND: u8 = 0x30;
-/// Vendor request that returns the next queued transfer, if any.
-const REQUEST_RECV: u8 = 0x31;
 /// A device that cannot take a transfer within this has stalled.
 const SEND_TIMEOUT: Duration = Duration::from_millis(1000);
 /// How long a dongle may refuse a transfer because its queue is full. It answers its requests one
@@ -118,7 +115,7 @@ async fn send(iface: &Interface, index: u16, transfer: &[u8]) -> Result<(), Tran
         let request = ControlOut {
             control_type: ControlType::Vendor,
             recipient: Recipient::Interface,
-            request: REQUEST_SEND,
+            request: EP0_SEND,
             value: 0,
             index,
             data: transfer,
@@ -140,7 +137,7 @@ async fn poll(iface: &Interface, index: u16) -> Result<Option<Vec<u8>>, Transfer
             ControlIn {
                 control_type: ControlType::Vendor,
                 recipient: Recipient::Interface,
-                request: REQUEST_RECV,
+                request: EP0_RECV,
                 value: 0,
                 index,
                 length: RECV_BUFFER_LENGTH,

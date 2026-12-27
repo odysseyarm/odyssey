@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind};
 use nusb::io::{EndpointRead, EndpointWrite};
 use nusb::transfer::{Bulk, In, Out};
 use nusb::{DeviceInfo, Interface};
+use odyssey_protocol::link::{BULK_CONTROL_IN, BULK_DATA_IN, BULK_OUT};
 use odyssey_protocol::v1::Channel;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
@@ -15,12 +16,8 @@ use tracing::{error, info, warn};
 use super::transport::Incoming;
 use crate::{Error, Result};
 
-/// Bulk IN endpoint of the control channel: replies and events.
-const CONTROL_IN_ENDPOINT: u8 = 0x81;
-/// Bulk IN endpoint of the data channel: reports, and relayed reports on a dongle.
-const DATA_IN_ENDPOINT: u8 = 0x82;
-/// Bulk OUT endpoint address.
-const BULK_OUT_ENDPOINT: u8 = 0x01;
+/// Set in the address of an IN endpoint, next to its number.
+const DIRECTION_IN: u8 = 0x80;
 /// Buffering of each endpoint adapter, several full-speed packets deep so a
 /// burst of reports does not wait on the scheduler.
 const ENDPOINT_BUFFER_SIZE: usize = 4096;
@@ -134,12 +131,12 @@ fn open_bulk_in(iface: &Interface, address: u8) -> Result<UsbBulkIn> {
 /// Opens the two bulk IN endpoints and the bulk OUT endpoint of a claimed interface.
 pub(super) fn open_bulk_endpoints(iface: &Interface) -> Result<BulkEndpoints> {
     Ok(BulkEndpoints {
-        control_in: open_bulk_in(iface, CONTROL_IN_ENDPOINT)?,
-        data_in: open_bulk_in(iface, DATA_IN_ENDPOINT)?,
+        control_in: open_bulk_in(iface, DIRECTION_IN | BULK_CONTROL_IN)?,
+        data_in: open_bulk_in(iface, DIRECTION_IN | BULK_DATA_IN)?,
         out: iface
-            .endpoint::<Bulk, Out>(BULK_OUT_ENDPOINT)
+            .endpoint::<Bulk, Out>(BULK_OUT)
             .map_err(|source| Error::Endpoint {
-                address: BULK_OUT_ENDPOINT,
+                address: BULK_OUT,
                 source,
             })?
             .writer(ENDPOINT_BUFFER_SIZE),
