@@ -39,6 +39,12 @@ const MARKER_HINT_MAX: usize = odyssey_protocol::marker_hint::MAX_POINTS;
 /// When the filter last matched enough markers, and the hint it produced.
 type MarkerHintState = Option<(Instant, MarkerHint)>;
 
+/// Screens with a calibration, with room for every [`odyssey_common::MAX_SCREEN_ID`].
+pub type ScreenCalibrations = ArrayVec<
+    (u8, odyssey_common::ScreenCalibration<f32>),
+    { (odyssey_common::MAX_SCREEN_ID + 1) as usize },
+>;
+
 /// The tracking state shared between the UI and the device-stream tasks.
 ///
 /// Lock order is the runner first, then `packets` or `datapoints`.
@@ -52,10 +58,7 @@ pub struct MotRunner {
     pub packets: Arc<Mutex<Vec<(u128, UnitMsg)>>>,
     pub wfnf_realign: bool,
     pub spots_report: Option<SpotsReport>,
-    pub screen_calibrations: ArrayVec<
-        (u8, odyssey_common::ScreenCalibration<f32>),
-        { (odyssey_common::MAX_SCREEN_ID + 1) as usize },
-    >,
+    pub screen_calibrations: ScreenCalibrations,
 }
 
 impl std::fmt::Debug for MotRunner {
@@ -69,6 +72,22 @@ impl std::fmt::Debug for MotRunner {
 }
 
 impl MotRunner {
+    /// Nothing is connected or recorded yet.
+    pub(crate) fn new(screen_calibrations: ScreenCalibrations) -> Self {
+        Self {
+            state: crate::MotState::default(),
+            device: None,
+            general_config: GeneralSettings::default(),
+            record_impact: false,
+            record_packets: false,
+            datapoints: Arc::default(),
+            packets: Arc::default(),
+            wfnf_realign: true,
+            spots_report: None,
+            screen_calibrations,
+        }
+    }
+
     /// Uses the settings that the tracker has now. They hold its stored camera rotation, which has
     /// to be realigned again.
     pub(crate) fn set_config(&mut self, config: GeneralSettings) {
@@ -535,18 +554,7 @@ mod tests {
     use super::*;
 
     fn runner(screen: ScreenCalibration<f32>) -> MotRunner {
-        MotRunner {
-            state: crate::MotState::default(),
-            device: None,
-            general_config: GeneralSettings::default(),
-            record_impact: false,
-            record_packets: false,
-            datapoints: Arc::new(Mutex::new(Vec::new())),
-            packets: Arc::new(Mutex::new(Vec::new())),
-            wfnf_realign: true,
-            spots_report: None,
-            screen_calibrations: [(0, screen)].into_iter().collect(),
-        }
+        MotRunner::new([(0, screen)].into_iter().collect())
     }
 
     const WIDTH: f32 = 1.6;

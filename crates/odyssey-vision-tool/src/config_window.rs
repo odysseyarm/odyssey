@@ -25,6 +25,7 @@ use paj_sensor_settings::PajSensorSettingsForm;
 use parking_lot::Mutex;
 
 use crate::imaging::{ApplyCalibration, ImageControl};
+use crate::job::take_finished;
 use crate::mot_runner::MotRunner;
 
 /// Width of the label column shared by every form grid, so tabs line up.
@@ -251,18 +252,11 @@ impl ConfigWindow {
 
     /// Applies async results independently of whether the viewport is visible.
     pub fn poll_events(&mut self) {
-        let completed = self.task.as_mut().and_then(|task| {
-            let mut context = std::task::Context::from_waker(&self.task_waker);
-            match std::pin::Pin::new(task).poll(&mut context) {
-                std::task::Poll::Ready(result) => Some(result),
-                std::task::Poll::Pending => None,
-            }
-        });
+        let completed = take_finished(&mut self.task, &self.task_waker);
         while let Ok(event) = self.events.try_recv() {
             self.handle(event);
         }
         if let Some(result) = completed {
-            self.task = None;
             match result {
                 Err(error) => {
                     self.operation = None;
@@ -1844,6 +1838,8 @@ async fn load_sensor_settings(device: &VmDevice, product_id: u16) -> Result<Sens
 
 #[cfg(test)]
 mod tests {
+    use arrayvec::ArrayVec;
+
     use super::*;
 
     fn window() -> (ConfigWindow, tokio::runtime::Runtime) {
@@ -1852,18 +1848,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let runner = Arc::new(Mutex::new(MotRunner {
-            state: crate::MotState::default(),
-            device: None,
-            general_config: GeneralSettings::default(),
-            record_impact: false,
-            record_packets: false,
-            datapoints: Arc::new(Mutex::new(Vec::new())),
-            packets: Arc::new(Mutex::new(Vec::new())),
-            wfnf_realign: true,
-            spots_report: None,
-            screen_calibrations: arrayvec::ArrayVec::default(),
-        }));
+        let runner = Arc::new(Mutex::new(MotRunner::new(ArrayVec::default())));
         let mut window = ConfigWindow::new(
             runner,
             runtime.handle().clone(),

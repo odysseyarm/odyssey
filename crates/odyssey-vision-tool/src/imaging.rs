@@ -4,6 +4,7 @@
 //! Detection and solving run on the blocking pool, never on the egui thread.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Waker;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -21,6 +22,8 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
+
+use crate::job::take_finished;
 
 #[derive(Clone)]
 struct Request {
@@ -346,16 +349,10 @@ impl ImageWindow {
                 color: egui::ColorImage::default(),
             });
         }
-        if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
-            let Some(mut job) = self.job.take() else {
-                return;
-            };
-            let waker = std::task::Waker::noop();
-            let mut context = std::task::Context::from_waker(waker);
-            if let std::task::Poll::Ready(result) = std::pin::Pin::new(&mut job).poll(&mut context)
-            {
-                if !self.cancel.load(Ordering::Relaxed) {
-                    match result {
+        if let Some(result) = take_finished(&mut self.job, Waker::noop())
+            && !self.cancel.load(Ordering::Relaxed)
+        {
+            match result {
                         Ok(Ok(WorkResult::Mono(camera, result))) => {
                             self.camera_set_mut(camera).fit = Some(result);
                         }
@@ -366,10 +363,6 @@ impl ImageWindow {
                         Ok(Ok(WorkResult::RebootRequested)) => self.notice = "Reboot acknowledged. Recovery completes only after USB returns and configuration reconnect succeeds. If it does not recover, fully power-cycle it; unplugging USB alone may not power off a battery-powered unit.".into(),
                         Ok(Err(error)) => self.notice = format!("{error:#?}"),
                         Err(error) => self.notice = format!("Calibration worker failed: {error}"),
-                    }
-                }
-            } else {
-                self.job = Some(job);
             }
         }
         if self.busy() || self.open {

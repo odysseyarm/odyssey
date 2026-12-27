@@ -8,15 +8,12 @@
 //! refresh rate and needs no fixed timer.
 
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context as TaskContext, Poll, Waker};
+use std::task::Waker;
 use std::time::Duration;
 
-use arrayvec::ArrayVec;
 use eframe::egui;
 use eros::{Context as _, Result};
-use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{screen_calibrations_async, screen_calibrations_from_dir_async};
 use odyssey_playback::encode_recording;
 use odyssey_protocol::v1::UnitMsg;
@@ -28,13 +25,11 @@ use tracing::error;
 
 use crate::config_window::ConfigWindow;
 use crate::imaging::ImageWindow;
-use crate::mot_runner::{self, MotRunner};
+use crate::job::take_finished;
+use crate::mot_runner::{self, MotRunner, ScreenCalibrations};
 use crate::plots_window::PlotsWindow;
 use crate::test_canvas::Outcome;
-use crate::{MotState, TestFrame, run_canvas, test_canvas, theme};
-
-/// Every screen id up to and including `MAX_SCREEN_ID` can have a saved calibration.
-const SCREEN_SLOTS: usize = (odyssey_common::MAX_SCREEN_ID + 1) as usize;
+use crate::{TestFrame, run_canvas, test_canvas, theme};
 
 /// Default size of the main window, in points.
 const MAIN_WINDOW_SIZE: [f32; 2] = [760.0, 560.0];
@@ -154,19 +149,15 @@ impl LiveTask {
     }
 
     fn sync(&mut self, wanted: bool, start: impl FnOnce() -> JoinHandle<Result<()>>) -> Result<()> {
-        if let Some(handle) = &mut self.handle {
-            let mut context = TaskContext::from_waker(Waker::noop());
-            if let Poll::Ready(result) = Pin::new(handle).poll(&mut context) {
-                self.handle = None;
-                let stopping = std::mem::take(&mut self.stopping);
-                match result {
-                    Err(error) if stopping && error.is_cancelled() => {}
-                    Err(error) => return Err(error.into()),
-                    Ok(result) => {
-                        result?;
-                        if !stopping {
-                            return Err(eros::error!("device stream ended"));
-                        }
+        if let Some(result) = take_finished(&mut self.handle, Waker::noop()) {
+            let stopping = std::mem::take(&mut self.stopping);
+            match result {
+                Err(error) if stopping && error.is_cancelled() => {}
+                Err(error) => return Err(error.into()),
+                Ok(result) => {
+                    result?;
+                    if !stopping {
+                        return Err(eros::error!("device stream ended"));
                     }
                 }
             }
@@ -229,20 +220,10 @@ impl VisionTool {
         runtime: Handle,
         #[cfg(feature = "sim")] simulator: Option<Arc<odyssey_sim::Simulator>>,
     ) -> Self {
-        let datapoints = Arc::new(Mutex::new(Vec::new()));
-        let packets = Arc::new(Mutex::new(Vec::new()));
-        let runner = Arc::new(Mutex::new(MotRunner {
-            state: MotState::default(),
-            device: None,
-            record_impact: false,
-            record_packets: false,
-            datapoints: Arc::clone(&datapoints),
-            packets: Arc::clone(&packets),
-            general_config: GeneralSettings::default(),
-            wfnf_realign: true,
-            spots_report: None,
-            screen_calibrations: runtime.block_on(load_screen_calibrations()),
-        }));
+        let runner = MotRunner::new(runtime.block_on(load_screen_calibrations()));
+        let datapoints = Arc::clone(&runner.datapoints);
+        let packets = Arc::clone(&runner.packets);
+        let runner = Arc::new(Mutex::new(runner));
         let imaging = ImageWindow::new(runtime.clone(), ctx.clone());
         #[cfg(feature = "sim")]
         let discover_hardware = simulator.is_none();
@@ -328,19 +309,14 @@ impl VisionTool {
             self.modes = Modes::default();
             self.runner.lock().record_packets = false;
         }
-        if let Some(handle) = &mut self.tasks.save {
-            let mut context = TaskContext::from_waker(Waker::noop());
-            if let Poll::Ready(result) = Pin::new(handle).poll(&mut context) {
-                self.tasks.save = None;
-                if let Err(error) = result
-                    .context("save task failed")
-                    .map_err(Into::into)
-                    .and_then(|result| result)
-                {
-                    error!("Saving failed: {error:#?}");
-                    self.notice = Some(format!("Saving failed: {error:#?}"));
-                }
-            }
+        if let Some(result) = take_finished(&mut self.tasks.save, Waker::noop())
+            && let Err(error) = result
+                .context("save task failed")
+                .map_err(Into::into)
+                .and_then(|result| result)
+        {
+            error!("Saving failed: {error:#?}");
+            self.notice = Some(format!("Saving failed: {error:#?}"));
         }
     }
 
@@ -771,7 +747,7 @@ async fn write_recording(config: GeneralSettings, packets: Vec<(u128, UnitMsg)>)
 
 /// The calibrations of the screens that the hub knows. `SCREEN_CALIBRATIONS_DIR` names another
 /// directory to read them from.
-async fn load_screen_calibrations() -> ArrayVec<(u8, ScreenCalibration<f32>), SCREEN_SLOTS> {
+async fn load_screen_calibrations() -> ScreenCalibrations {
     let loaded = match std::env::var_os("SCREEN_CALIBRATIONS_DIR") {
         Some(dir) => screen_calibrations_from_dir_async(Path::new(&dir)).await,
         None => screen_calibrations_async().await,

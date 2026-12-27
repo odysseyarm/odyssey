@@ -8,6 +8,7 @@ pub mod app;
 pub mod bevy_viewer;
 pub mod config_window;
 mod imaging;
+mod job;
 pub mod mot_runner;
 mod mot_state;
 pub mod plots_window;
