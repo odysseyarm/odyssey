@@ -1,17 +1,14 @@
-//! Screens: which `screen_<id>.json` files exist, which screen a new
-//! calibration should default to, and how a screen id is shown.
+//! Screens: which screen a new calibration should default to, and how a
+//! screen id is shown.
 //!
 //! The id is 0-based because it names the file the hub reads; people see it
 //! 1-based ("Screen 1"). [`screen_label`] is the one place that maps between
 //! the two.
 
-use std::path::Path;
-
 use chrono::{DateTime, Local, TimeZone};
 use gpui::{Div, Styled as _};
 use odyssey_autocalib::session::Correction;
-use odyssey_common::{MAX_SCREEN_ID, MarkerPower};
-use odyssey_hub_common::config::{self, screen_file_name};
+use odyssey_common::MAX_SCREEN_ID;
 
 use crate::theme::Palette;
 
@@ -20,38 +17,6 @@ pub(crate) const SCREEN_COUNT: usize = MAX_SCREEN_ID as usize + 1;
 /// The name people see for screen `id`, counted from 1.
 pub(crate) fn screen_label(id: u8) -> String {
     format!("Screen {}", u32::from(id) + 1)
-}
-
-/// For each screen id, whether a calibration file is saved in `screens_dir`.
-pub(crate) fn saved_screens(screens_dir: &Path) -> [bool; SCREEN_COUNT] {
-    std::array::from_fn(|id| screens_dir.join(screen_file_name(id as u8)).is_file())
-}
-
-/// [`saved_screens`] in the user's screens directory, read off the UI thread.
-pub(crate) async fn read_saved_screens() -> [bool; SCREEN_COUNT] {
-    tokio::task::spawn_blocking(|| {
-        config::screens_dir().map_or([false; SCREEN_COUNT], |dir| saved_screens(&dir))
-    })
-    .await
-    .unwrap_or_default()
-}
-
-/// For each screen id, whether its saved calibration has high-power markers.
-pub(crate) async fn high_power_screens() -> [bool; SCREEN_COUNT] {
-    let mut high = [false; SCREEN_COUNT];
-    for (id, screen) in config::screen_calibrations_async().await.calibrations {
-        if let Some(high) = high.get_mut(usize::from(id)) {
-            *high = screen.marker_power == MarkerPower::High;
-        }
-    }
-    high
-}
-
-/// The marker power a new calibration starts with. Recalibrating a screen keeps its high power.
-/// Its low power isn't kept for a projector, because calibrations from before the question was
-/// asked all say low.
-pub(crate) fn default_power(was_high: bool, projector: bool) -> MarkerPower {
-    MarkerPower::suggested(projector || was_high)
 }
 
 /// `Dec 16`, the day `at_unix_ms` falls on in `tz`.
@@ -235,10 +200,6 @@ pub(crate) fn default_screen(remembered: Option<u8>) -> u8 {
 mod tests {
     use super::*;
 
-    fn saved(ids: &[usize]) -> [bool; SCREEN_COUNT] {
-        std::array::from_fn(|i| ids.contains(&i))
-    }
-
     fn correction(at_unix_ms: u64, moved: &[(usize, [f32; 2])]) -> Correction {
         Correction {
             screen_id: 0,
@@ -253,7 +214,7 @@ mod tests {
                 )
                 .collect(),
             previous: odyssey_common::ScreenCalibration {
-                marker_power: MarkerPower::default(),
+                marker_power: odyssey_common::MarkerPower::default(),
                 surface: None,
                 rotation: nalgebra::UnitQuaternion::identity(),
                 homography: nalgebra::Matrix3::identity(),
@@ -301,23 +262,5 @@ mod tests {
     #[test]
     fn a_remembered_screen_that_no_longer_exists_is_ignored() {
         assert_eq!(default_screen(Some(200)), 0);
-    }
-
-    #[test]
-    fn recalibrating_keeps_high_power_but_not_a_projectors_low_power() {
-        assert_eq!(default_power(true, false), MarkerPower::High);
-        assert_eq!(default_power(false, false), MarkerPower::Low);
-        assert_eq!(default_power(false, true), MarkerPower::High);
-    }
-
-    #[test]
-    fn saved_screens_follow_the_files_on_disk() {
-        let dir = std::env::temp_dir().join(format!("odyssey-screens-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(screen_file_name(1)), "{}").unwrap();
-        std::fs::write(dir.join(screen_file_name(4)), "{}").unwrap();
-        std::fs::write(dir.join("screen_9.json"), "{}").unwrap();
-        assert_eq!(saved_screens(&dir), saved(&[1, 4]));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

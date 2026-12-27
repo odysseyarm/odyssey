@@ -126,7 +126,6 @@ impl Wizard {
         self.save_task = None;
         self.set_stage(Stage::Setup, cx);
         self.sync_selection(cx);
-        Self::refresh_saved_screens(cx);
     }
 
     /// Goes back to Setup to calibrate another screen.
@@ -199,7 +198,7 @@ impl Wizard {
 mod tests {
     use std::rc::Rc;
 
-    use gpui::{AppContext as _, Entity, TestAppContext, WindowHandle};
+    use gpui::{App, AppContext as _, Entity, TestAppContext, WindowHandle};
     use odyssey_common::MarkerPower;
     use odyssey_hub_common::config::UiState;
 
@@ -353,11 +352,11 @@ mod tests {
                 wizard.kind_choice = Some(DisplayKind::Projector);
                 wizard.power_choice = Some(MarkerPower::High);
             };
-            let blank = |wizard: &Wizard| {
+            let blank = |wizard: &Wizard, cx: &App| {
                 assert_eq!(wizard.screen_id(), 0);
                 assert!(wizard.entered().is_ok_and(|size| size.is_none()));
                 assert_eq!(wizard.kind(), DisplayKind::Flat);
-                assert_eq!(wizard.marker_power(), MarkerPower::Low);
+                assert_eq!(wizard.marker_power(cx), MarkerPower::Low);
             };
 
             // The command line gives its answers before it chooses the display.
@@ -379,11 +378,26 @@ mod tests {
 
             wizard.selected = Some(other);
             wizard.sync_selection(cx);
-            blank(wizard);
+            blank(wizard, cx);
 
             answer(wizard);
             wizard.calibrate_another(cx);
-            blank(wizard);
+            blank(wizard, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn setup_waits_for_the_saved_calibrations(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            wizard.setup_ready = false;
+            wizard.ui_state = Some(UiState::default());
+            let workspace = wizard.workspace.clone();
+            for loading in [true, false] {
+                workspace.update(cx, |workspace, _| workspace.calibration_loading = loading);
+                wizard.sync_calibrations(cx);
+                assert_eq!(wizard.setup_ready, !loading);
+            }
         });
     }
 

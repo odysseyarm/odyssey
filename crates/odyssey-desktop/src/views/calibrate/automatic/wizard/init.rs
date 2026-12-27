@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{App, AppContext as _, Context, Task, Window};
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::display::{DisplayLookup, LookupNote, LookupSource};
-use odyssey_autocalib::session::{Correction, SessionOptions, corrections};
+use odyssey_autocalib::session::SessionOptions;
 use odyssey_hub_common::config;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -19,9 +19,6 @@ use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{HandMeasure, HandMeasureEvent};
 use crate::views::calibrate::automatic::kind::Finding;
 use crate::views::calibrate::automatic::pattern_window::PatternSlot;
-use crate::views::calibrate::automatic::screens::{
-    SCREEN_COUNT, high_power_screens, read_saved_screens,
-};
 use crate::views::calibrate::automatic::settings::SizeField;
 use crate::views::calibrate::automatic::worker::{
     Backend, DEMO_DIAGONAL_IN, Event, Worker, demo_scene,
@@ -42,7 +39,8 @@ impl Wizard {
         let args = args.unwrap_or_default();
         let demo = args.demo;
 
-        let monitors = cx.global::<WorkspaceHandle>().0.read(cx).monitors.clone();
+        let workspace = cx.global::<WorkspaceHandle>().0.clone();
+        let monitors = workspace.read(cx).monitors.clone();
         let (camera_events, camera_receiver) = unbounded_channel::<Event>();
         let backend = if demo {
             Backend::Demo {
@@ -70,10 +68,9 @@ impl Wizard {
             .detach();
         // Auto-start waits for the hub to connect, which follows server start.
         let hub = cx.global::<HubHandle>().0.clone();
-        let workspace = cx.global::<WorkspaceHandle>().0.clone();
-        cx.observe(&workspace, |this, _, cx| this.sync_links(cx))
+        cx.observe(&workspace, |this, _, cx| this.sync_calibrations(cx))
             .detach();
-        let screen_groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace, cx));
+        let screen_groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace.clone(), cx));
         cx.observe(&screen_groups, |_, _, cx| cx.notify()).detach();
         cx.observe(&hub, |this, _, cx| {
             this.maybe_auto_start(cx);
@@ -88,6 +85,7 @@ impl Wizard {
 
         Self {
             demo,
+            workspace,
             monitors,
             stage: Stage::Setup,
             step: 0,
@@ -95,9 +93,6 @@ impl Wizard {
             selected,
             remembered_screen,
             screen_choice: args.screen_id,
-            saved: [false; SCREEN_COUNT],
-            high_power: [false; SCREEN_COUNT],
-            corrections: vec![Vec::new(); SCREEN_COUNT],
             ui_state: None,
             ui_state_writer: cx.global::<UiStateWriter>().clone(),
             cameras: CameraList::Searching,
@@ -178,22 +173,28 @@ impl Wizard {
                 }
             }
             let state = runtime::spawn(async { config::ui_state_async().await.into_value() });
-            let saved = runtime::spawn(read_saved_screens());
-            let high_power = runtime::spawn(high_power_screens());
-            let (Ok(state), Ok(saved)) = (state.await, saved.await) else {
+            let Ok(state) = state.await else {
                 return;
             };
-            let high_power = high_power.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 this.ui_state = Some(state);
-                this.high_power = high_power;
-                this.saved = saved;
-                this.setup_ready = true;
-                Self::refresh_corrections(cx);
-                cx.notify();
-                this.maybe_auto_start(cx);
+                this.finish_startup(cx);
             });
         })
+    }
+
+    /// Lets Setup go on once the settings and the saved calibrations are read, which its answers
+    /// default to.
+    fn finish_startup(&mut self, cx: &mut Context<Self>) {
+        if self.setup_ready
+            || self.ui_state.is_none()
+            || self.workspace.read(cx).calibration_loading
+        {
+            return;
+        }
+        self.setup_ready = true;
+        cx.notify();
+        self.maybe_auto_start(cx);
     }
 
     /// Reads the selected display's own size. The lookup reads files, so it
@@ -240,41 +241,24 @@ impl Wizard {
         self.finding_task = monitor.map(|monitor| Self::finding_task(monitor, self.demo, cx));
     }
 
-    /// Takes over the links the workspace has read again, which a save changes for every display.
-    fn sync_links(&mut self, cx: &mut Context<Self>) {
+    /// Follows the calibrations that the workspace has read again. A save changes the links of
+    /// every display.
+    pub(super) fn sync_calibrations(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
         if self.stage != Stage::Setup {
             return;
         }
-        let linked = self
+        self.remembered_screen = self
             .selected
             .as_ref()
             .and_then(|monitor| linked_screen(monitor, cx));
-        if linked != self.remembered_screen {
-            self.remembered_screen = linked;
-            cx.notify();
-        }
+        self.finish_startup(cx);
     }
 }
 
 fn linked_screen(monitor: &MonitorInfo, cx: &App) -> Option<u8> {
     let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
     workspace.calibrations.get(&monitor.id).copied()
-}
-
-/// The hub's automatic corrections for every screen that has a calibration file.
-pub(super) async fn read_corrections() -> Vec<Vec<Correction>> {
-    tokio::task::spawn_blocking(|| {
-        let dir = config::screens_dir().ok();
-        (0..SCREEN_COUNT)
-            .map(|id| {
-                dir.as_deref()
-                    .and_then(|dir| corrections(dir, id as u8).ok())
-                    .unwrap_or_default()
-            })
-            .collect()
-    })
-    .await
-    .unwrap_or_default()
 }
 
 async fn read_finding(monitor: MonitorInfo, demo: bool) -> Finding {

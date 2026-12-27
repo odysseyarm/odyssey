@@ -199,7 +199,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
         content.push(demo_notice(p));
     } else if let Some(undone) = review.undone {
         content.push(undone_notice(p, undone).into_any_element());
-    } else if state.replaces() {
+    } else if state.replaces(cx) {
         content.push(replaces_notice(p, state.screen_id()).into_any_element());
     }
     if let Some(error) = review.save_error.as_deref() {

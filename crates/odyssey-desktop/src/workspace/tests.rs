@@ -240,6 +240,33 @@ fn a_link_to_a_screen_that_is_no_longer_saved_does_not_give_way_to_an_older_one(
     assert_eq!(screens(&links, &[unnamed(1)]), [None]);
 }
 
+#[test]
+fn a_damaged_calibration_can_only_be_replaced() {
+    let calibration = |marker_power| ScreenCalibration {
+        marker_power,
+        surface: None,
+        rotation: nalgebra::UnitQuaternion::identity(),
+        homography: nalgebra::Matrix3::identity(),
+        object_points: std::array::from_fn(|_| nalgebra::Point3::origin()),
+    };
+    let saved = SavedCalibrations::new(
+        Vec::new(),
+        &config::ScreenCalibrationsResult {
+            calibrations: [
+                (0, calibration(MarkerPower::Low)),
+                (1, calibration(MarkerPower::High)),
+            ]
+            .into_iter()
+            .collect(),
+            corrupted_screens: vec![(4, "screen_4.json".into(), "damaged".into())],
+        },
+    );
+    assert_eq!(saved.ids, [0, 1]);
+    assert_eq!(saved.existing, [true, true, false, false, true, false]);
+    assert_eq!(saved.high_power, [1].into());
+    assert!(saved.error.is_some());
+}
+
 /// The hub saves automatic corrections by itself, and the history has to show them.
 #[cfg(feature = "ui-automation")]
 #[gpui::test]

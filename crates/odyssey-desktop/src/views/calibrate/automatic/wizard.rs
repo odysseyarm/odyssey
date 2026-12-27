@@ -36,7 +36,7 @@ use std::time::Duration;
 use gpui::{Entity, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
-use odyssey_autocalib::session::{Correction, Step};
+use odyssey_autocalib::session::Step;
 use odyssey_hub_common::config::UiState;
 pub(crate) use stage::Stage;
 
@@ -44,12 +44,12 @@ use super::hand_measure::HandMeasure;
 use super::kind::{DisplayKind, Finding};
 use super::pattern_window::PatternSlot;
 use super::reference::Reference;
-use super::screens::SCREEN_COUNT;
 use super::settings::SizeField;
 use super::worker::{Failure, Finished, MarkerFrame, Outcome, PreviewFrame, SavedAttempt, Worker};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
+use crate::workspace::Workspace;
 
 /// How long the screen must read "ready" before Next lights up, so a hint that
 /// flickers at the edge of acceptable never enables a measurement.
@@ -117,6 +117,8 @@ pub(crate) enum AttemptFile {
 
 pub(crate) struct Wizard {
     pub demo: bool,
+    /// Knows the saved calibrations.
+    pub workspace: Entity<Workspace>,
     pub monitors: Entity<MonitorSelection>,
     pub stage: Stage,
     /// Stepper position. Stays put while a problem is shown.
@@ -128,11 +130,6 @@ pub(crate) struct Wizard {
     remembered_screen: Option<u8>,
 
     pub screen_choice: Option<u8>,
-    pub saved: [bool; SCREEN_COUNT],
-    /// Which saved screens have high-power markers.
-    pub high_power: [bool; SCREEN_COUNT],
-    /// Automatic corrections the hub saved per screen id, newest first.
-    pub corrections: Vec<Vec<Correction>>,
     /// What the settings file held when it was last read or saved. `None` until it is read.
     ui_state: Option<UiState>,
     ui_state_writer: UiStateWriter,

@@ -2,8 +2,8 @@
 
 use chrono::Local;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 
 use super::camera_picker::camera_picker;
@@ -85,10 +85,11 @@ impl SetupStep {
 }
 
 /// What saving over the chosen screen means, when it already has a calibration.
-fn replace_note(state: &Wizard) -> Option<String> {
-    let id = usize::from(state.screen_id());
-    let label = screen_label(state.screen_id());
-    let note = if let Some(newest) = state.corrections[id].first() {
+fn replace_note(state: &Wizard, cx: &App) -> Option<String> {
+    let id = state.screen_id();
+    let label = screen_label(id);
+    let history = state.workspace.read(cx).corrections.get(&id);
+    let note = if let Some(newest) = history.and_then(|history| history.first()) {
         let how = if newest.moved.is_empty() {
             "recalibrated"
         } else {
@@ -101,7 +102,9 @@ fn replace_note(state: &Wizard) -> Option<String> {
     } else {
         format!("{label} already has a calibration.")
     };
-    state.saved[id].then(|| format!("{note} {SAVING_REPLACES}"))
+    state
+        .replaces(cx)
+        .then(|| format!("{note} {SAVING_REPLACES}"))
 }
 
 impl Render for SetupStep {
@@ -128,7 +131,7 @@ impl Render for SetupStep {
         );
         content.push(
             Self::section(p, "2. How are the markers powered?", true)
-                .child(marker_power_choice(p, state.marker_power(), {
+                .child(marker_power_choice(p, state.marker_power(cx), {
                     let wizard = wizard.clone();
                     move |power, cx| wizard.update(cx, |w, cx| w.set_marker_power(power, cx))
                 }))
@@ -141,8 +144,8 @@ impl Render for SetupStep {
                 .child(screen_number_picker(
                     p,
                     state.screen_id(),
-                    state.saved,
-                    replace_note(state).map(Into::into),
+                    state.workspace.read(cx).existing_screens,
+                    replace_note(state, cx).map(Into::into),
                     {
                         let wizard = wizard.clone();
                         move |id, cx| {

@@ -53,10 +53,7 @@ use crate::views::calibrate::automatic::pattern_window::{
     BrightnessView, PatternEvent, PatternLoss, PatternMode, PatternSlot,
 };
 use crate::views::calibrate::automatic::reference::{self, Method, Unit};
-use crate::views::calibrate::automatic::screens::{
-    SCREEN_COUNT, default_power, high_power_screens, read_saved_screens, replaces_note,
-    screen_label,
-};
+use crate::views::calibrate::automatic::screens::{replaces_note, screen_label};
 use crate::views::calibrate::automatic::settings::MANUAL_DIAGONAL_RANGE_IN;
 use crate::views::calibrate::screen_number_picker::screen_number_picker;
 use crate::views::device_label_in;
@@ -146,9 +143,6 @@ pub(crate) struct ManualView {
     /// The prefilled field text and the exact size in meters it was rounded from.
     size_exact: Option<(String, [f64; 2])>,
     screen_id: u8,
-    /// Which screens already have a calibration, and which of those have high-power markers.
-    saved: [bool; SCREEN_COUNT],
-    high_power: [bool; SCREEN_COUNT],
     /// The player's answer to how the markers are wired; until then the screen keeps its own.
     power_choice: Option<MarkerPower>,
     session: Option<Session>,
@@ -235,8 +229,6 @@ impl ManualView {
             size_read: None,
             size_exact: None,
             screen_id: 0,
-            saved: [false; SCREEN_COUNT],
-            high_power: [false; SCREEN_COUNT],
             power_choice: None,
             session: None,
             sight: SightChoice::assumed(),
@@ -259,7 +251,6 @@ impl ManualView {
             live: None,
         };
         view.follow_display(window, cx);
-        Self::read_saved(cx);
         view
     }
 
@@ -280,27 +271,13 @@ impl ManualView {
         cx.notify();
     }
 
-    fn read_saved(cx: &mut Context<Self>) {
-        let read =
-            runtime::spawn(async { (read_saved_screens().await, high_power_screens().await) });
-        cx.spawn(async move |this, cx| {
-            let Ok((saved, high_power)) = read.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.saved = saved;
-                this.high_power = high_power;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// Saved with the screen.
-    fn marker_power(&self) -> MarkerPower {
-        let was_high = self.high_power[usize::from(self.screen_id)];
-        self.power_choice
-            .unwrap_or_else(|| default_power(was_high, false))
+    fn marker_power(&self, cx: &App) -> MarkerPower {
+        self.power_choice.unwrap_or_else(|| {
+            self.workspace
+                .read(cx)
+                .suggested_power(self.screen_id, false)
+        })
     }
 
     /// Fills the Measure it fields from the tracker's saved sight offset, once per tracker.
@@ -840,7 +817,7 @@ impl ManualView {
         // With other markers, the screen starts over like a new one. A new one shares its exposure
         // with the screens that have the same markers.
         let same_markers = |group: &&ScreenGroup| {
-            power_of(group) == self.marker_power() && !group.screen_ids.is_empty()
+            power_of(group) == self.marker_power(cx) && !group.screen_ids.is_empty()
         };
         let place = groups
             .group_with(self.screen_id)
@@ -928,7 +905,7 @@ impl ManualView {
         let screen_id = self.screen_id;
         let writer = cx.global::<UiStateWriter>().clone();
         let mut fit = fit.clone();
-        fit.screen.marker_power = self.marker_power();
+        fit.screen.marker_power = self.marker_power(cx);
         let shared = self.new_shared_exposure(cx).and_then(|shared| {
             (shared.place.is_none() || self.use_for_group).then_some((
                 shared.place.map(|(id, _)| id),
@@ -1172,8 +1149,9 @@ impl ManualView {
     }
 
     fn display_card(&self, p: &Palette, cx: &Context<Self>) -> Div {
+        let existing = self.workspace.read(cx).existing_screens;
         let note =
-            self.saved[usize::from(self.screen_id)].then(|| replaces_note(self.screen_id).into());
+            existing[usize::from(self.screen_id)].then(|| replaces_note(self.screen_id).into());
         let view = cx.entity();
         card(p)
             .gap_4()
@@ -1181,7 +1159,7 @@ impl ManualView {
             .child(screen_number_picker(
                 p,
                 self.screen_id,
-                self.saved,
+                existing,
                 note,
                 move |id, cx| {
                     view.update(cx, |this, cx| {
@@ -1198,7 +1176,7 @@ impl ManualView {
         card(p)
             .gap_4()
             .child(card_title(p, "2. Markers"))
-            .child(marker_power_choice(p, self.marker_power(), move |power, cx| {
+            .child(marker_power_choice(p, self.marker_power(cx), move |power, cx| {
                 view.update(cx, |this, cx| {
                     this.power_choice = Some(power);
                     cx.notify();

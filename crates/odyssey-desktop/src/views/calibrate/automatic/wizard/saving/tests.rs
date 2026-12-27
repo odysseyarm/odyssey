@@ -59,7 +59,6 @@ async fn save_scenarios() {
             .homography,
         calibration(2.0).homography
     );
-    assert!(written.screens[0], "the saved screen is reported as taken");
     assert!(written.path.contains(&dir.display().to_string()));
     let state = config::ui_state_async().await.into_value();
     assert_eq!(written.ui_state.as_ref(), Some(&state));
@@ -88,7 +87,7 @@ async fn save_scenarios() {
         "only a saved calibration adds to the history"
     );
     assert_eq!(kept[0].previous, original);
-    let (state, _) = undo_save(written.replaced.expect("the original was kept"), writer)
+    let state = undo_save(written.replaced.expect("the original was kept"), writer)
         .await
         .expect("the original comes back");
     assert_eq!(
