@@ -100,13 +100,12 @@ pub fn run(simulate: bool, legacy_sim: bool) -> Result<()> {
 struct Modes {
     tracking: bool,
     testing: bool,
-    recording: bool,
 }
 
 impl Modes {
-    /// The stream task feeds every live view.
-    const fn needs_stream(&self) -> bool {
-        self.tracking || self.testing || self.recording
+    /// The stream task feeds every live view and the recording.
+    const fn needs_stream(&self, recording: bool) -> bool {
+        self.tracking || self.testing || recording
     }
 }
 
@@ -286,28 +285,32 @@ impl VisionTool {
             );
             self.tasks.stream.stop();
             if device.is_none() {
-                self.modes = Modes::default();
-                self.runner.lock().record_packets = false;
+                self.stop_modes();
             }
             self.runner.lock().device = device;
         }
     }
 
-    /// Starts and stops the device-stream tasks to match [`Modes`].
+    fn recording(&self) -> bool {
+        self.runner.lock().record_packets
+    }
+
+    /// Switches off everything that needs the tracker.
+    fn stop_modes(&mut self) {
+        self.modes = Modes::default();
+        self.runner.lock().record_packets = false;
+    }
+
+    /// Starts and stops the device-stream tasks to match [`Modes`] and the recording.
     fn sync_tasks(&mut self) {
-        let connected = self.connected();
+        let wanted = self.modes.needs_stream(self.recording()) && self.connected();
         let runner = &self.runner;
         let runtime = &self.runtime;
-        if let Err(error) = self
-            .tasks
-            .stream
-            .sync(self.modes.needs_stream() && connected, || {
-                runtime.spawn(mot_runner::run(Arc::clone(runner)))
-            })
-        {
+        if let Err(error) = self.tasks.stream.sync(wanted, || {
+            runtime.spawn(mot_runner::run(Arc::clone(runner)))
+        }) {
             self.notice = Some(format!("Tracking stopped: {error:#?}"));
-            self.modes = Modes::default();
-            self.runner.lock().record_packets = false;
+            self.stop_modes();
         }
         if let Some(result) = take_finished(&mut self.tasks.save, Waker::noop())
             && let Err(error) = result
@@ -361,14 +364,13 @@ impl VisionTool {
     }
 
     fn toggle_recording(&mut self) {
-        if self.modes.recording {
-            self.modes.recording = false;
-            self.runner.lock().record_packets = false;
-            return;
-        }
         let device_revision = self.config.device_revision();
         let config_revision = self.config.config_revision();
         let mut runner = self.runner.lock();
+        if runner.record_packets {
+            runner.record_packets = false;
+            return;
+        }
         if self.packets.lock().is_empty() {
             self.recorded_settings = Some(RecordedSettings {
                 config: runner.general_config.clone(),
@@ -385,7 +387,6 @@ impl VisionTool {
             );
             return;
         }
-        self.modes.recording = true;
         runner.record_packets = true;
     }
 
@@ -463,7 +464,8 @@ impl VisionTool {
         });
 
         ui.horizontal_wrapped(|ui| {
-            let label = if self.modes.recording {
+            let recording = self.recording();
+            let label = if recording {
                 "Stop Recording"
             } else {
                 "Start Recording"
@@ -471,7 +473,7 @@ impl VisionTool {
             if ui
                 .add_enabled(
                     connected && !self.config.busy(),
-                    egui::Button::selectable(self.modes.recording, label),
+                    egui::Button::selectable(recording, label),
                 )
                 .clicked()
             {
@@ -657,7 +659,7 @@ impl eframe::App for VisionTool {
                 let device = self.config.device();
                 let two_cameras = self.config.two_cameras();
                 let synthetic = self.config.is_synthetic();
-                let busy = self.config.busy() || self.modes.recording;
+                let busy = self.config.busy() || self.recording();
                 let action = egui::ScrollArea::vertical()
                     .show(ui, |ui| {
                         self.imaging
@@ -789,6 +791,34 @@ mod tests {
         })
         .unwrap();
         ready.await.unwrap();
+    }
+
+    #[cfg(feature = "sim")]
+    #[test]
+    fn a_tracker_that_is_gone_ends_its_recording() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let simulator = runtime.block_on(async { odyssey_sim::Simulator::new() });
+        let mut tool = VisionTool::new(
+            &egui::Context::default(),
+            runtime.handle().clone(),
+            Some(Arc::new(simulator)),
+        );
+        // The first call takes over that nothing is connected yet.
+        tool.sync_config();
+        tool.modes.tracking = true;
+        tool.toggle_recording();
+        assert!(tool.recording());
+
+        tool.seen_device_revision = u64::MAX;
+        tool.sync_config();
+        assert!(!tool.recording());
+        assert!(!tool.modes.needs_stream(tool.recording()));
+
+        // The button starts a new one instead of stopping the old one.
+        tool.toggle_recording();
+        assert!(tool.recording());
+        tool.toggle_recording();
+        assert!(!tool.recording());
     }
 
     #[tokio::test]
