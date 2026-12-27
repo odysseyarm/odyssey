@@ -2,22 +2,11 @@
 //! tracker, simulator and Blender tools already share.
 
 use nalgebra::{Matrix3, Point3, Quaternion, SMatrix, SVector, UnitQuaternion, Vector3};
-use odyssey_common::{ScreenCalibration, ScreenCorners, ScreenSurface};
+use odyssey_common::{EDGE_MARKERS, ScreenCalibration, ScreenCorners, ScreenSurface};
 use odyssey_sim::dataset::{SceneDescription, SceneScreen};
 use serde::{Deserialize, Serialize};
 
 use crate::StageError;
-
-/// Canonical marker layout as display fractions, in `object_points` order. Shared
-/// with `odyssey_sim::synthetic_screen_calibration`.
-pub const MARKER_UV: [[f64; 2]; 6] = [
-    [0.2, 1.0],
-    [0.2, 0.0],
-    [0.8, 0.0],
-    [0.5, 0.0],
-    [0.5, 1.0],
-    [0.8, 1.0],
-];
 
 const GRID_COLUMNS: u32 = 41;
 const GRID_ROWS: u32 = 25;
@@ -252,7 +241,7 @@ impl Display {
                     0.0,
                     1.0,
                 ),
-                object_points: MARKER_UV
+                object_points: EDGE_MARKERS
                     .map(|[u, v]| Point3::new((u * w) as f32, (v * h) as f32, 0.0)),
             }
         } else {
@@ -384,7 +373,7 @@ impl Display {
         surface
             .validate()
             .map_err(|error| StageError::invalid(format!("display folds over itself: {error}")))?;
-        let object_points = MARKER_UV.map(|[u, v]| {
+        let object_points = EDGE_MARKERS.map(|[u, v]| {
             let point = surface
                 .point_at_uv(nalgebra::Point2::new(u, v))
                 .unwrap_or_else(Vector3::zeros);
@@ -396,7 +385,7 @@ impl Display {
             let point = object_points[index];
             [f64::from(point.x), f64::from(point.y)]
         });
-        let target = FIT_MARKERS.map(|index| MARKER_UV[index]);
+        let target = FIT_MARKERS.map(|index| EDGE_MARKERS[index]);
         let homography = fit_homography(&source, &target)
             .ok_or_else(|| StageError::invalid("display markers are degenerate"))?;
         Ok(ScreenCalibration {

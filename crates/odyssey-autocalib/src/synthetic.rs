@@ -20,5 +20,5 @@ mod scene;
 mod stream;
 mod view;
 
-pub use scene::{SIMULATED_MARKERS, SyntheticScene, Truth};
+pub use scene::{SyntheticScene, Truth};
 pub use stream::{SyntheticBackend, SyntheticStream};

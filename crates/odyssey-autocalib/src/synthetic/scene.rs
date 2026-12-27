@@ -1,24 +1,11 @@
 //! What the synthetic camera looks at, and the calibration that scene implies.
 
 use nalgebra::{Matrix3, Point2, Point3, Rotation3, UnitQuaternion, Vector2, Vector3};
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{EDGE_MARKERS, ScreenCalibration};
 
 use crate::camera::{CameraGeometry, Extrinsics, Intrinsics};
 use crate::pattern::Pattern;
 use crate::solve::METERS_PER_INCH;
-
-/// Simulated marker positions, as fractions of panel size from its top-left.
-///
-/// Three markers sit along each horizontal edge, ordered for the tracker (see
-/// `crate::placement`).
-pub const SIMULATED_MARKERS: [[f64; 2]; 6] = [
-    [0.2, 1.0],
-    [0.2, 0.0],
-    [0.8, 0.0],
-    [0.5, 0.0],
-    [0.5, 1.0],
-    [0.8, 1.0],
-];
 
 /// Everything that defines the synthetic scene. Fields are public: build one
 /// from [`Default`] and change what a scenario needs.
@@ -238,7 +225,7 @@ impl SyntheticScene {
             size_m: [iw, ih],
             panel_m: self.screen_size_m,
             // The markers sit on the panel. The frame starts at the image's corner.
-            markers_m: SIMULATED_MARKERS
+            markers_m: EDGE_MARKERS
                 .map(|[u, v]| Point3::new(u * w - origin.x, v * h - origin.y, 0.0)),
         }
     }

@@ -15,6 +15,21 @@ pub const MAX_SCREEN_ID: u8 = 5;
 /// Number of markers in the pattern shown on a screen.
 pub const MARKER_PATTERN_LEN: usize = 6;
 
+/// The usual marker places, three along the top edge of the picture and three along the bottom
+/// one, as fractions of its width and height from the top left.
+///
+/// They are in the order that the tracker needs in [`ScreenCalibration::object_points`].
+///
+/// Since: Unreleased.
+pub const EDGE_MARKERS: [[f64; 2]; MARKER_PATTERN_LEN] = [
+    [0.2, 1.0],
+    [0.2, 0.0],
+    [0.8, 0.0],
+    [0.5, 0.0],
+    [0.5, 1.0],
+    [0.8, 1.0],
+];
+
 /// The name of the file that holds the calibration of screen `id`.
 ///
 /// Since: Unreleased.
