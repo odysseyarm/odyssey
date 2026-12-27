@@ -14,8 +14,8 @@ use crate::dungeon::{
 use crate::game::{Action, Screen};
 use crate::hub::SCREENS;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
-use crate::players::{Hub, Mouse, ReadInput, Shooter, Shot, Target, Tracker, aims};
-use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
+use crate::players::{Hub, Mouse, ReadInput, Shooter, Shot, Target, Tracker, Zero, aims};
+use crate::range::{Command, Hits, Place, Range, Targets};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
 use crate::shotgun::{self, CLAYS, Clays, Load, Roster, STAGES};
@@ -580,7 +580,6 @@ fn rebuild(
     fonts: Res<Fonts>,
     supported: Res<Supported>,
     range: Res<Range>,
-    zeroing: Res<Zeroing>,
     window: Single<&Window>,
     roots: Query<Entity, With<Root>>,
     mut built: Local<Option<Layout>>,
@@ -598,7 +597,7 @@ fn rebuild(
     let layout = Layout {
         plates: steady.map_or_else(Vec::new, Round::plates),
         range: range.clone(),
-        zeroing: !zeroing.0.is_empty(),
+        zeroing: hub.trackers.iter().any(Tracker::counting),
         standing: hub.standing().is_some(),
         boss: played.run.as_ref().is_some_and(|run| run.room == ROOMS),
         winners: steady.map_or_else(Vec::new, Round::winners),
@@ -1765,13 +1764,7 @@ fn count(number: u32, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 
-fn refresh(
-    hub: Res<Hub>,
-    played: Played,
-    zeroing: Res<Zeroing>,
-    hits: Res<Hits>,
-    mut texts: Query<(&Live, &mut Text)>,
-) {
+fn refresh(hub: Res<Hub>, played: Played, hits: Res<Hits>, mut texts: Query<(&Live, &mut Text)>) {
     let game = played.current();
     let (round, run) = (played.round.as_deref(), played.run.as_deref());
     for (live, mut text) in &mut texts {
@@ -1819,19 +1812,19 @@ fn refresh(
                 .trackers
                 .iter()
                 .find(|tracker| Shooter::Tracker(tracker.uuid) == shooter)
-                .map(
-                    |tracker| match (zeroing.0.get(&tracker.uuid), tracker.zeroed) {
-                        (Some(left), _) => {
-                            format!("Aim at the center. Zeroing in {:.0}", left.ceil())
-                        }
-                        (None, Some((true, since))) if since < 5.0 => "Zero updated".into(),
-                        (None, Some((false, since))) if since < 5.0 => {
-                            "Zero failed. Aim at the screen and try again.".into()
-                        }
-                        _ if hub.aim(tracker).is_some() => "Tracking".into(),
-                        _ => "Not aimed at the screen".into(),
-                    },
-                ),
+                .map(|tracker| match tracker.zero {
+                    Some(Zero::Counting(left)) => {
+                        format!("Aim at the center. Zeroing in {:.0}", left.ceil())
+                    }
+                    Some(Zero::Ended { worked, since }) if since < 5.0 => if worked {
+                        "Zero updated"
+                    } else {
+                        "Zero failed. Aim at the screen and try again."
+                    }
+                    .into(),
+                    _ if hub.aim(tracker).is_some() => "Tracking".into(),
+                    _ => "Not aimed at the screen".into(),
+                }),
             Live::Hits(shooter) => Some(hits.text(shooter)),
             Live::Stage => match game {
                 Some(Game::Paper(round)) => {
@@ -2062,7 +2055,6 @@ mod tests {
             .init_resource::<Hub>()
             .init_resource::<Mouse>()
             .init_resource::<Range>()
-            .init_resource::<Zeroing>()
             .init_resource::<Hits>()
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<Shot>();

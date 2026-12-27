@@ -370,7 +370,6 @@ mod tests {
             .init_resource::<Kit>()
             .init_resource::<Frame>()
             .init_resource::<range::Range>()
-            .init_resource::<range::Zeroing>()
             .init_resource::<range::Hits>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()

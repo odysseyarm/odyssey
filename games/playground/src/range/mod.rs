@@ -22,8 +22,8 @@ pub(crate) use world::{FLOOR, Grounds, LAYER, Lit, Look, build as build_grounds,
 
 use crate::flashlight::{self, Flashlights};
 use crate::game::{Action, Screen};
-use crate::hub::{Link, Request, Uuid};
-use crate::players::{Hub, Mouse, Shooter, Shot, Tracker, playing_aims};
+use crate::hub::{Link, Request};
+use crate::players::{Hub, Mouse, Shooter, Shot, Tracker, Zero, playing_aims};
 use crate::scene::{self, Kit};
 use crate::settings::{Setting, Settings};
 use crate::sound::Sound;
@@ -80,10 +80,6 @@ impl Hits {
     }
 }
 
-/// The trackers that are about to be zeroed, and the seconds each has left to aim.
-#[derive(Resource, Default)]
-pub(crate) struct Zeroing(pub(crate) HashMap<Uuid, f32>);
-
 #[derive(Component)]
 struct Hole;
 
@@ -93,7 +89,6 @@ impl Plugin for RangePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Range>()
             .init_resource::<Hits>()
-            .init_resource::<Zeroing>()
             .insert_resource(SteelRange::new(1, 0))
             .add_systems(OnEnter(Screen::Range), enter)
             .add_systems(OnExit(Screen::Range), leave)
@@ -123,10 +118,10 @@ fn enter(
     scene::enter_room(&mut commands.entity(*camera), &mut frame, LAYER);
 }
 
-fn leave(mut commands: Commands, mut zeroing: ResMut<Zeroing>) {
+fn leave(mut commands: Commands, mut hub: ResMut<Hub>) {
     commands.remove_resource::<Shown>();
     commands.remove_resource::<Look>();
-    zeroing.0.clear();
+    hub.trackers.iter_mut().for_each(Tracker::stop_counting);
 }
 
 /// Every control has a key too.
@@ -186,7 +181,6 @@ fn control(
     mut range: ResMut<Range>,
     mut settings: ResMut<Settings>,
     mut hits: ResMut<Hits>,
-    mut zeroing: ResMut<Zeroing>,
     mut hub: ResMut<Hub>,
     link: Option<Res<Link>>,
     holes: Query<Entity, With<Hole>>,
@@ -221,11 +215,14 @@ fn control(
                 Settings::step(&mut settings, Setting::Crosshairs, !shown);
             }
             Command::Zero(uuid) => {
-                hub.zeroed(uuid, None);
-                zeroing.0.insert(uuid, ZERO_DELAY);
+                if let Some(tracker) = hub.tracker(uuid) {
+                    tracker.zero = Some(Zero::Counting(ZERO_DELAY));
+                }
             }
             Command::ResetZero(uuid) => {
-                zeroing.0.remove(&uuid);
+                if let Some(tracker) = hub.tracker(uuid) {
+                    tracker.stop_counting();
+                }
                 if let Some(link) = &link {
                     link.request(Request::ResetZero(uuid));
                 }
@@ -301,28 +298,29 @@ fn relight(
     commands.insert_resource(wanted);
 }
 
-fn zero(
-    time: Res<Time>,
-    mut hub: ResMut<Hub>,
-    link: Option<Res<Link>>,
-    mut zeroing: ResMut<Zeroing>,
-) {
-    zeroing.0.retain(|uuid, left| {
+fn zero(time: Res<Time>, mut hub: ResMut<Hub>, link: Option<Res<Link>>) {
+    let center = hub.pane.center();
+    for tracker in &mut hub.trackers {
+        let Some(Zero::Counting(left)) = &mut tracker.zero else {
+            continue;
+        };
         *left -= time.delta_secs();
         if *left > 0.0 {
-            return true;
+            continue;
         }
         // The hub solves the zero from this report, because by the time the request arrives the
         // tracker may be aimed at another screen.
-        let tracker = hub.trackers.iter().find(|tracker| tracker.uuid == *uuid);
-        let aimed = tracker.and_then(Tracker::aimed);
-        if let Some(((link, aimed), center)) = link.as_ref().zip(aimed).zip(hub.pane.center()) {
-            link.request(Request::Zero(*uuid, aimed, center));
+        let aimed = link.as_ref().zip(tracker.aimed()).zip(center);
+        tracker.zero = if let Some(((link, aimed), center)) = aimed {
+            link.request(Request::Zero(tracker.uuid, aimed, center));
+            None
         } else {
-            hub.zeroed(*uuid, Some(false));
-        }
-        false
-    });
+            Some(Zero::Ended {
+                worked: false,
+                since: 0.0,
+            })
+        };
+    }
 }
 
 /// Keeps the paper at the chosen distance from the eye.
@@ -568,6 +566,8 @@ fn shine(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::camera::visibility::VisibilityPlugin;
     use bevy::ecs::system::RunSystemOnce as _;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
@@ -588,6 +588,29 @@ mod tests {
             hits.add(Shooter::Mouse, paper, at);
             assert_eq!(hits.text(Shooter::Mouse), text);
         }
+    }
+
+    #[test]
+    fn a_zero_without_an_aim_fails_after_its_countdown() {
+        let mut world = World::new();
+        let mut tracker = Tracker::new([1; 6]);
+        tracker.zero = Some(Zero::Counting(ZERO_DELAY));
+        world.init_resource::<Hub>();
+        world.resource_mut::<Hub>().trackers.push(tracker);
+        let mut after = |seconds| {
+            let mut time = Time::<()>::default();
+            time.advance_by(Duration::from_secs_f32(seconds));
+            world.insert_resource(time);
+            world.run_system_once(zero).unwrap();
+            world.resource::<Hub>().trackers[0].zero
+        };
+        assert_eq!(after(1.0), Some(Zero::Counting(2.0)));
+        let failed = Zero::Ended {
+            worked: false,
+            since: 0.0,
+        };
+        assert_eq!(after(2.0), Some(failed));
+        assert_eq!(after(1.0), Some(failed));
     }
 
     #[test]

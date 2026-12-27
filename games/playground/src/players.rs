@@ -189,6 +189,15 @@ impl Aim {
     }
 }
 
+/// The last zero that the player asked for on the range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Zero {
+    /// Seconds left to aim at the center.
+    Counting(f32),
+    /// How it ended, and the seconds since.
+    Ended { worked: bool, since: f32 },
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Tracker {
     pub(crate) uuid: Uuid,
@@ -198,8 +207,7 @@ pub(crate) struct Tracker {
     /// Tracking events per second, averaged.
     pub(crate) rate: f32,
     pub(crate) shots: u32,
-    /// The result of the last zero, and the seconds since.
-    pub(crate) zeroed: Option<(bool, f32)>,
+    pub(crate) zero: Option<Zero>,
 }
 
 impl Tracker {
@@ -211,7 +219,7 @@ impl Tracker {
             aim: Aim::default(),
             rate: 0.0,
             shots: 0,
-            zeroed: None,
+            zero: None,
         }
     }
 
@@ -223,6 +231,15 @@ impl Tracker {
     /// The latest report, while the tracker is aimed at this screen.
     pub(crate) fn aimed(&self) -> Option<TrackingEvent> {
         self.aim.now()
+    }
+
+    pub(crate) const fn counting(&self) -> bool {
+        matches!(self.zero, Some(Zero::Counting(_)))
+    }
+
+    /// Ends a countdown without a zero.
+    pub(crate) fn stop_counting(&mut self) {
+        self.zero = self.zero.filter(|_| !self.counting());
     }
 
     pub(crate) fn rotation(&self) -> Quat {
@@ -358,10 +375,14 @@ impl Hub {
         self.chosen.map(u32::from) == Some(tracking.screen_id)
     }
 
-    /// Notes how a zero ended, or forgets how the last one did.
-    pub(crate) fn zeroed(&mut self, uuid: Uuid, worked: Option<bool>) {
-        if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
-            tracker.zeroed = worked.map(|worked| (worked, 0.0));
+    pub(crate) fn tracker(&mut self, uuid: Uuid) -> Option<&mut Tracker> {
+        self.trackers.iter_mut().find(|t| t.uuid == uuid)
+    }
+
+    /// Notes how a zero ended. The answer to an earlier request does not end a new countdown.
+    fn zeroed(&mut self, uuid: Uuid, worked: bool) {
+        if let Some(tracker) = self.tracker(uuid).filter(|tracker| !tracker.counting()) {
+            tracker.zero = Some(Zero::Ended { worked, since: 0.0 });
         }
     }
 
@@ -369,7 +390,7 @@ impl Hub {
     fn track(&mut self, uuid: Uuid, tracking: TrackingEvent) {
         let on_screen = self.on_screen(&tracking);
         let chosen = self.chosen.is_some();
-        let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) else {
+        let Some(tracker) = self.tracker(uuid) else {
             return;
         };
         if on_screen {
@@ -397,7 +418,7 @@ impl Hub {
         }
         let aim = self.in_window(aimed)?;
         let mut ago = 0.0;
-        if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
+        if let Some(tracker) = self.tracker(uuid) {
             tracker.shots += 1;
             // Some reports carry no time.
             let latest = tracker.aim.latest.filter(|now| now.timestamp != 0);
@@ -681,7 +702,7 @@ fn read_hub(
     for tracker in &mut hub.trackers {
         tracker.aim.pass(seconds);
         tracker.rate -= tracker.rate * seconds.min(1.0);
-        if let Some((_, since)) = &mut tracker.zeroed {
+        if let Some(Zero::Ended { since, .. }) = &mut tracker.zero {
             *since += seconds;
         }
     }
@@ -717,9 +738,7 @@ fn read_hub(
                     tracker.gate = device.gate;
                 }
             }
-            HubUpdate::Zeroed(uuid, worked) => {
-                hub.zeroed(uuid, Some(worked));
-            }
+            HubUpdate::Zeroed(uuid, worked) => hub.zeroed(uuid, worked),
             HubUpdate::Tracking(uuid, tracking) => hub.track(uuid, tracking),
             HubUpdate::Shot(uuid, aimed) => {
                 let shot = hub.shot(uuid, &aimed);
@@ -973,6 +992,26 @@ mod tests {
                 assert_eq!(hub.counts(&shot, settings), counts, "{shooter:?}");
             }
         }
+    }
+
+    #[test]
+    fn only_its_own_answer_ends_a_zero() {
+        let mut hub = hub(vec![tracker(1)]);
+        let counting = Some(Zero::Counting(2.0));
+        hub.trackers[0].zero = counting;
+        hub.zeroed([1; 6], true);
+        assert_eq!(hub.trackers[0].zero, counting);
+
+        hub.trackers[0].stop_counting();
+        assert_eq!(hub.trackers[0].zero, None);
+        hub.zeroed([1; 6], true);
+        let ended = Some(Zero::Ended {
+            worked: true,
+            since: 0.0,
+        });
+        assert_eq!(hub.trackers[0].zero, ended);
+        hub.trackers[0].stop_counting();
+        assert_eq!(hub.trackers[0].zero, ended);
     }
 
     #[test]
