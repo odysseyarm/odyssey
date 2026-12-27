@@ -281,6 +281,8 @@ async fn gatt_events_task(
                 bond: Some(bond), ..
             } => {
                 board.learn_bond_address(&bond);
+                // A host that still has its key comes back with it instead of pairing again.
+                pairing_done(&bond.identity);
             }
             GattConnectionEvent::PairingComplete {
                 security_level: _,
@@ -306,14 +308,7 @@ async fn gatt_events_task(
                     }
                     info!("[peripheral] Bond queued for flash");
 
-                    if pairing_active {
-                        let mut addr = [0u8; 6];
-                        addr.copy_from_slice(bond.identity.addr.addr.raw());
-                        PAIRING_COMPLETE_SIGNAL.signal(Ok(addr));
-                        // Keep the successful connection. Only cancellation tears one down.
-                        PAIRING.store(false, Ordering::Relaxed);
-                        ADVERTISING_STALE.signal(());
-                    }
+                    pairing_done(&bond.identity);
                 }
             }
             GattConnectionEvent::DataLengthUpdated {
@@ -838,6 +833,17 @@ pub fn enter_pairing_mode() {
     DISCONNECT_REQUEST.signal(());
 }
 
+/// Leaves pairing mode because `host` is connected with a stored bond, and keeps its connection.
+fn pairing_done(host: &Identity) {
+    if !PAIRING.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let mut addr = [0u8; 6];
+    addr.copy_from_slice(host.addr.addr.raw());
+    PAIRING_COMPLETE_SIGNAL.signal(Ok(addr));
+    ADVERTISING_STALE.signal(());
+}
+
 /// Resolves once advertising with the pairing data has started after [`enter_pairing_mode`].
 pub async fn wait_for_pairing_advertising() {
     PAIRING_ADVERTISING.wait().await;
@@ -929,6 +935,26 @@ mod tests {
         fn started(&self) {}
         fn netcore_answered(&self, _: &str) {}
         fn connection_changed(&self) {}
+    }
+
+    #[test]
+    fn a_host_with_a_stored_bond_ends_pairing() {
+        let host = [1, 2, 3, 4, 5, 6];
+        let identity = Address::random(host).into();
+        let result = || embassy_futures::poll_once(core::pin::pin!(wait_for_pairing_complete()));
+
+        pairing_done(&identity);
+        assert!(result().is_pending(), "nobody started pairing");
+
+        enter_pairing_mode();
+        DISCONNECT_REQUEST.reset();
+        pairing_done(&identity);
+        assert!(!is_pairing_active());
+        assert!(
+            matches!(result(), core::task::Poll::Ready(done) if done.result.as_ref().is_ok_and(|device| device.addr == host))
+        );
+        cancel_pairing_mode();
+        assert!(!DISCONNECT_REQUEST.signaled(), "the connection has to stay");
     }
 
     #[test]

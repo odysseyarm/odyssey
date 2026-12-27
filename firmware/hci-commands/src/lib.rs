@@ -10,7 +10,9 @@
 
 #![cfg_attr(not(test), no_std)]
 
-use bt_hci::cmd::{AsyncCmd, Cmd, CmdReturnBuf, Error, Opcode, SyncCmd};
+#[doc(hidden)]
+pub use bt_hci::cmd::Cmd;
+use bt_hci::cmd::{AsyncCmd, CmdReturnBuf, Error, Opcode, SyncCmd};
 use bt_hci::controller::{ControllerCmdAsync, ControllerCmdSync};
 use bt_hci::event::{CommandComplete, CommandStatus, EventParams};
 use bt_hci::param::{Error as HciError, Status};
@@ -84,6 +86,30 @@ impl Reply {
             len: head.len() + len,
         }
     }
+}
+
+/// Runs the command with `opcode` if it is in the list, and returns its [`Reply`]. `@async` marks
+/// the commands that the controller only starts. The wrong mark does not compile.
+#[macro_export]
+macro_rules! answer {
+    (
+        $controller:expr, $opcode:expr, $parameters:expr,
+        [ $( $(@ $async:tt)? $command:ty ),* $(,)? ]
+    ) => {
+        match $opcode {
+            $(
+                <$command as $crate::Cmd>::OPCODE =>
+                    $crate::answer!(@run { $($async)? } $command, $controller, $parameters),
+            )*
+            unknown => $crate::Reply::unknown(unknown),
+        }
+    };
+    (@run {async} $command:ty, $controller:expr, $parameters:expr) => {
+        $crate::run_later::<$command, _>($controller, $parameters).await
+    };
+    (@run {} $command:ty, $controller:expr, $parameters:expr) => {
+        $crate::run::<$command, _>($controller, $parameters).await
+    };
 }
 
 /// Runs a command that is done when `controller` returns.
