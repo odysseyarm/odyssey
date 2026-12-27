@@ -122,6 +122,9 @@ unify across applications.
   boards only.
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
+- `tracker-link` is the Bluetooth side of both ATS Lite trackers: advertising, pairing and the
+  message channels. `atslite-common` gives it the stored bonds, so it also builds on a
+  computer.
 - `atslite-net-core` is the network-core firmware of both ATS Lite trackers. `lite1-net-core` and
   `legacy-atslite-net-core` only add their memory map and version.
 - `hci-commands` runs the Bluetooth commands of the application core on Nordic's controller and

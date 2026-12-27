@@ -547,7 +547,7 @@ async fn power_button_task(
 
 #[embassy_executor::task]
 async fn ble_task(controller: ble::host::BleController, seed: [u8; 32]) {
-    ble::peripheral::run(controller, seed, "ATS USB", b"ATS").await;
+    ble::run(controller, seed, "ATS USB", b"ATS").await;
 }
 
 #[embassy_executor::task]

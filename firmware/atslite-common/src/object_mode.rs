@@ -43,10 +43,10 @@ use odyssey_protocol::{
 };
 use pag7665qn::regs;
 use report_queue::ReportQueue;
+use tracker_link::packing::PACKING_TARGET;
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
 use crate::device_control::{self, Origin};
-use crate::packing::PACKING_TARGET;
 use crate::settings::PagSettings;
 
 mod image_state;
@@ -1015,7 +1015,7 @@ async fn write_usb(
     // the newer ones on USB, so they are dropped. The data queue holds only reports;
     // replies to BLE requests are on the control queue and still go out.
     l2cap.data_tx.clear();
-    let (used, unsent) = match crate::packing::pack_queued(first, queued, buf) {
+    let (used, unsent) = match tracker_link::packing::pack_queued(first, queued, buf) {
         Ok(packed) => packed,
         Err(error) => {
             defmt::error!(

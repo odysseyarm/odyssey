@@ -4,12 +4,9 @@ use cfg_noodle::minicbor::{self, CborLen, Decode, Encode};
 use defmt::Format;
 use odyssey_protocol::control::MAX_BONDS;
 use slot_table::Slot;
+pub use tracker_link::peripheral::BondsFull;
 
 pub type BleBondSettings = odyssey_protocol::control::BondEntry;
-
-/// No slot can take the bond.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Format)]
-pub struct BondsFull;
 
 /// Every bond slot. An entry with `is_bonded == false` is free.
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]

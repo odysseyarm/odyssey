@@ -6,17 +6,10 @@
 //! `0xFFF0`; a counter `N >= 1` means version `0.0.N`. A net core that answers neither is
 //! reported as unknown.
 
-// The bt-hci macros test their own `defmt` feature name, which this crate does not declare.
-#![expect(
-    unexpected_cfgs,
-    reason = "bt-hci macros test undeclared defmt feature cfgs in this crate"
-)]
-
 use core::cell::Cell;
 use core::fmt::Write as _;
 
 use backon::{EmbassySleeper, ExponentialBuilder, Retryable};
-use better_boot::NetcoreVersionRecord;
 use bt_hci::cmd;
 use bt_hci::cmd::SyncCmd;
 use bt_hci::controller::ControllerCmdSync;
@@ -49,11 +42,6 @@ cmd! {
 
 static NETCORE_VERSION: Mutex<CriticalSectionRawMutex, Cell<FirmwareVersion>> =
     Mutex::new(Cell::new(FirmwareVersion::Unknown));
-
-pub(crate) static VERSION_RECORD: embassy_sync::signal::Signal<
-    CriticalSectionRawMutex,
-    NetcoreVersionRecord,
-> = embassy_sync::signal::Signal::new();
 
 /// Version of the net-core firmware, unknown when not reported (or not queried yet).
 pub fn netcore_version() -> FirmwareVersion {
@@ -95,11 +83,11 @@ where
                     Err(QueryError::Unavailable(e))
                 }
                 Ok(Err(_)) => {
-                    defmt::warn!("[ble] net-core version query failed (attempt {})", attempt);
+                    warn!("[ble] net-core version query failed (attempt {})", attempt);
                     Err(QueryError::Transient)
                 }
                 Err(_) => {
-                    defmt::warn!(
+                    warn!(
                         "[ble] net-core version query timed out (attempt {})",
                         attempt
                     );
@@ -119,21 +107,20 @@ where
     .await
 }
 
-fn store(text: &str) {
+fn store(text: &str, answered: impl Fn(&str)) {
     let Ok(version) = text.parse() else {
-        defmt::warn!("[ble] unrecognized net-core version");
+        warn!("[ble] unrecognized net-core version");
         return;
     };
     NETCORE_VERSION.lock(|v| v.set(version));
-    if let Some(record) = NetcoreVersionRecord::new(text) {
-        defmt::info!("[ble] net-core version {}", text);
-        VERSION_RECORD.signal(record);
-    }
+    info!("[ble] net-core version {}", text);
+    answered(text);
 }
 
 /// Queries the net-core version once the host runner is being polled, and stores it for
-/// [`netcore_version`]. Gives up quietly, so BLE and USB never depend on the answer.
-pub async fn query<C, P>(stack: &Stack<'_, C, P>)
+/// [`netcore_version`]. Calls `answered` with a version that it recognizes. Gives up quietly, so
+/// BLE and USB never depend on the answer.
+pub(crate) async fn query<C, P>(stack: &Stack<'_, C, P>, answered: impl Fn(&str))
 where
     C: Controller + ControllerCmdSync<ReadNetCoreVersion> + ControllerCmdSync<ReadNetCoreRelease>,
     P: PacketPool,
@@ -146,12 +133,12 @@ where
                 .get(..usize::from(ret.len))
                 .and_then(|s| core::str::from_utf8(s).ok())
             {
-                Some(stamp) => store(stamp),
-                None => defmt::warn!("[ble] invalid net-core version reply"),
+                Some(stamp) => store(stamp, answered),
+                None => warn!("[ble] invalid net-core version reply"),
             }
         }
         Err(QueryError::Unavailable(e)) => {
-            defmt::info!("[ble] net-core version unavailable: {:?}", e);
+            info!("[ble] net-core version unavailable: {:?}", e);
             let Ok(ret) = send(stack, ReadNetCoreRelease::new()).await else {
                 return;
             };
@@ -159,7 +146,7 @@ where
             if release >= 1 {
                 let mut text = heapless::String::<FIRMWARE_VERSION_LEN>::new();
                 write!(text, "0.0.{release}").expect("a u16 patch fits the version buffer");
-                store(&text);
+                store(&text, answered);
             }
         }
         Err(QueryError::Transient) => {}
