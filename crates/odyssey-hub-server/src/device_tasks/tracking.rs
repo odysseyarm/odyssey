@@ -72,6 +72,12 @@ const MAX_MOTION_US: u32 = 15_000;
 /// Without motion for this long, the attitude is too uncertain to coast on.
 const MAX_COAST_US: u32 = 100_000;
 
+const STANDARD_GRAVITY: f32 = 9.806_65;
+
+/// How far from [`STANDARD_GRAVITY`] the accelerometer can be while it shows the tilt. More than
+/// this is a jolt or a swing.
+const STEADY_ACCEL: f32 = 0.05 * STANDARD_GRAVITY;
+
 /// What an aim subscriber sees of one marker report.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AimView {
@@ -172,6 +178,8 @@ pub(super) struct DeviceTracker {
     /// shorter than the ones between frames.
     motion_interval_us: u32,
     previous_gyro: Vector3<f32>,
+    /// The orientation's tilt is unknown until the accelerometer shows it.
+    tilt_lost: bool,
     /// The latest accelerometer sample, in m/s².
     accel: Vector3<f32>,
     madgwick: ahrs::Madgwick<f32>,
@@ -390,6 +398,7 @@ impl DeviceTracker {
             prev_imu_timestamp: None,
             motion_interval_us: 0,
             previous_gyro: Vector3::zeros(),
+            tilt_lost: true,
             accel: Vector3::zeros(),
             madgwick: ahrs::Madgwick::<f32>::new(MADGWICK_INITIAL_SAMPLE_PERIOD_S, MADGWICK_BETA),
             orientation: Rotation3::identity(),
@@ -638,6 +647,8 @@ impl DeviceTracker {
         } else {
             let filter = self.timeline.now().clone();
             self.timeline = Timeline::new(filter, start);
+            // Until it is steady, any reading is better than none.
+            self.level();
             Some(0)
         };
         let coasted = gap_us.is_some_and(|gap_us| gap_us == 0 || self.coast(start, gap_us));
@@ -651,7 +662,12 @@ impl DeviceTracker {
             self.waiting.clear();
             self.prev_imu_timestamp = Some(report.timestamp);
             self.previous_gyro = report.gyro;
+            self.tilt_lost = true;
             return true;
+        }
+        if self.tilt_lost && (self.accel.norm() - STANDARD_GRAVITY).abs() < STEADY_ACCEL {
+            self.level();
+            self.tilt_lost = false;
         }
         if report.duration_us != 0 {
             // Same axis ordering as the vision module (negated xzy).
@@ -675,9 +691,22 @@ impl DeviceTracker {
         if !self.coast_timeline(end) {
             return false;
         }
-        let seconds = gap_us as f32 * 1e-6;
-        self.madgwick.quat *= UnitQuaternion::from_scaled_axis(self.previous_gyro * seconds);
+        if gap_us > MAX_COAST_US {
+            self.tilt_lost = true;
+        } else {
+            let seconds = gap_us as f32 * 1e-6;
+            self.madgwick.quat *= UnitQuaternion::from_scaled_axis(self.previous_gyro * seconds);
+        }
         true
+    }
+
+    /// Takes the tilt from the accelerometer alone and keeps the heading. The Madgwick filter
+    /// would need seconds to turn there.
+    fn level(&mut self) {
+        let up = self.madgwick.quat.inverse_transform_vector(&Vector3::z());
+        if let Some(turn) = UnitQuaternion::rotation_between(&self.accel, &up) {
+            self.madgwick.quat *= turn;
+        }
     }
 
     fn coast_timeline(&mut self, end: u32) -> bool {
@@ -2272,6 +2301,44 @@ mod tests {
         })));
         let expected = 2.0 * (0.0005_f32).atan() + 0.08 + 2.0 * (0.015_f32).atan();
         assert!((tracker.madgwick.quat.angle() - expected).abs() < 2e-6);
+    }
+
+    #[test]
+    fn the_tilt_is_right_at_once_after_a_long_gap() {
+        let mut tracker = lite1_tracker();
+        let held = |timestamp, tilt: &Rotation3<f32>, gyro| {
+            Motion::from(ImuReport {
+                timestamp,
+                duration_us: 10_000,
+                accel: tilt.inverse_transform_vector(&Vector3::z()) * 9.81,
+                gyro,
+            })
+        };
+        let off = |tracker: &DeviceTracker, tilt: &Rotation3<f32>| {
+            gravity_in_sensor_frame(&tracker.orientation)
+                .angle(&gravity_in_sensor_frame(tilt))
+                .to_degrees()
+        };
+        let first = Rotation3::from_axis_angle(&Vector3::y_axis(), 0.7);
+        assert!(tracker.predict_report(&held(10_000, &first, Vector3::zeros())));
+        assert!(off(&tracker, &first) < 0.5, "a tracker needn't start level");
+
+        // It turns fast when the motion stops coming, and holds still long before it is back.
+        let turning = Vector3::y() * 200_f32.to_radians();
+        assert!(tracker.predict_report(&held(20_000, &first, turning)));
+        let later = Rotation3::from_axis_angle(&Vector3::y_axis(), 0.9);
+        assert!(tracker.predict_report(&held(530_000, &later, Vector3::zeros())));
+        assert!(off(&tracker, &later) < 0.5, "it holds still");
+
+        // A shot right after the next gap says nothing about the tilt.
+        let mut recoil = held(1_030_000, &later, Vector3::zeros());
+        recoil.mean.accel += Vector3::new(50.0, 0.0, 0.0);
+        assert!(tracker.predict_report(&recoil));
+        let after_recoil = off(&tracker, &later);
+        assert!(after_recoil < 1.0, "{after_recoil} degrees");
+        let lowered = Rotation3::from_axis_angle(&Vector3::y_axis(), 0.3);
+        assert!(tracker.predict_report(&held(1_040_000, &lowered, Vector3::zeros())));
+        assert!(off(&tracker, &lowered) < 0.5, "it is steady again");
     }
 
     #[test]
