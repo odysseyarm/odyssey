@@ -14,14 +14,14 @@ use embassy_time::{Duration, Instant, with_timeout};
 use odyssey_protocol::accessory::{
     self as wire, ACCESSORY_CAPACITY, Command, Completion, Error, Event, Profile, Reply, Request,
 };
-use odyssey_protocol::marker_control;
 use odyssey_protocol::v1::rpc::WireKey;
 use odyssey_protocol::v1::{
     DongleResponse, DongleToHost, Error as WireError, MarkerOtaExchange, MarkerOtaReply,
 };
+use odyssey_protocol::{marker_control, ota};
 use trouble_host::prelude::{
     Address, BdAddr, BleHostError, Characteristic, ConnectConfig, Connection, ConnectionEvent,
-    GattClient, RequestedConnParams, ScanConfig, ServiceHandle, Stack, Uuid,
+    GattClient, NotificationListener, RequestedConnParams, ScanConfig, ServiceHandle, Stack, Uuid,
 };
 
 use super::central::ACCESSORY_INTERVAL;
@@ -527,9 +527,171 @@ async fn secure_marker(
     Ok(())
 }
 
+type Client = GattClient<'static, crate::Controller, crate::Pool, 4>;
+
+/// What a session does once the accessory is set up.
+enum Accessory<'c> {
+    Marker(Marker<'c>),
+    /// Passes the shot notifications on.
+    Sensor(NotificationListener<'c, 512>),
+}
+
+/// A marker board that is ready for commands.
+struct Marker<'c> {
+    client: &'c Client,
+    service: ServiceHandle,
+    demand: Characteristic<u8>,
+    hello: marker_link::Negotiated,
+    /// The OTA characteristic, looked up on the first OTA command.
+    ota: Option<Characteristic<u8>>,
+    /// Notifications that confirm data writes, from the first of them on.
+    receipts: Option<NotificationListener<'c, 512>>,
+    /// Data writes that aren't confirmed yet.
+    outstanding: usize,
+}
+
+/// The answer to an OTA command, and why the link ends after it, if it does.
+type OtaAnswer = (Result<MarkerOtaReply, WireError>, Result<(), Error>);
+
+impl Marker<'_> {
+    /// Carries out a demand or a mode change. The link ends after any error other than
+    /// [`Error::Unsupported`].
+    async fn control(&self, command: &Command, received: Instant) -> Result<Reply, Error> {
+        if self.hello.update_only {
+            return Err(Error::Unsupported);
+        }
+        match command {
+            Command::MarkerDemand { active, .. } => {
+                if received.elapsed() > Duration::from_millis(marker_control::RENEW_MILLIS) {
+                    return Err(Error::Timeout);
+                }
+                with_timeout(
+                    Duration::from_secs(3),
+                    self.client
+                        .write_characteristic(&self.demand, &[u8::from(*active)]),
+                )
+                .await
+                .map_err(|_| Error::Timeout)?
+                .map_err(|_| Error::Gatt)?;
+            }
+            Command::MarkerMode { mode, .. } => {
+                let write = async {
+                    let characteristic: Characteristic<u8> = self
+                        .client
+                        .characteristic_by_uuid(
+                            &self.service,
+                            &Uuid::from(u128::from_be_bytes(marker_control::MODE_UUID)),
+                        )
+                        .await?;
+                    self.client
+                        .write_characteristic(&characteristic, &[*mode as u8])
+                        .await
+                };
+                with_timeout(Duration::from_secs(5), write)
+                    .await
+                    .map_err(|_| Error::Timeout)?
+                    .map_err(|_| Error::Gatt)?;
+            }
+            _ => return Err(Error::Unsupported),
+        }
+        Ok(Reply::Done())
+    }
+
+    /// Carries out one step of an update: a data write, a wait for the board to confirm one
+    /// (an empty `frame`), or any other OTA request with its status.
+    ///
+    /// # Errors
+    ///
+    /// The link has to end, and the host has no answer yet.
+    async fn ota(&mut self, frame: &[u8]) -> Result<OtaAnswer, Error> {
+        let characteristic = match &self.ota {
+            Some(characteristic) => characteristic,
+            None => match find_ota_characteristic(self.client, &self.service).await? {
+                Some(characteristic) => self.ota.insert(characteristic),
+                None => return Ok((Err(WireError::Unsupported), Ok(()))),
+            },
+        };
+        if frame.len() > usize::from(self.hello.ota_frame) {
+            return Ok((Err(WireError::InvalidArgument), Ok(())));
+        }
+        let data = matches!(ota::Request::decode(frame), Ok(ota::Request::Data { .. }));
+        let status = if data || frame.is_empty() {
+            if (data && self.outstanding == marker_control::OTA_WINDOW)
+                || (!data && self.outstanding == 0)
+            {
+                return Ok((Err(WireError::InvalidArgument), Ok(())));
+            }
+            let operation = async {
+                if self.receipts.is_none() {
+                    self.receipts = Some(
+                        self.client
+                            .subscribe(characteristic, false)
+                            .await
+                            .map_err(|_| Error::Gatt)?,
+                    );
+                }
+                if data {
+                    self.client
+                        .write_characteristic_without_response(characteristic, frame)
+                        .await
+                        .map_err(|_| Error::Gatt)?;
+                    self.outstanding += 1;
+                    Ok::<_, Error>(None)
+                } else {
+                    let receipt = self.receipts.as_mut().ok_or(Error::Gatt)?.next().await;
+                    self.outstanding -= 1;
+                    Ok(Some(receipt.as_ref().try_into().map_err(|_| Error::Gatt)?))
+                }
+            };
+            with_timeout(Duration::from_secs(5), operation)
+                .await
+                .map_err(|_| Error::Timeout)??
+        } else {
+            if self.outstanding != 0 {
+                // Disconnect rather than carry stale notifications into another upload.
+                return Err(Error::Gatt);
+            }
+            match request_status(self.client, characteristic, frame).await {
+                Ok(Some(status)) => Some(status),
+                Ok(None) => return Ok((Err(WireError::Failed), Ok(()))),
+                Err(error) => return Ok((Err(WireError::Failed), Err(error))),
+            }
+        };
+        let answer = MarkerOtaReply {
+            status,
+            max_frame: self.hello.ota_frame,
+            firmware_version: self.hello.firmware_version,
+        };
+        Ok((Ok(answer), Ok(())))
+    }
+}
+
+/// Writes `frame` and reads the board's status. Returns `Ok(None)` if the board refuses the frame,
+/// which leaves the link intact.
+async fn request_status(
+    client: &Client,
+    characteristic: &Characteristic<u8>,
+    frame: &[u8],
+) -> Result<Option<[u8; ota::STATUS_LEN]>, Error> {
+    let write = client.write_characteristic(characteristic, frame);
+    match with_timeout(Duration::from_secs(5), write).await {
+        Err(_) => return Err(Error::Timeout),
+        Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => return Ok(None),
+        Ok(Err(_)) => return Err(Error::Gatt),
+        Ok(Ok(())) => {}
+    }
+    let mut status = [0; ota::STATUS_LEN];
+    let read = client.read_characteristic(characteristic, &mut status);
+    match with_timeout(Duration::from_secs(5), read).await {
+        Err(_) => Err(Error::Timeout),
+        Ok(Ok(len)) if len == status.len() => Ok(Some(status)),
+        Ok(_) => Err(Error::Gatt),
+    }
+}
+
 /// Finds the marker board's OTA characteristic. `Ok(None)` means the board predates radio OTA.
 async fn find_ota_characteristic(
-    client: &GattClient<'_, crate::Controller, crate::Pool, 4>,
+    client: &Client,
     service: &ServiceHandle,
 ) -> Result<Option<Characteristic<u8>>, Error> {
     match client
@@ -559,8 +721,6 @@ async fn accessory_session(
     let conn = RefCell::new(None::<Connection<'static, crate::Pool>>);
     let connected = Cell::new(false);
     let pending = Cell::new(None::<Pending>);
-    // Looked up on the first OTA command. `Some(None)`: the board has no OTA characteristic.
-    let mut ota_characteristic: Option<Option<Characteristic<u8>>> = None;
     let run = async {
         let mut central = stack.central();
         let config = ConnectConfig {
@@ -597,16 +757,10 @@ async fn accessory_session(
                 .set_bondable(false)
                 .map_err(|_| Error::Security)?;
         }
-        let client = with_timeout(
-            Duration::from_secs(5),
-            GattClient::<_, _, 4>::new(stack, connection),
-        )
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::Gatt)?;
-        let mut marker_update_only = false;
-        let mut ota_frame = marker_control::MAX_OTA_WRITE as u16;
-        let mut marker_version = odyssey_protocol::FirmwareVersion::Unknown;
+        let client = with_timeout(Duration::from_secs(5), Client::new(stack, connection))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Gatt)?;
         let operations = async {
             let setup = async {
                 let services = client
@@ -628,18 +782,14 @@ async fn accessory_session(
             let (service, characteristic) = with_timeout(Duration::from_secs(5), setup)
                 .await
                 .map_err(|_| Error::Timeout)??;
-            let mut listener = if peer.profile == Profile::MarkerControlBoard {
-                marker_link::Negotiated {
-                    update_only: marker_update_only,
-                    ota_frame,
-                    firmware_version: marker_version,
-                } = with_timeout(
+            let mut accessory = if peer.profile == Profile::MarkerControlBoard {
+                let hello = with_timeout(
                     Duration::from_secs(5),
                     marker_link::negotiate(&client, &service),
                 )
                 .await
                 .map_err(|_| Error::Timeout)??;
-                if !marker_update_only {
+                if !hello.update_only {
                     with_timeout(
                         Duration::from_secs(5),
                         client.write_characteristic(&characteristic, &[0]),
@@ -648,9 +798,17 @@ async fn accessory_session(
                     .map_err(|_| Error::Timeout)?
                     .map_err(|_| Error::Security)?;
                 }
-                None
+                Accessory::Marker(Marker {
+                    client: &client,
+                    service,
+                    demand: characteristic,
+                    hello,
+                    ota: None,
+                    receipts: None,
+                    outstanding: 0,
+                })
             } else {
-                Some(
+                Accessory::Sensor(
                     with_timeout(
                         Duration::from_secs(5),
                         client.subscribe(&characteristic, false),
@@ -675,8 +833,9 @@ async fn accessory_session(
                 generation,
             )
             .await;
-            if let Some(listener) = listener.as_mut() {
-                loop {
+            let marker = match &mut accessory {
+                Accessory::Marker(marker) => marker,
+                Accessory::Sensor(listener) => loop {
                     let notification = listener.next().await;
                     let mut data = heapless::Vec::new();
                     if data.extend_from_slice(notification.as_ref()).is_err() {
@@ -693,193 +852,32 @@ async fn accessory_session(
                     {
                         return Err(Error::Busy);
                     }
-                }
-            }
-            let mut receipts = None;
-            let mut outstanding = 0;
+                },
+            };
             loop {
                 let queued = COMMANDS[slot].receive().await;
                 if queued.generation != generation {
                     continue;
                 }
                 pending.set(Some(queued.request.pending()));
-                let request = match queued.request {
-                    MarkerCommand::Control(request) => request,
+                let link = match queued.request {
+                    MarkerCommand::Control(request) => {
+                        let result = marker.control(&request.command, queued.received).await;
+                        complete(request.id, result, generation).await;
+                        match result {
+                            Ok(_) | Err(Error::Unsupported) => Ok(()),
+                            Err(error) => Err(error),
+                        }
+                    }
                     MarkerCommand::Ota(reply, request) => {
-                        if ota_characteristic.is_none() {
-                            ota_characteristic =
-                                Some(find_ota_characteristic(&client, &service).await?);
-                        }
-                        let Some(characteristic) =
-                            ota_characteristic.as_ref().and_then(Option::as_ref)
-                        else {
-                            reply.send(Err(WireError::Unsupported), generation).await;
-                            pending.set(None);
-                            continue;
-                        };
-                        if request.frame.len() > usize::from(ota_frame) {
-                            reply
-                                .send(Err(WireError::InvalidArgument), generation)
-                                .await;
-                            pending.set(None);
-                            continue;
-                        }
-                        let data = matches!(
-                            odyssey_protocol::ota::Request::decode(&request.frame),
-                            Ok(odyssey_protocol::ota::Request::Data { .. })
-                        );
-                        if request.frame.is_empty() || data {
-                            if (data && outstanding == marker_control::OTA_WINDOW)
-                                || (!data && outstanding == 0)
-                            {
-                                reply
-                                    .send(Err(WireError::InvalidArgument), generation)
-                                    .await;
-                                pending.set(None);
-                                continue;
-                            }
-                            let operation = async {
-                                if receipts.is_none() {
-                                    receipts = Some(
-                                        client
-                                            .subscribe(characteristic, false)
-                                            .await
-                                            .map_err(|_| Error::Gatt)?,
-                                    );
-                                }
-                                if data {
-                                    client
-                                        .write_characteristic_without_response(
-                                            characteristic,
-                                            &request.frame,
-                                        )
-                                        .await
-                                        .map_err(|_| Error::Gatt)?;
-                                    outstanding += 1;
-                                    Ok::<_, Error>(None)
-                                } else {
-                                    let receipt =
-                                        receipts.as_mut().ok_or(Error::Gatt)?.next().await;
-                                    outstanding -= 1;
-                                    Ok(Some(receipt.as_ref().try_into().map_err(|_| Error::Gatt)?))
-                                }
-                            };
-                            let status = with_timeout(Duration::from_secs(5), operation)
-                                .await
-                                .map_err(|_| Error::Timeout)??;
-                            reply
-                                .send(
-                                    Ok(MarkerOtaReply {
-                                        status,
-                                        max_frame: ota_frame,
-                                        firmware_version: marker_version.clone(),
-                                    }),
-                                    generation,
-                                )
-                                .await;
-                            pending.set(None);
-                            continue;
-                        }
-                        if outstanding != 0 {
-                            // Disconnect rather than carry stale notifications into another upload.
-                            return Err(Error::Gatt);
-                        }
-                        let write = with_timeout(
-                            Duration::from_secs(5),
-                            client.write_characteristic(characteristic, &request.frame),
-                        )
-                        .await;
-                        let result = match write {
-                            Err(_) => Err(Error::Timeout),
-                            // An ATT refusal rejects the frame, not the link.
-                            Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => {
-                                reply.send(Err(WireError::Failed), generation).await;
-                                pending.set(None);
-                                continue;
-                            }
-                            Ok(Err(_)) => Err(Error::Gatt),
-                            Ok(Ok(())) => {
-                                let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
-                                match with_timeout(
-                                    Duration::from_secs(5),
-                                    client.read_characteristic(characteristic, &mut status),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(len)) if len == status.len() => Ok(Some(status)),
-                                    Ok(_) => Err(Error::Gatt),
-                                    Err(_) => Err(Error::Timeout),
-                                }
-                            }
-                        };
-                        let answer = result.map(|status| MarkerOtaReply {
-                            status,
-                            max_frame: ota_frame,
-                            firmware_version: marker_version.clone(),
-                        });
-                        reply
-                            .send(answer.map_err(|_| WireError::Failed), generation)
-                            .await;
-                        pending.set(None);
-                        result?;
-                        continue;
+                        // An error leaves the answer to the clean-up, once the link has closed.
+                        let (answer, link) = marker.ota(&request.frame).await?;
+                        reply.send(answer, generation).await;
+                        link
                     }
                 };
-                let result = if marker_update_only {
-                    Err(Error::Unsupported)
-                } else {
-                    match request.command {
-                        Command::MarkerDemand { active, .. } => {
-                            if queued.received.elapsed()
-                                > Duration::from_millis(marker_control::RENEW_MILLIS)
-                            {
-                                Err(Error::Timeout)
-                            } else {
-                                with_timeout(
-                                    Duration::from_secs(3),
-                                    client
-                                        .write_characteristic(&characteristic, &[u8::from(active)]),
-                                )
-                                .await
-                                .map_err(|_| Error::Timeout)
-                                .and_then(|result| {
-                                    result.map(|()| Reply::Done()).map_err(|_| Error::Gatt)
-                                })
-                            }
-                        }
-                        Command::MarkerMode { mode, .. } => {
-                            let write = async {
-                                let mode_characteristic: Characteristic<u8> = client
-                                    .characteristic_by_uuid(
-                                        &service,
-                                        &Uuid::from(u128::from_be_bytes(marker_control::MODE_UUID)),
-                                    )
-                                    .await
-                                    .map_err(|_| Error::Gatt)?;
-                                client
-                                    .write_characteristic(&mode_characteristic, &[mode as u8])
-                                    .await
-                                    .map(|()| Reply::Done())
-                                    .map_err(|_| Error::Gatt)
-                            };
-                            with_timeout(Duration::from_secs(5), write)
-                                .await
-                                .map_err(|_| Error::Timeout)
-                                .and_then(|result| result)
-                        }
-                        _ => Err(Error::Unsupported),
-                    }
-                };
-                if matches!(result, Err(Error::Unsupported)) {
-                    complete(request.id, result, generation).await;
-                    pending.set(None);
-                    continue;
-                }
-                complete(request.id, result, generation).await;
                 pending.set(None);
-                if let Err(e) = result {
-                    return Err(e);
-                }
+                link?;
             }
         };
         let connection_events = async {
