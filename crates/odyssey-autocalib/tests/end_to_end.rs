@@ -413,6 +413,15 @@ fn markers_need_a_measured_screen_and_a_visible_layout() {
         session.finish(),
         Err(SessionError::MarkersNotMeasured)
     ));
+
+    session.measure_markers(&mut |_| {}).unwrap();
+    session.finish().unwrap();
+    // The markers were measured against the first fit.
+    session.measure_screen(&mut |_| {}).unwrap();
+    assert!(matches!(
+        session.finish(),
+        Err(SessionError::MarkersNotMeasured)
+    ));
 }
 
 #[test]

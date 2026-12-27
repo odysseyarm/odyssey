@@ -260,6 +260,8 @@ struct ScreenMeasurement {
     /// The burst the fit came from, kept so the same measurement can be solved
     /// again under a different size anchor without the camera.
     frames: Vec<Frames>,
+    /// Located against this fit, so another screen measurement starts without them.
+    markers: Option<MarkerMeasurement>,
 }
 
 struct MarkerMeasurement {
@@ -342,7 +344,6 @@ pub struct Session {
     options: SessionOptions,
     gravity: GravityEstimator,
     screen: Option<ScreenMeasurement>,
-    markers: Option<MarkerMeasurement>,
     marker_mode: bool,
     /// Owner-set stop request; see [`Session::set_cancellation_flag`].
     cancellation: Option<Arc<AtomicBool>>,
@@ -361,7 +362,7 @@ impl fmt::Debug for Session {
         f.debug_struct("Session")
             .field("options", &self.options)
             .field("screen_measured", &self.screen.is_some())
-            .field("markers_measured", &self.markers.is_some())
+            .field("markers_measured", &self.measurements().is_ok())
             .field("marker_mode", &self.marker_mode)
             .finish_non_exhaustive()
     }
@@ -440,7 +441,6 @@ impl Session {
             options,
             gravity: GravityEstimator::new(),
             screen: None,
-            markers: None,
             marker_mode: false,
             cancellation: None,
             settle_remaining: 0,
@@ -749,9 +749,8 @@ impl Session {
             edges,
             gravity_aligned: self.gravity.is_ready(),
             frames,
+            markers: None,
         });
-        // A new screen measurement invalidates markers measured against the old one.
-        self.markers = None;
         progress(Step::Done);
         Ok(summary)
     }
@@ -831,7 +830,10 @@ impl Session {
             .ok_or(SessionError::ScreenNotMeasured)?;
         let (summary, marker_px) = average_markers(&self.geometry, &screen.fit, &bursts)?;
         self.check_cancellation()?;
-        self.markers = Some(MarkerMeasurement {
+        self.screen
+            .as_mut()
+            .ok_or(SessionError::ScreenNotMeasured)?
+            .markers = Some(MarkerMeasurement {
             summary,
             marker_px,
             bursts,
@@ -846,7 +848,7 @@ impl Session {
             .screen
             .as_ref()
             .ok_or(SessionError::ScreenNotMeasured)?;
-        let markers = self
+        let markers = screen
             .markers
             .as_ref()
             .ok_or(SessionError::MarkersNotMeasured)?;
