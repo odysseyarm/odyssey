@@ -14,6 +14,7 @@ use embassy_futures::join::join4;
 use embassy_nrf::nvmc::Nvmc;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
+use embassy_time::{Duration, Timer};
 use odyssey_protocol::defaults::{self, pag7665};
 use odyssey_protocol::pag7665::Exposure;
 
@@ -64,6 +65,15 @@ async fn worker_task(
         }
     })
     .await
+}
+
+/// Resets the chip once the settings are in flash. `delay` gives a last answer time to go out.
+///
+/// A host may reset straight after it changes a setting, and the worker writes in the background.
+pub(crate) async fn store_and_reset(delay: Duration) -> ! {
+    Timer::after(delay).await;
+    STORE.wait_settled().await;
+    cortex_m::peripheral::SCB::sys_reset();
 }
 
 /// Spawns the settings I/O worker. Call before `init_nodes()` or any `attach_with_default` on

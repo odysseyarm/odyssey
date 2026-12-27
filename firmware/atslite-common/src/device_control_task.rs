@@ -400,14 +400,7 @@ async fn handle_request(
             }
             info!("Power/reboot request, sending ack then resetting");
             respond(origin, id, key, Ok(Response::Ok), false).await;
-            // Give the host time to poll the answer.
-            Timer::after_millis(50).await;
-            // The host reboots straight after changing a setting, and the
-            // settings worker writes asynchronously. Resetting through a page
-            // erase loses the change and can leave the node undecodable, which
-            // costs the device its next boot.
-            settings::STORE.wait_settled().await;
-            cortex_m::peripheral::SCB::sys_reset();
+            settings::store_and_reset(Duration::from_millis(50)).await;
         }
 
         // Object mode owns the sensor, the streams, image capture, the image state OTA must abort

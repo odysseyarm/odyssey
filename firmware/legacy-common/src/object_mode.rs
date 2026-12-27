@@ -40,7 +40,7 @@ use crate::odyssey_protocol::{self, BatteryReport, ImuBatcher, ReadRegisterRespo
 use crate::platform::{
     Imu, ImuInterrupt, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
 };
-use crate::settings::{PajsSettings, Settings, paj_exposure_us};
+use crate::settings::{PajsSettings, Settings, paj_exposure_us, store_and_reset};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
 
 mod transport;
@@ -395,9 +395,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                 }
             }
             if reset_after_reply {
-                embassy_time::Timer::after_millis(100).await;
-                P::settings_store().wait_settled().await;
-                cortex_m::peripheral::SCB::sys_reset();
+                store_and_reset::<P>(embassy_time::Duration::from_millis(100)).await;
             }
         }
     };

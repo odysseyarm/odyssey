@@ -14,6 +14,7 @@ use donger_common::settings_worker::{self, settings_region, text_cbor};
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join4};
 use embassy_nrf::nvmc::Nvmc;
+use embassy_time::{Duration, Timer};
 use embedded_hal_bus::spi::DeviceError;
 use odyssey_protocol::defaults;
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
@@ -21,6 +22,7 @@ use paj7025::Paj7025Error;
 use static_cell::StaticCell;
 
 use crate::Paj;
+use crate::platform::Platform;
 
 pub static STORE: SettingsStore = SettingsStore::new();
 
@@ -40,6 +42,13 @@ async fn worker_task(
 ) {
     let mut flash = Flash::new(flash_dev, region, Cache::new_uncached());
     settings_worker::run(&STORE, &mut flash, |_| {}).await
+}
+
+/// Resets the chip once the settings are in flash. `delay` gives a last answer time to go out.
+pub(crate) async fn store_and_reset<P: Platform>(delay: Duration) -> ! {
+    Timer::after(delay).await;
+    P::settings_store().wait_settled().await;
+    cortex_m::peripheral::SCB::sys_reset();
 }
 
 /// Self-contained init that spawns its own worker on this module's `STORE`, for
