@@ -11,9 +11,9 @@
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::slider::{Slider, SliderEvent, SliderState};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, DisplayId, Div, Entity,
-    EventEmitter, FontWeight, IntoElement, ParentElement as _, Render, Rgba, SharedString,
-    Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EventEmitter,
+    FontWeight, IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled as _,
+    Subscription, Task, Window, div, px,
 };
 use odyssey_autocalib::pattern::Pattern;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -98,7 +98,7 @@ impl Open {
 pub(crate) struct HandMeasure {
     monitors: Entity<MonitorSelection>,
     /// The selected display that the open helper or the problem is about.
-    display: Option<DisplayId>,
+    display: Option<MonitorInfo>,
     /// The host's own window, where the picture may land on top of it.
     host: AnyWindowHandle,
     host_window: HostWindow,
@@ -140,11 +140,17 @@ impl HandMeasure {
             }
         });
         let subscriptions = vec![
-            // A picture or a problem on the old monitor means nothing for the new one.
+            // A picture or a problem on the old monitor means nothing for the new one, and a
+            // reading in pixels nothing for another resolution.
             cx.observe(&monitors, |this, monitors, cx| {
-                let display = monitors.read(cx).selected_display();
-                if this.display != display {
-                    this.display = display;
+                let display = monitors.read(cx).selected_monitor();
+                let same = match (&this.display, display) {
+                    (Some(old), Some(new)) => old.same_pixels(new),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    this.display = display.cloned();
                     this.cancel(cx);
                 }
             }),
@@ -167,7 +173,7 @@ impl HandMeasure {
             cx.on_release(Self::close_pattern),
         ];
         Self {
-            display: monitors.read(cx).selected_display(),
+            display: monitors.read(cx).selected_monitor().cloned(),
             monitors,
             host: window.window_handle(),
             host_window: HostWindow::of(window, cx),
@@ -927,7 +933,7 @@ mod ui_tests {
                 helper.fail(NO_PICTURE, cx);
                 assert!(helper.is_shown());
                 // The problem was about another display than the one that is selected.
-                helper.display = Some(DisplayId::new(77));
+                helper.display.as_mut().expect("the test display").id = gpui::DisplayId::new(77);
                 helper.monitors.update(cx, |_, cx| cx.notify());
             })
             .expect("test window remains open");

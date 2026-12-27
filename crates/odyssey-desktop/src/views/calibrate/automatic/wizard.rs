@@ -33,7 +33,7 @@ mod stage;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, DisplayId, Entity, Task};
+use gpui::{AnyWindowHandle, Entity, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::{Correction, Step};
@@ -126,8 +126,8 @@ pub(crate) struct Wizard {
     /// Whether the "Not right? Enter the size yourself" field is open.
     pub manual_size: bool,
     /// A size the tech measured by hand with the tape or card, and the
-    /// monitor it describes.
-    pub reference: Option<(DisplayId, Reference)>,
+    /// monitor it describes. [`Wizard::reference`] says whether it still does.
+    pub reference: Option<(MonitorInfo, Reference)>,
     /// The tape and card helper, which owns its own picture window.
     pub measure: Entity<HandMeasure>,
     /// Show the camera's own measurement on the review instead of the declared

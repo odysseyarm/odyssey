@@ -173,6 +173,7 @@ mod tests {
     use super::{Stage, Wizard};
     use crate::cli::CalibrateArgs;
     use crate::views::calibrate::automatic::calibrate_automatic::CalibrateAutomaticView;
+    use crate::views::calibrate::automatic::hand_measure::HandMeasureEvent;
     use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
     use crate::views::calibrate::automatic::reference::{Method, Reference};
 
@@ -308,7 +309,7 @@ mod tests {
     fn setup_names_the_size_that_the_calibration_uses(cx: &mut TestAppContext) {
         let (_window, wizard) = open_wizard(cx);
         wizard.update(cx, |wizard, _| {
-            let display = wizard.selected.as_ref().expect("the test display").id;
+            let display = wizard.selected.clone().expect("the test display");
             let reading = Reference {
                 method: Method::Tape,
                 mm_per_px: 0.5,
@@ -319,7 +320,7 @@ mod tests {
                 wizard.size_text.clear();
                 assert_eq!(wizard.size_origin(), None);
 
-                wizard.reference = Some((display, reading));
+                wizard.reference = Some((display.clone(), reading));
                 assert_eq!(wizard.size_origin(), Some(SizeOrigin::Reference));
 
                 wizard.size_text = "65".into();
@@ -331,6 +332,33 @@ mod tests {
                 wizard.size_text = "6".into();
                 assert_eq!(wizard.size_origin(), Some(SizeOrigin::Entered));
             }
+        });
+    }
+
+    #[gpui::test]
+    fn a_hand_measurement_ends_with_the_resolution_it_was_made_at(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            let measured = wizard.selected.clone().expect("the test display");
+            let reading = Reference {
+                method: Method::Card,
+                mm_per_px: 0.5,
+            };
+            wizard.on_measure_event(&HandMeasureEvent::Applied(measured.clone(), reading), cx);
+            assert_eq!(wizard.reference(), Some(reading));
+
+            let mut resized = measured.clone();
+            resized.key.width /= 2;
+            resized.key.height /= 2;
+            wizard.selected = Some(resized);
+            assert_eq!(wizard.reference(), None);
+            assert_eq!(wizard.size_origin(), None);
+
+            // The display is the same one when it moves on the desktop.
+            let mut moved = measured;
+            moved.key.x += 100;
+            wizard.selected = Some(moved);
+            assert_eq!(wizard.reference(), Some(reading));
         });
     }
 

@@ -10,11 +10,13 @@ use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::reference::{Method, Reference};
 
 impl Wizard {
+    /// The hand measurement of the selected display. It is the size of one pixel, so it says
+    /// nothing about another resolution.
     pub(crate) fn reference(&self) -> Option<Reference> {
-        let id = self.selected.as_ref()?.id;
-        self.reference
-            .filter(|(monitor, _)| *monitor == id)
-            .map(|(_, reference)| reference)
+        let (monitor, reference) = self.reference.as_ref()?;
+        monitor
+            .same_pixels(self.selected.as_ref()?)
+            .then_some(*reference)
     }
 
     /// The whole picture's size from the hand measurement.
@@ -57,7 +59,7 @@ impl Wizard {
     pub(super) fn on_measure_event(&mut self, event: &HandMeasureEvent, cx: &mut Context<Self>) {
         match event {
             HandMeasureEvent::Applied(monitor, reading) => {
-                self.reference = Some((monitor.id, *reading));
+                self.reference = Some((monitor.clone(), *reading));
                 // A hand measurement replaces anything typed before it.
                 self.size_text.clear();
                 self.manual_size = false;
