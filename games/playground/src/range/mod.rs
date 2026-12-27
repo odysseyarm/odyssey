@@ -119,22 +119,13 @@ fn enter(
     mut frame: ResMut<Frame>,
     mut hits: ResMut<Hits>,
 ) {
-    // The ray tracer knows only the lagoon.
-    frame.wipe = 0.0;
     hits.0.clear();
-    scene::enter_room(&mut commands.entity(*camera), LAYER);
+    scene::enter_room(&mut commands.entity(*camera), &mut frame, LAYER);
 }
 
-fn leave(
-    mut commands: Commands,
-    camera: Single<Entity, With<Camera3d>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
-    mut zeroing: ResMut<Zeroing>,
-) {
+fn leave(mut commands: Commands, mut zeroing: ResMut<Zeroing>) {
     commands.remove_resource::<Shown>();
     commands.remove_resource::<Look>();
-    scene::leave_room(&mut commands.entity(*camera));
-    *ambient = scene::ambient();
     zeroing.0.clear();
 }
 

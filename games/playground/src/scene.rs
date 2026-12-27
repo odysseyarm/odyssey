@@ -103,15 +103,18 @@ struct Gate;
 #[derive(Component)]
 struct Beacon(Shooter);
 
-pub(crate) fn ambient() -> GlobalAmbientLight {
+fn ambient() -> GlobalAmbientLight {
     GlobalAmbientLight {
         brightness: 900.0,
         ..default()
     }
 }
 
-/// Prepares the camera for a place that only the plain renderer draws.
-pub(crate) fn enter_room(camera: &mut EntityCommands, layer: usize) {
+/// Takes the camera to a place outside the lagoon, which only the plain renderer draws. What else
+/// a place changes on the camera and the light, `leave_room` puts back.
+pub(crate) fn enter_room(camera: &mut EntityCommands, frame: &mut Frame, layer: usize) {
+    // The ray tracer knows only the lagoon.
+    frame.wipe = 0.0;
     camera.insert((
         RenderLayers::layer(layer),
         ScreenSpaceAmbientOcclusion::default(),
@@ -120,8 +123,14 @@ pub(crate) fn enter_room(camera: &mut EntityCommands, layer: usize) {
 }
 
 /// Takes the camera back to the lagoon.
-pub(crate) fn leave_room(camera: &mut EntityCommands) {
-    camera.remove::<(
+fn leave_room(
+    mut commands: Commands,
+    camera: Single<(Entity, &mut Camera), With<Camera3d>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+) {
+    let (camera, mut view) = camera.into_inner();
+    view.clear_color = ClearColorConfig::Default;
+    commands.entity(camera).remove::<(
         RenderLayers,
         ScreenSpaceAmbientOcclusion,
         bevy::core_pipeline::prepass::DepthPrepass,
@@ -131,7 +140,9 @@ pub(crate) fn leave_room(camera: &mut EntityCommands) {
         GeneratedEnvironmentMapLight,
         EnvironmentMapLight,
         DistanceFog,
+        SpatialListener,
     )>();
+    *ambient = self::ambient();
 }
 
 pub(crate) struct ScenePlugin;
@@ -154,7 +165,10 @@ impl Plugin for ScenePlugin {
                     animate_tracers,
                 ),
             )
-            .add_systems(Update, (light_gate, show_beacons));
+            .add_systems(Update, (light_gate, show_beacons))
+            .add_systems(OnExit(Screen::Range), leave_room)
+            .add_systems(OnExit(Screen::Shotgun), leave_room)
+            .add_systems(OnExit(Screen::Dungeon), leave_room);
     }
 }
 
@@ -775,7 +789,48 @@ fn show_beacons(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use bevy::ecs::component::ComponentId;
+    use bevy::ecs::system::RunSystemOnce as _;
+
     use super::*;
+
+    #[test]
+    fn nothing_of_a_room_stays_on_the_camera() {
+        let parts = |world: &World, camera: Entity| -> BTreeSet<ComponentId> {
+            let camera = world.entity(camera);
+            camera.archetype().components().iter().copied().collect()
+        };
+        let mut world = World::new();
+        world.insert_resource(ambient());
+        let camera = world.spawn(Camera3d::default()).id();
+        let before = parts(&world, camera);
+
+        let mut commands = world.commands();
+        let mut frame = Frame::default();
+        enter_room(&mut commands.entity(camera), &mut frame, 1);
+        assert!(frame.wipe <= 0.0);
+        world.flush();
+        world.entity_mut(camera).insert((
+            Skybox::default(),
+            GeneratedEnvironmentMapLight::default(),
+            EnvironmentMapLight::default(),
+            DistanceFog::default(),
+            SpatialListener::new(1.0),
+        ));
+        world.resource_mut::<GlobalAmbientLight>().brightness = 0.0;
+        let mut view = world.get_mut::<Camera>(camera).unwrap();
+        view.clear_color = ClearColorConfig::Custom(Color::BLACK);
+        assert_ne!(parts(&world, camera), before);
+
+        world.run_system_once(leave_room).unwrap();
+        assert_eq!(parts(&world, camera), before);
+        let brightness = world.resource::<GlobalAmbientLight>().brightness;
+        assert!((brightness - ambient().brightness).abs() < 1e-6);
+        let view = world.get::<Camera>(camera).unwrap();
+        assert!(matches!(view.clear_color, ClearColorConfig::Default));
+    }
 
     #[test]
     fn a_tracer_joins_the_scored_line_at_the_glass_without_a_kink() {

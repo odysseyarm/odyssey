@@ -282,7 +282,6 @@ impl Plugin for DungeonPlugin {
             .add_message::<Happened>()
             .add_message::<Passed>()
             .add_systems(OnEnter(Screen::Dungeon), enter)
-            .add_systems(OnExit(Screen::Dungeon), leave)
             .add_systems(
                 Update,
                 (
@@ -329,11 +328,9 @@ fn enter(
     mut frame: ResMut<Frame>,
     mut ambient: ResMut<GlobalAmbientLight>,
 ) {
-    // The ray tracer knows only the lagoon.
-    frame.wipe = 0.0;
     let (camera, mut view) = camera.into_inner();
     view.clear_color = ClearColorConfig::Custom(Color::BLACK);
-    scene::enter_room(&mut commands.entity(camera), LAYER);
+    scene::enter_room(&mut commands.entity(camera), &mut frame, LAYER);
     commands.entity(camera).insert(SpatialListener::new(EARS));
     *ambient = GlobalAmbientLight {
         brightness: NIGHT,
@@ -390,18 +387,6 @@ fn score(
         music.level += (goal - music.level).clamp(-step, step);
         sink.set_volume(Volume::Linear(music.level * loud));
     }
-}
-
-fn leave(
-    mut commands: Commands,
-    camera: Single<(Entity, &mut Camera), With<Camera3d>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
-) {
-    let (camera, mut view) = camera.into_inner();
-    view.clear_color = ClearColorConfig::Default;
-    scene::leave_room(&mut commands.entity(camera));
-    commands.entity(camera).remove::<SpatialListener>();
-    *ambient = scene::ambient();
 }
 
 fn build(

@@ -59,7 +59,6 @@ impl Plugin for ShotgunPlugin {
                 OnEnter(Screen::Shotgun),
                 (enter, build_board.run_if(resource_exists::<Round>)),
             )
-            .add_systems(OnExit(Screen::Shotgun), leave)
             .add_systems(
                 Update,
                 (play, stand_board, place_marks)
@@ -79,9 +78,7 @@ fn enter(
     mut images: ResMut<Assets<Image>>,
     mut lights: Query<(&Lit, Option<&mut DirectionalLight>, Option<&mut SpotLight>)>,
 ) {
-    // The ray tracer knows only the lagoon.
-    frame.wipe = 0.0;
-    scene::enter_room(&mut commands.entity(*camera), LAYER);
+    scene::enter_room(&mut commands.entity(*camera), &mut frame, LAYER);
     let look = build_grounds(
         Grounds::Field,
         &mut commands,
@@ -160,15 +157,6 @@ fn build_board(
             ..matte(Color::BLACK)
         }),
     });
-}
-
-fn leave(
-    mut commands: Commands,
-    camera: Single<Entity, With<Camera3d>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
-) {
-    scene::leave_room(&mut commands.entity(*camera));
-    *ambient = scene::ambient();
 }
 
 fn play(
