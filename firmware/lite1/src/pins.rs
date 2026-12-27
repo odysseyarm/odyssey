@@ -69,7 +69,7 @@ define_peripheral!(Lsm6dsv320x {
 // Sheet 3: I2C_SCL3=P1.03, I2C_SDA3=P1.02
 // Sheet 3: PM_INT=P0.05, PM_PFAIL=P0.06
 // Sheet 5: PM_SHPHLD
-// Sheet 6: PWR_BTN=P0.31
+// Sheet 6: PWR_BTN
 define_peripheral!(Pmic {
     sda: P1_02,
     scl: P1_03,

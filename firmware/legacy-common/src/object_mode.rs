@@ -1,11 +1,10 @@
 //! Object mode for the legacy boards: tracking with the two PAJ7025 sensors, IMU reports, and
 //! request handling over USB bulk and BLE.
 //!
-//! Bulk request assembly survives BLE preemption. A sensor or control error that ends tracking
-//! cancels the background loops. Entering PAJ7025 image mode cancels tracking and releases the
-//! register SPI for good. A stop or disconnect then ends reception, and only a reboot or power
-//! cycle restores tracking.
-//!
+//! A sensor or control error that ends tracking cancels the background loops. Entering PAJ7025
+//! image mode cancels tracking and releases the register SPI for good. A stop or disconnect then
+//! ends reception, and only a reboot or power cycle restores tracking.
+
 use core::cell::{Cell, RefCell};
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
