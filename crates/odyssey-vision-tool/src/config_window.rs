@@ -307,6 +307,11 @@ impl ConfigWindow {
                     )),
                 }
             }
+            Event::Closed { attempt } => {
+                if attempt == self.connection_attempt && self.device.is_some() {
+                    self.disconnected();
+                }
+            }
             Event::Completed { attempt, result } => {
                 if attempt != self.connection_attempt {
                     return;
@@ -315,6 +320,7 @@ impl ConfigWindow {
                 match result {
                     OperationResult::Connected { device, settings } => {
                         self.install_tracker(*settings);
+                        self.watch_link(&device);
                         self.set_device(Some(device));
                         if let Some(control) = &self.image_control {
                             control.recovered();
@@ -383,6 +389,37 @@ impl ConfigWindow {
     fn set_device(&mut self, device: Option<VmDevice>) -> Option<VmDevice> {
         self.device_revision += 1;
         std::mem::replace(&mut self.device, device)
+    }
+
+    /// Reports when the link of `device` ends. After that the device never answers again.
+    fn watch_link(&self, device: &VmDevice) {
+        let attempt = self.connection_attempt;
+        let sender = Arc::clone(&self.sender);
+        let closed = device.closed();
+        self.runtime.spawn(async move {
+            closed.await;
+            sender.send(Event::Closed { attempt });
+        });
+    }
+
+    /// Lets go of a device whose link ended, so that it can be selected again.
+    fn disconnected(&mut self) {
+        // A scan doesn't use the device.
+        if !matches!(self.operation, Some(Operation::Refresh)) {
+            if let Some(task) = self.task.take() {
+                task.abort();
+            }
+            self.operation = None;
+        }
+        // Drops what the aborted task sent just before.
+        self.connection_attempt += 1;
+        self.general.clear();
+        self.sensors.clear();
+        self.set_device(None);
+        self.notify(Notice::error(
+            "Disconnected",
+            "The connection to the tracker ended. Press Refresh, then select it again.",
+        ));
     }
 
     /// Installs the settings of a tracker that just connected.
@@ -1124,6 +1161,10 @@ enum Upload {
 /// Results of background work, applied by [`ConfigWindow::poll_events`].
 enum Event {
     Devices(Result<ScannedDevices>),
+    /// The link of the device from this connection attempt ended.
+    Closed {
+        attempt: u64,
+    },
     Completed {
         attempt: u64,
         result: OperationResult,
@@ -1708,7 +1749,7 @@ async fn scan_devices(
     for hub_info in hub_devices {
         let mut existing = if let Some(index) = existing_muxes
             .iter()
-            .position(|mux| mux.id == hub_info.id())
+            .position(|mux| mux.id == hub_info.id() && !mux.mux.is_closed())
         {
             existing_muxes.swap_remove(index)
         } else {
@@ -1877,8 +1918,9 @@ mod tests {
     use super::*;
 
     fn window() -> (ConfigWindow, tokio::runtime::Runtime) {
-        // This runtime is deliberately never driven: no USB scan is performed.
+        // Only the tests that need a device drive this runtime. No USB scan is performed.
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .unwrap();
         let runner = Arc::new(Mutex::new(MotRunner {
