@@ -161,8 +161,14 @@ pub(crate) struct ManualView {
     used_brightness: Option<usize>,
     screen_groups: Entity<ScreenGroups>,
     use_for_group: bool,
-    sight_loaded_for: Option<[u8; 6]>,
+    /// The tracker that the sight offset above is about.
+    sight_tracker: Option<[u8; 6]>,
+    /// Reads the offset that this tracker has saved. `None` until then, and after a failed read, so
+    /// that the next change tries again.
+    sight_read: Option<Task<()>>,
     pattern: Option<PatternDisplay>,
+    /// Puts the markers of the saved calibration on `pattern`.
+    saved_layout: Option<Task<()>>,
     placing: bool,
     saving: bool,
     error: Option<String>,
@@ -239,8 +245,10 @@ impl ManualView {
             used_brightness: None,
             screen_groups,
             use_for_group: false,
-            sight_loaded_for: None,
+            sight_tracker: None,
+            sight_read: None,
             pattern: None,
+            saved_layout: None,
             placing: false,
             saving: false,
             error: None,
@@ -299,44 +307,57 @@ impl ManualView {
         let Some(device) = self.selected(cx).cloned() else {
             return;
         };
-        if self.sight_loaded_for == Some(device.uuid) {
-            return;
-        }
         let Some(client) = self.hub.read(cx).client() else {
             return;
         };
-        let uuid = device.uuid;
-        if self.sight_loaded_for.replace(uuid).is_some() {
-            // What is there belongs to the tracker before.
-            self.sight = SightChoice::assumed();
-            for field in [&self.sight_below, &self.sight_left] {
-                field.update(cx, |input, cx| input.set_value("", window, cx));
-            }
-        }
-        self.sight_saved = false;
-        let tracker = client.device(device);
-        cx.spawn_in(window, async move |this, cx| {
-            let stored = runtime::spawn(async move { tracker.sight_offset().await })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten();
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.sight_loaded_for == Some(uuid)
-                    && let Some(origin) = stored
-                {
-                    this.sight_saved = true;
-                    this.sight = SightChoice::Measured;
-                    let [left, below] = field_text(origin);
-                    this.sight_left
-                        .update(cx, |input, cx| input.set_value(left, window, cx));
-                    this.sight_below
-                        .update(cx, |input, cx| input.set_value(below, window, cx));
+        if self.sight_tracker != Some(device.uuid) {
+            if self.sight_tracker.replace(device.uuid).is_some() {
+                // What is there belongs to the tracker before.
+                self.sight = SightChoice::assumed();
+                for field in [&self.sight_below, &self.sight_left] {
+                    field.update(cx, |input, cx| input.set_value("", window, cx));
                 }
-                cx.notify();
+            }
+            self.sight_saved = false;
+            self.sight_read = None;
+        }
+        if self.sight_read.is_some() {
+            return;
+        }
+        let tracker = client.device(device);
+        let read = runtime::spawn(async move { tracker.sight_offset().await });
+        self.sight_read = Some(cx.spawn_in(window, async move |this, cx| {
+            let stored = read.await.map_err(|error| error.to_string());
+            let _ = this.update_in(cx, |this, window, cx| {
+                match stored.and_then(|stored| stored.map_err(|error| error.to_string())) {
+                    Ok(Some(origin)) => this.fill_sight(origin, window, cx),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "Couldn't read the sight offset");
+                        this.sight_read = None;
+                    }
+                }
             });
-        })
-        .detach();
+        }));
+    }
+
+    /// Shows the sight offset that the tracker has saved, unless the player has typed one.
+    fn fill_sight(&mut self, origin: [f32; 2], window: &mut Window, cx: &mut Context<Self>) {
+        let fields = [&self.sight_left, &self.sight_below];
+        if fields
+            .iter()
+            .any(|field| !field.read(cx).value().is_empty())
+        {
+            return;
+        }
+        for (field, text) in fields.into_iter().zip(field_text(origin)) {
+            field.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        if self.sight == SightChoice::assumed() {
+            self.sight = SightChoice::Measured;
+        }
+        self.sight_saved = true;
+        cx.notify();
     }
 
     /// How far outside the display edge the markers sit, in meters. Empty means on the edge.
@@ -561,7 +582,7 @@ impl ManualView {
                 .into_iter()
                 .find_map(|(id, screen)| (id == slot).then_some(screen))
         });
-        cx.spawn(async move |this, cx| {
+        self.saved_layout = Some(cx.spawn(async move |this, cx| {
             let Ok(Some(screen)) = read.await else { return };
             let ticks = screen.object_points.map(|p| {
                 let uv = screen.homography.transform_point(&Point2::new(p.x, p.y));
@@ -579,8 +600,7 @@ impl ManualView {
                     );
                 }
             });
-        })
-        .detach();
+        }));
 
         self.pattern = Some(pattern);
         self.placing = true;
@@ -877,6 +897,7 @@ impl ManualView {
 
     fn close_pattern(&mut self, cx: &mut App) {
         self.events = None;
+        self.saved_layout = None;
         self.marker_light = None;
         if let Some(pattern) = self.pattern.take() {
             pattern.close(cx);
@@ -1401,6 +1422,29 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[gpui::test]
+    fn a_saved_sight_offset_leaves_a_typed_one_alone(cx: &mut TestAppContext) {
+        crate::test_app::start(cx);
+        let window = cx.add_window(ManualView::new);
+        window
+            .update(cx, |view, window, cx| {
+                let shown = |view: &ManualView, cx: &App| {
+                    [&view.sight_left, &view.sight_below]
+                        .map(|field| field.read(cx).value().to_string())
+                };
+                view.fill_sight([0.0, -0.04], window, cx);
+                assert!(view.sight == SightChoice::Measured);
+                assert_eq!(shown(view, cx), ["0", "40"]);
+
+                // The read of another tracker's offset takes longer than typing.
+                view.sight_below
+                    .update(cx, |input, cx| input.set_value("52", window, cx));
+                view.fill_sight([0.0, -0.06], window, cx);
+                assert_eq!(shown(view, cx), ["0", "52"]);
+            })
+            .expect("test window open");
+    }
 
     #[gpui::test]
     fn a_change_of_the_display_list_keeps_the_chosen_screen(cx: &mut TestAppContext) {

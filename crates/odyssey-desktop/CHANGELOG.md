@@ -195,3 +195,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Setup no longer says that a tracker's zero isn't saved after manual calibration saved a new one.
 - Setup in automatic calibration says that saving replaces a screen's calibration and that **Calibration history** keeps the old one. Before, it promised a question that never came.
 - Calibration messages name the question "Which display?" instead of a step number, which was wrong.
+- Manual calibration no longer replaces a sight offset that you are typing with the one saved on the tracker, and reads the saved one again if that failed the first time.
