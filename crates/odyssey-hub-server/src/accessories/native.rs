@@ -5,6 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+use btleplug::api::CentralState;
 use btleplug::api::{Central as _, Manager as _, Peripheral as _, ScanFilter};
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt as _;
@@ -228,6 +230,8 @@ pub(super) async fn discover(
         let mut last_heard = LastHeard::default();
         let mut heard = HashSet::new();
         let mut news = scan_news(&adapter).await?;
+        // The first tick comes at once and starts it on Linux.
+        #[cfg(not(target_os = "linux"))]
         start_scan(&adapter).await?;
         loop {
             tokio::select! {
@@ -245,7 +249,8 @@ pub(super) async fn discover(
             }
             // A replaced worker's late StopDiscovery ends this D-Bus client's discovery, so
             // BlueZ discovery is asked for again on every tick. WinRT adds a handler per start.
-            if cfg!(target_os = "linux") {
+            #[cfg(target_os = "linux")]
+            if is_on(&adapter).await {
                 start_scan(&adapter).await?;
             }
             let peripherals = io(adapter.peripherals()).await?;
@@ -312,6 +317,12 @@ pub(super) async fn discover(
         }
     }
     let _ = io(adapter.stop_scan()).await;
+}
+
+/// Whether the user has the adapter on. A scan would turn it on, which isn't for the hub to do.
+#[cfg(target_os = "linux")]
+async fn is_on(adapter: &Adapter) -> bool {
+    matches!(adapter.adapter_state().await, Ok(CentralState::PoweredOn))
 }
 
 /// Starts discovery. `BlueZ` keeps one discovery per D-Bus client and answers `InProgress`
