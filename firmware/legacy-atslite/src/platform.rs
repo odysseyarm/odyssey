@@ -2,6 +2,7 @@
 //! transforms, and the hooks into atslite-common for settings, versions and device control.
 
 use atslite_common::device_control::Origin;
+use atslite_common::icm_fifo;
 use legacy_common::odyssey_protocol::FirmwareVersion;
 use legacy_common::odyssey_protocol::v1::{Capabilities, Request};
 use legacy_common::platform::Link;
@@ -30,14 +31,8 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         .union(Capabilities::FIRMWARE_IDENTITY);
     const OTA: Option<ota_channel::OtaHandle> = Some(ota_channel::OtaHandle);
 
-    // Scale carried over from the earlier firmware. It does not match the
-    // ICM42688's 16-bit table (±2 g is 16384 LSB/g, ±16 g is 2048), so check it
-    // against the configured range and the 20-bit FIFO packets.
-    const ACC_LSB_PER_G: f32 = 32768.0;
-
-    // Carried over from the earlier firmware: 262.144 LSB/(deg/s) is the ±125 dps
-    // scale, while ±250 dps would be 131.072.
-    const GYRO_LSB_PER_DPS: f32 = 262.144;
+    const ACC_LSB_PER_G: f32 = icm_fifo::ACCEL_LSB_PER_G;
+    const GYRO_LSB_PER_DPS: f32 = icm_fifo::GYRO_LSB_PER_DPS;
 
     // ICM42688 mounting: keep X, flip Y and Z.
     fn transform_accel(raw: [i32; 3]) -> [i32; 3] {
