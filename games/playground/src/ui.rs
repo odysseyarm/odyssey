@@ -599,7 +599,10 @@ fn rebuild(
         range: range.clone(),
         zeroing: hub.trackers.iter().any(Tracker::counting),
         standing: hub.standing().is_some(),
-        boss: played.run.as_ref().is_some_and(|run| run.room == ROOMS),
+        boss: played
+            .run
+            .as_ref()
+            .is_some_and(|run| run.room.number == ROOMS),
         winners: steady.map_or_else(Vec::new, Round::winners),
         closing: steady.is_some_and(|round| round.closing().is_some()),
         aspect: aspect(&window),

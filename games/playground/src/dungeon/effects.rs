@@ -82,7 +82,7 @@ pub(super) fn splash(
     let now = time.elapsed_secs();
     for Passed { event, shot } in passed.read() {
         let worm = |id: usize| {
-            let creature = &run.creatures[id];
+            let creature = &run.room.creatures[id];
             Some((creature.pool()?, creature.kind.scale()))
         };
         // The place on the water, the size, whether something breaks the surface, and the sound.
@@ -90,7 +90,7 @@ pub(super) fn splash(
             Event::Rippled(id) => worm(id).map(|(at, size)| (at, size, false, Some("ripple"))),
             // It rises with the sound of its clip.
             Event::Splashed(id) => worm(id).map(|(at, size)| {
-                let sinks = run.creatures[id].act == Act::Diving;
+                let sinks = run.room.creatures[id].act == Act::Diving;
                 (at, size, true, sinks.then_some("worm_sink"))
             }),
             Event::Killed(id) => worm(id).map(|(at, size)| (at, size, true, None)),

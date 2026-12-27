@@ -140,13 +140,13 @@ pub(super) struct Tag(Vec3);
 
 /// The middle of each door in the far wall.
 fn doors(run: &Run) -> impl Iterator<Item = (usize, f32)> {
-    let apart = match (run.doors.len(), run.site) {
+    let apart = match (run.room.doors.len(), run.site) {
         (1, _) => 0.0,
         (_, Site::Dungeon) => 4.0,
         (_, Site::Sewer) => sewer::OUTLET,
     };
     let places = [-apart, apart].into_iter().enumerate();
-    places.take(run.doors.len())
+    places.take(run.room.doors.len())
 }
 
 /// Lets players shoot a door.
@@ -184,7 +184,7 @@ pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
     }
     for (index, x) in doors(run) {
         let at = Vec3::new(x, 0.0, -BACK);
-        let jailer = run.doors[index].is_none();
+        let jailer = run.room.doors[index].is_none();
         pieces.put(place, "doorway", at, 0.0);
         pieces
             .put(place, if jailer { "gate" } else { "door" }, at, 0.0)
@@ -199,7 +199,7 @@ pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
         pieces.put(place, "wall", behind + Vec3::X * 2.0, -1.0);
     }
     aim_at_doors(pieces.commands, place, run);
-    let columns = [(2.9, 5.0), (run.columns, COLUMN)];
+    let columns = [(2.9, 5.0), (run.room.columns, COLUMN)];
     for (x, away) in columns
         .into_iter()
         .flat_map(|(x, away)| [(-x, away), (x, away)])
@@ -219,10 +219,10 @@ pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
     // The things at the far wall stand beside the only door, or between the two. The others show
     // when a player leans.
     let wall = |x: f32| {
-        let aside = if run.doors.len() == 1 { -3.9 } else { 0.0 };
+        let aside = if run.room.doors.len() == 1 { -3.9 } else { 0.0 };
         Vec3::new(x + aside, 0.0, -11.55)
     };
-    match run.theme {
+    match run.room.theme {
         Theme::Nest => vec![
             ("bones", Vec3::new(-3.9, 0.0, -7.4), 0.3),
             ("bones", Vec3::new(4.0, 0.0, -8.0), 1.4),
@@ -312,11 +312,11 @@ pub(super) fn follow(
     mut bodies: Query<(Entity, &Lives, &mut Transform, &mut Pose)>,
 ) {
     let (place, Place(room)) = *place;
-    if *room != run.room {
+    if *room != run.room.number {
         return;
     }
     let pose = |id: usize| {
-        let creature = &run.creatures[id];
+        let creature = &run.room.creatures[id];
         let (clip, skipped, repeats) = creature.clip();
         let at = creature.at();
         let turn = Quat::from_rotation_y(creature.yaw()) * Quat::from_rotation_z(creature.roll());
@@ -334,18 +334,18 @@ pub(super) fn follow(
             },
         )
     };
-    let mut missing: Vec<_> = (0..run.creatures.len()).collect();
-    missing.retain(|id| !run.creatures[*id].gone());
+    let mut missing: Vec<_> = (0..run.room.creatures.len()).collect();
+    missing.retain(|id| !run.room.creatures[*id].gone());
     for (entity, Lives(id), mut at, mut posed) in &mut bodies {
         missing.retain(|other| other != id);
-        if run.creatures[*id].gone() {
+        if run.room.creatures[*id].gone() {
             commands.entity(entity).despawn();
         } else {
             (*at, *posed) = pose(*id);
         }
     }
     for id in missing {
-        let file = run.creatures[id].kind.file();
+        let file = run.room.creatures[id].kind.file();
         let Some(gltf) = gltfs.get(models.get(file)) else {
             continue;
         };
@@ -386,7 +386,7 @@ pub(super) fn respond(
         let (aim, end) = shot.unwrap_or((Vec2::splat(0.5), far));
         let (sound, at) = match *event {
             Event::Hit { id, .. } => {
-                let sound = match run.creatures[id].kind {
+                let sound = match run.room.creatures[id].kind {
                     Kind::Skeleton => "bones_step",
                     Kind::Mimic => "wood_break",
                     _ => "flesh_hit",
@@ -397,16 +397,16 @@ pub(super) fn respond(
             // `effects` answers a shot at the water.
             Event::Missed if run.site == Site::Sewer && sewer::wets(end - floor) => (None, end),
             Event::Threatened(id) => {
-                let creature = &run.creatures[id];
+                let creature = &run.room.creatures[id];
                 (Some(creature.kind.call()), creature.at() + floor)
             }
             Event::Missed => (Some("stone_hit"), end),
-            Event::Hurt(id) => (Some("flesh_hit"), run.creatures[id].at() + floor),
+            Event::Hurt(id) => (Some("flesh_hit"), run.room.creatures[id].at() + floor),
             Event::Cleared if run.site == Site::Sewer => (Some("worm_sink"), end),
             Event::Cleared => (Some("brazier_light"), end),
             Event::Broke { prop, .. } => (props::sound(&run, prop), end),
             Event::Took(_) | Event::Opened { .. } => (Some("prize"), end),
-            Event::Chose(door) if run.doors[door].is_none() => (Some("gate_rise"), end),
+            Event::Chose(door) if run.room.doors[door].is_none() => (Some("gate_rise"), end),
             Event::Chose(_) => (Some("door_open"), end),
             _ => (None, end),
         };
@@ -468,7 +468,7 @@ pub(super) fn respond(
                     commands.entity(tag).despawn();
                 }
                 for (index, x) in doors(&run) {
-                    let sign = run.doors[index].map_or("The jailer", Theme::sign);
+                    let sign = run.room.doors[index].map_or("The jailer", Theme::sign);
                     let at = Vec3::new(x, 1.5, -run.site.back()) + floor;
                     commands.spawn((DespawnOnExit(Screen::Dungeon), Tag(at), tag(sign)));
                 }
@@ -487,7 +487,7 @@ pub(super) fn respond(
             | Event::Broke { points, .. } => format!("+{points}"),
             Event::Clang(_) => "Shield".into(),
             Event::Stopped { .. } => "Stopped!".into(),
-            Event::Took(index) => run.prizes[index].sign().into(),
+            Event::Took(index) => run.room.prizes[index].sign().into(),
             _ => continue,
         };
         // A second note about the same shot goes below the first.
@@ -506,7 +506,7 @@ pub(super) fn respond(
 /// Puts the prizes on pedestals below the floor.
 fn offer(pieces: &mut Pieces, place: Entity, run: &Run) {
     let stand = run.site.stand();
-    for (index, prize) in run.prizes.iter().enumerate() {
+    for (index, prize) in run.room.prizes.iter().enumerate() {
         let x = (index as f32 - 1.0) * stand.apart;
         let at = Vec3::new(x, stand.base - BURIED, -stand.away);
         let pedestal = pieces.commands.spawn((

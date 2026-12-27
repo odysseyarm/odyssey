@@ -162,7 +162,7 @@ pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
         ("barrel", Vec3::new(2.03, 0.0, -2.3), 0.0),
         ("rubble", Vec3::new(-2.25, 0.0, -2.2), 0.0),
     ];
-    let pieces = run.tunnel.into_iter().zip(STARTS);
+    let pieces = run.room.tunnel.into_iter().zip(STARTS);
     let plain = pieces.filter(|(piece, _)| *piece == Piece::Straight);
     plain
         .flat_map(|(_, start)| {
@@ -173,14 +173,18 @@ pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
 
 pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
     const HALF_TURN: f32 = 2.0;
-    let [near, far] = run.tunnel;
+    let [near, far] = run.room.tunnel;
     let straight = Piece::Straight;
     for (piece, start) in [(straight, -3.0), (straight, 1.0), (near, 5.0), (far, 9.0)] {
         pieces
             .put(place, piece.name(), Vec3::Z * -start, 0.0)
             .observe(wet);
     }
-    let wall = if run.doors.len() == 2 { "fork" } else { "end" };
+    let wall = if run.room.doors.len() == 2 {
+        "fork"
+    } else {
+        "end"
+    };
     pieces
         .put(place, wall, Vec3::Z * -BACK, 0.0)
         .observe(wet)
@@ -191,7 +195,7 @@ pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
         pieces.put(place, "fungus", at, x).observe(kindle);
     }
     props::arrange(pieces, place, run);
-    if matches!(run.theme, Theme::Swarm | Theme::Lair) {
+    if matches!(run.room.theme, Theme::Swarm | Theme::Lair) {
         pieces.put(place, "nest", Vec3::new(-1.95, 2.0, -12.0), 0.0);
         pieces.put(place, "nest", Vec3::new(1.95, 2.0, -12.0), HALF_TURN);
     }

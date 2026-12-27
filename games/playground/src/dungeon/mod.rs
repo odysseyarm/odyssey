@@ -401,7 +401,7 @@ fn build(
     mut sharpened: Local<bool>,
 ) {
     let loaded = |(_, model): &(_, Handle<Gltf>)| assets.is_loaded_with_dependencies(model);
-    let built = places.iter().any(|(_, place)| place.0 == run.room);
+    let built = places.iter().any(|(_, place)| place.0 == run.room.number);
     if built || !models.0.iter().all(loaded) {
         return;
     }
@@ -420,7 +420,7 @@ fn build(
     }
     let place = commands.spawn((
         DespawnOnExit(Screen::Dungeon),
-        Place(run.room),
+        Place(run.room.number),
         Transform::from_xyz(0.0, FLOOR, 0.0),
         Visibility::default(),
     ));
@@ -641,9 +641,9 @@ fn play(
     mut happened: MessageWriter<Happened>,
     mut passed: MessageWriter<Passed>,
 ) {
-    let built = places.iter().any(|place| place.0 == run.room);
+    let built = places.iter().any(|place| place.0 == run.room.number);
     let stands = !bodies.is_empty() && bodies.iter().all(|body| body.player.is_some());
-    if !built || !(run.started || stands) {
+    if !built || !(run.room.started || stands) {
         shots.clear();
         return;
     }
@@ -1020,7 +1020,7 @@ fn show(
     for mut edge in edges {
         *edge = BorderColor::from(crate::theme::DANGER_INK.with_alpha(run.group.wound));
     }
-    let built = places.iter().any(|place| place.0 == run.room);
+    let built = places.iter().any(|place| place.0 == run.room.number);
     for mut shade in shades {
         let dark = if built { run.shade() } else { 1.0 };
         shade.0 = Color::BLACK.with_alpha(dark);
