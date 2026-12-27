@@ -191,12 +191,16 @@ impl Plugin for UiPlugin {
                 PostUpdate,
                 (
                     rebuild,
+                    // It fills the texts that `rebuild` left empty, so they never show like that.
                     refresh,
-                    paint_buttons,
-                    place_crosshairs,
-                    animate_link,
-                    animate_popups,
+                    (
+                        paint_buttons,
+                        place_crosshairs,
+                        animate_link,
+                        animate_popups,
+                    ),
                 )
+                    .chain()
                     .before(bevy::ui::UiSystems::Prepare),
             );
     }
@@ -2084,7 +2088,6 @@ mod tests {
         fn shown(screen: Screen, game: impl Resource) -> String {
             let mut app = app(screen);
             app.insert_resource(game);
-            app.update();
             let mut texts = texts(&mut app);
             texts.retain(|text| !text.is_empty());
             texts.join(" | ")
@@ -2127,6 +2130,16 @@ mod tests {
             Slug results | No shots fired | Play again | Choose a game | Main menu
             Mouse | 0 | 2 shells left | Stand 1 of 5, one clay | Crosser
             Clays results | No shots fired | Play again | Choose a game | Main menu"#]].assert_eq(&shown.join("\n"));
+    }
+
+    #[test]
+    fn a_new_page_shows_its_texts_at_once() {
+        let mut steady = Round::new(Mode::Steady, 1, RULES);
+        steady.seat(vec![Shooter::Mouse], 1.0, None);
+        let mut app = app(Screen::Playing);
+        app.insert_resource(steady);
+        let texts = texts(&mut app);
+        assert!(texts.contains(&"10 left".to_owned()), "{texts:?}");
     }
 
     #[test]
