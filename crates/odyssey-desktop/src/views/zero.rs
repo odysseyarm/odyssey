@@ -46,30 +46,48 @@ const TARGET_MAX_WIDTH: f32 = 11.0 * 96.0;
 const TARGET_MAX_WIDTH_FRACTION: f32 = 0.4;
 const TRACKING_MAX_AGE: Duration = Duration::from_millis(500);
 
-struct ZeroWindow(
-    Option<WindowHandle<ZeroView>>,
-    HashMap<[u8; 6], Entity<DeviceControls>>,
-);
+type Controls = HashMap<[u8; 6], Entity<DeviceControls>>;
+
+/// The one Zero window of the app.
+enum ZeroWindow {
+    /// The controls stay for the next window, because the hub keeps a zero that isn't saved.
+    Closed(Controls),
+    /// [`open`] asked for the window, which appears a moment later.
+    Opening(Controls),
+    Open(WindowHandle<ZeroView>),
+}
+
 impl Global for ZeroWindow {}
 
-struct OpeningZero;
-impl Global for OpeningZero {}
+impl Default for ZeroWindow {
+    fn default() -> Self {
+        Self::Closed(Controls::new())
+    }
+}
 
-/// Whether the Zero window is open or about to be: a window opens a moment after [`open`] asks.
+impl ZeroWindow {
+    fn take_controls(cx: &mut App) -> Controls {
+        match cx.default_global() {
+            Self::Closed(controls) | Self::Opening(controls) => std::mem::take(controls),
+            Self::Open(_) => Controls::new(),
+        }
+    }
+}
+
+/// Whether the Zero window is open or about to be.
 pub(crate) fn is_open(cx: &App) -> bool {
-    cx.has_global::<OpeningZero>()
-        || cx
-            .try_global::<ZeroWindow>()
-            .is_some_and(|state| state.0.is_some())
+    matches!(
+        cx.try_global(),
+        Some(ZeroWindow::Opening(_) | ZeroWindow::Open(_))
+    )
 }
 
 /// A tracker whose zero changed and wasn't saved before the Zero window closed. The change stays in
 /// use, and in the window if it opens again, until the app closes.
 pub(crate) fn left_unsaved(cx: &App) -> Option<[u8; 6]> {
-    let ZeroWindow(window, controls) = cx.try_global::<ZeroWindow>()?;
-    if window.is_some() {
+    let ZeroWindow::Closed(controls) = cx.try_global()? else {
         return None;
-    }
+    };
     controls
         .iter()
         .find(|(_, controls)| controls.read(cx).state.has_unsaved_zero())
@@ -78,14 +96,12 @@ pub(crate) fn left_unsaved(cx: &App) -> Option<[u8; 6]> {
 
 /// Tells Zero that a calibration saved the zero of tracker `uuid`. Its controls outlive the window.
 pub(crate) fn saved_elsewhere(uuid: [u8; 6], cx: &mut App) {
-    let Some(ZeroWindow(window, kept)) = cx.try_global::<ZeroWindow>() else {
-        return;
+    let controls = match cx.try_global() {
+        Some(ZeroWindow::Closed(controls) | ZeroWindow::Opening(controls)) => Some(controls),
+        Some(ZeroWindow::Open(window)) => window.read(cx).ok().map(|zero| &zero.controls),
+        None => None,
     };
-    let controls = match window.and_then(|window| window.read(cx).ok()) {
-        Some(zero) => zero.controls.get(&uuid),
-        None => kept.get(&uuid),
-    };
-    if let Some(controls) = controls.cloned() {
+    if let Some(controls) = controls.and_then(|controls| controls.get(&uuid)).cloned() {
         controls.update(cx, |controls, cx| {
             controls.state.saved_elsewhere();
             cx.notify();
@@ -94,33 +110,39 @@ pub(crate) fn saved_elsewhere(uuid: [u8; 6], cx: &mut App) {
 }
 
 pub(crate) fn open(monitor: DisplayId, cx: &mut App) {
-    if cx.has_global::<OpeningZero>() {
-        return;
-    }
-    if let Some(existing) = cx.try_global::<ZeroWindow>().and_then(|state| state.0)
-        && existing
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return;
+    match *cx.default_global::<ZeroWindow>() {
+        ZeroWindow::Closed(_) => {}
+        ZeroWindow::Opening(_) => return,
+        ZeroWindow::Open(window) => {
+            if window
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+            {
+                return;
+            }
+        }
     }
     let Some(display) = cx.find_display(monitor) else {
         tracing::warn!("Cannot open Zero: display {monitor:?} is no longer attached");
         return;
     };
     let options = fullscreen_options(display.as_ref(), WindowKind::Normal);
-    cx.set_global(OpeningZero);
+    let controls = ZeroWindow::take_controls(cx);
+    cx.set_global(ZeroWindow::Opening(controls));
     let opening = cx.open_window(options, move |window, cx| {
         cx.new(|cx| ZeroView::new(monitor, window, cx))
     });
     cx.spawn(async move |cx| {
         let result = opening.await;
         cx.update(|cx| {
-            cx.remove_global::<OpeningZero>();
-            match result {
-                Ok(window) => cx.set_global(ZeroWindow(Some(window), HashMap::new())),
-                Err(error) => tracing::error!("Failed to open the Zero window: {error}"),
-            }
+            let state = match result {
+                Ok(window) => ZeroWindow::Open(window),
+                Err(error) => {
+                    tracing::error!("Failed to open the Zero window: {error}");
+                    ZeroWindow::Closed(ZeroWindow::take_controls(cx))
+                }
+            };
+            cx.set_global(state);
         });
     })
     .detach();
@@ -131,7 +153,7 @@ struct ZeroView {
     workspace: Entity<Workspace>,
     monitor: DisplayId,
     devices: Vec<Device>,
-    controls: HashMap<[u8; 6], Entity<DeviceControls>>,
+    controls: Controls,
     selected_device: Option<[u8; 6]>,
     history: HistoryByDevice,
     tracking: HashMap<[u8; 6], (TrackingEvent, Instant)>,
@@ -191,11 +213,7 @@ impl ZeroView {
                 }
             }
         });
-        let controls = if cx.has_global::<ZeroWindow>() {
-            std::mem::take(&mut cx.global_mut::<ZeroWindow>().1)
-        } else {
-            HashMap::new()
-        };
+        let controls = ZeroWindow::take_controls(cx);
         let mut zero = Self {
             hub,
             workspace,
@@ -241,7 +259,7 @@ impl ZeroView {
 
     fn leave(&mut self, window: &mut Window, cx: &mut App) {
         self.history_task.take();
-        cx.set_global(ZeroWindow(None, std::mem::take(&mut self.controls)));
+        cx.set_global(ZeroWindow::Closed(std::mem::take(&mut self.controls)));
         window.remove_window();
         // Setup says when a zero isn't saved, see `left_unsaved`.
         self.workspace.update(cx, |_, cx| cx.notify());
@@ -527,7 +545,7 @@ mod tests {
         });
         let controls = window.root(cx).expect("test window open");
         cx.update(|cx| {
-            cx.set_global(ZeroWindow(None, HashMap::from([(uuid, controls)])));
+            cx.set_global(ZeroWindow::Closed(HashMap::from([(uuid, controls)])));
             assert_eq!(left_unsaved(cx), Some(uuid));
             saved_elsewhere(uuid, cx);
             assert_eq!(left_unsaved(cx), None);
