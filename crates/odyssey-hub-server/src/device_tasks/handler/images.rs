@@ -107,7 +107,7 @@ impl DeviceHandler {
         }
         if self.device.events_transport != EventsTransport::Wired
             || !self.device.events_connected
-            || !self.device.control
+            || self.connections.control_device.is_none()
         {
             return Err(Status::failed_precondition(
                 "image capture requires connected USB events transport",

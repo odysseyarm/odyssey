@@ -51,8 +51,7 @@ impl DeviceHandler {
                 self.device.events_connected = false;
                 self.device.events_transport = EventsTransport::Bluetooth;
                 self.sensors.stop();
-                self.send_device_update().await;
-                self.emit_state_changed();
+                self.publish_state().await;
             } else {
                 self.attach_standby(events_device, owner).await;
             }
@@ -70,8 +69,7 @@ impl DeviceHandler {
         {
             self.attach_standby(events_device, owner).await;
             if gate_changed {
-                self.send_device_update().await;
-                self.emit_state_changed();
+                self.publish_state().await;
             }
             return;
         }
@@ -79,8 +77,7 @@ impl DeviceHandler {
             // An image session owns the wired events endpoint even though its
             // normal object subscriptions are deliberately stopped.
             if gate_changed {
-                self.send_device_update().await;
-                self.emit_state_changed();
+                self.publish_state().await;
             }
             return;
         }
@@ -97,8 +94,7 @@ impl DeviceHandler {
                 "AddEventsDevice for {uuid:02x?}: already streaming, ignoring redundant snapshot"
             );
             if gate_changed {
-                self.send_device_update().await;
-                self.emit_state_changed();
+                self.publish_state().await;
             }
             return;
         }
@@ -121,8 +117,7 @@ impl DeviceHandler {
         self.device.events_transport = EventsTransport::Bluetooth;
         self.device.events_connected = true;
 
-        self.emit_state_changed();
-        self.send_device_update().await;
+        self.publish_state().await;
 
         // A unit with no cable has no USB control to read the net core
         // through, so ask over the packet stream instead.
@@ -212,7 +207,6 @@ impl DeviceHandler {
         }
         // The scan set this when it queued the cable. A removal queued before it cleared it again.
         self.cable_in_use.store(true, Ordering::Relaxed);
-        self.device.control = true;
         self.device.dfu = if dfu {
             DfuMode::Application
         } else {
@@ -221,8 +215,7 @@ impl DeviceHandler {
         // With USB control attached, USB is the unit's primary transport.
         self.device.transport = Transport::Usb;
 
-        self.send_device_update().await;
-        self.emit_state_changed();
+        self.publish_state().await;
 
         info!("USB control device added successfully for {uuid:02x?}");
     }
@@ -380,7 +373,6 @@ impl DeviceHandler {
         info!("RemoveControlDevice - removing USB control for {uuid:02x?}");
 
         self.connections.control_device = None;
-        self.device.control = false;
         // The DFU interface is only reachable over USB.
         self.device.dfu = DfuMode::None;
         self.promote_standby();
@@ -400,7 +392,6 @@ impl DeviceHandler {
 
         self.device.transport = Transport::UsbMux;
         self.connections.control_device = self.radio_control.take();
-        self.device.control = self.connections.control_device.is_some();
         if let Some(events) = &self.connections.events_device {
             adopt_components(&mut self.device, events.hello());
             if events.control_ready() {
@@ -408,8 +399,7 @@ impl DeviceHandler {
             }
         }
         self.cable_in_use.store(false, Ordering::Relaxed);
-        self.send_device_update().await;
-        self.emit_state_changed();
+        self.publish_state().await;
         info!("Device {uuid:02x?} continuing with BLE events only after USB disconnect");
         ControlFlow::Continue(())
     }
@@ -451,7 +441,6 @@ impl DeviceHandler {
         if self.control_over_radio() {
             // The control device was the BLE link that just went away.
             self.connections.control_device = None;
-            self.device.control = false;
         }
         if self.connections.control_device.is_none() {
             info!("Device {uuid:02x?} has no control device, exiting");
@@ -463,16 +452,17 @@ impl DeviceHandler {
         if self.device.transport == Transport::UsbMux {
             self.device.transport = Transport::Usb;
         }
-        self.send_device_update().await;
-        self.emit_state_changed();
+        self.publish_state().await;
         ControlFlow::Continue(())
     }
 
-    /// Keeps the published availability in step with the links' cached reports, so the
-    /// published state never advertises streams the schema gate refuses.
-    fn settle_schema_state(&mut self) {
+    /// Keeps the published state in step with the links: whether there is control, and what the
+    /// links' cached reports say is available, so that it never advertises streams the schema gate
+    /// refuses.
+    pub(super) fn settle_state(&mut self) {
         use crate::device_tasks::availability::cached;
         let control = self.connections.control_device.as_ref();
+        self.device.control = control.is_some();
         let events = self.connections.events_device.as_ref();
         if let Some(link) = control.or(events) {
             self.device.availability = cached(link);
@@ -490,15 +480,16 @@ impl DeviceHandler {
         }
     }
 
-    fn emit_state_changed(&mut self) {
-        self.settle_schema_state();
+    /// Tells the device list and the event subscribers that the unit's links changed.
+    async fn publish_state(&mut self) {
+        self.send_device_update().await;
         self.context
             .emit_device_event(&self.device, DeviceEventKind::StateChanged);
     }
 
     /// Tells the server's device list about the unit's new metadata.
     async fn send_device_update(&mut self) {
-        self.settle_schema_state();
+        self.settle_state();
         self.context
             .send_message(Message::UpdateDevice(self.device.clone()))
             .await;

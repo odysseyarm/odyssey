@@ -279,9 +279,9 @@ impl DeviceHandler {
             "Device handler task ending for {:02x?}, sending disconnect",
             self.device.uuid
         );
-        let disconnect_device = self.device.clone();
+        self.settle_state();
         self.context
-            .send_message(Message::Disconnect(disconnect_device))
+            .send_message(Message::Disconnect(self.device))
             .await;
     }
 
