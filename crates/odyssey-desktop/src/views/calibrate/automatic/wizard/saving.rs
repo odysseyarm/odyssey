@@ -3,7 +3,7 @@
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui::Context;
+use gpui::{App, Context};
 use odyssey_autocalib::session::{
     Correction, load_calibration, restore, save_calibration, save_correction,
 };
@@ -20,6 +20,7 @@ use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, read_saved_screens};
 use crate::views::calibrate::automatic::worker::Command;
+use crate::workspace::{Workspace, WorkspaceHandle};
 
 /// What a finished save leaves behind for the wizard to show.
 #[derive(Debug)]
@@ -115,6 +116,12 @@ async fn write_calibration(
             displays,
         }),
     })
+}
+
+/// Has the workspace read again which display shows which screen.
+fn reread_links(cx: &mut App) {
+    let workspace = cx.global::<WorkspaceHandle>().0.clone();
+    workspace.update(cx, Workspace::refresh_calibrations);
 }
 
 /// Puts back what a save replaced, and rereads which screens hold a calibration.
@@ -245,6 +252,7 @@ impl Wizard {
                             remembered_before,
                         });
                         this.set_stage(Stage::Saved, cx);
+                        reread_links(cx);
                     }
                     Err(e) => {
                         tracing::error!("could not save the calibration: {e:?}");
@@ -299,6 +307,7 @@ impl Wizard {
                         this.saved_to = None;
                         this.undone = Some(screen_id);
                         this.set_stage(Stage::Review, cx);
+                        reread_links(cx);
                     }
                     Err(e) => {
                         tracing::error!("could not put back the calibration: {e:?}");

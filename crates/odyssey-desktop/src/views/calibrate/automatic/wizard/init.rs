@@ -72,6 +72,8 @@ impl Wizard {
         // Auto-start waits for the hub to connect, which follows server start.
         let hub = cx.global::<HubHandle>().0.clone();
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
+        cx.observe(&workspace, |this, _, cx| this.sync_links(cx))
+            .detach();
         let screen_groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace, cx));
         cx.observe(&screen_groups, |_, _, cx| cx.notify()).detach();
         cx.observe(&hub, |this, _, cx| {
@@ -248,8 +250,8 @@ impl Wizard {
         })
     }
 
-    /// Follows the monitor choice in Setup: a new monitor needs its own size read. A list refresh
-    /// that leaves the choice alone changes nothing. After Setup the calibration belongs to the
+    /// Follows the monitor choice in Setup: a new monitor needs its own size read and its own
+    /// answers. A list refresh that leaves the choice alone changes nothing. After Setup the calibration belongs to the
     /// display it was started on, even when that one turns off and another becomes the choice.
     pub(super) fn sync_selection(&mut self, cx: &mut Context<Self>) {
         if self.stage != Stage::Setup {
@@ -260,12 +262,34 @@ impl Wizard {
         if monitor == self.selected {
             return;
         }
+        // Until Setup is ready, the answers are the command line's, which also chose the display.
+        if self.setup_ready
+            && monitor.as_ref().map(|monitor| monitor.id)
+                != self.selected.as_ref().map(|monitor| monitor.id)
+        {
+            self.forget_answers();
+        }
         self.selected.clone_from(&monitor);
         self.remembered_screen = monitor
             .as_ref()
             .and_then(|monitor| linked_screen(monitor, cx));
         self.finding = None;
         self.finding_task = monitor.map(|monitor| Self::finding_task(monitor, self.demo, cx));
+    }
+
+    /// Takes over the links the workspace has read again, which a save changes for every display.
+    fn sync_links(&mut self, cx: &mut Context<Self>) {
+        if self.stage != Stage::Setup {
+            return;
+        }
+        let linked = self
+            .selected
+            .as_ref()
+            .and_then(|monitor| linked_screen(monitor, cx));
+        if linked != self.remembered_screen {
+            self.remembered_screen = linked;
+            cx.notify();
+        }
     }
 }
 
