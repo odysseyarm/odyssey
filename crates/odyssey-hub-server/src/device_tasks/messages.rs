@@ -7,6 +7,7 @@ use nalgebra::{Point2, Translation3};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -155,14 +156,14 @@ pub(crate) enum DeviceTaskMessage {
     UndoZeroChange,
     /// Read a sensor register.
     ReadRegister {
-        port: u8,
+        port: Port,
         bank: u8,
         address: u8,
         reply: Reply<u8>,
     },
     /// Write a sensor register.
     WriteRegister {
-        port: u8,
+        port: Port,
         bank: u8,
         address: u8,
         data: u8,
@@ -170,11 +171,13 @@ pub(crate) enum DeviceTaskMessage {
     },
     /// Read a config value (impact threshold, suppress ms).
     ReadConfig {
+        /// 0 is the impact threshold, 1 the time without shots after one.
         kind: u8,
         reply: Reply<u8>,
     },
     /// Write a device config value.
     WriteConfig {
+        /// As in [`Self::ReadConfig`].
         kind: u8,
         value: u8,
         reply: Reply<()>,

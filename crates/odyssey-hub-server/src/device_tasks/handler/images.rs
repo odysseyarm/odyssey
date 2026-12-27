@@ -6,6 +6,7 @@
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
 use odyssey_hub_common::device::EventsTransport;
+use odyssey_protocol::ProductId;
 use odyssey_protocol::image::{ImageFrame, ImageStatusCode, ImageStreamConfig};
 use odyssey_usb::image::ImageStream;
 use tonic::Status;
@@ -73,6 +74,14 @@ fn image_error(error: odyssey_usb::Error) -> Status {
     }
 }
 
+/// Whether the sensor of this product stays in image mode until it restarts.
+fn needs_reboot_after_images(product_id: u16) -> bool {
+    matches!(
+        ProductId::from_u16(product_id),
+        Some(ProductId::AtsVm | ProductId::AtsLite)
+    )
+}
+
 impl DeviceHandler {
     /// Whether the camera sends images, or a tracker still needs a reboot after it did.
     pub(super) fn is_in_image_mode(&self) -> bool {
@@ -135,7 +144,7 @@ impl DeviceHandler {
         let stream = match result {
             Ok(Ok(stream)) => stream,
             result => {
-                self.image_reboot_required = matches!(self.device.product_id, 0x520f | 0x5210)
+                self.image_reboot_required = needs_reboot_after_images(self.device.product_id)
                     && !matches!(
                         &result,
                         Ok(Err(odyssey_usb::Error::ImageUnsupported
@@ -151,7 +160,7 @@ impl DeviceHandler {
                 });
             }
         };
-        self.image_reboot_required = matches!(self.device.product_id, 0x520f | 0x5210);
+        self.image_reboot_required = needs_reboot_after_images(self.device.product_id);
         let (delivery, response) = ImageDelivery::channel();
         self.image_session = Some(ImageSession {
             stream,

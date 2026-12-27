@@ -1757,7 +1757,7 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
 
     let reads: [Ask<u8>; 2] = [
         |reply| DeviceTaskMessage::ReadRegister {
-            port: 0,
+            port: odyssey_protocol::Port::Nf,
             bank: 0,
             address: 1,
             reply,
@@ -1766,7 +1766,7 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
     ];
     let writes: [Ask<()>; 3] = [
         |reply| DeviceTaskMessage::WriteRegister {
-            port: 0,
+            port: odyssey_protocol::Port::Nf,
             bank: 0,
             address: 1,
             data: 1,

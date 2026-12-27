@@ -62,6 +62,15 @@ pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Resu
         .ok_or(RpcError::InvalidField(field))
 }
 
+/// Clients number the cameras: 0 is the near-field one, 1 the wide-field one.
+fn sensor_port(port: u32) -> Result<odyssey_protocol::Port, RpcError> {
+    match port {
+        0 => Ok(odyssey_protocol::Port::Nf),
+        1 => Ok(odyssey_protocol::Port::Wf),
+        _ => Err(RpcError::InvalidField("port")),
+    }
+}
+
 pub(super) fn tracking_event_from_proto(
     event: device_event::TrackingEvent,
 ) -> Result<common::events::TrackingEvent, RpcError> {
@@ -415,7 +424,7 @@ impl Service for HubServer {
         request: tonic::Request<ReadRegisterRequest>,
     ) -> Result<Response<ReadRegisterReply>, Status> {
         let inner = request.into_inner();
-        let port = request_byte(inner.port, 1, "port")?;
+        let port = sensor_port(inner.port)?;
         let bank = request_byte(inner.bank, u8::MAX, "bank")?;
         let address = request_byte(inner.address, u8::MAX, "address")?;
         let task = self.device_task("read_register", requested_uuid(inner.device)?)?;
@@ -437,7 +446,7 @@ impl Service for HubServer {
         request: tonic::Request<WriteRegisterRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let inner = request.into_inner();
-        let port = request_byte(inner.port, 1, "port")?;
+        let port = sensor_port(inner.port)?;
         let bank = request_byte(inner.bank, u8::MAX, "bank")?;
         let address = request_byte(inner.address, u8::MAX, "address")?;
         let data = request_byte(inner.data, u8::MAX, "data")?;

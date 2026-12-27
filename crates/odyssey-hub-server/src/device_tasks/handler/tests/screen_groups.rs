@@ -8,7 +8,7 @@ use odyssey_hub_common::config::{
     TrackerGroups,
 };
 use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
-use odyssey_protocol::pag7665::Exposure;
+use odyssey_protocol::pag7665::{Exposure, FRAME_RATE_REGISTER};
 use tokio::sync::watch;
 
 use super::{
@@ -143,7 +143,7 @@ impl Room {
     /// What the tracker's settings show in this exposure or gain register.
     async fn configured(&self, address: u8) -> u8 {
         self.ask(|reply| DeviceTaskMessage::ReadRegister {
-            port: 1,
+            port: odyssey_protocol::Port::Wf,
             bank: 0xff,
             address,
             reply,
@@ -169,7 +169,7 @@ impl Room {
 
     async fn write_register(&self, address: u8, data: u8) -> Result<(), String> {
         self.ask(|reply| DeviceTaskMessage::WriteRegister {
-            port: 0,
+            port: odyssey_protocol::Port::Nf,
             bank: 0,
             address,
             data,
@@ -492,7 +492,7 @@ async fn an_exposure_the_tracker_refuses_is_not_sent_again_until_something_chang
     assert_eq!(room.exposures(), [(60, 5)]);
 
     // A lower frame rate leaves more time for the exposure.
-    room.write_register(0x13, 1).await.unwrap();
+    room.write_register(FRAME_RATE_REGISTER, 1).await.unwrap();
     room.sync().await;
     room.sync().await;
     assert_eq!(room.exposures(), [(60, 5)]);
