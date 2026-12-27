@@ -24,6 +24,19 @@ struct Inner<T> {
     waiting: HashMap<u16, (v1::rpc::WireKey, oneshot::Sender<Answer<T>>)>,
 }
 
+impl<T> Inner<T> {
+    /// The next id that is not 0 and not in flight.
+    fn next_id(&mut self) -> u16 {
+        loop {
+            let id = self.next;
+            self.next = self.next.wrapping_add(1);
+            if id != 0 && !self.waiting.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+}
+
 pub(super) struct RequestTable<T> {
     inner: Mutex<Inner<T>>,
 }
@@ -80,13 +93,7 @@ impl<T> RequestTable<T> {
         if inner.waiting.len() >= MAX_IN_FLIGHT {
             return Err(Error::Busy);
         }
-        let id = loop {
-            let id = inner.next;
-            inner.next = inner.next.wrapping_add(1);
-            if id != 0 && !inner.waiting.contains_key(&id) {
-                break id;
-            }
-        };
+        let id = inner.next_id();
         let (sender, receiver) = oneshot::channel();
         inner.waiting.insert(id, (key, sender));
         Ok((
@@ -100,14 +107,7 @@ impl<T> RequestTable<T> {
 
     /// An id for a request nobody waits on. Its answer is dropped on arrival.
     pub(super) fn detached_id(&self) -> u16 {
-        let mut inner = self.inner.lock();
-        loop {
-            let id = inner.next;
-            inner.next = inner.next.wrapping_add(1);
-            if id != 0 && !inner.waiting.contains_key(&id) {
-                return id;
-            }
-        }
+        self.inner.lock().next_id()
     }
 
     /// Hands `answer` to the request with `id`. Returns whether one was waiting.
