@@ -15,7 +15,7 @@ mod dfu_timeout;
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::Ordering;
 
-use better_boot::{BootState, BootStateManager, NetcoreVersionRecord};
+use better_boot::{BootState, BootStateManager, NetcoreVersionRecord, netcore_install};
 use better_dfu::consts::DfuAttributes;
 use better_dfu::{Control, DfuTarget, FirmwareWriter, ResetDeferred, usb_dfu};
 use cortex_m_rt::exception;
@@ -71,7 +71,6 @@ const BOOTLOADER_BCD_DEVICE: u16 = odyssey_version::firmware_bcd_device(VERSION[
 const SLOT_A: u8 = 0;
 const SLOT_B: u8 = 1;
 const APP_DFU_FLAG_MAGIC: u32 = 0xDF00B071;
-const NETCORE_DFU_MAGIC: u32 = 0x4E45_5444; // "NETD"
 const ERASED_WORD: u32 = 0xFFFF_FFFF;
 include!(concat!(env!("OUT_DIR"), "/dfu_spu.rs"));
 
@@ -629,22 +628,34 @@ fn rewrite_state_page_with_netcore(
             .map_err(|_| ())?;
 
         let (magic, addr, size) = if let Some((addr, size)) = netcore_info {
-            (NETCORE_DFU_MAGIC, addr, size)
+            (netcore_install::TAG, addr, size)
         } else {
             (ERASED_WORD, ERASED_WORD, ERASED_WORD)
         };
 
         flash
-            .write((state_addr + 12) as u32, &magic.to_le_bytes())
+            .write(
+                (state_addr + netcore_install::TAG_OFFSET) as u32,
+                &magic.to_le_bytes(),
+            )
             .map_err(|_| ())?;
         flash
-            .write((state_addr + 16) as u32, &addr.to_le_bytes())
+            .write(
+                (state_addr + netcore_install::ADDRESS_OFFSET) as u32,
+                &addr.to_le_bytes(),
+            )
             .map_err(|_| ())?;
         flash
-            .write((state_addr + 20) as u32, &size.to_le_bytes())
+            .write(
+                (state_addr + netcore_install::SIZE_OFFSET) as u32,
+                &size.to_le_bytes(),
+            )
             .map_err(|_| ())?;
         flash
-            .write((state_addr + 24) as u32, &attempts.to_le_bytes())
+            .write(
+                (state_addr + netcore_install::ATTEMPTS_OFFSET) as u32,
+                &attempts.to_le_bytes(),
+            )
             .map_err(|_| ())?;
         netcore_version
             .restore(&mut *flash, state_addr as u32)
@@ -778,11 +789,16 @@ async fn main(spawner: Spawner) -> ! {
                 static __bootloader_state_start: u32;
             }
             let state_addr = &__bootloader_state_start as *const u32 as usize;
-            let netcore_magic = core::ptr::read_volatile((state_addr + 12) as *const u32);
+            let netcore_magic =
+                core::ptr::read_volatile((state_addr + netcore_install::TAG_OFFSET) as *const u32);
 
-            if netcore_magic == NETCORE_DFU_MAGIC {
-                let dfu_addr = core::ptr::read_volatile((state_addr + 16) as *const u32);
-                let dfu_size = core::ptr::read_volatile((state_addr + 20) as *const u32);
+            if netcore_magic == netcore_install::TAG {
+                let dfu_addr = core::ptr::read_volatile(
+                    (state_addr + netcore_install::ADDRESS_OFFSET) as *const u32,
+                );
+                let dfu_size = core::ptr::read_volatile(
+                    (state_addr + netcore_install::SIZE_OFFSET) as *const u32,
+                );
 
                 defmt::debug!(
                     "Found netcore DFU in flash: addr={:#x}, size={}",
@@ -848,7 +864,7 @@ async fn main(spawner: Spawner) -> ! {
                 static __bootloader_state_start: u32;
             }
             let state_addr = &__bootloader_state_start as *const u32 as usize;
-            core::ptr::read_volatile((state_addr + 24) as *const u32)
+            core::ptr::read_volatile((state_addr + netcore_install::ATTEMPTS_OFFSET) as *const u32)
         };
         match nrf5340_pcd::next_copy_attempt(stored_attempts) {
             Some(attempt) => {

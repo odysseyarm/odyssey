@@ -39,6 +39,22 @@ pub const BOOT_MAGIC: u32 = 0xD0D0_D0D0;
 /// swap magic.
 pub const SWAP_MAGIC: u32 = 0xF0F0_F0F0;
 
+/// The net core install record in the stage2 state page, right after the partition magic word and
+/// the [`BootState`]: which net core image the bootloader still has to install.
+pub mod netcore_install {
+    /// First word of a record.
+    pub const TAG: u32 = 0x4E45_5444; // "NETD"
+
+    // Offsets in the state page. Every field is a 32-bit little-endian word.
+    pub const TAG_OFFSET: usize = 12;
+    /// Address of the image in application core flash.
+    pub const ADDRESS_OFFSET: usize = 16;
+    /// Size of the image in bytes.
+    pub const SIZE_OFFSET: usize = 20;
+    /// How often the bootloader has started to install the image. Erased before the first time.
+    pub const ATTEMPTS_OFFSET: usize = 24;
+}
+
 #[cfg(any(feature = "direct-xip", test))]
 #[repr(align(4))]
 struct AlignedMagic([u8; 4]);
@@ -61,8 +77,7 @@ pub struct BootState {
     pub reserved: u8,
 }
 
-// The net-core record starts at state + 12, right after the magic word and these 8 bytes.
-const _: () = assert!(size_of::<BootState>() == 8);
+const _: () = assert!(size_of::<u32>() + size_of::<BootState>() == netcore_install::TAG_OFFSET);
 
 impl BootState {
     /// Both slots on Bank A, boot counter at zero.
@@ -159,20 +174,7 @@ impl BootStateManager {
         state: &BootState,
         page_size: u32,
     ) -> Result<(), F::Error> {
-        let base = self.state_addr;
-        let page_start = base & !(page_size - 1);
-        let page_end = page_start + page_size;
-
-        let version = NetcoreVersionRecord::load(flash, base)?;
-        flash.erase(page_start, page_end)?;
-        flash.write(base, &BOOT_MAGIC.to_le_bytes())?;
-
-        let bytes = state.as_bytes();
-        let dst = base + size_of::<u32>() as u32;
-        flash.write(dst, bytes)?;
-        version.restore(flash, base)?;
-
-        Ok(())
+        self.write_page(flash, BOOT_MAGIC, state, page_size)
     }
 
     /// Like [`Self::write_boot_state`], but writes [`SWAP_MAGIC`] so the next
@@ -187,13 +189,23 @@ impl BootStateManager {
         state: &BootState,
         page_size: u32,
     ) -> Result<(), F::Error> {
+        self.write_page(flash, SWAP_MAGIC, state, page_size)
+    }
+
+    fn write_page<F: NorFlash>(
+        &self,
+        flash: &mut F,
+        magic: u32,
+        state: &BootState,
+        page_size: u32,
+    ) -> Result<(), F::Error> {
         let base = self.state_addr;
         let page_start = base & !(page_size - 1);
         let page_end = page_start + page_size;
 
         let version = NetcoreVersionRecord::load(flash, base)?;
         flash.erase(page_start, page_end)?;
-        flash.write(base, &SWAP_MAGIC.to_le_bytes())?;
+        flash.write(base, &magic.to_le_bytes())?;
 
         let bytes = state.as_bytes();
         let dst = base + size_of::<u32>() as u32;
@@ -375,10 +387,10 @@ fn write_ota_state_page<F: NorFlash>(
         struct AlignedRecord([u8; 16]);
         // Bytes 12..16 are the attempts word and stay erased.
         let mut record = AlignedRecord([0xff; 16]);
-        record.0[..4].copy_from_slice(&0x4e45_5444_u32.to_le_bytes());
+        record.0[..4].copy_from_slice(&netcore_install::TAG.to_le_bytes());
         record.0[4..8].copy_from_slice(&address.to_le_bytes());
         record.0[8..12].copy_from_slice(&size.to_le_bytes());
-        flash.write(state_addr + 12, &record.0)?;
+        flash.write(state_addr + netcore_install::TAG_OFFSET as u32, &record.0)?;
     }
 
     version.restore(flash, state_addr)?;
