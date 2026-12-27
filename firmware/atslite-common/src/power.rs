@@ -7,7 +7,7 @@ use npm1300_rs::charger::DischargeCurrentLimit;
 use npm1300_rs::mainreg::Vbusin1EventMask;
 use npm1300_rs::sysreg::VbusInCurrentLimit;
 
-use crate::pmic_leds::{LedState, PmicLedsHandle};
+use crate::pmic_leds::{BatteryLevel, LedState, PmicLedsHandle};
 
 /// Raised when VBUS goes away.
 pub static VBUS_REMOVED_SIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -18,6 +18,12 @@ const GPREGRET_PENDING_SHIP: u8 = 0x42;
 pub const CHARGE_CURRENT_MA: u16 = 310;
 
 pub const DISCHARGE_CURRENT: DischargeCurrentLimit = DischargeCurrentLimit::Low;
+
+/// The light of a unit that is off but has VBUS.
+const OFF_WHILE_CHARGING: LedState = LedState::Battery {
+    level: BatteryLevel::Charging,
+    ble_connected: false,
+};
 
 pub fn notify_vbus_removed() {
     VBUS_REMOVED_SIG.signal(());
@@ -117,7 +123,7 @@ where
 
     if woke_by_vbus || (rr.is_empty() && vbus_present) {
         if vbus_present {
-            leds.set_state(LedState::BattCharging).await;
+            leds.set_state(OFF_WHILE_CHARGING).await;
         } else {
             leds.set_state(LedState::Off).await;
         }
@@ -159,7 +165,7 @@ where
     }
     defmt::trace!("Pending ship but VBUS present -> wait for removal");
     // The charging light stays on while the unit is off with VBUS present.
-    leds.set_state(LedState::BattCharging).await;
+    leds.set_state(OFF_WHILE_CHARGING).await;
     embassy_futures::select::select(
         async {
             VBUS_REMOVED_SIG.wait().await;

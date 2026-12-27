@@ -1,6 +1,5 @@
 //! Status LED driven by the NPM1300's three LED outputs, one per RGB channel.
 
-use core::pin::pin;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_futures::select::{Either, select};
@@ -21,106 +20,120 @@ pub enum LedIdx {
 /// What the status LED shows.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum LedState {
-    // Shown immediately.
     Off,
     TurningOff,
     TurningOn,
-    ProgramError,
-    // Fast blue blink.
-    Pairing,
+    Battery {
+        level: BatteryLevel,
+        ble_connected: bool,
+    },
+}
 
-    // Battery level, BLE disconnected.
-    BattCharging,
-    BattCharged,
-    BattShutoff,
-    BattLow,
-    BattMed,
-    BattHigh,
+/// The steps of the battery that the status LED tells apart.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum BatteryLevel {
+    Charging,
+    Charged,
+    Empty,
+    Low,
+    Medium,
+    High,
+}
 
-    // Battery level, BLE connected.
-    BleBattCharging,
-    BleBattCharged,
-    BleBattShutoff,
-    BleBattLow,
-    BleBattMed,
-    BleBattHigh,
+impl BatteryLevel {
+    /// Picks the level for `soc` in percent: charging wins, then 0 / ≤25 / ≤65 / above.
+    /// `charged` is the charger's own full-charge flag and only matters while `charging`.
+    pub(crate) fn new(charging: bool, charged: bool, soc: f32) -> Self {
+        if charging && charged {
+            Self::Charged
+        } else if charging {
+            Self::Charging
+        } else if soc <= 0.0 {
+            Self::Empty
+        } else if soc <= 25.0 {
+            Self::Low
+        } else if soc <= 65.0 {
+            Self::Medium
+        } else {
+            Self::High
+        }
+    }
+}
+
+/// Whether red, green and blue are on.
+type Rgb = (bool, bool, bool);
+
+const RGB_OFF: Rgb = (false, false, false);
+const RGB_RED: Rgb = (true, false, false);
+const RGB_GRN: Rgb = (false, true, false);
+const RGB_BLU: Rgb = (false, false, true);
+const RGB_YEL: Rgb = (true, true, false);
+
+/// A color and how long it shows, in milliseconds.
+type Frame = (Rgb, u64);
+
+/// What a [`LedState`] repeats.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Cycle {
+    first: Frame,
+    /// `None` for a solid color. Its first frame is applied again and again.
+    second: Option<Frame>,
+}
+
+impl Cycle {
+    const fn solid(color: Rgb) -> Self {
+        Self {
+            first: (color, 250),
+            second: None,
+        }
+    }
+
+    const fn blink(first: Frame, second: Frame) -> Self {
+        Self {
+            first,
+            second: Some(second),
+        }
+    }
+
+    /// Returns the second frame if `second` is set and there is one.
+    fn frame(self, second: bool) -> Frame {
+        self.second.filter(|_| second).unwrap_or(self.first)
+    }
 }
 
 impl LedState {
-    /// Returns `(on_ms, off_ms)` of one blink cycle. `off_ms == 0` means solid.
-    pub fn frames(self) -> (u64, u64) {
+    fn cycle(self) -> Cycle {
+        let quick = |color| Cycle::blink((color, 100), (RGB_OFF, 150));
+        let slow = |color, pause| Cycle::blink((color, 1000), (pause, 4000));
         match self {
-            LedState::TurningOff | LedState::TurningOn => (100, 150),
-            LedState::Pairing => (200, 200),
-
-            LedState::BattLow
-            | LedState::BattMed
-            | LedState::BattHigh
-            | LedState::BleBattCharged
-            | LedState::BleBattShutoff
-            | LedState::BleBattLow
-            | LedState::BleBattMed
-            | LedState::BleBattHigh => (1000, 4000),
-
-            // Solid: re-applied every 250 ms.
-            LedState::Off
-            | LedState::ProgramError
-            | LedState::BattShutoff
-            | LedState::BattCharged => (250, 0),
-
-            LedState::BattCharging | LedState::BleBattCharging => (1000, 4000),
-        }
-    }
-
-    /// Picks the battery state for `soc` in percent: charging wins, then 0 / ≤25 / ≤65 / above.
-    /// `charged` is the charger's own full-charge flag and only matters while `charging`.
-    pub fn from_battery(charging: bool, charged: bool, soc: f32, ble_connected: bool) -> Self {
-        if charging && charged {
-            if ble_connected {
-                LedState::BleBattCharged
-            } else {
-                LedState::BattCharged
-            }
-        } else if charging {
-            if ble_connected {
-                LedState::BleBattCharging
-            } else {
-                LedState::BattCharging
-            }
-        } else if soc <= 0.0 {
-            if ble_connected {
-                LedState::BleBattShutoff
-            } else {
-                LedState::BattShutoff
-            }
-        } else if soc <= 25.0 {
-            if ble_connected {
-                LedState::BleBattLow
-            } else {
-                LedState::BattLow
-            }
-        } else if soc <= 65.0 {
-            if ble_connected {
-                LedState::BleBattMed
-            } else {
-                LedState::BattMed
-            }
-        } else {
-            if ble_connected {
-                LedState::BleBattHigh
-            } else {
-                LedState::BattHigh
-            }
+            Self::Off => Cycle::solid(RGB_OFF),
+            Self::TurningOff => quick(RGB_RED),
+            Self::TurningOn => quick(RGB_GRN),
+            Self::Battery {
+                level,
+                ble_connected: false,
+            } => match level {
+                BatteryLevel::Charging => slow(RGB_RED, RGB_RED),
+                BatteryLevel::Charged => Cycle::solid(RGB_GRN),
+                BatteryLevel::Empty => Cycle::solid(RGB_RED),
+                BatteryLevel::Low => slow(RGB_RED, RGB_OFF),
+                BatteryLevel::Medium => slow(RGB_YEL, RGB_OFF),
+                BatteryLevel::High => slow(RGB_GRN, RGB_OFF),
+            },
+            Self::Battery {
+                level,
+                ble_connected: true,
+            } => match level {
+                BatteryLevel::Charging => slow(RGB_BLU, RGB_RED),
+                BatteryLevel::Charged => slow(RGB_BLU, RGB_GRN),
+                BatteryLevel::Empty => slow(RGB_RED, RGB_RED),
+                BatteryLevel::Low => slow(RGB_RED, RGB_BLU),
+                BatteryLevel::Medium => slow(RGB_YEL, RGB_BLU),
+                BatteryLevel::High => slow(RGB_GRN, RGB_BLU),
+            },
         }
     }
 }
-
-pub const RGB_OFF: (bool, bool, bool) = (false, false, false);
-pub const RGB_RED: (bool, bool, bool) = (true, false, false);
-pub const RGB_GRN: (bool, bool, bool) = (false, true, false);
-pub const RGB_BLU: (bool, bool, bool) = (false, false, true);
-pub const RGB_YEL: (bool, bool, bool) = (true, true, false);
-pub const RGB_WHT: (bool, bool, bool) = (true, true, true);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LedCmd {
@@ -188,104 +201,6 @@ impl PmicLedsHandle {
     }
 }
 
-fn frame_durations(state: LedState) -> (Duration, Duration) {
-    let (on, off) = state.frames();
-    (Duration::from_millis(on), Duration::from_millis(off))
-}
-
-fn color_for(state: LedState, frame_idx: u8) -> (bool, bool, bool) {
-    match state {
-        LedState::Off => RGB_OFF,
-        LedState::ProgramError => RGB_WHT,
-        LedState::Pairing => {
-            if frame_idx == 0 {
-                RGB_BLU
-            } else {
-                RGB_OFF
-            }
-        }
-        LedState::TurningOff => {
-            if frame_idx == 0 {
-                RGB_RED
-            } else {
-                RGB_OFF
-            }
-        }
-        LedState::TurningOn => {
-            if frame_idx == 0 {
-                RGB_GRN
-            } else {
-                RGB_OFF
-            }
-        }
-        LedState::BattCharging => RGB_RED,
-        LedState::BattCharged => RGB_GRN,
-        LedState::BattShutoff => RGB_RED,
-        LedState::BattLow => {
-            if frame_idx == 0 {
-                RGB_RED
-            } else {
-                RGB_OFF
-            }
-        }
-        LedState::BattMed => {
-            if frame_idx == 0 {
-                RGB_YEL
-            } else {
-                RGB_OFF
-            }
-        }
-        LedState::BattHigh => {
-            if frame_idx == 0 {
-                RGB_GRN
-            } else {
-                RGB_OFF
-            }
-        }
-        LedState::BleBattCharged => {
-            if frame_idx == 0 {
-                RGB_BLU
-            } else {
-                RGB_GRN
-            }
-        }
-        LedState::BleBattCharging => {
-            if frame_idx == 0 {
-                RGB_BLU
-            } else {
-                RGB_RED
-            }
-        }
-        LedState::BleBattShutoff => RGB_RED,
-        LedState::BleBattLow => {
-            if frame_idx == 0 {
-                RGB_RED
-            } else {
-                RGB_BLU
-            }
-        }
-        LedState::BleBattMed => {
-            if frame_idx == 0 {
-                RGB_YEL
-            } else {
-                RGB_BLU
-            }
-        }
-        LedState::BleBattHigh => {
-            if frame_idx == 0 {
-                RGB_GRN
-            } else {
-                RGB_BLU
-            }
-        }
-    }
-}
-
-fn frames_in_state(state: LedState) -> u8 {
-    let (_, off) = state.frames();
-    if off == 0 { 1 } else { 2 }
-}
-
 /// Drives the PMIC LED outputs according to the current [`LedState`].
 #[expect(
     missing_debug_implementations,
@@ -330,65 +245,35 @@ where
     }
 
     pub async fn run(&mut self) -> ! {
-        let mut state = LedState::Off;
-        let mut frame_idx = 0u8;
-
-        let (mut on_dur, mut off_dur) = frame_durations(state);
-        let mut frame_len = if frame_idx == 0 { on_dur } else { off_dur };
+        let mut cycle = LedState::Off.cycle();
+        let mut second = false;
         let mut frame_start = Instant::now();
 
-        self.apply_frame(state, frame_idx).await;
+        self.apply_frame(cycle.frame(second)).await;
 
         loop {
-            let elapsed = Instant::now() - frame_start;
-            let remaining = if frame_len > elapsed {
-                frame_len - elapsed
-            } else {
-                Duration::from_millis(0)
-            };
-
-            let wait_timer = Timer::after(remaining);
-            let recv_cmd = PMIC_LEDS.commands.receive();
-
-            let mut wait_timer = pin!(wait_timer);
-            let mut recv_cmd = pin!(recv_cmd);
-
-            match select(&mut wait_timer, &mut recv_cmd).await {
+            let (_, frame_ms) = cycle.frame(second);
+            let frame_end = frame_start + Duration::from_millis(frame_ms);
+            match select(Timer::at(frame_end), PMIC_LEDS.commands.receive()).await {
                 Either::First(()) => {
-                    let nframes = frames_in_state(state);
-                    if nframes > 1 {
-                        frame_idx = (frame_idx + 1) % nframes;
-                    }
-                    (on_dur, off_dur) = frame_durations(state);
-                    frame_len = if frame_idx == 0 { on_dur } else { off_dur };
+                    second = !second && cycle.second.is_some();
                     frame_start = Instant::now();
-                    self.apply_frame(state, frame_idx).await;
                 }
-
-                Either::Second(cmd) => match cmd {
-                    LedCmd::Set(new) => {
-                        state = new;
-                        frame_idx = 0;
-                        (on_dur, _) = frame_durations(state);
-                        frame_len = on_dur;
-                        frame_start = Instant::now();
-                        self.apply_frame(state, frame_idx).await;
-                    }
-                    LedCmd::SetSeamless(new) => {
-                        state = new;
-                        // A solid state has only the first frame.
-                        frame_idx %= frames_in_state(state);
-                        (on_dur, off_dur) = frame_durations(state);
-                        self.apply_frame(state, frame_idx).await;
-                        frame_len = if frame_idx == 0 { on_dur } else { off_dur };
-                    }
-                },
+                Either::Second(LedCmd::Set(state)) => {
+                    cycle = state.cycle();
+                    second = false;
+                    frame_start = Instant::now();
+                }
+                Either::Second(LedCmd::SetSeamless(state)) => {
+                    cycle = state.cycle();
+                    second = second && cycle.second.is_some();
+                }
             }
+            self.apply_frame(cycle.frame(second)).await;
         }
     }
 
-    async fn apply_frame(&mut self, state: LedState, frame_idx: u8) {
-        let (r, g, b) = color_for(state, frame_idx);
+    async fn apply_frame(&mut self, ((r, g, b), _): Frame) {
         let _ = self.turn_rgb(r, g, b).await;
     }
 
@@ -427,10 +312,68 @@ mod tests {
 
     use super::*;
 
+    const HIGH: LedState = LedState::Battery {
+        level: BatteryLevel::High,
+        ble_connected: false,
+    };
+
+    #[test]
+    fn every_state_has_its_colors_and_times() {
+        const OFF: Rgb = (false, false, false);
+        const RED: Rgb = (true, false, false);
+        const GREEN: Rgb = (false, true, false);
+        const BLUE: Rgb = (false, false, true);
+        const YELLOW: Rgb = (true, true, false);
+        let solid = |color| ((color, 250), None);
+        let quick = |color| ((color, 100), Some((OFF, 150)));
+        let slow = |color, pause| ((color, 1000), Some((pause, 4000)));
+        let battery = |level, ble_connected| LedState::Battery {
+            level,
+            ble_connected,
+        };
+        for (state, (first, second)) in [
+            (LedState::Off, solid(OFF)),
+            (LedState::TurningOff, quick(RED)),
+            (LedState::TurningOn, quick(GREEN)),
+            (battery(BatteryLevel::Charging, false), slow(RED, RED)),
+            (battery(BatteryLevel::Charging, true), slow(BLUE, RED)),
+            (battery(BatteryLevel::Charged, false), solid(GREEN)),
+            (battery(BatteryLevel::Charged, true), slow(BLUE, GREEN)),
+            (battery(BatteryLevel::Empty, false), solid(RED)),
+            (battery(BatteryLevel::Empty, true), slow(RED, RED)),
+            (battery(BatteryLevel::Low, false), slow(RED, OFF)),
+            (battery(BatteryLevel::Low, true), slow(RED, BLUE)),
+            (battery(BatteryLevel::Medium, false), slow(YELLOW, OFF)),
+            (battery(BatteryLevel::Medium, true), slow(YELLOW, BLUE)),
+            (battery(BatteryLevel::High, false), slow(GREEN, OFF)),
+            (battery(BatteryLevel::High, true), slow(GREEN, BLUE)),
+        ] {
+            assert_eq!(state.cycle(), Cycle { first, second }, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn the_charger_decides_the_level_before_the_charge() {
+        assert_eq!(BatteryLevel::new(true, true, 0.0), BatteryLevel::Charged);
+        assert_eq!(
+            BatteryLevel::new(true, false, 100.0),
+            BatteryLevel::Charging
+        );
+        for (soc, level) in [
+            (0.0, BatteryLevel::Empty),
+            (0.5, BatteryLevel::Low),
+            (25.0, BatteryLevel::Low),
+            (65.0, BatteryLevel::Medium),
+            (65.5, BatteryLevel::High),
+        ] {
+            assert_eq!(BatteryLevel::new(false, true, soc), level, "{soc} %");
+        }
+    }
+
     #[test]
     fn nothing_changes_the_light_before_the_last_hold_ends() {
         let leds = PmicLedsHandle::new();
-        let set = || block_on(leds.set_state_seamless(LedState::BattHigh));
+        let set = || block_on(leds.set_state_seamless(HIGH));
 
         let button = block_on(leds.hold(LedState::TurningOff));
         assert_eq!(
@@ -449,9 +392,6 @@ mod tests {
 
         drop(button);
         set();
-        assert_eq!(
-            leds.commands.try_receive(),
-            Ok(LedCmd::SetSeamless(LedState::BattHigh))
-        );
+        assert_eq!(leds.commands.try_receive(), Ok(LedCmd::SetSeamless(HIGH)));
     }
 }

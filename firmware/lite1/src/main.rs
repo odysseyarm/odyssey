@@ -32,7 +32,7 @@ use embassy_time::{Delay, Timer};
 use embassy_usb::msos;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use lite1::pins::Board;
-use lite1::pmic_leds::{LedIdx, LedState, PmicLedAnimator, PmicLedsHandle};
+use lite1::pmic_leds::{BatteryLevel, LedIdx, LedState, PmicLedAnimator, PmicLedsHandle};
 use lite1::{
     Irqs, ble, imu, object_mode, power, power_button, power_state, sensors, split_board, utils,
 };
@@ -366,7 +366,12 @@ async fn main(spawner: Spawner) {
             .unwrap(),
     );
 
-    pmic_leds.set_state(LedState::BattHigh).await;
+    pmic_leds
+        .set_state(LedState::Battery {
+            level: BatteryLevel::High,
+            ble_connected: false,
+        })
+        .await;
     defmt::info!("Initialization complete, starting object mode");
 
     let ctx = object_mode::ObjectModeContext {
