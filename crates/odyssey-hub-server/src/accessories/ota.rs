@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use odyssey_hub_common::accessory::AccessoryInfo;
 use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
-use odyssey_protocol::ota::{self, Request, Status};
+use odyssey_protocol::ota::{self, Code, Request, Status};
 
 use super::Link;
 use crate::firmware;
@@ -64,7 +64,19 @@ pub(super) async fn update(
         .map_err(|_unreadable| format!("Marker firmware version {} is invalid", entry.version))?;
     match radio_plan(installed, &bundled) {
         RadioPlan::Install => {}
-        RadioPlan::Current => return Ok(format!("Marker firmware is up to date ({bundled})")),
+        RadioPlan::Current => {
+            // An earlier update may have lost the board before it could confirm the new firmware.
+            // The board goes back to the old one unless someone does.
+            if status.error == Code::AwaitingConfirmation {
+                firmware::ota::confirm_application(
+                    &mut MarkerOtaTransport { link, info },
+                    status.app_slot,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            }
+            return Ok(format!("Marker firmware is up to date ({bundled})"));
+        }
         RadioPlan::Newer(installed) => {
             return Err(format!(
                 "This marker runs firmware {installed}, newer than the {bundled} this Odyssey app carries; update Odyssey instead"
