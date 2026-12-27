@@ -1,7 +1,7 @@
-//! Code shared by the donger firmware for the atslite boards with PAG766x
-//! sensors: COBS framing (`packet`), CDC-ACM serial helpers (`usb`), a re-export of
-//! odyssey-protocol and, with the `atslite` feature, nRF5340 USB device setup with WinUSB
-//! support (`usb_device`).
+//! Code shared by the firmware for the tracker boards with PAG766x sensors: COBS framing
+//! (`packet`), with the `atslite` feature, nRF5340 USB device setup with WinUSB support
+//! (`usb_device`), and with the `settings` feature, the task that keeps settings in flash
+//! (`settings_worker`).
 
 #![no_std]
 #![cfg_attr(
@@ -13,15 +13,12 @@
 )]
 
 pub mod packet;
-pub mod usb;
 
 #[cfg(feature = "atslite")]
 pub mod usb_device;
 
 #[cfg(feature = "settings")]
 pub mod settings_worker;
-
-pub use odyssey_protocol;
 
 /// Expands to a zeroed `&'static mut [u8; $size]` backed by a `ConstStaticCell`.
 /// Each expansion site owns one buffer and panics if evaluated a second time.
