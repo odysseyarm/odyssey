@@ -153,7 +153,6 @@ impl Wizard {
             pattern: None,
             pattern_loss,
             same_monitor: false,
-            hidden: false,
             flow: None,
             camera_poll: Some(Self::poll_cameras(cx)),
             marker_light: None,

@@ -56,8 +56,7 @@ impl Wizard {
 
     /// Restarts the stream with the current exposure settings.
     pub(super) fn restart_camera(&mut self, cx: &mut Context<Self>) {
-        let pattern_visible = self.pattern.is_some() || self.hidden;
-        self.start_session(pattern_visible, cx);
+        self.start_session(self.pattern.is_some(), cx);
     }
 
     /// Enters Position: the pattern goes up on the target monitor and the
@@ -112,10 +111,7 @@ impl Wizard {
         self.cancel_flow();
         self.flow = Some(cx.spawn(async move |this, cx| {
             let opened = this.update(cx, |this, cx| {
-                this.hidden = true;
-                cx.notify();
                 if !this.open_pattern(PatternMode::Countdown(COUNTDOWN_SECONDS), cx) {
-                    this.restore_window(cx);
                     return false;
                 }
                 // The simulated camera draws the pattern only if it knows it is
@@ -161,14 +157,5 @@ impl Wizard {
 
     pub(super) fn cancel_flow(&mut self) {
         self.flow = None;
-    }
-
-    /// Brings the wizard back in front after the pattern covered it.
-    pub(super) fn restore_window(&mut self, cx: &mut Context<Self>) {
-        if self.hidden {
-            self.focus_host(cx);
-            self.hidden = false;
-            cx.notify();
-        }
     }
 }

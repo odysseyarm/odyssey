@@ -167,7 +167,6 @@ pub(crate) struct Wizard {
     pattern_loss: UnboundedSender<PatternEvent>,
     /// The pattern would cover the wizard, so the wizard hides while it shows.
     pub same_monitor: bool,
-    hidden: bool,
 
     /// The countdown flow. Dropping it cancels the flow.
     flow: Option<Task<()>>,
@@ -181,7 +180,8 @@ pub(crate) struct Wizard {
 }
 
 impl Wizard {
+    /// Whether the pattern covers the wizard's window right now.
     pub(crate) fn is_hidden(&self) -> bool {
-        self.hidden
+        self.same_monitor && self.pattern.is_some()
     }
 }

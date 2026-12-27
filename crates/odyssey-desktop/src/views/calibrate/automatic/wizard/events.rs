@@ -87,10 +87,7 @@ impl Wizard {
                 self.progress = Some(step);
                 self.sync_marker_light(cx);
             }
-            SessionEvent::ScreenMeasured => {
-                self.restore_window(cx);
-                self.enter_markers(cx);
-            }
+            SessionEvent::ScreenMeasured => self.enter_markers(cx),
             SessionEvent::MarkersMeasured => {
                 self.progress = Some(Step::Solving);
                 self.send(Command::Finish, cx);
@@ -104,7 +101,6 @@ impl Wizard {
                 self.attempt_status = None;
                 self.attempt_saving = false;
                 self.close_pattern(cx);
-                self.restore_window(cx);
                 self.set_stage(Stage::Review, cx);
             }
             SessionEvent::Failed(failure) => {

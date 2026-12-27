@@ -39,9 +39,14 @@ impl Wizard {
         true
     }
 
+    /// Takes the pattern down, and brings the wizard back in front if the pattern covered it.
     pub(super) fn close_pattern(&mut self, cx: &mut Context<Self>) {
+        let hidden = self.is_hidden();
         if let Some(pattern) = self.pattern.take() {
             pattern.close(cx);
+            if hidden {
+                self.focus_host(cx);
+            }
             cx.notify();
         }
     }

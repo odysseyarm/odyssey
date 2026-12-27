@@ -70,7 +70,6 @@ impl Wizard {
         self.cancel_flow();
         self.send(Command::Close, cx);
         self.close_pattern(cx);
-        self.restore_window(cx);
         self.restarting = false;
     }
 
@@ -126,7 +125,6 @@ impl Wizard {
         // Stop it before it can move the problem screen back into Measuring.
         self.cancel_flow();
         self.close_pattern(cx);
-        self.restore_window(cx);
         self.failure = Some(failure);
         self.set_stage(Stage::Problem, cx);
     }
@@ -175,7 +173,9 @@ mod tests {
     use crate::views::calibrate::automatic::calibrate_automatic::CalibrateAutomaticView;
     use crate::views::calibrate::automatic::hand_measure::HandMeasureEvent;
     use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
+    use crate::views::calibrate::automatic::pattern_window::PatternMode;
     use crate::views::calibrate::automatic::reference::{Method, Reference};
+    use crate::views::calibrate::automatic::worker::{Failure, FailureKind};
 
     /// The calibration page with a wizard in demo mode.
     fn open_wizard(
@@ -257,6 +257,29 @@ mod tests {
             wizard.back_to_setup(cx);
             assert_eq!(wizard.selected, Some(attached));
             assert_eq!(wizard.screen_id(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn a_failure_during_the_countdown_shows_the_page_again(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            wizard.begin_position(cx);
+            assert!(wizard.same_monitor);
+            assert!(!wizard.is_hidden());
+            assert!(wizard.open_pattern(PatternMode::Countdown(5), cx));
+            assert!(wizard.is_hidden());
+            wizard.problem(
+                Failure {
+                    kind: FailureKind::CameraLost,
+                    details: "The camera stopped.".into(),
+                    camera_open: false,
+                    size_origin: None,
+                },
+                cx,
+            );
+            assert_eq!(wizard.stage, Stage::Problem);
+            assert!(!wizard.is_hidden());
         });
     }
 
