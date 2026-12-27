@@ -90,7 +90,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    use embassy_usb::driver::{Endpoint, EndpointInfo, EndpointType};
+    use embassy_usb::driver::{Endpoint, EndpointInfo, EndpointInterval, EndpointType};
 
     use super::*;
 
@@ -108,23 +108,33 @@ mod tests {
     impl EndpointStub {
         fn new(reads: impl IntoIterator<Item = Read>) -> Self {
             Self {
-                info: EndpointInfo {
-                    addr: 1.into(),
-                    ep_type: EndpointType::Bulk,
-                    max_packet_size: BULK_MAX_PACKET_SIZE,
-                    interval_ms: 0,
-                },
+                info: EndpointInfo::new(
+                    1.into(),
+                    EndpointType::Bulk,
+                    BULK_MAX_PACKET_SIZE,
+                    EndpointInterval::NONE,
+                ),
                 reads: reads.into_iter().collect(),
             }
         }
     }
 
     impl Endpoint for EndpointStub {
-        fn info(&self) -> &EndpointInfo {
-            &self.info
+        fn info(&self) -> EndpointInfo {
+            self.info
         }
 
         async fn wait_enabled(&mut self) {}
+
+        fn is_enabled(&self) -> bool {
+            true
+        }
+
+        async fn set_stalled(&mut self, _stalled: bool) {}
+
+        fn is_stalled(&self) -> bool {
+            false
+        }
     }
 
     impl EndpointOut for EndpointStub {
