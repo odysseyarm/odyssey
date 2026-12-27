@@ -1,8 +1,9 @@
 //! State every device task shares: the outboxes to the server, the user's calibrations,
 //! offsets, and the table of running handlers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use arc_swap::ArcSwap;
 use arrayvec::ArrayVec;
@@ -44,11 +45,6 @@ pub(super) type ReplacedZeros = Arc<Mutex<HashMap<DeviceAddress, ReplacedZero>>>
 /// Updated on USB rename so BLE reconnects use the current name.
 pub(super) type BondNames = Arc<Mutex<HashMap<DeviceAddress, String>>>;
 
-/// UUIDs whose handlers already have a direct-USB control connection (including
-/// handlers that started over BLE). A scan must not repeatedly replace that endpoint.
-/// Removed when the cable or handler goes away.
-pub(super) type DirectUsbHandlerUuids = Arc<Mutex<HashSet<DeviceAddress>>>;
-
 /// State and outboxes every device-facing task needs. Cloning is cheap (all shared).
 #[derive(Clone)]
 pub(super) struct DeviceTaskContext {
@@ -60,7 +56,6 @@ pub(super) struct DeviceTaskContext {
     pub(super) zero_bases: ZeroBases,
     pub(super) replaced_zeros: ReplacedZeros,
     pub(super) event_sender: broadcast::Sender<Event>,
-    pub(super) direct_usb_handler_uuids: DirectUsbHandlerUuids,
     pub(super) bond_names: BondNames,
     /// Where marker corrections are saved. `None` leaves stored calibrations alone, as tests
     /// and the tracking regression must.
@@ -72,6 +67,10 @@ pub(super) struct DeviceTaskContext {
 pub(super) struct RunningDevice {
     pub(super) commands: mpsc::Sender<DeviceTaskMessage>,
     pub(super) task: tokio::task::JoinHandle<()>,
+    /// Whether the handler has the unit's cable or is about to get it, so that no scan opens the
+    /// unit again. The scan sets it when it queues the cable, and the handler when it attaches or
+    /// loses one.
+    pub(super) cable_in_use: Arc<AtomicBool>,
 }
 
 impl Drop for RunningDevice {

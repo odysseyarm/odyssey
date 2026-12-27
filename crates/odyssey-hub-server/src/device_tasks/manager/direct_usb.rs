@@ -1,6 +1,9 @@
 //! Units plugged in over USB (as opposed to reached through a dongle): probe, connect,
 //! hand to a [`DeviceHandler`], and tell it when the cable goes away.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
@@ -164,15 +167,6 @@ pub(super) async fn probe_session(
     }
 }
 
-/// How an already-running handler relates to a unit that was just found on USB.
-enum ExistingHandler {
-    None,
-    /// Created for a direct-USB connection. Its control device is already embedded.
-    DirectUsb(mpsc::Sender<DeviceTaskMessage>),
-    /// Created for a BLE-mux connection. It can take the USB control device.
-    BleMux(mpsc::Sender<DeviceTaskMessage>),
-}
-
 impl UsbDeviceManager {
     /// Starts opening a unit unless it is served or listed. Returns whether it was just plugged in.
     pub(super) async fn on_direct_usb_device(
@@ -251,19 +245,13 @@ impl UsbDeviceManager {
         let Some(&uuid) = self.direct_usb_id_to_uuid.get(direct_usb_id) else {
             return false;
         };
-        let running = self
-            .device_handles
+        self.device_handles
             .lock()
             .await
             .get(&uuid)
-            .is_some_and(|device| !device.task.is_finished());
-        running
-            && self
-                .context
-                .direct_usb_handler_uuids
-                .lock()
-                .await
-                .contains(&uuid)
+            .is_some_and(|device| {
+                !device.task.is_finished() && device.cable_in_use.load(Ordering::Relaxed)
+            })
     }
 
     #[cfg(feature = "sim")]
@@ -348,51 +336,41 @@ impl UsbDeviceManager {
         replace_control: bool,
     ) -> bool {
         let uuid = probed.uuid;
-        match self.existing_handler(uuid).await {
-            ExistingHandler::None => {
-                info!("Device {uuid:02x?} not in handles, will connect");
-                false
-            }
-            ExistingHandler::DirectUsb(_) if !replace_control => {
-                // Sending AddControlDevice to an established direct-USB handler on every
-                // scan would re-read the transport mode on stale VmDevice instances and
-                // corrupt the handler's state.
-                info!(
-                    "Device {uuid:02x?} already has direct-USB handler, skipping AddControlDevice"
-                );
-                true
-            }
-            ExistingHandler::BleMux(commands) | ExistingHandler::DirectUsb(commands) => {
-                // A BLE-mux handler, or a direct-USB one being replaced, takes the USB control.
-                info!(
-                    "Device {uuid:02x?} has BLE-mux handler, sending AddControlDevice to merge USB control"
-                );
-                let result = commands
-                    .send(DeviceTaskMessage::AddControlDevice {
-                        device: probed.vm_device.clone(),
-                        dfu: probed.dfu,
-                        transport_selection: probed.transport_selection,
-                    })
-                    .await;
-                if result.is_ok() {
-                    self.context
-                        .direct_usb_handler_uuids
-                        .lock()
-                        .await
-                        .insert(uuid);
-                }
-                spawn_netcore_probe(
-                    ProbeLink::Control(probed.vm_device.clone()),
-                    commands.clone(),
-                );
-                spawn_bootloader_probe(ProbeLink::Control(probed.vm_device.clone()), commands);
-                info!("AddControlDevice message sent for {uuid:02x?}, result: {result:?}");
-                true
-            }
+        let Some((commands, cable_in_use)) = self.existing_handler(uuid).await else {
+            info!("Device {uuid:02x?} not in handles, will connect");
+            return false;
+        };
+        if cable_in_use.load(Ordering::Relaxed) && !replace_control {
+            // Sending AddControlDevice to an established direct-USB handler on every
+            // scan would re-read the transport mode on stale VmDevice instances and
+            // corrupt the handler's state.
+            info!("Device {uuid:02x?} already has its cable, skipping AddControlDevice");
+            return true;
         }
+        info!("Device {uuid:02x?} has a handler, sending AddControlDevice to give it the cable");
+        cable_in_use.store(true, Ordering::Relaxed);
+        let result = commands
+            .send(DeviceTaskMessage::AddControlDevice {
+                device: probed.vm_device.clone(),
+                dfu: probed.dfu,
+                transport_selection: probed.transport_selection,
+            })
+            .await;
+        spawn_netcore_probe(
+            ProbeLink::Control(probed.vm_device.clone()),
+            commands.clone(),
+        );
+        spawn_bootloader_probe(ProbeLink::Control(probed.vm_device.clone()), commands);
+        info!("AddControlDevice message sent for {uuid:02x?}, result: {result:?}");
+        true
     }
 
-    async fn existing_handler(&self, uuid: DeviceAddress) -> ExistingHandler {
+    /// The control channel of the handler already running for `uuid` and its
+    /// [`cable_in_use`](RunningDevice::cable_in_use), after evicting a finished one.
+    async fn existing_handler(
+        &self,
+        uuid: DeviceAddress,
+    ) -> Option<(mpsc::Sender<DeviceTaskMessage>, Arc<AtomicBool>)> {
         let mut handles = self.device_handles.lock().await;
         info!(
             "Checking if device {uuid:02x?} is already connected (current handles: {})",
@@ -408,29 +386,12 @@ impl UsbDeviceManager {
         {
             info!("Device {uuid:02x?} has a finished handler, evicting stale entry");
             handles.remove(&uuid);
-            self.context
-                .direct_usb_handler_uuids
-                .lock()
-                .await
-                .remove(&uuid);
         }
-
-        let Some(existing) = handles.get(&uuid) else {
-            return ExistingHandler::None;
-        };
-        let commands = existing.commands.clone();
-        drop(handles);
-        if self
-            .context
-            .direct_usb_handler_uuids
-            .lock()
-            .await
-            .contains(&uuid)
-        {
-            ExistingHandler::DirectUsb(commands)
-        } else {
-            ExistingHandler::BleMux(commands)
-        }
+        let existing = handles.get(&uuid)?;
+        Some((
+            existing.commands.clone(),
+            Arc::clone(&existing.cable_in_use),
+        ))
     }
 
     async fn spawn_direct_usb_handler(
@@ -452,6 +413,7 @@ impl UsbDeviceManager {
         let uuid = probed.uuid;
         let device = direct_usb_device(metadata, &probed);
         let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
+        let cable_in_use = Arc::new(AtomicBool::new(true));
         let netcore_probe_link = ProbeLink::Control(probed.vm_device.clone());
 
         // A unit in USB transport mode streams events over the same connection it is
@@ -474,6 +436,7 @@ impl UsbDeviceManager {
             context: self.context.clone(),
             hub_device: None,
             self_tx: commands.downgrade(),
+            cable_in_use: Arc::clone(&cable_in_use),
         });
 
         handles.insert(
@@ -481,13 +444,9 @@ impl UsbDeviceManager {
             RunningDevice {
                 commands: commands.clone(),
                 task,
+                cable_in_use,
             },
         );
-        self.context
-            .direct_usb_handler_uuids
-            .lock()
-            .await
-            .insert(uuid);
         drop(handles);
         let netcore_probe_commands = commands.clone();
 
@@ -636,8 +595,7 @@ fn unserved_usb_device(
 
 #[cfg(all(test, feature = "sim"))]
 mod tests {
-    use std::collections::{HashMap, HashSet};
-    use std::sync::Arc;
+    use std::collections::HashMap;
     use std::time::Duration;
 
     use arc_swap::ArcSwap;
@@ -670,7 +628,6 @@ mod tests {
                 zero_bases: Arc::default(),
                 replaced_zeros: Arc::default(),
                 event_sender: broadcast::channel(16).0,
-                direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::default())),
                 bond_names: Arc::new(Mutex::new(HashMap::default())),
                 screens_dir: None,
             };

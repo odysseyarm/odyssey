@@ -441,8 +441,6 @@ pub(super) async fn list_unserved_dongle(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use arc_swap::ArcSwap;
     use tokio::sync::{Mutex, broadcast};
 
@@ -462,7 +460,6 @@ mod tests {
             zero_bases: Arc::default(),
             replaced_zeros: Arc::default(),
             event_sender: broadcast::channel(8).0,
-            direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
             bond_names: Arc::new(Mutex::new(HashMap::new())),
             screens_dir: None,
         };

@@ -287,6 +287,7 @@ async fn register(
     {
         return Ok(Outcome::ServedElsewhere);
     }
+    let cable_in_use = Arc::default();
     let task = DeviceHandler::spawn(DeviceHandlerInit {
         connections: DeviceConnections {
             // The link is both: control frames ride the packet link for units that carry them.
@@ -298,16 +299,17 @@ async fn register(
         context: context.clone(),
         hub_device: None,
         self_tx: commands.downgrade(),
+        cable_in_use: Arc::clone(&cable_in_use),
     });
     running.insert(
         uuid,
         RunningDevice {
             commands: commands.clone(),
             task,
+            cable_in_use,
         },
     );
     drop(running);
-    context.direct_usb_handler_uuids.lock().await.remove(&uuid);
     context
         .send_message(Message::Connect(
             device,

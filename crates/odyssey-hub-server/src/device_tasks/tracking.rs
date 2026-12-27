@@ -2142,7 +2142,6 @@ mod tests {
             zero_bases: Arc::default(),
             replaced_zeros: Arc::default(),
             event_sender,
-            direct_usb_handler_uuids: Arc::default(),
             bond_names: Arc::default(),
             screens_dir: None,
         };

@@ -581,7 +581,6 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         zero_bases: Arc::default(),
         replaced_zeros: Arc::default(),
         event_sender,
-        direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),
         screens_dir: None,
     };

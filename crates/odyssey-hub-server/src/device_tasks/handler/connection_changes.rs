@@ -9,6 +9,7 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::DeviceEventKind;
@@ -210,13 +211,8 @@ impl DeviceHandler {
         if over_radio {
             self.radio_control = replaced;
         }
-        // The scan noted this cable when it queued it. A removal queued before it took the note
-        // away again.
-        self.context
-            .direct_usb_handler_uuids
-            .lock()
-            .await
-            .insert(uuid);
+        // The scan set this when it queued the cable. A removal queued before it cleared it again.
+        self.cable_in_use.store(true, Ordering::Relaxed);
         self.device.control = true;
         self.device.dfu = if dfu {
             DfuMode::Application
@@ -412,13 +408,7 @@ impl DeviceHandler {
                 spawn_packet_probes(&self.self_tx, events);
             }
         }
-        // USB control is gone, so this is not a direct-USB handler any more. The next
-        // USB re-plug must send AddControlDevice.
-        self.context
-            .direct_usb_handler_uuids
-            .lock()
-            .await
-            .remove(&uuid);
+        self.cable_in_use.store(false, Ordering::Relaxed);
         self.send_device_update().await;
         self.emit_state_changed();
         info!("Device {uuid:02x?} continuing with BLE events only after USB disconnect");

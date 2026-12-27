@@ -276,11 +276,6 @@ impl HubManager {
         {
             tracing::info!("BLE: Device {uuid:02x?} has a finished handler, evicting stale entry");
             handles.remove(&uuid);
-            self.context
-                .direct_usb_handler_uuids
-                .lock()
-                .await
-                .remove(&uuid);
         }
         handles.get(&uuid).map(|device| device.commands.clone())
     }
@@ -311,6 +306,7 @@ impl HubManager {
             return commands;
         }
         let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
+        let cable_in_use = Arc::default();
 
         // Start with no events device and queue AddEventsDevice right after, so BLE-only
         // units take the same handler path as a USB unit that gains BLE. Starting with the
@@ -326,20 +322,16 @@ impl HubManager {
             context: self.context.clone(),
             hub_device: Some((self.hub.clone(), address)),
             self_tx: commands.downgrade(),
+            cable_in_use: Arc::clone(&cable_in_use),
         });
         handles.insert(
             uuid,
             RunningDevice {
                 commands: commands.clone(),
                 task,
+                cable_in_use,
             },
         );
-        self.context
-            .direct_usb_handler_uuids
-            .lock()
-            .await
-            .remove(&uuid);
-
         // The name is already set in `device`.
         self.context
             .send_message(Message::Connect(

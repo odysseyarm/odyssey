@@ -19,6 +19,7 @@ mod zero_offset;
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use futures::stream::{Fuse, StreamExt as _};
@@ -71,6 +72,8 @@ pub(super) struct DeviceHandlerInit {
     /// Lets the handler start work that reports back to itself without keeping its own
     /// channel open after every other owner has dropped theirs.
     pub(super) self_tx: mpsc::WeakSender<DeviceTaskMessage>,
+    /// Shared with the handler's [`RunningDevice`](super::context::RunningDevice).
+    pub(super) cable_in_use: Arc<AtomicBool>,
 }
 
 /// Per-device handler: receives packets from the link, processes control messages and emits
@@ -89,6 +92,7 @@ pub(super) struct DeviceHandler {
     hub_device: Option<(MuxDevice, [u8; 6])>,
     events_owner: Option<Arc<()>>,
     self_tx: mpsc::WeakSender<DeviceTaskMessage>,
+    cable_in_use: Arc<AtomicBool>,
     tracker: DeviceTracker,
     screen_groups: screen_groups::ScreenGroups,
     /// Set while a calibration controls the exposure.
@@ -119,6 +123,7 @@ impl DeviceHandler {
             context,
             hub_device,
             self_tx,
+            cable_in_use,
         } = init;
         let uuid = device.uuid;
         info!("Starting device handler for device UUID {uuid:02x?}");
@@ -181,6 +186,7 @@ impl DeviceHandler {
             hub_device,
             events_owner: None,
             self_tx,
+            cable_in_use,
             tracker,
             sensors,
             screen_groups,

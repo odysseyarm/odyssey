@@ -2,8 +2,9 @@
 //! still serves every message that does not need a device, and in-process fake links
 //! stand in for USB and BLE where a test needs reports to flow.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -45,6 +46,7 @@ struct Harness {
     events: broadcast::Receiver<Event>,
     context: DeviceTaskContext,
     task: tokio::task::JoinHandle<()>,
+    cable_in_use: Arc<AtomicBool>,
 }
 
 fn device(control: bool) -> Device {
@@ -407,7 +409,6 @@ fn start_handler_with_screens(
         zero_bases: Arc::default(),
         replaced_zeros: Arc::default(),
         event_sender,
-        direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),
         screens_dir: None,
     };
@@ -415,13 +416,21 @@ fn start_handler_with_screens(
         control_device,
         events_device,
     };
-    let (commands, task) = spawn_handler(device, owner, connections, context.clone());
+    let cable_in_use = Arc::default();
+    let (commands, task) = spawn_handler(
+        device,
+        owner,
+        connections,
+        context.clone(),
+        Arc::clone(&cable_in_use),
+    );
     Harness {
         commands,
         messages,
         events,
         context,
         task,
+        cable_in_use,
     }
 }
 
@@ -430,6 +439,7 @@ fn spawn_handler(
     owner: Option<Arc<()>>,
     connections: DeviceConnections,
     context: DeviceTaskContext,
+    cable_in_use: Arc<AtomicBool>,
 ) -> (mpsc::Sender<DeviceTaskMessage>, tokio::task::JoinHandle<()>) {
     let (commands, control_rx) = mpsc::channel(16);
     let init = DeviceHandlerInit {
@@ -439,6 +449,7 @@ fn spawn_handler(
         context,
         hub_device: None,
         self_tx: commands.downgrade(),
+        cable_in_use,
     };
     let task = tokio::spawn(async move {
         let mut handler = DeviceHandler::start(init).await;
@@ -551,6 +562,7 @@ impl Harness {
             events,
             context,
             task,
+            cable_in_use,
         } = self;
         drop(commands);
         task.await.expect("the handler ends");
@@ -558,13 +570,20 @@ impl Harness {
             control_device: None,
             events_device: None,
         };
-        let (commands, task) = spawn_handler(device(false), None, connections, context.clone());
+        let (commands, task) = spawn_handler(
+            device(false),
+            None,
+            connections,
+            context.clone(),
+            Arc::clone(&cable_in_use),
+        );
         Self {
             commands,
             messages,
             events,
             context,
             task,
+            cable_in_use,
         }
     }
 
@@ -1364,17 +1383,19 @@ async fn a_unit_whose_usb_link_fails_goes_on_over_bluetooth() {
             radio_control.then(|| ble.device.clone()),
             Some(ble.device.clone()),
         );
-        let wired = Arc::clone(&harness.context.direct_usb_handler_uuids);
-        wired.lock().await.insert(UUID);
         harness.plug_usb(&usb, TransportSelection::Automatic).await;
         assert_eq!(harness.next_update().await.transport, Transport::Usb);
+        assert!(harness.cable_in_use.load(Ordering::Relaxed));
 
         usb.fail();
         let on_bluetooth = harness.next_update().await;
         assert_eq!(on_bluetooth.transport, Transport::UsbMux);
         assert_eq!(on_bluetooth.control, radio_control);
         assert!(on_bluetooth.events_connected);
-        assert!(wired.lock().await.is_empty(), "the next scan may probe it");
+        assert!(
+            !harness.cable_in_use.load(Ordering::Relaxed),
+            "the next scan may probe it"
+        );
 
         // The cable is pulled later, and the scan says so.
         harness.send(DeviceTaskMessage::RemoveControlDevice).await;
@@ -1393,28 +1414,26 @@ async fn a_unit_whose_usb_link_fails_goes_on_over_bluetooth() {
     }
 }
 
-/// The scan queues both and notes the new cable at once, so the handler gets to the removal last.
-/// Without the note, every scan tries to open a unit that is in use.
+/// The scan queues both and marks the new cable at once, so the handler gets to the removal last.
+/// Without the mark, every scan tries to open a unit that is in use.
 #[tokio::test]
-async fn a_quick_replug_keeps_the_note_that_the_cable_is_in_use() {
+async fn a_quick_replug_keeps_the_new_cable_marked_as_in_use() {
     let ble = FakeLink::new();
     let (first, second) = (FakeLink::new(), FakeLink::new());
     let mut harness = start_auto_unit_over_ble(&ble);
-    let wired = Arc::clone(&harness.context.direct_usb_handler_uuids);
     harness
         .plug_usb(&first, TransportSelection::Automatic)
         .await;
-    wired.lock().await.insert(UUID);
     assert_eq!(harness.next_update().await.transport, Transport::Usb);
 
     harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+    harness.cable_in_use.store(true, Ordering::Relaxed);
     harness
         .plug_usb(&second, TransportSelection::Automatic)
         .await;
-    wired.lock().await.insert(UUID);
     assert_eq!(harness.next_update().await.transport, Transport::UsbMux);
     assert_eq!(harness.next_update().await.transport, Transport::Usb);
-    assert!(wired.lock().await.contains(&UUID));
+    assert!(harness.cable_in_use.load(Ordering::Relaxed));
 }
 
 /// The computer's own Bluetooth carries control too, unlike a dongle.

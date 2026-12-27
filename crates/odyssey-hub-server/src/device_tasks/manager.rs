@@ -97,7 +97,6 @@ pub(crate) async fn device_tasks(
         zero_bases: Arc::default(),
         replaced_zeros: Arc::default(),
         event_sender,
-        direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),
         screens_dir: odyssey_hub_common::config::screens_dir()
             .ok()
@@ -403,11 +402,6 @@ impl UsbDeviceManager {
                 device.task.abort();
                 info!("Removed finished device handler for {:02x?}", uuid);
             }
-            self.context
-                .direct_usb_handler_uuids
-                .lock()
-                .await
-                .remove(&uuid);
         }
     }
 
@@ -757,7 +751,6 @@ mod tests {
             zero_bases: Arc::default(),
             replaced_zeros: Arc::default(),
             event_sender: broadcast::channel(16).0,
-            direct_usb_handler_uuids: Arc::default(),
             bond_names: Arc::default(),
             screens_dir: None,
         }
