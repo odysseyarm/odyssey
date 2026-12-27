@@ -26,3 +26,8 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker whose saved settings had the camera's frame subtraction on lost the markers whenever it was held still, and found them again when it moved. Frame subtraction is now always off, whatever is saved.
 - Holding the power button too long while turning the tracker on no longer turns it straight back off.
 - The tracker charges at full speed again after its USB cable is unplugged and plugged back in. Before, it took at most 100 mA from an ordinary USB port until it was restarted.
+- The tracker charges at full speed after a restart or an update while the charger is connected. Before, it took at most 100 mA until you plugged the cable in again.
+- The status light stays on when it changes from blinking to a solid color. Before, it could go dark.
+- Saving the settings reports a failure when the sensor's settings couldn't be read. Before, it reported success and saved only the others.
+- Sensor registers that are changed while tracking always take effect, because the sensor is idle for the change.
+- Units with an ICM-42688-P motion sensor no longer lose a sample that arrives while the tracker reads the others.

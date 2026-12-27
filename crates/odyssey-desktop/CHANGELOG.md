@@ -149,3 +149,27 @@ This file records user-visible changes in each release. The format follows [Keep
 - A marker board whose firmware doesn't match your version of Odyssey now says so over a dongle. Before, the message blamed the dongle's firmware.
 - You can pair another marker board with a dongle that has paired with six before, if you no longer use one of those with it. Odyssey then drops the oldest one you don't use. Before, the seventh board never paired, even after **Forget accessory**. The dongle needs the firmware that comes with this version.
 - A marker board that you updated over USB shows its new firmware version. Before, Accessories could keep showing the old one and offer the update again.
+- A tracker stays on the screen you moved it to when the move happens while Odyssey is setting its exposure. Before, it could go back to its old screen.
+- When a tracker doesn't confirm its exposure, Odyssey sends it again. Before, the tracker could stay on the wrong exposure, for example after a calibration that you left.
+- A tracker keeps its exposure during a calibration when you plug in its cable or it changes to another connection. Canceling a calibration right after it starts no longer leaves the tracker's exposure locked.
+- A tracker gets an aim when reading its camera calibration failed at first. Before, it had none until it reconnected.
+- The aim comes back right after a short dropout in the middle of a fast turn. Before, it could be gone for seconds.
+- A tracker that moves from one dongle to another no longer goes missing until you plug the dongle in again.
+- Manual and automatic calibration start with the values of the display and tracker you choose. Before, a sight offset, marker power, screen size or screen number that you entered for one could be saved for the next.
+- The credit card frame in calibration fits large screens that don't report their size. Before, it stopped growing too early, and the screen size came out too small.
+- Calibration history shows automatic corrections right away, and a correction no longer replaces a calibration that you saved a moment before.
+- The demo of automatic calibration can no longer save over the calibration of a real screen.
+- Saving a tracker's camera settings again after it failed halfway writes all of them. Before, a value that you set back was shown as saved but wasn't.
+- The camera preview says when it is available again after the USB connection comes back.
+- The search and the filter on Devices stay while they hide a device.
+- A tracker's Bluetooth firmware update that continues after an interruption is reported as done instead of failed.
+- Odyssey keeps trying to read what is installed on a tracker in update mode. Before, one failed attempt stood until you unplugged the tracker.
+- A dongle keeps showing its update when you plug it into another USB port.
+- A dongle stays connected when many requests come in while it saves something, such as when you rename or forget a device.
+- Pairing says what to do next: you no longer have to unplug the dongle, and a tracker without room for another pairing says so. A pairing that you cancel no longer shows as failed.
+- Accessories keeps the progress and result of a marker board update when you leave the page, and an error no longer disappears when another accessory connects or leaves.
+- Retrying a marker board update finishes one that was installed but not confirmed. Before, the board went back to its old firmware.
+- Pairing a marker board again on Windows works after another computer or its button removed the pairing.
+- Accessories that this computer's Bluetooth no longer hears leave the list after a minute. On Windows, accessories are also found after Bluetooth was off for less than a second.
+- On Linux, Odyssey leaves Bluetooth off when you turn it off.
+- If the file with your saved accessories can't be read, Odyssey no longer replaces it. A damaged `ui_state.json` is now in the dialog that offers to delete damaged settings files.
