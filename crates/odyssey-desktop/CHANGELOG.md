@@ -185,3 +185,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - A shot delay that you change twice in quick succession keeps the second value. Before, the first one could come back while the tracker was busy.
 - A tracker that you rename over its USB cable shows the new name when it comes back over Bluetooth, also when Odyssey can't read the name from it, such as when it needs an update first. Before, some trackers showed the old name or none.
 - Devices no longer says that nothing is paired with a dongle after the dongle failed to list its pairings once. It keeps showing the ones it knew.
+- Automatic calibration's Setup page names the size it uses. When you typed a size after measuring by hand, it said that it uses the measurement. For a projector, it always said that the camera measures the picture.

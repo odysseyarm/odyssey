@@ -173,7 +173,8 @@ mod tests {
     use super::{Stage, Wizard};
     use crate::cli::CalibrateArgs;
     use crate::views::calibrate::automatic::calibrate_automatic::CalibrateAutomaticView;
-    use crate::views::calibrate::automatic::kind::DisplayKind;
+    use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
+    use crate::views::calibrate::automatic::reference::{Method, Reference};
 
     /// The calibration page with a wizard in demo mode.
     fn open_wizard(
@@ -300,6 +301,36 @@ mod tests {
             answer(wizard);
             wizard.calibrate_another(cx);
             blank(wizard);
+        });
+    }
+
+    #[gpui::test]
+    fn setup_names_the_size_that_the_calibration_uses(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, _| {
+            let display = wizard.selected.as_ref().expect("the test display").id;
+            let reading = Reference {
+                method: Method::Tape,
+                mm_per_px: 0.5,
+            };
+            for kind in [DisplayKind::Flat, DisplayKind::Projector] {
+                wizard.kind_choice = Some(kind);
+                wizard.reference = None;
+                wizard.size_text.clear();
+                assert_eq!(wizard.size_origin(), None);
+
+                wizard.reference = Some((display, reading));
+                assert_eq!(wizard.size_origin(), Some(SizeOrigin::Reference));
+
+                wizard.size_text = "65".into();
+                assert_eq!(wizard.size_origin(), Some(SizeOrigin::Entered));
+                let plan = wizard.size_plan().expect("a display is chosen");
+                assert_eq!(plan.origin, wizard.size_origin());
+
+                // The first digit of a size isn't a size yet.
+                wizard.size_text = "6".into();
+                assert_eq!(wizard.size_origin(), Some(SizeOrigin::Entered));
+            }
         });
     }
 

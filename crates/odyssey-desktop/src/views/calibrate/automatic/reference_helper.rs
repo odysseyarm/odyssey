@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::hand_measure::{HandMeasure, agreement_note, frame, prompt, width_words};
-use super::kind::DisplayKind;
+use super::kind::{DisplayKind, SizeOrigin};
 use super::reference::{Method, Reference};
 use super::ui::{act, link_button};
 use super::wizard::Wizard;
@@ -51,7 +51,10 @@ impl Render for ReferenceHelper {
         let (reference, key, finding, projected, panel) = {
             let wizard = self.wizard.read(cx);
             (
-                wizard.reference(),
+                // A size typed afterwards is used instead of the measurement.
+                wizard
+                    .reference()
+                    .filter(|_| wizard.size_origin() == Some(SizeOrigin::Reference)),
                 wizard.selected_monitor(),
                 wizard.finding.clone(),
                 wizard.kind() == DisplayKind::Projector,

@@ -9,7 +9,7 @@ use super::init::read_corrections;
 use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
 use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
-use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizePlan};
+use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizeOrigin, SizePlan};
 use crate::views::calibrate::automatic::screens::{
     SCREEN_COUNT, default_power, default_screen, high_power_screens, read_saved_screens,
 };
@@ -147,6 +147,17 @@ impl Wizard {
             self.prefer_camera_size(),
             self.reference_size(),
         ))
+    }
+
+    /// Where the size that Setup shows as used comes from, or `None` if the camera measures it.
+    ///
+    /// A typed size counts before it is a valid number, so that the text above the box doesn't
+    /// change back while someone types the "4" of 40.
+    pub(crate) fn size_origin(&self) -> Option<SizeOrigin> {
+        if !self.size_text.trim().is_empty() {
+            return Some(SizeOrigin::Entered);
+        }
+        self.size_plan()?.origin
     }
 
     pub(crate) fn can_continue(&self) -> bool {

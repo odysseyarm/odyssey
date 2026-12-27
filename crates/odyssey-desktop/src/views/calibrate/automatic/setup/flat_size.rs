@@ -10,7 +10,7 @@ use gpui::{
 use super::size_box::SizeBox;
 use crate::components::wizard::{Icon, icon};
 use crate::theme::Palette;
-use crate::views::calibrate::automatic::kind::Finding;
+use crate::views::calibrate::automatic::kind::{Finding, SizeOrigin};
 use crate::views::calibrate::automatic::ui::{
     act, info_note, link_button, plain_details, working_row,
 };
@@ -89,22 +89,20 @@ pub(super) fn flat_size(
 /// What the display said about its size, or which size is used instead.
 fn finding_summary(p: &Palette, state: &Wizard, finding: &Finding) -> Div {
     let found = finding.is_found();
-    let typed = !state.size_text.trim().is_empty();
-    let by_hand = state.reference().is_some();
-    let prefer_camera = state.prefer_camera_size();
     let (glyph, ink) = if found {
         (Icon::Check, p.success_ink)
     } else {
         (Icon::Viewfinder, p.fg_muted)
     };
-    let headline = if typed && found {
-        "Using the size you entered instead of the TV's.".to_string()
-    } else if by_hand {
-        "Using your tape or card measurement instead of the TV's.".to_string()
-    } else if prefer_camera && found {
-        "The camera will measure the screen's size.".to_string()
-    } else {
-        finding.headline()
+    let headline = match state.size_origin() {
+        Some(SizeOrigin::Entered) if found => {
+            "Using the size you entered instead of the TV's.".to_string()
+        }
+        Some(SizeOrigin::Reference) => {
+            "Using your tape or card measurement instead of the TV's.".to_string()
+        }
+        None if found => "The camera will measure the screen's size.".to_string(),
+        Some(SizeOrigin::Entered | SizeOrigin::Panel) | None => finding.headline(),
     };
     let mut text = div().flex_1().min_w_0().flex().flex_col().gap_1().child(
         div()
