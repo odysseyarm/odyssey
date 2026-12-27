@@ -179,6 +179,7 @@ impl ConfigWindow {
     #[cfg(feature = "sim")]
     pub(crate) fn connect_simulated(&mut self, simulator: Arc<odyssey_sim::Simulator>) {
         self.synthetic = true;
+        self.release_device();
         self.begin_operation(Operation::Connect);
         let attempt = self.connection_attempt;
         let sender = Arc::clone(&self.sender);
@@ -381,6 +382,15 @@ impl ConfigWindow {
         std::mem::replace(&mut self.device, device)
     }
 
+    /// Forgets the device and its settings, and ignores what is still on the way from it.
+    fn release_device(&mut self) -> Option<VmDevice> {
+        self.connection_attempt += 1;
+        // Also hides the tabs of its product.
+        self.general = GeneralSettingsForm::default();
+        self.sensors.clear();
+        self.set_device(None)
+    }
+
     /// Reports when the link of `device` ends. After that the device never answers again.
     fn watch_link(&self, device: &VmDevice) {
         let attempt = self.connection_attempt;
@@ -401,12 +411,7 @@ impl ConfigWindow {
             }
             self.operation = None;
         }
-        // Drops what the aborted task sent just before.
-        self.connection_attempt += 1;
-        // Also hides the tabs of the last tracker's product.
-        self.general = GeneralSettingsForm::default();
-        self.sensors.clear();
-        self.set_device(None);
+        self.release_device();
         self.notify(Notice::error(
             "Disconnected",
             "The connection to the tracker ended. Press Refresh, then select it again.",
@@ -662,11 +667,7 @@ impl ConfigWindow {
             control.stop();
         }
         self.selected = Some(index);
-        // Also hides the tabs of the last tracker's product.
-        self.general = GeneralSettingsForm::default();
-        self.sensors.clear();
-        let old_device = self.set_device(None);
-        self.connection_attempt += 1;
+        let old_device = self.release_device();
         self.begin_operation(Operation::Connect);
 
         let attempt = self.connection_attempt;
@@ -2014,11 +2015,19 @@ mod tests {
             assert!(window.device_revision() > revision);
             assert_eq!(window.notice.as_ref().unwrap().title, "Disconnected");
 
-            // The end of the first link says nothing about the second one.
             simulator.handle().execute(plug(true)).await.unwrap();
             window.connect_simulated(Arc::clone(&simulator));
             poll_until(&mut window, |window| !window.busy()).await;
-            window.sender.send(Event::Closed { attempt: 0 });
+            assert!(window.device.is_some());
+
+            // The end of a link says nothing about the next one, however late it is noticed.
+            for plugged in [false, true] {
+                simulator.handle().execute(plug(plugged)).await.unwrap();
+            }
+            let attempt = window.connection_attempt;
+            window.connect_simulated(Arc::clone(&simulator));
+            poll_until(&mut window, |window| !window.busy()).await;
+            window.sender.send(Event::Closed { attempt });
             window.poll_events();
             assert!(window.device.is_some());
         });
