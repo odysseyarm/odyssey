@@ -5,3 +5,11 @@ mod conversions;
 mod proto;
 
 pub use proto::*;
+
+/// The name of the socket that the hub listens on. On Windows it is a pipe under `\\.\pipe\`.
+///
+/// Released SDKs have this and [`SOCKET_PATH`] built in, so neither can change.
+pub const SOCKET_NAME: &str = "@odyhub.sock";
+
+/// Where the socket is on a system that has no names for sockets, such as macOS.
+pub const SOCKET_PATH: &str = "/tmp/odyhub.sock";

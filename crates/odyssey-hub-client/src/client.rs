@@ -11,6 +11,7 @@ use odyssey_hub_server_interface as proto;
 pub use odyssey_hub_server_interface::SystemPairingResult;
 use odyssey_hub_server_interface::internal_client::InternalClient;
 use odyssey_hub_server_interface::service_client::ServiceClient;
+use odyssey_hub_server_interface::{SOCKET_NAME, SOCKET_PATH};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
@@ -98,7 +99,7 @@ async fn dial(_name: Name<'static>) -> std::io::Result<LocalSocketStream> {
     const ACCEPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     let pipe = DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
-        r"\\.\pipe\@odyhub.sock",
+        format!(r"\\.\pipe\{SOCKET_NAME}"),
         ConnectWaitMode::Timeout(ACCEPT_TIMEOUT),
     )
     .await?;
@@ -181,9 +182,9 @@ impl Client {
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn connect() -> Result<Self, ClientError> {
         let name = if GenericNamespaced::is_supported() {
-            "@odyhub.sock".to_ns_name::<GenericNamespaced>()?
+            SOCKET_NAME.to_ns_name::<GenericNamespaced>()?
         } else {
-            "/tmp/odyhub.sock".to_fs_name::<GenericFilePath>()?
+            SOCKET_PATH.to_fs_name::<GenericFilePath>()?
         };
 
         // Connect eagerly rather than lazily: no RPC works without the socket. The
