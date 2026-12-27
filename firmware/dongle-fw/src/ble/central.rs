@@ -27,11 +27,6 @@ use crate::storage::Settings;
 pub(crate) static DROPPED_DATA_TO_HOST: AtomicU32 = AtomicU32::new(0);
 pub(crate) static DISCONNECT_COUNT: AtomicU32 = AtomicU32::new(0);
 
-// Pairing only accepts advertisements whose Manufacturer Specific Data carries
-// this company ID followed by one of these product prefixes.
-pub(crate) const TARGET_COMPANY_ID: u16 = 1674; // 0x068A Raytac
-pub(crate) const PRODUCT_ID_PREFIXES: &[&[u8]] = &[b"ATS", b"ATS-LEG"];
-
 pub(crate) type Uuid = [u8; 6];
 
 static NAMES: BlockingMutex<CriticalSectionRawMutex, RefCell<Names>> =
@@ -76,68 +71,6 @@ pub(crate) fn report_scan_address(addr: [u8; 6]) {
 /// Name last advertised by `addr`, or empty if it has not been seen.
 pub(crate) fn get_cached_device_name(addr: &[u8; 6]) -> Name {
     NAMES.lock(|names| names.borrow().get(*addr).cloned().unwrap_or_default())
-}
-
-/// Parses the local name (AD type 0x08 shortened or 0x09 complete) from AD
-/// structures. Non-printable bytes are dropped.
-pub(crate) fn extract_local_name(data: &[u8]) -> heapless::String<32> {
-    let mut i = 0;
-    while i < data.len() {
-        let len = data[i] as usize;
-        if len == 0 {
-            break;
-        }
-        if i + 1 + len > data.len() {
-            break;
-        }
-        let ty = data[i + 1];
-        if ty == 0x08 || ty == 0x09 {
-            let name_bytes = &data[(i + 2)..(i + 1 + len)];
-            let mut s: heapless::String<32> = heapless::String::new();
-            for &b in name_bytes.iter().take(32) {
-                if b >= 0x20 && b < 0x7F {
-                    let _ = s.push(b as char);
-                }
-            }
-            return s;
-        }
-        i += 1 + len;
-    }
-    heapless::String::new()
-}
-
-/// True when the advertisement carries Manufacturer Specific Data with
-/// [`TARGET_COMPANY_ID`] and one of [`PRODUCT_ID_PREFIXES`].
-pub(crate) fn adv_matches(data: &[u8]) -> bool {
-    let mut i = 0;
-    while i < data.len() {
-        let len = data[i] as usize;
-        if len == 0 {
-            break;
-        }
-        if i + 1 + len > data.len() {
-            break;
-        }
-        let ty = data[i + 1];
-        if ty == 0xFF {
-            let msd = &data[(i + 2)..(i + 1 + len)];
-            if msd.len() >= 2 {
-                let cid = u16::from_le_bytes([msd[0], msd[1]]);
-                if cid == TARGET_COMPANY_ID {
-                    if PRODUCT_ID_PREFIXES.is_empty() {
-                        return true;
-                    }
-                    for p in PRODUCT_ID_PREFIXES {
-                        if msd.len() >= 2 + p.len() && &msd[2..(2 + p.len())] == *p {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        i += 1 + len;
-    }
-    false
 }
 
 pub(crate) type DeviceQueue = Channel<ThreadModeRawMutex, Transfer, 8>;

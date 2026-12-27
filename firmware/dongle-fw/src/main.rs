@@ -26,6 +26,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use cortex_m_rt::{ExceptionFrame, exception};
 use defmt::{info, unwrap, warn};
+use dongle_link::advertisement::{is_pairing_tracker, local_name};
 use embassy_executor::Spawner;
 use embassy_nrf::peripherals::RNG as NRF_RNG;
 #[cfg(dongle_stage)]
@@ -86,11 +87,11 @@ impl trouble_host::prelude::EventHandler for HostEventHandler {
 fn advertisement(kind: AddrKind, addr: BdAddr, data: &[u8]) {
     ble::accessories::advertisement(trouble_host::Address { kind, addr }, data);
     let addr = addr.into_inner();
-    if pairing::is_searching() && ble::central::adv_matches(data) {
+    if pairing::is_searching() && is_pairing_tracker(data) {
         ble::central::report_scan_address(addr);
     }
     // After the match above, which makes room for a new tracker's name.
-    let name = ble::central::extract_local_name(data);
+    let name = local_name(data);
     if !name.is_empty() {
         ble::central::update_device_name(addr, name);
     }

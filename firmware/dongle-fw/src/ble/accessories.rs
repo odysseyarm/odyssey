@@ -5,6 +5,7 @@
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use dongle_link::advertisement::{accessory_profile, local_name, pairing_window};
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
@@ -149,75 +150,8 @@ fn reserve(
     Ok(slot)
 }
 
-fn advertised_profile(data: &[u8]) -> Option<Profile> {
-    let mut rest = data;
-    while let Some((&len, bytes)) = rest.split_first() {
-        let len = len as usize;
-        if len == 0 || len > bytes.len() {
-            break;
-        }
-        let (field, next) = bytes.split_at(len);
-        rest = next;
-        if matches!(field[0], 0x06 | 0x07 | 0x21) {
-            let values = if field[0] == 0x21 {
-                &field[1..field.len().min(17)]
-            } else {
-                &field[1..]
-            };
-            for value in values.chunks_exact(16) {
-                for profile in [
-                    Profile::MarkerControlBoard,
-                    Profile::DryFireMag,
-                    Profile::MantisX,
-                ] {
-                    let mut uuid = profile.service_uuid();
-                    uuid.reverse();
-                    if value == uuid {
-                        return Some(profile);
-                    }
-                }
-            }
-        }
-    }
-    let name = super::central::extract_local_name(data);
-    let name = name.as_bytes();
-    if name
-        .get(..6)
-        .is_some_and(|n| n.eq_ignore_ascii_case(b"mantis"))
-    {
-        Some(Profile::MantisX)
-    } else if name
-        .windows(10)
-        .any(|n| n.eq_ignore_ascii_case(b"dryfiremag"))
-    {
-        Some(Profile::DryFireMag)
-    } else if name.starts_with(b"Odyssey Marker") {
-        Some(Profile::MarkerControlBoard)
-    } else {
-        None
-    }
-}
-
-fn advertised_pairing_window(data: &[u8]) -> Option<u8> {
-    let mut rest = data;
-    let mut uuid = marker_control::SERVICE_UUID;
-    uuid.reverse();
-    while let Some((&len, bytes)) = rest.split_first() {
-        let len = usize::from(len);
-        if len == 0 || len > bytes.len() {
-            return None;
-        }
-        let (field, next) = bytes.split_at(len);
-        rest = next;
-        if field[0] == 0x21 && field.get(1..17) == Some(uuid.as_slice()) {
-            return marker_control::parse_pairing_state(&field[17..]);
-        }
-    }
-    None
-}
-
 pub(crate) fn advertisement(address: Address, data: &[u8]) {
-    let Some(profile) = advertised_profile(data) else {
+    let Some(profile) = accessory_profile(data) else {
         return;
     };
     PEERS.lock(|peers| {
@@ -232,7 +166,7 @@ pub(crate) fn advertisement(address: Address, data: &[u8]) {
         }
     });
     if SCANNING.load(Ordering::Acquire) {
-        let name = super::central::extract_local_name(data);
+        let name = local_name(data);
         let mut bytes = heapless::Vec::new();
         let _ = bytes.extend_from_slice(name.as_bytes());
         event(Event::Discovered {
@@ -240,13 +174,13 @@ pub(crate) fn advertisement(address: Address, data: &[u8]) {
             profile,
             name: bytes.into(),
         });
-        if profile == Profile::MarkerControlBoard {
-            if let Some(seconds_remaining) = advertised_pairing_window(data) {
-                event(Event::PairingWindow {
-                    address: host_address(address.addr),
-                    seconds_remaining,
-                });
-            }
+        if profile == Profile::MarkerControlBoard
+            && let Some(seconds_remaining) = pairing_window(data)
+        {
+            event(Event::PairingWindow {
+                address: host_address(address.addr),
+                seconds_remaining,
+            });
         }
     }
 }
@@ -1004,73 +938,10 @@ mod tests {
     }
 
     #[test]
-    fn name_only_discovery_and_host_address_order() {
-        assert_eq!(
-            advertised_profile(b"\x08\x09mAnTiSx"),
-            Some(Profile::MantisX)
-        );
-        assert_eq!(
-            advertised_profile(b"\x0b\x09DryFireMag"),
-            Some(Profile::DryFireMag)
-        );
-        assert_eq!(advertised_profile(b"\x08\x09not-a-peer"), None);
+    fn host_address_is_in_display_order() {
         assert_eq!(
             host_address(BdAddr::new([1, 2, 3, 4, 5, 6])),
             [6, 5, 4, 3, 2, 1]
         );
-    }
-
-    #[test]
-    fn advertisements_require_whole_matching_uuid() {
-        for profile in [
-            Profile::MarkerControlBoard,
-            Profile::DryFireMag,
-            Profile::MantisX,
-        ] {
-            let mut data = [0; 18];
-            data[0] = 17;
-            data[1] = 7;
-            let mut uuid = profile.service_uuid();
-            uuid.reverse();
-            data[2..].copy_from_slice(&uuid);
-            assert_eq!(advertised_profile(&data), Some(profile));
-            assert_eq!(advertised_profile(&data[..17]), None);
-            data[0] = 255;
-            assert_eq!(advertised_profile(&data), None);
-        }
-    }
-
-    #[test]
-    fn pairing_window_requires_marker_service_data_and_valid_payload() {
-        let mut data = [0; 21];
-        data[0] = 19;
-        data[1] = 0x21;
-        let mut uuid = marker_control::SERVICE_UUID;
-        uuid.reverse();
-        data[2..18].copy_from_slice(&uuid);
-        data[18] = odyssey_protocol::MARKER_PAIRING_STATE_REVISION;
-        data[19] = marker_control::ENROLLMENT_SECONDS;
-        assert_eq!(advertised_pairing_window(&data), Some(180));
-        assert_eq!(advertised_profile(&data), Some(Profile::MarkerControlBoard));
-        data[19] = 0;
-        assert_eq!(advertised_pairing_window(&data), Some(0));
-        data[19] = 181;
-        assert_eq!(advertised_pairing_window(&data), None);
-        data[19] = 1;
-        data[18] += 1;
-        assert_eq!(advertised_pairing_window(&data), None);
-        data[18] = odyssey_protocol::MARKER_PAIRING_STATE_REVISION;
-        for end in 0..20 {
-            assert_eq!(advertised_pairing_window(&data[..end]), None);
-        }
-        data[0] = 20;
-        assert_eq!(advertised_pairing_window(&data), None);
-        data[0] = 19;
-        data[2] ^= 1;
-        assert_eq!(advertised_pairing_window(&data), None);
-        data[2] ^= 1;
-        data[1] = 7;
-        assert_eq!(advertised_pairing_window(&data), None);
-        assert_eq!(advertised_pairing_window(b"\x0f\x09Odyssey Marker"), None);
     }
 }
