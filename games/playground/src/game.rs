@@ -124,8 +124,7 @@ fn act(
             Action::Open(screen) => next.set(screen),
             Action::Play(mode) => {
                 let seed = time.elapsed().subsec_nanos();
-                let mut round = Round::new(seed, rules(&hub, &settings, *supported));
-                round.mode = mode;
+                let round = Round::new(mode, seed, rules(&hub, &settings, *supported));
                 clear_games(&mut commands);
                 commands.insert_resource(round);
                 next.set(Screen::Playing);
@@ -208,7 +207,7 @@ fn play(
     round.rules = rules(&hub, &settings, *supported);
     let aspect = window.width() / window.height().max(1.0);
     let mut events = Vec::new();
-    if round.mode == Mode::Steady {
+    if round.mode() == Mode::Steady {
         events = round.seat(hub.present(&settings), aspect, hub.sight());
     }
     for shot in shots.read() {
@@ -441,7 +440,7 @@ mod tests {
             reflections: false,
             leaning: false,
         };
-        let mut round = Round::new(1, rules);
+        let mut round = Round::new(Mode::Skim, 1, rules);
         round.advance(4.0);
         let step = Duration::from_millis(700);
         let next = round.clone().advance(step.as_secs_f32());

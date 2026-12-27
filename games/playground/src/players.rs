@@ -736,7 +736,7 @@ fn move_eye(
 ) {
     let held = |key| f32::from(u8::from(keys.pressed(key)));
     let lean = held(KeyCode::KeyD) - held(KeyCode::KeyA);
-    let steady = round.is_some_and(|round| round.mode == Mode::Steady);
+    let steady = round.is_some_and(|round| round.mode() == Mode::Steady);
     let ((wanted, slack), unit) = match *screen.get() {
         Screen::Shotgun if hub.glass.zip(hub.standing()).is_none() => {
             ((Some(shotgun::EYE), 0.0), RANGE_UNIT)

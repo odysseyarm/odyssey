@@ -198,7 +198,7 @@ impl Score {
 
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct Round {
-    pub(crate) mode: Mode,
+    mode: Mode,
     /// The players of Steady, in the order of their numbers.
     seats: Vec<Shooter>,
     /// The players who can shoot now. Steady waits for all of them.
@@ -239,9 +239,9 @@ impl Rules {
 }
 
 impl Round {
-    pub(crate) fn new(seed: u32, rules: Rules) -> Self {
+    pub(crate) fn new(mode: Mode, seed: u32, rules: Rules) -> Self {
         Self {
-            mode: Mode::Skim,
+            mode,
             seats: Vec::new(),
             present: Vec::new(),
             plates: Vec::new(),
@@ -255,6 +255,10 @@ impl Round {
             next_id: 0,
             random: seed | 1,
         }
+    }
+
+    pub(crate) const fn mode(&self) -> Mode {
+        self.mode
     }
 
     pub(crate) fn finished(&self) -> bool {
@@ -568,7 +572,7 @@ mod tests {
 
     /// Plays 12 s, shooting each target half a second after it appears.
     fn play(seed: u32, eye: Vec3) -> String {
-        let mut round = Round::new(seed, ALL);
+        let mut round = Round::new(Mode::Skim, seed, ALL);
         let mut pending: Vec<(f32, Target)> = Vec::new();
         let mut log = String::new();
         while round.clock < 12.0 {
@@ -674,7 +678,7 @@ mod tests {
         for &center in Kind::Mirror.slots() {
             let dir = center - DESIGN_EYE;
             let glass = DESIGN_EYE + dir * (DESIGN_EYE.z / -dir.z);
-            let mut round = Round::new(1, ALL);
+            let mut round = Round::new(Mode::Skim, 1, ALL);
             round.clock = 1.0;
             round.targets.push(Target {
                 id: 0,
@@ -705,6 +709,7 @@ mod tests {
     #[test]
     fn targets_nobody_could_see_never_appear() {
         let mut round = Round::new(
+            Mode::Skim,
             3,
             Rules {
                 reflections: false,
@@ -725,7 +730,7 @@ mod tests {
 
     #[test]
     fn a_player_joining_takes_lean_targets_away_until_they_leave() {
-        let mut round = Round::new(1, ALL);
+        let mut round = Round::new(Mode::Skim, 1, ALL);
         round.clock = 1.0;
         round.next_at = 1.5;
         let center = Kind::Lean.slots()[0];
@@ -758,7 +763,7 @@ mod tests {
 
     #[test]
     fn one_player_missing_keeps_the_streak_of_another() {
-        let mut round = Round::new(1, ALL);
+        let mut round = Round::new(Mode::Skim, 1, ALL);
         round.clock = 1.0;
         round.targets = vec![floating(0, 0), floating(1, 1)];
         let [first, second] = [round.targets[0], round.targets[1]];
@@ -771,7 +776,7 @@ mod tests {
 
     #[test]
     fn only_the_first_of_two_shots_takes_a_target() {
-        let mut round = Round::new(1, ALL);
+        let mut round = Round::new(Mode::Skim, 1, ALL);
         round.clock = 1.0;
         round.targets = vec![floating(0, 1)];
         let glass = aim(DESIGN_EYE, round.targets[0]);
@@ -788,7 +793,7 @@ mod tests {
 
     #[test]
     fn a_round_ends_once_and_clears_its_targets() {
-        let mut round = Round::new(5, ALL);
+        let mut round = Round::new(Mode::Skim, 5, ALL);
         let mut finishes = 0;
         for _ in 0..80 {
             finishes += round
@@ -809,8 +814,7 @@ mod tests {
     }
 
     fn steady(players: &[Shooter]) -> Round {
-        let mut round = Round::new(1, ALL);
-        round.mode = Mode::Steady;
+        let mut round = Round::new(Mode::Steady, 1, ALL);
         assert_eq!(
             round.seat(players.to_vec(), 16.0 / 9.0, None).len(),
             players.len()
@@ -880,8 +884,7 @@ mod tests {
 
     #[test]
     fn joining_moves_plates_only_during_the_countdown() {
-        let mut round = Round::new(1, ALL);
-        round.mode = Mode::Steady;
+        let mut round = Round::new(Mode::Steady, 1, ALL);
         round.seat(vec![ONE], 16.0 / 9.0, None);
         assert_eq!(round.seat(vec![ONE, TWO], 16.0 / 9.0, None).len(), 3);
         assert_eq!(round.plates().len(), 2);
@@ -901,7 +904,7 @@ mod tests {
 
     #[test]
     fn shots_during_the_countdown_do_not_count() {
-        let mut round = Round::new(5, ALL);
+        let mut round = Round::new(Mode::Skim, 5, ALL);
         assert!(round.shoot(ONE, DESIGN_EYE, Vec3::ZERO).1.is_empty());
         assert!(round.scores.is_empty());
     }

@@ -512,7 +512,7 @@ fn rebuild(
     } else if let Some(clays) = &clays {
         (clays.roster.scores.clone(), Played::Clays)
     } else {
-        let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode);
+        let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode());
         let scores = round.as_ref().map(|round| round.scores.clone());
         (scores.unwrap_or_default(), Played::Round(mode))
     };
@@ -524,7 +524,7 @@ fn rebuild(
     };
     let steady = round
         .as_ref()
-        .filter(|round| *screen.get() == Screen::Playing && round.mode == Mode::Steady);
+        .filter(|round| *screen.get() == Screen::Playing && round.mode() == Mode::Steady);
     let layout = Layout {
         plates: steady.map_or_else(Vec::new, |round| round.plates()),
         range: range.clone(),
@@ -1823,7 +1823,7 @@ fn refresh(
                         left => format!("{left} left"),
                     }
                 }
-                Live::Number(shooter) if round.mode == Mode::Steady => {
+                Live::Number(shooter) if round.mode() == Mode::Steady => {
                     let number = round.number(shooter);
                     number.map_or_else(String::new, |number| number.to_string())
                 }
@@ -2070,7 +2070,7 @@ mod tests {
     #[test]
     fn the_range_lists_only_who_is_there() {
         let gone = Shooter::Tracker([1; 6]);
-        let mut round = Round::new(1, RULES);
+        let mut round = Round::new(Mode::Skim, 1, RULES);
         Score::of(&mut round.scores, gone);
         for (screen, listed) in [(Screen::Playing, true), (Screen::Range, false)] {
             let mut app = app(screen);
