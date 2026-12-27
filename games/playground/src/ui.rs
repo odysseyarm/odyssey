@@ -609,12 +609,18 @@ fn screen_label(id: u8) -> String {
     format!("Screen {}", id + 1)
 }
 
-fn status(hub: &Hub) -> (Cow<'static, str>, Color) {
-    match (hub.online, hub.glass, no_tracker(hub)) {
-        (false, ..) => ("Looking for Odyssey Desktop…".into(), theme::WARNING_INK),
-        (true, None, _) => (not_calibrated(hub).0, theme::WARNING_INK),
-        (true, _, Some((why, _))) => (why.into(), theme::WARNING_INK),
-        _ => ("Connected".into(), theme::SUCCESS_INK),
+/// What keeps the trackers from playing, or `None` when one can. A heading and a step. The screen
+/// comes before the tracker, as on Odyssey Desktop's Setup page.
+fn problem(hub: &Hub) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
+    if !hub.online {
+        Some((
+            "Looking for Odyssey Desktop…".into(),
+            "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
+        ))
+    } else if hub.glass.is_none() {
+        Some(not_calibrated(hub))
+    } else {
+        no_tracker(hub).map(|(why, step)| (why.into(), step.into()))
     }
 }
 
@@ -689,7 +695,10 @@ fn title(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
         ui.button(left, "Settings", Action::Open(Screen::Settings), false);
         ui.button(left, "Quit", Action::Open(Screen::Quit), false);
     });
-    let (label, color) = status(hub);
+    let (label, color) = problem(hub).map_or_else(
+        || ("Connected".into(), theme::SUCCESS_INK),
+        |(why, _)| (why, theme::WARNING_INK),
+    );
     root.spawn(self::label(Node {
         align_self: AlignSelf::FlexStart,
         ..row(1.4)
@@ -877,7 +886,12 @@ fn connection(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
         .with_children(|card| {
             card.spawn(ui.text("Connection", theme::TITLE, theme::FG_STRONG, true));
             picture(card, ui, hub);
-            let (label, step) = next_step(hub);
+            let (label, step) = problem(hub).unwrap_or_else(|| {
+                (
+                    "Ready to play".into(),
+                    "Aim at the screen. Your tracker in the water turns with it.".into(),
+                )
+            });
             card.spawn(ui.text(label, theme::BODY, theme::FG_STRONG, true));
             card.spawn(ui.text(step, theme::BODY, theme::FG_MUTED, false));
         });
@@ -992,21 +1006,6 @@ fn picture(card: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub) {
         link(line, hub.online, Hop::DesktopToGame);
         node(line, "This game", hub.online);
     });
-}
-
-fn next_step(hub: &Hub) -> (Cow<'static, str>, Cow<'static, str>) {
-    match (hub.online, no_tracker(hub), hub.glass) {
-        (false, ..) => (
-            "Looking for Odyssey Desktop…".into(),
-            "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
-        ),
-        (true, Some((why, step)), _) => (why.into(), step.into()),
-        (true, _, None) => not_calibrated(hub),
-        _ => (
-            "Ready to play".into(),
-            "Aim at the screen. Your tracker in the water turns with it.".into(),
-        ),
-    }
 }
 
 fn choose(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
@@ -1569,8 +1568,7 @@ fn range_controls(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, 
         ..column(1.6)
     }))
     .with_children(|panel| {
-        if no_tracker(hub).is_some() {
-            let (heading, step) = next_step(hub);
+        if let Some((heading, step)) = problem(hub) {
             panel.spawn(ui.text(heading, theme::CAPTION, theme::FG_STRONG, true));
             panel.spawn(ui.text(step, theme::CAPTION, theme::FG_MUTED, false));
         }
@@ -2014,6 +2012,7 @@ mod tests {
     use bevy::state::app::StatesPlugin;
 
     use super::*;
+    use crate::players::Glass;
     use crate::rules::Rules;
 
     const RULES: Rules = Rules {
@@ -2045,6 +2044,27 @@ mod tests {
         app.update();
         let mut texts = app.world_mut().query::<&Text>();
         texts.iter(app.world()).map(|text| text.0.clone()).collect()
+    }
+
+    #[test]
+    fn every_page_names_the_same_problem() {
+        let glass = Glass {
+            center: Vec3::ZERO,
+            size: Vec2::ONE,
+        };
+        for (online, glass, heading) in [
+            (false, None, "Looking for Odyssey Desktop…"),
+            (true, None, "Screen not calibrated"),
+            (true, Some(glass), "No trackers connected"),
+        ] {
+            for screen in [Screen::Title, Screen::Connection, Screen::Range] {
+                let mut app = app(screen);
+                let mut hub = app.world_mut().resource_mut::<Hub>();
+                (hub.online, hub.glass) = (online, glass);
+                let texts = texts(&mut app);
+                assert!(texts.contains(&heading.to_owned()), "{screen:?}: {texts:?}");
+            }
+        }
     }
 
     #[test]
