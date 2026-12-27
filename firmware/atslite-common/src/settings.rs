@@ -59,15 +59,16 @@ pub fn publish(settings: Settings) {
     });
 }
 
+/// Borrows the settings.
+///
+/// # Panics
+///
+/// Panics before [`publish`]. A board publishes them before it starts a task that uses them.
 pub fn with_settings<R>(f: impl FnOnce(&mut Settings) -> R) -> R {
     SETTINGS.lock(|cell| {
         let mut slot = cell.borrow_mut();
         f(slot.as_mut().expect("settings not initialized"))
     })
-}
-
-pub fn is_initialized() -> bool {
-    SETTINGS.lock(|cell| cell.borrow().is_some())
 }
 
 #[embassy_executor::task]

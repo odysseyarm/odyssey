@@ -173,10 +173,6 @@ const DISCONNECT_GRACE: Duration = Duration::from_secs(1);
 /// there is one. Run before each advertising cycle, so an `AddBond` or `RemoveBond` from
 /// device control takes effect on the next connection without a reboot.
 fn sync_bonds<C: Controller, P: PacketPool>(stack: &Stack<'_, C, P>) -> bool {
-    if !settings::is_initialized() {
-        defmt::warn!("[ble] Settings not initialized, bond storage disabled");
-        return false;
-    }
     let stored: heapless::Vec<BondInformation, HOST_BONDS_MAX> =
         settings::with_settings(|s| s.bond_infos().collect());
     let current: heapless::Vec<BondInformation, HOST_BONDS_MAX> =
@@ -247,16 +243,14 @@ async fn gatt_events_task(conn: &GattConnection<'_, '_, DefaultPacketPool>) -> R
                 defmt::info!("[peripheral] Pairing complete!");
                 if let Some(bond) = bond {
                     let pairing_active = is_pairing_active();
-                    let known = settings::is_initialized()
-                        && settings::with_settings(|s| s.is_bonded_peer(&bond.identity));
+                    let known = settings::with_settings(|s| s.is_bonded_peer(&bond.identity));
                     if !pairing_active && !known {
                         // A cancelled/expired pairing must not add a bond later.
                         defmt::warn!("[peripheral] Rejecting bond outside the pairing window");
                         request_disconnect();
                         continue;
                     }
-                    let stored = !settings::is_initialized()
-                        || settings::with_settings(|s| s.bond_store_info(&bond).is_ok());
+                    let stored = settings::with_settings(|s| s.bond_store_info(&bond).is_ok());
                     if !stored {
                         defmt::warn!("[peripheral] Rejecting bond: every slot is in use");
                         if pairing_active {
@@ -528,8 +522,7 @@ async fn custom_task<'a, C, P: PacketPool>(
         .security_level()
         .is_ok_and(|level| level.encrypted());
     let peer = conn.raw().peer_identity();
-    let known_peer =
-        settings::is_initialized() && settings::with_settings(|s| s.is_bonded_peer(&peer));
+    let known_peer = settings::with_settings(|s| s.is_bonded_peer(&peer));
     if !encrypted || !known_peer {
         defmt::warn!("[custom_task] Rejecting unencrypted or unknown L2CAP peer");
         return;
@@ -847,21 +840,19 @@ pub async fn wait_for_pairing_complete() -> PairingResult {
 pub fn bond_slots() -> odyssey_protocol::List<BondSlot, { odyssey_protocol::control::MAX_BONDS }> {
     let connected = CONNECTED_PEER.lock(core::cell::Cell::get);
     let mut slots = odyssey_protocol::List::default();
-    if settings::is_initialized() {
-        settings::with_settings(|s| {
-            for bond in s.bond_infos() {
-                let mut addr = [0u8; 6];
-                addr.copy_from_slice(bond.identity.addr.addr.raw());
-                if slots.0.iter().any(|slot: &BondSlot| slot.addr == addr) {
-                    continue;
-                }
-                let _ = slots.0.push(BondSlot {
-                    addr,
-                    connected: connected.is_some_and(|peer| bond.identity.match_identity(&peer)),
-                });
+    settings::with_settings(|s| {
+        for bond in s.bond_infos() {
+            let mut addr = [0u8; 6];
+            addr.copy_from_slice(bond.identity.addr.addr.raw());
+            if slots.0.iter().any(|slot: &BondSlot| slot.addr == addr) {
+                continue;
             }
-        });
-    }
+            let _ = slots.0.push(BondSlot {
+                addr,
+                connected: connected.is_some_and(|peer| bond.identity.match_identity(&peer)),
+            });
+        }
+    });
     slots
 }
 
