@@ -111,6 +111,11 @@ impl Settings {
         }
     }
 
+    /// The volume, from 0 to 1.
+    pub(crate) fn loudness(&self) -> f32 {
+        self.volume as f32 / 100.0
+    }
+
     pub(crate) fn value(&self, setting: Setting) -> String {
         let on = |value: bool| if value { "On" } else { "Off" }.to_owned();
         match setting {

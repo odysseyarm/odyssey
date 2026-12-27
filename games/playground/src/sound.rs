@@ -90,7 +90,7 @@ fn play(
     mut sounds: MessageReader<Sound>,
 ) {
     for sound in sounds.read() {
-        let volume = Volume::Linear(settings.volume as f32 / 100.0);
+        let volume = Volume::Linear(settings.loudness());
         commands.spawn((
             AudioPlayer::new(bank.0[*sound as usize].clone()),
             PlaybackSettings::DESPAWN.with_volume(volume),

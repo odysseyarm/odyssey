@@ -349,7 +349,7 @@ fn enter(
         commands.spawn((
             DespawnOnExit(Screen::Dungeon),
             AudioPlayer::new(bank.air(site)),
-            PlaybackSettings::LOOP.with_volume(Volume::Linear(settings.volume as f32 / 100.0)),
+            PlaybackSettings::LOOP.with_volume(Volume::Linear(settings.loudness())),
         ));
         for (name, drums) in [
             (format!("music_{site}"), false),
@@ -382,7 +382,7 @@ fn score(
 ) {
     /// Levels change by this much in a second.
     const SPEED: f32 = 0.7;
-    let loud = settings.volume as f32 * settings.music as f32 / 10_000.0;
+    let loud = settings.loudness() * settings.music as f32 / 100.0;
     let tense = run.tense();
     for (mut music, mut sink) in &mut layers {
         let goal = if tense || !music.drums { 1.0 } else { 0.0 };
@@ -731,20 +731,29 @@ fn remember(time: Res<Time>, mut trails: Query<(&GlobalTransform, &mut Trail)>) 
     }
 }
 
-/// A sound at a place in the room, which ends when the players leave.
-fn placed(source: Handle<AudioSource>, at: Vec3, seconds: f32, volume: f32) -> impl Bundle {
-    (
-        DespawnOnExit(Screen::Dungeon),
-        sounds::placed(source, at, seconds, volume),
-    )
+/// Plays sounds at places in the room, which end when the players leave.
+#[derive(SystemParam)]
+struct Speaker<'w> {
+    bank: Res<'w, Bank>,
+    settings: Res<'w, Settings>,
+    time: Res<'w, Time>,
+}
+
+impl Speaker<'_> {
+    fn play(&self, commands: &mut Commands, sound: &str, at: Vec3) {
+        let (now, volume) = (self.time.elapsed_secs(), self.settings.loudness());
+        commands.spawn((
+            DespawnOnExit(Screen::Dungeon),
+            sounds::placed(self.bank.get(sound), at, now, volume),
+        ));
+    }
 }
 
 fn react(
     mut commands: Commands,
     mut happened: MessageReader<Happened>,
-    bank: Res<Bank>,
+    speaker: Speaker,
     hub: Res<Hub>,
-    settings: Res<Settings>,
     jailer: Single<(&Body, &GlobalTransform), With<Jailer>>,
     places: Query<&GlobalTransform>,
     children: Query<&Children>,
@@ -753,7 +762,6 @@ fn react(
     mut next: ResMut<NextState<Screen>>,
 ) {
     let (jailer, place) = *jailer;
-    let volume = settings.volume as f32 / 100.0;
     for Happened { event, shot } in happened.read() {
         let (aim, at) = shot.unwrap_or((Vec2::splat(0.5), place.translation() + Vec3::Y * 1.5));
         let sound = match event {
@@ -768,7 +776,7 @@ fn react(
             _ => None,
         };
         if let Some(sound) = sound {
-            commands.spawn(placed(bank.get(sound), at, 1.0, volume));
+            speaker.play(&mut commands, sound, at);
         }
         // The joint leaves the skeleton. A clip would pull it back, because every clip holds every
         // joint.
@@ -901,13 +909,10 @@ fn act(
 
 fn speak(
     mut commands: Commands,
-    bank: Res<Bank>,
-    settings: Res<Settings>,
-    time: Res<Time>,
+    speaker: Speaker,
     mut bodies: Query<(&mut Body, &Pose, &GlobalTransform)>,
     players: Query<&AnimationPlayer>,
 ) {
-    let volume = settings.volume as f32 / 100.0;
     for (mut body, pose, at) in &mut bodies {
         let playing = body.player.and_then(|player| {
             let clip = body.clips.get(pose.clip)?;
@@ -917,12 +922,7 @@ fn speak(
         let (from, now) = (body.heard, playing.seek_time());
         body.heard = now;
         for sound in sounds::cues(body.model, pose.clip, from, now) {
-            commands.spawn(placed(
-                bank.get(sound),
-                at.translation() + Vec3::Y,
-                time.elapsed_secs(),
-                volume,
-            ));
+            speaker.play(&mut commands, sound, at.translation() + Vec3::Y);
         }
     }
 }
@@ -1045,5 +1045,36 @@ fn show(
     for mut shade in shades {
         let dark = if built { run.shade() } else { 1.0 };
         shade.0 = Color::BLACK.with_alpha(dark);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce as _;
+
+    use super::*;
+
+    #[test]
+    fn a_sound_that_repeats_changes_its_speed_a_little() {
+        let mut world = World::new();
+        let bank = Bank::new(Bank::compute(), &mut Assets::default());
+        world.insert_resource(bank);
+        world.insert_resource(Settings::default());
+        world.init_resource::<Time>();
+        let hit = |mut commands: Commands, speaker: Speaker| {
+            speaker.play(&mut commands, "stone_hit", Vec3::ZERO);
+        };
+        for _ in 0..100 {
+            let mut time = world.resource_mut::<Time>();
+            time.advance_by(Duration::from_millis(170));
+            world.run_system_once(hit).unwrap();
+        }
+        let mut playing = world.query::<&PlaybackSettings>();
+        let mut speeds: Vec<_> = playing.iter(&world).map(|sound| sound.speed).collect();
+        let few = 0.94..=1.06;
+        assert!(speeds.iter().all(|speed| few.contains(speed)), "{speeds:?}");
+        speeds.sort_by(f32::total_cmp);
+        speeds.dedup();
+        assert!(speeds.len() > 50, "{speeds:?}");
     }
 }

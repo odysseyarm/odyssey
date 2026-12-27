@@ -10,9 +10,8 @@ use bevy::world_serialization::WorldInstanceReady;
 
 use super::hurtbox::Hurtbox;
 use super::run::{Aimed, COLUMN, Event, Kind, Run, Site, Stage, Theme};
-use super::sounds::Bank;
 use super::{
-    BACK, Body, FLOOR, LAYER, Models, Pieces, Place, Pose, Target, assemble, furnish, placed,
+    BACK, Body, FLOOR, LAYER, Models, Pieces, Place, Pose, Speaker, Target, assemble, furnish,
     props, sewer,
 };
 use crate::game::Screen;
@@ -368,11 +367,10 @@ pub(super) fn respond(
     mut commands: Commands,
     mut passed: MessageReader<Passed>,
     run: Res<Run>,
-    bank: Res<Bank>,
+    speaker: Speaker,
     hub: Res<Hub>,
     models: Res<Models>,
     gltfs: Res<Assets<Gltf>>,
-    settings: Res<Settings>,
     place: Single<Entity, With<Place>>,
     bodies: Query<(Entity, &Lives)>,
     hurtboxes: Query<(), With<Hurtbox>>,
@@ -382,7 +380,6 @@ pub(super) fn respond(
     children: Query<&Children>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    let volume = settings.volume as f32 / 100.0;
     let floor = Vec3::Y * FLOOR;
     for Passed { event, shot } in passed.read() {
         let far = Vec3::new(0.0, FLOOR + 1.0, -8.0);
@@ -414,7 +411,7 @@ pub(super) fn respond(
             _ => (None, end),
         };
         if let Some(sound) = sound {
-            commands.spawn(placed(bank.get(sound), at, 1.0, volume));
+            speaker.play(&mut commands, sound, at);
         }
         match *event {
             Event::Killed(id) => {
