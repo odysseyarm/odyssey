@@ -119,6 +119,8 @@ unify across applications.
 
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
+- `atslite-net-core` is the network-core firmware of both ATS Lite trackers. `lite1-net-core` and
+  `legacy-atslite-net-core` only add their memory map and version.
 - `legacy-common` shares PAJ tracking, image mode, and USB handling between legacy ATS Lite
   and VM. Its `Platform` trait delegates board-specific behavior, including settings flush
   before reset.
