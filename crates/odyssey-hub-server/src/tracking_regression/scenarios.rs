@@ -1,6 +1,6 @@
 //! Synthetic engineering regressions, not physical captures or hardware accuracy specifications.
 
-use nalgebra::{Quaternion, UnitQuaternion, Vector3};
+use nalgebra::{UnitQuaternion, Vector3};
 use odyssey_sim::dataset::{
     SCENE_SCHEMA_VERSION, SceneCamera, SceneCoordinateBasis, SceneDescription, SceneFrame,
     ScenePose, SceneScreen,
@@ -376,7 +376,9 @@ fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
             .collect();
         // Wire axes become negated xzy. Rotate proper acceleration into camera coordinates first.
         let proper_acceleration = camera_from_imu.inverse_transform_vector(
-            &orientation(&pose).inverse_transform_vector(&(Vector3::from(acceleration) - gravity)),
+            &pose
+                .rotation()
+                .inverse_transform_vector(&(Vector3::from(acceleration) - gravity)),
         );
         let mut accel = [
             -proper_acceleration.x as f32,
@@ -389,7 +391,7 @@ fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
         ) && elapsed_us > previous_elapsed_us
         {
             let (previous_pose, _) = camera_pose(trajectory, previous_elapsed_us);
-            let rotation = orientation(&previous_pose).inverse() * orientation(&pose);
+            let rotation = previous_pose.rotation().inverse() * pose.rotation();
             let rate = camera_from_imu.inverse_transform_vector(
                 &(rotation.scaled_axis() / ((elapsed_us - previous_elapsed_us) as f64 * 1e-6)),
             );
@@ -626,14 +628,9 @@ fn camera_pose(trajectory: Trajectory, elapsed_us: u64) -> (ScenePose, [f64; 3])
     (pose, acceleration)
 }
 
-fn orientation(pose: &ScenePose) -> UnitQuaternion<f64> {
-    let [x, y, z, w] = pose.orientation_xyzw;
-    UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z))
-}
-
 fn truth_from_pose(screen: &SceneScreen, pose: &ScenePose) -> Truth {
     let [x, y, z] = pose.position_m;
-    let forward: [f64; 3] = orientation(pose).transform_vector(&Vector3::z()).into();
+    let forward: [f64; 3] = pose.rotation().transform_vector(&Vector3::z()).into();
     let hit = screen
         .geometry()
         .expect("authored screen")
@@ -920,7 +917,9 @@ mod tests {
             scene.validate().expect("valid authored scene");
             let screen = &scene.screens[0];
             let frame = &scene.frames[0];
-            let direction = orientation(&frame.camera_to_world)
+            let direction = frame
+                .camera_to_world
+                .rotation()
                 .transform_vector(&Vector3::z())
                 .into();
             let hit = screen

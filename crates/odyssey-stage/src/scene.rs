@@ -98,11 +98,10 @@ impl Compiled {
         let ids = &scene.screens[0].marker_ids;
         for frame in &mut scene.frames {
             let pose = &frame.camera_to_world;
-            let [x, y, z, w] = pose.orientation_xyzw;
-            let forward: [f64; 3] =
-                nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(w, x, y, z))
-                    .transform_vector(&nalgebra::Vector3::z())
-                    .into();
+            let forward: [f64; 3] = pose
+                .rotation()
+                .transform_vector(&nalgebra::Vector3::z())
+                .into();
             frame.visible_marker_ids.retain(|id| {
                 ids.iter()
                     .position(|candidate| candidate == id)

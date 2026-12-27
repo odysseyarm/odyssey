@@ -1,8 +1,8 @@
 //! Raw sensor reports projected from a staged scene's own frames, so the production
 //! tracker can be replayed against any scene authored outside the built-in cases.
 
-use nalgebra::{Quaternion, UnitQuaternion, Vector3};
-use odyssey_sim::dataset::{SceneDescription, ScenePose};
+use nalgebra::Vector3;
+use odyssey_sim::dataset::SceneDescription;
 use odyssey_usb::device::GeneralSettings;
 use opencv_ros_camera::RosOpenCvIntrinsics;
 
@@ -15,11 +15,6 @@ const WARMUP_US: u64 = 200_000;
 const SENSOR_CLOCK_ORIGIN: u32 = 1_000;
 const STAGED_DEVICE_UUID: [u8; 6] = [0x53, 0x59, 0x4e, 0, 0, 2];
 const GRAVITY_M_S2: f64 = 9.81;
-
-fn orientation(pose: &ScenePose) -> UnitQuaternion<f64> {
-    let [x, y, z, w] = pose.orientation_xyzw;
-    UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z))
-}
 
 /// Replay input for a scene with one screen and one camera.
 ///
@@ -85,7 +80,9 @@ pub fn trace_from_scene(
         };
         // Wire axes are the negated x, z, y of camera coordinates. The sensor reads
         // proper acceleration, so gravity is subtracted before rotating in.
-        let proper = orientation(&frame.camera_to_world)
+        let proper = frame
+            .camera_to_world
+            .rotation()
             .inverse_transform_vector(&(acceleration - Vector3::new(0.0, GRAVITY_M_S2, 0.0)));
         let truth = frame.truth.clone();
         let score = frame.elapsed_us >= WARMUP_US;

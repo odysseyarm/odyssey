@@ -334,7 +334,7 @@ impl ScenePose {
     }
 
     /// The rotation from the camera's axes to those of the world.
-    pub(crate) fn rotation(&self) -> UnitQuaternion<f64> {
+    pub fn rotation(&self) -> UnitQuaternion<f64> {
         UnitQuaternion::new_normalize(self.quaternion())
     }
 }
