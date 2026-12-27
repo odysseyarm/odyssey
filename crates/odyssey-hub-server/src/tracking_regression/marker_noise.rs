@@ -11,10 +11,6 @@ use serde::{Deserialize, Serialize};
 use super::scenarios::Perturbation;
 use super::{Error, Input, Trace};
 
-/// Report positions farther than this from their neighbour in the adjacent
-/// report are treated as different markers, not jitter.
-const MATCH_GATE: f64 = 8.0;
-
 /// Variance of rounding to whole report units, already present in any report.
 const QUANTIZATION_VARIANCE: f64 = 1.0 / 12.0;
 
@@ -84,6 +80,20 @@ fn channels(trace: &Trace) -> Vec<MarkerReports> {
     channels.into_iter().map(|(_, _, frames)| frames).collect()
 }
 
+/// Positions farther than this from their neighbour in the adjacent report are treated as different
+/// markers, not jitter. It is a quarter of the smallest distance between two markers of a report,
+/// so it fits every report grid, and twice as far is still nearer than another marker.
+fn match_gate(reports: &[Vec<[f64; 2]>]) -> f64 {
+    let distances = reports.iter().flat_map(|points| {
+        points.iter().enumerate().flat_map(|(i, p)| {
+            points[i + 1..]
+                .iter()
+                .map(|q| (p[0] - q[0]).hypot(p[1] - q[1]))
+        })
+    });
+    distances.fold(f64::INFINITY, f64::min) / 4.0
+}
+
 fn nearest(points: &[[f64; 2]], to: [f64; 2], gate: f64) -> Option<[f64; 2]> {
     points
         .iter()
@@ -111,11 +121,9 @@ pub fn measure(trace: &Trace) -> Result<Measurement, Error> {
     for frames in channels(trace) {
         for window in frames.windows(3) {
             let [before, now, after] = [&window[0], &window[1], &window[2]];
+            let gate = match_gate(window);
             for &p in now {
-                if let (Some(b), Some(a)) = (
-                    nearest(before, p, MATCH_GATE),
-                    nearest(after, p, MATCH_GATE),
-                ) {
+                if let (Some(b), Some(a)) = (nearest(before, p, gate), nearest(after, p, gate)) {
                     for axis in 0..2 {
                         let d2 = b[axis] - 2.0 * p[axis] + a[axis];
                         sum_squares += d2 * d2;
@@ -124,9 +132,9 @@ pub fn measure(trace: &Trace) -> Result<Measurement, Error> {
                 }
             }
             for &b in before {
-                if nearest(after, b, 2.0 * MATCH_GATE).is_some() {
+                if nearest(after, b, 2.0 * gate).is_some() {
                     dropout_opportunities += 1;
-                    if nearest(now, b, 2.0 * MATCH_GATE).is_none() {
+                    if nearest(now, b, 2.0 * gate).is_none() {
                         dropped += 1;
                     }
                 }
@@ -224,21 +232,48 @@ mod tests {
             .expect("stationary scenario")
     }
 
+    /// The scenario on the report grid of a PAG7665QN. The scenarios use a 640×480 one.
+    fn on_the_pag_grid(mut trace: Trace) -> Trace {
+        for sample in &mut trace.samples {
+            if let Input::Markers { points, .. } = &mut sample.input {
+                for v in points.as_flattened_mut() {
+                    *v *= 32;
+                }
+            }
+        }
+        trace
+    }
+
     #[test]
     fn applied_noise_measures_back_to_the_model() {
-        let clean = stationary();
-        assert!(measure(&clean).unwrap().model.centroid_sigma < 1e-9);
-        for model in [
-            MarkerNoise {
-                centroid_sigma: 0.8,
-                dropout_probability: 0.05,
-            },
-            MarkerNoise {
-                centroid_sigma: 1.5,
-                dropout_probability: 0.0,
-            },
+        let coarse = stationary();
+        let fine = on_the_pag_grid(stationary());
+        assert!(measure(&coarse).unwrap().model.centroid_sigma < 1e-9);
+        for (clean, model) in [
+            (
+                &coarse,
+                MarkerNoise {
+                    centroid_sigma: 0.8,
+                    dropout_probability: 0.05,
+                },
+            ),
+            (
+                &coarse,
+                MarkerNoise {
+                    centroid_sigma: 1.5,
+                    dropout_probability: 0.0,
+                },
+            ),
+            // The PAG7665QN's own jitter, 0.11 px.
+            (
+                &fine,
+                MarkerNoise {
+                    centroid_sigma: 7.0,
+                    dropout_probability: 0.02,
+                },
+            ),
         ] {
-            let measured = measure(&apply(&clean, model, 7).unwrap()).unwrap();
+            let measured = measure(&apply(clean, model, 7).unwrap()).unwrap();
             let got = measured.model;
             assert!(
                 (got.centroid_sigma / model.centroid_sigma - 1.0).abs() < 0.1,
