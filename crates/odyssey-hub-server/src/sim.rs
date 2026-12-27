@@ -1,7 +1,7 @@
 //! Opt-in simulator control over a user-private local socket, never TCP.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -27,7 +27,7 @@ use tokio::io::{
 use tokio_util::sync::CancellationToken;
 
 use crate::ServerOptions;
-use crate::screen_watch::Calibrations;
+use crate::screen_watch::{Calibrations, lock_calibrations_blocking};
 
 /// The scenario of the longest staged run, ten minutes in steps of 10 ms, is about 13 MB.
 const MAX_REQUEST_BYTES: u64 = 32 * 1024 * 1024;
@@ -337,6 +337,35 @@ impl Control {
     }
 }
 
+/// Saves the calibrations of `screens` and has the hub use them at once, which the file watcher
+/// would do within two polls.
+fn save_screens(
+    directory: &Path,
+    screens: &[SceneScreen],
+    calibrations: &ArcSwap<Calibrations>,
+) -> io::Result<()> {
+    let _guard = lock_calibrations_blocking();
+    for screen in screens {
+        save_calibration(directory, screen.id, &screen.calibration)?;
+    }
+    calibrations.rcu(|current| {
+        let mut next: Vec<_> = current
+            .iter()
+            .filter(|(id, _)| screens.iter().all(|screen| screen.id != *id))
+            .cloned()
+            .collect();
+        next.extend(
+            screens
+                .iter()
+                .map(|screen| (screen.id, screen.calibration.clone())),
+        );
+        next.sort_by_key(|(id, _)| *id);
+        next.dedup_by_key(|(id, _)| *id);
+        next.into_iter().collect::<Calibrations>()
+    });
+    Ok(())
+}
+
 struct Server {
     simulator: SimulatorHandle,
     calibrations: Arc<ArcSwap<Calibrations>>,
@@ -376,32 +405,11 @@ impl Server {
         }
         let directory =
             odyssey_hub_common::config::screens_dir().map_err(|error| error.to_string())?;
-        let screens = tokio::task::spawn_blocking(move || -> io::Result<_> {
-            for screen in &screens {
-                save_calibration(&directory, screen.id, &screen.calibration)?;
-            }
-            Ok(screens)
-        })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-        // The file watcher would apply these within two polls. This is immediate.
-        self.calibrations.rcu(|current| {
-            let mut next: Vec<_> = current
-                .iter()
-                .filter(|(id, _)| screens.iter().all(|screen| screen.id != *id))
-                .cloned()
-                .collect();
-            next.extend(
-                screens
-                    .iter()
-                    .map(|screen| (screen.id, screen.calibration.clone())),
-            );
-            next.sort_by_key(|(id, _)| *id);
-            next.dedup_by_key(|(id, _)| *id);
-            next.into_iter().collect::<Calibrations>()
-        });
-        Ok(())
+        let calibrations = Arc::clone(&self.calibrations);
+        tokio::task::spawn_blocking(move || save_screens(&directory, &screens, &calibrations))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
     }
 
     async fn handle(&self, request: Request) -> Response {
@@ -622,6 +630,32 @@ mod tests {
             unaddressed,
             Request::Execute(Addressed { target, .. }) if target == Target::default()
         ));
+    }
+
+    #[tokio::test]
+    async fn a_simulation_calibrates_the_hub_only_while_nobody_else_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory
+            .path()
+            .join(odyssey_hub_common::config::screen_file_name(3));
+        let calibrations = Arc::new(ArcSwap::from_pointee(Calibrations::new()));
+        let hub = crate::screen_watch::CALIBRATION_WRITE_LOCK.lock().await;
+        let mut save = tokio::task::spawn_blocking({
+            let (directory, calibrations) =
+                (directory.path().to_owned(), Arc::clone(&calibrations));
+            let calibration = odyssey_sim::synthetic_screen_calibration();
+            let screens = [SceneScreen::from_calibration(3, calibration)];
+            move || save_screens(&directory, &screens, &calibrations)
+        });
+        tokio::time::timeout(Duration::from_millis(100), &mut save)
+            .await
+            .expect_err("it waits while the hub writes a calibration");
+        assert!(!file.exists());
+
+        drop(hub);
+        save.await.unwrap().unwrap();
+        assert!(file.exists());
+        assert_eq!(calibrations.load().first().map(|(id, _)| *id), Some(3));
     }
 
     #[tokio::test]
