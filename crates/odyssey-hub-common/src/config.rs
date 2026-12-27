@@ -387,12 +387,16 @@ pub async fn ui_state_update_async(
 
 static UI_STATE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn lock_files(lock: &std::sync::Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    // A panicked writer leaves the files whole, since they are only ever replaced.
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn update_ui_state_at(path: &Path, edit: impl FnOnce(&mut UiState)) -> std::io::Result<UiState> {
     // The worker, not its awaiting future, owns this guard: cancelling the caller
     // cannot let an older in-flight write land after a newer edit.
-    let _guard = UI_STATE_WRITE_LOCK.lock().map_err(|error| {
-        std::io::Error::other(format!("UI state writer lock poisoned: {error}"))
-    })?;
+    let _guard = lock_files(&UI_STATE_WRITE_LOCK);
     let mut state = read_to_replace(path, parse_ui_state)?.map_or_default(|(state, _)| state);
     edit(&mut state);
     save_ui_state_to(path, &state)?;
@@ -527,20 +531,13 @@ pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(
 /// blocking worker holds it, so a cancelled caller can't let an older write land after a newer one.
 static TRACKER_FILE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn lock_tracker_files() -> std::sync::MutexGuard<'static, ()> {
-    // A panicked writer leaves the files whole, since they are only ever replaced.
-    TRACKER_FILE_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Sets or removes one tracker's entry in the file at `path`.
 fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
     path: &Path,
     uuid: [u8; 6],
     value: Option<T>,
 ) -> std::io::Result<()> {
-    let _guard = lock_tracker_files();
+    let _guard = lock_files(&TRACKER_FILE_WRITE_LOCK);
     let (changed, _) = stage_tracker_entry(path, uuid, value)?;
     changed.persist(path).map_err(|error| error.error)?;
     Ok(())
@@ -659,7 +656,7 @@ fn replace_calibration_pair(
     let Some(zero) = zero else {
         return replace_file(screen_path, screen);
     };
-    let _guard = lock_tracker_files();
+    let _guard = lock_files(&TRACKER_FILE_WRITE_LOCK);
     let (new_offsets, old_offsets) = stage_tracker_entry(offsets_path, uuid, Some(zero))?;
     let new_screen = stage_file(screen_path, screen)?;
     new_offsets
@@ -784,7 +781,7 @@ pub async fn accessory_map_save_async(
 }
 
 fn replace_accessory_map(path: &Path, contents: &str) -> std::io::Result<()> {
-    let _guard = lock_tracker_files();
+    let _guard = lock_files(&TRACKER_FILE_WRITE_LOCK);
     saved_entries::<AccessoryInfo>(path)?;
     replace_file(path, contents.as_bytes())
 }
@@ -1094,6 +1091,18 @@ mod tests {
         update_ui_state_at(&path, |state| state.prefer_camera_size = false)
             .expect_err("corrupt state must not be overwritten");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    }
+
+    #[test]
+    fn an_edit_that_panics_changes_nothing_and_later_ones_are_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui_state.json");
+        let before = update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
+        std::thread::scope(|scope| {
+            let edit = scope.spawn(|| update_ui_state_at(&path, |_| panic!("a broken edit")));
+            edit.join().unwrap_err();
+        });
+        assert_eq!(update_ui_state_at(&path, |_| {}).unwrap(), before);
     }
 
     #[test]
