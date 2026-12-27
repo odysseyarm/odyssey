@@ -33,8 +33,8 @@ use crate::odyssey_protocol::image::{
 use crate::odyssey_protocol::v1::frame::{WriteError, Writer, pack_queued};
 use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
 use crate::odyssey_protocol::v1::{
-    ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request,
-    Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
+    Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request, Response, Stream,
+    StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
 use crate::odyssey_protocol::{self, BatteryReport, ImuBatcher, ReadRegisterResponse};
 use crate::platform::{
@@ -347,16 +347,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                             }
                             Request::WriteConfig(value) => {
                                 control.settings.general.set_general_config(&value);
-                                // imu_loop reads the impact settings through atomics.
-                                match value {
-                                    ConfigValue::ImpactThreshold(v) => {
-                                        impact_settings.set_threshold(v);
-                                    }
-                                    ConfigValue::SuppressMs(v) => {
-                                        impact_settings.set_suppress_ms(v)
-                                    }
-                                    _ => {}
-                                }
+                                impact_settings.set(&control.settings.general);
                                 Ok(Response::Ok)
                             }
                             Request::FlashSettings => {
@@ -816,6 +807,7 @@ fn image_status(generation: u32, status: ImageStatusCode) -> UnitMsg {
     UnitMsg::ImageStatus(ImageStatus { generation, status })
 }
 
+/// The general settings that `imu_loop` needs while the request loop may change them.
 struct ImpactSettings {
     threshold: AtomicU8,
     suppress_ms: AtomicU8,
@@ -837,11 +829,10 @@ impl ImpactSettings {
         self.suppress_ms.load(Ordering::Relaxed)
     }
 
-    fn set_threshold(&self, val: u8) {
-        self.threshold.store(val, Ordering::Relaxed);
-    }
-
-    fn set_suppress_ms(&self, val: u8) {
-        self.suppress_ms.store(val, Ordering::Relaxed);
+    fn set(&self, settings: &crate::settings::GeneralSettings) {
+        self.threshold
+            .store(settings.impact_threshold, Ordering::Relaxed);
+        self.suppress_ms
+            .store(settings.suppress_ms, Ordering::Relaxed);
     }
 }

@@ -10,6 +10,7 @@
 
 use core::cell::RefCell;
 
+use atslite_common::settings as shared_settings;
 use atslite_common::startup_diagnostics::{self, Phase};
 use better_dfu::application::DfuMarker;
 use better_dfu::consts::DfuAttributes;
@@ -171,22 +172,61 @@ fn ota_flash_slots(
     })
 }
 
-/// Copies the general settings from legacy-common's settings into atslite-common and
-/// persists them through atslite-common's flash node. `Settings::write()` calls it for a
-/// `FlashSettings` request.
-fn sync_and_write_general(general: &settings::GeneralSettings) {
-    atslite_common::settings::with_settings(|atslite_s| {
-        atslite_s.general.impact_threshold = general.impact_threshold;
-        atslite_s.general.suppress_ms = general.suppress_ms;
-        atslite_s.general.accel_config = general.accel_config.clone();
-        atslite_s.general.gyro_config = general.gyro_config.clone();
-        atslite_s.general.camera_model_nf = general.camera_model_nf.clone();
-        atslite_s.general.camera_model_wf = general.camera_model_wf.clone();
-        atslite_s.general.stereo_iso = general.stereo_iso.clone();
-        atslite_s.general.name = general.name.clone();
-        // transport_mode is not copied: the device ignores it and picks its
-        // transport from the USB state.
-        atslite_s.general_write();
+/// The general settings as object mode reads them. atslite-common stores them, as its device
+/// control changes them too. This function and [`store_general`] name every field, so a new one
+/// can't be left out.
+fn load_general(stored: &shared_settings::GeneralSettings) -> settings::GeneralSettings {
+    let shared_settings::GeneralSettings {
+        transport_mode,
+        impact_threshold,
+        suppress_ms,
+        accel_config,
+        gyro_config,
+        camera_model_nf,
+        camera_model_wf,
+        stereo_iso,
+        name,
+    } = stored.clone();
+    settings::GeneralSettings {
+        transport_mode,
+        impact_threshold,
+        suppress_ms,
+        accel_config,
+        gyro_config,
+        camera_model_nf,
+        camera_model_wf,
+        stereo_iso,
+        name,
+    }
+}
+
+/// Persists object mode's general settings through atslite-common's flash node.
+/// `Settings::write()` calls it for a `FlashSettings` request.
+fn store_general(general: &settings::GeneralSettings) {
+    let settings::GeneralSettings {
+        transport_mode,
+        impact_threshold,
+        suppress_ms,
+        accel_config,
+        gyro_config,
+        camera_model_nf,
+        camera_model_wf,
+        stereo_iso,
+        name,
+    } = general.clone();
+    shared_settings::with_settings(|stored| {
+        stored.general = shared_settings::GeneralSettings {
+            transport_mode,
+            impact_threshold,
+            suppress_ms,
+            accel_config,
+            gyro_config,
+            camera_model_nf,
+            camera_model_wf,
+            stereo_iso,
+            name,
+        };
+        stored.general_write();
     });
 }
 
@@ -410,17 +450,15 @@ async fn main(spawner: Spawner) {
         // SAFETY: All NVMC access runs on the thread executor and uses blocking operations.
         BlockingAsync::new(unsafe { Nvmc::new(peripherals::NVMC::steal()) })
     });
-    use atslite_common::settings as shared_settings;
     shared_settings::init_core(&spawner, nvmc_async).await;
 
-    // The legacy nodes and atslite-common's nodes ("settings/general" among them, which
-    // device_control_task uses for FlashSettings, SetDeviceName and WriteConfig) share the
-    // worker's LIST, so loading them together costs one flash read.
+    // The legacy nodes and atslite-common's nodes share the worker's LIST, so loading them
+    // together costs one flash read.
     let (settings_ref, mut atslite_settings) = join(
         settings::init_legacy_settings(
             &shared_settings::LIST,
             shared_settings::settings_flush_now,
-            sync_and_write_general,
+            store_general,
         ),
         shared_settings::init_nodes(shared_settings::GeneralSettings::two_cameras),
     )
@@ -433,19 +471,7 @@ async fn main(spawner: Spawner) {
         settings_ref.apply(&mut r2, &mut r3).await.unwrap();
     }
 
-    // Copy general settings into legacy common settings, which object_mode
-    // reads through its &mut common::Settings.
-    {
-        let ag = &atslite_settings.general;
-        settings_ref.general.impact_threshold = ag.impact_threshold;
-        settings_ref.general.suppress_ms = ag.suppress_ms;
-        settings_ref.general.accel_config = ag.accel_config.clone();
-        settings_ref.general.gyro_config = ag.gyro_config.clone();
-        settings_ref.general.camera_model_nf = ag.camera_model_nf.clone();
-        settings_ref.general.camera_model_wf = ag.camera_model_wf.clone();
-        settings_ref.general.stereo_iso = ag.stereo_iso.clone();
-        settings_ref.general.name = ag.name.clone();
-    }
+    settings_ref.general = load_general(&atslite_settings.general);
     shared_settings::publish(atslite_settings);
 
     log_boot_state("after settings init");
