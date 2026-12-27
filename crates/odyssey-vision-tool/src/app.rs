@@ -7,27 +7,26 @@
 //! on screen the app asks for a repaint each frame, so it redraws at the display's
 //! refresh rate and needs no fixed timer.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::Duration;
 
-use app_dirs2::{AppDataType, get_app_root};
 use arrayvec::ArrayVec;
 use eframe::egui;
 use eros::{Context as _, Result};
 use odyssey_common::ScreenCalibration;
+use odyssey_hub_common::config::{screen_calibrations_async, screen_calibrations_from_dir_async};
 use odyssey_playback::encode_recording;
 use odyssey_protocol::v1::UnitMsg;
 use odyssey_usb::device::GeneralSettings;
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
-use tracing::{error, info, warn};
+use tracing::error;
 
 use crate::config_window::ConfigWindow;
-use crate::consts::APP_INFO;
 use crate::imaging::ImageWindow;
 use crate::mot_runner::{self, MotRunner};
 use crate::plots_window::PlotsWindow;
@@ -242,7 +241,7 @@ impl VisionTool {
             general_config: GeneralSettings::default(),
             wfnf_realign: true,
             spots_report: None,
-            screen_calibrations: load_screen_calibrations(),
+            screen_calibrations: runtime.block_on(load_screen_calibrations()),
         }));
         let imaging = ImageWindow::new(runtime.clone(), ctx.clone());
         #[cfg(feature = "sim")]
@@ -779,51 +778,14 @@ async fn write_recording(config: GeneralSettings, packets: Vec<(u128, UnitMsg)>)
     .context("recording writer failed")?
 }
 
-/// The directory holding `screen_<id>.json` calibrations. `SCREEN_CALIBRATIONS_DIR` overrides it.
-fn screens_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("SCREEN_CALIBRATIONS_DIR") {
-        return Some(dir.into());
-    }
-    match get_app_root(AppDataType::UserConfig, &APP_INFO) {
-        Ok(root) => Some(root.join("screens")),
-        Err(e) => {
-            warn!("Failed to load app config: {e}");
-            None
-        }
-    }
-}
-
-/// Loads every saved screen calibration, skipping missing or unreadable ones.
-fn load_screen_calibrations() -> ArrayVec<(u8, ScreenCalibration<f32>), SCREEN_SLOTS> {
-    let mut calibrations = ArrayVec::new();
-    let Some(dir) = screens_dir() else {
-        return calibrations;
+/// The calibrations of the screens that the hub knows. `SCREEN_CALIBRATIONS_DIR` names another
+/// directory to read them from.
+async fn load_screen_calibrations() -> ArrayVec<(u8, ScreenCalibration<f32>), SCREEN_SLOTS> {
+    let loaded = match std::env::var_os("SCREEN_CALIBRATIONS_DIR") {
+        Some(dir) => screen_calibrations_from_dir_async(Path::new(&dir)).await,
+        None => screen_calibrations_async().await,
     };
-    for id in 0..=odyssey_common::MAX_SCREEN_ID {
-        let path = dir.join(format!("screen_{id}.json"));
-        let file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                warn!(
-                    "Could not read screen calibration {}: {error}",
-                    path.display()
-                );
-                continue;
-            }
-        };
-        match serde_json::from_reader::<_, ScreenCalibration<f32>>(file) {
-            Ok(calibration) => match calibration.validate() {
-                Ok(()) => {
-                    info!("Loaded {}", path.display());
-                    calibrations.push((id, calibration));
-                }
-                Err(error) => error!("Invalid screen calibration {}: {error}", path.display()),
-            },
-            Err(e) => error!("Failed to deserialize screen calibration: {e}"),
-        }
-    }
-    calibrations
+    loaded.calibrations
 }
 
 #[cfg(test)]

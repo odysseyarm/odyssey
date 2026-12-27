@@ -3,12 +3,7 @@
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use odyssey_common::{MAX_SCREEN_ID, ScreenCalibration};
-
-/// File name the hub reads for screen `id`.
-pub fn screen_file_name(id: u8) -> String {
-    format!("screen_{id}.json")
-}
+use odyssey_common::{MAX_SCREEN_ID, ScreenCalibration, screen_file_name};
 
 /// Serializes calibration as compact JSON in the hub's expected schema.
 ///
@@ -31,15 +26,17 @@ pub fn calibration_to_json(
 
 /// Deserializes and validates bounds, coordinates and the rotation quaternion.
 ///
+/// Takes JSON5 as the hub does, so a file edited by hand can have comments and trailing commas.
+///
 /// # Errors
 ///
 /// Returns a deserialization error for malformed JSON or calibration data
 /// that fails validation.
-pub fn calibration_from_json(json: &str) -> Result<ScreenCalibration<f32>, serde_json::Error> {
-    let calibration: ScreenCalibration<f32> = serde_json::from_str(json)?;
+pub fn calibration_from_json(json: &str) -> Result<ScreenCalibration<f32>, json5::Error> {
+    let calibration: ScreenCalibration<f32> = json5::from_str(json)?;
     calibration
         .validate()
-        .map_err(<serde_json::Error as serde::de::Error>::custom)?;
+        .map_err(<json5::Error as serde::de::Error>::custom)?;
     Ok(calibration)
 }
 
@@ -335,6 +332,16 @@ mod tests {
         let back = load_calibration(&screens, 3).unwrap();
         assert_eq!(back.object_points, replacement.object_points);
         save_calibration(dir.path(), MAX_SCREEN_ID + 1, &sample()).unwrap_err();
+    }
+
+    #[test]
+    fn a_file_edited_by_hand_loads_with_comments_and_trailing_commas() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = save_calibration(dir.path(), 0, &sample()).unwrap();
+        let json = std::fs::read_to_string(&path).unwrap();
+        let fields = json.strip_suffix('}').unwrap();
+        std::fs::write(&path, format!("// Measured again\n{fields},\n}}\n")).unwrap();
+        assert_eq!(load_calibration(dir.path(), 0).unwrap(), sample());
     }
 
     #[test]

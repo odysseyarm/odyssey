@@ -14,6 +14,7 @@ use interprocess::local_socket::{GenericFilePath, ToFsName as _};
 #[cfg(not(unix))]
 use interprocess::local_socket::{GenericNamespaced, ToNsName as _};
 use interprocess::local_socket::{ListenerOptions, Name};
+use odyssey_autocalib::session::save_calibration;
 use odyssey_sim::dataset::SceneScreen;
 use odyssey_sim::{
     Command, ScenarioStep, SensorModel, SimulatorHandle, Snapshot, Target, is_simulated,
@@ -375,18 +376,15 @@ impl Server {
         }
         let directory =
             odyssey_hub_common::config::screens_dir().map_err(|error| error.to_string())?;
-        for screen in &screens {
-            let json = serde_json::to_vec_pretty(&screen.calibration)
-                .map_err(|error| error.to_string())?;
-            let path = directory.join(odyssey_hub_common::config::screen_file_name(screen.id));
-            let temporary = path.with_extension("tmp");
-            tokio::fs::write(&temporary, json)
-                .await
-                .map_err(|error| error.to_string())?;
-            tokio::fs::rename(&temporary, &path)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
+        let screens = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            for screen in &screens {
+                save_calibration(&directory, screen.id, &screen.calibration)?;
+            }
+            Ok(screens)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
         // The file watcher would apply these within two polls. This is immediate.
         self.calibrations.rcu(|current| {
             let mut next: Vec<_> = current

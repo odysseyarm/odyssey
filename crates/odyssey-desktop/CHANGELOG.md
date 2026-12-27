@@ -160,6 +160,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Manual and automatic calibration start with the values of the display and tracker you choose. Before, a sight offset, marker power, screen size or screen number that you entered for one could be saved for the next.
 - The credit card frame in calibration fits large screens that don't report their size. Before, it stopped growing too early, and the screen size came out too small.
 - Calibration history shows automatic corrections right away, and a correction no longer replaces a calibration that you saved a moment before.
+- You can edit the file of a calibrated screen by hand and leave comments or trailing commas in it. Before, Odyssey used such a file, but it saved no marker corrections for it and didn't keep it in Calibration history when you calibrated again. The Vision Tool didn't load it.
 - The demo of automatic calibration can no longer save over the calibration of a real screen.
 - Saving a tracker's camera settings again after it failed halfway writes all of them. Before, a value that you set back was shown as saved but wasn't.
 - The camera preview says when it is available again after the USB connection comes back.

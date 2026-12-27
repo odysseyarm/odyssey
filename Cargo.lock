@@ -9438,6 +9438,7 @@ name = "odyssey-autocalib"
 version = "0.0.0"
 dependencies = [
  "image",
+ "json5",
  "libloading 0.8.9",
  "nalgebra 0.35.0",
  "odyssey-common",
@@ -9893,6 +9894,7 @@ dependencies = [
  "nusb",
  "odyssey-common",
  "odyssey-cv",
+ "odyssey-hub-common",
  "odyssey-lens-calibration",
  "odyssey-playback",
  "odyssey-protocol",

@@ -7,7 +7,6 @@ pub mod app;
 #[cfg(feature = "bevy")]
 pub mod bevy_viewer;
 pub mod config_window;
-pub mod consts;
 mod imaging;
 pub mod mot_runner;
 mod mot_state;

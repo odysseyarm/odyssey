@@ -1992,7 +1992,12 @@ mod tests {
             previous: previous.clone(),
         };
         let dir = tempfile::tempdir().unwrap();
-        save_calibration(dir.path(), id, &previous).unwrap();
+        let path = save_calibration(dir.path(), id, &previous).unwrap();
+        assert!(corrects_current(dir.path(), &stored, &correction));
+
+        // Hand edits are allowed, with comments as in the other settings files.
+        let json = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("// Checked in May\n{json}")).unwrap();
         assert!(corrects_current(dir.path(), &stored, &correction));
 
         let mut newer = previous;

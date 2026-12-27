@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo, get_app_root};
 use odyssey_common::ScreenCalibration;
+pub use odyssey_common::screen_file_name;
 use tokio::fs;
 
 use crate::accessory::AccessoryInfo;
@@ -708,11 +709,6 @@ fn replace_calibration_pair(
 /// Returns an error if the user config directory is unavailable.
 pub fn screens_dir() -> Result<PathBuf, ConfigError> {
     Ok(config_root()?.join("screens"))
-}
-
-/// Returns the file name of the calibration for screen `id` inside [`screens_dir`].
-pub fn screen_file_name(id: u8) -> String {
-    format!("screen_{id}.json")
 }
 
 #[derive(Debug)]

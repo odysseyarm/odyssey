@@ -15,6 +15,14 @@ pub const MAX_SCREEN_ID: u8 = 5;
 /// Number of markers in the pattern shown on a screen.
 pub const MARKER_PATTERN_LEN: usize = 6;
 
+/// The name of the file that holds the calibration of screen `id`.
+///
+/// Since: Unreleased.
+#[cfg(feature = "std")]
+pub fn screen_file_name(id: u8) -> String {
+    format!("screen_{id}.json")
+}
+
 /// How hard the markers behind a screen are driven. The tracker's exposure depends on it: the
 /// high-power markers are many times brighter than the low-power ones at the same distance.
 ///
