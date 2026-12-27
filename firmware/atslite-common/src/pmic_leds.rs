@@ -386,6 +386,8 @@ where
                     }
                     LedCmd::SetSeamless(new) => {
                         state = new;
+                        // A solid state has only the first frame.
+                        frame_idx %= frames_in_state(state);
                         (on_dur, off_dur) = frame_durations(state);
                         self.apply_frame(state, frame_idx).await;
                         frame_len = if frame_idx == 0 { on_dur } else { off_dur };
