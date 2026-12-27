@@ -263,24 +263,13 @@ checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 
 [[package]]
 name = "cam-geom"
-version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00d3530916214fe4fc844c3d54e1c5194c62985bd332e7b390458988bb828f89"
-dependencies = [
- "approx",
- "itertools 0.14.0",
- "nalgebra 0.34.1",
-]
-
-[[package]]
-name = "cam-geom"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "056d5819b8e99c1934f03223df61e2c41504ffa555c60f36f37da766833b4923"
 dependencies = [
  "approx",
  "itertools 0.15.0",
- "nalgebra 0.35.0",
+ "nalgebra",
 ]
 
 [[package]]
@@ -1229,12 +1218,9 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 name = "legacy-common"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "cfg-noodle",
  "cortex-m",
- "cortex-m-rt",
  "defmt 1.0.1",
- "defmt-rtt",
  "donger-common",
  "embassy-embedded-hal",
  "embassy-executor",
@@ -1243,20 +1229,14 @@ dependencies = [
  "embassy-sync 0.8.0",
  "embassy-time",
  "embassy-usb",
- "embedded-hal-async",
  "embedded-hal-bus",
- "embedded-storage",
- "futures-util",
  "heapless 0.9.4",
  "minicbor",
- "nalgebra 0.35.0",
+ "nalgebra",
  "odyssey-protocol",
  "odyssey-version",
- "once_cell",
- "opencv-ros-camera 0.16.0",
  "ota-channel",
  "paj7025",
- "panic-probe",
  "report-queue",
  "static_cell",
  "trouble-host",
@@ -1267,28 +1247,23 @@ name = "legacy-vm"
 version = "0.1.0"
 dependencies = [
  "bmi2",
- "bytemuck",
  "cortex-m",
  "cortex-m-rt",
  "defmt 1.0.1",
  "defmt-rtt",
  "embassy-embedded-hal",
  "embassy-executor",
- "embassy-futures",
  "embassy-nrf",
  "embassy-sync 0.8.0",
  "embassy-time",
- "embassy-usb",
  "embedded-hal-async",
  "embedded-hal-bus",
  "legacy-common",
  "memory-spec",
- "nalgebra 0.35.0",
  "odyssey-version",
  "ota-channel",
  "paj7025",
  "panic-probe",
- "static_cell",
  "trouble-host",
 ]
 
@@ -1430,20 +1405,6 @@ checksum = "24e0cc5e2c585acbd15c5ce911dff71e1f4d5313f43345873311c4f5efd741cc"
 
 [[package]]
 name = "nalgebra"
-version = "0.34.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4d5b3eff5cd580f93da45e64715e8c20a3996342f1e466599cf7a267a0c2f5f"
-dependencies = [
- "approx",
- "num-complex",
- "num-rational",
- "num-traits",
- "simba 0.9.1",
- "typenum",
-]
-
-[[package]]
-name = "nalgebra"
 version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adc43a60c217b0c6ff46e47f26911015ad8d2e5a8be1af668c67e370d99a4346"
@@ -1459,7 +1420,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "serde",
- "simba 0.10.2",
+ "simba",
  "typenum",
 ]
 
@@ -1586,10 +1547,10 @@ dependencies = [
 name = "odyssey-common"
 version = "0.0.0"
 dependencies = [
- "nalgebra 0.35.0",
+ "nalgebra",
  "num",
- "opencv-ros-camera 0.17.0",
- "simba 0.10.2",
+ "opencv-ros-camera",
+ "simba",
 ]
 
 [[package]]
@@ -1600,10 +1561,10 @@ dependencies = [
  "fixed",
  "heapless 0.9.4",
  "minicbor",
- "nalgebra 0.35.0",
+ "nalgebra",
  "odyssey-common",
  "odyssey-protocol-macros",
- "opencv-ros-camera 0.17.0",
+ "opencv-ros-camera",
  "postcard",
  "postcard-rpc",
  "postcard-schema",
@@ -1632,20 +1593,11 @@ checksum = "42f5e15c9953c5e4ccceeb2e7382a716482c34515315f7b03532b8b4e8393d2d"
 
 [[package]]
 name = "opencv-ros-camera"
-version = "0.16.0"
-source = "git+https://github.com/a6b6f64a/opencv-ros-camera#f105e8a556da7dd3d5ee90556f1582e5c4231588"
-dependencies = [
- "cam-geom 0.16.0",
- "nalgebra 0.34.1",
-]
-
-[[package]]
-name = "opencv-ros-camera"
 version = "0.17.0"
 source = "git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d"
 dependencies = [
- "cam-geom 0.17.0",
- "nalgebra 0.35.0",
+ "cam-geom",
+ "nalgebra",
  "serde",
 ]
 
@@ -1666,10 +1618,7 @@ dependencies = [
  "bitbybit",
  "bytemuck",
  "crypto-bigint",
- "defmt 1.0.1",
  "device-driver",
- "embassy-nrf",
- "embassy-time",
  "embedded-hal-async",
  "thiserror",
 ]
@@ -1683,12 +1632,6 @@ dependencies = [
  "cortex-m",
  "defmt 1.0.1",
 ]
-
-[[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "percent-encoding"
@@ -2018,18 +1961,6 @@ name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
-
-[[package]]
-name = "simba"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c99284beb21666094ba2b75bbceda012e610f5479dfcc2d6e2426f53197ffd95"
-dependencies = [
- "approx",
- "num-complex",
- "num-traits",
- "paste",
-]
 
 [[package]]
 name = "simba"

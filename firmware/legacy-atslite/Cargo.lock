@@ -167,7 +167,6 @@ dependencies = [
  "embassy-time",
  "embassy-usb",
  "embedded-hal-async",
- "embedded-hal-bus",
  "embedded-io 0.7.1",
  "embedded-io-async 0.7.0",
  "embedded-storage",
@@ -1722,7 +1721,6 @@ dependencies = [
  "atslite-transport",
  "better-boot",
  "better-dfu",
- "bytemuck",
  "cortex-m",
  "cortex-m-rt",
  "defmt 1.2.0",
@@ -1734,23 +1732,15 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
- "embedded-hal-async",
  "embedded-hal-bus",
- "embedded-io 0.7.1",
- "embedded-io-async 0.7.0",
- "icm426xx",
- "icmsg",
  "legacy-atslite-boot-api",
  "legacy-common",
  "memory-spec",
- "nalgebra",
  "npm1300-rs",
- "nrf-fuel-gauge",
  "nrfxlib-sys",
  "odyssey-protocol",
  "odyssey-version",
  "ota-channel",
- "paj7025",
  "static_cell",
  "trouble-host",
 ]
@@ -1769,12 +1759,9 @@ dependencies = [
 name = "legacy-common"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "cfg-noodle",
  "cortex-m",
- "cortex-m-rt",
  "defmt 1.2.0",
- "defmt-rtt",
  "donger-common",
  "embassy-embedded-hal",
  "embassy-executor",
@@ -1783,20 +1770,14 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
- "embedded-hal-async",
  "embedded-hal-bus",
- "embedded-storage",
- "futures-util",
  "heapless 0.9.4",
  "minicbor",
  "nalgebra",
  "odyssey-protocol",
  "odyssey-version",
- "once_cell",
- "opencv-ros-camera 0.17.0 (git+https://github.com/a6b6f64a/opencv-ros-camera)",
  "ota-channel",
  "paj7025",
- "panic-probe",
  "report-queue",
  "static_cell",
  "trouble-host",
@@ -2150,7 +2131,7 @@ version = "0.0.0"
 dependencies = [
  "nalgebra",
  "num",
- "opencv-ros-camera 0.17.0 (git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro)",
+ "opencv-ros-camera",
  "simba",
 ]
 
@@ -2164,7 +2145,7 @@ dependencies = [
  "nalgebra",
  "num",
  "odyssey-common",
- "opencv-ros-camera 0.17.0 (git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro)",
+ "opencv-ros-camera",
 ]
 
 [[package]]
@@ -2178,7 +2159,7 @@ dependencies = [
  "nalgebra",
  "odyssey-common",
  "odyssey-protocol-macros",
- "opencv-ros-camera 0.17.0 (git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro)",
+ "opencv-ros-camera",
  "postcard",
  "postcard-rpc",
  "postcard-schema",
@@ -2213,15 +2194,6 @@ dependencies = [
  "cam-geom",
  "nalgebra",
  "serde",
-]
-
-[[package]]
-name = "opencv-ros-camera"
-version = "0.17.0"
-source = "git+https://github.com/a6b6f64a/opencv-ros-camera#1a77df9eae538594ea1c7f544971b8e17f2852f8"
-dependencies = [
- "cam-geom",
- "nalgebra",
 ]
 
 [[package]]
@@ -2266,22 +2238,9 @@ dependencies = [
  "bitbybit",
  "bytemuck",
  "crypto-bigint 0.6.1",
- "defmt 1.2.0",
  "device-driver",
- "embassy-nrf",
- "embassy-time",
  "embedded-hal-async",
  "thiserror",
-]
-
-[[package]]
-name = "panic-probe"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd402d00b0fb94c5aee000029204a46884b1262e0c443f166d86d2c0747e1a1a"
-dependencies = [
- "cortex-m",
- "defmt 1.2.0",
 ]
 
 [[package]]
