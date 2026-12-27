@@ -53,6 +53,7 @@ fn connection_lost() {
     TX_RESET.signal(());
     crate::HOST_RESPONSES.clear();
     crate::DEVICE_LIST_CHANGED.reset();
+    crate::DEVICE_LIST_SUBSCRIBED.store(false, Ordering::Relaxed);
     crate::ble::accessories::usb_lost();
 }
 
