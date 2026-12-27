@@ -16,14 +16,13 @@ use odyssey_hub_server_interface::{
     WriteRegisterRequest, WriteVendorRequest, ZeroRequest, device_event,
 };
 use tokio::sync::{broadcast, mpsc};
-use tokio_stream::StreamExt as _;
-use tokio_stream::wrappers::{ReceiverStream, WatchStream};
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Response, Status};
 
 use super::HubServer;
 use super::accessory_info::accept_map;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
-use super::hub_server::SUBSCRIPTION_BUFFER;
+use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
 use crate::device_tasks::DeviceTaskMessage;
 
@@ -108,12 +107,11 @@ pub(super) fn tracking_event_from_proto(
 
 #[tonic::async_trait]
 impl Service for HubServer {
-    // Concrete tokio_stream wrappers, so the crate needs no futures_core.
-    type SubscribeDeviceListStream = ReceiverStream<Result<DeviceListReply, Status>>;
+    type SubscribeDeviceListStream = BoxStream<'static, Result<DeviceListReply, Status>>;
     type SubscribeAccessoryMapStream = BoxStream<'static, Result<AccessoryMapReply, Status>>;
     type SubscribeEventsStream = EventSubscription;
     type HoldMarkersStream = ReceiverStream<Result<EmptyReply, Status>>;
-    type SubscribeShotDelayStream = ReceiverStream<Result<GetShotDelayReply, Status>>;
+    type SubscribeShotDelayStream = BoxStream<'static, Result<GetShotDelayReply, Status>>;
     async fn get_device_list(
         &self,
         request: tonic::Request<DeviceListRequest>,
@@ -145,9 +143,9 @@ impl Service for HubServer {
         request: tonic::Request<SubscribeAccessoryMapRequest>,
     ) -> Result<Response<Self::SubscribeAccessoryMapStream>, Status> {
         let _ = request;
-        let maps = WatchStream::new(self.accessory_map.subscribe());
-        Ok(Response::new(Box::pin(
-            maps.map(|map| Ok(AccessoryMapReply::from(map))),
+        Ok(Response::new(reply_stream(
+            self.accessory_map.subscribe(),
+            AccessoryMapReply::from,
         )))
     }
 
@@ -182,30 +180,12 @@ impl Service for HubServer {
         let uuid = requested_uuid(request.into_inner().device)?;
 
         let current = self.shot_delay_or_default(uuid).await;
-        let mut rx = self.shot_delays.subscribe(uuid, current);
-        let (tx, out) = mpsc::channel::<Result<GetShotDelayReply, Status>>(SUBSCRIPTION_BUFFER);
-
-        let _ = tx.try_send(Ok(GetShotDelayReply {
-            delay_ms: u32::from(*rx.borrow_and_update()),
-        }));
-        // Detached on purpose: ends by itself when the client goes away.
-        tokio::spawn(async move {
-            loop {
-                let changed = tokio::select! {
-                    () = tx.closed() => break,
-                    changed = rx.changed() => changed,
-                };
-                if changed.is_err() {
-                    break;
-                }
-                let delay_ms = u32::from(*rx.borrow_and_update());
-                if tx.send(Ok(GetShotDelayReply { delay_ms })).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        Ok(Response::new(ReceiverStream::new(out)))
+        Ok(Response::new(reply_stream(
+            self.shot_delays.subscribe(uuid, current),
+            |ms| GetShotDelayReply {
+                delay_ms: u32::from(ms),
+            },
+        )))
     }
 
     async fn set_shot_delay(

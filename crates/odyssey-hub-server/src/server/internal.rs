@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use futures::stream::BoxStream;
 use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::internal_server::Internal;
@@ -26,7 +27,7 @@ use odyssey_hub_server_interface::{
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt as _;
-use tokio_stream::wrappers::{ReceiverStream, WatchStream};
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Response, Status};
 
 /// Marker views go out at most this often.
@@ -35,7 +36,7 @@ const MARKER_VIEW_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 use super::HubServer;
 use super::accessory_info::accept;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
-use super::hub_server::SUBSCRIPTION_BUFFER;
+use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte, tracking_event_from_proto};
 use super::task_sender::TaskSender;
@@ -160,16 +161,14 @@ impl HubServer {
 #[tonic::async_trait]
 impl Internal for HubServer {
     type SubscribeAccessoryRadiosStream =
-        ReceiverStream<Result<odyssey_hub_server_interface::AccessoryRadiosReply, Status>>;
-    type SubscribeDongleListStream = ReceiverStream<Result<DongleListReply, Status>>;
+        BoxStream<'static, Result<odyssey_hub_server_interface::AccessoryRadiosReply, Status>>;
+    type SubscribeDongleListStream = BoxStream<'static, Result<DongleListReply, Status>>;
     type StreamImagesStream = crate::device_tasks::image_stream::ImageResponseStream;
     type HoldCalibrationExposureStream = ReceiverStream<Result<ExposureState, Status>>;
-    type SubscribeMarkerViewStream =
-        futures::stream::BoxStream<'static, Result<MarkerView, Status>>;
-    type SubscribeAimsStream = futures::stream::BoxStream<'static, Result<AimFrame, Status>>;
+    type SubscribeMarkerViewStream = BoxStream<'static, Result<MarkerView, Status>>;
+    type SubscribeAimsStream = BoxStream<'static, Result<AimFrame, Status>>;
     type SubscribeScreenGroupListStream = ReceiverStream<Result<ScreenGroupListReply, Status>>;
-    type SubscribeScreenGroupsStream =
-        futures::stream::BoxStream<'static, Result<ScreenGroupsReply, Status>>;
+    type SubscribeScreenGroupsStream = BoxStream<'static, Result<ScreenGroupsReply, Status>>;
 
     async fn rezero(
         &self,
@@ -248,7 +247,7 @@ impl Internal for HubServer {
         let groups = task
             .request(DeviceTaskMessage::SubscribeScreenGroups)
             .await?;
-        Ok(Response::new(Box::pin(WatchStream::new(groups).map(Ok))))
+        Ok(Response::new(reply_stream(groups, |groups| groups)))
     }
 
     async fn move_all_trackers(
@@ -338,7 +337,7 @@ impl Internal for HubServer {
         let _ = request;
         let mut groups = self.screen_groups.subscribe();
         let calibrations = Arc::clone(&self.screen_calibrations);
-        let (tx, rx) = mpsc::channel(SUBSCRIPTION_BUFFER);
+        let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
             let mut sent = None;
             loop {
@@ -607,23 +606,10 @@ impl Internal for HubServer {
         request: tonic::Request<EmptyRequest>,
     ) -> Result<Response<Self::SubscribeAccessoryRadiosStream>, Status> {
         let _ = request;
-        let mut snapshots = self.accessory_radios.snapshots.subscribe();
-        let (tx, rx) = mpsc::channel(SUBSCRIPTION_BUFFER);
-        let initial = snapshots.borrow_and_update().clone();
-        let _ = tx.try_send(Ok(initial.into()));
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    () = tx.closed() => break,
-                    changed = snapshots.changed() => if changed.is_err() { break; },
-                }
-                let snapshot = snapshots.borrow_and_update().clone();
-                if tx.send(Ok(snapshot.into())).await.is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Response::new(ReceiverStream::new(rx)))
+        Ok(Response::new(reply_stream(
+            self.accessory_radios.snapshots.subscribe(),
+            Into::into,
+        )))
     }
 
     async fn enroll_accessory(
@@ -989,7 +975,7 @@ impl Internal for HubServer {
         .inspect_err(|error| tracing::warn!("set_device_name: {error}"))?;
 
         self.device_list.rename(uuid, &name);
-        let _ = self.device_list_change_sender.send(());
+        self.device_list_change_sender.send_replace(());
 
         Ok(ok_empty())
     }

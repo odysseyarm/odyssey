@@ -24,9 +24,6 @@ const DEVICE_MESSAGE_CAPACITY: usize = 12;
 /// Capacity of the low-level event broadcast. Tracking events arrive fast.
 const EVENT_BROADCAST_CAPACITY: usize = 256;
 
-const DEVICE_LIST_CHANGE_CAPACITY: usize = 12;
-const DONGLE_LIST_CHANGE_CAPACITY: usize = 16;
-
 /// Which of the hub's long-running parts ended, as seen by the supervising loop.
 #[derive(Debug)]
 enum ServerEvent {
@@ -74,8 +71,8 @@ pub async fn run_server(
 
     let (device_sender, device_messages) = mpsc::channel(DEVICE_MESSAGE_CAPACITY);
     let (event_sender, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
-    let (device_list_change_sender, _) = broadcast::channel::<()>(DEVICE_LIST_CHANGE_CAPACITY);
-    let (dongle_list_change_sender, _) = broadcast::channel::<()>(DONGLE_LIST_CHANGE_CAPACITY);
+    let device_list_change_sender = watch::Sender::default();
+    let dongle_list_change_sender = watch::Sender::default();
 
     // Both background tasks also stop if the run_server future itself is dropped.
     let background_cancel = cancel_token.child_token();
