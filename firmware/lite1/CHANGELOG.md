@@ -34,3 +34,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - The tracker answers that it is busy when it can't take another request yet. Before, it gave no answer, and the app waited in vain.
 - The tracker always restarts into an update that it has received. Before, it kept running the old firmware if it was too busy to confirm the update.
 - The tracker waits longer for its camera to start. Before, a camera that took more than 250 ms made the tracker restart, although it may take 300 ms.
+- USB diagnostics keep saying that the motion sensor failed to start. Before, they went on to `Starting services` and stayed there.

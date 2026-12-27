@@ -385,6 +385,9 @@ async fn main(spawner: Spawner) {
     if imu_ok {
         Phase::Tracking.publish();
         atslite_common::ota::TRACKING_STARTED.signal(());
+    } else {
+        // The net core and the services have published their phases since the IMU failed.
+        Phase::ImuError.publish();
     }
     object_mode::run(ctx).await;
 }
