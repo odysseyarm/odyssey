@@ -15,6 +15,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::frame::Writer;
+use odyssey_protocol::v1::rpc::tracker_requests;
 use odyssey_protocol::v1::{BLE_SDU, BondSlot, BondedDevice, PairingError, PairingResult};
 use trouble_host::prelude::*;
 
@@ -698,7 +699,7 @@ async fn control_rx_task<'a, C: Controller, P: PacketPool>(
         match channel.receive(stack, &mut rx_buf).await {
             Ok(len) => {
                 defmt::info!("[control_rx_task] RX control: {} bytes", len);
-                for request in crate::device_control::requests(&rx_buf[..len]) {
+                for request in tracker_requests(&rx_buf[..len]) {
                     match request {
                         Ok(msg) => rx_queue.send(msg).await,
                         Err(id) => crate::ble::l2cap_bridge::refuse(id),
@@ -724,7 +725,7 @@ async fn data_rx_task<'a, C: Controller, P: PacketPool>(
     loop {
         match channel.receive(stack, &mut rx_buf).await {
             Ok(len) => {
-                for request in crate::device_control::requests(&rx_buf[..len]) {
+                for request in tracker_requests(&rx_buf[..len]) {
                     match request {
                         Ok(msg) => {
                             if rx_queue.try_send(msg).is_err() {

@@ -681,10 +681,6 @@ impl Unit {
     }
 
     fn request(&mut self, id: u16, body: Request, link: Link, io: &mut Io<'_>) {
-        if id == 0 {
-            io.errors.report(SimError::InvalidInput("request id 0"));
-            return;
-        }
         let key = body.key();
         let mut follow_up = None;
         let result = if matches!(&body, Request::Hello(_)) || self.negotiated(link) {

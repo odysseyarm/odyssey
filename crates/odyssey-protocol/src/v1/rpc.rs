@@ -511,6 +511,28 @@ pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<(WireKey,
     })
 }
 
+/// Reads the requests in `transfer` for a tracker. A request that this build can't read is `Err`
+/// with its id, for the tracker to answer with [`Error::Unsupported`]. Anything without a usable
+/// id is dropped.
+///
+/// Since: Unreleased.
+pub fn tracker_requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
+    Reader::<HostMsg>::new(Channel::Control, transfer).filter_map(|item| {
+        #[cfg(feature = "defmt")]
+        if let Item::Malformed(why) = &item {
+            defmt::warn!(
+                "Dropping malformed host message: {}",
+                defmt::Debug2Format(why)
+            );
+        }
+        match item {
+            Item::Message(message) => Some(Ok(message)),
+            Item::Undecodable(id) => Some(Err(id)),
+            Item::Unknown(_) | Item::Malformed(_) => None,
+        }
+    })
+}
+
 /// Whether a dongle relays `transfer` to a tracker for a host of another protocol version: it
 /// holds at least one request, and only `Hello` and `Ota` requests.
 ///

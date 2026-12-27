@@ -114,9 +114,6 @@ impl Host {
             let negotiated = NORMAL_GENERATION.load(Ordering::Relaxed) == generation;
             let update_only = OTA_GENERATION.load(Ordering::Relaxed) == generation;
             match item {
-                Item::Message(HostToDongle::Request { id: 0, .. }) => {
-                    warn!("Host request with id 0 ignored");
-                }
                 Item::Message(HostToDongle::Request { id, body }) => {
                     self.request(link, id, body, negotiated, update_only).await;
                 }

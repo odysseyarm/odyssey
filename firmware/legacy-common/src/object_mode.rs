@@ -23,7 +23,7 @@ use paj7025::Paj7025Error;
 use report_queue::ReportQueue;
 
 use crate::Paj;
-use crate::control::{Control, requests};
+use crate::control::Control;
 use crate::fodtrigger::FodTrigger;
 use crate::image_mode::{ImageHandoff, ImageStart};
 use crate::odyssey_protocol::control::device::TransportMode;
@@ -31,7 +31,7 @@ use crate::odyssey_protocol::image::{
     ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
 use crate::odyssey_protocol::v1::frame::{WriteError, Writer, pack_queued};
-use crate::odyssey_protocol::v1::rpc::ERROR_KEY;
+use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
 use crate::odyssey_protocol::v1::{
     ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request,
     Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
@@ -212,7 +212,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
             match pkt_rcv.wait_for_transfer().await {
                 Ok(transfer) => {
                     let generation = usb::generation();
-                    for request in requests(transfer) {
+                    for request in tracker_requests(transfer) {
                         inbox.send((request, generation)).await;
                     }
                 }

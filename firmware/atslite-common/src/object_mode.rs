@@ -33,7 +33,7 @@ use odyssey_protocol::pag7665::{
     AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure,
     FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
 };
-use odyssey_protocol::v1::rpc::ERROR_KEY;
+use odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
 use odyssey_protocol::v1::{
     Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
@@ -503,7 +503,7 @@ async fn usb_read_loop<const N: usize>(
                 if generation != usb_configured.generation() {
                     continue;
                 }
-                for request in device_control::requests(&usb_buf[..n]) {
+                for request in tracker_requests(&usb_buf[..n]) {
                     match request {
                         Ok(msg) => requests.send(UsbRequest { msg, generation }).await,
                         Err(id) => try_send_usb_reply(

@@ -13,7 +13,7 @@ use odyssey_protocol::v1::frame::{
 use odyssey_protocol::v1::rpc::{
     DONGLE_HELLO_KEY, DONGLE_UPDATE_ENDPOINT_KEYS, ERROR_KEY, HELLO_KEY, OTA_KEY, control_headers,
     dongle_endpoints, endpoint_key, is_update_transfer, marker_host_hello, single_reply,
-    tracker_endpoints,
+    tracker_endpoints, tracker_requests,
 };
 use odyssey_protocol::v1::{
     BLE_SDU, BondRecord, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleRequest, DongleToHost,
@@ -983,6 +983,30 @@ fn only_hello_and_ota_reach_a_tracker_through_an_out_of_date_dongle() {
     ] {
         assert!(!is_update_transfer(&refused), "{refused:02x?}");
     }
+}
+
+#[test]
+fn a_tracker_gets_the_id_of_a_request_it_cannot_read_and_nothing_without_an_id() {
+    let mut transfer = rpc_request(Request::Reboot.key(), 0, &[]);
+    transfer.extend([1, 0]);
+    transfer.extend(rpc_request([0xff; 4], 7, &[1, 2, 3]));
+    transfer.extend(rpc_request(Request::PowerOff.key(), 8, &[9]));
+    transfer.extend(rpc_request(Request::Reboot.key(), 9, &[]));
+    let requests: Vec<_> = tracker_requests(&transfer).collect();
+    assert!(
+        matches!(
+            requests.as_slice(),
+            [
+                Err(7),
+                Err(8),
+                Ok(HostMsg::Request {
+                    id: 9,
+                    body: Request::Reboot
+                })
+            ]
+        ),
+        "{requests:?}"
+    );
 }
 
 #[test]

@@ -14,13 +14,13 @@ use embedded_hal_bus::spi::DeviceError;
 use paj7025::Paj7025Error;
 
 use crate::Paj;
-use crate::control::{Control, requests};
+use crate::control::Control;
 use crate::object_mode::{RequestReader, TransferWriter};
 use crate::odyssey_protocol::Port;
 use crate::odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
-use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, WireKey};
+use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, WireKey, tracker_requests};
 use crate::odyssey_protocol::v1::{Error, HostMsg, Request, Response, UnitMsg};
 use crate::platform::{L2capChannels, L2capReceiver, L2capSender, Link, Platform};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
@@ -169,7 +169,7 @@ pub async fn run<'r, P: Platform>(
             match reader.wait_for_transfer().await {
                 Ok(transfer) => {
                     let generation = usb::generation();
-                    for request in requests(transfer) {
+                    for request in tracker_requests(transfer) {
                         inbox
                             .send(match request {
                                 Ok(message) => Inbound::Request(message, Link::Usb { generation }),

@@ -6,10 +6,7 @@ use core::cell::Cell;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use odyssey_protocol::v1::frame::{Item, Reader};
-use odyssey_protocol::v1::{
-    BLE_SDU, Channel as WireChannel, HostMsg, Request, UNIT_USB_RX, UnitMsg,
-};
+use odyssey_protocol::v1::{BLE_SDU, Request, UNIT_USB_RX, UnitMsg};
 
 /// A decoded request from any transport.
 #[derive(Debug)]
@@ -19,31 +16,6 @@ pub(crate) struct Command {
 }
 
 static CMD_CH: Channel<CriticalSectionRawMutex, (Command, Origin), 8> = Channel::new();
-
-/// The requests of one received transfer. A request whose body does not decode is `Err` with its
-/// id, for the caller to answer `Error::Unsupported`. Request id 0 and anything else unreadable
-/// is dropped.
-pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
-    Reader::<HostMsg>::new(WireChannel::Control, transfer).filter_map(|item| match item {
-        Item::Message(HostMsg::Request { id: 0, .. }) => {
-            defmt::warn!("Dropping a request with id 0");
-            None
-        }
-        Item::Message(message) => Some(Ok(message)),
-        Item::Undecodable(id) => Some(Err(id)),
-        Item::Unknown(tag) => {
-            defmt::warn!("Dropping unknown host message tag {=u16}", tag);
-            None
-        }
-        Item::Malformed(why) => {
-            defmt::warn!(
-                "Dropping malformed host message: {}",
-                defmt::Debug2Format(&why)
-            );
-            None
-        }
-    })
-}
 
 #[derive(Clone, Copy, Default)]
 struct NegotiatedLinks {

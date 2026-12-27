@@ -2,40 +2,14 @@
 //! mode, on USB bulk and on BLE.
 
 use odyssey_protocol::control::device::TransportMode;
-use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::{
-    BLE_SDU, Capabilities, Channel, ConfigId, ConfigValue, DeviceKind, Error, Hello, HostMsg, Prop,
-    PropId, Request, Response, TransportMode as WireTransportMode, UNIT_USB_RX, rpc,
+    BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, Prop, PropId, Request,
+    Response, TransportMode as WireTransportMode, UNIT_USB_RX, rpc,
 };
 use odyssey_protocol::{FirmwareVersion, List};
 
 use crate::platform::Link;
 use crate::settings::Settings;
-
-/// The requests of one received transfer. A request whose body does not decode is `Err` with its
-/// id, for the caller to answer `Error::Unsupported`. Request id 0 and anything else unreadable
-/// is dropped.
-pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
-    Reader::<HostMsg>::new(Channel::Control, transfer).filter_map(|item| match item {
-        Item::Message(HostMsg::Request { id: 0, .. }) => {
-            defmt::warn!("Dropping a request with id 0");
-            None
-        }
-        Item::Message(message) => Some(Ok(message)),
-        Item::Undecodable(id) => Some(Err(id)),
-        Item::Unknown(tag) => {
-            defmt::warn!("Dropping unknown host message tag {=u16}", tag);
-            None
-        }
-        Item::Malformed(why) => {
-            defmt::warn!(
-                "Dropping malformed host message: {}",
-                defmt::Debug2Format(&why)
-            );
-            None
-        }
-    })
-}
 
 /// What a board needs to answer requests that touch no sensor: identity, settings and the
 /// platform hooks.
