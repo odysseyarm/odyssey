@@ -40,7 +40,7 @@ use odyssey_hub_common::device::{
 };
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::ota::{
-    self as host_ota, Expected, Images, LinkMtu, OtaError, OtaTransport, VerifiedImage,
+    self as host_ota, Expected, Images, OtaError, OtaTransport, VerifiedImage,
 };
 use odyssey_hub_server::firmware::{self, FirmwareManifest};
 use odyssey_protocol::ota::Image;
@@ -399,15 +399,7 @@ async fn run_firmware_update(
     if over_ota {
         let client = client
             .ok_or_else(|| eros::error!("Odyssey isn't ready yet. Wait a moment and try again."))?;
-        return run_ota(
-            manager,
-            client,
-            device,
-            &device_type,
-            firmware_entry,
-            &downloads,
-        )
-        .await;
+        return run_ota(manager, client, device, firmware_entry, &downloads).await;
     }
 
     // Stage2 refuses the net core and the bootloader while stage1 has not confirmed the
@@ -468,15 +460,7 @@ async fn run_firmware_update(
             .context("The tracker disconnected before confirming the update.")?;
         if netcore_deferred {
             session.set_state(FirmwareUpdateState::FinishingNetCore);
-            return run_ota(
-                manager,
-                client,
-                app,
-                &device_type,
-                firmware_entry,
-                &downloads,
-            )
-            .await;
+            return run_ota(manager, client, app, firmware_entry, &downloads).await;
         }
         session.set_state(FirmwareUpdateState::Verifying);
         let mut transport = HubOtaTransport {
@@ -522,7 +506,6 @@ async fn run_ota(
     manager: &FirmwareUpdateManager,
     client: Client,
     device: Device,
-    device_type: &str,
     entry: &firmware::FirmwareEntry,
     downloads: &Downloads,
 ) -> eros::Result<()> {
@@ -568,10 +551,8 @@ async fn run_ota(
     };
     let sent = host_ota::send(
         &mut transport,
-        LinkMtu::Packet,
         entry,
         Images {
-            device_type,
             application: application("app"),
             app_a: application("app-a"),
             app_b: application("app-b"),

@@ -105,10 +105,8 @@ pub(super) async fn update(
     let mut transport = MarkerOtaTransport { link, info };
     firmware::ota::send(
         &mut transport,
-        firmware::ota::LinkMtu::Marker,
         &entry,
         firmware::ota::Images {
-            device_type: "marker-control-board",
             application: Some(app_image),
             app_a: None,
             app_b: None,
