@@ -70,7 +70,7 @@ impl DeviceHandler {
     }
 
     pub(super) async fn on_undo_zero_change(&mut self) {
-        let replaced = self.forget_replaced_zero().await;
+        let replaced = self.context.take_replaced_zero(self.device.uuid).await;
         let done = replaced.is_some();
         if let Some(ReplacedZero { offset, basis }) = replaced {
             self.set_offset(offset).await;
@@ -78,12 +78,6 @@ impl DeviceHandler {
         }
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(done));
-    }
-
-    /// Ends the undo of the last reset or removal, and returns what it would have put back.
-    async fn forget_replaced_zero(&self) -> Option<ReplacedZero> {
-        let mut replaced_zeros = self.context.replaced_zeros.lock().await;
-        replaced_zeros.remove(&self.device.uuid)
     }
 
     /// Returns the offset that was in use.
@@ -152,7 +146,7 @@ impl DeviceHandler {
 
         if let Some(zero) = zero {
             offsets.insert(self.device.uuid, zero);
-            self.forget_replaced_zero().await;
+            self.context.take_replaced_zero(self.device.uuid).await;
         }
         self.tracker.reset_after_calibration();
         Ok(())
@@ -236,7 +230,7 @@ impl DeviceHandler {
             .insert(uuid, offset);
         self.tracker
             .record_zero(translation, target, tracking_event.as_ref());
-        self.forget_replaced_zero().await;
+        self.context.take_replaced_zero(uuid).await;
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }

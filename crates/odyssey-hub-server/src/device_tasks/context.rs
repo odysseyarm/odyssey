@@ -101,6 +101,12 @@ impl DeviceTaskContext {
             .send(Event::DeviceEvent(DeviceEvent(device.clone(), kind)));
     }
 
+    /// Ends the undo of the last reset or removal of a tracker's zero, and returns what it would
+    /// have put back.
+    pub(super) async fn take_replaced_zero(&self, uuid: DeviceAddress) -> Option<ReplacedZero> {
+        self.replaced_zeros.lock().await.remove(&uuid)
+    }
+
     /// Tells the server's device list about a change. The list outlives every task, so a
     /// failed send only happens during shutdown and is ignored.
     pub(super) async fn send_message(&self, message: Message) {
