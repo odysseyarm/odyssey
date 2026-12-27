@@ -191,3 +191,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Automatic calibration asks for the size again when a display changes its resolution after you measured it by hand. Before, it kept the measurement and got the wrong size, for example half of it after a change from 4K to 1080p.
 - Manual calibration always starts with the marker positions of the screen's saved calibration. Before, it could start with the standard layout when the target took a moment to open.
 - Changing the brightness quickly with the Up and Down keys in manual calibration no longer ends on a brightness that the tracker refused. Before, that brightness could be saved for the trackers on the screen.
+- Manual calibration shows a saved sight offset of 0 as 0 instead of -0, and keeps offsets that aren't whole tenths of a millimeter.

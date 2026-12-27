@@ -329,16 +329,15 @@ impl ManualView {
                 .flatten();
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.sight_loaded_for == Some(uuid)
-                    && let Some([x, y]) = stored
+                    && let Some(origin) = stored
                 {
-                    let mm =
-                        |meters: f32| format!("{}", (f64::from(meters) * 10_000.0).round() / 10.0);
                     this.sight_saved = true;
                     this.sight = SightChoice::Measured;
-                    this.sight_below
-                        .update(cx, |input, cx| input.set_value(mm(-y), window, cx));
+                    let [left, below] = field_text(origin);
                     this.sight_left
-                        .update(cx, |input, cx| input.set_value(mm(x), window, cx));
+                        .update(cx, |input, cx| input.set_value(left, window, cx));
+                    this.sight_below
+                        .update(cx, |input, cx| input.set_value(below, window, cx));
                 }
                 cx.notify();
             });
