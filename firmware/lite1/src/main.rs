@@ -223,7 +223,7 @@ async fn main(spawner: Spawner) {
     // instance exists.
     let nvmc_async = BlockingAsync::new(unsafe { Nvmc::new(peripherals::NVMC::steal()) });
     lite1::settings::init_core(&spawner, nvmc_async).await;
-    let settings = lite1::settings::init_nodes().await;
+    let settings = lite1::settings::init_nodes(Default::default).await;
     defmt::info!("Settings initialized");
 
     Phase::Sensors.publish();

@@ -137,11 +137,13 @@ pub async fn init_core(
 /// Loads every node of this crate, moving a bond stored by single-bond firmware into the first
 /// slot. Call after `init_core()`. Await it together with any board-specific node loading, for
 /// example with `join`, so one flash read serves all of them, then `publish` the result.
-pub async fn init_nodes() -> Settings {
+///
+/// `general` is what a tracker without saved settings starts with. It has the board's cameras.
+pub async fn init_nodes(general: fn() -> GeneralSettings) -> Settings {
     let (h_legacy, h_bonds, h_general, h_pag) = join4(
         NODE_BLE_BOND.attach_with_default(&LIST, ble_bond_default),
         NODE_BLE_BONDS.attach_with_default(&LIST, BleBonds::default),
-        NODE_GENERAL.attach_with_default(&LIST, GeneralSettings::default),
+        NODE_GENERAL.attach_with_default(&LIST, general),
         NODE_PAG.attach_with_default(&LIST, PagSettings::default),
     )
     .await;
@@ -369,6 +371,7 @@ pub struct GeneralSettings {
 }
 
 impl Default for GeneralSettings {
+    /// The settings of a tracker with a PAG7665QN.
     fn default() -> Self {
         Self {
             transport_mode: odyssey_protocol::control::device::TransportMode::Ble,
@@ -388,6 +391,35 @@ impl Default for GeneralSettings {
 }
 
 impl GeneralSettings {
+    /// The settings of a tracker with two PAJ7025 cameras.
+    #[must_use]
+    pub fn two_cameras() -> Self {
+        Self {
+            camera_model_nf: defaults::LEGACY_NF_CAMERA,
+            camera_model_wf: defaults::LEGACY_WF_CAMERA,
+            stereo_iso: Default::default(),
+            ..Default::default()
+        }
+    }
+
+    /// Replaces the cameras of a tracker with two of them if they are those of a tracker with a
+    /// PAG7665QN. Earlier firmware used and saved those until the tracker was calibrated.
+    #[must_use]
+    pub fn with_two_cameras(mut self) -> Self {
+        // `NO_CAMERA` comes back from the computer with a 1 in its last place, so only its focal
+        // length tells it from a camera.
+        if self.camera_model_wf.camera_matrix[0] != 0.0 {
+            return self;
+        }
+        let default = Self::two_cameras();
+        self.camera_model_wf = default.camera_model_wf;
+        self.stereo_iso = default.stereo_iso;
+        if self.camera_model_nf == defaults::PAG7665_CAMERA {
+            self.camera_model_nf = default.camera_model_nf;
+        }
+        self
+    }
+
     pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {
         use odyssey_protocol::v1::ConfigValue as CV;
         match *config {
