@@ -30,7 +30,7 @@ use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
-use firmware_image::Component;
+use firmware_image::{Component, valid_vectors};
 use odyssey_protocol::marker_control::{
     DEMAND_UUID, Enrollment, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, OutputState, SERVICE_UUID,
     WriteError, max_ota_frame, parse_demand,
@@ -51,7 +51,6 @@ use trouble_host::prelude::{
 };
 
 use crate::security::{BondStore, OwnerAddressKind, OwnerBond};
-use crate::valid_vectors;
 
 // The flash and RAM layout from `firmware/memory/memory-marker-control-board.kdl`.
 include!(concat!(env!("OUT_DIR"), "/layout.rs"));

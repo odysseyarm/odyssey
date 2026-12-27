@@ -269,16 +269,11 @@ impl Slots for FlashSlots {
             .checked_add(self.prefix())
             .ok_or(Code::Image)?;
         let execution_end = payload_start.checked_add(size).ok_or(Code::Image)?;
-        let reset_address = reset & !1;
-        if sp < ram.start
-            || sp > ram.end
-            || reset & 1 == 0
-            || reset_address < payload_start
-            || reset_address >= execution_end
-        {
-            return Err(Code::Image);
+        if firmware_image::valid_vectors(sp, reset, payload_start..execution_end, ram.clone()) {
+            Ok(())
+        } else {
+            Err(Code::Image)
         }
-        Ok(())
     }
 
     async fn commit(&mut self, staged: Staged) -> Result<(), Code> {
