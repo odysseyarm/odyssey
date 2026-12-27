@@ -1,5 +1,5 @@
 //! State every device task shares: the outboxes to the server, the user's calibrations,
-//! offsets and shot delays, and the table of running handlers.
+//! offsets, and the table of running handlers.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use nalgebra::{Isometry3, Translation3};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
+use tokio::sync::{Mutex, broadcast, mpsc};
 
 use super::messages::{DeviceTaskMessage, Message};
 use super::tracking::{ReplacedZero, ZeroBasis};
@@ -40,12 +40,6 @@ pub(super) type ZeroBases = Arc<Mutex<HashMap<DeviceAddress, ZeroBasis>>>;
 /// It is kept here so that it can still be undone after the tracker disconnects and comes back.
 pub(super) type ReplacedZeros = Arc<Mutex<HashMap<DeviceAddress, ReplacedZero>>>;
 
-/// Configured shot delay (milliseconds) per device UUID.
-pub(super) type ShotDelays = Arc<RwLock<HashMap<DeviceAddress, u16>>>;
-
-/// Live shot-delay subscriptions per device UUID, so a changed delay reaches a running handler.
-pub(super) type ShotDelayWatchers = Arc<RwLock<HashMap<DeviceAddress, watch::Sender<u32>>>>;
-
 /// Device name by BLE address, shared between hub managers and direct USB handlers.
 /// Updated on USB rename so BLE reconnects use the current name.
 pub(super) type BondNames = Arc<Mutex<HashMap<DeviceAddress, String>>>;
@@ -65,8 +59,6 @@ pub(super) struct DeviceTaskContext {
     pub(super) sight_offsets: SightOffsets,
     pub(super) zero_bases: ZeroBases,
     pub(super) replaced_zeros: ReplacedZeros,
-    pub(super) device_shot_delays: ShotDelays,
-    pub(super) shot_delay_watch: ShotDelayWatchers,
     pub(super) event_sender: broadcast::Sender<Event>,
     pub(super) direct_usb_handler_uuids: DirectUsbHandlerUuids,
     pub(super) bond_names: BondNames,

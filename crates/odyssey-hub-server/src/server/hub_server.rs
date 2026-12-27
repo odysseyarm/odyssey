@@ -1,7 +1,6 @@
 //! `HubServer`, the state the RPCs share with the device tasks, and the helpers that build
 //! list replies and subscription streams from it.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -9,11 +8,12 @@ use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
 use odyssey_hub_server_interface::{DeviceListReply, Dongle, DongleListReply, FirmwareVersion};
 use parking_lot::{Mutex, MutexGuard};
-use tokio::sync::{RwLock, broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
 use super::rpc_error::RpcError;
+use super::shot_delays::ShotDelays;
 use super::task_sender::TaskSender;
 use crate::device_list::DeviceList;
 use crate::device_tasks::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage};
@@ -41,9 +41,7 @@ pub(crate) struct HubServer {
     pub screen_calibrations: Arc<ArcSwap<Calibrations>>,
     pub screen_groups: ScreenGroupStore,
 
-    /// Shot delay per uuid, and the per-uuid watches behind `SubscribeShotDelay`.
-    pub device_shot_delays: Arc<RwLock<HashMap<[u8; 6], u16>>>,
-    pub shot_delay_watch: Arc<RwLock<HashMap<[u8; 6], watch::Sender<u32>>>>,
+    pub shot_delays: ShotDelays,
 
     /// Accessory state, and the broadcast of the whole map to subscribers.
     pub accessory_map: Arc<Mutex<AccessoryMap>>,
@@ -107,8 +105,8 @@ impl HubServer {
     }
 
     pub(super) async fn shot_delay_or_default(&self, uuid: [u8; 6]) -> u16 {
-        if let Some(v) = self.device_shot_delays.read().await.get(&uuid).copied() {
-            return v;
+        if let Some(ms) = self.shot_delays.get(uuid) {
+            return ms;
         }
         common::config::device_shot_delays_async()
             .await
@@ -116,43 +114,6 @@ impl HubServer {
             .get(&uuid)
             .copied()
             .unwrap_or(0)
-    }
-
-    pub(super) async fn set_shot_delay_live(&self, uuid: [u8; 6], ms: u16) {
-        let mut watchers = self.shot_delay_watch.write().await;
-        self.device_shot_delays.write().await.insert(uuid, ms);
-        if let Some(tx) = watchers.get(&uuid) {
-            tx.send_replace(u32::from(ms));
-        } else {
-            let (tx, _rx) = watch::channel(u32::from(ms));
-            watchers.insert(uuid, tx);
-        }
-    }
-
-    pub(super) async fn subscribe_shot_delay_watch(&self, uuid: [u8; 6]) -> watch::Receiver<u32> {
-        let mut watchers = self.shot_delay_watch.write().await;
-        if let Some(tx) = watchers.get(&uuid) {
-            tx.subscribe()
-        } else {
-            let current = u32::from(self.shot_delay_or_default(uuid).await);
-            let (tx, rx) = watch::channel(current);
-            watchers.insert(uuid, tx);
-            rx
-        }
-    }
-
-    /// Tells the running device task, if any, about a shot delay change. `change`
-    /// names the change in the warning when the task cannot take it.
-    pub(super) fn push_shot_delay_to_task(&self, uuid: [u8; 6], ms: u16, change: &str) {
-        let Some(sender) = self.device_list.task_sender(uuid) else {
-            return;
-        };
-        if sender
-            .try_send(DeviceTaskMessage::SetShotDelay(ms))
-            .is_err()
-        {
-            tracing::warn!("Device task not available to receive {change} for {uuid:02x?}");
-        }
     }
 
     fn lock_accessory_map(&self) -> MutexGuard<'_, AccessoryMap> {
@@ -297,8 +258,7 @@ mod tests {
             device_list_change_sender: broadcast::channel(1).0,
             screen_calibrations: Arc::new(ArcSwap::from_pointee(Calibrations::default())),
             screen_groups: ScreenGroupStore::default(),
-            device_shot_delays: Arc::default(),
-            shot_delay_watch: Arc::default(),
+            shot_delays: ShotDelays::default(),
             accessory_map: Arc::default(),
             accessory_map_sender: broadcast::channel(1).0,
             accessory_radios: crate::accessories::AccessoryRadios::new().0,
@@ -442,7 +402,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument);
-        assert!(server.device_shot_delays.read().await.is_empty());
+        assert_eq!(server.shot_delays.get([1; 6]), None);
         server
             .set_shot_delay(Request::new(SetShotDelayRequest {
                 device: device(),
@@ -450,10 +410,7 @@ mod tests {
             }))
             .await
             .unwrap();
-        assert_eq!(
-            server.device_shot_delays.read().await.get(&[1; 6]),
-            Some(&u16::MAX)
-        );
+        assert_eq!(server.shot_delays.get([1; 6]), Some(u16::MAX));
 
         let error = server
             .get_screen_info_by_id(Request::new(ScreenInfoByIdRequest { id: 256 }))
@@ -530,18 +487,33 @@ mod tests {
         assert_eq!(error.code(), Code::InvalidArgument);
     }
 
+    /// A tracker's task can be seconds behind with its messages. A delay sent through them would
+    /// then replace the one that was set after it.
     #[tokio::test]
-    async fn shot_delay_retains_updates_between_subscribers() {
-        let server = server();
-        let uuid = [1; 6];
-        server.set_shot_delay_live(uuid, 10).await;
-        let subscription = server.subscribe_shot_delay_watch(uuid).await;
-        assert_eq!(*subscription.borrow(), 10);
-        drop(subscription);
+    async fn a_shot_delay_never_waits_for_the_trackers_task() {
+        use odyssey_hub_server_interface::service_server::Service as _;
+        use odyssey_hub_server_interface::{Device, SetShotDelayRequest};
+        use tonic::Request;
 
-        server.set_shot_delay_live(uuid, 20).await;
-        let subscription = server.subscribe_shot_delay_watch(uuid).await;
-        assert_eq!(*subscription.borrow(), 20);
+        let server = server();
+        let tracker = crate::device_list::tests::device(1);
+        let uuid = tracker.uuid;
+        let (commands, mut tracker_task) = mpsc::channel(4);
+        server.device_list.upsert(tracker, Some(commands));
+        for delay_ms in [10, 20] {
+            server
+                .set_shot_delay(Request::new(SetShotDelayRequest {
+                    device: Some(Device {
+                        uuid: uuid.to_vec(),
+                        ..Default::default()
+                    }),
+                    delay_ms,
+                }))
+                .await
+                .unwrap();
+        }
+        assert_eq!(server.shot_delay_or_default(uuid).await, 20);
+        assert!(tracker_task.try_recv().is_err(), "nothing can set 10 again");
     }
 
     #[tokio::test]

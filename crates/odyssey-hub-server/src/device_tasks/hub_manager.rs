@@ -444,7 +444,7 @@ mod tests {
     use std::collections::HashSet;
 
     use arc_swap::ArcSwap;
-    use tokio::sync::{Mutex, RwLock, broadcast};
+    use tokio::sync::{Mutex, broadcast};
 
     use super::*;
 
@@ -461,8 +461,6 @@ mod tests {
             sight_offsets: Arc::default(),
             zero_bases: Arc::default(),
             replaced_zeros: Arc::default(),
-            device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
-            shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
             event_sender: broadcast::channel(8).0,
             direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
             bond_names: Arc::new(Mutex::new(HashMap::new())),

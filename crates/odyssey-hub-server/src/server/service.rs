@@ -231,11 +231,12 @@ impl Service for HubServer {
     ) -> Result<Response<Self::SubscribeShotDelayStream>, Status> {
         let uuid = requested_uuid(request.into_inner().device)?;
 
-        let mut rx = self.subscribe_shot_delay_watch(uuid).await;
+        let current = self.shot_delay_or_default(uuid).await;
+        let mut rx = self.shot_delays.subscribe(uuid, current);
         let (tx, out) = mpsc::channel::<Result<GetShotDelayReply, Status>>(SUBSCRIPTION_BUFFER);
 
         let _ = tx.try_send(Ok(GetShotDelayReply {
-            delay_ms: *rx.borrow_and_update(),
+            delay_ms: u32::from(*rx.borrow_and_update()),
         }));
         // Detached on purpose: ends by itself when the client goes away.
         tokio::spawn(async move {
@@ -247,7 +248,7 @@ impl Service for HubServer {
                 if changed.is_err() {
                     break;
                 }
-                let delay_ms = *rx.borrow_and_update();
+                let delay_ms = u32::from(*rx.borrow_and_update());
                 if tx.send(Ok(GetShotDelayReply { delay_ms })).await.is_err() {
                     break;
                 }
@@ -266,10 +267,7 @@ impl Service for HubServer {
         let ms = u16::try_from(delay_ms)
             .map_err(|_conversion_error| RpcError::InvalidField("delay_ms"))?;
 
-        self.set_shot_delay_live(uuid, ms).await;
-        // Also reaches a running device task, so the delay applies live.
-        self.push_shot_delay_to_task(uuid, ms, "shot delay");
-
+        self.shot_delays.set(uuid, ms);
         Ok(ok_empty())
     }
 
@@ -279,9 +277,7 @@ impl Service for HubServer {
     ) -> Result<Response<ResetShotDelayReply>, Status> {
         let uuid = uuid_from_bytes(&request.into_inner().uuid)?;
 
-        self.set_shot_delay_live(uuid, DEFAULT_SHOT_DELAY_MS).await;
-        self.push_shot_delay_to_task(uuid, DEFAULT_SHOT_DELAY_MS, "shot delay reset");
-
+        self.shot_delays.set(uuid, DEFAULT_SHOT_DELAY_MS);
         Ok(Response::new(ResetShotDelayReply {
             delay_ms: u32::from(DEFAULT_SHOT_DELAY_MS),
         }))

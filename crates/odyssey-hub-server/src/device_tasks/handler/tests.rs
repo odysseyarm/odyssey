@@ -20,7 +20,7 @@ use odyssey_protocol::v1::{
 };
 use odyssey_protocol::{DeviceName, ImpactReport};
 use odyssey_usb::device::VmDevice;
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::context::{DeviceTaskContext, ScreenCalibrationList};
@@ -406,8 +406,6 @@ fn start_handler_with_screens(
         sight_offsets: Arc::default(),
         zero_bases: Arc::default(),
         replaced_zeros: Arc::default(),
-        device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
-        shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
         event_sender,
         direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),
@@ -634,24 +632,6 @@ async fn closing_the_control_channel_ends_the_handler_with_a_disconnect() {
     let harness = start_handler(device(true));
     let device = harness.finish().await;
     assert_eq!(device.uuid, UUID);
-}
-
-#[tokio::test]
-async fn a_shot_delay_is_stored_and_reaches_the_watcher() {
-    let harness = start_handler(device(false));
-    harness
-        .commands
-        .send(DeviceTaskMessage::SetShotDelay(120))
-        .await
-        .unwrap();
-    harness.barrier().await;
-
-    assert_eq!(
-        harness.context.device_shot_delays.read().await.get(&UUID),
-        Some(&120)
-    );
-    let watchers = harness.context.shot_delay_watch.read().await;
-    assert_eq!(*watchers.get(&UUID).unwrap().borrow(), 120);
 }
 
 #[tokio::test]

@@ -2141,8 +2141,6 @@ mod tests {
             sight_offsets: Arc::default(),
             zero_bases: Arc::default(),
             replaced_zeros: Arc::default(),
-            device_shot_delays: Arc::default(),
-            shot_delay_watch: Arc::default(),
             event_sender,
             direct_usb_handler_uuids: Arc::default(),
             bond_names: Arc::default(),

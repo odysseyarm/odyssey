@@ -178,3 +178,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - If the file with your saved accessories can't be read, Odyssey no longer replaces it. A damaged `ui_state.json` is now in the dialog that offers to delete damaged settings files.
 - When you press **Pair** again and the tracker or dongle doesn't answer, Odyssey still tells you how the pairing that was already running ends. Before, it never said.
 - Pairing a tracker or removing its pairings no longer shows an error when the tracker takes longer than two seconds to answer.
+- A shot delay that you change twice in quick succession keeps the second value. Before, the first one could come back while the tracker was busy.

@@ -145,8 +145,6 @@ pub(crate) enum DeviceTaskMessage {
         crc: u32,
         reply: Reply<()>,
     },
-    /// Shot delay in milliseconds, applied live to the running handler.
-    SetShotDelay(u16),
     Zero(
         Option<Translation3<f32>>,
         Point2<f32>,

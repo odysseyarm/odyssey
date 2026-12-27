@@ -1,21 +1,20 @@
 //! Startup and supervision of the hub: the local socket, the device tasks, the accessory
 //! manager and the gRPC services, wired together by [`run_server`].
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::stream::{self, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
 use odyssey_hub_server_interface::internal_server::InternalServer;
 use odyssey_hub_server_interface::service_server::ServiceServer;
-use tokio::sync::{RwLock, broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::accessories::accessory_manager;
 use crate::bind_local_socket::bind_local_socket;
 use crate::device_tasks::{self, device_tasks};
 use crate::message_forwarder::MessageForwarder;
-use crate::server::HubServer;
+use crate::server::{HubServer, ShotDelays};
 use crate::startup_config::StartupConfig;
 use crate::{Message, ServerError};
 
@@ -104,7 +103,6 @@ pub async fn run_server(
         None => None,
     };
 
-    let shot_delay_watch = Arc::new(RwLock::new(HashMap::new()));
     let (accessory_info_sender, accessory_info_receiver) =
         watch::channel(config.accessory_info.clone());
     let accessory_map = Arc::new(parking_lot::Mutex::new(
@@ -125,8 +123,7 @@ pub async fn run_server(
         device_list_change_sender: device_list_change_sender.clone(),
         screen_calibrations: Arc::clone(&config.screen_calibrations),
         screen_groups: config.screen_groups.clone(),
-        device_shot_delays: Arc::clone(&config.device_shot_delays),
-        shot_delay_watch: Arc::clone(&shot_delay_watch),
+        shot_delays: ShotDelays::new(config.device_shot_delays),
         accessory_map: Arc::clone(&accessory_map),
         accessory_map_sender: accessory_map_sender.clone(),
         accessory_radios: accessory_radios.clone(),
@@ -184,8 +181,6 @@ pub async fn run_server(
             config.screen_groups,
             config.device_offsets,
             config.sight_offsets,
-            config.device_shot_delays,
-            shot_delay_watch,
             device_task_events,
             #[cfg(feature = "sim")]
             device_tasks::Simulation {

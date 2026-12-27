@@ -17,7 +17,7 @@ pub use odyssey_sim::dataset::SceneTruth as Truth;
 use odyssey_usb::device::GeneralSettings;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
+use tokio::sync::{Mutex, broadcast, mpsc};
 
 use super::context::{DeviceTaskContext, ScreenCalibrationList};
 use super::sensor_streams::{DeviceStreamEvent, Motion};
@@ -580,8 +580,6 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         sight_offsets: Arc::default(),
         zero_bases: Arc::default(),
         replaced_zeros: Arc::default(),
-        device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
-        shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
         event_sender,
         direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),

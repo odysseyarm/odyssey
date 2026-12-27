@@ -643,7 +643,7 @@ mod tests {
     use arc_swap::ArcSwap;
     use arrayvec::ArrayVec;
     use odyssey_sim::{Command, SensorModel, Simulator};
-    use tokio::sync::{Mutex, RwLock, broadcast};
+    use tokio::sync::{Mutex, broadcast};
 
     use super::*;
     use crate::device_tasks::context::DeviceTaskContext;
@@ -669,8 +669,6 @@ mod tests {
                 sight_offsets: Arc::default(),
                 zero_bases: Arc::default(),
                 replaced_zeros: Arc::default(),
-                device_shot_delays: Arc::new(RwLock::new(HashMap::default())),
-                shot_delay_watch: Arc::new(RwLock::new(HashMap::default())),
                 event_sender: broadcast::channel(16).0,
                 direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::default())),
                 bond_names: Arc::new(Mutex::new(HashMap::default())),

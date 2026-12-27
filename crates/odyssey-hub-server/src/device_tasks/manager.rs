@@ -34,7 +34,7 @@ use self::direct_usb::Probed;
 use self::probes::Probes;
 use super::context::{
     DeviceAddress, DeviceHandles, DeviceOffsets, DeviceTaskContext, ScreenCalibrations,
-    ShotDelayWatchers, ShotDelays, SightOffsets,
+    SightOffsets,
 };
 use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
 use super::messages::{DongleState, Message};
@@ -78,18 +78,12 @@ pub(crate) struct Simulation {
 
 /// Runs the USB device manager: discovers USB devices, starts a handler task per unit and
 /// a hub manager per dongle. Never returns.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one handle per channel or list the tasks share; grouping would only rename them"
-)]
 pub(crate) async fn device_tasks(
     message_channel: mpsc::Sender<Message>,
     screen_calibrations: ScreenCalibrations,
     screen_groups: crate::screen_group_store::ScreenGroupStore,
     device_offsets: DeviceOffsets,
     sight_offsets: SightOffsets,
-    device_shot_delays: ShotDelays,
-    shot_delay_watch: ShotDelayWatchers,
     event_sender: broadcast::Sender<Event>,
     #[cfg(feature = "sim")] simulation: Simulation,
 ) -> Result<(), std::convert::Infallible> {
@@ -102,8 +96,6 @@ pub(crate) async fn device_tasks(
         sight_offsets,
         zero_bases: Arc::default(),
         replaced_zeros: Arc::default(),
-        device_shot_delays,
-        shot_delay_watch,
         event_sender,
         direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),
@@ -671,7 +663,6 @@ mod tests {
     use odyssey_sim::{
         Command, DONGLE_UUID, Simulator, Target, UNIT_UUID, accessory_uuid, dongle_uuid, unit_uuid,
     };
-    use tokio::sync::RwLock;
 
     use super::*;
     use crate::accessories::{AccessoryRadios, MarkerDemand, accessory_manager};
@@ -705,8 +696,6 @@ mod tests {
             crate::screen_group_store::ScreenGroupStore::default(),
             Arc::new(Mutex::new(HashMap::default())),
             Arc::default(),
-            Arc::new(RwLock::new(HashMap::default())),
-            Arc::new(RwLock::new(HashMap::default())),
             broadcast::channel(16).0,
             Simulation {
                 simulator: Some(simulator),
@@ -767,8 +756,6 @@ mod tests {
             sight_offsets: Arc::default(),
             zero_bases: Arc::default(),
             replaced_zeros: Arc::default(),
-            device_shot_delays: Arc::default(),
-            shot_delay_watch: Arc::default(),
             event_sender: broadcast::channel(16).0,
             direct_usb_handler_uuids: Arc::default(),
             bond_names: Arc::default(),
@@ -976,8 +963,6 @@ mod tests {
                 crate::screen_group_store::ScreenGroupStore::default(),
                 Arc::new(Mutex::new(HashMap::default())),
                 Arc::default(),
-                Arc::new(RwLock::new(HashMap::default())),
-                Arc::new(RwLock::new(HashMap::default())),
                 events.clone(),
                 Simulation {
                     simulator: Some(simulator),

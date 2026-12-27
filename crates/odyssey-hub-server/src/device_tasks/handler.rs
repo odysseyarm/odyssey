@@ -24,9 +24,9 @@ use std::time::Duration;
 use futures::stream::{Fuse, StreamExt as _};
 use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
 use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use super::connection::streams_refused;
 use super::context::DeviceTaskContext;
@@ -73,8 +73,8 @@ pub(super) struct DeviceHandlerInit {
     pub(super) self_tx: mpsc::WeakSender<DeviceTaskMessage>,
 }
 
-/// Per-device handler: receives packets from the link, processes control messages,
-/// watches for shot-delay changes, and emits events.
+/// Per-device handler: receives packets from the link, processes control messages and emits
+/// events.
 ///
 /// The task ends when the unit has no connection left that it can serve, and reports
 /// that to the server with a final [`Message::Disconnect`].
@@ -97,7 +97,6 @@ pub(super) struct DeviceHandler {
     stream_timers: StreamRestartTimers,
     image_session: Option<images::ImageSession>,
     image_reboot_required: bool,
-    shot_delay_stream: Fuse<WatchStream<u32>>,
     /// Fires when anyone changes the screen groups.
     screen_groups_stream: Fuse<WatchStream<Arc<odyssey_hub_common::config::ScreenGroups>>>,
     control_stream: Fuse<ReceiverStream<DeviceTaskMessage>>,
@@ -123,12 +122,6 @@ impl DeviceHandler {
         } = init;
         let uuid = device.uuid;
         info!("Starting device handler for device UUID {uuid:02x?}");
-
-        let shot_delay_rx = subscribe_to_shot_delay(&context, uuid).await;
-        info!(
-            "Initial shot delay for {uuid:02x?} = {} ms",
-            *shot_delay_rx.borrow()
-        );
 
         // All config (camera models, impact threshold, etc.) is readable over both
         // USB and BLE via packet protocol. Prefer the events device and fall back to
@@ -195,7 +188,6 @@ impl DeviceHandler {
             stream_timers: StreamRestartTimers::new(),
             image_session: None,
             image_reboot_required: false,
-            shot_delay_stream: WatchStream::new(shot_delay_rx).fuse(),
             screen_groups_stream,
             control_stream: ReceiverStream::new(control_rx).fuse(),
         }
@@ -237,9 +229,6 @@ impl DeviceHandler {
                     if self.image_session.is_some() =>
                 {
                     self.on_image_event(image_event).await;
-                }
-                Some(new_delay) = self.shot_delay_stream.next() => {
-                    self.on_shot_delay_changed(new_delay).await;
                 }
                 Some(_) = self.screen_groups_stream.next() => {
                     self.sync_screen_groups().await;
@@ -418,7 +407,6 @@ impl DeviceHandler {
             }
             DeviceTaskMessage::ClearZero => self.on_clear_zero().await,
             DeviceTaskMessage::UndoZeroChange => self.on_undo_zero_change().await,
-            DeviceTaskMessage::SetShotDelay(ms) => self.on_set_shot_delay(ms).await,
             DeviceTaskMessage::WriteVendor(tag, data) => self.on_write_vendor(tag, &data).await,
             DeviceTaskMessage::MarkerHint(hint) => self.on_marker_hint(hint).await,
             DeviceTaskMessage::OtaExchange { frame, reply } => {
@@ -501,36 +489,6 @@ impl DeviceHandler {
         ControlFlow::Continue(())
     }
 
-    async fn on_shot_delay_changed(&mut self, new_delay: u32) {
-        info!(
-            "Shot delay updated for {:02x?} = {} ms",
-            self.device.uuid, new_delay
-        );
-        self.context
-            .device_shot_delays
-            .write()
-            .await
-            .insert(self.device.uuid, new_delay as u16);
-    }
-
-    async fn on_set_shot_delay(&mut self, ms: u16) {
-        let uuid = self.device.uuid;
-        debug!("SetShotDelay requested for {uuid:02x?} = {ms} ms");
-        let mut watchers = self.context.shot_delay_watch.write().await;
-        self.context
-            .device_shot_delays
-            .write()
-            .await
-            .insert(uuid, ms);
-        if let Some(sender) = watchers.get(&uuid) {
-            sender.send_replace(u32::from(ms));
-        } else {
-            let (sender, _receiver) = watch::channel(u32::from(ms));
-            sender.send_replace(u32::from(ms));
-            watchers.insert(uuid, sender);
-        }
-    }
-
     /// Who picks the unit's link, read from the published device state so clients and the
     /// handler cannot disagree.
     fn transport_selection(&self) -> TransportSelection {
@@ -610,29 +568,6 @@ async fn closed(link: Option<&VmDevice>) {
         Some(link) => link.closed().await,
         None => std::future::pending().await,
     }
-}
-
-/// Subscribes to `uuid`'s shot-delay watch, creating the watch if there is none.
-async fn subscribe_to_shot_delay(
-    context: &DeviceTaskContext,
-    uuid: [u8; 6],
-) -> watch::Receiver<u32> {
-    let mut watchers = context.shot_delay_watch.write().await;
-    if let Some(sender) = watchers.get(&uuid) {
-        return sender.subscribe();
-    }
-    let current = u32::from(
-        context
-            .device_shot_delays
-            .read()
-            .await
-            .get(&uuid)
-            .copied()
-            .unwrap_or(0),
-    );
-    let (sender, receiver) = watch::channel(current);
-    watchers.insert(uuid, sender);
-    receiver
 }
 
 async fn read_initial_settings(
