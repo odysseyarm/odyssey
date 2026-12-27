@@ -84,7 +84,6 @@ embassy-futures = "0.1.2"
 
 # HAL
 embedded-hal-async = "1.0.0"
-embedded-hal-bus = { version = "0.3.0", features = ["async"] }
 embedded-io = "0.7"
 embedded-io-async = "0.7"
 
@@ -113,6 +112,7 @@ odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = 
 odyssey-cv = { git = "ssh://git@github.com/odysseyarm/odyssey-cv.git", default-features = false }
 better-ota = { path = "../better-ota" }
 ota-channel = { path = "../ota-channel" }
+report-queue = { path = "../report-queue", features = ["defmt"] }
 better-boot = { path = "../better-boot" }
 bootloader-info = { path = "../bootloader-info" }
 firmware-image = { path = "../firmware-image" }

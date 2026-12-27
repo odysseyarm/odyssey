@@ -3,7 +3,6 @@
 //! camera sees. Measuring starts when the tech presses Measure, never by itself.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui::{
@@ -58,14 +57,9 @@ fn screen_board(hub: &Hub, screen: u8) -> Board {
     }
 }
 
-/// How long the marker brightness slider rests before the camera follows it.
-const EXPOSURE_DEBOUNCE: Duration = Duration::from_millis(200);
-
 pub(super) struct MarkersStep {
     wizard: Entity<Wizard>,
     exposure: Entity<SliderState>,
-    /// Bumped on every slider movement. A debounce that finds it changed gives up.
-    generation: u64,
     frame: FrameSlot,
     _subscriptions: Vec<Subscription>,
 }
@@ -89,24 +83,11 @@ impl MarkersStep {
                 let us = value.round().max(0.0) as u32;
                 this.wizard
                     .update(cx, |wizard, cx| wizard.set_ir_exposure(us, cx));
-                this.generation += 1;
-                let mine = this.generation;
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(EXPOSURE_DEBOUNCE).await;
-                    let _ = this.update(cx, |this, cx| {
-                        // A later movement of the slider supersedes this one.
-                        if this.generation == mine {
-                            this.wizard.update(cx, Wizard::apply_ir_exposure);
-                        }
-                    });
-                })
-                .detach();
             }),
         ];
         Self {
             wizard,
             exposure,
-            generation: 0,
             frame: FrameSlot::default(),
             _subscriptions: subscriptions,
         }

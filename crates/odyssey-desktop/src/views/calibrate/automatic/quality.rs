@@ -52,9 +52,6 @@ pub(crate) fn disagreement_message(check: &SizeCheck, origin: Option<SizeOrigin>
     }
 }
 
-/// Label of the size-agreement check, which the review also looks up.
-pub(crate) const SIZE_LABEL: &str = "Size agreement";
-
 pub(crate) const RMSE_GOOD_M: f64 = 0.005;
 pub(crate) const RMSE_FAIR_M: f64 = 0.010;
 pub(crate) const DOTS_GOOD: f64 = 0.90;
@@ -68,9 +65,26 @@ pub(crate) enum Verdict {
     Poor,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckKind {
+    Depth,
+    Dots,
+    Size,
+}
+
+impl CheckKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Depth => "Depth accuracy",
+            Self::Dots => "Dots recognised",
+            Self::Size => "Size agreement",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Check {
-    pub label: &'static str,
+    pub kind: CheckKind,
     /// The measured value, formatted for the Details list.
     pub value: String,
     pub verdict: Verdict,
@@ -127,12 +141,12 @@ pub(crate) fn assess(m: &Measures) -> Quality {
 
     let mut checks = vec![
         Check {
-            label: "Depth accuracy",
+            kind: CheckKind::Depth,
             value: format!("{:.1} mm", m.plane_rmse_m * 1000.0),
             verdict: grade_low(m.plane_rmse_m, RMSE_GOOD_M, RMSE_FAIR_M),
         },
         Check {
-            label: "Dots recognised",
+            kind: CheckKind::Dots,
             value: format!("{} of {}", m.dots_used, m.dots_expected),
             // Higher is better, so grade the shortfall.
             verdict: grade_low(1.0 - dots_share, 1.0 - DOTS_GOOD, 1.0 - DOTS_FAIR),
@@ -140,7 +154,7 @@ pub(crate) fn assess(m: &Measures) -> Quality {
     ];
     if let Some(gap) = m.size_disagreement {
         checks.push(Check {
-            label: SIZE_LABEL,
+            kind: CheckKind::Size,
             value: format!("{:.1} % apart", gap * 100.0),
             // Either number could be the wrong one, so a gap is a caution and
             // never a failure.
@@ -180,26 +194,25 @@ impl Quality {
     pub(crate) fn advice(&self) -> &'static str {
         match self.verdict {
             Verdict::Good => "Select Save calibration to start using this screen.",
-            Verdict::Fair => match self.weakest().label {
-                "Depth accuracy" => {
+            Verdict::Fair => match self.weakest().kind {
+                CheckKind::Depth => {
                     "For a more accurate result, select Recalibrate and hold the camera a little closer, away from reflections."
                 }
-                SIZE_LABEL => {
+                CheckKind::Size => {
                     "The screen sizes don't match. Check the difference below before saving."
                 }
-                "Dots recognised" => {
+                CheckKind::Dots => {
                     "For a more accurate result, select Recalibrate and keep the whole screen in view with less glare on it."
                 }
-                _ => "For a more accurate result, select Recalibrate.",
             },
-            Verdict::Poor => match self.weakest().label {
-                "Depth accuracy" => {
+            Verdict::Poor => match self.weakest().kind {
+                CheckKind::Depth => {
                     "The depth reading was too noisy. Select Recalibrate and hold the camera closer. Keep it still and out of direct sunlight and reflections."
                 }
-                "Dots recognised" => {
+                CheckKind::Dots => {
                     "Too many dots were hidden. Select Recalibrate and keep the whole screen in view with no glare on it."
                 }
-                _ => "Select Recalibrate to measure the screen again.",
+                CheckKind::Size => "Select Recalibrate to measure the screen again.",
             },
         }
     }
@@ -310,7 +323,7 @@ mod tests {
                 ..good()
             });
             assert_eq!(q.verdict, Verdict::Fair, "{gap}");
-            assert_eq!(q.weakest().label, SIZE_LABEL);
+            assert_eq!(q.weakest().kind, CheckKind::Size);
         }
     }
 

@@ -1,7 +1,7 @@
 //! Linker setup shared by the marker board application and bootloader build scripts.
 //!
 //! Checks the flash layout in `memory-marker-control-board.kdl`, then writes `memory.x`,
-//! `layout.rs`, `owner_bonds.rs` and, for the bootloader, the `.bootloader_info` placement.
+//! `layout.rs` and, for the bootloader, the `.bootloader_info` placement.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -66,23 +66,31 @@ pub(crate) fn build(bootloader: bool) -> io::Result<()> {
     script.push_str(&spec.render_symbols());
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets its build output directory"));
     fs::write(out.join("memory.x"), script)?;
-    fs::write(
-        out.join("layout.rs"),
-        format!(
-            "pub(crate) const ACTIVE_START: u32 = {:#x};\npub(crate) const ACTIVE_END: u32 = {:#x};\npub(crate) const RAM_START: u32 = {:#x};\npub(crate) const RAM_END: u32 = {:#x};\n",
-            active.origin(),
-            active.end(),
-            ram.origin(),
-            ram.end(),
-        ),
-    )?;
-    fs::write(
-        out.join("owner_bonds.rs"),
-        format!(
-            "pub(crate) const OWNER_BONDS_START: u32 = {:#x};\n",
-            bonds.origin()
-        ),
-    )?;
+    let mut layout = format!(
+        "pub(crate) const ACTIVE_START: u32 = {:#x};\n\
+         pub(crate) const ACTIVE_END: u32 = {:#x};\n\
+         pub(crate) const RAM_START: u32 = {:#x};\n\
+         pub(crate) const RAM_END: u32 = {:#x};\n",
+        active.origin(),
+        active.end(),
+        ram.origin(),
+        ram.end(),
+    );
+    if !bootloader {
+        write!(
+            layout,
+            "const DFU_START: u32 = {:#x};\n\
+             const DFU_LEN: u32 = {:#x};\n\
+             /// Flash pages that hold the owner bond.\n\
+             pub const OWNER_BONDS: core::ops::Range<u32> = {:#x}..{:#x};\n",
+            dfu.origin(),
+            dfu.length(),
+            bonds.origin(),
+            bonds.end(),
+        )
+        .expect("formatting into String cannot fail");
+    }
+    fs::write(out.join("layout.rs"), layout)?;
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");

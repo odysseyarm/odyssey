@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo, get_app_root};
 use odyssey_common::ScreenCalibration;
+pub use odyssey_common::{MarkerPower, screen_file_name};
 use tokio::fs;
 
 use crate::accessory::AccessoryInfo;
@@ -18,10 +19,19 @@ use crate::hexkeymap::HexKeyMapN;
 
 mod screen_groups;
 
+/// Why the hub refuses to write the exposure, gain or frame rate of a tracker that uses the
+/// exposure of its screens. Desktop looks for this text to explain what to do.
+pub const SHARED_EXPOSURE_REFUSED: &str = "This tracker uses the shared exposure. Change it on Screens, or give the tracker a custom one.";
+
 pub use screen_groups::{
     Arrangement, CalibratedScreens, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
     TrackerGroups, screens_label,
 };
+
+const ZEROS_FILE: &str = "device_offsets.json";
+const SIGHT_OFFSETS_FILE: &str = "sight_offsets.json";
+const SHOT_DELAYS_FILE: &str = "device_shot_delays.json";
+const ACCESSORY_MAP_FILE: &str = "accessory_map.json";
 
 pub const APP_INFO: AppInfo = AppInfo {
     name: "odyssey",
@@ -37,7 +47,7 @@ pub enum ConfigError {
     Io(#[from] std::io::Error),
     #[error("encoding the settings failed")]
     Json5(#[from] json5::Error),
-    /// The UI-state writer thread panicked, so the edit may not have been saved.
+    /// The thread that writes the file panicked, so the change may not have been saved.
     #[error("the settings writer stopped")]
     Writer(#[from] tokio::task::JoinError),
     #[cfg(feature = "sim")]
@@ -79,7 +89,6 @@ pub struct ConfigCorruptionEvent {
     pub file_type: ConfigFileType,
     pub file_path: String,
     pub error_message: String,
-    pub using_default: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,6 +97,8 @@ pub enum ConfigFileType {
     DeviceOffsets,
     ScreenCalibration,
     AccessoryMap,
+    /// Desktop's own choices, such as which display a calibration belongs to.
+    UiState,
 }
 
 #[derive(Debug, Clone)]
@@ -375,64 +386,53 @@ pub async fn ui_state_update_async(
 
 static UI_STATE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn lock_files(lock: &std::sync::Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    // A panicked writer leaves the files whole, since they are only ever replaced.
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn update_ui_state_at(path: &Path, edit: impl FnOnce(&mut UiState)) -> std::io::Result<UiState> {
     // The worker, not its awaiting future, owns this guard: cancelling the caller
     // cannot let an older in-flight write land after a newer edit.
-    let _guard = UI_STATE_WRITE_LOCK.lock().map_err(|error| {
-        std::io::Error::other(format!("UI state writer lock poisoned: {error}"))
-    })?;
-    let mut state = match std::fs::read_to_string(path) {
-        Ok(contents) => parse_ui_state(&contents).map_err(|error| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Refusing to overwrite invalid UI state at {}: {error}",
-                    path.display()
-                ),
-            )
-        })?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => UiState::default(),
-        Err(error) => return Err(error),
-    };
+    let _guard = lock_files(&UI_STATE_WRITE_LOCK);
+    let mut state = read_to_replace(path, parse_ui_state)?.unwrap_or_default();
     edit(&mut state);
     save_ui_state_to(path, &state)?;
     Ok(state)
 }
 
 async fn load_ui_state_from(path: PathBuf) -> ConfigLoadResult<UiState> {
-    let contents = match fs::read_to_string(&path).await {
-        Ok(contents) => contents,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            tracing::info!("UI state file not found, using default values");
+    load_file(path, parse_ui_state).await
+}
+
+/// Reads and parses a settings file.
+///
+/// Only a missing file counts as "nothing saved yet". One that is there but can't be read or
+/// parsed is reported with its path, so the user can repair it.
+async fn load_file<T>(
+    path: PathBuf,
+    parse: impl FnOnce(&str) -> Result<T, json5::Error>,
+) -> ConfigLoadResult<T> {
+    let error = match fs::read_to_string(&path).await {
+        Ok(contents) => match parse(&contents) {
+            Ok(value) => {
+                tracing::info!("Loaded {}", path.display());
+                return ConfigLoadResult::Success(value);
+            }
+            Err(error) => error.to_string(),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tracing::info!("No {} yet, using defaults", path.display());
             return ConfigLoadResult::NotFoundUsingDefault;
         }
-        Err(e) => {
-            tracing::error!(
-                "Failed to read UI state file at {}: {}. Using defaults.",
-                path.display(),
-                e
-            );
-            return ConfigLoadResult::CorruptedUsingDefault {
-                path,
-                error: e.to_string(),
-            };
-        }
+        Err(error) => error.to_string(),
     };
-
-    match parse_ui_state(&contents) {
-        Ok(state) => ConfigLoadResult::Success(state),
-        Err(e) => {
-            tracing::error!(
-                "Corrupted UI state file at {}: {}. Using defaults.",
-                path.display(),
-                e
-            );
-            ConfigLoadResult::CorruptedUsingDefault {
-                path,
-                error: e.to_string(),
-            }
-        }
-    }
+    tracing::error!(
+        "Failed to load {}: {error}. Using defaults.",
+        path.display()
+    );
+    ConfigLoadResult::CorruptedUsingDefault { path, error }
 }
 
 fn parse_ui_state(contents: &str) -> Result<UiState, json5::Error> {
@@ -445,7 +445,35 @@ fn parse_ui_state(contents: &str) -> Result<UiState, json5::Error> {
 }
 
 fn save_ui_state_to(path: &Path, state: &UiState) -> std::io::Result<()> {
-    stage_file(path, &serde_json::to_vec_pretty(state)?)?
+    replace_file(path, &serde_json::to_vec_pretty(state)?)
+}
+
+/// Reads a file that is about to be replaced. Returns what it holds, or `None` without a file.
+///
+/// A file that can't be read is an error, because replacing it would lose what is in it.
+fn read_to_replace<T>(
+    path: &Path,
+    parse: impl FnOnce(&str) -> Result<T, json5::Error>,
+) -> std::io::Result<Option<T>> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let value = parse(&contents).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Refusing to overwrite invalid settings at {}: {error}",
+                path.display()
+            ),
+        )
+    })?;
+    Ok(Some(value))
+}
+
+fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    stage_file(path, contents)?
         .persist(path)
         .map_err(|error| error.error)?;
     Ok(())
@@ -466,55 +494,24 @@ fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<tempfile::NamedTe
 }
 
 pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16>> {
-    let config_dir = match config_root() {
-        Ok(dir) => dir,
+    load_tracker_entries(SHOT_DELAYS_FILE).await
+}
+
+/// Loads a file with one entry per tracker or accessory.
+async fn load_tracker_entries<T: serde::de::DeserializeOwned>(
+    file: &str,
+) -> ConfigLoadResult<HashMap<[u8; 6], T>> {
+    let path = match config_root() {
+        Ok(dir) => dir.join(file),
         Err(e) => {
-            tracing::error!("Failed to get config directory: {}", e);
+            tracing::error!("Failed to get config directory: {e}");
             return ConfigLoadResult::NotFoundUsingDefault;
         }
     };
-    let path = config_dir.join("device_shot_delays.json");
-
-    match fs::try_exists(&path).await {
-        Ok(true) => {
-            tracing::info!("Loading device delays from {}", path.display());
-            match fs::read_to_string(&path).await {
-                Ok(contents) => match json5::from_str::<HexKeyMapN<u16, 6>>(&contents) {
-                    Ok(HexKeyMapN(map)) => ConfigLoadResult::Success(map),
-                    Err(e) => {
-                        tracing::error!(
-                            "Corrupted device shot delays file at {}: {}. Using defaults.",
-                            path.display(),
-                            e
-                        );
-                        ConfigLoadResult::CorruptedUsingDefault {
-                            path,
-                            error: e.to_string(),
-                        }
-                    }
-                },
-                Err(e) => {
-                    tracing::error!(
-                        "Failed to read device shot delays file at {}: {}. Using defaults.",
-                        path.display(),
-                        e
-                    );
-                    ConfigLoadResult::CorruptedUsingDefault {
-                        path,
-                        error: e.to_string(),
-                    }
-                }
-            }
-        }
-        Ok(false) => {
-            tracing::warn!("Device shot delays file not found, using default values");
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-        Err(e) => {
-            tracing::error!("Failed to check if device shot delays file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-    }
+    load_file(path, |contents| {
+        json5::from_str(contents).map(|HexKeyMapN(entries)| entries)
+    })
+    .await
 }
 
 /// Saves the shot delay of one tracker, in milliseconds, keeping the other saved delays.
@@ -523,21 +520,14 @@ pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16
 /// Returns an error if the config directory is unavailable, the saved delays can't be read, or
 /// writing the file fails.
 pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(), ConfigError> {
-    let path = config_root()?.join("device_shot_delays.json");
+    let path = config_root()?.join(SHOT_DELAYS_FILE);
     tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, Some(delay))).await??;
     Ok(())
 }
 
-/// Held while a file with an entry per tracker is read, changed and replaced. The blocking worker
-/// holds it, so a cancelled caller can't let an older write land after a newer one.
+/// Held while a file with an entry per tracker or accessory is read, changed and replaced. The
+/// blocking worker holds it, so a cancelled caller can't let an older write land after a newer one.
 static TRACKER_FILE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn lock_tracker_files() -> std::sync::MutexGuard<'static, ()> {
-    // A panicked writer leaves the files whole, since they are only ever replaced.
-    TRACKER_FILE_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 /// Sets or removes one tracker's entry in the file at `path`.
 fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
@@ -545,44 +535,20 @@ fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
     uuid: [u8; 6],
     value: Option<T>,
 ) -> std::io::Result<()> {
-    let _guard = lock_tracker_files();
-    let (changed, _) = stage_tracker_entry(path, uuid, value)?;
-    changed.persist(path).map_err(|error| error.error)?;
-    Ok(())
-}
-
-/// Stages the file at `path` with one tracker's entry set or removed and the others as they were.
-/// Also returns what the file holds now, `None` without a file. The caller holds the write lock.
-///
-/// A file that can't be read is an error, because replacing it would lose every tracker's entry.
-fn stage_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
-    path: &Path,
-    uuid: [u8; 6],
-    value: Option<T>,
-) -> std::io::Result<(tempfile::NamedTempFile, Option<String>)> {
-    let previous = match std::fs::read_to_string(path) {
-        Ok(contents) => Some(contents),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let mut entries = match &previous {
-        Some(contents) => json5::from_str::<HexKeyMapN<T, 6>>(contents).map_err(|error| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Refusing to overwrite invalid settings at {}: {error}",
-                    path.display()
-                ),
-            )
-        })?,
-        None => HexKeyMapN(HashMap::new()),
-    };
+    let _guard = lock_files(&TRACKER_FILE_WRITE_LOCK);
+    let mut entries = saved_entries(path)?;
     match value {
         Some(value) => entries.0.insert(uuid, value),
         None => entries.0.remove(&uuid),
     };
     let changed = json5::to_string(&entries).map_err(std::io::Error::other)?;
-    Ok((stage_file(path, changed.as_bytes())?, previous))
+    replace_file(path, changed.as_bytes())
+}
+
+/// The entries of a file that is about to be replaced.
+fn saved_entries<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<HexKeyMapN<T, 6>> {
+    let saved = read_to_replace(path, |contents| json5::from_str(contents))?;
+    Ok(saved.unwrap_or_else(|| HexKeyMapN(HashMap::new())))
 }
 
 /// Sight origin in tracker coordinates, in meters, when the mount has not been measured.
@@ -590,57 +556,27 @@ pub const DEFAULT_SIGHT_ORIGIN: nalgebra::Vector3<f32> = nalgebra::Vector3::new(
 
 pub async fn device_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebra::Isometry3<f32>>>
 {
-    let config_dir = match config_root() {
-        Ok(dir) => dir,
-        Err(e) => {
-            tracing::error!("Failed to get config directory: {}", e);
-            return ConfigLoadResult::NotFoundUsingDefault;
-        }
-    };
-    let path = config_dir.join("device_offsets.json");
+    load_tracker_entries(ZEROS_FILE).await
+}
 
-    match fs::try_exists(&path).await {
-        Ok(true) => {
-            tracing::info!("Loading device offsets from {}", path.display());
-            match fs::read_to_string(&path).await {
-                Ok(contents) => {
-                    match json5::from_str::<HexKeyMapN<nalgebra::Isometry3<f32>, 6>>(&contents) {
-                        Ok(HexKeyMapN(map)) => ConfigLoadResult::Success(map),
-                        Err(e) => {
-                            tracing::error!(
-                                "Corrupted device offsets file at {}: {}. Using defaults.",
-                                path.display(),
-                                e
-                            );
-                            ConfigLoadResult::CorruptedUsingDefault {
-                                path,
-                                error: e.to_string(),
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::error!(
-                        "Failed to read device offsets file at {}: {}. Using defaults.",
-                        path.display(),
-                        e
-                    );
-                    ConfigLoadResult::CorruptedUsingDefault {
-                        path,
-                        error: e.to_string(),
-                    }
-                }
-            }
-        }
-        Ok(false) => {
-            tracing::warn!("Device offsets file not found, using default values");
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-        Err(e) => {
-            tracing::error!("Failed to check if device offsets file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-    }
+/// The sight offsets of trackers without a zero. A zero has its own.
+pub async fn sight_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebra::Translation3<f32>>>
+{
+    load_tracker_entries(SIGHT_OFFSETS_FILE).await
+}
+
+/// Saves or removes the sight offset of one tracker without a zero, keeping the other saved ones.
+///
+/// # Errors
+/// Returns an error if the config directory is unavailable, the saved sight offsets can't be read,
+/// or writing the file fails.
+pub async fn sight_offset_save_async(
+    uuid: [u8; 6],
+    sight_offset: Option<nalgebra::Translation3<f32>>,
+) -> Result<(), ConfigError> {
+    let path = config_root()?.join(SIGHT_OFFSETS_FILE);
+    tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, sight_offset)).await??;
+    Ok(())
 }
 
 /// Saves the zero of one tracker, or removes its saved zero, keeping the zeros saved for others.
@@ -652,82 +588,8 @@ pub async fn device_offset_save_async(
     uuid: [u8; 6],
     zero: Option<nalgebra::Isometry3<f32>>,
 ) -> Result<(), ConfigError> {
-    let path = config_root()?.join("device_offsets.json");
+    let path = config_root()?.join(ZEROS_FILE);
     tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, zero)).await??;
-    Ok(())
-}
-
-/// Saves a screen (when given) and one tracker's zero, leaving other saved zeros alone.
-///
-/// With no screen, only the zero is written. If replacing the screen fails, the writer rolls back
-/// the offsets file.
-///
-/// # Errors
-/// Returns an error if validation, encoding, or either file replacement fails.
-pub async fn aim_calibration_save_async(
-    uuid: [u8; 6],
-    zero: Option<nalgebra::Isometry3<f32>>,
-    screen_id: u8,
-    screen: &ScreenCalibration<f32>,
-) -> Result<(), ConfigError> {
-    if screen_id > odyssey_common::MAX_SCREEN_ID {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "screen id is out of range",
-        )
-        .into());
-    }
-    screen.validate().map_err(|error| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
-    })?;
-    let screen = serde_json::to_vec(screen).map_err(std::io::Error::other)?;
-    let config_dir = config_root()?;
-    tokio::task::spawn_blocking(move || {
-        replace_calibration_pair(
-            &config_dir.join("device_offsets.json"),
-            &config_dir.join("screens").join(screen_file_name(screen_id)),
-            uuid,
-            zero,
-            &screen,
-        )
-    })
-    .await??;
-    Ok(())
-}
-
-fn replace_calibration_pair(
-    offsets_path: &Path,
-    screen_path: &Path,
-    uuid: [u8; 6],
-    zero: Option<nalgebra::Isometry3<f32>>,
-    screen: &[u8],
-) -> std::io::Result<()> {
-    let Some(zero) = zero else {
-        return stage_file(screen_path, screen)?
-            .persist(screen_path)
-            .map(|_| ())
-            .map_err(|error| error.error);
-    };
-    let _guard = lock_tracker_files();
-    let (new_offsets, old_offsets) = stage_tracker_entry(offsets_path, uuid, Some(zero))?;
-    let new_screen = stage_file(screen_path, screen)?;
-    new_offsets
-        .persist(offsets_path)
-        .map_err(|error| error.error)?;
-    if let Err(error) = new_screen.persist(screen_path) {
-        let rollback = match old_offsets {
-            Some(contents) => stage_file(offsets_path, contents.as_bytes())
-                .and_then(|file| file.persist(offsets_path).map(|_| ()).map_err(|e| e.error)),
-            None => std::fs::remove_file(offsets_path),
-        };
-        return match rollback {
-            Ok(()) => Err(error.error),
-            Err(rollback_error) => Err(std::io::Error::other(format!(
-                "screen replacement failed: {}; offset rollback failed: {rollback_error}",
-                error.error
-            ))),
-        };
-    }
     Ok(())
 }
 
@@ -737,11 +599,6 @@ fn replace_calibration_pair(
 /// Returns an error if the user config directory is unavailable.
 pub fn screens_dir() -> Result<PathBuf, ConfigError> {
     Ok(config_root()?.join("screens"))
-}
-
-/// Returns the file name of the calibration for screen `id` inside [`screens_dir`].
-pub fn screen_file_name(id: u8) -> String {
-    format!("screen_{id}.json")
 }
 
 #[derive(Debug)]
@@ -820,111 +677,34 @@ pub async fn screen_calibrations_from_dir_async(dir: &Path) -> ScreenCalibration
     }
 }
 
-type AccessoryMapWrap = HexKeyMapN<AccessoryInfo, 6>;
-
-fn accessory_map_path() -> Result<PathBuf, ConfigError> {
-    let dir = config_root()?;
-    Ok(dir.join("accessory_map.json"))
-}
-
 pub async fn accessory_map_async() -> ConfigLoadResult<HashMap<[u8; 6], AccessoryInfo>> {
-    let path = match accessory_map_path() {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::error!("Failed to get accessory map path: {}", e);
-            return ConfigLoadResult::NotFoundUsingDefault;
-        }
-    };
-
-    match fs::try_exists(&path).await {
-        Ok(true) => match fs::read_to_string(&path).await {
-            Ok(txt) => match json5::from_str::<AccessoryMapWrap>(&txt) {
-                Ok(HexKeyMapN(wrapped)) => ConfigLoadResult::Success(wrapped.into_iter().collect()),
-                Err(e) => {
-                    tracing::error!(
-                        "Corrupted accessory map file at {}: {}. Using defaults.",
-                        path.display(),
-                        e
-                    );
-                    ConfigLoadResult::CorruptedUsingDefault {
-                        path,
-                        error: e.to_string(),
-                    }
-                }
-            },
-            Err(e) => {
-                tracing::error!(
-                    "Failed to read accessory map file at {}: {}. Using defaults.",
-                    path.display(),
-                    e
-                );
-                ConfigLoadResult::CorruptedUsingDefault {
-                    path,
-                    error: e.to_string(),
-                }
-            }
-        },
-        Ok(false) => {
-            tracing::info!("Accessory map file not found, using default values");
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-        Err(e) => {
-            tracing::error!("Failed to check if accessory map file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-    }
+    load_tracker_entries(ACCESSORY_MAP_FILE).await
 }
 
 /// Saves the accessory map, replacing the saved one.
 ///
 /// # Errors
 /// Returns an error if the config directory is unavailable, encoding fails,
-/// or writing the file fails.
+/// the saved file can't be read, or writing the file fails.
 pub async fn accessory_map_save_async(
     map: &HashMap<[u8; 6], AccessoryInfo>,
 ) -> Result<(), ConfigError> {
-    let path = accessory_map_path()?;
-    let wrapped = HexKeyMapN(map.clone());
-    let contents = json5::to_string(&wrapped)?;
-    tokio::task::spawn_blocking(move || {
-        stage_file(&path, contents.as_bytes())?
-            .persist(&path)
-            .map(|_| ())
-            .map_err(|error| error.error)
-    })
-    .await??;
+    let path = config_root()?.join(ACCESSORY_MAP_FILE);
+    let contents = json5::to_string(&HexKeyMapN(map.clone()))?;
+    tokio::task::spawn_blocking(move || replace_accessory_map(&path, &contents)).await??;
     Ok(())
+}
+
+fn replace_accessory_map(path: &Path, contents: &str) -> std::io::Result<()> {
+    let _guard = lock_files(&TRACKER_FILE_WRITE_LOCK);
+    saved_entries::<AccessoryInfo>(path)?;
+    replace_file(path, contents.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paired_calibration_write_restores_offsets_when_screen_replace_fails() {
-        let directory = tempfile::tempdir().unwrap();
-        let offsets_path = directory.path().join("device_offsets.json");
-        let screen_dir = directory.path().join("screens");
-        std::fs::create_dir(&screen_dir).unwrap();
-        let screen_path = screen_dir.join("screen_2.json");
-        std::fs::create_dir(&screen_path).unwrap();
-        let original_offsets = b"{}";
-        std::fs::write(&offsets_path, original_offsets).unwrap();
-
-        assert!(
-            replace_calibration_pair(
-                &offsets_path,
-                &screen_path,
-                [1; 6],
-                Some(nalgebra::Isometry3::identity()),
-                b"{new screen}",
-            )
-            .is_err()
-        );
-
-        assert_eq!(std::fs::read(&offsets_path).unwrap(), original_offsets);
-        assert!(screen_path.is_dir());
-    }
+    use crate::accessory::{AccessoryRadio, AccessoryType};
 
     #[test]
     fn saving_for_one_tracker_keeps_the_others_and_refuses_an_invalid_file() {
@@ -952,6 +732,60 @@ mod tests {
                 .expect_err("an invalid file must not be replaced");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
         }
+    }
+
+    #[test]
+    fn saving_accessories_refuses_to_replace_a_file_it_cannot_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("accessory_map.json");
+        replace_accessory_map(&path, "{}").unwrap();
+        replace_accessory_map(&path, "{}").unwrap();
+        let damaged = "{ '0x010101010101': {";
+        std::fs::write(&path, damaged).unwrap();
+        replace_accessory_map(&path, "{}").expect_err("the damaged file may be repaired");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+    }
+
+    #[test]
+    fn only_a_missing_file_counts_as_nothing_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let parse = |contents: &str| json5::from_str::<u16>(contents);
+        let load = |path: &Path| block_on(load_file(path.to_owned(), parse));
+
+        assert!(matches!(
+            load(&path),
+            ConfigLoadResult::NotFoundUsingDefault
+        ));
+        std::fs::write(&path, "7 // by hand").unwrap();
+        assert!(matches!(load(&path), ConfigLoadResult::Success(7)));
+        std::fs::write(&path, "{").unwrap();
+        // A folder in place of the file can't be read on any platform.
+        for damaged in [path.as_path(), directory.path()] {
+            let (reported, error) = load(damaged).corruption_info().unwrap();
+            assert_eq!(reported, damaged);
+            assert_ne!(error, "");
+        }
+    }
+
+    /// The hub goes on with the accessories it saved without reading them again.
+    #[test]
+    fn saved_accessories_are_read_back_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("accessory_map.json");
+        let magazine = AccessoryInfo {
+            assignment: std::num::NonZeroU64::new((1 << 48) - 1),
+            ..AccessoryInfo::with_defaults("\"Mag\" 1", AccessoryType::DryFireMag)
+        };
+        let board = AccessoryInfo {
+            screen_id: Some(odyssey_common::MAX_SCREEN_ID),
+            radio: AccessoryRadio::Dongle { id: "A1".into() },
+            ..AccessoryInfo::with_defaults("Marker", AccessoryType::MarkerControlBoard)
+        };
+        let accessories = HexKeyMapN(HashMap::from([([1; 6], magazine), ([0xff; 6], board)]));
+        replace_accessory_map(&path, &json5::to_string(&accessories).unwrap()).unwrap();
+        let saved = saved_entries::<AccessoryInfo>(&path).unwrap();
+        assert_eq!(saved.0, accessories.0);
     }
 
     #[test]
@@ -994,11 +828,10 @@ mod tests {
 
     #[test]
     fn ui_state_round_trips_through_disk() {
-        let dir = std::env::temp_dir().join(format!("odyssey-ui-state-rt-{}", std::process::id()));
-        let path = dir.join("nested").join("ui_state.json");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nested").join("ui_state.json");
         let mut screen_groups = ScreenGroups::default();
-        let screens =
-            CalibratedScreens::new(vec![(0, odyssey_common::MarkerPower::High)], Vec::new());
+        let screens = CalibratedScreens::new(vec![(0, MarkerPower::High)], Vec::new());
         screen_groups.keep_up(&screens);
         let group = screen_groups.start().unwrap();
         screen_groups
@@ -1052,14 +885,12 @@ mod tests {
                 other => panic!("expected Success, got {other:?}"),
             }
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn ui_state_ignores_the_removed_radio_ota_proofs() {
-        let dir = std::env::temp_dir().join(format!("odyssey-ui-state-old-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ui_state.json");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui_state.json");
         std::fs::write(
             &path,
             r#"{"prefer_camera_size":true,"radio_ota_bootloader_proofs":{"010203040506":{"app_version":"1.2.3","bootloader_version":"0.2.0"}}}"#,
@@ -1070,7 +901,6 @@ mod tests {
             ConfigLoadResult::Success(loaded) => assert!(loaded.prefer_camera_size),
             other => panic!("expected Success, got {other:?}"),
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1106,23 +936,21 @@ mod tests {
 
     #[test]
     fn ui_state_missing_file_uses_default() {
-        let path = std::env::temp_dir().join("odyssey-ui-state-missing/ui_state.json");
-        let result = block_on(load_ui_state_from(path));
+        let directory = tempfile::tempdir().unwrap();
+        let result = block_on(load_ui_state_from(directory.path().join("ui_state.json")));
         assert!(matches!(result, ConfigLoadResult::NotFoundUsingDefault));
         assert_eq!(result.into_value(), UiState::default());
     }
 
     #[test]
     fn ui_state_corrupt_file_falls_back_to_default() {
-        let dir = std::env::temp_dir().join(format!("odyssey-ui-state-bad-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ui_state.json");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui_state.json");
         std::fs::write(&path, "{ selected_monitor: [oops").unwrap();
 
         let result = block_on(load_ui_state_from(path));
         assert!(result.is_corrupted());
         assert_eq!(result.into_value(), UiState::default());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1147,6 +975,18 @@ mod tests {
         update_ui_state_at(&path, |state| state.prefer_camera_size = false)
             .expect_err("corrupt state must not be overwritten");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    }
+
+    #[test]
+    fn an_edit_that_panics_changes_nothing_and_later_ones_are_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui_state.json");
+        let before = update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
+        std::thread::scope(|scope| {
+            let edit = scope.spawn(|| update_ui_state_at(&path, |_| panic!("a broken edit")));
+            edit.join().unwrap_err();
+        });
+        assert_eq!(update_ui_state_at(&path, |_| {}).unwrap(), before);
     }
 
     #[test]

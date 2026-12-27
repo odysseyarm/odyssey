@@ -73,4 +73,30 @@ rec {
     echo x86_64 > "$XWIN_CACHE_DIR/xwin/DONE"
   '';
   setup = setupAt "$TMPDIR/cargo-xwin";
+
+  # Environment for programs that people run on their own Windows PC. vcruntime140.dll is an
+  # optional part of Windows, so it is linked in. The Universal CRT (ucrtbase.dll) comes with
+  # Windows 10 and later and stays dynamic. Libraries for other people's projects must not use
+  # this, because those projects choose their own runtime.
+  # Modified from https://github.com/microsoft/edit/blob/5820364ce484ba58ce0de98abbb62cd9f02655b4/.cargo/release.toml
+  # With crt-static, cargo-xwin adds `-nodefaultlib:ucrt -defaultlib:libucrt`. That beats Edit's
+  # `/DEFAULTLIB:ucrt.lib`, so ucrt.lib is an ordinary input here.
+  standaloneProgram.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = lib.concatStringsSep " " [
+    "-Ctarget-feature=+crt-static"
+    "-Clink-arg=ucrt.lib"
+    "-Clink-arg=/NODEFAULTLIB:vcruntime.lib"
+    "-Clink-arg=/NODEFAULTLIB:msvcrt.lib"
+    "-Clink-arg=/NODEFAULTLIB:libucrt.lib"
+    # Microsoft's static libraries name debug files that only exist on its own build machines.
+    "-Clink-arg=/IGNORE:4099"
+  ];
+  # Shell snippet: fails when the program at the shell word `exe` needs a runtime DLL that a
+  # PC may not have. Needs llvm-readobj.
+  checkStandalone = exe: ''
+    imports=$(llvm-readobj --coff-imports ${exe})
+    if grep -iE 'Name: (vcruntime|msvcp|concrt)' <<< "$imports"; then
+      echo ${exe} "needs the Visual C++ runtime, which is an optional part of Windows" >&2
+      exit 1
+    fi
+  '';
 }

@@ -1,77 +1,40 @@
 //! The pattern window the wizard puts on the target monitor.
 
-use gpui::{App, Context};
-use odyssey_autocalib::pattern::Pattern;
+use gpui::{Context, Window};
 
 use super::Wizard;
 use crate::views::calibrate::automatic::hand_measure::WRONG_MONITOR_ADVICE;
-use crate::views::calibrate::automatic::pattern_window::{
-    self, PatternEvent, PatternLoss, PatternMode,
-};
+use crate::views::calibrate::automatic::pattern_window::{PatternEvent, PatternLoss, PatternMode};
 
 impl Wizard {
-    /// Whether a fullscreen picture on the selected monitor would cover (part
-    /// of) the wizard's own window.
-    pub(super) fn pattern_covers_host(&self, cx: &App) -> bool {
-        self.selected.as_ref().is_some_and(|display| {
-            cx.find_display(display.id).is_some() && self.host_window.covered_by(display)
-        })
-    }
-
     pub(super) fn open_pattern(&mut self, mode: PatternMode, cx: &mut Context<Self>) -> bool {
-        let (Some(monitor), Some(aspect)) = (self.selected.clone(), self.aspect()) else {
-            return false;
-        };
-        let Some(opened) = pattern_window::open(
-            monitor.id,
-            (monitor.key.width, monitor.key.height),
-            Pattern::new(aspect),
-            mode,
-            self.pattern_loss.clone(),
-            cx,
-        ) else {
-            return false;
-        };
-        if let Some(previous) = self.pattern.replace(opened) {
-            previous.close(cx);
-        }
-        cx.notify();
-        true
+        self.selected
+            .as_ref()
+            .is_some_and(|monitor| self.pattern.open(monitor, mode, cx))
     }
 
+    /// Takes the pattern down, and brings the wizard back in front if the pattern covered it.
     pub(super) fn close_pattern(&mut self, cx: &mut Context<Self>) {
-        if let Some(pattern) = self.pattern.take() {
-            pattern.close(cx);
-            cx.notify();
+        if self.is_hidden() {
+            self.pattern.focus_host(cx);
         }
-    }
-
-    pub(super) fn show(&self, mode: PatternMode, cx: &mut App) {
-        if let Some(display) = &self.pattern {
-            display.show(mode, cx);
-        }
-    }
-
-    /// Brings the wizard's window to the front.
-    pub(super) fn focus_host(&self, cx: &mut Context<Self>) {
-        let host = self.host;
-        // Deferred: this may run inside an update of the host window.
-        cx.defer(move |cx| {
-            let _ = host.update(cx, |_, window, _| crate::window_visibility::raise(window));
-        });
+        self.pattern.close(cx);
+        cx.notify();
     }
 
     /// Reacts to the pattern window being lost.
     ///
     /// Without the pattern window, or with it on the wrong monitor, there is
     /// nothing valid for the camera to look at, so the calibration stops.
-    pub(super) fn on_pattern_event(&mut self, event: PatternEvent, cx: &mut Context<Self>) {
+    pub(super) fn on_pattern_event(
+        &mut self,
+        event: PatternEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let PatternEvent::Lost(loss) = event else {
             return;
         };
-        if self.pattern.is_none() {
-            return;
-        }
         tracing::info!("pattern window lost ({loss:?}); stopping the calibration");
         self.back_to_setup(cx);
         self.note(

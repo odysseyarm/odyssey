@@ -10,7 +10,7 @@ use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::SizeOrigin;
 use crate::views::calibrate::automatic::quality::disagreement_message;
-use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::calibrate::automatic::screens::{replaces_note, screen_label};
 use crate::views::calibrate::automatic::ui::{act, info_note, plain_details};
 use crate::views::calibrate::automatic::wizard::Wizard;
 
@@ -53,10 +53,7 @@ pub(super) fn disagreement_notice(
                         p,
                     )
                     .disabled(saving)
-                    .on_click(act(wizard, |w, cx| {
-                        w.use_measured = true;
-                        cx.notify();
-                    })),
+                    .on_click(act(wizard, |w, cx| w.set_use_measured(true, cx))),
                 ),
             )
             .child(plain_details(
@@ -126,20 +123,26 @@ pub(super) fn using_measured_notice(p: &Palette, wizard: &Entity<Wizard>, cx: &A
                     p,
                 )
                 .disabled(saving)
-                .on_click(act(wizard, |w, cx| {
-                    w.use_measured = false;
-                    cx.notify();
-                })),
+                .on_click(act(wizard, |w, cx| w.set_use_measured(false, cx))),
             ),
     )
     .into_any_element()
 }
 
 /// Saving replaces a calibration that is already stored for the screen.
-pub(super) fn replaces_notice(p: &Palette, screen: &str) -> Div {
-    div().text_base().text_color(p.fg_muted).child(format!(
-        "{screen} already has a calibration. Saving replaces it, and Calibration history keeps the old one."
-    ))
+pub(super) fn replaces_notice(p: &Palette, screen: u8) -> Div {
+    div()
+        .text_base()
+        .text_color(p.fg_muted)
+        .child(replaces_note(screen))
+}
+
+/// The demo's calibration is made up.
+pub(super) fn demo_notice(p: &Palette) -> AnyElement {
+    info_note(
+        p,
+        div().child("This is the demo. Its camera and screen are simulated, so you can't save this calibration."),
+    )
 }
 
 /// An undone save left the screen as it was.

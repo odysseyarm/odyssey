@@ -79,13 +79,16 @@ impl Default for DeviceUpdate {
 struct BootloaderCache {
     epochs: HashMap<[u8; 6], u64>,
     pending: HashMap<[u8; 6], u64>,
-    reports: HashMap<[u8; 6], Option<firmware::DfuReport>>,
+    /// Devices whose last read failed and is tried again.
+    failing: HashSet<[u8; 6]>,
+    reports: HashMap<[u8; 6], firmware::DfuReport>,
 }
 
 impl BootloaderCache {
     fn invalidate(&mut self, uuid: [u8; 6]) {
         *self.epochs.entry(uuid).or_default() += 1;
         self.pending.remove(&uuid);
+        self.failing.remove(&uuid);
         self.reports.remove(&uuid);
     }
 
@@ -98,15 +101,29 @@ impl BootloaderCache {
         Some(epoch)
     }
 
-    fn finish(&mut self, uuid: [u8; 6], epoch: u64, report: Option<firmware::DfuReport>) {
-        if self.epochs.get(&uuid).copied().unwrap_or_default() == epoch
-            && self.pending.get(&uuid) == Some(&epoch)
-        {
+    /// Whether the read that [`Self::begin`] gave `epoch` is still wanted.
+    fn is_wanted(&self, uuid: [u8; 6], epoch: u64) -> bool {
+        self.pending.get(&uuid) == Some(&epoch)
+    }
+
+    /// Notes that a read failed, and returns whether it is still wanted.
+    fn fail(&mut self, uuid: [u8; 6], epoch: u64) -> bool {
+        let wanted = self.is_wanted(uuid, epoch);
+        if wanted {
+            self.failing.insert(uuid);
+        }
+        wanted
+    }
+
+    fn finish(&mut self, uuid: [u8; 6], epoch: u64, report: firmware::DfuReport) {
+        if self.is_wanted(uuid, epoch) {
             self.pending.remove(&uuid);
+            self.failing.remove(&uuid);
             self.reports.insert(uuid, report);
         }
     }
 }
+
 /// Firmware update state per device, shared between the tokio update tasks
 /// and the views that show it. `generation` counts every change so the UI can
 /// redraw only when something moved.
@@ -152,6 +169,9 @@ impl Default for FirmwareUpdateManager {
         Self::new()
     }
 }
+
+/// Pause before a tracker in update mode is asked again for what a read could not get.
+const DFU_REPORT_RETRY: Duration = Duration::from_secs(2);
 
 /// How often the ticker checks whether the manager changed. The update task
 /// writes it from another thread.
@@ -274,8 +294,9 @@ impl FirmwareUpdateManager {
         self.bump();
     }
 
-    /// What stage2 reports for a device that sits in DFU mode. `None` until the first read
-    /// ends, and for a device that is not in DFU mode or whose bootloader cannot be read.
+    /// What stage2 reports for a device that sits in DFU mode. `None` until a read succeeds,
+    /// and for a device that is not in DFU mode. A read that fails is tried again until the
+    /// device leaves DFU mode.
     pub(super) fn dfu_report(
         &self,
         device: &Device,
@@ -288,19 +309,47 @@ impl FirmwareUpdateManager {
         let uuid = device.uuid;
         let mut cache = self.bootloader_cache.lock();
         if let Some(report) = cache.reports.get(&uuid) {
-            return report.clone();
+            return Some(report.clone());
         }
         let epoch = cache.begin(uuid)?;
         drop(cache);
         let manager = self.clone();
+        let unit = firmware::UsbUnit {
+            uuid,
+            vid,
+            app_pid: pid,
+        };
         runtime::spawn(async move {
-            let report = firmware::read_dfu_report_for_device(&uuid, vid, pid)
-                .await
-                .ok();
-            manager.bootloader_cache.lock().finish(uuid, epoch, report);
+            loop {
+                // An update reads the report itself, and has the device open.
+                if !manager.is_updating(uuid) {
+                    match unit.dfu_report().await {
+                        Ok(report) => {
+                            manager.bootloader_cache.lock().finish(uuid, epoch, report);
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::warn!("Could not read update mode of {uuid:02x?}: {error}");
+                            if !manager.bootloader_cache.lock().fail(uuid, epoch) {
+                                return;
+                            }
+                            manager.bump();
+                        }
+                    }
+                }
+                tokio::time::sleep(DFU_REPORT_RETRY).await;
+                if !manager.bootloader_cache.lock().is_wanted(uuid, epoch) {
+                    return;
+                }
+            }
             manager.bump();
         });
         None
+    }
+
+    /// Whether the last read of a device in DFU mode failed. It is tried again.
+    pub(super) fn dfu_report_fails(&self, uuid: [u8; 6]) -> bool {
+        self.bootloader_cache.lock().failing.contains(&uuid)
     }
 
     pub(super) fn actual_bootloader_version(
@@ -606,13 +655,31 @@ mod tests {
             bootloader: Some(bootloader),
             ..firmware::DfuReport::default()
         };
-        cache.finish(uuid, old_epoch, Some(report(semver::Version::new(1, 0, 0))));
+        cache.finish(uuid, old_epoch, report(semver::Version::new(1, 0, 0)));
         assert_eq!(cache.reports.get(&uuid), None);
-        cache.finish(uuid, new_epoch, Some(report(semver::Version::new(0, 0, 6))));
+        cache.finish(uuid, new_epoch, report(semver::Version::new(0, 0, 6)));
         assert_eq!(
             cache.reports.get(&uuid),
-            Some(&Some(report(semver::Version::new(0, 0, 6))))
+            Some(&report(semver::Version::new(0, 0, 6)))
         );
+    }
+
+    #[test]
+    fn a_failed_dfu_read_is_tried_again_until_the_device_leaves() {
+        let uuid = [9; 6];
+        let mut cache = BootloaderCache::default();
+        let epoch = cache.begin(uuid).expect("starts the read");
+        assert!(cache.fail(uuid, epoch), "the read goes on");
+        assert!(cache.failing.contains(&uuid));
+        assert_eq!(cache.begin(uuid), None, "by the same task");
+        cache.finish(uuid, epoch, firmware::DfuReport::default());
+        assert!(cache.reports.contains_key(&uuid) && cache.failing.is_empty());
+
+        cache.invalidate(uuid);
+        let epoch = cache.begin(uuid).expect("reads the new session");
+        cache.invalidate(uuid);
+        assert!(!cache.fail(uuid, epoch));
+        assert!(cache.failing.is_empty());
     }
 
     fn dfu_device(uuid: u8) -> Device {

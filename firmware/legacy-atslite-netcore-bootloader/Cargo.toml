@@ -65,7 +65,7 @@ embedded-storage = "0.3"
 embassy-sync = "0.7.2"
 nrf-pac = { version = "0.2.0", features = ["nrf5340-net"] }
 
-legacy-atslite-pcd = { path = "../legacy-atslite-pcd" }
+nrf5340-pcd = { path = "../nrf5340-pcd" }
 defmt = { version = "1.0.1", default-features = false, optional = true }
 defmt-rtt = { version = "0.4.0", default-features = false, optional = true }
 panic-probe = { version = "0.3.1", features = ["print-defmt"], optional = true }

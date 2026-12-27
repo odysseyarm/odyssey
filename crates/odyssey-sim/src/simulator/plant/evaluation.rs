@@ -2,11 +2,12 @@
 //! scripted scenes. Everything is seeded, so the numbers are the same on every run.
 
 use odyssey_protocol::MarkersReport;
+use odyssey_protocol::pag7665::Exposure;
 use odyssey_protocol::v1::CameraConfig;
 
 use super::super::unit::reset_registers;
 use super::super::world::{Marker, World};
-use super::{Distractor, EXPOSURE, EXPOSURE_MASK, Sensor, Source};
+use super::{Distractor, EXPOSURE, Sensor, Source};
 use crate::simulator::SensorModel;
 
 const FRAME_MS: u64 = 10;
@@ -135,8 +136,8 @@ fn simulate_in(world: &World, mode: Mode, distractors: &[Distractor], phases: &[
                 sensor.hint(&matched, now_ms, brightness);
             }
             let frame = sensor.frame(&mut registers, now_ms, &markers);
-            run.exposures.push(registers[&EXPOSURE] & EXPOSURE_MASK);
-            metrics.exposure = registers[&EXPOSURE] & EXPOSURE_MASK;
+            metrics.exposure = Exposure::from_register(registers[&EXPOSURE]).steps();
+            run.exposures.push(metrics.exposure);
             if let Some(frame) = &frame {
                 run.saw_window |= frame.spots.iter().any(|s| s.source == Source::Window);
                 matched = frame
@@ -424,7 +425,7 @@ fn an_ideal_sensor_reports_the_projected_markers_exactly() {
             .unwrap();
         assert_eq!(spot.px, marker.px);
     }
-    assert_eq!(frame.report(), world.markers(&pose, &camera, GRID));
+    assert_eq!(frame.report(0), world.markers(0, &pose, &camera, GRID));
 }
 
 #[test]
@@ -434,7 +435,7 @@ fn an_exposure_write_blinds_the_sensor_for_a_frame_gap() {
     let mut registers = reset_registers(SensorModel::Pag7665qn);
     // Gain 1 at 500 µs leaves the markers under the light threshold, so after a second with
     // nothing reported the search asks for more exposure.
-    registers.insert((0, 0x67), 0x80 | 5);
+    registers.insert((0, 0x67), 5);
     registers.insert((0, 0x68), 1);
     let mut sensor = Sensor::new(true);
     assert!(sensor.frame(&mut registers, 1000, &markers).is_some());
@@ -442,7 +443,7 @@ fn an_exposure_write_blinds_the_sensor_for_a_frame_gap() {
     assert_eq!(
         registers[&(0, 0x67)] & 0x80,
         0x80,
-        "LED always-on survives the write"
+        "the write turns frame subtraction off"
     );
     assert!(registers[&(0, 0x67)] & 0x7f > 5);
     assert!(sensor.frame(&mut registers, 2010, &markers).is_none());

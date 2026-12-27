@@ -11,8 +11,8 @@ use app_dirs2::{AppDataType, get_app_root};
 use eros::{Context as _, Result};
 use nalgebra::{ComplexField, Point3, RealField, Scalar};
 use odyssey_common::MARKER_PATTERN_LEN;
+use odyssey_hub_common::config::APP_INFO;
 use odyssey_vision_tool::ScreenInfo;
-use odyssey_vision_tool::consts::APP_INFO;
 use serde::Serialize;
 
 pub const MARKER_DEPTH_METERS: f64 = 0.0117;

@@ -25,6 +25,7 @@ mod server_error;
 #[cfg(feature = "sim")]
 pub mod sim;
 mod startup_config;
+mod tracker_settings;
 
 #[cfg(feature = "tracking-regression")]
 pub use device_tasks::tracking_regression;
@@ -32,4 +33,5 @@ pub use local_socket_stream::LocalSocketStream;
 pub use message::Message;
 /// Server startup entry point and options.
 pub use run_server::{ServerOptions, run_server};
+pub use screen_watch::lock_calibrations_blocking;
 pub use server_error::ServerError;

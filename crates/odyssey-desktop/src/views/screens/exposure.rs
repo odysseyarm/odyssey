@@ -3,21 +3,23 @@
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Task, Window, div};
 use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_common::device::Device;
+use odyssey_protocol::defaults::pag7665;
+use odyssey_protocol::pag7665::Exposure;
 
 use super::ScreensView;
 use crate::components::sensor_settings::{
-    ExposureGain, exposure_preset, exposure_rows, read_live_exposure,
+    exposure_rows, parse_exposure_gain, read_live_exposure, stepped,
 };
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::runtime;
 use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
 
-/// What empty fields start from: the setting a tracker ships with.
-const DEFAULT_EXPOSURE: ExposureGain = ExposureGain {
-    exposure_us: 4000,
-    gain: 4,
-};
+/// What empty fields start from: the exposure in microseconds and the gain a tracker ships with.
+const DEFAULTS: (u16, u8) = (
+    Exposure::from_register(pag7665::EXPOSURE).micros(),
+    pag7665::GAIN,
+);
 
 /// Reading the exposure the camera uses right now, for the form.
 #[derive(Default)]
@@ -25,13 +27,6 @@ pub(super) struct CurrentExposure {
     busy: bool,
     error: Option<String>,
     task: Option<Task<()>>,
-}
-
-pub(super) fn describe(
-    exposure_us: impl std::fmt::Display,
-    gain: impl std::fmt::Display,
-) -> String {
-    format!("{exposure_us} µs · Gain {gain}")
 }
 
 impl ScreensView {
@@ -55,34 +50,28 @@ impl ScreensView {
     pub(super) fn edit_exposure(
         &mut self,
         group: u32,
-        preset: Option<(u32, u32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.cancel(cx);
-        let (exposure_us, gain) = preset.unwrap_or((
-            DEFAULT_EXPOSURE.exposure_us.into(),
-            DEFAULT_EXPOSURE.gain.into(),
-        ));
-        self.fill_exposure(exposure_us, gain, window, cx);
+        let shown = self.groups.read(cx).group(group);
+        let preset = shown.and_then(|group| group.preset.clone());
         self.editing_exposure = Some(group);
-        if preset.is_none() {
+        if let Some(preset) = preset {
+            self.fill_exposure(preset.exposure_us, preset.gain, window, cx);
+        } else {
+            let (exposure_us, gain) = DEFAULTS;
+            self.fill_exposure(exposure_us.into(), gain.into(), window, cx);
             self.use_current_values(window, cx);
         }
     }
 
     /// Moves the typed exposure and gain `step` rungs along the brightness scale.
     fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::views::calibrate::manual::brightness::{LADDER, nearest};
         let exposure = self.exposure.read(cx).value().trim().parse::<u16>();
         let gain = self.gain.read(cx).value().trim().parse::<u8>();
-        let next = nearest(
-            exposure.unwrap_or(DEFAULT_EXPOSURE.exposure_us),
-            gain.unwrap_or(DEFAULT_EXPOSURE.gain),
-        )
-        .saturating_add_signed(step)
-        .min(LADDER.len() - 1);
-        let (exposure, gain) = LADDER[next];
+        let typed = (exposure.unwrap_or(DEFAULTS.0), gain.unwrap_or(DEFAULTS.1));
+        let (exposure, gain) = stepped(typed, step);
         self.fill_exposure(exposure.into(), gain.into(), window, cx);
         self.clear_exposure_error(cx);
     }
@@ -121,7 +110,8 @@ impl ScreensView {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.current.busy = false;
                 if let Ok(Ok(live)) = result {
-                    this.fill_exposure(live.exposure_us.into(), live.gain.into(), window, cx);
+                    let (exposure_us, gain) = (live.exposure.micros(), live.gain.get());
+                    this.fill_exposure(exposure_us.into(), gain.into(), window, cx);
                 } else {
                     tracing::warn!("Could not read the exposure in use");
                     this.current.error =
@@ -137,15 +127,16 @@ impl ScreensView {
             self.exposure.read(cx).value().to_string(),
             self.gain.read(cx).value().to_string(),
         );
-        let Ok(preset) = exposure_preset(&exposure, &gain) else {
+        let Ok(typed) = parse_exposure_gain(&exposure, &gain) else {
             self.save_tried = true;
             cx.notify();
             return;
         };
         self.checking = Some(group);
         self.clear_exposure_error(cx);
-        self.groups
-            .update(cx, |groups, cx| groups.set_exposure(group, preset, cx));
+        self.groups.update(cx, |groups, cx| {
+            groups.set_exposure(group, typed.into(), cx);
+        });
     }
 
     pub(super) fn exposure_form(&self, group: u32, p: &Palette, cx: &Context<Self>) -> Div {
@@ -239,7 +230,7 @@ mod tests {
         window
             .update(cx, |view, window, cx| {
                 view.current.error = Some("Couldn't read the tracker's exposure.".into());
-                view.edit_exposure(1, Some((4000, 4)), window, cx);
+                view.edit_exposure(1, window, cx);
                 assert_eq!(view.current.error, None);
             })
             .expect("test window open");

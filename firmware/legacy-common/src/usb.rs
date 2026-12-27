@@ -1,9 +1,9 @@
 //! USB device for the legacy boards: a vendor interface with bulk endpoints, Microsoft OS 2.0
 //! descriptors for WinUSB, and the USB connection state that other tasks wait on.
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
-use defmt::info;
+use donger_common::static_byte_buffer;
+use donger_common::usb_connection::ConnectionHandler;
+pub use donger_common::usb_connection::{UsbConfigHandle, generation, is_active};
 use embassy_nrf::Peri;
 use embassy_nrf::interrupt::typelevel::Binding;
 use embassy_nrf::peripherals::USBD;
@@ -11,72 +11,16 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::{Driver as NrfUsbDriver, Endpoint, In, Out};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, Receiver};
-use embassy_sync::watch::Watch;
 use embassy_usb::driver::{EndpointError, EndpointIn as _};
 use embassy_usb::msos::windows_version;
-use embassy_usb::types::StringIndex;
 use embassy_usb::{Config as UsbConfig, UsbDevice, msos};
+use odyssey_protocol::link;
 use odyssey_protocol::v1::UnitMsg;
 use static_cell::{ConstStaticCell, StaticCell};
-
-/// Most tasks that wait on the USB state at the same time. Each pending
-/// `wait_until_*` call holds one receiver slot of the watch.
-const USB_STATE_WAITERS: usize = 4;
 
 mod transfer;
 use transfer::BULK_MAX_PACKET_SIZE;
 pub use transfer::TransferReader;
-
-type UsbActiveWatch = Watch<CriticalSectionRawMutex, bool, USB_STATE_WAITERS>;
-
-/// Waits on whether a USB host is using the device (see [`is_active`]). Up to
-/// [`USB_STATE_WAITERS`] tasks can wait at once.
-#[derive(Clone, Copy, Debug)]
-pub struct UsbConfigHandle {
-    watch: &'static UsbActiveWatch,
-}
-
-/// Whether a USB host is talking to the device: it has configured the device
-/// and the bus is not suspended. False until [`usb_device`] has been called
-/// and a host has enumerated the device.
-pub fn is_active() -> bool {
-    USB_ACTIVE.try_get().unwrap_or(false)
-}
-
-impl UsbConfigHandle {
-    /// Returns once a host has configured the device and the bus is awake,
-    /// immediately if that is already the case.
-    ///
-    /// # Panics
-    ///
-    /// Panics if more than [`USB_STATE_WAITERS`] waits are pending at once.
-    pub async fn wait_until_active(&self) {
-        self.wait_for(true).await;
-    }
-
-    /// Returns as soon as the device is unplugged, reset, deconfigured or
-    /// suspended, immediately if it already is.
-    ///
-    /// # Panics
-    ///
-    /// Panics if more than [`USB_STATE_WAITERS`] waits are pending at once.
-    pub async fn wait_until_inactive(&self) {
-        self.wait_for(false).await;
-    }
-
-    async fn wait_for(&self, active: bool) {
-        let start = generation();
-        let mut receiver = self
-            .watch
-            .receiver()
-            .expect("no more than USB_STATE_WAITERS tasks wait on the USB state at once");
-        receiver
-            .get_and(|state| *state == active || (!active && generation() != start))
-            .await;
-    }
-}
-
-use crate::utils::static_byte_buffer;
 
 pub type UsbDriver = NrfUsbDriver<'static, HardwareVbusDetect>;
 pub type StaticUsbDevice = UsbDevice<'static, UsbDriver>;
@@ -86,17 +30,6 @@ pub const VID: u16 = 0x1915;
 #[embassy_executor::task]
 pub async fn run_usb(mut dev: StaticUsbDevice) -> ! {
     dev.run().await
-}
-
-static USB_ACTIVE: UsbActiveWatch = Watch::new_with(false);
-
-/// Counts USB connections: it changes whenever the device stops being active, even when a reset
-/// and reconfiguration both finish before a task next looks.
-static GENERATION: AtomicU32 = AtomicU32::new(0);
-
-/// The current USB connection.
-pub fn generation() -> u32 {
-    GENERATION.load(Ordering::Relaxed)
 }
 
 /// Messages other tasks send on bulk IN, with the connection they are for.
@@ -147,14 +80,7 @@ where
     let driver = UsbDriver::new(usbd, irqs, vbus);
 
     static SERIAL_BUF: ConstStaticCell<[u8; 12]> = ConstStaticCell::new([0; 12]);
-    let serial_buf = SERIAL_BUF.take();
-    for (i, &b) in device_id[..6].iter().enumerate() {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        serial_buf[i * 2] = HEX[(b >> 4) as usize];
-        serial_buf[i * 2 + 1] = HEX[(b & 0xf) as usize];
-    }
-    // SAFETY: serial_buf contains only ASCII hex digits.
-    let serial = unsafe { core::str::from_utf8_unchecked(serial_buf) };
+    let serial = donger_common::serial_number(device_id, SERIAL_BUF.take());
 
     let mut config = UsbConfig::new(VID, pid);
     config.manufacturer = Some("Odyssey Arm");
@@ -192,16 +118,10 @@ where
         msos::PropertyData::RegMultiSz(&[guid]),
     ));
 
-    static HANDLER: StaticCell<MyHandler> = StaticCell::new();
-    let handler = HANDLER.init(MyHandler {
-        active: &USB_ACTIVE,
-        configured: false,
-        suspended: false,
-        firmware_version_index,
-        firmware_version_string,
-    });
-
-    builder.handler(&mut *handler);
+    static HANDLER: StaticCell<ConnectionHandler> = StaticCell::new();
+    let (handler, config_handle) =
+        ConnectionHandler::new(firmware_version_index, firmware_version_string);
+    builder.handler(HANDLER.init(handler));
 
     // Extra interfaces from the board, such as DFU.
     builder_callback(&mut builder);
@@ -218,73 +138,13 @@ where
     let mut interface = function.interface();
     // A host reads the protocol generation from here before it sends a byte.
     let mut alt = interface.alt_setting(0xFF, 0, odyssey_protocol::USB_INTERFACE_PROTOCOL, None);
-    let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), bulk_endpoint());
-    let control = alt.endpoint_bulk_in(Some(1u8.into()), bulk_endpoint());
-    let data = alt.endpoint_bulk_in(Some(2u8.into()), bulk_endpoint());
+    let ep_out = alt.endpoint_bulk_out(Some(link::BULK_OUT.into()), bulk_endpoint());
+    let control = alt.endpoint_bulk_in(Some(link::BULK_CONTROL_IN.into()), bulk_endpoint());
+    let data = alt.endpoint_bulk_in(Some(link::BULK_DATA_IN.into()), bulk_endpoint());
     drop(function);
 
     let usb = builder.build();
-    let config_handle = UsbConfigHandle { watch: &USB_ACTIVE };
     (usb, UsbTx { control, data }, ep_out, config_handle)
-}
-
-struct MyHandler {
-    active: &'static UsbActiveWatch,
-    configured: bool,
-    suspended: bool,
-    firmware_version_index: StringIndex,
-    firmware_version_string: &'static str,
-}
-
-impl MyHandler {
-    fn publish(&self) {
-        let active = self.configured && !self.suspended;
-        self.active.sender().send_if_modified(|state| {
-            let changed = *state != Some(active);
-            if changed && !active {
-                GENERATION.fetch_add(1, Ordering::Relaxed);
-            }
-            *state = Some(active);
-            changed
-        });
-    }
-}
-
-// embassy-usb reports `configured(false)` only for SET_CONFIGURATION 0. A bus
-// reset and VBUS removal (unplug) arrive as `reset()` and `enabled(false)`, so
-// those clear the state too.
-impl embassy_usb::Handler for MyHandler {
-    fn enabled(&mut self, enabled: bool) {
-        if !enabled {
-            info!("USB disabled");
-            self.configured = false;
-            self.suspended = false;
-            self.publish();
-        }
-    }
-
-    fn reset(&mut self) {
-        info!("USB bus reset");
-        self.configured = false;
-        self.suspended = false;
-        self.publish();
-    }
-
-    fn configured(&mut self, configured: bool) {
-        info!("USB configured event: {}", configured);
-        self.configured = configured;
-        self.publish();
-    }
-
-    fn suspended(&mut self, suspended: bool) {
-        info!("USB suspended: {}", suspended);
-        self.suspended = suspended;
-        self.publish();
-    }
-
-    fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
-        (index == self.firmware_version_index).then_some(self.firmware_version_string)
-    }
 }
 
 pub async fn write_transfer(

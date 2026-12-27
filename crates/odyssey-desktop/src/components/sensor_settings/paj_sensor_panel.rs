@@ -7,14 +7,14 @@ use gpui::{
 };
 
 use super::field_issue::visible_issue;
-use super::gain_table::GAIN_TABLE;
+use super::gain_table::gain_labels;
 use super::number_field::{
     OptionSelect, bind_select, bind_text, number_row, push_select, push_text, select_row,
 };
 use super::paj_state::{
     PAJ_AREA_MAX, PAJ_AREA_MIN, PAJ_BRIGHTNESS, PAJ_EXPOSURE, PAJ_FRAME_PERIOD,
     PAJ_FRAME_SUBTRACTION, PAJ_GAIN, PAJ_MAX_OBJECTS, PAJ_NOISE, PAJ_OPERATION_MODE,
-    PAJ_RESOLUTION_X, PAJ_RESOLUTION_Y, PajState, exposure_hint, frame_period_hint, paj_validate,
+    PAJ_RESOLUTION_X, PAJ_RESOLUTION_Y, PajState, exposure_hint, frame_period_hint, paj_parse,
 };
 use super::settings_form::SettingsForm;
 use super::settings_panel::SensorSettings;
@@ -51,10 +51,7 @@ impl PajPanel {
         let options = |names: &[&'static str]| -> Vec<SharedString> {
             names.iter().map(|&name| SharedString::from(name)).collect()
         };
-        let gain_options = GAIN_TABLE
-            .iter()
-            .map(|entry| SharedString::from(entry.label))
-            .collect();
+        let gain_options = gain_labels().map(SharedString::from).collect();
         Self {
             label,
             brightness: bind_text(window, cx, subscriptions, move |f| {
@@ -133,7 +130,7 @@ impl PajPanel {
         detection: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
         palette: &Palette,
     ) -> impl IntoElement {
-        let issues = paj_validate(state).err().unwrap_or_default();
+        let issues = paj_parse(state).err().unwrap_or_default();
         let issue = |field: &str| visible_issue(&issues, field, show_issues);
         let thresholds = [
             (PAJ_BRIGHTNESS, &self.brightness, None),

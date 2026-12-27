@@ -135,7 +135,7 @@ pub struct PhoneFit {
 
 impl PhoneFit {
     /// The calibration to save. Photos don't show which way is down, so the screen counts as
-    /// upright, as it does in manual calibration.
+    /// upright.
     pub fn calibration(&self) -> ScreenCalibration<f32> {
         calibration(self.size_m, &self.markers_m)
     }

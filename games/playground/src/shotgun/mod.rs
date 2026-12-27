@@ -23,7 +23,7 @@ use crate::sound::Sound;
 use crate::theme::Fonts;
 use crate::trace::Frame;
 use crate::ui::{self, Popup};
-use crate::window::{Eye, glass_point, screen_point};
+use crate::window::{Eye, aspect, glass_point};
 
 /// The view without a calibrated screen or a tracker, in world units. It stands 3 m back from the
 /// screen, farther than in the range, so that far targets are not too small to see.
@@ -59,7 +59,6 @@ impl Plugin for ShotgunPlugin {
                 OnEnter(Screen::Shotgun),
                 (enter, build_board.run_if(resource_exists::<Round>)),
             )
-            .add_systems(OnExit(Screen::Shotgun), leave)
             .add_systems(
                 Update,
                 (play, stand_board, place_marks)
@@ -78,13 +77,8 @@ fn enter(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut lights: Query<(&Lit, Option<&mut DirectionalLight>, Option<&mut SpotLight>)>,
-    mut shots: ResMut<Messages<Shot>>,
 ) {
-    // The shot that chose the game in the menu.
-    shots.clear();
-    // The ray tracer knows only the lagoon.
-    frame.wipe = 0.0;
-    scene::enter_room(&mut commands.entity(*camera), LAYER);
+    scene::enter_room(&mut commands.entity(*camera), &mut frame, LAYER);
     let look = build_grounds(
         Grounds::Field,
         &mut commands,
@@ -165,15 +159,6 @@ fn build_board(
     });
 }
 
-fn leave(
-    mut commands: Commands,
-    camera: Single<Entity, With<Camera3d>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
-) {
-    scene::leave_room(&mut commands.entity(*camera));
-    *ambient = scene::ambient();
-}
-
 fn play(
     mut commands: Commands,
     mut round: ResMut<Round>,
@@ -210,13 +195,10 @@ fn play(
         }
         None => {}
     }
-    let aspect = window.width() / window.height().max(1.0);
+    let aspect = aspect(&window);
     // Only the last shell of a frame has its drawings on screen.
     let mut last = None;
-    for shot in shots.read() {
-        if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
-            continue;
-        }
+    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
         let color = hub.color(shot.shooter);
         let from = eye.in_scene();
         let dir = glass_point(shot.aim, aspect) * eye.unit - from;
@@ -239,12 +221,7 @@ fn play(
             format!("+{}", pattern.on_target),
             color,
         ));
-        let flight = scene::Flight {
-            from: shot.from.map(|from| from * eye.unit),
-            eye: from,
-            color,
-            range: Some((eye.unit, LAYER)),
-        };
+        let flight = scene::Flight::in_room(shot, &eye, color, LAYER);
         let kept = pattern.paths.len().div_ceil(TRACERS);
         let tracers: Vec<_> = pattern.paths.iter().step_by(kept).collect();
         let tracers: Vec<_> = tracers
@@ -367,10 +344,7 @@ fn place_marks(
 
 /// Where a point in the scene shows, from the left and top of the screen.
 fn on_screen(eye: &Eye, window: &Window, at: Vec3) -> (Val, Val) {
-    let from = eye.in_scene();
-    let glass = from + (at - from) * (from.z / (from.z - at.z));
-    let aspect = window.width() / window.height().max(1.0);
-    let screen = screen_point(glass / eye.unit, aspect);
+    let screen = eye.sees(at, aspect(window));
     (percent(screen.x * 100.0), percent(screen.y * 100.0))
 }
 

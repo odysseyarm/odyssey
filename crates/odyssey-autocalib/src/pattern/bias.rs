@@ -1,11 +1,11 @@
 //! Perspective bias of dot centroids: the center of a dot's elliptical image is not the image
 //! of the dot's center.
 
-use nalgebra::{Matrix3, Point2, Vector2, Vector3};
+use nalgebra::{Matrix3, Point2, Vector2};
 
 use super::blobs::Blob;
 use super::{Match, Pattern, dot_positions, robust_fit};
-use crate::plane::apply_homography;
+use crate::plane::circle_center_bias;
 
 /// Passes of [`remove_center_bias`]. Each pass refits the homography the next
 /// one linearizes around. The correction converges geometrically, so three
@@ -13,20 +13,10 @@ use crate::plane::apply_homography;
 const BIAS_PASSES: usize = 3;
 /// The correction has converged once no dot's offset moves by more than this.
 const BIAS_CONVERGED_PX: f64 = 0.01;
-/// Below this the pole is at infinity: the circle does not image to an ellipse, so it has no
-/// center to correct.
-const MIN_POLE_W: f64 = 1e-12;
 
 /// Pixel offset between a dot's ellipse center and its true center's image
 /// under homography `unit_to_pixel`. Returns `None` for an invalid dot index
 /// or degenerate projected circle.
-///
-/// A circle seen obliquely images to an ellipse, and perspective foreshortens
-/// its far half more than its near half. So the ellipse center, which is where
-/// a centroid lands, is not the image of the circle's center. The ellipse
-/// center is the pole of the line at infinity with respect to the projected
-/// conic. With `M` mapping the unit circle to the image, that pole is
-/// `M diag(1, 1, -1) M^T (0, 0, 1)^T`.
 ///
 /// The circle lives in physical pattern coordinates (units of screen height,
 /// so the dot is round). The homography takes normalized `(u, v)`, which
@@ -43,18 +33,13 @@ pub fn center_bias(
     unit_to_pixel: &Matrix3<f64>,
 ) -> Option<Vector2<f64>> {
     let d = pattern.dots.get(dot)?;
-    let (x, y) = (d.u * pattern.aspect, d.v);
     let physical =
         unit_to_pixel * Matrix3::new(1.0 / pattern.aspect, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
-    let m = physical * Matrix3::new(d.radius_h, 0.0, x, 0.0, d.radius_h, y, 0.0, 0.0, 1.0);
-    let bottom = m.row(2).transpose();
-    let pole = m * Matrix3::from_diagonal(&Vector3::new(1.0, 1.0, -1.0)) * bottom;
-    if pole.z.abs() < MIN_POLE_W {
-        return None;
-    }
-    let ellipse_center = Point2::new(pole.x / pole.z, pole.y / pole.z);
-    let image_of_center = apply_homography(&physical, Point2::new(x, y))?;
-    Some(ellipse_center - image_of_center)
+    circle_center_bias(
+        &physical,
+        Point2::new(d.u * pattern.aspect, d.v),
+        d.radius_h,
+    )
 }
 
 /// Estimates true image centers by subtracting [`center_bias`] from measured

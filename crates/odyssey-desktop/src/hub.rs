@@ -49,9 +49,27 @@ pub(crate) struct Hub {
     pub screens: Option<Arc<ScreenGroupListReply>>,
     /// Most recent battery state (percent, charging) per device UUID.
     pub battery_states: HashMap<[u8; 6], (u8, bool)>,
+    /// The Bluetooth update of a marker board that started last. It goes on when the page that
+    /// started it closes.
+    pub marker_update: Option<MarkerUpdate>,
     impact_events: broadcast::Sender<(Device, oe::ImpactEvent)>,
     /// One-shot results a row has to observe exactly once.
     pairing_events: broadcast::Sender<oe::Event>,
+}
+
+/// A Bluetooth firmware update of a marker board.
+#[derive(Clone)]
+pub(crate) struct MarkerUpdate {
+    pub board: [u8; 6],
+    /// What to tell the user. `None` while the update runs.
+    pub result: Option<Result<String, String>>,
+}
+
+impl MarkerUpdate {
+    /// The board that is being updated.
+    pub(crate) fn running(&self) -> Option<[u8; 6]> {
+        self.result.is_none().then_some(self.board)
+    }
 }
 
 /// The app-wide hub entity.
@@ -415,9 +433,54 @@ impl Hub {
             accessory_radio_error: None,
             screens: None,
             battery_states: HashMap::new(),
+            marker_update: None,
             impact_events,
             pairing_events,
         }
+    }
+
+    /// Updates a marker board over Bluetooth, unless another update runs.
+    pub(crate) fn update_marker(&mut self, board: [u8; 6], cx: &mut Context<Self>) {
+        if self
+            .marker_update
+            .as_ref()
+            .is_some_and(|update| update.running().is_some())
+        {
+            return;
+        }
+        cx.notify();
+        let Some(client) = self.client() else {
+            self.marker_update = Some(MarkerUpdate {
+                board,
+                result: Some(Err(
+                    "Odyssey isn't ready yet. Wait a moment and try again.".into()
+                )),
+            });
+            return;
+        };
+        self.marker_update = Some(MarkerUpdate {
+            board,
+            result: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = runtime::spawn(async move {
+                client
+                    .update_marker_ota(board, env!("ODYSSEY_BUILD_VERSION"))
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(std::convert::identity);
+            let _ = this.update(cx, |hub, cx| {
+                hub.marker_update = Some(MarkerUpdate {
+                    board,
+                    result: Some(result),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn apply(&mut self, change: Change, cx: &mut Context<Self>) {

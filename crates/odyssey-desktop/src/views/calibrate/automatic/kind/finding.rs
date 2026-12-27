@@ -8,6 +8,7 @@ use odyssey_autocalib::display::{
 use odyssey_autocalib::session::KnownSize;
 
 use crate::components::screen_picker::MonitorInfo;
+use crate::views::calibrate::automatic::reference::Unit;
 
 /// The physical size an EDID reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +34,7 @@ impl PanelSize {
     }
 
     pub(crate) fn diagonal_in(&self) -> f64 {
-        f64::from(self.width_mm).hypot(f64::from(self.height_mm)) / 25.4
+        f64::from(self.width_mm).hypot(f64::from(self.height_mm)) / Unit::Inches.mm()
     }
 }
 

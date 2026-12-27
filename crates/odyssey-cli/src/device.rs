@@ -37,8 +37,8 @@ pub(crate) enum DeviceCommands {
     /// Older builds saved files that correct in the wrong direction, and nothing in such a file
     /// shows it. If you don't know which build made a file, calibrate again.
     AccelCalib {
-        /// Number of samples per orientation
-        #[arg(short, default_value_t = 400)]
+        /// Number of samples per orientation. A tracker takes 800 or 1000 a second
+        #[arg(short, default_value_t = 4000)]
         samples: usize,
         /// Gravity value
         #[arg(short, default_value_t = 9.80665)]
@@ -48,8 +48,8 @@ pub(crate) enum DeviceCommands {
     },
     /// Calibrate gyroscope
     GyroCalib {
-        /// Number of samples
-        #[arg(short, default_value_t = 400)]
+        /// Number of samples. A tracker takes 800 or 1000 a second
+        #[arg(short, default_value_t = 4000)]
         samples: usize,
         /// Output JSON file
         output: String,

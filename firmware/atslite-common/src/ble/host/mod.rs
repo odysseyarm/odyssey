@@ -1,8 +1,8 @@
 //! BLE host side of the nRF5340 split stack: starts the network core and reaches its HCI
 //! controller over ICMSG.
 //!
-//! [`init`] grants the network core the ICMSG RAM through the SPU, releases it, connects ICMSG
-//! over IPC, and returns the [`BleController`] that the BLE peripheral runs on.
+//! [`init`] releases the network core, connects ICMSG over IPC, and returns the [`BleController`]
+//! that the BLE peripheral runs on.
 
 mod transport;
 mod uninit_write_buf;
@@ -44,75 +44,12 @@ mod icmsg_config {
     }
 }
 
-/// Opens the ICMSG RX/TX RAM regions to the network core and, if `extdomain_idx` is given,
-/// maps that EXTDOMAIN slot non-secure (slot 0 is the net core).
-///
-/// # Safety
-/// Writes SPU_S registers and trusts the linker-provided ICMSG symbol layout.
-/// Any `extdomain_idx` must name an implemented EXTDOMAIN slot.
-pub unsafe fn grant_spu(extdomain_idx: Option<usize>) {
-    use embassy_nrf::pac::spu::vals;
-
-    unsafe extern "C" {
-        static __ram_start: u32;
-        static __ram_size: u32;
-        static __icmsg_tx_start: u32;
-        static __icmsg_tx_end: u32;
-        static __icmsg_rx_start: u32;
-        static __icmsg_rx_end: u32;
-    }
-
-    const RAM_BASE: u32 = 0x2000_0000;
-    const REGION_SIZE: u32 = 8 * 1024; // SPU RAM region size on nRF53
-    #[inline]
-    fn to_region_index(addr: u32) -> u32 {
-        (addr.saturating_sub(RAM_BASE)) / REGION_SIZE
-    }
-
-    let tx_start = (&raw const __icmsg_tx_start) as u32;
-    let tx_end = (&raw const __icmsg_tx_end) as u32;
-    let rx_start = (&raw const __icmsg_rx_start) as u32;
-    let rx_end = (&raw const __icmsg_rx_end) as u32;
-
-    let tx_first = to_region_index(tx_start);
-    let tx_last = to_region_index(tx_end.saturating_sub(1));
-    let rx_first = to_region_index(rx_start);
-    let rx_last = to_region_index(rx_end.saturating_sub(1));
-
-    let spu = embassy_nrf::pac::SPU_S;
-    let configure_range = |first: u32, last: u32| {
-        for i in first..last + 1 {
-            spu.ramregion(i as usize).perm().write(|w| {
-                w.set_read(true);
-                w.set_write(true);
-                w.set_execute(true);
-                w.set_secattr(false);
-            });
-        }
-    };
-
-    configure_range(tx_first, tx_last);
-    configure_range(rx_first, rx_last);
-
-    if let Some(idx) = extdomain_idx {
-        spu.extdomain(idx).perm().write(|w| {
-            w.set_securemapping(vals::ExtdomainPermSecuremapping::NonSecure);
-        });
-    }
-}
-
 pub type BleController =
     ExternalController<MyTransport<NoopRawMutex, IpcWait<'static>, IpcNotify<'static>>, 10>;
 
 pub async fn init(mut ipc: Ipc<'static>) -> BleController {
     Phase::NetCore.publish();
-    // SAFETY: valid linker symbols are supplied by the board linker script; slot 0 is the
-    // network core and has not started.
-    unsafe {
-        grant_spu(Some(0));
-    }
-
-    // The net core must not start before the SPU grants are written.
+    // `nrf5340_init::init`, which every board calls first, opened the ICMSG RAM to it.
     crate::nrf5340_init::start_network_core_after_spu();
 
     ipc.event0.configure_trigger([IpcChannel::Channel1]);

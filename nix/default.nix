@@ -215,6 +215,22 @@ let
         packages = { };
         checks = { };
       };
+  toolsLinux =
+    if system == "x86_64-linux" then
+      import ./tools-linux.nix {
+        inherit
+          pkgs
+          toolchain
+          common
+          nativeInputs
+          nativeLibraries
+          nativeEnvironment
+          ;
+        zigBackend = sdk.backendWith;
+        inherit desktopDeps;
+      }
+    else
+      { packages = { }; };
   shellArgs = {
     packages = [
       toolchain
@@ -249,6 +265,7 @@ in
     // appimage.packages
     // desktopNixos.packages
     // windows.packages
+    // toolsLinux.packages
     // {
       cargo-release = pkgs.cargo-release;
     }

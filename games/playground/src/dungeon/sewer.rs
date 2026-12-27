@@ -162,7 +162,7 @@ pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
         ("barrel", Vec3::new(2.03, 0.0, -2.3), 0.0),
         ("rubble", Vec3::new(-2.25, 0.0, -2.2), 0.0),
     ];
-    let pieces = run.tunnel.into_iter().zip(STARTS);
+    let pieces = run.room.tunnel.into_iter().zip(STARTS);
     let plain = pieces.filter(|(piece, _)| *piece == Piece::Straight);
     plain
         .flat_map(|(_, start)| {
@@ -173,14 +173,18 @@ pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
 
 pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
     const HALF_TURN: f32 = 2.0;
-    let [near, far] = run.tunnel;
-    let straight = Piece::Straight;
-    for (piece, start) in [(straight, -3.0), (straight, 1.0), (near, 5.0), (far, 9.0)] {
+    let front = [(Piece::Straight, -3.0), (Piece::Straight, 1.0)];
+    let behind = run.room.tunnel.into_iter().zip(STARTS);
+    for (piece, start) in front.into_iter().chain(behind) {
         pieces
             .put(place, piece.name(), Vec3::Z * -start, 0.0)
             .observe(wet);
     }
-    let wall = if run.doors.len() == 2 { "fork" } else { "end" };
+    let wall = if run.room.doors.len() == 2 {
+        "fork"
+    } else {
+        "end"
+    };
     pieces
         .put(place, wall, Vec3::Z * -BACK, 0.0)
         .observe(wet)
@@ -191,7 +195,7 @@ pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
         pieces.put(place, "fungus", at, x).observe(kindle);
     }
     props::arrange(pieces, place, run);
-    if matches!(run.theme, Theme::Swarm | Theme::Lair) {
+    if matches!(run.room.theme, Theme::Swarm | Theme::Lair) {
         pieces.put(place, "nest", Vec3::new(-1.95, 2.0, -12.0), 0.0);
         pieces.put(place, "nest", Vec3::new(1.95, 2.0, -12.0), HALF_TURN);
     }
@@ -224,5 +228,37 @@ pub(super) fn flow(
     if let Some(mut water) = water.and_then(|water| materials.get_mut(water)) {
         let along = (time.elapsed_secs() * 0.06).fract();
         water.uv_transform = Affine2::from_translation(Vec2::Y * along);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::sounds::tests::json;
+    use super::*;
+
+    #[test]
+    fn rats_come_out_of_the_holes_in_the_models() {
+        let model = json("sewer");
+        let nodes = model["nodes"].as_array().unwrap();
+        for piece in [Piece::Pipes, Piece::Passage] {
+            let hole = format!("{}.spawn_", piece.name());
+            let holes = nodes.iter().filter_map(|node| {
+                node["name"].as_str()?.starts_with(&hole).then_some(())?;
+                let at: [f32; 3] = serde_json::from_value(node["translation"].clone()).ok()?;
+                Some(Vec3::from(at))
+            });
+            let holes: Vec<_> = holes.collect();
+            let beds = beds([piece, Piece::Straight]).into_iter();
+            let dens = beds.filter_map(|(path, _)| match path {
+                Path::Ledge { den, .. } => Some(den? + Vec3::Z * STARTS[0]),
+                _ => None,
+            });
+            let dens: Vec<_> = dens.collect();
+            assert_eq!(dens.len(), holes.len(), "{piece:?}");
+            for den in dens {
+                let near = holes.iter().any(|hole| hole.distance(den) < 0.001);
+                assert!(near, "{piece:?}: {den} is not in {holes:?}");
+            }
+        }
     }
 }

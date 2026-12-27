@@ -3,11 +3,20 @@ use odyssey_protocol::image::{ImageFrame, ObjectFeature};
 
 use crate::{ImageBounds, ImageObjectFeature};
 
-fn camera(value: u32) -> Result<Port, &'static str> {
+/// The camera with a number that a client sent, if there is one.
+pub fn camera_from_wire(value: u32) -> Option<Port> {
     match value {
-        0 => Ok(Port::Nf),
-        1 => Ok(Port::Wf),
-        _ => Err("invalid image camera"),
+        0 => Some(Port::Nf),
+        1 => Some(Port::Wf),
+        _ => None,
+    }
+}
+
+/// The number of a camera: 0 is the near-field one, 1 the wide-field one.
+pub fn camera_to_wire(camera: Port) -> u32 {
+    match camera {
+        Port::Nf => 0,
+        Port::Wf => 1,
     }
 }
 
@@ -16,10 +25,7 @@ impl From<ImageFrame> for crate::ImageFrame {
         Self {
             frame_id: frame.frame_id,
             timestamp_us: frame.timestamp_us,
-            camera: match frame.camera {
-                Port::Nf => 0,
-                Port::Wf => 1,
-            },
+            camera: camera_to_wire(frame.camera),
             width: frame.width.into(),
             height: frame.height.into(),
             pixels: frame.pixels,
@@ -93,7 +99,7 @@ impl TryFrom<crate::ImageFrame> for ImageFrame {
         Ok(Self {
             frame_id: frame.frame_id,
             timestamp_us: frame.timestamp_us,
-            camera: camera(frame.camera)?,
+            camera: camera_from_wire(frame.camera).ok_or("invalid image camera")?,
             width,
             height,
             pixels: frame.pixels,
@@ -144,5 +150,18 @@ impl TryFrom<ImageObjectFeature> for ObjectFeature {
             aspect_ratio: feature.aspect_ratio,
             is_circle: feature.is_circle,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cameras_round_trip() {
+        for camera in [Port::Nf, Port::Wf] {
+            assert_eq!(camera_from_wire(camera_to_wire(camera)), Some(camera));
+        }
+        assert_eq!(camera_from_wire(2), None);
     }
 }

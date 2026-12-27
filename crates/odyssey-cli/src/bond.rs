@@ -166,18 +166,19 @@ pub(crate) async fn handle_bond(args: BondArgs) -> eros::Result<()> {
     // The device's entry names the dongle it expects to connect to it.
     let device_entry = bond_entry(dongle_bd_addr, ltk, irk);
 
-    println!("Sending bond to dongle...");
-    mux.add_bond(dongle_entry)
-        .await
-        .context("Failed to add bond to dongle")?;
-    println!("Dongle: bond added");
-
+    // The dongle forgets the tracker it had, so it goes last.
     println!("Sending bond to device...");
     device
         .add_bond(device_entry)
         .await
         .context("Failed to add bond to device")?;
     println!("Device: bond added");
+
+    println!("Sending bond to dongle...");
+    mux.add_bond(dongle_entry)
+        .await
+        .context("Failed to add bond to dongle")?;
+    println!("Dongle: bond added");
 
     println!(
         "Bond created successfully: dongle {} <-> device {}",

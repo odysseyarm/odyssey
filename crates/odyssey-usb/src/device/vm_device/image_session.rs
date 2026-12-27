@@ -95,7 +95,7 @@ pub(super) async fn supervise(
                     },
                     () = frames.renewal_requested() => {
                         let renew = Request::ImageCommand(ImageCommand::Renew { generation });
-                        if core.send_detached(renew).await.is_err() { frames.send(Err(Error::Closed)); break; }
+                        if let Err(error) = core.send_detached(renew).await { frames.send(Err(error)); break; }
                     },
                     message = events.recv() => match message {
                         Some(UnitMsg::ImageChunk(chunk)) => match assembler.chunk(&chunk) {

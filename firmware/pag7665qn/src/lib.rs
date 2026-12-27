@@ -19,79 +19,79 @@ pub mod types;
 
 use mode::{Mode, ModeT};
 use spi::Pag7665QnSpi;
-use types::{CircleParams, IntOStatus, Roi};
+use types::{CircleParams, IntOStatus};
 
 /// Polls, 1 ms apart, before a sensor-controlled mode or report-buffer handshake times out.
 const HANDSHAKE_POLLS: usize = 100;
 
-// PAG7665QN register addresses, bank 0x00 unless noted.
-#[expect(
-    dead_code,
-    reason = "datasheet register map; not every register is driven yet"
-)]
-mod regs {
+/// Polls, 10 ms apart, after the first 250 ms of the power-on time. The datasheet allows 300 ms, so
+/// this gives a slow sensor 500 ms.
+const POWER_ON_POLLS: usize = 25;
+
+/// Register addresses from the datasheet, in bank 0 unless noted.
+pub mod regs {
     // Identification
-    pub(crate) const PART_ID_LO: u8 = 0x00;
-    pub(crate) const PART_ID_HI: u8 = 0x01;
+    pub const PART_ID_LO: u8 = 0x00;
+    pub const PART_ID_HI: u8 = 0x01;
 
     // Status and control
-    pub(crate) const INTO_STATUS: u8 = 0x04;
-    pub(crate) const CPU_RESET_ENL: u8 = 0x0A;
-    pub(crate) const REPORT_BUF_SEL: u8 = 0x0E;
-    pub(crate) const RPT_SRAM_DATA: u8 = 0x0F;
+    pub const INTO_STATUS: u8 = 0x04;
+    pub const CPU_RESET_ENL: u8 = 0x0A;
+    pub const REPORT_BUF_SEL: u8 = 0x0E;
+    pub const RPT_SRAM_DATA: u8 = 0x0F;
 
     // Mode control
-    pub(crate) const OP_MODE_HOST: u8 = 0x10;
-    pub(crate) const SENSOR_SIZE_SEL: u8 = 0x12;
-    pub(crate) const SENSOR_FRAME_RATE: u8 = 0x13;
-    pub(crate) const OP_MODE_ACTIVE: u8 = 0x14;
+    pub const OP_MODE_HOST: u8 = 0x10;
+    pub const SENSOR_SIZE_SEL: u8 = 0x12;
+    pub const SENSOR_FRAME_RATE: u8 = 0x13;
+    pub const OP_MODE_ACTIVE: u8 = 0x14;
 
     // Firmware version
-    pub(crate) const FW_MAJOR_VERSION: u8 = 0x15;
-    pub(crate) const FW_MINOR_VERSION: u8 = 0x7C;
-    pub(crate) const FW_CUSTOMER_NUM: u8 = 0x7D;
-    pub(crate) const FW_REVISION_NUM: u8 = 0x7E;
+    pub const FW_MAJOR_VERSION: u8 = 0x15;
+    pub const FW_MINOR_VERSION: u8 = 0x7C;
+    pub const FW_CUSTOMER_NUM: u8 = 0x7D;
+    pub const FW_REVISION_NUM: u8 = 0x7E;
 
     // Circle detection parameters
-    pub(crate) const CIRCLE_R_LB: u8 = 0x23;
-    pub(crate) const CIRCLE_R_UB: u8 = 0x24;
-    pub(crate) const CIRCLE_K_LB: u8 = 0x77;
-    pub(crate) const CIRCLE_K_UB: u8 = 0x78;
+    pub const CIRCLE_R_LB: u8 = 0x23;
+    pub const CIRCLE_R_UB: u8 = 0x24;
+    pub const CIRCLE_K_LB: u8 = 0x77;
+    pub const CIRCLE_K_UB: u8 = 0x78;
 
     // Object output
-    pub(crate) const OBJ_COUNT: u8 = 0x25;
-    pub(crate) const OBJ_DATA_START: u8 = 0x26; // 8 bytes per object, 8 objects max per read
+    pub const OBJ_COUNT: u8 = 0x25;
+    pub const OBJ_DATA_START: u8 = 0x26; // 8 bytes per object, 8 objects max per read
 
     // Manual power control
-    pub(crate) const MANUAL_POWER_CTRL: u8 = 0x2F;
-    pub(crate) const MANUAL_POWER_TRIG: u8 = 0x30;
+    pub const MANUAL_POWER_CTRL: u8 = 0x2F;
+    pub const MANUAL_POWER_TRIG: u8 = 0x30;
 
     // Sensor settings. These addresses differ from the PAG7661QN.
-    pub(crate) const SENSOR_EXPO: u8 = 0x67; // bit[7]=LED_Always_ON, bits[6:0]=time in 100 µs steps
-    pub(crate) const SENSOR_GAIN: u8 = 0x68; // Analog gain
-    pub(crate) const OBJ_LIGHT_THRD: u8 = 0x6D;
-    pub(crate) const OBJ_AREA_LB_LO: u8 = 0x6E; // Area lower bound [7:0]
-    pub(crate) const OBJ_AREA_LB_HI: u8 = 0x6F; // Area lower bound [15:8]
-    pub(crate) const OBJ_AREA_UB_LO: u8 = 0x70; // Area upper bound [7:0]
-    pub(crate) const OBJ_AREA_UB_HI: u8 = 0x71; // Area upper bound [15:8]
+    pub const SENSOR_EXPO: u8 = 0x67; // bit[7]=LED_Always_ON, bits[6:0]=time in 100 µs steps
+    pub const SENSOR_GAIN: u8 = 0x68; // Analog gain
+    pub const OBJ_LIGHT_THRD: u8 = 0x6D;
+    pub const OBJ_AREA_LB_LO: u8 = 0x6E; // Area lower bound [7:0]
+    pub const OBJ_AREA_LB_HI: u8 = 0x6F; // Area lower bound [15:8]
+    pub const OBJ_AREA_UB_LO: u8 = 0x70; // Area upper bound [7:0]
+    pub const OBJ_AREA_UB_HI: u8 = 0x71; // Area upper bound [15:8]
 
     // ROI (Region of Interest)
-    pub(crate) const ROI_CTRL: u8 = 0x72; // bit[5]=X1[8], bit[4]=X0[8], bit[0]=ROI_EN
-    pub(crate) const ROI_X0_LO: u8 = 0x73; // X0[7:0]
-    pub(crate) const ROI_Y0: u8 = 0x74; // Y0[7:0]
-    pub(crate) const ROI_X1_LO: u8 = 0x75; // X1[7:0]
-    pub(crate) const ROI_Y1: u8 = 0x76; // Y1[7:0]
+    pub const ROI_CTRL: u8 = 0x72; // bit[5]=X1[8], bit[4]=X0[8], bit[0]=ROI_EN
+    pub const ROI_X0_LO: u8 = 0x73; // X0[7:0]
+    pub const ROI_Y0: u8 = 0x74; // Y0[7:0]
+    pub const ROI_X1_LO: u8 = 0x75; // X1[7:0]
+    pub const ROI_Y1: u8 = 0x76; // Y1[7:0]
 
     // Error registers
-    pub(crate) const FW_ERROR_TYPE: u8 = 0x7A;
-    pub(crate) const FW_ERROR_CODE: u8 = 0x7B;
+    pub const FW_ERROR_TYPE: u8 = 0x7A;
+    pub const FW_ERROR_CODE: u8 = 0x7B;
 
     // Bank select, reachable from every bank.
-    pub(crate) const BANK_NO: u8 = 0x7F;
+    pub const BANK_NO: u8 = 0x7F;
 
     // Bank 0x06 registers
-    pub(crate) mod bank6 {
-        pub(crate) const SW_RESET: u8 = 0x1F;
+    pub mod bank6 {
+        pub const SW_RESET: u8 = 0x1F;
     }
 }
 
@@ -123,8 +123,8 @@ impl<S: SpiDevice, D: DelayNs, M: ModeT> Pag7665Qn<Pag7665QnSpi<S>, D, M> {
     /// # Errors
     ///
     /// [`InitError::FailedPartIdCheck`] if the part ID is not 0x7660 after one retry,
-    /// [`InitError::FailedBootLoader`] if power-on ready is not set 250 ms after the CPU is
-    /// enabled.
+    /// [`InitError::FailedBootLoader`] if power-on ready is not set about 500 ms after the
+    /// CPU is enabled.
     ///
     /// Initialization also returns an interface error if an SPI operation fails.
     pub async fn init_spi<O: digital::Wait>(
@@ -182,12 +182,14 @@ async fn initialize<I: Interface, D: DelayNs>(
     bus.write(regs::OP_MODE_HOST, &[initial_mode as u8]).await?;
     bus.write(regs::CPU_RESET_ENL, &[1]).await?;
 
-    // The datasheet allows up to 300 ms for power-on ready. This waits 250 ms.
     timer.delay_ms(250).await;
-    let mut int_o_status = [0];
-    bus.read(regs::INTO_STATUS, &mut int_o_status).await?;
-    if int_o_status[0] & 1 != 1 {
-        return Err(InitError::FailedBootLoader);
+    let mut polls = 0;
+    while bus.read_byte(regs::INTO_STATUS).await? & 1 != 1 {
+        if polls == POWER_ON_POLLS {
+            return Err(InitError::FailedBootLoader);
+        }
+        polls += 1;
+        timer.delay_ms(10).await;
     }
 
     bus.write(regs::INTO_STATUS, &[0]).await?;
@@ -213,21 +215,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     /// the device afterwards.
     pub fn bus_unchecked(&mut self) -> &mut I {
         &mut self.bus
-    }
-
-    /// Overwrites the cached bank without writing BANK_NO (0x7F).
-    pub fn set_bank_unchecked(&mut self, bank: u8) {
-        self.bank = bank
-    }
-
-    /// Changes the mode type without writing OP_MODE_HOST (0x10).
-    pub fn set_mode_unchecked<N: ModeT>(self, mode: N) -> Pag7665Qn<I, D, N> {
-        Pag7665Qn {
-            bus: self.bus,
-            timer: self.timer,
-            mode,
-            bank: self.bank,
-        }
     }
 
     async fn read<EO, EM>(
@@ -353,135 +340,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
             .await
             .map_err(Error::InterfaceError)
     }
-
-    /// Reads SENSOR_FRAME_RATE (0x13).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn sensor_fps(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let mut value = [0];
-        self.read(regs::SENSOR_FRAME_RATE, &mut value).await?;
-        Ok(value[0])
-    }
-
-    /// Returns `(led_always_on, exposure_us)` from SENSOR_EXPO (0x67): bit 7 is the
-    /// LED-always-on flag, bits 6:0 the exposure time in 100 µs steps.
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn sensor_exposure_us(
-        &mut self,
-    ) -> Result<(bool, u16), Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let value = self.read_byte(regs::SENSOR_EXPO).await?;
-        let led_always_on = value & (1 << 7) != 0;
-        let exposure_us = u16::from(value & !(1 << 7)) * 100;
-        Ok((led_always_on, exposure_us))
-    }
-
-    /// Reads the analog gain (SENSOR_GAIN, 0x68).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn sensor_gain(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        self.read_byte(regs::SENSOR_GAIN).await
-    }
-
-    /// Reads the object area lower bound (0x6E-0x6F, little-endian).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn area_lower_bound(
-        &mut self,
-    ) -> Result<u16, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let mut value = 0u16;
-        self.read(regs::OBJ_AREA_LB_LO, bytes_of_mut(&mut value))
-            .await?;
-        Ok(value)
-    }
-
-    /// Reads the object area upper bound (0x70-0x71, little-endian).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn area_upper_bound(
-        &mut self,
-    ) -> Result<u16, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let mut value = 0u16;
-        self.read(regs::OBJ_AREA_UB_LO, bytes_of_mut(&mut value))
-            .await?;
-        Ok(value)
-    }
-
-    /// Reads OBJ_LIGHT_THRD (0x6D).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn light_threshold(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        self.read_byte(regs::OBJ_LIGHT_THRD).await
-    }
-
-    /// Reads the circle detection ratio bounds (0x23, 0x24, 0x77, 0x78).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn circle_params(
-        &mut self,
-    ) -> Result<CircleParams, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let r_lb = self.read_byte(regs::CIRCLE_R_LB).await?;
-        let r_ub = self.read_byte(regs::CIRCLE_R_UB).await?;
-        let k_lb = self.read_byte(regs::CIRCLE_K_LB).await?;
-        let k_ub = self.read_byte(regs::CIRCLE_K_UB).await?;
-        Ok(CircleParams {
-            r_lower_bound: r_lb,
-            r_upper_bound: r_ub,
-            k_lower_bound: k_lb,
-            k_upper_bound: k_ub,
-        })
-    }
-
-    /// Reads the ROI registers (0x72-0x76) and reassembles the 9-bit X coordinates.
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn roi(&mut self) -> Result<Roi, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let ctrl = self.read_byte(regs::ROI_CTRL).await?;
-        let x0_lo = self.read_byte(regs::ROI_X0_LO).await?;
-        let y0 = self.read_byte(regs::ROI_Y0).await?;
-        let x1_lo = self.read_byte(regs::ROI_X1_LO).await?;
-        let y1 = self.read_byte(regs::ROI_Y1).await?;
-
-        let enabled = ctrl & 1 != 0;
-        let x0 = u16::from(x0_lo) | (u16::from((ctrl >> 4) & 1) << 8);
-        let x1 = u16::from(x1_lo) | (u16::from((ctrl >> 5) & 1) << 8);
-
-        Ok(Roi {
-            enabled,
-            x0,
-            y0,
-            x1,
-            y1,
-        })
-    }
-
-    /// Writes 0xFF to SW_RESET in bank 0x06 and waits 1 ms. All registers are cleared.
-    ///
-    /// # Errors
-    /// Returns an interface error if the reset write fails.
-    pub async fn software_reset(&mut self) -> Result<(), Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x06).await?;
-        self.write(regs::bank6::SW_RESET, &[0xFF]).await?;
-        self.timer.delay_ms(1).await;
-        self.bank = 0; // The reset leaves the device in bank 0x00.
-        Ok(())
-    }
 }
 
 impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
@@ -501,7 +359,11 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
         Ok(())
     }
 
-    /// Writes exposure time and LED mode to SENSOR_EXPO (0x67). The sensor must be idle.
+    /// Writes the exposure time to SENSOR_EXPO (0x67), with LED_Always_ON set. The sensor must be
+    /// idle.
+    ///
+    /// Without LED_Always_ON the sensor subtracts frames from each other. Lights that are always on
+    /// cancel out, and only show while the sensor moves.
     ///
     /// # Panics
     ///
@@ -513,12 +375,11 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     /// access fails.
     pub async fn set_sensor_exposure_us(
         &mut self,
-        led_always_on: bool,
         exposure_us: u16,
     ) -> Result<(), Error<I::Error, Infallible, M::Error>> {
         assert!(exposure_us % 100 == 0);
         assert!(exposure_us <= 12700);
-        let value = (exposure_us / 100) as u8 | ((led_always_on as u8) << 7);
+        let value = (exposure_us / 100) as u8 | (1 << 7);
         self.mode.is_idle().map_err(Error::ModeError)?;
         self._set_bank(0x00).await?;
         self.write(regs::SENSOR_EXPO, &[value]).await?;
@@ -611,53 +472,9 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
             .await?;
         Ok(())
     }
-
-    /// Writes the ROI registers (0x72-0x76). Bit 8 of each X coordinate goes into ROI_CTRL. The
-    /// sensor must be idle.
-    ///
-    /// # Errors
-    ///
-    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
-    /// access fails.
-    pub async fn set_roi(&mut self, roi: Roi) -> Result<(), Error<I::Error, Infallible, M::Error>> {
-        self.mode.is_idle().map_err(Error::ModeError)?;
-        self._set_bank(0x00).await?;
-
-        let ctrl = (roi.enabled as u8)
-            | (((roi.x0 >> 8) as u8 & 1) << 4)
-            | (((roi.x1 >> 8) as u8 & 1) << 5);
-
-        self.write(regs::ROI_CTRL, &[ctrl]).await?;
-        self.write(regs::ROI_X0_LO, &[(roi.x0 & 0xFF) as u8])
-            .await?;
-        self.write(regs::ROI_Y0, &[roi.y0]).await?;
-        self.write(regs::ROI_X1_LO, &[(roi.x1 & 0xFF) as u8])
-            .await?;
-        self.write(regs::ROI_Y1, &[roi.y1]).await?;
-        Ok(())
-    }
 }
 
 impl<I: Interface, D: DelayNs, M: mode::IsImage> Pag7665Qn<I, D, M> {
-    /// Waits on INT_O until a frame is ready, then reads the 320×240 image into `image`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an interface, INT_O wait, or mode error.
-    pub async fn wait_for_image<O: digital::Wait>(
-        &mut self,
-        interrupt: &mut Pag7665QnInterrupt<O>,
-        image: &mut [u8; 320 * 240],
-    ) -> Result<(), Error<I::Error, O::Error, M::Error>> {
-        self.mode.is_image().map_err(Error::ModeError)?;
-        loop {
-            interrupt.wait().await.map_err(Error::IntOError)?;
-            if self.try_get_image(image).await? {
-                return Ok(());
-            }
-        }
-    }
-
     /// Reads a ready 320×240 frame without waiting for INT_O.
     ///
     /// The report-buffer lock handshake is bounded. Unlock and status cleanup are attempted
@@ -706,27 +523,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsImage> Pag7665Qn<I, D, M> {
 }
 
 impl<I: Interface, D: DelayNs, M: mode::IsObject> Pag7665Qn<I, D, M> {
-    /// Waits on INT_O until a frame of object data is ready, fills `obj` and returns the number
-    /// of objects detected.
-    ///
-    /// # Errors
-    ///
-    /// Returns an interface error, INT_O wait error, or mode error. Also returns
-    /// [`Error::Timeout`] if the object report handshake times out.
-    pub async fn wait_for_objects<O: digital::Wait>(
-        &mut self,
-        interrupt: &mut Pag7665QnInterrupt<O>,
-        obj: &mut [types::Object; 16],
-    ) -> Result<u8, Error<I::Error, O::Error, M::Error>> {
-        loop {
-            interrupt.wait().await.map_err(Error::IntOError)?;
-            let Some(n) = self.try_get_objects(obj).await? else {
-                continue;
-            };
-            return Ok(n);
-        }
-    }
-
     /// Reads a frame of object data if one is ready.
     ///
     /// Returns the number of objects detected, or `Ok(None)` if no object data was ready. Use
@@ -946,6 +742,7 @@ pub enum Error<I, O, M> {
 
 #[cfg(test)]
 mod tests {
+    use core::cell::Cell;
     use core::task::{Context, Poll, Waker};
 
     use super::*;
@@ -972,6 +769,7 @@ mod tests {
         second_report_poll: usize,
         status_polls: usize,
         object_reads: usize,
+        exposure: u8,
     }
 
     impl Interface for Sensor {
@@ -988,6 +786,7 @@ mod tests {
                 }
                 regs::REPORT_BUF_SEL => self.locked = data[0] != 0 && !self.refuse_lock,
                 regs::INTO_STATUS => self.frame_ready = data[0] & 2 != 0,
+                regs::SENSOR_EXPO => self.exposure = data[0],
                 _ => {}
             }
             Ok(())
@@ -1039,6 +838,7 @@ mod tests {
                 second_report_poll: 2,
                 status_polls: 0,
                 object_reads: 0,
+                exposure: 0,
             },
             timer: ReadyDelay { polls: 0 },
             mode: active,
@@ -1052,6 +852,80 @@ mod tests {
         match future.as_mut().poll(&mut context) {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("mock sensor unexpectedly suspended"),
+        }
+    }
+
+    /// A sensor that reports power-on ready at some time after its CPU was enabled.
+    struct StartingSensor<'a> {
+        now_ms: &'a Cell<u32>,
+        enabled_at_ms: Option<u32>,
+        start_ms: u32,
+    }
+
+    impl Interface for StartingSensor<'_> {
+        type Error = ();
+
+        async fn write(&mut self, address: u8, _: &[u8]) -> Result<(), ()> {
+            if address == regs::CPU_RESET_ENL {
+                self.enabled_at_ms = Some(self.now_ms.get());
+            }
+            Ok(())
+        }
+
+        async fn read(&mut self, address: u8, data: &mut [u8]) -> Result<(), ()> {
+            match address {
+                regs::PART_ID_LO => data.copy_from_slice(&[0x60, 0x76]),
+                regs::INTO_STATUS => {
+                    let ready = self
+                        .enabled_at_ms
+                        .is_some_and(|start| self.now_ms.get() - start >= self.start_ms);
+                    data[0] = u8::from(ready);
+                }
+                _ => data.fill(0),
+            }
+            Ok(())
+        }
+    }
+
+    struct Clock<'a>(&'a Cell<u32>);
+
+    impl DelayNs for Clock<'_> {
+        async fn delay_ns(&mut self, ns: u32) {
+            self.0.set(self.0.get() + ns / 1_000_000);
+        }
+    }
+
+    #[test]
+    fn a_sensor_that_starts_slowly_is_waited_for() {
+        // The time from the enabled CPU to the end of the wait, for each start time.
+        for (start_ms, waited_ms) in [(100, Some(250)), (300, Some(300)), (501, None)] {
+            let now_ms = Cell::new(0);
+            let mut bus = StartingSensor {
+                now_ms: &now_ms,
+                enabled_at_ms: None,
+                start_ms,
+            };
+            let result = ready(initialize(&mut bus, &mut Clock(&now_ms), Mode::Idle));
+            let waited = now_ms.get() - bus.enabled_at_ms.unwrap();
+            match waited_ms {
+                Some(expected) => {
+                    result.unwrap();
+                    assert_eq!(waited, expected);
+                }
+                None => {
+                    assert!(matches!(result, Err(InitError::FailedBootLoader)));
+                    assert_eq!(waited, 500);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_exposure_leaves_frame_subtraction_off() {
+        let mut driver = sensor(Mode::Idle);
+        for (time, register) in [(0, 0x80), (4_000, 0x80 | 40), (12_700, 0xff)] {
+            ready(driver.set_sensor_exposure_us(time)).unwrap();
+            assert_eq!(driver.bus.exposure, register, "{time} us");
         }
     }
 

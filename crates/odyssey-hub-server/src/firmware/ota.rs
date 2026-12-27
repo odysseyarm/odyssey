@@ -14,12 +14,11 @@
 //! - ATS Lite: `HubOtaTransport` in odyssey-desktop's
 //!   `firmware_update/update_task.rs`. Frames go through the hub's
 //!   `exchange_ota` RPC and out through `VmDevice::ota_exchange` over the device's
-//!   link: USB for a plugged-in unit, BLE through a mux dongle otherwise. Chunking is
-//!   [`LinkMtu::Packet`].
+//!   link: USB for a plugged-in unit, BLE through a mux dongle otherwise.
 //! - Marker control board: `MarkerOtaTransport` in `accessories/ota.rs`. Frames
 //!   go to the marker's OTA GATT characteristic, either on the host's own
 //!   Bluetooth adapter or relayed by an Odyssey dongle (`accessories/transport.rs`
-//!   picks which). Chunking is [`LinkMtu::Marker`].
+//!   picks which).
 //!
 //! The dongle's own firmware never takes this path; it is updated over USB DFU.
 //! The stage2 USB DFU path of an ATS Lite is recovery for a unit that no longer
@@ -46,39 +45,24 @@ const PACKET_DATA_CHUNK: usize = odyssey_protocol::v1::MAX_OTA_DATA;
 const MARKER_DATA_CHUNK: usize = 12;
 const DATA_HEADER: usize = odyssey_protocol::v1::MAX_OTA_FRAME - odyssey_protocol::v1::MAX_OTA_DATA;
 
-/// Data bytes per [`Request::Data`] frame on a tracker control link.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkMtu {
-    /// `OtaRequest` messages over the unit's link.
-    Packet,
-    /// One GATT write per frame, sized by [`OtaTransport::max_frame`].
-    Marker,
-}
-
-impl LinkMtu {
-    const fn data_chunk(self, max_frame: usize) -> usize {
-        match self {
-            Self::Packet => PACKET_DATA_CHUNK,
-            Self::Marker => {
-                // Rounded down to 4 bytes, which keeps the 12-byte chunk of a 20-byte frame.
-                let chunk = max_frame.saturating_sub(DATA_HEADER) & !3;
-                if chunk < MARKER_DATA_CHUNK {
-                    MARKER_DATA_CHUNK
-                } else if chunk > PACKET_DATA_CHUNK {
-                    PACKET_DATA_CHUNK
-                } else {
-                    chunk
-                }
-            }
-        }
+/// Data bytes per [`Request::Data`] frame on a link whose largest frame is `max_frame` bytes.
+const fn data_chunk(max_frame: usize) -> usize {
+    // Rounded down to 4 bytes, which keeps the 12-byte chunk of a 20-byte frame.
+    let chunk = max_frame.saturating_sub(DATA_HEADER) & !3;
+    if chunk < MARKER_DATA_CHUNK {
+        MARKER_DATA_CHUNK
+    } else if chunk > PACKET_DATA_CHUNK {
+        PACKET_DATA_CHUNK
+    } else {
+        chunk
     }
 }
 
 const _: () = {
-    assert!(LinkMtu::Marker.data_chunk(20) == MARKER_DATA_CHUNK);
-    assert!(LinkMtu::Marker.data_chunk(0) == MARKER_DATA_CHUNK);
-    assert!(LinkMtu::Marker.data_chunk(100) == 92);
-    assert!(LinkMtu::Marker.data_chunk(ota::MAX_FRAME) == PACKET_DATA_CHUNK);
+    assert!(data_chunk(20) == MARKER_DATA_CHUNK);
+    assert!(data_chunk(0) == MARKER_DATA_CHUNK);
+    assert!(data_chunk(100) == 92);
+    assert!(data_chunk(ota::MAX_FRAME) == PACKET_DATA_CHUNK);
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -186,7 +170,6 @@ pub struct VerifiedImage<'a> {
 /// `application` for a single image, `app_a`/`app_b` for dual-bank units.
 #[derive(Clone, Copy, Debug)]
 pub struct Images<'a> {
-    pub device_type: &'a str,
     pub application: Option<VerifiedImage<'a>>,
     pub app_a: Option<VerifiedImage<'a>>,
     pub app_b: Option<VerifiedImage<'a>>,
@@ -201,8 +184,8 @@ pub struct Images<'a> {
     /// [`OtaError::BootloaderFloor`] before any image is sent when it cannot run.
     /// ATS Lite reports it over the control channel (`Device::bootloader_version`); see
     /// `RADIO_OTA_MIN_BOOTLOADER` in odyssey-desktop's
-    /// `firmware_update/update_manager.rs` for why. Marker physical-provisioning
-    /// generations define their compatible floor in `accessories/ota.rs`.
+    /// `firmware_update/update_manager.rs` for why. Every marker board has the same one,
+    /// `MARKER_BOOTLOADER` in `firmware.rs`.
     pub known_bootloader_floor: &'a semver::Version,
     /// Stage2 bootloader image of the release. Its manifest `version` is what the unit
     /// must report after the bootloader round.
@@ -329,7 +312,6 @@ async fn transfer<T: OtaTransport>(
     transport: &mut T,
     image: Image,
     bytes: &[u8],
-    link: LinkMtu,
 ) -> Result<(), OtaError> {
     let size =
         u32::try_from(bytes.len()).map_err(|_conversion_error| OtaError::InvalidImage("image"))?;
@@ -349,7 +331,7 @@ async fn transfer<T: OtaTransport>(
         });
     }
 
-    let chunk_size = link.data_chunk(transport.max_frame());
+    let chunk_size = data_chunk(transport.max_frame());
     transport.send_data(image, bytes, chunk_size).await?;
 
     let status = exchange(transport, Request::Query).await?;
@@ -362,9 +344,8 @@ async fn transfer_safely<T: OtaTransport>(
     transport: &mut T,
     image: Image,
     bytes: &[u8],
-    link: LinkMtu,
 ) -> Result<(), OtaError> {
-    match transfer(transport, image, bytes, link).await {
+    match transfer(transport, image, bytes).await {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = exchange(transport, Request::Abort).await;
@@ -395,23 +376,21 @@ async fn transfer_safely<T: OtaTransport>(
 /// device before the error returns.
 pub async fn send<T: OtaTransport>(
     transport: &mut T,
-    link: LinkMtu,
     entry: &FirmwareEntry,
     images: Images<'_>,
 ) -> Result<(), OtaError> {
     let installed_bootloader = if entry.requires_bootloader > *images.known_bootloader_floor {
-        Some(update_bootloader(transport, link, entry, &images).await?)
+        Some(update_bootloader(transport, entry, &images).await?)
     } else {
         None
     };
-    update_application(transport, link, entry, &images, installed_bootloader).await
+    update_application(transport, entry, &images, installed_bootloader).await
 }
 
 /// First round: stages the release's bootloader alone and returns the version the unit
 /// reports once it has been swapped in.
 async fn update_bootloader<T: OtaTransport>(
     transport: &mut T,
-    link: LinkMtu,
     entry: &FirmwareEntry,
     images: &Images<'_>,
 ) -> Result<FirmwareVersion, OtaError> {
@@ -438,7 +417,6 @@ async fn update_bootloader<T: OtaTransport>(
     }
     stage_and_commit(
         transport,
-        link,
         &status,
         &[(Image::Bootloader, bootloader.bytes)],
         Expected {
@@ -454,7 +432,6 @@ async fn update_bootloader<T: OtaTransport>(
 /// Last round: stages the application and, when the release carries a newer one, the net core.
 async fn update_application<T: OtaTransport>(
     transport: &mut T,
-    link: LinkMtu,
     entry: &FirmwareEntry,
     images: &Images<'_>,
     installed_bootloader: Option<FirmwareVersion>,
@@ -521,7 +498,6 @@ async fn update_application<T: OtaTransport>(
     }
     stage_and_commit(
         transport,
-        link,
         &status,
         &transfers,
         Expected {
@@ -533,7 +509,13 @@ async fn update_application<T: OtaTransport>(
     .await
 }
 
-async fn confirm_application<T: OtaTransport>(
+/// Tells an application on trial that it works, so that it stays after the next reset.
+///
+/// # Errors
+///
+/// Returns the transport or status error, or `VersionMismatch` if another slot runs or nothing
+/// waits for a confirmation.
+pub(crate) async fn confirm_application<T: OtaTransport>(
     transport: &mut T,
     previous_slot: u8,
 ) -> Result<(), OtaError> {
@@ -564,7 +546,6 @@ async fn confirm_application<T: OtaTransport>(
 /// Stages `transfers` in order, commits once, and waits for the unit to report `expected`.
 async fn stage_and_commit<T: OtaTransport>(
     transport: &mut T,
-    link: LinkMtu,
     status: &Status,
     transfers: &[(Image, &[u8])],
     expected: Expected<'_>,
@@ -576,7 +557,7 @@ async fn stage_and_commit<T: OtaTransport>(
     for &(image, bytes) in transfers {
         let mut polls = 0;
         loop {
-            match transfer_safely(transport, image, bytes, link).await {
+            match transfer_safely(transport, image, bytes).await {
                 Err(OtaError::Device(Code::Starting))
                     if image != Image::Application && polls < STAGE1_CONFIRM_POLLS =>
                 {
@@ -652,7 +633,7 @@ mod tests {
     use sha2::Digest as _;
 
     use super::{
-        Expected, FirmwareVersion, Images, LinkMtu, OtaError, OtaTransport, VerifiedImage,
+        Expected, FirmwareVersion, Images, OtaError, OtaTransport, VerifiedImage,
         confirm_application, exchange, send, transfer,
     };
 
@@ -837,6 +818,34 @@ mod tests {
         assert!(device.trial);
     }
 
+    /// A marker board has one slot, so the new firmware runs where the old one did.
+    #[tokio::test]
+    async fn a_board_with_one_slot_is_confirmed_by_a_later_session() {
+        let mut device = Device::new(false);
+        device.slot = 0;
+        device.trial = true;
+        confirm_application(&mut device, 0)
+            .await
+            .expect("confirmed");
+        assert!(!device.trial);
+    }
+
+    /// A release with `app` for slot B, going to a unit that runs a bootloader new enough for it.
+    fn images<'a>((bytes, manifest): (&'a [u8], &'a FileEntry)) -> Images<'a> {
+        static BOOTLOADER: semver::Version = semver::Version::new(1, 0, 0);
+        Images {
+            application: None,
+            app_a: None,
+            app_b: Some(VerifiedImage { bytes, manifest }),
+            netcore: None,
+            app_version: version(),
+            running_netcore: netcore_of("0.0.3"),
+            known_bootloader_floor: &BOOTLOADER,
+            bootloader: None,
+            running_app: FirmwareVersion::default(),
+        }
+    }
+
     impl OtaTransport for Device {
         async fn exchange(&mut self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN], String> {
             if self.reset && self.sensor_failed {
@@ -959,7 +968,7 @@ mod tests {
         for version in [0, current - 1, current + 1] {
             let mut device = Device::new(false);
             device.protocol_version = version;
-            let result = update(&mut device, LinkMtu::Packet, (app, &app_file), None).await;
+            let result = update(&mut device, (app, &app_file), None).await;
             assert!(
                 matches!(result, Err(OtaError::Status(Code::InvalidFrame))),
                 "version {version}: {result:?}"
@@ -981,28 +990,18 @@ mod tests {
 
         send(
             &mut device,
-            LinkMtu::Marker,
             &entry(),
             Images {
-                device_type: "atslite1",
-                application: None,
                 app_a: Some(VerifiedImage {
                     bytes: app_a,
                     manifest: &app_a_file,
-                }),
-                app_b: Some(VerifiedImage {
-                    bytes: app_b,
-                    manifest: &app_b_file,
                 }),
                 netcore: Some(VerifiedImage {
                     bytes: netcore,
                     manifest: &netcore_file,
                 }),
-                app_version: version(),
-                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
+                ..images((app_b, &app_b_file))
             },
         )
         .await
@@ -1023,22 +1022,10 @@ mod tests {
 
         let result = send(
             &mut device,
-            LinkMtu::Packet,
             &entry(),
             Images {
-                device_type: "atslite1",
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app,
-                    manifest: &app_file,
-                }),
-                netcore: None,
-                app_version: version(),
-                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
+                ..images((app, &app_file))
             },
         )
         .await;
@@ -1074,7 +1061,7 @@ mod tests {
             Some(Image::Application)
         );
 
-        update(&mut device, LinkMtu::Packet, (app, &app_file), None)
+        update(&mut device, (app, &app_file), None)
             .await
             .expect("retry after interrupted transfer");
 
@@ -1089,12 +1076,12 @@ mod tests {
         let app_file = file(app, None);
         let mut device = Device::new(false);
         device.target_netcore = device.current_netcore;
-        transfer(&mut device, Image::Application, stale, LinkMtu::Packet)
+        transfer(&mut device, Image::Application, stale)
             .await
             .expect("stage stale image");
         assert_ne!(device.receiver.status(2, 0).staged, 0);
 
-        update(&mut device, LinkMtu::Packet, (app, &app_file), None)
+        update(&mut device, (app, &app_file), None)
             .await
             .expect("retry after staged session");
 
@@ -1104,36 +1091,10 @@ mod tests {
 
     async fn update(
         device: &mut Device,
-        link: LinkMtu,
         app: (&[u8], &FileEntry),
         netcore: Option<(&[u8], &FileEntry)>,
     ) -> Result<(), OtaError> {
-        let bootloader = match link {
-            LinkMtu::Packet => semver::Version::new(1, 0, 0),
-            LinkMtu::Marker => semver::Version::new(0, 0, 0),
-        };
-        let running_netcore = device.current_netcore;
-        send(
-            device,
-            link,
-            &entry(),
-            Images {
-                device_type: "atslite1",
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app.0,
-                    manifest: app.1,
-                }),
-                netcore: netcore.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
-                app_version: version(),
-                running_netcore,
-                known_bootloader_floor: &bootloader,
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
-            },
-        )
-        .await
+        update_with(device, &entry(), app, netcore).await
     }
 
     async fn update_with(
@@ -1145,22 +1106,11 @@ mod tests {
         let running_netcore = device.current_netcore;
         send(
             device,
-            LinkMtu::Packet,
             target,
             Images {
-                device_type: "atslite1",
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app.0,
-                    manifest: app.1,
-                }),
                 netcore: netcore.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
-                app_version: version(),
                 running_netcore,
-                known_bootloader_floor: &semver::Version::new(1, 0, 0),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
+                ..images(app)
             },
         )
         .await
@@ -1176,7 +1126,6 @@ mod tests {
 
         update(
             &mut device,
-            LinkMtu::Packet,
             (app, &app_file),
             Some((netcore, &netcore_file)),
         )
@@ -1211,22 +1160,10 @@ mod tests {
         target.requires_bootloader = semver::Version::new(0, 0, 6);
         send(
             &mut device,
-            LinkMtu::Packet,
             &target,
             Images {
-                device_type: "legacy-atslite1",
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app,
-                    manifest: &app_file,
-                }),
-                netcore: None,
-                app_version: version(),
-                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 6),
-                bootloader: None,
-                running_app: FirmwareVersion::default(),
+                ..images((app, &app_file))
             },
         )
         .await
@@ -1253,7 +1190,6 @@ mod tests {
 
             let result = update(
                 &mut device,
-                LinkMtu::Packet,
                 (app, &app_file),
                 Some((netcore, &netcore_file)),
             )
@@ -1285,7 +1221,6 @@ mod tests {
 
             update(
                 &mut device,
-                LinkMtu::Packet,
                 (app, &app_file),
                 Some((netcore, &netcore_file)),
             )
@@ -1333,7 +1268,7 @@ mod tests {
             device.target_netcore = device.current_netcore;
             device.refuse_commit = Some(refusal);
 
-            let result = update(&mut device, LinkMtu::Packet, (app, &app_file), None).await;
+            let result = update(&mut device, (app, &app_file), None).await;
 
             assert!(
                 matches!(&result, Err(OtaError::Device(code)) if *code == refusal),
@@ -1359,22 +1294,13 @@ mod tests {
         let running_netcore = device.current_netcore;
         send(
             device,
-            LinkMtu::Packet,
             &bootloader_release(),
             Images {
-                device_type: "atslite1",
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app.0,
-                    manifest: app.1,
-                }),
-                netcore: None,
-                app_version: version(),
                 running_netcore,
                 known_bootloader_floor: &semver::Version::new(0, 0, 5),
                 bootloader: bootloader.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
                 running_app: old_version(),
+                ..images(app)
             },
         )
         .await
@@ -1486,25 +1412,15 @@ mod tests {
         let running_netcore = device.current_netcore;
         send(
             device,
-            LinkMtu::Packet,
             &entry(),
             Images {
-                device_type: "atslite1",
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app.0,
-                    manifest: app.1,
-                }),
                 netcore: Some(VerifiedImage {
                     bytes: netcore.0,
                     manifest: netcore.1,
                 }),
-                app_version: version(),
                 running_netcore,
-                known_bootloader_floor: &semver::Version::new(1, 0, 0),
-                bootloader: None,
                 running_app: version(),
+                ..images(app)
             },
         )
         .await

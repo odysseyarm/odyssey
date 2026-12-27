@@ -6,7 +6,7 @@ use arrayvec::ArrayVec;
 use nalgebra::{Point2, UnitVector3, Vector3};
 use odyssey_cv::foveated::identify_markers_from_screen_calibration;
 
-use super::ScreenCalibrationList;
+use super::Calibrations;
 
 /// Acquiring a screen takes a few frames, so a shorter wait is normal.
 const FIRST_REPORT: Duration = Duration::from_millis(500);
@@ -41,7 +41,7 @@ pub(super) fn reason(
     points: &ArrayVec<Point2<f32>, 16>,
     gravity: UnitVector3<f32>,
     accel: Vector3<f32>,
-    calibrations: &ScreenCalibrationList,
+    calibrations: &Calibrations,
 ) -> &'static str {
     let fits = |gravity| {
         calibrations.iter().any(|(_, calibration)| {

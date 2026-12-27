@@ -9,7 +9,8 @@ const LOCKS: usize = 3;
 /// Hits for each player that break a lock, and that beat the jailer once its head is free.
 const LOCK_HITS: u32 = 4;
 const HEAD_HITS: u32 = 16;
-/// Shots do not count in this time, because one of them opened the game.
+/// Shots do not count in this time, so that the players see the jailer before they wake it. The
+/// screen is still dark when they enter.
 const GRACE: f32 = 1.0;
 /// Seconds after which the jailer wakes by itself, so that a fight ends when someone walks away.
 const SLEEP: f32 = 20.0;
@@ -148,7 +149,6 @@ pub(crate) struct Fight {
     players: u32,
     /// The people who can shoot now.
     present: u32,
-    pub(crate) group: Group,
     /// Hits left.
     locks: [u32; LOCKS],
     head: u32,
@@ -164,7 +164,7 @@ pub(crate) struct Fight {
 }
 
 impl Fight {
-    pub(crate) const fn new(seed: u32, group: Group) -> Self {
+    pub(crate) const fn new(seed: u32) -> Self {
         Self {
             act: Act::Asleep,
             turn: 0,
@@ -172,7 +172,6 @@ impl Fight {
             clock: 0.0,
             players: 1,
             present: 1,
-            group,
             locks: [LOCK_HITS; LOCKS],
             head: HEAD_HITS,
             key: 0,
@@ -243,12 +242,13 @@ impl Fight {
         self.key = self.present + 1;
     }
 
-    fn wake(&mut self) -> Vec<Event> {
+    /// The keys of the group open as many locks.
+    fn wake(&mut self, keys: u32) -> Vec<Event> {
         self.begin(Act::Waking);
         let mut events = vec![Event::Woke];
-        for lock in 0..self.group.keys as usize {
-            self.locks[lock] = 0;
-            events.push(Event::LockBroke(lock));
+        for (index, hits) in self.locks.iter_mut().enumerate().take(keys as usize) {
+            *hits = 0;
+            events.push(Event::LockBroke(index));
         }
         events
     }
@@ -268,14 +268,18 @@ impl Fight {
 
     /// `players` is the number of people who can shoot now. The strength of the jailer follows it
     /// until the fight starts.
-    pub(crate) fn advance(&mut self, seconds: f32, players: usize) -> Vec<Event> {
+    pub(crate) fn advance(
+        &mut self,
+        group: &mut Group,
+        seconds: f32,
+        players: usize,
+    ) -> Vec<Event> {
         let mut events = Vec::new();
         if self.finished {
             return events;
         }
         self.clock += seconds;
         self.since += seconds;
-        self.group.heal(seconds);
         self.present = players.max(1) as u32;
         if self.act == Act::Asleep {
             self.players = self.present;
@@ -283,7 +287,7 @@ impl Fight {
             self.head = HEAD_HITS * self.players;
         }
         match self.act {
-            Act::Asleep if self.since >= SLEEP => events.extend(self.wake()),
+            Act::Asleep if self.since >= SLEEP => events.extend(self.wake(group.keys)),
             Act::Ready if self.since >= self.rest() => {
                 if self.away > NEAR {
                     self.begin(Act::Walking);
@@ -302,7 +306,7 @@ impl Fight {
             }
             Act::Slam | Act::Sweep if self.warning() == Some(0.0) => {
                 self.struck = true;
-                self.group.hurt();
+                group.hurt();
                 events.push(Event::Hurt);
             }
             _ => {}
@@ -313,7 +317,7 @@ impl Fight {
                 events.push(Event::Finished);
             }
         } else if self.since >= self.act.seconds() {
-            if self.group.hearts == 0 {
+            if group.hearts == 0 {
                 self.begin(Act::Roaring);
                 events.push(Event::Lost);
             } else {
@@ -324,22 +328,27 @@ impl Fight {
     }
 
     /// `part` is what the shot met, if it met the jailer. It was fired `ago` seconds before now.
-    pub(crate) fn shoot(&mut self, by: Shooter, part: Option<Part>, ago: f32) -> Vec<Event> {
+    pub(crate) fn shoot(
+        &mut self,
+        group: &mut Group,
+        by: Shooter,
+        part: Option<Part>,
+        ago: f32,
+    ) -> Vec<Event> {
         let mut events = Vec::new();
-        if self.clock < GRACE || self.over() || self.group.fallen() {
+        if self.clock < GRACE || self.over() || group.fallen() {
             return events;
         }
         if self.act == Act::Asleep {
-            events.extend(self.wake());
+            events.extend(self.wake(group.keys));
         }
-        let power = self.group.power;
         let points = match part {
             None => {
                 events.push(Event::Missed);
                 0
             }
             Some(Part::Lock(index)) if self.locks[index] > 0 => {
-                self.locks[index] = self.locks[index].saturating_sub(power);
+                self.locks[index] = self.locks[index].saturating_sub(group.power);
                 if self.locks[index] > 0 {
                     50
                 } else {
@@ -352,7 +361,7 @@ impl Fight {
                 }
             }
             Some(Part::Head) if self.locks_left() == 0 => {
-                self.head = self.head.saturating_sub(power);
+                self.head = self.head.saturating_sub(group.power);
                 if self.head > 0 {
                     50
                 } else {
@@ -368,7 +377,7 @@ impl Fight {
                 } else {
                     events.push(Event::Blocked { by });
                     if self.struck {
-                        self.group.spare();
+                        group.spare();
                     }
                     self.begin(Act::Staggering);
                     100
@@ -387,7 +396,7 @@ impl Fight {
                 0
             }
         };
-        self.group.count(by, points);
+        group.count(by, points);
         if let Some(part) = part.filter(|_| points > 0) {
             events.insert(0, Event::Hit { by, part, points });
         }
@@ -412,16 +421,18 @@ mod tests {
 
     /// Plays a fight with one shot every `pace` seconds at what `aim` chooses.
     fn play(pace: f32, aim: impl Fn(&Fight) -> Option<Part>) -> (Fight, String) {
-        let mut fight = Fight::new(7, Group::default());
+        let (mut fight, mut group) = (Fight::new(7), Group::default());
         let mut log = String::new();
         let mut next = 2.0;
         while !fight.finished {
             assert!(fight.clock < 300.0, "the fight never ends");
             let act = fight.turn;
-            let mut events = fight.advance(FRAME, 1);
+            // `Run` does this for the group.
+            group.heal(FRAME);
+            let mut events = fight.advance(&mut group, FRAME, 1);
             if fight.clock >= next {
                 next += pace;
-                events.extend(fight.shoot(ONE, aim(&fight), 0.0));
+                events.extend(fight.shoot(&mut group, ONE, aim(&fight), 0.0));
             }
             for event in events {
                 if !matches!(event, Event::Hit { .. } | Event::Clang(_) | Event::Missed) {
@@ -432,11 +443,11 @@ mod tests {
                 let _ = writeln!(log, "{:5.1} {:?}", fight.clock, fight.act);
             }
         }
-        let score = *Score::of(&mut fight.group.scores, ONE);
+        let score = *Score::of(&mut group.scores, ONE);
         let _ = writeln!(
             log,
             "{} hearts, {} points, {} shots",
-            fight.group.hearts, score.points, score.shots
+            group.hearts, score.points, score.shots
         );
         (fight, log)
     }
@@ -507,51 +518,52 @@ mod tests {
 
     #[test]
     fn a_key_opens_a_lock_and_a_scroll_makes_shots_stronger() {
-        let group = Group {
+        let mut group = Group {
             keys: 1,
             power: 2,
             ..Group::default()
         };
-        let mut fight = Fight::new(1, group);
-        fight.advance(GRACE, 1);
+        let mut fight = Fight::new(1);
+        fight.advance(&mut group, GRACE, 1);
         let woke = [Event::Woke, Event::LockBroke(0), Event::Missed];
-        assert_eq!(fight.shoot(ONE, None, 0.0), woke);
-        fight.shoot(ONE, Some(Part::Lock(1)), 0.0);
+        assert_eq!(fight.shoot(&mut group, ONE, None, 0.0), woke);
+        fight.shoot(&mut group, ONE, Some(Part::Lock(1)), 0.0);
         assert_eq!(fight.locks, [0, LOCK_HITS - 2, LOCK_HITS]);
     }
 
-    fn awake(players: usize) -> Fight {
-        let mut fight = Fight::new(1, Group::default());
-        fight.advance(GRACE, players);
-        assert_eq!(fight.shoot(ONE, None, 0.0), [Event::Woke, Event::Missed]);
-        fight
+    fn awake(players: usize) -> (Fight, Group) {
+        let (mut fight, mut group) = (Fight::new(1), Group::default());
+        fight.advance(&mut group, GRACE, players);
+        let woke = [Event::Woke, Event::Missed];
+        assert_eq!(fight.shoot(&mut group, ONE, None, 0.0), woke);
+        (fight, group)
     }
 
     #[test]
-    fn the_shot_that_opened_the_game_does_not_wake_the_jailer() {
-        let mut fight = Fight::new(1, Group::default());
-        fight.advance(GRACE * 0.9, 1);
-        assert_eq!(fight.shoot(ONE, Some(Part::Body), 0.0), []);
-        assert_eq!((fight.act, fight.group.scores.len()), (Act::Asleep, 0));
+    fn a_shot_at_the_start_does_not_wake_the_jailer() {
+        let (mut fight, mut group) = (Fight::new(1), Group::default());
+        fight.advance(&mut group, GRACE * 0.9, 1);
+        assert_eq!(fight.shoot(&mut group, ONE, Some(Part::Body), 0.0), []);
+        assert_eq!((fight.act, group.scores.len()), (Act::Asleep, 0));
     }
 
     #[test]
     fn the_head_is_safe_until_every_lock_is_broken() {
-        let mut fight = awake(1);
+        let (mut fight, mut group) = awake(1);
         for lock in 0..LOCKS {
             assert_eq!(
-                fight.shoot(ONE, Some(Part::Head), 0.0),
+                fight.shoot(&mut group, ONE, Some(Part::Head), 0.0),
                 [Event::Clang(Part::Head)]
             );
             let mut events = Vec::new();
             for _ in 0..LOCK_HITS {
-                events = fight.shoot(ONE, Some(Part::Lock(lock)), 0.0);
+                events = fight.shoot(&mut group, ONE, Some(Part::Lock(lock)), 0.0);
             }
             assert!(events.contains(&Event::LockBroke(lock)), "{events:?}");
             assert_eq!(events.contains(&Event::CageOpened), lock == LOCKS - 1);
             assert_eq!(fight.act, Act::Staggering);
         }
-        let hit = fight.shoot(ONE, Some(Part::Head), 0.0);
+        let hit = fight.shoot(&mut group, ONE, Some(Part::Head), 0.0);
         assert!(
             matches!(hit[..], [Event::Hit { points: 50, .. }]),
             "{hit:?}"
@@ -560,63 +572,63 @@ mod tests {
 
     #[test]
     fn a_group_needs_more_hits_and_one_missing_keeps_the_streak_of_another() {
-        let mut fight = awake(2);
+        let (mut fight, mut group) = awake(2);
         for _ in 0..LOCK_HITS * 2 - 1 {
-            fight.shoot(ONE, Some(Part::Lock(0)), 0.0);
+            fight.shoot(&mut group, ONE, Some(Part::Lock(0)), 0.0);
         }
-        fight.shoot(TWO, None, 0.0);
-        let score = Score::of(&mut fight.group.scores, ONE);
+        fight.shoot(&mut group, TWO, None, 0.0);
+        let score = Score::of(&mut group.scores, ONE);
         assert_eq!(score.streak, LOCK_HITS * 2 - 1);
         assert_eq!(fight.act, Act::Waking);
-        let broken = fight.shoot(TWO, Some(Part::Lock(0)), 0.0);
+        let broken = fight.shoot(&mut group, TWO, Some(Part::Lock(0)), 0.0);
         assert!(broken.contains(&Event::LockBroke(0)), "{broken:?}");
     }
 
     #[test]
     fn an_attack_is_stopped_only_before_it_arrives() {
         for late in [false, true] {
-            let mut fight = awake(1);
+            let (mut fight, mut group) = awake(1);
             fight.begin(Act::Slam);
             let strike = Act::Slam.strike().unwrap();
-            let events = fight.advance(strike + if late { 0.01 } else { -0.01 }, 1);
+            let events = fight.advance(&mut group, strike + if late { 0.01 } else { -0.01 }, 1);
             assert_eq!(events, if late { vec![Event::Hurt] } else { vec![] });
-            fight.shoot(ONE, Some(Part::Key), 0.0);
-            let second = fight.shoot(ONE, Some(Part::Key), 0.0);
+            fight.shoot(&mut group, ONE, Some(Part::Key), 0.0);
+            let second = fight.shoot(&mut group, ONE, Some(Part::Key), 0.0);
             assert_eq!(second.contains(&Event::Blocked { by: ONE }), !late);
             let whole = Group::default().hearts;
-            assert_eq!(fight.group.hearts, whole - u32::from(late));
+            assert_eq!(group.hearts, whole - u32::from(late));
         }
     }
 
     #[test]
     fn a_shot_that_is_reported_late_still_stops_the_attack() {
         for (ago, stops) in [(0.2, true), (0.05, false)] {
-            let mut fight = awake(1);
-            fight.group.hearts = 1;
+            let (mut fight, mut group) = awake(1);
+            group.hearts = 1;
             fight.begin(Act::Slam);
-            fight.advance(Act::Slam.strike().unwrap() - 0.01, 1);
-            fight.shoot(ONE, Some(Part::Key), 0.0);
-            assert_eq!(fight.advance(0.1, 1), [Event::Hurt]);
-            let events = fight.shoot(ONE, Some(Part::Key), ago);
+            fight.advance(&mut group, Act::Slam.strike().unwrap() - 0.01, 1);
+            fight.shoot(&mut group, ONE, Some(Part::Key), 0.0);
+            assert_eq!(fight.advance(&mut group, 0.1, 1), [Event::Hurt]);
+            let events = fight.shoot(&mut group, ONE, Some(Part::Key), ago);
             assert_eq!(events.contains(&Event::Blocked { by: ONE }), stops);
-            assert_eq!(fight.group.hearts, u32::from(stops));
+            assert_eq!(group.hearts, u32::from(stops));
         }
     }
 
     #[test]
     fn a_sleeping_jailer_is_whole_and_the_key_follows_who_is_left() {
-        let mut fight = Fight::new(1, Group::default());
-        fight.advance(GRACE, 4);
+        let (mut fight, mut group) = (Fight::new(1), Group::default());
+        fight.advance(&mut group, GRACE, 4);
         assert!(
             (fight.strength() - 1.0).abs() < 1e-6,
             "{}",
             fight.strength()
         );
-        fight.shoot(ONE, None, 0.0);
-        fight.advance(FRAME, 1);
+        fight.shoot(&mut group, ONE, None, 0.0);
+        fight.advance(&mut group, FRAME, 1);
         fight.begin(Act::Slam);
-        fight.shoot(ONE, Some(Part::Key), 0.0);
-        let second = fight.shoot(ONE, Some(Part::Key), 0.0);
+        fight.shoot(&mut group, ONE, Some(Part::Key), 0.0);
+        let second = fight.shoot(&mut group, ONE, Some(Part::Key), 0.0);
         assert!(second.contains(&Event::Blocked { by: ONE }), "{second:?}");
     }
 

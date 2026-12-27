@@ -30,10 +30,10 @@ use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
-use firmware_image::Component;
+use firmware_image::{Component, valid_vectors};
 use odyssey_protocol::marker_control::{
-    DEMAND_UUID, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, SERVICE_UUID, WriteError, max_ota_frame,
-    parse_demand,
+    DEMAND_UUID, Enrollment, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, OutputState, SERVICE_UUID,
+    WriteError, max_ota_frame, parse_demand,
 };
 use odyssey_protocol::ota::{Code, Image, Request, STATUS_LEN, Status};
 use odyssey_protocol::v1::frame::Writer;
@@ -50,9 +50,9 @@ use trouble_host::prelude::{
     appearance, gatt_server, gatt_service,
 };
 
-use crate::security::{BondStore, Enrollment, OwnerAddressKind, OwnerBond};
-use crate::{OutputState, valid_vectors};
+use crate::security::{BondSecurity, BondStore, OwnerAddressKind, OwnerBond};
 
+// The flash and RAM layout from `firmware/memory/memory-marker-control-board.kdl`.
 include!(concat!(env!("OUT_DIR"), "/layout.rs"));
 
 /// Why [`run`] stopped. Every case is fatal, and the board resets.
@@ -70,8 +70,6 @@ pub static ADVERTISED: AtomicBool = AtomicBool::new(false);
 pub static OTA_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The running application is a trial that a host has yet to confirm.
 pub static OTA_TRIAL: AtomicBool = AtomicBool::new(false);
-/// A verified image is being marked for the bootloader.
-pub static OTA_COMMITTING: AtomicBool = AtomicBool::new(false);
 /// Asks the board to mark the staged image. The board answers on [`OTA_COMMIT_RESULT`].
 pub static OTA_COMMIT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 pub static OTA_COMMIT_RESULT: Signal<CriticalSectionRawMutex, bool> = Signal::new();
@@ -127,10 +125,10 @@ fn stored_bond(bond: &BondInformation) -> Option<OwnerBond> {
         }),
         ltk: bond.ltk.to_le_bytes(),
         irk: bond.identity.irk.map(|irk| irk.to_le_bytes()),
-        security_level: match bond.security_level {
+        security: match bond.security_level {
             SecurityLevel::NoEncryption => return None,
-            SecurityLevel::Encrypted => 1,
-            SecurityLevel::EncryptedAuthenticated => 2,
+            SecurityLevel::Encrypted => BondSecurity::Encrypted,
+            SecurityLevel::EncryptedAuthenticated => BondSecurity::Authenticated,
         },
     })
 }
@@ -151,9 +149,9 @@ fn bond_information(bond: OwnerBond, kind: OwnerAddressKind) -> BondInformation 
     BondInformation::new(
         identity,
         LongTermKey::from_le_bytes(bond.ltk),
-        match bond.security_level {
-            2 => SecurityLevel::EncryptedAuthenticated,
-            _ => SecurityLevel::Encrypted,
+        match bond.security {
+            BondSecurity::Encrypted => SecurityLevel::Encrypted,
+            BondSecurity::Authenticated => SecurityLevel::EncryptedAuthenticated,
         },
         true,
     )
@@ -198,12 +196,9 @@ struct MarkerService {
     hello: heapless::Vec<u8, { MAX_MESSAGE + 2 }>,
 }
 
-/// Start of the DFU partition, from `firmware/memory/memory-marker-control-board.kdl`.
-const DFU_START: u32 = 0x48000;
-/// DFU partition size: the application area plus the one page embassy-boot uses as scratch.
-const DFU_LEN: u32 = 224 * 1024;
-/// Largest application image, the size of the `app_flash` region in the memory map.
-const APP_CAPACITY: u32 = 220 * 1024;
+/// Largest application image. The DFU partition is one page larger, which embassy-boot uses as
+/// scratch.
+const APP_CAPACITY: u32 = ACTIVE_END - ACTIVE_START;
 /// nRF52 flash erase granule.
 const ERASE_PAGE: u32 = 4096;
 /// The board is reached over BLE only and has no USB product id.
@@ -318,7 +313,6 @@ impl<O: NorFlash> Slots for MarkerSlots<'_, O> {
         if staged.app.is_none() || staged.netcore.is_some() || staged.bootloader.is_some() {
             return Err(Code::Unsupported);
         }
-        OTA_COMMITTING.store(true, Ordering::Release);
         OTA_COMMIT_REQUEST.signal(());
         if OTA_COMMIT_RESULT.wait().await {
             Ok(())
@@ -340,7 +334,7 @@ pub fn state<R>(f: impl FnOnce(&mut OutputState) -> R) -> R {
 /// Opens the enrollment window, during which a new owner may pair, and drops any demand.
 pub fn open_enrollment() {
     ENROLLMENT.lock(|window| window.borrow_mut().open(Instant::now().as_millis()));
-    state(OutputState::disconnect);
+    state(OutputState::clear_demand);
     CHANGED.signal(());
     ENROLLMENT_CHANGED.signal(());
 }
@@ -455,7 +449,7 @@ async fn serve<C: Controller, F: NorFlash, O: NorFlash>(
             let _ = session(server, &conn, &mut bonds, current_bond, ota_flash, serial).await;
         }
         OTA_ACTIVE.store(false, Ordering::Release);
-        state(OutputState::disconnect);
+        state(OutputState::clear_demand);
         CHANGED.signal(());
         if conn.raw().is_connected() {
             // The controller needs the only connection slot free before advertising again.
@@ -544,6 +538,28 @@ async fn advertise<'values, 'server, C: Controller>(
     }
 }
 
+/// A write to the Demand or the Mode characteristic.
+enum Command {
+    Demand(bool),
+    Mode(Mode),
+}
+
+/// Why the peer may not use the board, if so. Only the owner may, over an encrypted link.
+fn refusal(
+    conn: &GattConnection<'_, '_, DefaultPacketPool>,
+    owner: Option<OwnerBond>,
+    current: Option<&OwnerBond>,
+) -> Result<Option<AttErrorCode>, Error> {
+    let encrypted = conn.raw().security_level()?.encrypted();
+    Ok(if !encrypted {
+        Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
+    } else if !owner.is_some_and(|owner| owner.permits(encrypted, current)) {
+        Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
+    } else {
+        None
+    })
+}
+
 async fn session<F: NorFlash, O: NorFlash>(
     server: &Server<'_>,
     conn: &GattConnection<'_, '_, DefaultPacketPool>,
@@ -579,10 +595,8 @@ async fn session<F: NorFlash, O: NorFlash>(
             }
         };
         match event {
-            GattConnectionEvent::Disconnected { .. } => {
-                receiver.abort();
-                OTA_ACTIVE.store(false, Ordering::Release);
-                CHANGED.signal(());
+            // `serve` turns the outputs off and forgets the update.
+            GattConnectionEvent::Disconnected { .. } | GattConnectionEvent::PairingFailed(_) => {
                 return Ok(());
             }
             GattConnectionEvent::Encrypted {
@@ -619,7 +633,6 @@ async fn session<F: NorFlash, O: NorFlash>(
                     _ => return Ok(()),
                 }
             }
-            GattConnectionEvent::PairingFailed(_) => return Ok(()),
             GattConnectionEvent::Gatt { event } => {
                 let mut update = None;
                 let mut ota_action = Action::Continue;
@@ -631,18 +644,7 @@ async fn session<F: NorFlash, O: NorFlash>(
                         if !ota_negotiated {
                             Some(AttErrorCode::VALUE_NOT_ALLOWED)
                         } else {
-                            let encrypted = conn.raw().security_level()?.encrypted();
-                            let current = current_bond();
-                            if !encrypted {
-                                Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
-                            } else if !bonds
-                                .owner()
-                                .is_some_and(|owner| owner.permits(encrypted, current.as_ref()))
-                            {
-                                Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
-                            } else {
-                                None
-                            }
+                            refusal(conn, bonds.owner(), current_bond().as_ref())?
                         }
                     }
                     GattEvent::Write(write) if write.handle() == server.markers.hello.handle => {
@@ -668,8 +670,7 @@ async fn session<F: NorFlash, O: NorFlash>(
                         }
                     }
                     GattEvent::Write(write) => {
-                        let encrypted = conn.raw().security_level()?.encrypted();
-                        let current = current_bond();
+                        let refused = refusal(conn, bonds.owner(), current_bond().as_ref())?;
                         let is_ota = write.handle() == server.markers.ota.handle;
                         let is_ota_cccd = server.markers.ota.cccd_handle == Some(write.handle());
                         let is_command = matches!(
@@ -686,13 +687,8 @@ async fn session<F: NorFlash, O: NorFlash>(
                             negotiated
                         }) {
                             Some(AttErrorCode::VALUE_NOT_ALLOWED)
-                        } else if !encrypted {
-                            Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
-                        } else if !bonds
-                            .owner()
-                            .is_some_and(|owner| owner.permits(encrypted, current.as_ref()))
-                        {
-                            Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
+                        } else if refused.is_some() {
+                            refused
                         } else if is_command != is_data
                             || (!is_command
                                 && !matches!(
@@ -717,11 +713,11 @@ async fn session<F: NorFlash, O: NorFlash>(
                             let parsed = if write.handle() == server.markers.demand.handle {
                                 write
                                     .with_data(|_, data| parse_demand(data))
-                                    .map(|active| (false, u8::from(active)))
+                                    .map(Command::Demand)
                             } else {
                                 write
                                     .with_data(|_, data| Mode::parse(data))
-                                    .map(|mode| (true, mode as u8))
+                                    .map(Command::Mode)
                             };
                             match parsed {
                                 Ok(command) => {
@@ -790,15 +786,12 @@ async fn session<F: NorFlash, O: NorFlash>(
                     }
                     (None, event) => event.accept()?,
                 };
-                if let Some((mode, value)) = update {
-                    state(|s| {
-                        if mode {
-                            s.write_mode(&[value])
-                                .expect("GATT mode command passed validation");
-                        } else {
-                            s.write_demand(&[value], Instant::now().as_millis())
-                                .expect("GATT demand command passed validation");
+                if let Some(command) = update {
+                    state(|s| match command {
+                        Command::Demand(active) => {
+                            s.set_demand(active, Instant::now().as_millis());
                         }
+                        Command::Mode(mode) => s.set_mode(mode),
                     });
                     CHANGED.signal(());
                 }
@@ -832,7 +825,7 @@ mod tests {
             address_kind: None,
             ltk: [3; 16],
             irk: Some([9; 16]),
-            security_level: 1,
+            security: BondSecurity::Encrypted,
         };
         let public = bond_information(owner, OwnerAddressKind::Public);
         let random = bond_information(owner, OwnerAddressKind::Random);

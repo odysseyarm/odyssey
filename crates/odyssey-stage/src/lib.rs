@@ -22,5 +22,8 @@ pub use compiled::{Compiled, LinkReport, Pose};
 pub use error::StageError;
 pub use live::{Cue, SimFeed, scenario};
 pub use stage::{
-    Binding, DISPLAY_PRESET_NAMES, Device, DeviceKind, SCHEMA, Stage, Tracker, display_preset,
+    Binding, DISPLAY_PRESETS, Device, DeviceKind, SCHEMA, Stage, Tracker, display_preset,
 };
+
+/// Values to start from, each made by the function next to its name.
+pub type Named<T, const N: usize> = [(&'static str, fn() -> T); N];

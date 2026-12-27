@@ -1,13 +1,14 @@
+use std::collections::VecDeque;
+
 use odyssey_hub_common::events::TrackingEvent;
 
-/// Ring buffer of the most recent tracking events of one device.
+/// The most recent tracking events of one device.
 ///
 /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 #[derive(Debug)]
 pub struct TrackingHistory {
-    buffer: Vec<Option<TrackingEvent>>,
-    head: usize,
-    full: bool,
+    /// The oldest first.
+    events: VecDeque<TrackingEvent>,
     capacity: usize,
 }
 
@@ -17,9 +18,7 @@ impl TrackingHistory {
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub fn new(capacity: usize) -> Self {
         Self {
-            buffer: vec![None; capacity],
-            head: 0,
-            full: false,
+            events: VecDeque::with_capacity(capacity),
             capacity,
         }
     }
@@ -33,48 +32,38 @@ impl TrackingHistory {
         if self.capacity == 0 {
             return;
         }
-        self.buffer[self.head] = Some(event);
-        self.head = (self.head + 1) % self.capacity;
-        if self.head == 0 {
-            self.full = true;
+        if self.events.len() == self.capacity {
+            self.events.pop_front();
         }
+        self.events.push_back(event);
     }
 
     /// Returns the most recent event, or `None` if the history is empty.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub fn latest(&self) -> Option<TrackingEvent> {
-        if self.head == 0 && !self.full {
-            return None;
-        }
-        let idx = (self.head + self.capacity - 1) % self.capacity;
-        self.buffer[idx]
+        self.events.back().copied()
     }
 
     /// Returns the stored event whose timestamp is nearest to `timestamp`, or `None` if the
     /// history is empty. Timestamps are compared modulo 2³², because the device clock wraps
     /// about every 71 minutes.
     ///
-    /// If two events are equally near, returns the older one.
+    /// If two events are equally near, returns the older one. Of events with the same timestamp, it
+    /// returns the last one, which a later camera frame has corrected.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub fn get_closest(&self, timestamp: u32) -> Option<TrackingEvent> {
-        let len = if self.full { self.capacity } else { self.head };
         let mut best: Option<TrackingEvent> = None;
         let mut best_diff = u32::MAX;
 
-        // Start at the oldest retained event, not physical slot zero after wrap.
-        let start = if self.full { self.head } else { 0 };
-        let events = self.buffer[start..]
-            .iter()
-            .chain(self.buffer[..start].iter())
-            .take(len)
-            .flatten();
-        for event in events {
+        for event in &self.events {
             // The device clock wraps, so the nearest event can be on the other side of zero.
             let ahead = event.timestamp.wrapping_sub(timestamp);
             let diff = ahead.min(ahead.wrapping_neg());
-            if best.is_none() || diff < best_diff {
+            let replaces =
+                best.is_none_or(|best| diff < best_diff || event.timestamp == best.timestamp);
+            if replaces {
                 best_diff = diff;
                 best = Some(*event);
             }
@@ -104,6 +93,18 @@ mod tests {
             distance: 0.0,
             screen_id: 0,
         }
+    }
+
+    #[test]
+    fn the_last_event_of_a_timestamp_counts() {
+        let mut history = TrackingHistory::new(4);
+        for (timestamp, screen_id) in [(10, 0), (20, 1), (20, 2), (30, 3)] {
+            history.push(TrackingEvent {
+                screen_id,
+                ..event_at(timestamp)
+            });
+        }
+        assert_eq!(history.get_closest(19).map(|e| e.screen_id), Some(2));
     }
 
     #[test]

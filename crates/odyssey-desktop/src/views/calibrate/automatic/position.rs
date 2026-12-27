@@ -82,8 +82,6 @@ impl Render for PositionStep {
         }
         let state = wizard.read(cx);
         let same_monitor = state.same_monitor;
-        let ready = state.position_ready();
-        let has_frame = state.preview.is_some();
         let exposure = state.color_exposure;
         let restarting = state.restarting;
         let camera = state.camera().map_or_default(|c| c.name);
@@ -96,15 +94,19 @@ impl Render for PositionStep {
             "Hold the camera in front of the screen so the whole dot pattern is in view."
         };
 
-        let primary = if same_monitor {
-            button("start", "Start", ButtonKind::Primary, p)
-                .disabled(!has_frame)
-                .on_click(act(&wizard, Wizard::start_countdown))
+        let (id, label) = if same_monitor {
+            ("start", "Start")
         } else {
-            button("next", "Next", ButtonKind::Primary, p)
-                .disabled(!ready)
-                .on_click(act(&wizard, Wizard::measure_screen))
+            ("next", "Next")
         };
+        let action = state.main_action();
+        let primary = button(id, label, ButtonKind::Primary, p)
+            .disabled(action.is_none())
+            .on_click(act(&wizard, move |wizard, cx| {
+                if let Some(action) = action {
+                    wizard.run(action, cx);
+                }
+            }));
         let footer = vec![
             button("back", "Back", ButtonKind::Secondary, p)
                 .on_click(act(&wizard, Wizard::back_to_setup))

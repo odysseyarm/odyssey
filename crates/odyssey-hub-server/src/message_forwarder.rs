@@ -1,5 +1,5 @@
 use odyssey_hub_common::device::{Device, DeviceGate, Transport};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{mpsc, watch};
 
 use crate::device_list::DeviceList;
 use crate::device_tasks::{self, DeviceTaskMessage, DongleInfo, DongleTaskMessage};
@@ -13,8 +13,8 @@ use crate::dongle_list::DongleList;
 pub(crate) struct MessageForwarder {
     pub device_list: DeviceList,
     pub dongle_list: DongleList,
-    pub device_list_changed: broadcast::Sender<()>,
-    pub dongle_list_changed: broadcast::Sender<()>,
+    pub device_list_changed: watch::Sender<()>,
+    pub dongle_list_changed: watch::Sender<()>,
 }
 
 impl MessageForwarder {
@@ -44,7 +44,7 @@ impl MessageForwarder {
         tracing::info!(
             "Added/updated device {uuid:02x?} in device list, sending list_change notification"
         );
-        let _ = self.device_list_changed.send(());
+        self.device_list_changed.send_replace(());
     }
 
     fn device_disconnected(&self, device: &Device) {
@@ -57,7 +57,7 @@ impl MessageForwarder {
             "Sending list_change notification for disconnect of {:02x?}",
             device.uuid
         );
-        let _ = self.device_list_changed.send(());
+        self.device_list_changed.send_replace(());
     }
 
     fn radio_warning_shadows_usb(&self, device: &Device) -> bool {
@@ -75,18 +75,18 @@ impl MessageForwarder {
         tracing::info!("Processing device update for {uuid:02x?}");
         self.device_list.update(device);
         tracing::info!("Sending list_change notification for update of {uuid:02x?}");
-        let _ = self.device_list_changed.send(());
+        self.device_list_changed.send_replace(());
     }
 
     fn device_renamed(&self, uuid: [u8; 6], name: &str) {
         self.device_list.rename(uuid, name);
-        let _ = self.device_list_changed.send(());
+        self.device_list_changed.send_replace(());
     }
 
     fn dongle_connected(&self, info: DongleInfo, commands: mpsc::Sender<DongleTaskMessage>) {
         tracing::info!("Processing dongle connect: {}", info.id);
         self.dongle_list.upsert(info, commands);
-        let _ = self.dongle_list_changed.send(());
+        self.dongle_list_changed.send_replace(());
     }
 
     fn dongle_updated(&self, info: DongleInfo) {
@@ -96,12 +96,12 @@ impl MessageForwarder {
             info.connected_devices.len()
         );
         self.dongle_list.update(info);
-        let _ = self.dongle_list_changed.send(());
+        self.dongle_list_changed.send_replace(());
     }
 
     fn dongle_disconnected(&self, id: &str) {
         tracing::info!("Processing dongle disconnect: {id}");
         self.dongle_list.remove(id);
-        let _ = self.dongle_list_changed.send(());
+        self.dongle_list_changed.send_replace(());
     }
 }

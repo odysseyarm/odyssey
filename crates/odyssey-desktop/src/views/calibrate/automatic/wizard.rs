@@ -33,24 +33,23 @@ mod stage;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, DisplayId, Entity, Task};
+use gpui::{Entity, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
-use odyssey_autocalib::session::{Correction, Step};
+use odyssey_autocalib::session::Step;
 use odyssey_hub_common::config::UiState;
 pub(crate) use stage::Stage;
-use tokio::sync::mpsc::UnboundedSender;
 
 use super::hand_measure::HandMeasure;
 use super::kind::{DisplayKind, Finding};
-use super::pattern_window::{HostWindow, PatternDisplay, PatternEvent};
+use super::pattern_window::PatternSlot;
 use super::reference::Reference;
-use super::screens::SCREEN_COUNT;
 use super::settings::SizeField;
-use super::worker::{Failure, Finished, MarkerFrame, PreviewFrame, SavedAttempt, Worker};
+use super::worker::{Failure, Finished, MarkerFrame, Outcome, PreviewFrame, SavedAttempt, Worker};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
+use crate::workspace::Workspace;
 
 /// How long the screen must read "ready" before Next lights up, so a hint that
 /// flickers at the edge of acceptable never enables a measurement.
@@ -82,28 +81,57 @@ pub(crate) struct SavedInfo {
     remembered_before: Option<u8>,
 }
 
+/// The result of a calibration, for the Review and Saved pages.
+pub(crate) struct Review {
+    pub finished: Rc<Finished>,
+    /// Show the camera's own measurement instead of the declared size.
+    pub use_measured: bool,
+    pub saved_to: Option<SavedInfo>,
+    /// The screen whose save was just undone.
+    pub undone: Option<u8>,
+    pub save_error: Option<String>,
+}
+
+impl Review {
+    fn new(finished: Finished) -> Self {
+        Self {
+            finished: Rc::new(finished),
+            use_measured: false,
+            saved_to: None,
+            undone: None,
+            save_error: None,
+        }
+    }
+
+    pub(crate) fn outcome(&self) -> &Outcome {
+        self.finished.outcome(self.use_measured)
+    }
+}
+
+/// The diagnostic bundle of the latest attempt.
+pub(crate) enum AttemptFile {
+    NotSaved,
+    Saving,
+    Done(Result<SavedAttempt, String>),
+}
+
 pub(crate) struct Wizard {
     pub demo: bool,
+    /// Knows the saved calibrations.
+    pub workspace: Entity<Workspace>,
     pub monitors: Entity<MonitorSelection>,
     pub stage: Stage,
     /// Stepper position. Stays put while a problem is shown.
     pub step: usize,
     worker: Rc<Worker>,
-    /// The wizard's own window, where the pattern may land on top of it.
-    host: AnyWindowHandle,
-    host_window: HostWindow,
     /// The selected monitor, mirrored from `monitors` so getters need no `cx`.
     selected: Option<MonitorInfo>,
     /// The screen linked to the selected monitor, which Setup starts on.
     remembered_screen: Option<u8>,
 
     pub screen_choice: Option<u8>,
-    pub saved: [bool; SCREEN_COUNT],
-    /// Which saved screens have high-power markers.
-    pub high_power: [bool; SCREEN_COUNT],
-    /// Automatic corrections the hub saved per screen id, newest first.
-    pub corrections: Vec<Vec<Correction>>,
-    ui_state: UiState,
+    /// What the settings file held when it was last read or saved. `None` until it is read.
+    ui_state: Option<UiState>,
     ui_state_writer: UiStateWriter,
     pub cameras: CameraList,
     pub camera_choice: Option<String>,
@@ -115,6 +143,9 @@ pub(crate) struct Wizard {
     /// The tech's explicit answer to "What are you calibrating?" Until then
     /// the remembered or default kind shows. Set it with [`Wizard::set_kind`].
     kind_choice: Option<DisplayKind>,
+    /// Whether the camera measures flat screens, if it was chosen here. Until then the remembered
+    /// setting shows.
+    camera_size_choice: Option<bool>,
     /// The tech's answer to "How are the markers powered?"; until then Setup
     /// keeps the screen's own or suggests one from the kind.
     power_choice: Option<odyssey_common::MarkerPower>,
@@ -126,13 +157,10 @@ pub(crate) struct Wizard {
     /// Whether the "Not right? Enter the size yourself" field is open.
     pub manual_size: bool,
     /// A size the tech measured by hand with the tape or card, and the
-    /// monitor it describes.
-    pub reference: Option<(DisplayId, Reference)>,
+    /// monitor it describes. [`Wizard::reference`] says whether it still does.
+    pub reference: Option<(MonitorInfo, Reference)>,
     /// The tape and card helper, which owns its own picture window.
     pub measure: Entity<HandMeasure>,
-    /// Show the camera's own measurement on the review instead of the declared
-    /// size.
-    pub use_measured: bool,
     /// Command-line values that could not be honored, shown in Setup.
     pub notes: Vec<String>,
     list_pending: bool,
@@ -148,26 +176,21 @@ pub(crate) struct Wizard {
     pub restarting: bool,
     /// Waits for the brightness slider to rest, then restarts the stream with it.
     exposure_restart: Option<Task<()>>,
+    /// Waits for the marker brightness slider to rest, then tells the camera.
+    ir_exposure_change: Option<Task<()>>,
     pub preview: Option<PreviewFrame>,
     pub markers: Option<MarkerFrame>,
     pub progress: Option<Step>,
 
-    pub finished: Option<Rc<Finished>>,
+    pub review: Option<Review>,
     pub failure: Option<Failure>,
-    pub saved_to: Option<SavedInfo>,
-    /// The screen whose save was just undone.
-    pub undone: Option<u8>,
+    /// The review is being saved, or its save undone. Leaving waits for it.
     pub saving: bool,
-    pub save_error: Option<String>,
-    /// The diagnostic bundle: whether one is being written, and how the last save went.
-    pub attempt_status: Option<Result<SavedAttempt, String>>,
-    pub attempt_saving: bool,
+    pub attempt_file: AttemptFile,
 
-    pattern: Option<PatternDisplay>,
-    pattern_loss: UnboundedSender<PatternEvent>,
+    pattern: PatternSlot<Self>,
     /// The pattern would cover the wizard, so the wizard hides while it shows.
     pub same_monitor: bool,
-    hidden: bool,
 
     /// The countdown flow. Dropping it cancels the flow.
     flow: Option<Task<()>>,
@@ -181,7 +204,8 @@ pub(crate) struct Wizard {
 }
 
 impl Wizard {
+    /// Whether the pattern covers the wizard's window right now.
     pub(crate) fn is_hidden(&self) -> bool {
-        self.hidden
+        self.same_monitor && self.pattern.window().is_some()
     }
 }

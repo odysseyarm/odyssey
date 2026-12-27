@@ -7,10 +7,10 @@
 use std::collections::BTreeMap;
 
 use odyssey_protocol::accessory::{
-    ACCESSORY_CAPACITY, Capabilities, Command, Completion, Error, Event, Profile, Reply, Request,
-    TOTAL_CAPACITY,
+    ACCESSORY_CAPACITY, BOND_CAPACITY, Capabilities, Command, Completion, Error, Event, Profile,
+    Reply, Request, TOTAL_CAPACITY,
 };
-use odyssey_protocol::marker_control::{ENROLLMENT_SECONDS, LEASE_MILLIS, Mode};
+use odyssey_protocol::marker_control::{Enrollment, OutputState};
 use odyssey_protocol::ota::{self, Code, Status};
 use odyssey_protocol::v1::{
     DongleToHost, Error as WireError, MAX_DEVICES, MAX_OTA_FRAME, MarkerOtaExchange, MarkerOtaReply,
@@ -39,11 +39,10 @@ pub(crate) struct Accessory {
     link: Option<HostSession>,
     /// The dongle a marker board is bonded with. A board keeps one bond.
     owner: Option<Uuid>,
-    /// End of a marker board's pairing window.
-    pairing_deadline: Option<u64>,
-    mode: Mode,
-    /// End of the demand lease that lights a board in [`Mode::Auto`].
-    demand_deadline: Option<u64>,
+    /// A marker board's pairing window.
+    enrollment: Enrollment,
+    /// What a marker board shows.
+    output: OutputState,
 }
 
 impl Accessory {
@@ -54,9 +53,8 @@ impl Accessory {
             in_range: true,
             link: None,
             owner: None,
-            pairing_deadline: None,
-            mode: Mode::Auto,
-            demand_deadline: None,
+            enrollment: Enrollment::new(),
+            output: OutputState::new(),
         }
     }
 
@@ -76,29 +74,14 @@ impl Accessory {
         }
     }
 
-    fn pairing_seconds(&self, now_ms: u64) -> u8 {
-        let left = self
-            .pairing_deadline
-            .map_or(0, |deadline| deadline.saturating_sub(now_ms));
-        u8::try_from(left.div_ceil(1000)).unwrap_or(u8::MAX)
-    }
-
-    fn lit(&self) -> bool {
-        match self.mode {
-            Mode::Auto => self.demand_deadline.is_some(),
-            Mode::Off => false,
-            Mode::On => true,
-        }
-    }
-
     pub(crate) fn write(&self, state: &mut AccessoryState, now_ms: u64) {
         state.uuid = self.uuid;
         state.kind = self.kind;
         state.in_range = self.in_range;
         state.dongle = self.link.map(|(dongle, _)| dongle);
         state.owner = self.owner;
-        state.pairing_seconds = self.pairing_seconds(now_ms);
-        state.lit = self.lit();
+        state.pairing_seconds = self.enrollment.remaining_seconds(now_ms);
+        state.lit = self.output.on();
     }
 
     /// Opens a marker board's pairing window, as holding its power button does.
@@ -108,8 +91,8 @@ impl Accessory {
                 "only a marker board has a pairing window",
             ));
         }
-        self.pairing_deadline =
-            Some(now_ms.saturating_add(u64::from(ENROLLMENT_SECONDS).saturating_mul(1000)));
+        self.enrollment.open(now_ms);
+        self.output.clear_demand();
         Ok(())
     }
 
@@ -134,7 +117,7 @@ impl Accessory {
 
     /// Closes the connection. The board goes dark until a host asks again.
     pub(crate) fn unlink(&mut self) -> Option<Uuid> {
-        self.demand_deadline = None;
+        self.output.clear_demand();
         self.link.take().map(|(dongle, _)| dongle)
     }
 
@@ -143,11 +126,7 @@ impl Accessory {
     }
 
     pub(crate) fn advance(&mut self, now_ms: u64) {
-        for deadline in [&mut self.pairing_deadline, &mut self.demand_deadline] {
-            if deadline.is_some_and(|deadline| deadline <= now_ms) {
-                *deadline = None;
-            }
-        }
+        self.output.expire(now_ms);
     }
 }
 
@@ -215,7 +194,7 @@ impl Dongle {
                 let window =
                     (accessory.kind == AccessoryKind::MarkerBoard).then(|| Event::PairingWindow {
                         address,
-                        seconds_remaining: accessory.pairing_seconds(now_ms),
+                        seconds_remaining: accessory.enrollment.remaining_seconds(now_ms),
                     });
                 std::iter::once(discovered).chain(window)
             })
@@ -297,9 +276,15 @@ impl Dongle {
                     return Err(Error::Capacity);
                 }
                 if accessory.kind == AccessoryKind::MarkerBoard {
-                    if enroll && accessory.pairing_deadline.take().is_some() {
+                    if enroll && accessory.enrollment.active(now_ms) {
+                        accessory.enrollment.close();
+                        // The board saves its new owner before the dongle saves the board.
                         accessory.owner = Some(self.uuid);
-                    } else if enroll || accessory.owner != Some(self.uuid) {
+                        self.pair_board(address)?;
+                    } else if enroll
+                        || accessory.owner != Some(self.uuid)
+                        || !self.boards.contains(&address)
+                    {
                         return Err(Error::Security);
                     }
                 }
@@ -316,17 +301,26 @@ impl Dongle {
                 events.extend(dropped(address));
             }
             Command::MarkerDemand { address, active } => {
-                let marker = self.linked_marker(accessories, address)?;
-                marker.demand_deadline = active.then(|| now_ms.saturating_add(LEASE_MILLIS));
+                self.linked_marker(accessories, address)?
+                    .output
+                    .set_demand(active, now_ms);
             }
             Command::MarkerMode { address, mode } => {
-                let marker = self.linked_marker(accessories, address)?;
-                marker.mode = mode;
-                // A board never revives a demand from before the mode changed.
-                marker.demand_deadline = None;
+                self.linked_marker(accessories, address)?
+                    .output
+                    .set_mode(mode);
             }
         }
         Ok(Reply::Done())
+    }
+
+    fn pair_board(&mut self, board: Uuid) -> Result<(), Error> {
+        self.boards.retain(|paired| *paired != board);
+        if self.boards.len() >= BOND_CAPACITY {
+            return Err(Error::BondStorage);
+        }
+        self.boards.push(board);
+        Ok(())
     }
 
     /// Answers a marker board update frame. The board reports its firmware but takes no image,

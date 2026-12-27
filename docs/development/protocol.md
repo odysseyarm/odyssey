@@ -12,9 +12,9 @@ use a shared OTA protocol that can run without a compatible control version.
 | Control traffic | A request and its successful reply carry the same endpoint key and request ID in a postcard-rpc header. An event carries the key of its topic. If a device can read the request ID of a request that it does not support, it answers with `Error::Unsupported`. |
 | Report traffic | Trackers stream measurements on a separate data channel. Each report has a one-byte tag and no RPC header. |
 | Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
-| Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries exactly one length-prefixed message. A compact IMU batch counts as one message. |
+| Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries one length-prefixed message, or several reports one after the other. A sender never splits a message over two transfers. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
-| Version | Protocol 0.8.1 uses the `v1` wire family. |
+| Version | Protocol 0.10.0 uses the `v1` wire family. |
 
 The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
 
@@ -22,6 +22,7 @@ The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the t
 
 ```text
 transfer:         length │ message
+with a frame:     length │ ImuBatch │ length │ markers
 
 control message:  format (1 byte) │ key (4 bytes) │ sequence (1 or 2 bytes) │ payload
 data message:     tag (1 byte) │ measurement
@@ -47,7 +48,9 @@ channels of each link.
 
 The first seven report tags are `MarkersReport`, `SparseMarkersReport`, `ImuReport`,
 `ImuBatch`, `ImpactReport`, `BatteryReport`, and `LegacyCombinedMarkersReport`,
-in that order.
+in that order. Trackers send motion as `ImuBatch`, which
+[Motion samples](report-streaming.md#motion-samples) describes. `ImuReport` stays
+for recordings from before that.
 
 An ATS Lite1 sends `SpotsReport` (tag 7) only when the host enables
 `Stream::Spots` (stream 4). The report carries the exposure, gain, and up to
@@ -62,7 +65,8 @@ draws markers and shows coordinates only for the hovered marker.
 On an ATS Lite1, `ReadRegister` on port `Wf`, bank `0xff`, returns the
 configured exposure at `0x67` and gain at `0x68`. The same addresses on
 port `Nf`, bank 0, return live values. Apply changes the configuration in
-memory. `FlashSettings` saves it across restarts.
+memory. `FlashSettings` saves it across restarts. The tracker sets bit 7 of
+`0x67` in every write, which keeps the camera's frame subtraction off.
 
 In ATS Vision Tool, the **Config** window offers experimental **Auto exposure**
 on supported ATS Lite1 firmware. It defaults to off. **Apply** enables it for
@@ -543,8 +547,12 @@ continue without that operation.
 
 The schema hash does not encode the capacity of a bounded sequence. Sending
 more entries than a released receiver can store is an incompatible change even
-if the key or report hash stays the same. This includes the eight-report wire
-limit of `ImuBatch`.
+if the key or report hash stays the same. This includes the twelve-sample wire
+limit of `ImuBatch`, and `MAX_DEVICES`, the number of trackers a dongle holds.
+
+The schema hash also does not encode the scale of a fixed-point value. The
+fields of `ImuSample` name their unit, and a field name is part of the schema.
+To change a step size, change the compatibility family.
 
 Put data that decides whether a device gets an update in `Hello`. The
 `ReadProp` key hashes the whole `Prop` enum, so a device from another

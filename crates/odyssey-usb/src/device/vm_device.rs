@@ -5,25 +5,26 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use backon::Retryable as _;
+use futures::{Stream, StreamExt as _, stream};
 use nusb::DeviceInfo;
+use odyssey_protocol::image::ImageStreamConfig;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{
-    Hello, HostHello, HostMsg, Request, Response, StreamAction, StreamUpdate, TransportMode,
-    UnitMsg, WireKey,
+    Hello, HostHello, HostMsg, ReportSupport, Request, Response, StreamAction, StreamUpdate,
+    TransportMode, UnitMsg, WireKey,
 };
 use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
-use tokio_stream::{Stream, StreamExt as _};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace, warn};
 
-use super::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
+use super::control_transfer::{QUICK_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
 use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
 use super::pairing::Pairing;
 use super::retry::{STREAM_CONTROL_ATTEMPT_TIMEOUT, STREAM_CONTROL_ATTEMPTS, resend_schedule};
-use super::session::{InterfaceGeneration, SchemaMismatch, Session, interface_generation, judge};
+use super::session::{SchemaMismatch, Session, Updates, judge, refuse_generation};
 use super::transport::{Incoming, LinkKind, TransferTx, Transport, messages};
 use super::usb_bulk_io::find_vendor_interface;
 use crate::{Error, Result};
@@ -35,15 +36,48 @@ mod streams;
 #[cfg(test)]
 mod test_peer;
 
-use streams::Report;
-pub use streams::{MarkerReport, StreamKind};
+pub use streams::{MarkerReport, MotionReport, Report, StreamKind};
 #[cfg(test)]
 mod tests;
 
-/// Upper bound on a single request/response round trip.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often `Hello` is sent over a radio before its silence counts as firmware without it.
 const RADIO_HELLO_ATTEMPTS: usize = 3;
+
+/// How long a unit may take to answer `request`.
+fn request_timeout(request: &Request) -> Duration {
+    match request {
+        Request::Hello(_)
+        | Request::ReadProp(_)
+        | Request::ReadConfig(_)
+        | Request::WriteConfig(_)
+        | Request::ListBonds
+        | Request::CancelPairing
+        | Request::GetTransportMode
+        | Request::SetTransportMode(_)
+        | Request::Reboot
+        | Request::PowerOff => QUICK_REQUEST_TIMEOUT,
+        Request::SupportedEndpoints
+        | Request::StreamUpdate(_)
+        | Request::ReadRegister(_)
+        | Request::WriteRegister(_)
+        | Request::MarkerHint(_)
+        | Request::Vendor(_)
+        | Request::ImageCommand(_)
+        | Request::GetAutoExposure
+        | Request::SetAutoExposure(_)
+        | Request::SetTrackingExposure(_)
+        // Over USB, the unit may take 2 s to get its radio ready before it answers.
+        | Request::StartPairing(_)
+        // The rest write flash.
+        | Request::FlashSettings
+        | Request::SetName(_)
+        | Request::AddBond(_)
+        | Request::RemoveBond(_)
+        | Request::ClearBonds
+        | Request::Ota(_)
+        | Request::NrfDfu(_) => REQUEST_TIMEOUT,
+    }
+}
 
 /// Whether a USB connection insists on the device being in USB data mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +94,9 @@ pub(super) struct Core {
     pub(super) requests: Arc<super::request_table::RequestTable<Response>>,
     pub(super) tx: TransferTx,
     pub(super) hello: OnceLock<Hello>,
-    report_support: OnceLock<[bool; 7]>,
     endpoints: OnceLock<Option<Vec<WireKey>>>,
-    relay_only: bool,
+    /// Whether the link carries nothing but updates, whatever the unit's version is.
+    updates_only: bool,
     streams: streams::Streams,
     /// Where the dispatcher sends image messages while a capture session runs.
     pub(super) images: Mutex<Option<mpsc::Sender<UnitMsg>>>,
@@ -79,77 +113,92 @@ impl Core {
         }
     }
 
-    /// Sends `body` and waits `timeout` for the response carrying its id.
-    pub(super) async fn request_within(
-        &self,
-        body: Request,
-        timeout: Duration,
-    ) -> Result<Response> {
+    /// Sends `body` and waits for its response, `timeout` for both together.
+    async fn request_within(&self, body: Request, timeout: Duration) -> Result<Response> {
         self.check_request(&body)?;
-        let (slot, answer) = self.requests.reserve(body.key())?;
-        self.sender()
-            .send(&HostMsg::Request { id: slot.id, body })
-            .await?;
-        tokio::time::timeout(timeout, answer)
+        self.requests
+            .exchange(body.key(), timeout, async |id| {
+                self.sender().send(&HostMsg::Request { id, body }).await
+            })
             .await
-            .map_err(|_elapsed| Error::Timeout(timeout))?
-            .map_err(|_closed| Error::Closed)?
-    }
-    pub(super) async fn request(&self, body: Request) -> Result<Response> {
-        self.request_within(body, REQUEST_TIMEOUT).await
     }
 
-    pub(super) async fn request_ok_within(&self, body: Request, timeout: Duration) -> Result<()> {
-        match self.request_within(body, timeout).await? {
-            Response::Ok => Ok(()),
-            other => Err(Error::unexpected(&other)),
-        }
+    pub(super) async fn request(&self, body: Request) -> Result<Response> {
+        let timeout = request_timeout(&body);
+        self.request_within(body, timeout).await
     }
 
     pub(super) async fn request_ok(&self, body: Request) -> Result<()> {
-        self.request_ok_within(body, REQUEST_TIMEOUT).await
+        match self.request(body).await? {
+            Response::Ok => Ok(()),
+            other => Err(Error::unexpected(&other)),
+        }
     }
 
     /// Sends a request whose answer nobody awaits.
     pub(super) async fn send_detached(&self, body: Request) -> Result<()> {
         self.check_request(&body)?;
         let id = self.requests.detached_id();
-        self.sender().send(&HostMsg::Request { id, body }).await
+        tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            self.sender().send(&HostMsg::Request { id, body }),
+        )
+        .await
+        .map_err(|_elapsed| Error::Timeout(REQUEST_TIMEOUT))?
     }
 
     fn check_request(&self, request: &Request) -> Result<()> {
         if self.hello.get().is_some_and(|hello| {
-            (self.relay_only || !hello.protocol_compatibility().is_eq())
-                && !matches!(request, Request::Ota(_) | Request::NrfDfu(_))
+            (self.updates_only || !hello.protocol_compatibility().is_eq())
+                && !request.allowed_for_update()
         }) {
             return Err(Error::UpdateRequired);
         }
         Ok(())
     }
 
+    /// Like [`Self::request_within`], but sends `body` up to `attempts` times until an answer
+    /// comes, or returns [`Error::NoResponse`].
+    ///
+    /// Only for requests that may arrive twice: the first message after a unit (re)boots is
+    /// sometimes lost.
+    async fn request_with_retry(
+        &self,
+        body: Request,
+        per_attempt: Duration,
+        attempts: usize,
+    ) -> Result<Response> {
+        (async || self.request_within(body.clone(), per_attempt).await)
+            .retry(resend_schedule(attempts))
+            .when(|error| matches!(error, Error::Timeout(_)))
+            .await
+            .map_err(|error| match error {
+                Error::Timeout(_) => Error::NoResponse {
+                    attempts,
+                    per_attempt,
+                },
+                other => other,
+            })
+    }
+
     /// Asks the unit to stop every stream, re-sending until it acknowledges.
     pub(super) async fn disable_all_streams(&self) -> Result<()> {
-        (async || {
-            tokio::time::timeout(
+        let request = Request::StreamUpdate(StreamUpdate {
+            stream: odyssey_protocol::v1::Stream::Markers,
+            action: StreamAction::DisableAll,
+        });
+        let answer = self
+            .request_with_retry(
+                request,
                 STREAM_CONTROL_ATTEMPT_TIMEOUT,
-                self.request_ok(Request::StreamUpdate(StreamUpdate {
-                    stream: odyssey_protocol::v1::Stream::Markers,
-                    action: StreamAction::DisableAll,
-                })),
+                STREAM_CONTROL_ATTEMPTS,
             )
-            .await
-        })
-        .retry(resend_schedule(STREAM_CONTROL_ATTEMPTS))
-        .await
-        .map_err(|_elapsed| Error::NoResponse {
-            attempts: STREAM_CONTROL_ATTEMPTS,
-            per_attempt: STREAM_CONTROL_ATTEMPT_TIMEOUT,
-        })?
+            .await?;
+        match answer {
+            Response::Ok => Ok(()),
+            other => Err(Error::unexpected(&other)),
+        }
     }
-}
-
-fn report_support(hello: &Hello) -> [bool; 7] {
-    std::array::from_fn(|tag| hello.supports_report(tag as u8))
 }
 
 /// A unit's client: requests, report streams and image sessions over one link.
@@ -167,7 +216,7 @@ pub struct VmDevice {
 
 impl VmDevice {
     /// Starts the client tasks on `transport`. The peer has not said hello yet.
-    fn start(transport: Transport, relay_only: bool) -> Self {
+    fn start(transport: Transport) -> Self {
         let Transport {
             writer,
             incoming,
@@ -179,9 +228,8 @@ impl VmDevice {
             requests: Arc::new(super::request_table::RequestTable::new()),
             tx: TransferTx { writer, limit },
             hello: OnceLock::new(),
-            report_support: OnceLock::new(),
             endpoints: OnceLock::new(),
-            relay_only,
+            updates_only: kind.updates() == Updates::OverLinkOnly,
             streams: streams::Streams::default(),
             images: Mutex::new(None),
             pairing: Pairing::default(),
@@ -221,16 +269,18 @@ impl VmDevice {
     }
 
     /// Says hello on a fresh link and judges the answer.
-    async fn open(transport: Transport, relay_only: bool) -> Result<Session> {
-        let radio = transport.kind.is_radio();
-        let device = Self::start(transport, relay_only);
+    async fn open(transport: Transport) -> Result<Session> {
+        let kind = transport.kind;
+        let radio = kind.is_radio();
+        let device = Self::start(transport);
         let request = Request::Hello(HostHello::CURRENT);
         let answer = if radio {
             device
-                .request_with_retry(request, REPLY_TIMEOUT, RADIO_HELLO_ATTEMPTS)
+                .core
+                .request_with_retry(request, QUICK_REQUEST_TIMEOUT, RADIO_HELLO_ATTEMPTS)
                 .await
         } else {
-            device.core.request_within(request, REPLY_TIMEOUT).await
+            device.core.request(request).await
         };
         let hello = match answer {
             Ok(Response::Hello(hello)) => hello,
@@ -245,8 +295,7 @@ impl VmDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        let _ = device.core.report_support.set(report_support(&hello));
-        Ok(judge(device, hello, radio))
+        Ok(judge(device, hello, kind.updates()))
     }
 
     /// Opens a simulated unit over in-process channels of whole transfers, with the descriptor
@@ -264,14 +313,10 @@ impl VmDevice {
         outgoing: mpsc::Sender<Vec<u8>>,
         incoming: mpsc::Receiver<(odyssey_protocol::v1::Channel, Vec<u8>)>,
     ) -> Result<Session> {
-        match interface_generation(interface_protocol) {
-            InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
-            InterfaceGeneration::Newer => {
-                return Ok(Session::DesktopUpdateRequired);
-            }
-            InterfaceGeneration::Current => {}
+        if let Some(refused) = refuse_generation(interface_protocol) {
+            return Ok(refused);
         }
-        Self::open(Transport::from_channels(outgoing, incoming), false).await
+        Self::open(Transport::from_channels(outgoing, incoming)).await
     }
 
     /// A simulated link whose peer already said hello, for tests that play the unit by hand.
@@ -281,8 +326,7 @@ impl VmDevice {
         outgoing: mpsc::Sender<Vec<u8>>,
         incoming: mpsc::Receiver<(odyssey_protocol::v1::Channel, Vec<u8>)>,
     ) -> Self {
-        let device = Self::start(Transport::from_channels(outgoing, incoming), false);
-        let _ = device.core.report_support.set(report_support(&hello));
+        let device = Self::start(Transport::from_channels(outgoing, incoming));
         let _ = device.core.hello.set(hello);
         device
     }
@@ -309,16 +353,12 @@ impl VmDevice {
     async fn connect_usb_inner(info: DeviceInfo, usb_mode: UsbModeRequirement) -> Result<Session> {
         let vendor = find_vendor_interface(&info)?;
         // The descriptor tells the generation before anything is sent to the device.
-        match interface_generation(vendor.protocol) {
-            InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
-            InterfaceGeneration::Newer => {
-                return Ok(Session::DesktopUpdateRequired);
-            }
-            InterfaceGeneration::Current => {}
+        if let Some(refused) = refuse_generation(vendor.protocol) {
+            return Ok(refused);
         }
         let dev = info.open().await?;
         let iface = dev.claim_interface(vendor.number).await?;
-        let session = Self::open(Transport::usb(&iface)?, false).await?;
+        let session = Self::open(Transport::usb(&iface)?).await?;
         let Session::Ready { device, .. } = &session else {
             return Ok(session);
         };
@@ -365,18 +405,7 @@ impl VmDevice {
     /// transport errors.
     pub async fn open_via_mux(mux: MuxDevice, unit: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::open_via_mux() for {}", HexAddress(unit));
-        let restricted = !mux.hello().protocol_compatibility().is_eq();
-        let session = Self::open(Transport::relay(mux, unit), restricted).await?;
-        Ok(match session {
-            Session::Ready { device, hello } if restricted => {
-                if hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION {
-                    Session::UpdateOnly { device, hello }
-                } else {
-                    Session::UpdateRequired
-                }
-            }
-            other => other,
-        })
+        Self::open(Transport::relay(mux, unit)).await
     }
 
     /// Opens a link straight to the unit with BLE address `address` over the host's own
@@ -392,7 +421,7 @@ impl VmDevice {
     #[cfg(target_os = "linux")]
     pub async fn connect_via_l2cap(address: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::connect_via_l2cap() to {}", HexAddress(address));
-        Self::open(Transport::l2cap(address).await?, false).await
+        Self::open(Transport::l2cap(address).await?).await
     }
 
     /// What the unit reported in its `Hello`.
@@ -408,16 +437,10 @@ impl VmDevice {
             .expect("a VmDevice is returned only after the unit answered Hello")
     }
 
-    /// Whether this link supports the compact report variant at `tag`.
-    #[must_use]
-    pub fn supports_report(&self, tag: u8) -> bool {
-        self.hello().supports_report(tag)
-    }
-
     /// Whether the link can carry normal control and report traffic.
     #[must_use]
     pub fn control_ready(&self) -> bool {
-        !self.core.relay_only && self.hello().protocol_compatibility().is_eq()
+        !self.core.updates_only && self.hello().protocol_compatibility().is_eq()
     }
 
     /// How the unit's data-schema hash compares with this build's. The caller decides what a
@@ -433,8 +456,11 @@ impl VmDevice {
     ///
     /// The link through a dongle stays open when only the unit leaves the dongle. Watch
     /// [`MuxDevice::receive_snapshot`] for that.
-    pub async fn closed(&self) {
-        self.core.link.cancelled().await;
+    ///
+    /// Waiting doesn't keep the link open, so it also resolves once every clone of the device is
+    /// gone.
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.core.link.clone().cancelled_owned()
     }
 
     /// Sends `body` and waits for its response. A device that never answers (it rebooted or
@@ -443,7 +469,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport-closed, timeout, request-slot, or [`Error::Device`] errors.
     pub async fn request(&self, body: Request) -> Result<Response> {
-        self.core.request(body).await
+        self.core.request_within(body, REQUEST_TIMEOUT).await
     }
 
     /// Queries endpoint keys supported by the connected firmware.
@@ -464,6 +490,7 @@ impl VmDevice {
         }
         Ok(self.known_endpoints())
     }
+
     /// Reports whether firmware advertises Nordic Secure DFU support.
     ///
     /// Returns `false` when endpoint discovery is unsupported or DFU endpoint is absent.
@@ -489,41 +516,6 @@ impl VmDevice {
         self.core.endpoints.get().and_then(Option::as_deref)
     }
 
-    /// Like [`Self::request`], but re-sends when no reply arrives within `timeout`, up to
-    /// `limit` attempts.
-    ///
-    /// Only a missing reply is retried. Use it only for idempotent requests: the first message
-    /// after a device (re)boots is sometimes lost. A zero limit sends nothing and returns
-    /// [`Error::NoResponse`].
-    ///
-    /// # Errors
-    /// Returns [`Error::NoResponse`] when no attempt receives a reply, or other transport
-    /// errors.
-    pub async fn request_with_retry(
-        &self,
-        body: Request,
-        timeout: Duration,
-        limit: usize,
-    ) -> Result<Response> {
-        if limit == 0 {
-            return Err(Error::NoResponse {
-                attempts: 0,
-                per_attempt: timeout,
-            });
-        }
-        (async || self.core.request_within(body.clone(), timeout).await)
-            .retry(resend_schedule(limit))
-            .when(|error| matches!(error, Error::Timeout(_)))
-            .await
-            .map_err(|error| match error {
-                Error::Timeout(_) => Error::NoResponse {
-                    attempts: limit,
-                    per_attempt: timeout,
-                },
-                other => other,
-            })
-    }
-
     /// Starts one USB-only image session.
     ///
     /// The owned stream is `Send + 'static`, cancels on drop and keeps only the most recent
@@ -533,12 +525,12 @@ impl VmDevice {
     /// Returns USB-mode, argument, capacity, transport, or image-start errors.
     pub async fn stream_images(
         &self,
-        config: odyssey_protocol::image::ImageStreamConfig,
+        config: ImageStreamConfig,
     ) -> Result<crate::image::ImageStream> {
         if !self.image_link {
             return Err(Error::ImageUsbRequired);
         }
-        if !(1..=15).contains(&config.fps) {
+        if !ImageStreamConfig::FPS.contains(&config.fps) {
             return Err(Error::InvalidArgument("image FPS must be in 1..=15"));
         }
         // A direct handle opened for pairing may still have BLE data selected. Check the mode
@@ -573,7 +565,30 @@ impl VmDevice {
         kind: StreamKind,
         extract: fn(Report) -> Option<T>,
     ) -> Result<impl Stream<Item = T> + Send + Sync + use<T>> {
-        Ok(self.core.open_stream(kind).await?.filter_map(extract))
+        let (transfers, mut failed) = self.core.open_streams(&[kind]).await;
+        if let Some((_, error)) = failed.pop() {
+            return Err(error);
+        }
+        Ok(
+            transfers
+                .flat_map(move |reports| stream::iter(reports.into_iter().filter_map(extract))),
+        )
+    }
+
+    /// Streams the reports of all `kinds` as the unit sends them: each item holds those of one
+    /// transfer, in order. A camera frame thus stays together with the motion up to it, which
+    /// separate streams would pull apart.
+    ///
+    /// Returns the kinds that did not open as well. The stream goes on without them, and ends at
+    /// once if none opened. While it is open, no other stream can take its kinds.
+    pub async fn stream_reports(
+        &self,
+        kinds: &[StreamKind],
+    ) -> (
+        impl Stream<Item = Vec<Report>> + Send + Sync + use<>,
+        Vec<(StreamKind, Error)>,
+    ) {
+        self.core.open_streams(kinds).await
     }
 
     /// Streams marker reports in the legacy combined form.
@@ -584,7 +599,7 @@ impl VmDevice {
         &self,
     ) -> Result<impl Stream<Item = CombinedMarkersReport> + Send + Sync + use<>> {
         self.stream_of(StreamKind::Markers, |report| match report {
-            Report::Combined(report) => Some(report),
+            Report::Markers(MarkerReport::Legacy(report)) => Some(report),
             _ => None,
         })
         .await
@@ -598,7 +613,7 @@ impl VmDevice {
         &self,
     ) -> Result<impl Stream<Item = MarkersReport> + Send + Sync + use<>> {
         self.stream_of(StreamKind::Markers, |report| match report {
-            Report::Markers(report) => Some(report),
+            Report::Markers(MarkerReport::Current(report)) => Some(report),
             _ => None,
         })
         .await
@@ -627,20 +642,33 @@ impl VmDevice {
         &self,
     ) -> Result<impl Stream<Item = MarkerReport> + Send + Sync + use<>> {
         self.stream_of(StreamKind::Markers, |report| match report {
-            Report::Markers(report) => Some(MarkerReport::Current(report)),
-            Report::Combined(report) => Some(MarkerReport::Legacy(report)),
+            Report::Markers(report) => Some(report),
             _ => None,
         })
         .await
     }
 
-    /// Streams IMU reports.
+    /// Streams the unit's IMU samples one by one: 1000 a second from an ATS Lite, and 800 from an
+    /// ATS VM. Each report carries the span it covers.
+    ///
+    /// The unit has one motion stream, so this excludes [`Self::stream_motion`].
     ///
     /// # Errors
     /// Returns stream reservation or transport errors.
     pub async fn stream_imu(&self) -> Result<impl Stream<Item = ImuReport> + Send + Sync + use<>> {
+        let motion = self.stream_motion().await?;
+        Ok(motion.flat_map(|motion| stream::iter(motion.into_reports())))
+    }
+
+    /// Streams the unit's motion as it sends it, one item per message.
+    ///
+    /// # Errors
+    /// Returns stream reservation or transport errors.
+    pub async fn stream_motion(
+        &self,
+    ) -> Result<impl Stream<Item = MotionReport> + Send + Sync + use<>> {
         self.stream_of(StreamKind::Imu, |report| match report {
-            Report::Imu(report) => Some(report),
+            Report::Motion(motion) => Some(motion),
             _ => None,
         })
         .await
@@ -679,9 +707,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or device-refusal errors.
     pub async fn flash_settings(&self) -> Result<()> {
-        self.core
-            .request_ok_within(Request::FlashSettings, FLASH_WRITE_REPLY_TIMEOUT)
-            .await
+        self.core.request_ok(Request::FlashSettings).await
     }
 
     /// Stops firmware streaming and closes existing subscriptions. Generation checks keep old
@@ -724,7 +750,8 @@ async fn run_dispatcher(
                 None => break,
             },
         };
-        let report_support = *core.report_support.get().unwrap_or(&[false; 7]);
+        let report_support = core.hello.get().map_or_default(ReportSupport::of);
+        let mut reports = Vec::new();
         for item in messages::<UnitMsg>(channel, &transfer, "unit", Some(report_support)) {
             let message = match item {
                 Ok(message) => message,
@@ -733,10 +760,11 @@ async fn run_dispatcher(
                     continue;
                 }
             };
-            if !route(&core, message, &cancel).await {
+            if !route(&core, message, &mut reports, &cancel).await {
                 break 'link;
             }
         }
+        core.streams.deliver(reports);
     }
     core.requests.close();
     core.streams.clear();
@@ -744,8 +772,14 @@ async fn run_dispatcher(
     debug!("dispatcher task exits");
 }
 
-/// Hands one message to its consumer. Returns false when `cancel` fired meanwhile.
-async fn route(core: &Core, message: UnitMsg, cancel: &CancellationToken) -> bool {
+/// Hands one message to its consumer, or adds it to the `reports` of its transfer. Returns false
+/// when `cancel` fired meanwhile.
+async fn route(
+    core: &Core,
+    message: UnitMsg,
+    reports: &mut Vec<Report>,
+    cancel: &CancellationToken,
+) -> bool {
     match message {
         UnitMsg::Response { id, key, result } => {
             if !core.requests.deliver(id, key, result) {
@@ -753,23 +787,21 @@ async fn route(core: &Core, message: UnitMsg, cancel: &CancellationToken) -> boo
             }
         }
         UnitMsg::PairingResult(result) => core.pairing.report(result),
-        UnitMsg::MarkersReport(report) => core.streams.deliver(Report::Markers(report)),
-        UnitMsg::SpotsReport(report) => core.streams.deliver(Report::Spots(report)),
+        UnitMsg::MarkersReport(report) => {
+            reports.push(Report::Markers(MarkerReport::Current(report)));
+        }
+        UnitMsg::SpotsReport(report) => reports.push(Report::Spots(report)),
         UnitMsg::SparseMarkersReport(sparse) => match MarkersReport::try_from(sparse) {
-            Ok(report) => core.streams.deliver(Report::Markers(report)),
+            Ok(report) => reports.push(Report::Markers(MarkerReport::Current(report))),
             Err(error) => warn!("sparse marker report rejected: {error}"),
         },
         UnitMsg::LegacyCombinedMarkersReport(report) => {
-            core.streams.deliver(Report::Combined(report));
+            reports.push(Report::Markers(MarkerReport::Legacy(report)));
         }
-        UnitMsg::ImuReport(report) => core.streams.deliver(Report::Imu(report)),
-        UnitMsg::ImuBatch(batch) => {
-            for report in batch.reports.0 {
-                core.streams.deliver(Report::Imu(report));
-            }
-        }
-        UnitMsg::ImpactReport(report) => core.streams.deliver(Report::Impact(report)),
-        UnitMsg::BatteryReport(report) => core.streams.deliver(Report::Battery(report)),
+        UnitMsg::ImuReport(report) => reports.push(Report::Motion(MotionReport::Mean(report))),
+        UnitMsg::ImuBatch(batch) => reports.push(Report::Motion(MotionReport::Samples(batch))),
+        UnitMsg::ImpactReport(report) => reports.push(Report::Impact(report)),
+        UnitMsg::BatteryReport(report) => reports.push(Report::Battery(report)),
         message @ (UnitMsg::ImageStatus(_) | UnitMsg::ImageChunk(_) | UnitMsg::ImageObject(_)) => {
             let sender = core.images.lock().clone();
             if let Some(sender) = sender {

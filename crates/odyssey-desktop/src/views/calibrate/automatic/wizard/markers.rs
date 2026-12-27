@@ -10,7 +10,10 @@ use crate::views::calibrate::automatic::settings::{COLOR_EXPOSURE_RANGE_US, IR_E
 use crate::views::calibrate::automatic::worker::{Command, Mode};
 
 /// How long the brightness slider rests before the stream restarts with it.
-const EXPOSURE_DEBOUNCE: Duration = Duration::from_millis(450);
+const COLOR_EXPOSURE_DEBOUNCE: Duration = Duration::from_millis(450);
+/// How long the marker brightness slider rests before the camera follows it. Each change costs the
+/// camera a few frames to settle.
+const IR_EXPOSURE_DEBOUNCE: Duration = Duration::from_millis(200);
 
 impl Wizard {
     pub(crate) fn measure_markers(&mut self, cx: &mut Context<Self>) {
@@ -21,13 +24,18 @@ impl Wizard {
 
     pub(crate) fn set_ir_exposure(&mut self, us: u32, cx: &mut Context<Self>) {
         self.ir_exposure = us.clamp(*IR_EXPOSURE_RANGE_US.start(), *IR_EXPOSURE_RANGE_US.end());
+        self.ir_exposure_change = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(IR_EXPOSURE_DEBOUNCE).await;
+            let _ = this.update(cx, Self::finish_ir_exposure_change);
+        }));
         cx.notify();
     }
 
-    /// Sends the chosen infrared exposure to the camera. Each change costs the
-    /// camera a few frames to settle, so callers apply it once the slider rests.
-    pub(crate) fn apply_ir_exposure(&mut self, cx: &mut Context<Self>) {
-        self.send(Command::SetIrExposure(self.ir_exposure), cx);
+    /// Sends a changed marker brightness to the camera, if it still waits for the slider.
+    pub(super) fn finish_ir_exposure_change(&mut self, cx: &mut Context<Self>) {
+        if self.ir_exposure_change.take().is_some() {
+            self.send(Command::SetIrExposure(self.ir_exposure), cx);
+        }
     }
 
     pub(crate) fn set_color_exposure(&mut self, us: u32, cx: &mut Context<Self>) {
@@ -37,7 +45,9 @@ impl Wizard {
         );
         // Each movement of the slider starts the wait again, and leaving the step ends it.
         self.exposure_restart = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(EXPOSURE_DEBOUNCE).await;
+            cx.background_executor()
+                .timer(COLOR_EXPOSURE_DEBOUNCE)
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.restart_camera(cx);
                 this.exposure_restart = None;
@@ -54,7 +64,7 @@ impl Wizard {
         if self.same_monitor {
             self.close_pattern(cx);
         } else {
-            self.show(PatternMode::Black, cx);
+            self.pattern.show(PatternMode::Black, cx);
         }
         self.set_stage(Stage::Markers, cx);
         self.send(Command::SetMode(Mode::Markers), cx);

@@ -6,8 +6,6 @@ pub enum ServerError {
     IoError(#[source] std::io::Error),
     #[error("hub transport failed")]
     Transport(#[from] tonic::transport::Error),
-    #[error("device tasks exited unexpectedly")]
-    DeviceTasksExited,
     #[cfg(feature = "sim")]
     #[error("simulator control failed: {0}")]
     Simulator(#[from] crate::sim::ControlError),

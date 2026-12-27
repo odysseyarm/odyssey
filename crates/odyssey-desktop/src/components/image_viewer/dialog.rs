@@ -183,8 +183,13 @@ impl ImageDialog {
         if self.could_stream == Some(can_stream) {
             return;
         }
+        let was_unavailable = self.could_stream == Some(false);
         self.could_stream = Some(can_stream);
-        if !can_stream {
+        if can_stream {
+            if was_unavailable {
+                "Preview is off".clone_into(&mut self.status);
+            }
+        } else {
             self.running = false;
             self.session = None;
             if is_legacy(&self.device) {

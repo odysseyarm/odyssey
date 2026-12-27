@@ -10,6 +10,7 @@
 use std::ops::RangeInclusive;
 
 use odyssey_autocalib::session::KnownSize;
+use odyssey_autocalib::solve::{METERS_PER_INCH, SIZE_DISAGREEMENT};
 
 /// An ISO/IEC 7810 ID-1 card: bank cards, driver's licences and most ID
 /// cards, 85.60 by 53.98 mm.
@@ -49,9 +50,9 @@ pub(crate) enum Unit {
 }
 
 impl Unit {
-    fn mm(self) -> f64 {
+    pub(crate) fn mm(self) -> f64 {
         match self {
-            Self::Inches => 25.4,
+            Self::Inches => METERS_PER_INCH * 1000.0,
             Self::Centimeters => 10.0,
             Self::Millimeters => 1.0,
         }
@@ -133,25 +134,55 @@ pub(crate) fn tape_line_px(width_px: u32) -> u32 {
     (width_px * 7 / 10) & !1
 }
 
-/// Where the card frame starts, in pixels: from the size the display reports
-/// for itself when it does, else from a typical pixel pitch.
-pub(crate) fn card_start_px(panel_width_mm: Option<f64>, width_px: u32, projected: bool) -> f64 {
-    let mm_per_px = match panel_width_mm.filter(|w| w.is_finite() && *w > 0.0) {
-        Some(width_mm) if width_px > 0 => width_mm / f64::from(width_px),
-        _ if projected => DEFAULT_PROJECTED_MM_PER_PX,
-        _ => DEFAULT_FLAT_MM_PER_PX,
-    };
-    snap(CARD_WIDTH_MM / mm_per_px)
+/// The card frame's width in pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CardFrame {
+    pub start: f64,
+    pub narrowest: f64,
+    pub widest: f64,
 }
 
-/// The widest and narrowest the card frame may get: half to twice the start,
-/// and always inside the screen.
-pub(crate) fn card_bounds_px(start_px: f64, width_px: u32, height_px: u32) -> (f64, f64) {
-    let fits_width = f64::from(width_px) * 0.9;
-    let fits_height = f64::from(height_px) * 0.8 * CARD_WIDTH_MM / CARD_HEIGHT_MM;
-    let hi = (start_px * 2.0).min(fits_width).min(fits_height);
-    let lo = (start_px * 0.5).min(hi);
-    (snap(lo), snap(hi))
+impl CardFrame {
+    /// The frame for a display of `width_px` × `height_px`, always inside the screen.
+    ///
+    /// It starts at the size the display reports for itself and can go to half and twice that.
+    /// When the display reports none, it starts at a typical pixel pitch, which says nothing
+    /// about this display, so the frame can go to every pitch that [`Reference`] accepts.
+    pub(crate) fn new(
+        panel_width_mm: Option<f64>,
+        width_px: u32,
+        height_px: u32,
+        projected: bool,
+    ) -> Self {
+        let reported = panel_width_mm
+            .filter(|w| w.is_finite() && *w > 0.0 && width_px > 0)
+            .map(|width_mm| CARD_WIDTH_MM * f64::from(width_px) / width_mm);
+        let (start, narrowest, widest) = if let Some(start) = reported {
+            (start, start * 0.5, start * 2.0)
+        } else {
+            let mm_per_px = if projected {
+                DEFAULT_PROJECTED_MM_PER_PX
+            } else {
+                DEFAULT_FLAT_MM_PER_PX
+            };
+            (
+                CARD_WIDTH_MM / mm_per_px,
+                CARD_WIDTH_MM / MM_PER_PX_RANGE.end(),
+                CARD_WIDTH_MM / MM_PER_PX_RANGE.start(),
+            )
+        };
+        let fits_width = f64::from(width_px) * 0.9;
+        let fits_height = f64::from(height_px) * 0.8 * CARD_WIDTH_MM / CARD_HEIGHT_MM;
+        let widest = widest.min(fits_width).min(fits_height);
+        // Rounded inward, so that both ends are still valid.
+        let widest = (widest / CARD_STEP_PX).floor() * CARD_STEP_PX;
+        let narrowest = ((narrowest / CARD_STEP_PX).ceil() * CARD_STEP_PX).min(widest);
+        Self {
+            start: snap(start).clamp(narrowest, widest),
+            narrowest,
+            widest,
+        }
+    }
 }
 
 /// Rounds to the step the card moves in.
@@ -182,7 +213,7 @@ pub(crate) enum Agreement {
 /// Classifies a [`size_gap`]. The first limit is the one the camera's own
 /// cross-check uses to call two sizes in disagreement.
 pub(crate) fn agreement(gap: f64) -> Agreement {
-    if gap < 0.02 {
+    if gap < SIZE_DISAGREEMENT {
         Agreement::Close
     } else if gap < 0.10 {
         Agreement::Differs
@@ -363,40 +394,60 @@ mod tests {
     #[test]
     fn the_card_starts_at_the_displays_own_size_when_it_has_one() {
         // A 590 mm wide, 2560 px panel: 0.2305 mm per pixel, a card 371.4 px wide.
-        let start = card_start_px(Some(590.0), 2560, false);
+        let start = CardFrame::new(Some(590.0), 2560, 1440, false).start;
         assert!(
             close(start, 85.6 / (590.0 / 2560.0), CARD_STEP_PX),
             "{start}"
         );
         // Without one it falls back to a typical pitch, larger for a projected picture.
-        assert!(close(
-            card_start_px(None, 1920, false),
-            85.6 / 0.25,
-            CARD_STEP_PX
-        ));
-        assert!(close(card_start_px(None, 1920, true), 85.6, CARD_STEP_PX));
-        assert!(close(
-            card_start_px(Some(f64::NAN), 1920, false),
-            85.6 / 0.25,
-            CARD_STEP_PX
-        ));
+        for (panel, projected, start) in [
+            (None, false, 85.6 / 0.25),
+            (None, true, 85.6),
+            (Some(f64::NAN), false, 85.6 / 0.25),
+        ] {
+            let frame = CardFrame::new(panel, 1920, 1080, projected);
+            assert!(close(frame.start, start, CARD_STEP_PX), "{frame:?}");
+        }
     }
 
     #[test]
     fn the_card_can_be_moved_to_half_and_double_but_never_off_the_screen() {
-        let (lo, hi) = card_bounds_px(370.0, 2560, 1440);
+        let frame = CardFrame::new(Some(590.0), 2560, 1440, false);
         assert!(
-            close(lo, 185.0, CARD_STEP_PX) && close(hi, 740.0, CARD_STEP_PX),
-            "{lo} {hi}"
+            close(frame.narrowest, 185.7, CARD_STEP_PX) && close(frame.widest, 742.8, CARD_STEP_PX),
+            "{frame:?}"
         );
         // A short screen limits it by height: a card is 1.586 times as wide as tall.
-        let (_, hi) = card_bounds_px(600.0, 1280, 400);
+        let frame = CardFrame::new(Some(200.0), 1280, 400, false);
         assert!(
-            hi <= 400.0 * 0.8 * CARD_WIDTH_MM / CARD_HEIGHT_MM + CARD_STEP_PX,
-            "{hi}"
+            frame.widest <= 400.0 * 0.8 * CARD_WIDTH_MM / CARD_HEIGHT_MM,
+            "{frame:?}"
         );
-        let (lo, hi) = card_bounds_px(5000.0, 640, 480);
-        assert!(lo <= hi && hi <= 640.0 * 0.9, "{lo} {hi}");
+        let frame = CardFrame::new(Some(11.0), 640, 480, false);
+        assert!(
+            frame.narrowest <= frame.start && frame.widest <= 640.0 * 0.9,
+            "{frame:?}"
+        );
+    }
+
+    /// The start is only a guess then, so half of it isn't a limit that means anything.
+    #[test]
+    fn a_card_fits_every_screen_that_does_not_report_its_size() {
+        for (width, height) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            for diagonal_in in [24.0, 43.0, 65.0, 98.0, 150.0] {
+                let width_mm = diagonal_in * 25.4 * 16.0 / 16_f64.hypot(9.0);
+                let card = CARD_WIDTH_MM * f64::from(width) / width_mm;
+                let frame = CardFrame::new(None, width, height, false);
+                assert!(
+                    (frame.narrowest..=frame.widest).contains(&card),
+                    "{width} px, {diagonal_in} in: {card} {frame:?}"
+                );
+            }
+        }
+        let frame = CardFrame::new(None, 1920, 1080, false);
+        for px in [frame.narrowest, frame.widest] {
+            assert!(Reference::from_card(px).is_ok(), "{px}");
+        }
     }
 
     #[test]

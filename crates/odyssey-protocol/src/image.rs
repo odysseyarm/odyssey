@@ -19,6 +19,8 @@
 //!
 //! Since: Odyssey Desktop 0.7.0.
 
+use core::ops::RangeInclusive;
+
 use odyssey_protocol_macros::protocol_type;
 
 use crate::Port;
@@ -50,7 +52,7 @@ pub const IMAGE_LEASE_RENEW_INTERVAL_MS: u64 = 1000;
 
 /// Camera and frame rate for a capture.
 ///
-/// The requested rate is 1 to 15 FPS. Acquisition and USB backpressure can lower the delivered
+/// The requested rate must be in [`Self::FPS`]. Acquisition and USB backpressure can lower the delivered
 /// rate. Only one camera captures at a time, and only over USB.
 ///
 /// Since: Odyssey Desktop 0.7.0.
@@ -60,6 +62,22 @@ pub const IMAGE_LEASE_RENEW_INTERVAL_MS: u64 = 1000;
 pub struct ImageStreamConfig {
     pub camera: Port,
     pub fps: u8,
+}
+
+impl ImageStreamConfig {
+    /// Frame rates that a tracker accepts.
+    ///
+    /// Since: Unreleased.
+    pub const FPS: RangeInclusive<u8> = 1..=15;
+
+    /// Time between two frames, in milliseconds.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn period_ms(self) -> u64 {
+        // A rate of 0 must not stop the firmware, even if nobody checked it.
+        1000 / u64::from(self.fps.max(1))
+    }
 }
 
 /// Object diagnostics from the sensor, separate from the tracking acceptance criteria.
@@ -166,6 +184,10 @@ pub struct ImageStatus {
 
 /// A bounded pixel payload. Only the first `len` bytes of `data` are valid.
 ///
+/// The pixels come in the order in which the sensor sends them. A PAJ7025 sends its picture
+/// mirrored, compared to the points in the marker reports: the near camera's upside down, and the
+/// wide camera's from left to right.
+///
 /// A frame is at most 320 by 240 pixels, holds at most 16 objects, and never spans generations.
 ///
 /// Since: Odyssey Desktop 0.7.0.
@@ -204,7 +226,8 @@ pub struct ImageObject {
 /// A complete, validated frame that owns its data.
 ///
 /// Objects can be acquired before or after the pixels, so compare the wrapping device timestamps
-/// before drawing overlays. Host code never sees a partially received image.
+/// before drawing overlays. Host code never sees a partially received image. The picture is turned
+/// the way the points in the camera's marker reports are.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[cfg(feature = "std")]

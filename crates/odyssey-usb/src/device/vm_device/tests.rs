@@ -1,9 +1,7 @@
-use std::collections::HashMap;
-
 use odyssey_protocol::v1::{
     Channel, Error as WireError, PairingError, PairingResult, Prop, PropId, Stream,
 };
-use odyssey_protocol::{Port, ReadRegisterResponse};
+use odyssey_protocol::{ImuBatcher, Port, ReadRegisterResponse};
 
 use super::test_peer::{Peer, hello, link};
 use super::*;
@@ -11,20 +9,12 @@ use crate::device::transport::encode;
 use crate::device::usb_bulk_io::BulkEndpoints;
 use crate::device::usb_bulk_io::test_bus::{FakeOut, fake_in};
 
-/// Plays `peer` through the hello of a fresh simulated link.
-async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
-    let (outgoing, requests) = mpsc::channel(64);
-    let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer {
-        requests,
-        keys: HashMap::new(),
-        replies,
-    };
-    let connecting = tokio::spawn(VmDevice::connect_simulated(
-        interface_protocol,
-        outgoing,
-        incoming,
-    ));
+/// Opens a simulated link to a unit that answers with `hello`.
+async fn open(interface_protocol: u8, hello: Hello) -> (Result<Session>, Peer) {
+    let (connecting, mut peer) = Peer::behind(|outgoing, incoming| {
+        let session = VmDevice::connect_simulated(interface_protocol, outgoing, incoming);
+        tokio::spawn(session)
+    });
     if interface_protocol == odyssey_protocol::USB_INTERFACE_PROTOCOL {
         let (id, body) = peer.request().await;
         assert!(
@@ -32,7 +22,7 @@ async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
             "the first message is Hello"
         );
         assert_ne!(id, 0);
-        peer.answer(id, Ok(Response::Hello(hello(512)))).await;
+        peer.answer(id, Ok(Response::Hello(hello))).await;
     }
     (connecting.await.unwrap(), peer)
 }
@@ -40,7 +30,7 @@ async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
 #[tokio::test]
 async fn the_interface_protocol_decides_before_any_message_is_sent() {
     for protocol in 0..odyssey_protocol::USB_INTERFACE_PROTOCOL {
-        let (below, mut peer) = open(protocol).await;
+        let (below, mut peer) = open(protocol, hello(512)).await;
         assert!(matches!(below, Ok(Session::UpdateRequired)));
         assert!(
             peer.try_request().is_none(),
@@ -49,11 +39,11 @@ async fn the_interface_protocol_decides_before_any_message_is_sent() {
     }
 
     let newer = odyssey_protocol::USB_INTERFACE_PROTOCOL + 1;
-    let (ahead, mut peer) = open(newer).await;
+    let (ahead, mut peer) = open(newer, hello(512)).await;
     assert!(matches!(ahead, Ok(Session::DesktopUpdateRequired)));
     assert!(peer.try_request().is_none());
 
-    let (ready, _peer) = open(odyssey_protocol::USB_INTERFACE_PROTOCOL).await;
+    let (ready, _peer) = open(odyssey_protocol::USB_INTERFACE_PROTOCOL, hello(512)).await;
     let Ok(Session::Ready {
         device,
         hello: reported,
@@ -67,43 +57,21 @@ async fn the_interface_protocol_decides_before_any_message_is_sent() {
 
 #[tokio::test]
 async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
-    let (outgoing, requests) = mpsc::channel(64);
-    let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer {
-        requests,
-        keys: HashMap::new(),
-        replies,
-    };
-    let connecting = tokio::spawn(VmDevice::connect_simulated(
-        odyssey_protocol::USB_INTERFACE_PROTOCOL,
-        outgoing,
-        incoming,
-    ));
-    let (id, _) = peer.request().await;
     let mut newer = hello(512);
-    newer.protocol = [0, 9, 0];
-    peer.answer(id, Ok(Response::Hello(newer))).await;
-    assert!(matches!(
-        connecting.await.unwrap(),
-        Ok(Session::DesktopUpdateRequired)
-    ));
+    newer.protocol[1] += 1;
+    let (session, _peer) = open(odyssey_protocol::USB_INTERFACE_PROTOCOL, newer).await;
+    assert!(matches!(session, Ok(Session::DesktopUpdateRequired)));
 }
 
 #[tokio::test]
 async fn update_only_link_sends_ota_frames_but_no_regular_requests() {
     use odyssey_protocol::ota::{Code, QUERY_FRAME, Status};
 
-    let (outgoing, requests) = mpsc::channel(64);
-    let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer {
-        requests,
-        keys: HashMap::new(),
-        replies,
-    };
     let mut older = hello(512);
     older.protocol = [0, 5, 0];
     older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
-    let device = VmDevice::from_hello_channels(older, outgoing, incoming);
+    let (device, mut peer) =
+        Peer::behind(|outgoing, incoming| VmDevice::from_hello_channels(older, outgoing, incoming));
     assert!(matches!(
         device.read_uuid().await,
         Err(Error::UpdateRequired)
@@ -284,14 +252,11 @@ async fn any_failed_usb_endpoint_closes_the_link() {
     for (case, control_faults, data_faults, write_fault) in cases {
         let (control, control_in) = fake_in();
         let (data, data_in) = fake_in();
-        let device = VmDevice::start(
-            Transport::bulk(BulkEndpoints {
-                control_in,
-                data_in,
-                out: FakeOut(write_fault),
-            }),
-            false,
-        );
+        let device = VmDevice::start(Transport::bulk(BulkEndpoints {
+            control_in,
+            data_in,
+            out: FakeOut(write_fault),
+        }));
         let request = tokio::spawn({
             let device = device.clone();
             async move { device.read_uuid().await }
@@ -330,7 +295,7 @@ async fn a_bluetooth_link_closes_when_one_of_its_channels_does() {
 
     let open = || {
         let (link, unit) = L2capLink::pair().unwrap();
-        (VmDevice::start(Transport::l2cap_link(link), false), unit)
+        (VmDevice::start(Transport::l2cap_link(link)), unit)
     };
 
     let (device, [control, _data]) = open();
@@ -351,7 +316,7 @@ async fn a_bluetooth_link_closes_when_one_of_its_channels_does() {
 #[tokio::test(start_paused = true)]
 async fn losing_the_dongle_closes_the_links_through_it() {
     let (mux, dongle) = crate::device::mux_device::test_dongle::dongle().await;
-    let device = VmDevice::start(Transport::relay(mux, [8; 6]), false);
+    let device = VmDevice::start(Transport::relay(mux, [8; 6]));
     drop(dongle);
     assert_closed(&device, "the dongle is gone").await;
 }
@@ -395,7 +360,7 @@ async fn clear_all_streams_resends_until_the_unit_acknowledges() {
 }
 
 #[tokio::test]
-async fn reports_reach_their_subscriber_with_compact_forms_expanded() {
+async fn every_measurement_reaches_the_subscriber_in_order() {
     let (device, mut peer) = link();
     let opening = tokio::spawn({
         let device = device.clone();
@@ -409,25 +374,114 @@ async fn reports_reach_their_subscriber_with_compact_forms_expanded() {
     ));
     peer.ok(id).await;
     let mut imu = Box::pin(opening.await.unwrap().unwrap());
-    let report = |timestamp| ImuReport {
-        timestamp,
-        accel: [0.0; 3].into(),
-        gyro: [0.0; 3].into(),
-        duration_us: 1,
-    };
-    let batch = UnitMsg::ImuReport(report(1))
-        .join_imu(&UnitMsg::ImuReport(report(2)))
-        .expect("two reports join");
-    let mut transfer = encode(&UnitMsg::ImuReport(report(0)), 512).unwrap();
-    transfer.extend(encode(&batch, 512).unwrap());
+    let mean = UnitMsg::ImuReport(ImuReport {
+        timestamp: 10_000,
+        duration_us: 10_000,
+        ..ImuReport::default()
+    });
+    let mut batcher = ImuBatcher::default();
+    for ms in 10..=12 {
+        batcher.push(ms * 1_000, [0.0; 3].into(), [0.0; 3].into());
+    }
+    let batch = batcher.take().expect("two samples");
+    let mut transfer = encode(&mean, 512).unwrap();
+    transfer.extend(encode(&UnitMsg::ImuBatch(batch), 512).unwrap());
     peer.send_transfer(Channel::Data, transfer).await;
-    for expected in 0..3 {
-        assert_eq!(imu.next().await.unwrap().timestamp, expected);
+    for expected in [(10_000, 10_000), (11_000, 1_000), (12_000, 1_000)] {
+        let report = imu.next().await.unwrap();
+        assert_eq!((report.timestamp, report.duration_us), expected);
     }
     assert!(matches!(
         device.stream_imu().await,
         Err(Error::StreamOpen(StreamKind::Imu))
     ));
+}
+
+#[tokio::test]
+async fn the_reports_of_a_transfer_stay_together() {
+    let (device, mut peer) = link();
+    let opening = tokio::spawn({
+        let device = device.clone();
+        async move {
+            let battery = device.stream_battery().await.unwrap();
+            let kinds = [
+                StreamKind::Markers,
+                StreamKind::Imu,
+                StreamKind::Battery,
+                StreamKind::Imu,
+            ];
+            let (reports, failed) = device.stream_reports(&kinds).await;
+            assert!(
+                matches!(
+                    failed[..],
+                    [
+                        (StreamKind::Battery, Error::StreamOpen(StreamKind::Battery)),
+                        (StreamKind::Imu, Error::StreamOpen(StreamKind::Imu)),
+                    ]
+                ),
+                "{failed:?}"
+            );
+            (Box::pin(reports), Box::pin(battery))
+        }
+    });
+    for stream in [Stream::Battery, Stream::Markers, Stream::Imu] {
+        let (id, body) = peer.request().await;
+        assert!(matches!(
+            body,
+            Request::StreamUpdate(update)
+                if update.stream == stream && update.action == StreamAction::Enable
+        ));
+        peer.ok(id).await;
+    }
+    let motion = |timestamp| {
+        UnitMsg::ImuReport(ImuReport {
+            timestamp,
+            ..ImuReport::default()
+        })
+    };
+    let frame = |timestamp| {
+        UnitMsg::from(MarkersReport {
+            timestamp,
+            points: [nalgebra::Point2::new(0, 0); 16],
+        })
+    };
+    let battery = UnitMsg::BatteryReport(BatteryReport {
+        percent: 45,
+        charging: false,
+    });
+    for transfer in [
+        vec![motion(5), battery, frame(1), motion(10), frame(6)],
+        vec![motion(15)],
+    ] {
+        let bytes = transfer.iter().flat_map(|m| encode(m, 512).unwrap());
+        peer.send_transfer(Channel::Data, bytes.collect()).await;
+    }
+    let (mut reports, mut battery) = opening.await.unwrap();
+    assert_eq!(battery.next().await.unwrap().percent, 45);
+    for expected in [
+        vec![("motion", 5), ("frame", 1), ("motion", 10), ("frame", 6)],
+        vec![("motion", 15)],
+    ] {
+        let transfer = reports.next().await.unwrap();
+        let got: Vec<_> = transfer
+            .iter()
+            .map(|report| match report {
+                Report::Motion(MotionReport::Mean(report)) => ("motion", report.timestamp),
+                Report::Markers(MarkerReport::Current(report)) => ("frame", report.timestamp),
+                other => panic!("not subscribed: {other:?}"),
+            })
+            .collect();
+        assert_eq!(got, expected);
+    }
+    drop(reports);
+    for stream in [Stream::Markers, Stream::Imu] {
+        let (_, body) = peer.request().await;
+        assert!(matches!(
+            body,
+            Request::StreamUpdate(update)
+                if update.stream == stream && update.action == StreamAction::Disable
+        ));
+    }
 }
 
 #[tokio::test]
@@ -441,6 +495,7 @@ async fn sparse_marker_reports_arrive_as_dense_reports() {
     peer.ok(id).await;
     let mut markers = Box::pin(opening.await.unwrap().unwrap());
     let mut dense = MarkersReport {
+        timestamp: 0,
         points: [nalgebra::Point2::new(0, 0); 16],
     };
     dense.points[0] = nalgebra::Point2::new(10, 20);
@@ -517,6 +572,37 @@ async fn forgotten_streams_send_no_disable() {
     assert!(peer.try_request().is_none());
 }
 
+#[tokio::test(start_paused = true)]
+async fn requests_time_out_when_the_unit_stops_reading() {
+    let (device, _peer) = link();
+    // One more than the queue to the unit holds.
+    for _ in 0..=64 {
+        let answer = tokio::time::timeout(2 * REQUEST_TIMEOUT, device.request(Request::ListBonds))
+            .await
+            .expect("the request ends on its own");
+        assert!(matches!(answer, Err(Error::Timeout(REQUEST_TIMEOUT))));
+    }
+    let sending = device.core.send_detached(Request::ListBonds);
+    let sent = tokio::time::timeout(2 * REQUEST_TIMEOUT, sending).await;
+    assert!(matches!(sent, Ok(Err(Error::Timeout(REQUEST_TIMEOUT)))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_answers_to_pairing_and_bond_requests_are_awaited() {
+    let (device, mut peer) = link();
+    let requests = tokio::spawn(async move {
+        device.start_pairing(1000).await?;
+        device.clear_bond().await
+    });
+    for _ in 0..2 {
+        let (id, _) = peer.request().await;
+        // Longer than the 2 s that the unit gives its radio to start advertising.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        peer.ok(id).await;
+    }
+    requests.await.unwrap().unwrap();
+}
+
 /// Starts pairing, which the unit must hear about and acknowledges.
 async fn start_pairing(device: &VmDevice, peer: &mut Peer) {
     let starting = tokio::spawn({
@@ -558,18 +644,35 @@ async fn pairing_can_start_again_while_someone_waits_for_the_last_attempt() {
     assert!(matches!(first.await.unwrap(), Err(Error::PairingReplaced)));
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_attempt_goes_on_when_the_caller_gives_up_on_a_restart() {
+    let (device, mut peer) = link();
+    start_pairing(&device, &mut peer).await;
+    let first = tokio::spawn({
+        let device = device.clone();
+        async move { device.wait_pairing_event().await }
+    });
+    tokio::task::yield_now().await;
+    let given_up =
+        tokio::time::timeout(Duration::from_millis(10), device.start_pairing(1000)).await;
+    given_up.unwrap_err();
+    peer.send(&UnitMsg::PairingResult(PairingResult {
+        result: Err(PairingError::BondsFull),
+    }))
+    .await;
+    assert!(matches!(
+        first.await.unwrap(),
+        Err(Error::Pairing(PairingError::BondsFull))
+    ));
+}
+
 /// Opens a radio link to a unit that has not answered `Hello` yet.
 fn open_over_radio() -> (tokio::task::JoinHandle<Result<Session>>, Peer) {
-    let (outgoing, requests) = mpsc::channel(8);
-    let (replies, incoming) = mpsc::channel(8);
-    let mut transport = Transport::from_channels(outgoing, incoming);
-    transport.kind = LinkKind::Relayed;
-    let peer = Peer {
-        requests,
-        keys: HashMap::new(),
-        replies,
-    };
-    (tokio::spawn(VmDevice::open(transport, false)), peer)
+    Peer::behind(|outgoing, incoming| {
+        let mut transport = Transport::from_channels(outgoing, incoming);
+        transport.kind = LinkKind::Relayed;
+        tokio::spawn(VmDevice::open(transport))
+    })
 }
 
 #[tokio::test(start_paused = true)]
@@ -661,7 +764,7 @@ async fn dfu_object_transfer_checks_packet_receipts_and_final_checksum() {
         if bad_receipt {
             assert!(matches!(
                 transfer.await.unwrap(),
-                Err(Error::InvalidArgument("bad DFU packet receipt"))
+                Err(Error::UnexpectedReply(_))
             ));
             continue;
         }

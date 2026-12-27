@@ -10,7 +10,6 @@ use gpui::{
 };
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, ScreenGroupsReply};
 
-use super::exposure::describe;
 use super::trackers::{HEIGHT, Tracker, tracker_row};
 use super::{Part, ScreensView};
 use crate::components::marker_power;
@@ -47,8 +46,7 @@ fn under(trackers: &[Tracker], screen: u8) -> Vec<Tracker> {
 /// What the menu of a card does.
 #[derive(Clone, Copy)]
 enum Action {
-    /// Starts from the exposure and gain the group has.
-    EditExposure(Option<(u32, u32)>),
+    EditExposure,
     Check,
     History(u8),
     Automatic,
@@ -73,12 +71,8 @@ impl ScreensView {
             used
         };
         let here = reply.filter(|_| !used.is_empty());
-        let preset = group
-            .preset
-            .as_ref()
-            .map(|preset| (preset.exposure_us, preset.gain));
         // The camera only confirms screens while the group's exposure is applied.
-        let confirms = preset.is_some()
+        let confirms = group.preset.is_some()
             && here.is_some_and(|reply| {
                 reply.presets_supported && reply.exposure_mode == ExposureMode::Group as i32
             });
@@ -188,7 +182,7 @@ impl ScreensView {
             .then(|| done_notice(&self.groups, p, cx))
             .flatten()
             .map(|done| div().border_t_1().border_color(p.line).pt_3().child(done));
-        let menu = self.menu(group, confirms, preset, p, cx);
+        let menu = self.menu(group, confirms, p, cx);
         card.children(self.move_here(group, p, cx))
             .children(done)
             .relative()
@@ -246,8 +240,8 @@ impl ScreensView {
 
     fn act(&mut self, group: u32, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            Action::EditExposure(preset) => {
-                self.edit_exposure(group, preset, window, cx);
+            Action::EditExposure => {
+                self.edit_exposure(group, window, cx);
                 self.opened = Some(Part::Exposure(group));
             }
             Action::Check => {
@@ -291,7 +285,6 @@ impl ScreensView {
         &self,
         group: &ScreenGroup,
         confirms: bool,
-        preset: Option<(u32, u32)>,
         p: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -301,7 +294,7 @@ impl ScreensView {
         let screens = screens_of(group);
         let mut items: Vec<(String, Action)> = Vec::new();
         if has_screens {
-            items.push(("Edit exposure".to_owned(), Action::EditExposure(preset)));
+            items.push(("Edit exposure".to_owned(), Action::EditExposure));
         }
         if confirms {
             items.push(("Check the markers".to_owned(), Action::Check));
@@ -328,8 +321,8 @@ impl ScreensView {
             items.push((label.to_owned(), Action::Automatic));
         }
         let power = marker_power::name(power_of(group));
-        let summary = match preset {
-            Some((exposure_us, gain)) => format!("{power} · {}", describe(exposure_us, gain)),
+        let summary = match &group.preset {
+            Some(preset) => format!("{power} · {} µs · Gain {}", preset.exposure_us, preset.gain),
             None => format!("{power} · No shared exposure yet"),
         };
         let view = cx.entity();

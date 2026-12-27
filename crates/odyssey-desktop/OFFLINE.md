@@ -23,8 +23,8 @@ pages open in your browser. Offline mode hides these links.
 
 Any one of the settings below turns on offline mode, and none of them can turn it off. A stale
 policy file cannot undo the registry setting, and the registry cannot undo the policy file. A
-policy file that Odyssey cannot read or parse also turns on offline mode, and the **Setup** page
-says why.
+policy file that Odyssey cannot read or parse also turns on offline mode, and so does a registry
+value of the wrong type. The **Setup** page then says why.
 
 Changes take effect the next time Odyssey starts.
 
