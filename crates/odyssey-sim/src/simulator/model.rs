@@ -1402,6 +1402,38 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_unit_reconnects_and_forgets_its_sessions() {
+        let mut model = model();
+        let mut transfers = plugged_dongle(&mut model);
+        run(
+            &mut model,
+            Target::default(),
+            Command::Pair { timeout_ms: 1000 },
+        );
+        assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
+        let ask = |model: &mut Model, id, request| {
+            model.unit_transfer(UNIT_UUID, &encode_request(id, request));
+        };
+        let (sender, mut usb) = mpsc::channel(32);
+        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+        unit.plugged = true;
+        unit.usb = Some(sender);
+        unit.ble_negotiated = true;
+        ask(&mut model, 1, Request::Hello(host_hello()));
+        ask(&mut model, 2, Request::Reboot);
+        let _ = (from_dongle(&mut transfers), usb.try_recv());
+
+        model.tick(model.time_ms + 50);
+        let unit = &model.units[&UNIT_UUID];
+        assert!(unit.link.is_none() && !unit.ble_negotiated && !unit.usb_negotiated);
+        assert_eq!(connected(&model, DONGLE_UUID), &[] as &[Uuid]);
+
+        model.tick(model.time_ms + 50);
+        assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
+        assert!(!model.units[&UNIT_UUID].ble_negotiated);
+    }
+
+    #[test]
     fn only_simulated_unused_addresses_can_be_added() {
         let mut model = model();
         let add =
