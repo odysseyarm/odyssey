@@ -393,19 +393,7 @@ fn update_ui_state_at(path: &Path, edit: impl FnOnce(&mut UiState)) -> std::io::
     let _guard = UI_STATE_WRITE_LOCK.lock().map_err(|error| {
         std::io::Error::other(format!("UI state writer lock poisoned: {error}"))
     })?;
-    let mut state = match std::fs::read_to_string(path) {
-        Ok(contents) => parse_ui_state(&contents).map_err(|error| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Refusing to overwrite invalid UI state at {}: {error}",
-                    path.display()
-                ),
-            )
-        })?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => UiState::default(),
-        Err(error) => return Err(error),
-    };
+    let mut state = read_to_replace(path, parse_ui_state)?.map_or_default(|(state, _)| state);
     edit(&mut state);
     save_ui_state_to(path, &state)?;
     Ok(state)
@@ -455,6 +443,31 @@ fn parse_ui_state(contents: &str) -> Result<UiState, json5::Error> {
 
 fn save_ui_state_to(path: &Path, state: &UiState) -> std::io::Result<()> {
     replace_file(path, &serde_json::to_vec_pretty(state)?)
+}
+
+/// Reads a file that is about to be replaced. Returns what it holds, parsed and as text, or `None`
+/// without a file.
+///
+/// A file that can't be read is an error, because replacing it would lose what is in it.
+fn read_to_replace<T>(
+    path: &Path,
+    parse: impl FnOnce(&str) -> Result<T, json5::Error>,
+) -> std::io::Result<Option<(T, String)>> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let value = parse(&contents).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Refusing to overwrite invalid settings at {}: {error}",
+                path.display()
+            ),
+        )
+    })?;
+    Ok(Some((value, contents)))
 }
 
 fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -510,8 +523,8 @@ pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(
     Ok(())
 }
 
-/// Held while a file with an entry per tracker or accessory is read, changed and replaced. The blocking worker
-/// holds it, so a cancelled caller can't let an older write land after a newer one.
+/// Held while a file with an entry per tracker or accessory is read, changed and replaced. The
+/// blocking worker holds it, so a cancelled caller can't let an older write land after a newer one.
 static TRACKER_FILE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn lock_tracker_files() -> std::sync::MutexGuard<'static, ()> {
@@ -534,28 +547,15 @@ fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
 }
 
 /// The entries of a file that is about to be replaced, and its text if it exists.
-///
-/// A file that can't be read is an error, because replacing it would lose every entry.
 fn saved_entries<T: serde::de::DeserializeOwned>(
     path: &Path,
 ) -> std::io::Result<(HexKeyMapN<T, 6>, Option<String>)> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((HexKeyMapN(HashMap::new()), None));
-        }
-        Err(error) => return Err(error),
-    };
-    let entries = json5::from_str(&contents).map_err(|error| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "Refusing to overwrite invalid settings at {}: {error}",
-                path.display()
-            ),
-        )
-    })?;
-    Ok((entries, Some(contents)))
+    Ok(
+        match read_to_replace(path, |contents| json5::from_str(contents))? {
+            Some((entries, contents)) => (entries, Some(contents)),
+            None => (HexKeyMapN(HashMap::new()), None),
+        },
+    )
 }
 
 /// Stages the file at `path` with one tracker's entry set or removed and the others as they were.
