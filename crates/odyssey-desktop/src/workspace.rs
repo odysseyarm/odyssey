@@ -6,11 +6,13 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, DisplayId, Entity, Global, Subscription, Task};
 use odyssey_autocalib::session::{Correction, Restored, corrections, restore, undo_restore};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorKey, MonitorScreen};
+use odyssey_hub_server_interface::ScreenGroupListReply;
 
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::hub::HubHandle;
@@ -56,6 +58,10 @@ pub(crate) struct Workspace {
     picture_aspects: HashMap<u8, f64>,
     calibration_task: Option<Task<()>>,
     alignments: HashMap<[u8; 6], Alignment>,
+    /// What the hub last said about the calibrated screens.
+    hub_screens: Option<Arc<ScreenGroupListReply>>,
+    /// The hub changed its calibrations while they were being read or changed here.
+    calibrations_outdated: bool,
     _hub: Subscription,
     _monitors: Subscription,
 }
@@ -77,6 +83,7 @@ impl Workspace {
                 this.selected_device = only_device;
                 cx.notify();
             }
+            this.follow_screens(cx);
         });
         let selected_device = match hub.read(cx).devices.as_slice() {
             [device] => Some(device.uuid),
@@ -99,6 +106,8 @@ impl Workspace {
             picture_aspects: HashMap::new(),
             calibration_task: None,
             alignments: HashMap::new(),
+            hub_screens: None,
+            calibrations_outdated: false,
             _hub: subscription,
             _monitors: monitors_changed,
         };
@@ -142,11 +151,38 @@ impl Workspace {
         }
     }
 
+    /// Reads the calibrations again when the hub has others, because it saves automatic corrections
+    /// by itself.
+    fn follow_screens(&mut self, cx: &mut Context<Self>) {
+        let hub = cx.global::<HubHandle>().0.clone();
+        let Some(now) = hub.read(cx).screens.clone() else {
+            return;
+        };
+        let changed = self
+            .hub_screens
+            .as_ref()
+            .is_some_and(|before| before.screens != now.screens);
+        self.hub_screens = Some(now);
+        if !changed {
+            return;
+        }
+        if self.calibration_loading {
+            self.calibrations_outdated = true;
+        } else {
+            self.read_calibrations(cx);
+        }
+    }
+
     pub(crate) fn refresh_calibrations(&mut self, cx: &mut Context<Self>) {
-        self.calibration_loading = true;
-        self.calibration_error = None;
         // A calibration or restore since then would be lost if the earlier links came back.
         self.linked = None;
+        self.read_calibrations(cx);
+    }
+
+    fn read_calibrations(&mut self, cx: &mut Context<Self>) {
+        self.calibration_loading = true;
+        self.calibrations_outdated = false;
+        self.calibration_error = None;
         let load = runtime::spawn(async {
             let state = config::ui_state_async().await;
             let error = state.corruption_info().map(|(path, error)| {
@@ -213,6 +249,9 @@ impl Workspace {
                     }
                 }
                 this.calibration_loading = false;
+                if this.calibrations_outdated {
+                    this.read_calibrations(cx);
+                }
                 cx.notify();
             });
         }));
