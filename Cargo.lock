@@ -9581,12 +9581,8 @@ name = "odyssey-hub"
 version = "0.0.0"
 dependencies = [
  "eros",
- "futures",
- "futures-concurrency",
  "odyssey-hub-client",
  "odyssey-hub-server",
- "odyssey-hub-server-interface",
- "serde",
  "tokio",
  "tokio-util",
  "tracing",
@@ -9643,7 +9639,6 @@ dependencies = [
  "better-ota",
  "bluez-async",
  "btleplug",
- "cam-geom",
  "crc32fast",
  "dbus",
  "dbus-tokio",
@@ -9683,7 +9678,6 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha2 0.10.9",
- "socket2 0.5.10",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -9694,7 +9688,6 @@ dependencies = [
  "uuid",
  "windows 0.61.3",
  "winreg 0.52.0",
- "winres",
  "zip",
 ]
 
@@ -15837,15 +15830,6 @@ checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "winres"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b68db261ef59e9e52806f688020631e987592bd83619edccda9c47d42cde4f6c"
-dependencies = [
- "toml 0.5.11",
 ]
 
 [[package]]
