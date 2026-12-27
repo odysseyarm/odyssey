@@ -189,3 +189,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - When the line or frame for measuring a screen by hand opens on the wrong display, Odyssey says so and how to allow it. Before, it said that the line or frame was closed.
 - "Couldn't show the line or frame on the chosen display" goes away when you choose another display or leave Setup.
 - Automatic calibration asks for the size again when a display changes its resolution after you measured it by hand. Before, it kept the measurement and got the wrong size, for example half of it after a change from 4K to 1080p.
+- Manual calibration always starts with the marker positions of the screen's saved calibration. Before, it could start with the standard layout when the target took a moment to open.
