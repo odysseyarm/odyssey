@@ -23,7 +23,7 @@ use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server_interface::{ScreenGroup, TrackingExposurePreset};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
 use self::brightness::Brightness;
@@ -49,7 +49,7 @@ use crate::views::calibrate::automatic::hand_measure::{
 };
 use crate::views::calibrate::automatic::kind::Finding;
 use crate::views::calibrate::automatic::pattern_window::{
-    self, BrightnessView, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
+    BrightnessView, PatternEvent, PatternLoss, PatternMode, PatternSlot,
 };
 use crate::views::calibrate::automatic::reference::{self, Method, Unit};
 use crate::views::calibrate::automatic::screens::{
@@ -166,7 +166,7 @@ pub(crate) struct ManualView {
     /// Reads the offset that this tracker has saved. `None` until then, and after a failed read, so
     /// that the next change tries again.
     sight_read: Option<Task<()>>,
-    pattern: Option<PatternDisplay>,
+    pattern: PatternSlot<Self>,
     /// Puts the markers of the saved calibration on `pattern`.
     saved_layout: Option<Task<()>>,
     placing: bool,
@@ -175,7 +175,6 @@ pub(crate) struct ManualView {
     marker_light: Option<AbortOnDropHandle<()>>,
     capture: Option<Task<()>>,
     live: Option<Arc<watch::Sender<Live>>>,
-    events: Option<Task<()>>,
 }
 
 impl ManualView {
@@ -222,7 +221,6 @@ impl ManualView {
         let edge_margin = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
         let screen_groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace.clone(), cx));
         cx.observe(&screen_groups, |_, _, cx| cx.notify()).detach();
-        cx.on_release(Self::close_pattern).detach();
         let mut view = Self {
             hub,
             workspace,
@@ -247,7 +245,7 @@ impl ManualView {
             use_for_group: false,
             sight_tracker: None,
             sight_read: None,
-            pattern: None,
+            pattern: PatternSlot::new(|this| &mut this.pattern, Self::on_pattern_event, window, cx),
             saved_layout: None,
             placing: false,
             saving: false,
@@ -255,7 +253,6 @@ impl ManualView {
             marker_light: None,
             capture: None,
             live: None,
-            events: None,
         };
         view.follow_display(window, cx);
         Self::read_saved(cx);
@@ -475,7 +472,7 @@ impl ManualView {
             .find(|d| d.uuid == uuid && d.events_connected)
     }
 
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(device) = self.selected(cx).cloned() else {
             self.error = Some("Select a connected tracker.".into());
@@ -534,18 +531,13 @@ impl ManualView {
             self.error = Some(error);
             return;
         }
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let Some(pattern) = pattern_window::open(
-            monitor.id,
-            (key.width, key.height),
-            odyssey_autocalib::pattern::Pattern::new(aspect),
-            PatternMode::ManualPlacement,
-            tx,
-            cx,
-        ) else {
+        if !self
+            .pattern
+            .open(&monitor, PatternMode::ManualPlacement, cx)
+        {
             self.error = Some("Could not open the target on the selected display.".into());
             return;
-        };
+        }
         let id = self.screen_id;
         self.marker_light = Some(AbortOnDropHandle::new(runtime::spawn(async move {
             match client.hold_markers(id).await {
@@ -553,27 +545,6 @@ impl ManualView {
                 Err(error) => tracing::warn!(%error, "Could not light the marker board"),
             }
         })));
-        self.events = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Some(event) = rx.recv().await {
-                if this
-                    .update_in(cx, |this, window, cx| match event {
-                        PatternEvent::Capture => this.start_aiming(window, cx),
-                        PatternEvent::Lost(loss) => {
-                            this.reset(window, cx);
-                            if loss == PatternLoss::WrongMonitor {
-                                this.error = Some(WRONG_MONITOR_ADVICE.into());
-                            }
-                        }
-                        PatternEvent::Nudge(_) => {}
-                        PatternEvent::Brightness(step) => this.change_brightness(step),
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
-
         let slot = self.screen_id;
         let read = runtime::spawn(async move {
             config::screen_calibrations_async()
@@ -592,7 +563,7 @@ impl ManualView {
                 ]
             });
             let _ = this.update(cx, |this, cx| {
-                if let Some(pattern) = &this.pattern {
+                if let Some(pattern) = this.pattern.window() {
                     pattern.place_markers(
                         ticks,
                         manual::screen_size_m(&screen).unwrap_or(size_m),
@@ -602,7 +573,6 @@ impl ManualView {
             });
         }));
 
-        self.pattern = Some(pattern);
         self.placing = true;
         self.error = None;
         self.used_brightness = None;
@@ -616,6 +586,25 @@ impl ManualView {
             index: 0,
             fit: None,
         });
+    }
+
+    fn on_pattern_event(
+        &mut self,
+        event: PatternEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PatternEvent::Capture => self.start_aiming(window, cx),
+            PatternEvent::Lost(loss) => {
+                self.reset(window, cx);
+                if loss == PatternLoss::WrongMonitor {
+                    self.error = Some(WRONG_MONITOR_ADVICE.into());
+                }
+            }
+            PatternEvent::Nudge(_) => {}
+            PatternEvent::Brightness(step) => self.change_brightness(step),
+        }
     }
 
     fn open_measure(&mut self, method: Method, cx: &mut Context<Self>) {
@@ -638,7 +627,9 @@ impl ManualView {
     }
 
     fn start_aiming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pattern) = &self.pattern else { return };
+        let Some(pattern) = self.pattern.window() else {
+            return;
+        };
         if self.capture.is_some() {
             return;
         }
@@ -775,7 +766,7 @@ impl ManualView {
                 } = rx.borrow_and_update().clone();
                 if this
                     .update(cx, |this, cx| {
-                        if let Some(pattern) = &this.pattern {
+                        if let Some(pattern) = this.pattern.window() {
                             pattern.show(
                                 PatternMode::ManualAim {
                                     index,
@@ -896,12 +887,9 @@ impl ManualView {
     }
 
     fn close_pattern(&mut self, cx: &mut App) {
-        self.events = None;
         self.saved_layout = None;
         self.marker_light = None;
-        if let Some(pattern) = self.pattern.take() {
-            pattern.close(cx);
-        }
+        self.pattern.close(cx);
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1016,7 +1004,7 @@ impl Render for ManualView {
                 device_label_in(&session.device, &self.hub.read(cx).devices)
             );
             let mut panel = card(p).gap_3().child(card_title(p, name));
-            if self.pattern.is_some() {
+            if self.pattern.window().is_some() {
                 let index = session.index;
                 let step = aim(index);
                 panel = panel.child(if self.placing {
@@ -1133,7 +1121,7 @@ impl Render for ManualView {
                     p,
                 )
                 .disabled(self.selected(cx).is_none())
-                .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             );
         }
         body = body.child(footer);

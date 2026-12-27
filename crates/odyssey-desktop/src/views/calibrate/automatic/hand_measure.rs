@@ -11,16 +11,11 @@
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::slider::{Slider, SliderEvent, SliderState};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EventEmitter,
-    FontWeight, IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled as _,
-    Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
+    ParentElement as _, Render, Rgba, SharedString, Styled as _, Subscription, Window, div, px,
 };
-use odyssey_autocalib::pattern::Pattern;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::pattern_window::{
-    self, HostWindow, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
-};
+use super::pattern_window::{PatternEvent, PatternLoss, PatternMode, PatternSlot};
 use super::reference::{
     self, Agreement, CARD_STEP_PX, CardFrame, Method, Reference, ReferenceError, Unit,
 };
@@ -99,22 +94,17 @@ pub(crate) struct HandMeasure {
     monitors: Entity<MonitorSelection>,
     /// The selected display that the open helper or the problem is about.
     display: Option<MonitorInfo>,
-    /// The host's own window, where the picture may land on top of it.
-    host: AnyWindowHandle,
-    host_window: HostWindow,
     open: Option<Open>,
     /// What the display reports for itself, to compare the reading with.
     panel_size_m: Option<[f64; 2]>,
     /// Why the helper would not open or show its picture, shown beside its
     /// buttons where the tech is looking.
     problem: Option<String>,
-    pattern: Option<PatternDisplay>,
-    pattern_events: UnboundedSender<PatternEvent>,
+    pattern: PatternSlot<Self>,
     tape: Entity<InputState>,
     card: Entity<SliderState>,
     /// The unit the tape field's placeholder was last written for.
     placeholder_unit: Option<Unit>,
-    _pump: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,17 +118,6 @@ impl HandMeasure {
     ) -> Self {
         let tape = cx.new(|cx| InputState::new(window, cx));
         let card = cx.new(|_| SliderState::new().step(CARD_STEP_PX as f32));
-        let (pattern_events, mut receiver) = unbounded_channel::<PatternEvent>();
-        let pump = cx.spawn(async move |this, cx| {
-            while let Some(event) = receiver.recv().await {
-                if this
-                    .update(cx, |this, cx| this.on_pattern_event(event, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         let subscriptions = vec![
             // A picture or a problem on the old monitor means nothing for the new one, and a
             // reading in pixels nothing for another resolution.
@@ -154,9 +133,6 @@ impl HandMeasure {
                     this.cancel(cx);
                 }
             }),
-            cx.observe_window_bounds(window, |this, window, cx| {
-                this.host_window = HostWindow::of(window, cx);
-            }),
             cx.subscribe_in(&tape, window, |this, tape, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = tape.read(cx).value().to_string();
@@ -168,24 +144,17 @@ impl HandMeasure {
                     this.set_card_px(f64::from(value.start()), cx);
                 }
             }),
-            // Closing the host drops this entity, and the picture is a separate
-            // window that has to be closed too.
-            cx.on_release(Self::close_pattern),
         ];
         Self {
             display: monitors.read(cx).selected_monitor().cloned(),
             monitors,
-            host: window.window_handle(),
-            host_window: HostWindow::of(window, cx),
             open: None,
             panel_size_m: None,
             problem: None,
-            pattern: None,
-            pattern_events,
+            pattern: PatternSlot::new(|this| &mut this.pattern, Self::on_pattern_event, window, cx),
             tape,
             card,
             placeholder_unit: None,
-            _pump: pump,
             _subscriptions: subscriptions,
         }
     }
@@ -219,7 +188,7 @@ impl HandMeasure {
         self.monitors
             .read(cx)
             .selected_monitor()
-            .is_some_and(|display| self.host_window.covered_by(display))
+            .is_some_and(|display| self.pattern.covers_host(display, cx))
     }
 
     /// Opens the helper for `key`, the selected monitor. On a second screen its
@@ -247,8 +216,8 @@ impl HandMeasure {
             tape_unit: Unit::Inches,
             covers,
         };
-        self.close_pattern(cx);
-        if !covers && !self.put_up(&open.monitor, open.mode(), cx) {
+        self.pattern.close(cx);
+        if !covers && !self.pattern.open(&open.monitor, open.mode(), cx) {
             self.problem = Some(NO_PICTURE.into());
             cx.notify();
             return;
@@ -256,28 +225,6 @@ impl HandMeasure {
         self.panel_size_m = target.panel_size_m;
         self.open = Some(open);
         cx.notify();
-    }
-
-    fn put_up(&mut self, monitor: &MonitorInfo, mode: PatternMode, cx: &mut Context<Self>) -> bool {
-        let key = &monitor.key;
-        if key.height == 0 {
-            return false;
-        }
-        let aspect = f64::from(key.width) / f64::from(key.height);
-        let Some(opened) = pattern_window::open(
-            monitor.id,
-            (key.width, key.height),
-            Pattern::new(aspect),
-            mode,
-            self.pattern_events.clone(),
-            cx,
-        ) else {
-            return false;
-        };
-        if let Some(previous) = self.pattern.replace(opened) {
-            previous.close(cx);
-        }
-        true
     }
 
     /// Single screen: puts the picture up over the host's window. The window is
@@ -289,7 +236,7 @@ impl HandMeasure {
             return;
         };
         self.problem = None;
-        if !self.put_up(&open.monitor, open.mode(), cx) {
+        if !self.pattern.open(&open.monitor, open.mode(), cx) {
             self.problem = Some(NO_PICTURE.into());
         }
         cx.notify();
@@ -297,8 +244,8 @@ impl HandMeasure {
 
     /// Sends the open helper's current picture to its window, if one is up.
     fn refresh_picture(&self, cx: &mut App) {
-        if let (Some(open), Some(pattern)) = (&self.open, &self.pattern) {
-            pattern.show(open.mode(), cx);
+        if let Some(open) = &self.open {
+            self.pattern.show(open.mode(), cx);
         }
     }
 
@@ -380,28 +327,13 @@ impl HandMeasure {
         }
         self.open = None;
         self.problem = None;
-        self.close_pattern(cx);
+        self.pattern.close(cx);
         cx.notify();
-    }
-
-    fn close_pattern(&mut self, cx: &mut App) {
-        if let Some(pattern) = self.pattern.take() {
-            pattern.close(cx);
-        }
-    }
-
-    /// Brings the host's window to the front.
-    fn focus_host(&self, cx: &mut Context<Self>) {
-        let host = self.host;
-        // Deferred: this may run inside an update of the host window.
-        cx.defer(move |cx| {
-            let _ = host.update(cx, |_, window, _| crate::window_visibility::raise(window));
-        });
     }
 
     /// Reacts to the picture's window: the card frame resized from the
     /// keyboard, or the window lost.
-    fn on_pattern_event(&mut self, event: PatternEvent, cx: &mut Context<Self>) {
+    fn on_pattern_event(&mut self, event: PatternEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event {
             PatternEvent::Capture | PatternEvent::Brightness(_) => {}
             PatternEvent::Nudge(steps) => self.nudge_card(steps, cx),
@@ -420,8 +352,8 @@ impl HandMeasure {
             cx.emit(HandMeasureEvent::Stopped(loss));
             return;
         }
-        self.close_pattern(cx);
-        self.focus_host(cx);
+        self.pattern.close(cx);
+        self.pattern.focus_host(cx);
         if loss == PatternLoss::WrongMonitor {
             self.problem = Some(WRONG_MONITOR_ADVICE.into());
         }

@@ -33,17 +33,16 @@ mod stage;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, Entity, Task};
+use gpui::{Entity, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::{Correction, Step};
 use odyssey_hub_common::config::UiState;
 pub(crate) use stage::Stage;
-use tokio::sync::mpsc::UnboundedSender;
 
 use super::hand_measure::HandMeasure;
 use super::kind::{DisplayKind, Finding};
-use super::pattern_window::{HostWindow, PatternDisplay, PatternEvent};
+use super::pattern_window::PatternSlot;
 use super::reference::Reference;
 use super::screens::SCREEN_COUNT;
 use super::settings::SizeField;
@@ -89,9 +88,6 @@ pub(crate) struct Wizard {
     /// Stepper position. Stays put while a problem is shown.
     pub step: usize,
     worker: Rc<Worker>,
-    /// The wizard's own window, where the pattern may land on top of it.
-    host: AnyWindowHandle,
-    host_window: HostWindow,
     /// The selected monitor, mirrored from `monitors` so getters need no `cx`.
     selected: Option<MonitorInfo>,
     /// The screen linked to the selected monitor, which Setup starts on.
@@ -163,8 +159,7 @@ pub(crate) struct Wizard {
     pub attempt_status: Option<Result<SavedAttempt, String>>,
     pub attempt_saving: bool,
 
-    pattern: Option<PatternDisplay>,
-    pattern_loss: UnboundedSender<PatternEvent>,
+    pattern: PatternSlot<Self>,
     /// The pattern would cover the wizard, so the wizard hides while it shows.
     pub same_monitor: bool,
 
@@ -182,6 +177,6 @@ pub(crate) struct Wizard {
 impl Wizard {
     /// Whether the pattern covers the wizard's window right now.
     pub(crate) fn is_hidden(&self) -> bool {
-        self.same_monitor && self.pattern.is_some()
+        self.same_monitor && self.pattern.window().is_some()
     }
 }

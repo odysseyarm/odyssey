@@ -11,11 +11,6 @@ use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind, OpenRequest};
 
 impl Wizard {
-    pub(super) fn aspect(&self) -> Option<f64> {
-        let key = &self.selected.as_ref()?.key;
-        (key.height > 0).then(|| f64::from(key.width) / f64::from(key.height))
-    }
-
     fn open_request(&self, pattern_visible: bool) -> Option<OpenRequest> {
         let defaults = SessionOptions::default();
         let plan = self.size_plan()?;
@@ -25,7 +20,7 @@ impl Wizard {
                 color_exposure_us: self.color_exposure,
                 ..CaptureSettings::default()
             },
-            aspect: self.aspect()?,
+            aspect: self.selected.as_ref()?.aspect()?,
             options: SessionOptions {
                 ir_exposure_us: self.ir_exposure,
                 known_size: plan.known_size,
@@ -56,7 +51,7 @@ impl Wizard {
 
     /// Restarts the stream with the current exposure settings.
     pub(super) fn restart_camera(&mut self, cx: &mut Context<Self>) {
-        self.start_session(self.pattern.is_some(), cx);
+        self.start_session(self.pattern.window().is_some(), cx);
     }
 
     /// Enters Position: the pattern goes up on the target monitor and the
@@ -69,7 +64,10 @@ impl Wizard {
         self.cancel_flow();
         self.close_pattern(cx);
         self.notes.clear();
-        let covered = self.pattern_covers_host(cx);
+        let covered = self
+            .selected
+            .as_ref()
+            .is_some_and(|display| self.pattern.covers_host(display, cx));
         self.same_monitor = covered;
         self.set_stage(Stage::Position, cx);
         if !covered && !self.open_pattern(PatternMode::Pattern, cx) {
@@ -126,7 +124,9 @@ impl Wizard {
             }
             for left in (1..=COUNTDOWN_SECONDS).rev() {
                 if this
-                    .update(cx, |this, cx| this.show(PatternMode::Countdown(left), cx))
+                    .update(cx, |this, cx| {
+                        this.pattern.show(PatternMode::Countdown(left), cx);
+                    })
                     .is_err()
                 {
                     return;
@@ -134,7 +134,7 @@ impl Wizard {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
             if this
-                .update(cx, |this, cx| this.show(PatternMode::Pattern, cx))
+                .update(cx, |this, cx| this.pattern.show(PatternMode::Pattern, cx))
                 .is_err()
             {
                 return;

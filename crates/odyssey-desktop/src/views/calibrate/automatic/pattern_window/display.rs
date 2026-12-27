@@ -83,6 +83,11 @@ impl PatternDisplay {
         self.change(move |view, _| view.set_mode(mode), cx);
     }
 
+    /// Becomes true when the wizard closes the window.
+    pub(super) fn closed(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.wizard_closed)
+    }
+
     /// Closes the window without reporting it lost.
     pub(crate) fn close(self, cx: &mut App) {
         self.wizard_closed.set(true);

@@ -141,7 +141,7 @@ impl Wizard {
 
     /// The size and edge rule the session will get for the current answers.
     pub(crate) fn size_plan(&self) -> Option<SizePlan> {
-        let aspect = self.aspect()?;
+        let aspect = self.selected.as_ref()?.aspect()?;
         let entered = self.entered().ok().flatten();
         Some(kind::plan(
             self.kind(),

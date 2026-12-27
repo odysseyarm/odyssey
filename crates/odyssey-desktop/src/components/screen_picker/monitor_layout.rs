@@ -79,6 +79,12 @@ impl MonitorInfo {
         format!("{} × {}", self.key.width, self.key.height)
     }
 
+    /// Width by height, unless the display reports no height.
+    pub(crate) fn aspect(&self) -> Option<f64> {
+        let key = &self.key;
+        (key.height > 0).then(|| f64::from(key.width) / f64::from(key.height))
+    }
+
     /// Whether `other` is the same display at the same resolution, so that a pixel has the same
     /// size on both.
     pub(crate) fn same_pixels(&self, other: &Self) -> bool {

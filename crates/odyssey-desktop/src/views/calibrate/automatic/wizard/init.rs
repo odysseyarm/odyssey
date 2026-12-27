@@ -18,7 +18,7 @@ use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{HandMeasure, HandMeasureEvent};
 use crate::views::calibrate::automatic::kind::Finding;
-use crate::views::calibrate::automatic::pattern_window::{HostWindow, PatternEvent};
+use crate::views::calibrate::automatic::pattern_window::PatternSlot;
 use crate::views::calibrate::automatic::screens::{
     SCREEN_COUNT, high_power_screens, read_saved_screens,
 };
@@ -44,7 +44,6 @@ impl Wizard {
 
         let monitors = cx.global::<WorkspaceHandle>().0.read(cx).monitors.clone();
         let (camera_events, camera_receiver) = unbounded_channel::<Event>();
-        let (pattern_loss, pattern_receiver) = unbounded_channel::<PatternEvent>();
         let backend = if demo {
             Backend::Demo {
                 overscan_fraction: args.demo_overscan_percent.unwrap_or(0.0) / 100.0,
@@ -81,22 +80,9 @@ impl Wizard {
             this.sync_marker_light(cx);
         })
         .detach();
-        cx.observe_window_bounds(window, |this, window, cx| {
-            this.host_window = HostWindow::of(window, cx);
-        })
-        .detach();
-        // Closing the window drops the wizard, and with it the camera thread.
-        // The pattern window is a separate window that has to be closed too.
-        cx.on_release(|this, cx| {
-            if let Some(pattern) = this.pattern.take() {
-                pattern.close(cx);
-            }
-        })
-        .detach();
 
         let tasks = vec![
             Self::pump_camera(camera_receiver, cx),
-            Self::pump_pattern(pattern_receiver, cx),
             Self::load_startup(args.monitor, cx),
         ];
 
@@ -106,8 +92,6 @@ impl Wizard {
             stage: Stage::Setup,
             step: 0,
             worker,
-            host: window.window_handle(),
-            host_window: HostWindow::of(window, cx),
             selected,
             remembered_screen,
             screen_choice: args.screen_id,
@@ -150,8 +134,7 @@ impl Wizard {
             save_error: None,
             attempt_status: None,
             attempt_saving: false,
-            pattern: None,
-            pattern_loss,
+            pattern: PatternSlot::new(|this| &mut this.pattern, Self::on_pattern_event, window, cx),
             same_monitor: false,
             flow: None,
             camera_poll: Some(Self::poll_cameras(cx)),
@@ -167,22 +150,6 @@ impl Wizard {
             while let Some(event) = receiver.recv().await {
                 if this
                     .update(cx, |this, cx| this.on_event(event, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-    }
-
-    fn pump_pattern(
-        mut receiver: UnboundedReceiver<PatternEvent>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            while let Some(event) = receiver.recv().await {
-                if this
-                    .update(cx, |this, cx| this.on_pattern_event(event, cx))
                     .is_err()
                 {
                     break;

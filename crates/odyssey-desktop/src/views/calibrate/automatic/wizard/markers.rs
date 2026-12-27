@@ -54,7 +54,7 @@ impl Wizard {
         if self.same_monitor {
             self.close_pattern(cx);
         } else {
-            self.show(PatternMode::Black, cx);
+            self.pattern.show(PatternMode::Black, cx);
         }
         self.set_stage(Stage::Markers, cx);
         self.send(Command::SetMode(Mode::Markers), cx);
