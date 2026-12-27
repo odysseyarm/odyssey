@@ -8,14 +8,15 @@ use tracing::{debug, info, warn};
 
 use super::DeviceHandler;
 use crate::device_tasks::tracking::{ReplacedZero, calculate_zero_offset_from_tracking_event};
+use crate::tracker_settings;
 
 impl DeviceHandler {
     pub(super) async fn on_reset_zero(&mut self) {
         debug!("ResetZero requested for {:02x?}", self.device.uuid);
         let uuid = self.device.uuid;
-        let saved = Self::saved_offset(uuid).await;
+        let saved = tracker_settings::saved_zero(uuid).await;
         if saved.is_none() {
-            let sight_offset = Self::saved_sight_offset(uuid).await;
+            let sight_offset = tracker_settings::saved_sight_offset(uuid).await;
             let mut sight_offsets = self.context.sight_offsets.lock().await;
             match sight_offset {
                 Some(sight_offset) => sight_offsets.insert(uuid, sight_offset),
@@ -185,15 +186,11 @@ impl DeviceHandler {
         zero: Option<Isometry3<f32>>,
     ) -> Result<(), odyssey_hub_common::config::ConfigError> {
         let uuid = self.device.uuid;
-        #[cfg(feature = "sim")]
-        if !crate::sim::persists(uuid) {
-            return Ok(());
-        }
         if zero.is_none() {
             let sight_offset = self.context.sight_offsets.lock().await.get(&uuid).copied();
-            odyssey_hub_common::config::sight_offset_save_async(uuid, sight_offset).await?;
+            tracker_settings::save_sight_offset(uuid, sight_offset).await?;
         }
-        odyssey_hub_common::config::device_offset_save_async(uuid, zero).await
+        tracker_settings::save_zero(uuid, zero).await
     }
 
     pub(super) async fn on_zero(
@@ -257,31 +254,5 @@ impl DeviceHandler {
                 self.tracker.timeline.now(),
             ),
         }
-    }
-
-    /// The offset last written to the configuration for this unit.
-    async fn saved_offset(uuid: [u8; 6]) -> Option<Isometry3<f32>> {
-        #[cfg(feature = "sim")]
-        if !crate::sim::persists(uuid) {
-            return None;
-        }
-        odyssey_hub_common::config::device_offsets_async()
-            .await
-            .into_value()
-            .get(&uuid)
-            .copied()
-    }
-
-    /// The sight offset last written to the configuration for this unit without a zero.
-    async fn saved_sight_offset(uuid: [u8; 6]) -> Option<Translation3<f32>> {
-        #[cfg(feature = "sim")]
-        if !crate::sim::persists(uuid) {
-            return None;
-        }
-        odyssey_hub_common::config::sight_offsets_async()
-            .await
-            .into_value()
-            .get(&uuid)
-            .copied()
     }
 }

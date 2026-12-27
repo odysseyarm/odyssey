@@ -297,12 +297,8 @@ impl Service for HubServer {
         request: tonic::Request<Device>,
     ) -> Result<Response<EmptyReply>, Status> {
         let uuid = uuid_from_bytes(&request.into_inner().uuid)?;
-        #[cfg(feature = "sim")]
-        if !crate::sim::persists(uuid) {
-            return Ok(ok_empty());
-        }
         let current = self.shot_delay_or_default(uuid).await;
-        common::config::device_shot_delay_save_async(uuid, current)
+        crate::tracker_settings::save_shot_delay(uuid, current)
             .await
             .map_err(|e| Status::internal(format!("failed to save delay: {e}")))?;
         Ok(ok_empty())

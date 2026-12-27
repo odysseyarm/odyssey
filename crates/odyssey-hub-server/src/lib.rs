@@ -25,6 +25,7 @@ mod server_error;
 #[cfg(feature = "sim")]
 pub mod sim;
 mod startup_config;
+mod tracker_settings;
 
 #[cfg(feature = "tracking-regression")]
 pub use device_tasks::tracking_regression;

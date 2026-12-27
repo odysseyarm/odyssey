@@ -108,11 +108,8 @@ impl HubServer {
         if let Some(ms) = self.shot_delays.get(uuid) {
             return ms;
         }
-        common::config::device_shot_delays_async()
+        crate::tracker_settings::saved_shot_delay(uuid)
             .await
-            .into_value()
-            .get(&uuid)
-            .copied()
             .unwrap_or(0)
     }
 
