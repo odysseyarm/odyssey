@@ -874,7 +874,7 @@ mod tests {
     use odyssey_protocol::v1::{Error, UnitMsg};
 
     use super::*;
-    use crate::ble::l2cap_bridge::{channels, session_generation};
+    use crate::ble::l2cap_bridge::{CONTROL_TX_DRAINED, channels, session_generation};
 
     #[test]
     fn a_session_keeps_what_is_queued_from_its_start_to_its_end() {
@@ -900,7 +900,12 @@ mod tests {
 
         let during = session_generation();
         assert!(queue.try_send(answer(3)).is_ok());
+        CONTROL_TX_DRAINED.reset();
         session_ended();
+        assert!(
+            CONTROL_TX_DRAINED.signaled(),
+            "device control waits for a message that is gone"
+        );
         assert!(!is_connected());
         assert_ne!(session_generation(), during);
         assert!(queue.control_tx.is_empty());

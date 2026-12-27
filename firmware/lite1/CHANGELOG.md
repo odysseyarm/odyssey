@@ -37,3 +37,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - USB diagnostics keep saying that the motion sensor failed to start. Before, they went on to `Starting services` and stayed there.
 - The light keeps blinking red while the tracker turns off. Before, it could go back to the battery level if Bluetooth connected or disconnected in that second.
 - If turning off fails, the tracker keeps working and you can press the button again. Before, it froze for up to a minute and then restarted.
+- When Bluetooth breaks off while the tracker is disconnecting, it answers again right away. Before, it could stay silent for six seconds, and the app asked for a USB cable.
