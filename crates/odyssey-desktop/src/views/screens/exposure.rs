@@ -27,13 +27,6 @@ pub(super) struct CurrentExposure {
     task: Option<Task<()>>,
 }
 
-pub(super) fn describe(
-    exposure_us: impl std::fmt::Display,
-    gain: impl std::fmt::Display,
-) -> String {
-    format!("{exposure_us} µs · Gain {gain}")
-}
-
 impl ScreensView {
     pub(super) fn selected_tracker(&self, cx: &Context<Self>) -> Option<Device> {
         let uuid = self.workspace.read(cx).selected_device?;
@@ -55,18 +48,18 @@ impl ScreensView {
     pub(super) fn edit_exposure(
         &mut self,
         group: u32,
-        preset: Option<(u32, u32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.cancel(cx);
-        let (exposure_us, gain) = preset.unwrap_or((
-            DEFAULT_EXPOSURE.exposure_us.into(),
-            DEFAULT_EXPOSURE.gain.into(),
-        ));
-        self.fill_exposure(exposure_us, gain, window, cx);
+        let shown = self.groups.read(cx).group(group);
+        let preset = shown.and_then(|group| group.preset.clone());
         self.editing_exposure = Some(group);
-        if preset.is_none() {
+        if let Some(preset) = preset {
+            self.fill_exposure(preset.exposure_us, preset.gain, window, cx);
+        } else {
+            let ExposureGain { exposure_us, gain } = DEFAULT_EXPOSURE;
+            self.fill_exposure(exposure_us.into(), gain.into(), window, cx);
             self.use_current_values(window, cx);
         }
     }
@@ -239,7 +232,7 @@ mod tests {
         window
             .update(cx, |view, window, cx| {
                 view.current.error = Some("Couldn't read the tracker's exposure.".into());
-                view.edit_exposure(1, Some((4000, 4)), window, cx);
+                view.edit_exposure(1, window, cx);
                 assert_eq!(view.current.error, None);
             })
             .expect("test window open");

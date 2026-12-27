@@ -824,12 +824,13 @@ impl ManualView {
             .group_with(self.screen_id)
             .filter(same_markers)
             .or_else(|| groups.groups().iter().find(same_markers));
-        let now = place
-            .and_then(|group| group.preset.as_ref())
-            .map(|preset| (preset.exposure_us, preset.gain));
-        (now != Some((exposure_us.into(), gain.into()))).then(|| SharedExposure {
-            exposure_us,
-            gain,
+        let used = TrackingExposurePreset {
+            exposure_us: exposure_us.into(),
+            gain: gain.into(),
+        };
+        let now = place.and_then(|group| group.preset.clone());
+        (now.as_ref() != Some(&used)).then(|| SharedExposure {
+            used,
             place: place.map(|group| (group.id, group.name.clone())),
             now,
         })
@@ -848,7 +849,10 @@ impl ManualView {
     /// What saving does with the changed brightness. The first screen with its markers gets it. Later
     /// it would change every tracker on the screens that share it, so that is up to the person.
     fn shared_exposure_choice(&self, shared: &SharedExposure, cx: &Context<Self>) -> Div {
-        let used = format!("You used {} µs, gain {}.", shared.exposure_us, shared.gain);
+        let used = format!(
+            "You used {} µs, gain {}.",
+            shared.used.exposure_us, shared.used.gain
+        );
         let block = div().flex().flex_col().gap_2();
         let Some((_, place)) = &shared.place else {
             return block.child(format!(
@@ -856,10 +860,11 @@ impl ManualView {
                 screen_label(self.screen_id)
             ));
         };
-        let now = match shared.now {
-            Some((exposure_us, gain)) => {
-                format!("Trackers on {place} share {exposure_us} µs, gain {gain}.")
-            }
+        let now = match &shared.now {
+            Some(now) => format!(
+                "Trackers on {place} share {} µs, gain {}.",
+                now.exposure_us, now.gain
+            ),
             None => format!("Trackers on {place} have no shared exposure yet."),
         };
         block.child(format!("{used} {now}")).child(
@@ -908,13 +913,8 @@ impl ManualView {
         let mut fit = fit.clone();
         fit.screen.marker_power = self.marker_power(cx);
         let shared = self.new_shared_exposure(cx).and_then(|shared| {
-            (shared.place.is_none() || self.use_for_group).then_some((
-                shared.place.map(|(id, _)| id),
-                TrackingExposurePreset {
-                    exposure_us: u32::from(shared.exposure_us),
-                    gain: u32::from(shared.gain),
-                },
-            ))
+            (shared.place.is_none() || self.use_for_group)
+                .then_some((shared.place.map(|(id, _)| id), shared.used))
         });
         self.saving = true;
         self.error = None;
@@ -972,12 +972,11 @@ impl ManualView {
 
 /// A brightness to share with every tracker on the screen.
 struct SharedExposure {
-    exposure_us: u16,
-    gain: u8,
+    used: TrackingExposurePreset,
     /// The group that has the screen already, and its name.
     place: Option<(u32, String)>,
     /// What trackers there share now.
-    now: Option<(u32, u32)>,
+    now: Option<TrackingExposurePreset>,
 }
 
 impl Render for ManualView {
