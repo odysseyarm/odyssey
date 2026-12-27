@@ -88,6 +88,8 @@ pub enum ConfigFileType {
     DeviceOffsets,
     ScreenCalibration,
     AccessoryMap,
+    /// Desktop's own choices, such as which display a calibration belongs to.
+    UiState,
 }
 
 #[derive(Debug, Clone)]

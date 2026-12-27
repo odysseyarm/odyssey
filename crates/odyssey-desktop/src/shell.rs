@@ -16,7 +16,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     WindowOptions, div, img, px, size,
 };
-use odyssey_hub_common::config::ConfigCorruptionEvent;
+use odyssey_hub_common::config::{self, ConfigCorruptionEvent, ConfigFileType};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -820,15 +820,23 @@ pub(crate) fn launch(cx: &mut App) {
         cx.window_appearance(),
     )));
     cx.set_global(UiStateWriter::start());
-    cx.spawn(async |cx| {
-        let preference = runtime::spawn(async {
-            odyssey_hub_common::config::ui_state_async()
-                .await
-                .into_value()
-                .reduce_motion
-        })
-        .await;
-        if let Ok(Some(preference)) = preference {
+    let corruption = cx.new(|_| ConfigCorruptionModal::new());
+    cx.set_global(CorruptionModal(corruption.clone()));
+    cx.spawn(async move |cx| {
+        let Ok(state) = runtime::spawn(config::ui_state_async()).await else {
+            return;
+        };
+        // No choice can be saved while the file is damaged, so the dialog offers to delete it.
+        if let Some((path, error_message)) = state.corruption_info() {
+            let damaged = ConfigCorruptionEvent {
+                file_type: ConfigFileType::UiState,
+                file_path: path.display().to_string(),
+                error_message,
+                using_default: true,
+            };
+            show_corruptions(&corruption, vec![damaged], cx);
+        }
+        if let Some(preference) = state.into_value().reduce_motion {
             cx.update(|cx| cx.set_reduce_motion(preference));
         }
     })
@@ -839,8 +847,6 @@ pub(crate) fn launch(cx: &mut App) {
     cx.set_global(HubHandle(hub));
     let workspace = cx.new(Workspace::new);
     cx.set_global(WorkspaceHandle(workspace));
-    let corruption = cx.new(|_| ConfigCorruptionModal::new());
-    cx.set_global(CorruptionModal(corruption));
     #[cfg(not(windows))]
     cx.set_quit_mode(gpui::QuitMode::Explicit);
     let opening = open_main(cx);
@@ -961,7 +967,7 @@ fn show_corruptions(
     corruptions: Vec<ConfigCorruptionEvent>,
     cx: &mut gpui::AsyncApp,
 ) {
-    corruption.update(cx, |modal, cx| modal.show(corruptions, cx));
+    corruption.update(cx, |modal, cx| modal.report(corruptions, cx));
 }
 
 #[cfg(all(test, feature = "ui-automation", not(windows)))]
