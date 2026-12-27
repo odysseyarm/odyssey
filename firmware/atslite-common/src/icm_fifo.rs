@@ -22,14 +22,14 @@ pub const GYRO_LSB_PER_DPS: f32 = 262.144;
 
 /// How long the gyro takes from enable to drive ready (DS-000347 Table 1). Until then the FIFO
 /// holds invalid samples (DS-000347 §14.34), so flush it after this wait.
-pub const GYRO_START_UP: Duration = Duration::from_millis(30);
+const GYRO_START_UP: Duration = Duration::from_millis(30);
 
 /// Bytes of a packet with 20-bit samples.
 const PACKET_BYTES: usize = 20;
 /// Packets that one read takes at most.
 const READ_PACKETS: usize = 16;
 /// Words that the largest read needs.
-pub const READ_WORDS: usize = read_words(READ_PACKETS);
+const READ_WORDS: usize = read_words(READ_PACKETS);
 /// What an axis reads when the sensor has no valid sample.
 const INVALID_AXIS: i32 = -524_288;
 
@@ -251,21 +251,20 @@ const fn read_words(packets: usize) -> usize {
 ///
 /// A longer read could take a packet that arrives meanwhile out of the FIFO, and nobody would
 /// look at it. It is one packet at least, because only reading data clears the interrupt.
-#[must_use]
-pub fn next_read(bytes: u16) -> (usize, usize) {
+fn next_read(bytes: u16) -> (usize, usize) {
     let packets = (usize::from(bytes) / PACKET_BYTES).clamp(1, READ_PACKETS);
     (packets, read_words(packets))
 }
 
 #[derive(Debug)]
-pub struct Recovery {
+struct Recovery {
     timestamp_micros: u32,
     observed_micros: u64,
     pending: bool,
 }
 
 impl Recovery {
-    pub fn new(epoch_micros: u64) -> Self {
+    fn new(epoch_micros: u64) -> Self {
         Self {
             timestamp_micros: 0,
             observed_micros: epoch_micros,
@@ -273,22 +272,22 @@ impl Recovery {
         }
     }
 
-    pub fn sampled(&mut self, timestamp_micros: u32, observed_micros: u64) {
+    fn sampled(&mut self, timestamp_micros: u32, observed_micros: u64) {
         self.timestamp_micros = timestamp_micros;
         self.observed_micros = observed_micros;
     }
 
-    pub fn observe_status(&mut self, status: u8) {
+    fn observe_status(&mut self, status: u8) {
         // DS-000347 §14.21: FIFO_FULL_INT clears on read, so latch until flush succeeds.
         self.pending |= status & 0x02 != 0;
     }
 
-    pub fn pending(&self) -> bool {
+    fn pending(&self) -> bool {
         self.pending
     }
 
     /// Advances the sensor timeline by elapsed host time after the last drained sample.
-    pub fn flushed(&mut self, now_micros: u64) -> u32 {
+    fn flushed(&mut self, now_micros: u64) -> u32 {
         self.pending = false;
         let timestamp = self
             .timestamp_micros

@@ -27,4 +27,5 @@ This file records user-visible changes in each release. The format follows [Keep
 - The tracker charges at full speed after a restart or an update while the charger is connected. Before, it took at most 100 mA until you plugged the cable in again.
 - The status light stays on when it changes from blinking to a solid color. Before, it could go dark.
 - The tracker no longer loses a motion sample that arrives while it reads the others.
+- The tracker leaves out motion samples that its sensor marks as invalid. Before, one could look like a hard shock and count as a shot.
 - A tracker that was never calibrated tells the app about its own two cameras. Before, it gave the single camera of an ATS Lite1.

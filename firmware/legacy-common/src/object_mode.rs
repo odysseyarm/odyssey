@@ -527,8 +527,8 @@ async fn imu_loop<P: Platform>(
 
         let imu_data = match imu.read_data().await {
             Ok(data) => data,
-            Err(_error) => {
-                defmt::error!("Failed to read IMU data");
+            Err(error) => {
+                defmt::error!("Failed to read IMU data: {:?}", error);
                 motion.replace(ImuBatcher::default());
                 continue;
             }

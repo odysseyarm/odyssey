@@ -12,7 +12,7 @@ pub struct ImuData {
 }
 
 pub trait Imu {
-    type Error: core::fmt::Debug;
+    type Error: defmt::Format;
     type Interrupt;
 
     /// Reads accel, gyro and a timestamp. The timestamp is in microseconds and

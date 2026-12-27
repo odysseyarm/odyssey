@@ -1,34 +1,19 @@
-//! ICM-42688-P IMU on SPIM4: FIFO reads timed by a 32 kHz CLKIN that a timer
-//! generates.
+//! The ICM-42688-P on SPIM4, read by `atslite_common::icm_fifo`.
 
-use atslite_common::icm_fifo::{READ_WORDS, Recovery, next_read};
+use atslite_common::icm_fifo::{self, Clkin, IcmError, IcmFifo};
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
-use embassy_nrf::gpiote::{self, OutputChannelPolarity};
 use embassy_nrf::mode::Async;
 use embassy_nrf::peripherals::{P0_21, SPIM4};
-use embassy_nrf::ppi::{self, Ppi};
-use embassy_nrf::timer::{self, Timer};
-use embassy_nrf::{Peri, interrupt, spim};
-use embassy_time::{Delay, Instant};
+use embassy_nrf::{Peri, gpiote, interrupt, ppi, spim, timer};
+use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
-use icm426xx::{ICM42688, Icm42688, InterruptPolarity, OutputDataRate, Pin9Function, Ready};
 
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct AtsliteImu {
-    inner: ICM42688<
-        ExclusiveDevice<spim::Spim<'static, Async>, Output<'static>, Delay>,
-        Ready,
-        Icm42688,
-    >,
-    buffer: [u32; READ_WORDS],
-    packet_count: usize,
-    next_packet: usize,
-    // Sum of FIFO timestamp deltas, in microseconds.
-    ts_micros: u32,
-    recovery: Recovery,
+    fifo: IcmFifo<ExclusiveDevice<spim::Spim<'static, Async>, Output<'static>, Delay>>,
 }
 
 #[expect(
@@ -39,81 +24,22 @@ pub struct AtsliteImuInterrupt {
     int1: Input<'static, Async>,
 }
 
-#[derive(Debug)]
-pub struct ImuError;
-
 impl legacy_common::platform::Imu for AtsliteImu {
-    type Error = ImuError;
+    type Error = IcmError;
     type Interrupt = AtsliteImuInterrupt;
 
-    fn read_data(
-        &mut self,
-    ) -> impl Future<Output = Result<legacy_common::platform::ImuData, Self::Error>> {
-        async move {
-            if self.next_packet >= self.packet_count && !self.recovery.pending() {
-                let held = self.inner.read_fifo_count().await.map_err(|_| ImuError)?;
-                // Later packets stay in the FIFO for the next read.
-                let (packets, words) = next_read(held);
-                self.packet_count = self
-                    .inner
-                    .read_fifo(&mut self.buffer[..words])
-                    .await
-                    .map_err(|_| ImuError)?
-                    .min(packets);
-                self.next_packet = 0;
-                self.recovery
-                    .observe_status(bytemuck::cast_slice::<u32, u8>(&self.buffer)[1]);
-            }
-            if self.recovery.pending() {
-                self.packet_count = 0;
-                self.inner
-                    .ll()
-                    .bank::<0>()
-                    .signal_path_reset()
-                    .async_modify(|_, w| w.fifo_flush(1))
-                    .await
-                    .map_err(|_| ImuError)?;
-                self.ts_micros = self.recovery.flushed(Instant::now().as_micros());
-                defmt::warn!("ICM FIFO full; discarded backlog and resynced timestamp");
-                return Err(ImuError);
-            }
-            if self.packet_count == 0 {
-                return Err(ImuError);
-            }
-
-            let start = 4 + self.next_packet * 20;
-            self.next_packet += 1;
-            let pkt = bytemuck::from_bytes::<icm426xx::fifo::FifoPacket4>(
-                &bytemuck::cast_slice(&self.buffer)[start..start + 20],
-            );
-
-            // Raw axes. legacy-common applies the axis transforms through the
-            // Platform trait. i32 because the 20-bit samples do not fit an i16.
-            let ax = pkt.accel_data_x();
-            let ay = pkt.accel_data_y();
-            let az = pkt.accel_data_z();
-
-            let gx = pkt.gyro_data_x();
-            let gy = pkt.gyro_data_y();
-            let gz = pkt.gyro_data_z();
-
-            // The FIFO timestamp is the delta since the last sample in CLKIN
-            // ticks (32 kHz): µs = ticks * 1000 / 32.
-            let timestamp_delta = 1000 * (pkt.timestamp_raw() as u32) / 32;
-            self.ts_micros = self.ts_micros.wrapping_add(timestamp_delta);
-            self.recovery
-                .sampled(self.ts_micros, Instant::now().as_micros());
-
-            Ok(legacy_common::platform::ImuData {
-                accel: [ax, ay, az],
-                gyro: [gx, gy, gz],
-                timestamp_micros: self.ts_micros,
-            })
-        }
+    async fn read_data(&mut self) -> Result<legacy_common::platform::ImuData, Self::Error> {
+        // legacy-common maps the axes and scales through the Platform trait.
+        let sample = self.fifo.next().await?;
+        Ok(legacy_common::platform::ImuData {
+            accel: sample.accel,
+            gyro: sample.gyro,
+            timestamp_micros: sample.timestamp_micros,
+        })
     }
 
     fn has_pending_data(&self) -> bool {
-        self.recovery.pending() || self.next_packet < self.packet_count
+        self.fifo.has_pending()
     }
 }
 
@@ -144,26 +70,7 @@ where
 {
     let int1 = Input::new_async(int1, crate::Irqs, Pull::None);
     let cs = Output::new(cs, Level::High, OutputDrive::Standard);
-    let clkin_ch = gpiote::OutputChannel::new(
-        clkin_gpiote_ch,
-        clkin,
-        Level::Low,
-        OutputDrive::Standard,
-        OutputChannelPolarity::Toggle,
-    );
-
-    // Generate a 32 kHz clock on CLKIN.
-    let timer = Timer::new(clkin_timer_instance);
-    timer.set_frequency(timer::Frequency::F8MHz);
-    let cc = timer.cc(0);
-    cc.write(125);
-    cc.short_compare_clear();
-    let mut ppi_ch = Ppi::new_one_to_one(clkin_ppi_ch, cc.event_compare(), clkin_ch.task_out());
-    ppi_ch.enable();
-    timer.start();
-    timer.persist();
-    ppi_ch.persist();
-    clkin_ch.persist();
+    Clkin::start(clkin, clkin_timer_instance, clkin_ppi_ch, clkin_gpiote_ch).persist();
 
     let mut spim_config = spim::Config::default();
     spim_config.frequency = spim::Frequency::M8;
@@ -172,30 +79,15 @@ where
     let spim = spim::Spim::new(spim_instance, sck, mosi, miso, crate::Irqs, spim_config);
 
     let Ok(spi_device) = ExclusiveDevice::new(spim, cs, Delay);
-    let imu = ICM42688::<_, _, Icm42688>::new(spi_device);
-    // Sampled faster than reported; each message carries every sample since the one before it.
-    let imu_config = icm426xx::Config {
-        rate: OutputDataRate::Hz1000,
-        int1_polarity: InterruptPolarity::ActiveLow,
-        pin9_function: Pin9Function::Clkin,
-        // Interrupt on every packet.
-        fifo_watermark: 1,
-        ..icm426xx::Config::default()
-    };
-    let mut imu = imu.initialize(Delay, imu_config).await.unwrap();
-    embassy_time::Timer::after(atslite_common::icm_fifo::GYRO_START_UP).await;
-    imu.reset_fifo().await.unwrap();
-
-    defmt::info!("ICM42688 initialized (WHO_AM_I {=u8:#x})", imu.who_am_i());
+    let driver = icm_fifo::start(spi_device).await.unwrap();
+    defmt::info!(
+        "ICM42688 initialized (WHO_AM_I {=u8:#x})",
+        driver.who_am_i()
+    );
 
     (
         AtsliteImu {
-            inner: imu,
-            buffer: [0; READ_WORDS],
-            packet_count: 0,
-            next_packet: 0,
-            ts_micros: 0,
-            recovery: Recovery::new(Instant::now().as_micros()),
+            fifo: IcmFifo::new(driver),
         },
         AtsliteImuInterrupt { int1 },
     )
