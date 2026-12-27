@@ -114,11 +114,7 @@ impl Core {
     }
 
     /// Sends `body` and waits for its response, `timeout` for both together.
-    pub(super) async fn request_within(
-        &self,
-        body: Request,
-        timeout: Duration,
-    ) -> Result<Response> {
+    async fn request_within(&self, body: Request, timeout: Duration) -> Result<Response> {
         self.check_request(&body)?;
         self.requests
             .exchange(body.key(), timeout, async |id| {
@@ -132,16 +128,11 @@ impl Core {
         self.request_within(body, timeout).await
     }
 
-    pub(super) async fn request_ok_within(&self, body: Request, timeout: Duration) -> Result<()> {
-        match self.request_within(body, timeout).await? {
+    pub(super) async fn request_ok(&self, body: Request) -> Result<()> {
+        match self.request(body).await? {
             Response::Ok => Ok(()),
             other => Err(Error::unexpected(&other)),
         }
-    }
-
-    pub(super) async fn request_ok(&self, body: Request) -> Result<()> {
-        let timeout = request_timeout(&body);
-        self.request_ok_within(body, timeout).await
     }
 
     /// Sends a request whose answer nobody awaits.
@@ -166,24 +157,47 @@ impl Core {
         Ok(())
     }
 
+    /// Like [`Self::request_within`], but sends `body` up to `attempts` times until an answer
+    /// comes, or returns [`Error::NoResponse`].
+    ///
+    /// Only for requests that may arrive twice: the first message after a unit (re)boots is
+    /// sometimes lost.
+    async fn request_with_retry(
+        &self,
+        body: Request,
+        per_attempt: Duration,
+        attempts: usize,
+    ) -> Result<Response> {
+        (async || self.request_within(body.clone(), per_attempt).await)
+            .retry(resend_schedule(attempts))
+            .when(|error| matches!(error, Error::Timeout(_)))
+            .await
+            .map_err(|error| match error {
+                Error::Timeout(_) => Error::NoResponse {
+                    attempts,
+                    per_attempt,
+                },
+                other => other,
+            })
+    }
+
     /// Asks the unit to stop every stream, re-sending until it acknowledges.
     pub(super) async fn disable_all_streams(&self) -> Result<()> {
-        (async || {
-            tokio::time::timeout(
+        let request = Request::StreamUpdate(StreamUpdate {
+            stream: odyssey_protocol::v1::Stream::Markers,
+            action: StreamAction::DisableAll,
+        });
+        let answer = self
+            .request_with_retry(
+                request,
                 STREAM_CONTROL_ATTEMPT_TIMEOUT,
-                self.request_ok(Request::StreamUpdate(StreamUpdate {
-                    stream: odyssey_protocol::v1::Stream::Markers,
-                    action: StreamAction::DisableAll,
-                })),
+                STREAM_CONTROL_ATTEMPTS,
             )
-            .await
-        })
-        .retry(resend_schedule(STREAM_CONTROL_ATTEMPTS))
-        .await
-        .map_err(|_elapsed| Error::NoResponse {
-            attempts: STREAM_CONTROL_ATTEMPTS,
-            per_attempt: STREAM_CONTROL_ATTEMPT_TIMEOUT,
-        })?
+            .await?;
+        match answer {
+            Response::Ok => Ok(()),
+            other => Err(Error::unexpected(&other)),
+        }
     }
 }
 
@@ -262,6 +276,7 @@ impl VmDevice {
         let request = Request::Hello(HostHello::CURRENT);
         let answer = if radio {
             device
+                .core
                 .request_with_retry(request, QUICK_REQUEST_TIMEOUT, RADIO_HELLO_ATTEMPTS)
                 .await
         } else {
@@ -475,6 +490,7 @@ impl VmDevice {
         }
         Ok(self.known_endpoints())
     }
+
     /// Reports whether firmware advertises Nordic Secure DFU support.
     ///
     /// Returns `false` when endpoint discovery is unsupported or DFU endpoint is absent.
@@ -498,41 +514,6 @@ impl VmDevice {
     #[must_use]
     pub fn known_endpoints(&self) -> Option<&[WireKey]> {
         self.core.endpoints.get().and_then(Option::as_deref)
-    }
-
-    /// Like [`Self::request`], but re-sends when no reply arrives within `timeout`, up to
-    /// `limit` attempts.
-    ///
-    /// Only a missing reply is retried. Use it only for idempotent requests: the first message
-    /// after a device (re)boots is sometimes lost. A zero limit sends nothing and returns
-    /// [`Error::NoResponse`].
-    ///
-    /// # Errors
-    /// Returns [`Error::NoResponse`] when no attempt receives a reply, or other transport
-    /// errors.
-    pub async fn request_with_retry(
-        &self,
-        body: Request,
-        timeout: Duration,
-        limit: usize,
-    ) -> Result<Response> {
-        if limit == 0 {
-            return Err(Error::NoResponse {
-                attempts: 0,
-                per_attempt: timeout,
-            });
-        }
-        (async || self.core.request_within(body.clone(), timeout).await)
-            .retry(resend_schedule(limit))
-            .when(|error| matches!(error, Error::Timeout(_)))
-            .await
-            .map_err(|error| match error {
-                Error::Timeout(_) => Error::NoResponse {
-                    attempts: limit,
-                    per_attempt: timeout,
-                },
-                other => other,
-            })
     }
 
     /// Starts one USB-only image session.
