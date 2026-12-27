@@ -108,15 +108,8 @@ impl DeviceHandler {
             .find(|(id, _)| *id == screen_id)
             .map(|(_, replaced)| replaced.clone());
         if let (Some(previous), Some(dir)) = (previous, self.context.screens_dir.clone()) {
-            let at_unix_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as u64);
-            let correction = odyssey_autocalib::session::Correction {
-                screen_id,
-                at_unix_ms,
-                moved: Vec::new(),
-                previous,
-            };
+            let correction =
+                odyssey_autocalib::session::Correction::recalibration(screen_id, previous);
             tokio::task::spawn_blocking(move || {
                 odyssey_autocalib::session::save_history(&dir, &correction)
             })

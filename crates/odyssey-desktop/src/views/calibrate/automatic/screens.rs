@@ -53,7 +53,7 @@ fn marker_numbers(correction: &Correction) -> Vec<String> {
 /// When and how a screen's calibration last changed, from its history, newest first.
 pub(crate) fn history_summary(history: &[Correction]) -> String {
     match history.first() {
-        Some(newest) if newest.moved.is_empty() => {
+        Some(newest) if newest.is_recalibration() => {
             format!("Recalibrated on {}", date_label(newest.at_unix_ms, &Local))
         }
         Some(newest) => format!(
@@ -71,10 +71,10 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let date = date_label(correction.at_unix_ms, tz);
-    let moved = &correction.moved;
-    if moved.is_empty() {
+    if correction.is_recalibration() {
         return format!("Calibration replaced on {date}.");
     }
+    let moved = &correction.moved;
     let plural = if moved.len() == 1 {
         "Marker"
     } else {

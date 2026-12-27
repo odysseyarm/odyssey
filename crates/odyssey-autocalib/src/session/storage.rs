@@ -2,6 +2,7 @@
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use odyssey_common::{MAX_SCREEN_ID, ScreenCalibration, screen_file_name};
 
@@ -110,14 +111,43 @@ pub struct MovedMarker {
     pub shift_m: [f32; 2],
 }
 
-/// One automatic correction of a screen calibration, with the calibration it replaced.
+/// One change of a saved screen calibration, with the calibration it replaced.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Correction {
     pub screen_id: u8,
     /// When it was saved, in milliseconds since the Unix epoch.
     pub at_unix_ms: u64,
+    /// Empty when somebody calibrated the screen again.
     pub moved: Vec<MovedMarker>,
     pub previous: ScreenCalibration<f32>,
+}
+
+impl Correction {
+    /// Somebody calibrates the screen again now, in place of `previous`.
+    pub fn recalibration(screen_id: u8, previous: ScreenCalibration<f32>) -> Self {
+        Self::of_moved_markers(screen_id, previous, Vec::new())
+    }
+
+    /// The hub corrects the places of `moved` in `previous` now.
+    pub fn of_moved_markers(
+        screen_id: u8,
+        previous: ScreenCalibration<f32>,
+        moved: Vec<MovedMarker>,
+    ) -> Self {
+        let at_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        Self {
+            screen_id,
+            at_unix_ms,
+            moved,
+            previous,
+        }
+    }
+
+    pub const fn is_recalibration(&self) -> bool {
+        self.moved.is_empty()
+    }
 }
 
 fn history_file_name(id: u8, at_unix_ms: u64) -> String {

@@ -73,15 +73,7 @@ async fn write_calibration(
         calibration.validate()?;
         match load_calibration(&dir, screen_id) {
             Ok(previous) => {
-                let at_unix_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |since| since.as_millis() as u64);
-                let correction = Correction {
-                    screen_id,
-                    at_unix_ms,
-                    moved: Vec::new(),
-                    previous,
-                };
+                let correction = Correction::recalibration(screen_id, previous);
                 let path = save_correction(&dir, &calibration, &correction)?;
                 return Ok((path, Some(correction)));
             }

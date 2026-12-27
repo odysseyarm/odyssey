@@ -1327,17 +1327,9 @@ impl DeviceTracker {
         for moved in &confirmed {
             corrected.object_points[moved.marker] = refinement.markers[moved.marker].cast();
         }
-        let at_unix_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
         self.refinement.pending_save = Some((
             corrected,
-            Correction {
-                screen_id,
-                at_unix_ms,
-                moved: confirmed,
-                previous: stored.clone(),
-            },
+            Correction::of_moved_markers(screen_id, stored.clone(), confirmed),
         ));
     }
 }

@@ -90,7 +90,7 @@ fn replace_note(state: &Wizard, cx: &App) -> Option<String> {
     let label = screen_label(id);
     let history = state.workspace.read(cx).corrections.get(&id);
     let note = if let Some(newest) = history.and_then(|history| history.first()) {
-        let how = if newest.moved.is_empty() {
+        let how = if newest.is_recalibration() {
             "recalibrated"
         } else {
             "updated automatically"
