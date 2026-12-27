@@ -6,6 +6,7 @@
     reason = "command-line tool: stderr is its interface"
 )]
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::UNIX_EPOCH;
@@ -95,22 +96,23 @@ fn message(report: Report) -> UnitMsg {
     }
 }
 
-/// Records reports in the order the device sent them, each stamped with the
-/// wall-clock time it arrived, until Enter is pressed again.
+/// Adds reports to `reports` in the order the device sent them, each stamped with the
+/// wall-clock time it arrived, until Enter is pressed again. After an error, `reports` holds
+/// what came before it.
 async fn record_reports(
     device: &VmDevice,
     stdin_line: &mut mpsc::Receiver<()>,
-) -> Result<Vec<(u128, UnitMsg)>> {
+    reports: &mut Vec<(u128, UnitMsg)>,
+) -> Result<()> {
     let kinds = [StreamKind::Imu, StreamKind::Markers, StreamKind::Impact];
     let (mut transfers, mut failed) = device.stream_reports(&kinds).await;
     if let Some((kind, error)) = failed.pop() {
         eros::bail!("failed to start {kind:?} stream: {error}");
     }
 
-    let mut reports = vec![];
     loop {
         tokio::select! {
-            _ = stdin_line.recv() => break,
+            _ = stdin_line.recv() => return Ok(()),
             transfer = transfers.next() => {
                 let transfer = transfer.context("device report streams ended while recording")?;
                 let timestamp = std::time::SystemTime::now()
@@ -121,7 +123,14 @@ async fn record_reports(
             }
         }
     }
-    Ok(reports)
+}
+
+/// Replaces the content of a file. A pipe has none to replace and just gets the bytes.
+fn save(output: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    if output.metadata()?.is_file() {
+        output.set_len(0)?;
+    }
+    output.write_all(bytes)
 }
 
 async fn run(output_path: &std::path::Path) -> Result<()> {
@@ -157,6 +166,15 @@ async fn run(output_path: &std::path::Path) -> Result<()> {
         .context("failed to read config")?;
     eprintln!("Successfully read config");
 
+    // Before the recording, so that a path that can't be written costs nobody a recording. An
+    // older file there keeps its content until the new recording is done.
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(output_path)
+        .with_context(|| format!("failed to open {}", output_path.display()))?;
+
     let (snd, mut stdin_line) = mpsc::channel(STDIN_EVENT_CAPACITY);
     std::thread::spawn(move || stdin_thread(&snd));
     eprintln!("Press enter to start recording");
@@ -167,14 +185,20 @@ async fn run(output_path: &std::path::Path) -> Result<()> {
         .context("stdin closed before recording started")?;
     eprintln!("Press enter to stop recording");
 
-    let reports = record_reports(&device, &mut stdin_line).await?;
-    let bytes =
-        encode_recording(&general_config, &reports).context("failed to encode recording")?;
-
-    eprintln!("Saving to {}", output_path.display());
-    std::fs::write(output_path, &bytes)
-        .with_context(|| format!("failed to write {}", output_path.display()))?;
-    Ok(())
+    let mut reports = vec![];
+    let ended = record_reports(&device, &mut stdin_line, &mut reports).await;
+    if ended.is_ok() || !reports.is_empty() {
+        let bytes =
+            encode_recording(&general_config, &reports).context("failed to encode recording")?;
+        eprintln!(
+            "Saving {} reports to {}",
+            reports.len(),
+            output_path.display()
+        );
+        save(&mut output, &bytes)
+            .with_context(|| format!("failed to write {}", output_path.display()))?;
+    }
+    ended
 }
 
 #[tokio::main]
