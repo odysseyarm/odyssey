@@ -46,6 +46,8 @@ The bootloader enters DFU mode when:
 
 In DFU mode, the bootloader exposes a USB DFU interface, downloads new firmware to the inactive application bank or the DFU staging area, and marks the image for boot. It then resets, and the next boot starts the new firmware.
 
+When the application asked for DFU mode and no download starts within 60 seconds, the bootloader starts that application again. It does so only if the application was already confirmed and no network core update is waiting or has failed.
+
 ## Network core updates
 
 The application (OTA) or this bootloader (USB DFU) writes the new image to the staging area and records it in the state page. On the next boot, this bootloader asks the [network core bootloader](../lite1-netcore-bootloader/README.md) to install it and waits for the result. After three attempts without a result, it gives up and enters DFU mode.
@@ -58,47 +60,9 @@ Stage 1 could start the watchdog instead. Starting it in stage 2 means a stage2 
 
 ### Application requirements
 
-Your application must feed the watchdog, or the system resets. The watchdog is already running when the application starts, so the application only needs a handle to it.
+The application must feed the watchdog, or the system resets. It gets its handle from `Watchdog::try_new`, which fails unless the configuration is the one this bootloader started the watchdog with. [`firmware/lite1/src/main.rs`](../lite1/src/main.rs) sets the same values and feeds the watchdog every 30 seconds in `watchdog_feeder`.
 
-To get a `WatchdogHandle` from the running watchdog:
-
-```rust
-// The watchdog is already running (started by bootloader)
-// We just need to get a handle to feed it
-use embassy_nrf::wdt::{Watchdog, Config, SleepConfig, HaltConfig};
-
-let mut wdt_config = Config::default();
-wdt_config.timeout_ticks = 32768 * 60;
-wdt_config.action_during_sleep = SleepConfig::RUN;
-wdt_config.action_during_debug_halt = HaltConfig::PAUSE;
-
-let (_wdt, [wdt_handle]) = Watchdog::try_new(p.WDT0, wdt_config)
-    .expect("Watchdog already running");
-
-// Feed it periodically
-wdt_handle.pet();
-```
-
-The recommended approach is to feed the watchdog from a background task:
-
-```rust
-#[embassy_executor::task]
-async fn watchdog_feeder(mut wdt_handle: embassy_nrf::wdt::WatchdogHandle) {
-    use embassy_time::{Duration, Timer};
-    
-    loop {
-        wdt_handle.pet();
-        Timer::after(Duration::from_secs(30)).await;
-    }
-}
-
-// In your main function:
-let (_wdt, [wdt_handle]) = Watchdog::try_new(p.WDT0, wdt_config)
-    .expect("Watchdog already running");
-spawner.spawn(watchdog_feeder(wdt_handle).expect("Failed to spawn watchdog feeder"));
-```
-
-The stage2 bootloader feeds the watchdog while it runs. Your application takes over after boot.
+The stage2 bootloader feeds the watchdog while it runs. The application takes over after boot.
 
 ## Version record
 

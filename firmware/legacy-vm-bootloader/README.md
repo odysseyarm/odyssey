@@ -1,11 +1,13 @@
-# Bootloader for nRF
+# Legacy VM bootloader (nRF52840)
 
 The bootloader talks to flash through `embassy-boot`.
 
-# Usage
+## Flashing
 
-Flash the bootloader
+From the repository root, run:
 
+```bash
+cargo xtask firmware legacy-vm flash
 ```
-cargo flash --features embassy-nrf/nrf5340 --release --chip nRF5340_xxAA
-```
+
+This builds and writes the bootloader together with the application. See [board flashing](../README.md#board-flashing) for what it erases and for the other flash commands.

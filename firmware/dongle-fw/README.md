@@ -263,7 +263,7 @@ Without RTT, logs go out over the USB serial interface. Use a serial monitor to 
 3. Put the dongle in pairing mode through the USB control endpoint.
 4. Put the tracker in pairing mode.
 5. Wait for it to bond and connect. This happens automatically.
-6. Use the protodonge-rs client to communicate with the dongle.
+6. Check that `odyssey-cli mux list` shows the tracker.
 
 The ignored host test `recovery_then_runtime_detach_reaches_hello` flashes one
 assigned dongle twice and checks Hello after each trial deadline. To run it, set

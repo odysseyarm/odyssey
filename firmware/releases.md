@@ -89,7 +89,7 @@ A bootloader's firmware version comes from its Cargo package SemVer and is repor
 
 Bootloader major versions mark breaking update-interface changes, minor versions add compatible features, and patch versions fix bugs. SemVer alone does not prove flash-layout compatibility, or that a bootloader can install the next release. A pack entry's stage2 bootloader is installed when it is newer than the one a unit reports, so change a bootloader's image only together with its version.
 
-Both ATS Lite stage2 bootloaders validate each bank's initial stack pointer and Thumb reset vector before jumping. Pending banks get two boot attempts before rollback. If neither bank is valid, the bootloader enters USB DFU recovery instead of jumping into invalid flash.
+Both ATS Lite stage2 bootloaders validate each bank's initial stack pointer and Thumb reset vector before jumping. A pending bank gets one trial boot. Unless the application confirms it, the next boot uses the other bank again. If neither bank is valid, the bootloader enters USB DFU recovery instead of jumping into invalid flash.
 
 ## Release a bootloader
 
