@@ -161,6 +161,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - The demo of automatic calibration can no longer save over the calibration of a real screen.
 - Saving a tracker's camera settings again after it failed halfway writes all of them. Before, a value that you set back was shown as saved but wasn't.
 - The camera preview says when it is available again after the USB connection comes back.
+- The camera preview of an ATS VM or a legacy ATS Lite is no longer mirrored. A lens calibration made from pictures of these trackers was off for the same reason, so make it again with new pictures.
 - The search and the filter on Devices stay while they hide a device.
 - A tracker's Bluetooth firmware update that continues after an interruption is reported as done instead of failed.
 - Odyssey keeps trying to read what is installed on a tracker in update mode. Before, one failed attempt stood until you unplugged the tracker.

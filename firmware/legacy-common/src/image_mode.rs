@@ -61,7 +61,8 @@ pub struct ImageHandoff<L> {
 /// Switches `sensor` to image output and releases its register SPI.
 ///
 /// No flash write: tracking settings persist unchanged across recovery. This is the
-/// established legacy image firmware setup, in native coordinates.
+/// established legacy image firmware setup, in native coordinates: the host turns the pictures the
+/// way the points in the reports are.
 ///
 /// # Errors
 ///
