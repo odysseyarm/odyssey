@@ -30,7 +30,8 @@ use crate::storage::BondData;
 /// Wait between the end of one connection attempt or session and the next
 /// connect, whatever ended it. A device that keeps failing pairing or
 /// encryption is retried at this pace, never in a tight loop.
-const RETRY_BACKOFF: core::time::Duration = core::time::Duration::from_secs(5);
+const RETRY_BACKOFF: core::time::Duration =
+    core::time::Duration::from_secs(marker_link::RETRY_PAUSE.as_secs());
 
 /// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
 const LINK_PAYLOAD: u16 = 251;
@@ -185,7 +186,8 @@ impl Device {
             .turn(crate::pairing::is_connecting(self.target.into_inner()))
             .await;
         let connect_result =
-            embassy_time::with_timeout(Duration::from_secs(10), central.connect(&config)).await;
+            embassy_time::with_timeout(marker_link::CONNECT_TIMEOUT, central.connect(&config))
+                .await;
         drop(turn);
 
         let conn = match connect_result {

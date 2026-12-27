@@ -322,7 +322,7 @@ impl Host {
         address.reverse();
         match self.settings.remove_accessory_bond(address).await {
             Ok(true) => {
-                security::forget(self.stack, BdAddr::new(address));
+                let _ = marker_link::forget(self.stack, BdAddr::new(address));
                 Ok(DongleResponse::Ok)
             }
             Ok(false) => Err(Error::InvalidArgument),

@@ -452,8 +452,9 @@ async fn secure_marker(
         .get_accessory_bond(peer.address.addr.into_inner())
         .await
         .filter(|b| b.is_bonded && b.security_level > 0);
-    let timeout = Duration::from_secs(15);
-    if let Some(bond) = marker_link::secure(conn, enroll, known.as_ref(), timeout).await? {
+    if let Some(bond) =
+        marker_link::secure(conn, enroll, known.as_ref(), marker_link::SECURITY_TIMEOUT).await?
+    {
         crate::storage::persist_accessory_bond(bond, slot, token)
             .await
             .map_err(|_| Error::BondStorage)?;
@@ -669,7 +670,7 @@ async fn accessory_session(
             },
         };
         let turn = super::central::RADIO.turn(true).await;
-        let connection = with_timeout(Duration::from_secs(10), central.connect(&config))
+        let connection = with_timeout(marker_link::CONNECT_TIMEOUT, central.connect(&config))
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Disconnected)?;
@@ -849,7 +850,7 @@ async fn accessory_session(
         }
     });
     let disconnect_result = if let Some(connection) = conn.borrow_mut().take() {
-        with_timeout(Duration::from_secs(3), marker_link::close(&connection))
+        with_timeout(marker_link::CLOSE_TIMEOUT, marker_link::close(&connection))
             .await
             .map(|()| Reply::Done())
             .map_err(|_| Error::Timeout)
@@ -860,10 +861,7 @@ async fn accessory_session(
         let saved = settings
             .get_accessory_bond(peer.address.addr.into_inner())
             .await;
-        super::security::forget(stack, peer.address.addr);
-        if let Some(bond) = saved {
-            let _ = stack.add_bond_information(marker_link::bond_information(&bond));
-        }
+        let _ = marker_link::restore_bond(stack, peer.address.addr, saved.as_ref());
     }
     SESSIONS.lock(|s| {
         if let Some(s) = &mut s.borrow_mut()[slot] {

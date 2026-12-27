@@ -454,7 +454,7 @@ async fn tracker_name(settings: &Settings, tracker: &[u8; 6]) -> heapless::Strin
 
 /// Makes the host stack forget a tracker that has no stored bond, and the central drop its link.
 fn forget_tracker(stack: HostStack, tracker: ble::central::Uuid) {
-    ble::security::forget(stack, BdAddr::new(tracker));
+    let _ = marker_link::forget(stack, BdAddr::new(tracker));
     ble::central::RESTART_CENTRAL.signal(());
 }
 
