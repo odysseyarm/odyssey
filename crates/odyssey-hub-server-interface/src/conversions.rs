@@ -14,6 +14,7 @@ mod image;
 mod math;
 mod screen;
 
+pub use device::version_from_wire;
 pub use image::{camera_from_wire, camera_to_wire};
 
 /// Wire value of a common enum's `Unknown` variant. No proto enum defines it.
