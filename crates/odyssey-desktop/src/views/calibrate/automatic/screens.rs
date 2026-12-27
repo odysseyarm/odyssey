@@ -210,10 +210,21 @@ fn gpui_label(x: f32, y: f32, color: gpui::Rgba, text: String) -> gpui::AnyEleme
     crate::components::wizard::overlay_label(x, y, DIAGRAM.0, DIAGRAM.1, color, text)
 }
 
+/// What saving does to the calibration that a screen has.
+pub(crate) const SAVING_REPLACES: &str =
+    "Saving replaces it, and Calibration history keeps the old one.";
+
+pub(crate) fn replaces_note(id: u8) -> String {
+    format!(
+        "{} already has a calibration. {SAVING_REPLACES}",
+        screen_label(id)
+    )
+}
+
 /// The screen id to preselect: the one last calibrated for this monitor, else the first. Most
 /// setups have one screen, and a monitor whose key changed (a new resolution or scale) is still
-/// that screen. Review asks before replacing a calibration, so a second screen is never
-/// overwritten silently.
+/// that screen. If it is a second screen after all, the notes on Setup and Review say what saving
+/// replaces, and Undo and Calibration history bring the old calibration back.
 pub(crate) fn default_screen(remembered: Option<u8>) -> u8 {
     remembered
         .filter(|&id| usize::from(id) < SCREEN_COUNT)

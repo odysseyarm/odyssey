@@ -17,7 +17,7 @@ use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::reference_helper::ReferenceHelper;
 use crate::views::calibrate::automatic::scale_board_info::ScaleBoardInfo;
-use crate::views::calibrate::automatic::screens::{date_label, screen_label};
+use crate::views::calibrate::automatic::screens::{SAVING_REPLACES, date_label, screen_label};
 use crate::views::calibrate::automatic::sdk_download::{
     DownloadSdk, DownloadedSdkRow, SdkVersionNote,
 };
@@ -101,7 +101,7 @@ fn replace_note(state: &Wizard) -> Option<String> {
     } else {
         format!("{label} already has a calibration.")
     };
-    state.saved[id].then(|| format!("{note} Odyssey asks before replacing it."))
+    state.saved[id].then(|| format!("{note} {SAVING_REPLACES}"))
 }
 
 impl Render for SetupStep {

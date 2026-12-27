@@ -53,7 +53,8 @@ use crate::views::calibrate::automatic::pattern_window::{
 };
 use crate::views::calibrate::automatic::reference::{self, Method, Unit};
 use crate::views::calibrate::automatic::screens::{
-    SCREEN_COUNT, default_power, high_power_screens, read_saved_screens, screen_label,
+    SCREEN_COUNT, default_power, high_power_screens, read_saved_screens, replaces_note,
+    screen_label,
 };
 use crate::views::calibrate::screen_number_picker::screen_number_picker;
 use crate::views::device_label_in;
@@ -1149,13 +1150,8 @@ impl ManualView {
     }
 
     fn display_card(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        let note = self.saved[usize::from(self.screen_id)].then(|| {
-            format!(
-                "{} already has a calibration. Saving replaces it, and Calibration history keeps the old one.",
-                screen_label(self.screen_id)
-            )
-            .into()
-        });
+        let note =
+            self.saved[usize::from(self.screen_id)].then(|| replaces_note(self.screen_id).into());
         let view = cx.entity();
         card(p)
             .gap_4()

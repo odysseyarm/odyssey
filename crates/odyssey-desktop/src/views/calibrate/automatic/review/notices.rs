@@ -10,7 +10,7 @@ use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::SizeOrigin;
 use crate::views::calibrate::automatic::quality::disagreement_message;
-use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::calibrate::automatic::screens::{replaces_note, screen_label};
 use crate::views::calibrate::automatic::ui::{act, info_note, plain_details};
 use crate::views::calibrate::automatic::wizard::Wizard;
 
@@ -136,10 +136,11 @@ pub(super) fn using_measured_notice(p: &Palette, wizard: &Entity<Wizard>, cx: &A
 }
 
 /// Saving replaces a calibration that is already stored for the screen.
-pub(super) fn replaces_notice(p: &Palette, screen: &str) -> Div {
-    div().text_base().text_color(p.fg_muted).child(format!(
-        "{screen} already has a calibration. Saving replaces it, and Calibration history keeps the old one."
-    ))
+pub(super) fn replaces_notice(p: &Palette, screen: u8) -> Div {
+    div()
+        .text_base()
+        .text_color(p.fg_muted)
+        .child(replaces_note(screen))
 }
 
 /// The demo's calibration is made up.
