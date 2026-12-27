@@ -10,7 +10,7 @@ use crate::runtime;
 use crate::views::calibrate::automatic::hand_measure::HandMeasure;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::quality::{Verdict, assess};
-use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind};
+use crate::views::calibrate::automatic::worker::{Command, Failure, NextStep};
 
 /// What the recommended button of a step does. Enter does the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,21 +163,19 @@ impl Wizard {
 
     /// The button on the problem screen: back to the step that can try again.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
-        let Some(failure) = self.failure.clone() else {
-            return self.back_to_setup(cx);
-        };
-        match failure.kind {
-            FailureKind::Markers if failure.camera_open => {
+        let next = self
+            .failure
+            .as_ref()
+            .map_or(NextStep::Setup, Failure::next_step);
+        match next {
+            NextStep::Markers => {
                 if !self.same_monitor {
                     self.open_pattern(PatternMode::Black, cx);
                 }
                 self.enter_markers(cx);
             }
-            // The size lives in Setup. Trying again would meet the same error.
-            FailureKind::Internal | FailureKind::SizeInvalid | FailureKind::SizeShape => {
-                self.back_to_setup(cx);
-            }
-            _ => self.begin_position(cx),
+            NextStep::Setup => self.back_to_setup(cx),
+            NextStep::Position => self.begin_position(cx),
         }
     }
 }

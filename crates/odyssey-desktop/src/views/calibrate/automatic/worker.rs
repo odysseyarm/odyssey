@@ -39,7 +39,7 @@ pub(crate) use backend::{Backend, DEMO_DIAGONAL_IN, ListError, OpenRequest, demo
 pub(crate) use command::{Command, Mode};
 use engine::Engine;
 pub(crate) use event::{Event, SavedAttempt, SessionEvent};
-pub(crate) use failure::{Failure, FailureKind};
+pub(crate) use failure::{Failure, FailureKind, NextStep};
 pub(crate) use frame::{Finished, MarkerFrame, Outcome, PreviewFrame};
 use tokio::sync::mpsc::UnboundedSender;
 
