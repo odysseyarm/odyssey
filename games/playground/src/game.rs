@@ -177,19 +177,13 @@ fn act(
                 let run = Run::new(site, seed, hub.present(&settings).len());
                 start(&mut commands, &mut next, Screen::Dungeon, run);
             }
-            Action::Step(setting, up) => {
-                if let Some(changed) = settings.stepped(setting, up) {
-                    changed.save();
-                    *settings = changed;
-                }
-            }
+            Action::Step(setting, up) => Settings::step(&mut settings, setting, up),
             Action::Range(_) => {}
             Action::Choose(id) => {
                 // The player's choice also replaces the screen the game was launched for.
                 arguments.screen = None;
                 hub.play_on(id);
-                settings.screen = Some(id);
-                settings.save();
+                settings.play_on(id);
                 next.set(Screen::Title);
             }
             Action::Quit => {

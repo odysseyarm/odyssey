@@ -218,10 +218,7 @@ fn control(
             Command::Controls => range.controls = !range.controls,
             Command::Crosshairs => {
                 let shown = settings.crosshairs;
-                if let Some(changed) = settings.stepped(Setting::Crosshairs, !shown) {
-                    changed.save();
-                    *settings = changed;
-                }
+                Settings::step(&mut settings, Setting::Crosshairs, !shown);
             }
             Command::Zero(uuid) => {
                 hub.zeroed(uuid, None);

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo};
-use bevy::prelude::Resource;
+use bevy::prelude::{ResMut, Resource};
 use serde::{Deserialize, Serialize};
 
 const APP: AppInfo = AppInfo {
@@ -104,11 +104,26 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    pub(crate) fn save(&self) {
+    fn save(&self) {
         let written = path().map(|path| write(&path, &serde_json::to_vec_pretty(self)?));
         if let Some(Err(error)) = written {
             bevy::log::warn!("settings were not saved: {error}");
         }
+    }
+
+    /// Moves a setting by one step. At the end of its range nothing happens, and the resource does
+    /// not count as changed.
+    pub(crate) fn step(settings: &mut ResMut<Self>, setting: Setting, up: bool) {
+        if let Some(changed) = settings.stepped(setting, up) {
+            changed.save();
+            **settings = changed;
+        }
+    }
+
+    /// Remembers the screen that the player chose.
+    pub(crate) fn play_on(&mut self, id: u8) {
+        self.screen = Some(id);
+        self.save();
     }
 
     /// The volume, from 0 to 1.
@@ -140,7 +155,7 @@ impl Settings {
     }
 
     /// The settings after one step up or down, or `None` at the end of the range.
-    pub(crate) fn stepped(&self, setting: Setting, up: bool) -> Option<Self> {
+    fn stepped(&self, setting: Setting, up: bool) -> Option<Self> {
         let step = |value: u32, by: u32, low: u32, high: u32| {
             if up {
                 value + by
