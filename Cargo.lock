@@ -9719,6 +9719,7 @@ dependencies = [
  "image",
  "nalgebra 0.35.0",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
