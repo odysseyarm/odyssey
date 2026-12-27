@@ -11,13 +11,11 @@ mod transfer;
 mod unit;
 mod world;
 
-use std::sync::{Arc, Mutex};
-
 pub use model::MAX_DONGLES;
 use odyssey_protocol::MarkersReport;
 use odyssey_usb::device::{MuxDevice, Session, VmDevice};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 pub use world::synthetic_screen_calibration;
 
@@ -554,8 +552,7 @@ impl SimulatorHandle {
 #[derive(Debug)]
 pub struct Simulator {
     handle: SimulatorHandle,
-    pending: Arc<Mutex<Vec<Pending>>>,
-    notify: Arc<Notify>,
+    opened: mpsc::UnboundedSender<Pending>,
     task: Option<JoinHandle<()>>,
     snapshots: watch::Sender<Snapshot>,
 }
@@ -597,8 +594,7 @@ impl Simulator {
         };
         model.publish(&mut initial);
         let (snapshots, snapshot_rx) = watch::channel(initial);
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let notify = Arc::new(Notify::new());
+        let (opened, pending) = mpsc::unbounded_channel();
         let handle = SimulatorHandle {
             commands,
             snapshots: snapshot_rx,
@@ -609,13 +605,11 @@ impl Simulator {
             model,
             receiver,
             snapshots.clone(),
-            Arc::clone(&pending),
-            Arc::clone(&notify),
+            pending,
         ));
         Self {
             handle,
-            pending,
-            notify,
+            opened,
             task: Some(task),
             snapshots,
         }
@@ -623,14 +617,6 @@ impl Simulator {
 
     pub fn handle(&self) -> SimulatorHandle {
         self.handle.clone()
-    }
-
-    fn open(&self, connection: Pending) {
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(connection);
-        self.notify.notify_one();
     }
 
     /// Opens a host endpoint and runs the handshake against the unit's simulated USB
@@ -649,7 +635,9 @@ impl Simulator {
             .ok_or(odyssey_usb::Error::Closed)?;
         let (outgoing, transfers) = mpsc::channel(CAPACITY);
         let (replies, incoming) = mpsc::channel(CAPACITY);
-        self.open(Pending::Unit(uuid, Connection { transfers, replies }));
+        self.opened
+            .send(Pending::Unit(uuid, Connection { transfers, replies }))
+            .map_err(|_stopped| odyssey_usb::Error::Closed)?;
         VmDevice::connect_simulated(interface_protocol, outgoing, incoming).await
     }
 
@@ -667,7 +655,9 @@ impl Simulator {
             .ok_or(odyssey_usb::Error::Closed)?;
         let (outgoing, transfers) = mpsc::channel(CAPACITY);
         let (replies, incoming) = mpsc::channel(CAPACITY);
-        self.open(Pending::Dongle(uuid, Connection { transfers, replies }));
+        self.opened
+            .send(Pending::Dongle(uuid, Connection { transfers, replies }))
+            .map_err(|_stopped| odyssey_usb::Error::Closed)?;
         MuxDevice::connect_simulated(interface_protocol, outgoing, incoming).await
     }
 
