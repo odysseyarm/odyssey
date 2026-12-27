@@ -3,13 +3,11 @@
 
 use odyssey_hub_common::config::ScreenExposurePreset;
 use odyssey_protocol::Port;
+use odyssey_protocol::pag7665::{CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER};
 use odyssey_protocol::v1::{Request, Response};
 use odyssey_usb::device::VmDevice;
 
-use super::screen_groups::{
-    CONFIGURED_BANK, EXPOSURE_REGISTER, ExposureError, GAIN_REGISTER, exposure_request,
-    exposure_us, send_exposure,
-};
+use super::screen_groups::{ExposureError, exposure_request, send_exposure};
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 
 /// What the tracker had before a calibration took over its exposure.
@@ -63,7 +61,7 @@ impl DeviceHandler {
                 Ok(Response::AutoExposure(true))
             );
             let current = ScreenExposurePreset {
-                exposure_us: exposure_us(exposure),
+                exposure_us: Exposure::from_register(exposure).micros(),
                 gain,
             };
             Ok::<_, odyssey_usb::Error>(HeldExposure {

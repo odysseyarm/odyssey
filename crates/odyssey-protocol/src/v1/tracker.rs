@@ -30,6 +30,17 @@ pub struct TrackingExposure {
     pub gain: u8,
 }
 
+impl TrackingExposure {
+    /// Returns whether both values are in range. A tracker can still refuse an exposure that is too
+    /// long for its frame rate.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        (1..=127).contains(&self.exposure) && (1..=8).contains(&self.gain)
+    }
+}
+
 /// Enables or disables one report stream, or disables all of them.
 ///
 /// Since: Unreleased.

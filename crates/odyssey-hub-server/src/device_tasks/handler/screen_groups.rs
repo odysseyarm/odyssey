@@ -9,6 +9,7 @@ use odyssey_hub_common::config::{
 };
 use odyssey_hub_server_interface::ScreenGroupsReply;
 use odyssey_protocol::Port;
+use odyssey_protocol::pag7665::{CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER};
 use odyssey_protocol::v1::{Request, Response, TrackingExposure};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::watch;
@@ -744,16 +745,15 @@ pub(crate) fn check_exposure(preset: ScreenExposurePreset) -> Result<(), String>
 }
 
 pub(super) fn exposure_request(preset: ScreenExposurePreset) -> Result<Request, ExposureError> {
-    if !(100..=12_700).contains(&preset.exposure_us)
-        || !preset.exposure_us.is_multiple_of(100)
-        || !(1..=8).contains(&preset.gain)
-    {
+    let exposure = Exposure::from_micros(preset.exposure_us);
+    let pair = TrackingExposure {
+        exposure: exposure.steps(),
+        gain: preset.gain,
+    };
+    if exposure.micros() != preset.exposure_us || !pair.is_valid() {
         return Err(ExposureError::OutOfRange);
     }
-    Ok(Request::SetTrackingExposure(TrackingExposure {
-        exposure: (preset.exposure_us / 100) as u8,
-        gain: preset.gain,
-    }))
+    Ok(Request::SetTrackingExposure(pair))
 }
 
 /// The exposure and gain someone set, from the registers that auto exposure doesn't move. While a
@@ -773,30 +773,11 @@ async fn read_configured(
             .read_register(Port::Wf, CONFIGURED_BANK, GAIN_REGISTER)
             .await?;
         Ok::<_, odyssey_usb::Error>(ScreenExposurePreset {
-            exposure_us: exposure_us(exposure),
+            exposure_us: Exposure::from_register(exposure).micros(),
             gain,
         })
     })
     .await
-}
-
-/// Exposure register: bits 6:0 are the time in 100 µs steps, bit 7 is the LED flag.
-pub(super) const EXPOSURE_REGISTER: u8 = 0x67;
-pub(super) const GAIN_REGISTER: u8 = 0x68;
-/// Bank 0xff of the Wf port reads back the configured values rather than the live ones.
-pub(super) const CONFIGURED_BANK: u8 = 0xff;
-const LED_ALWAYS_ON: u8 = 0x80;
-
-/// The sensor exposes 1000 µs for a register value of 0, the same as for 10.
-pub(super) fn exposure_us(register: u8) -> u16 {
-    match register & !LED_ALWAYS_ON {
-        0 => 1000,
-        units => u16::from(units) * 100,
-    }
-}
-
-pub(super) fn exposure_register(exposure_us: u16) -> u8 {
-    LED_ALWAYS_ON | (exposure_us / 100).clamp(1, 127) as u8
 }
 
 async fn apply(device: &VmDevice, preset: ScreenExposurePreset) -> Result<(), ExposureError> {

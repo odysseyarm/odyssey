@@ -4,35 +4,39 @@
 //! multi-byte value is stored little-endian across the listed addresses.
 
 use odyssey_protocol::Port;
+use odyssey_protocol::pag7665::{
+    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, EXPOSURE_REGISTER, GAIN_REGISTER,
+    LIGHT_THRESHOLD_REGISTER,
+};
 
 use super::VmDevice;
 
 macro_rules! read_register_spec {
-    ($name:ident : $ty:ty = $bank:literal; [$($addr:literal),*]) => {
+    ($name:ident : $ty:ty = $bank:literal; $addresses:expr) => {
         /// # Errors
         /// Returns register transport or unexpected-reply errors.
         pub async fn $name(&self, port: Port) -> $crate::Result<$ty> {
             let mut bytes = <$ty>::to_le_bytes(0);
-            for (byte, addr) in ::std::iter::zip(&mut bytes, [$($addr),*]) {
+            for (byte, addr) in ::std::iter::zip(&mut bytes, $addresses) {
                 *byte = self.read_register(port, $bank, addr).await?;
             }
             Ok(<$ty>::from_le_bytes(bytes))
         }
-    }
+    };
 }
 
 macro_rules! write_register_spec {
-    ($name:ident : $ty:ty = $bank:literal; [$($addr:literal),*]) => {
+    ($name:ident : $ty:ty = $bank:literal; $addresses:expr) => {
         /// # Errors
         /// Returns register transport errors.
         pub async fn $name(&self, port: Port, value: $ty) -> $crate::Result<()> {
             let bytes = <$ty>::to_le_bytes(value);
-            for (byte, addr) in ::std::iter::zip(bytes, [$($addr),*]) {
+            for (byte, addr) in ::std::iter::zip(bytes, $addresses) {
                 self.write_register(port, $bank, addr, byte).await?;
             }
             Ok(())
         }
-    }
+    };
 }
 
 impl VmDevice {
@@ -83,16 +87,16 @@ impl VmDevice {
     write_register_spec!(set_pag_light_threshold: u8 = 0x00; [0x6C]);
 
     // PAG7665QN registers (different addresses from PAG7661QN)
-    read_register_spec!(pag7665_exposure: u8 = 0x00; [0x67]);
-    write_register_spec!(set_pag7665_exposure: u8 = 0x00; [0x67]);
-    read_register_spec!(pag7665_gain: u8 = 0x00; [0x68]);
-    write_register_spec!(set_pag7665_gain: u8 = 0x00; [0x68]);
-    read_register_spec!(pag7665_area_lower: u16 = 0x00; [0x6E, 0x6F]);
-    write_register_spec!(set_pag7665_area_lower: u16 = 0x00; [0x6E, 0x6F]);
-    read_register_spec!(pag7665_area_upper: u16 = 0x00; [0x70, 0x71]);
-    write_register_spec!(set_pag7665_area_upper: u16 = 0x00; [0x70, 0x71]);
-    read_register_spec!(pag7665_light_threshold: u8 = 0x00; [0x6D]);
-    write_register_spec!(set_pag7665_light_threshold: u8 = 0x00; [0x6D]);
+    read_register_spec!(pag7665_exposure: u8 = 0x00; [EXPOSURE_REGISTER]);
+    write_register_spec!(set_pag7665_exposure: u8 = 0x00; [EXPOSURE_REGISTER]);
+    read_register_spec!(pag7665_gain: u8 = 0x00; [GAIN_REGISTER]);
+    write_register_spec!(set_pag7665_gain: u8 = 0x00; [GAIN_REGISTER]);
+    read_register_spec!(pag7665_area_lower: u16 = 0x00; AREA_MIN_REGISTERS);
+    write_register_spec!(set_pag7665_area_lower: u16 = 0x00; AREA_MIN_REGISTERS);
+    read_register_spec!(pag7665_area_upper: u16 = 0x00; AREA_MAX_REGISTERS);
+    write_register_spec!(set_pag7665_area_upper: u16 = 0x00; AREA_MAX_REGISTERS);
+    read_register_spec!(pag7665_light_threshold: u8 = 0x00; [LIGHT_THRESHOLD_REGISTER]);
+    write_register_spec!(set_pag7665_light_threshold: u8 = 0x00; [LIGHT_THRESHOLD_REGISTER]);
 
     // PAG7665QN circle detection: R ratio bounds, then K ratio bounds.
     read_register_spec!(pag_circle_r_min: u8 = 0x00; [0x23]);

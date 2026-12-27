@@ -10,6 +10,10 @@ use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use odyssey_protocol::control::{BondEntry, MAX_BONDS};
 use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode};
+use odyssey_protocol::pag7665::{
+    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure,
+    FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
+};
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
@@ -25,7 +29,7 @@ use tokio::sync::mpsc;
 
 use super::image_stream::ImageSession;
 use super::model::{Errors, send};
-use super::plant::{LED_ALWAYS_ON, Sensor};
+use super::plant::{EXPOSURE, GAIN, Sensor};
 use super::transfer::{ToHost, USB_TRANSFER, encode, pack, relay, unit_channel};
 use super::world::World;
 use super::{SensorModel, SimError, Transport, UnitState, Uuid};
@@ -78,22 +82,23 @@ pub(crate) fn reset_registers(sensor_model: SensorModel) -> Registers {
     let [area_min_low, area_min_high] = pag7665::AREA_MIN.to_le_bytes();
     let [area_max_low, area_max_high] = pag7665::AREA_MAX.to_le_bytes();
     [
-        (0x67, pag7665::EXPOSURE),
-        (0x68, pag7665::GAIN),
-        (0x6d, pag7665::LIGHT_THRESHOLD),
-        (0x6e, area_min_low),
-        (0x6f, area_min_high),
-        (0x70, area_max_low),
-        (0x71, area_max_high),
+        (EXPOSURE_REGISTER, pag7665::EXPOSURE),
+        (GAIN_REGISTER, pag7665::GAIN),
+        (LIGHT_THRESHOLD_REGISTER, pag7665::LIGHT_THRESHOLD),
+        (AREA_MIN_REGISTERS[0], area_min_low),
+        (AREA_MIN_REGISTERS[1], area_min_high),
+        (AREA_MAX_REGISTERS[0], area_max_low),
+        (AREA_MAX_REGISTERS[1], area_max_high),
         (0x23, pag7665::CIRCLE_R_MIN),
         (0x24, pag7665::CIRCLE_R_MAX),
         (0x77, pag7665::CIRCLE_K_MIN),
         (0x78, pag7665::CIRCLE_K_MAX),
-        (0x13, pag7665::FRAME_RATE),
+        (FRAME_RATE_REGISTER, pag7665::FRAME_RATE),
     ]
     .into_iter()
     .flat_map(|(address, value)| {
-        let configured = matches!(address, 0x67 | 0x68).then_some(((0xff, address), value));
+        let configured = matches!(address, EXPOSURE_REGISTER | GAIN_REGISTER)
+            .then_some(((CONFIGURED_BANK, address), value));
         core::iter::once(((0, address), value)).chain(configured)
     })
     .collect()
@@ -590,9 +595,9 @@ impl Unit {
         self.persisted_auto_exposure = self.sensor.as_ref().is_some_and(Sensor::adaptive);
         self.persisted_registers = self.registers.clone();
         if self.sensor.is_some() {
-            for address in [0x67, 0x68] {
+            for address in [EXPOSURE_REGISTER, GAIN_REGISTER] {
                 self.persisted_registers
-                    .insert((0, address), self.registers[&(0xff, address)]);
+                    .insert((0, address), self.registers[&(CONFIGURED_BANK, address)]);
             }
         }
     }
@@ -798,7 +803,7 @@ impl Unit {
                 let Some(sensor) = self.sensor.as_mut() else {
                     return Err(Error::Unsupported);
                 };
-                if !sensor.set_tracking_exposure(&mut self.registers, pair.exposure, pair.gain) {
+                if !sensor.set_tracking_exposure(&mut self.registers, pair) {
                     return Err(Error::InvalidArgument);
                 }
                 Response::Ok
@@ -870,15 +875,15 @@ impl Unit {
             }
             Request::WriteRegister(mut register) => {
                 if self.sensor.is_some() {
-                    if register.port != Port::Nf || register.bank == 0xff {
+                    if register.port != Port::Nf || register.bank == CONFIGURED_BANK {
                         return Err(Error::InvalidArgument);
                     }
-                    if (register.bank, register.address) == (0, 0x67) {
-                        register.data |= LED_ALWAYS_ON;
+                    if (register.bank, register.address) == EXPOSURE {
+                        register.data = Exposure::from_register(register.data).register();
                     }
-                    if register.bank == 0 && matches!(register.address, 0x67 | 0x68) {
+                    if [EXPOSURE, GAIN].contains(&(register.bank, register.address)) {
                         self.registers
-                            .insert((0xff, register.address), register.data);
+                            .insert((CONFIGURED_BANK, register.address), register.data);
                     }
                 }
                 self.registers
@@ -891,8 +896,10 @@ impl Unit {
             Request::ReadRegister(register) => {
                 if self.sensor.is_some() {
                     match (register.port, register.bank, register.address) {
-                        (Port::Wf, 0xff, 0x67 | 0x68) => {}
-                        (Port::Wf, ..) | (_, 0xff, _) => return Err(Error::InvalidArgument),
+                        (Port::Wf, CONFIGURED_BANK, EXPOSURE_REGISTER | GAIN_REGISTER) => {}
+                        (Port::Wf, ..) | (_, CONFIGURED_BANK, _) => {
+                            return Err(Error::InvalidArgument);
+                        }
                         _ => {}
                     }
                 }
@@ -1172,8 +1179,8 @@ impl Unit {
                     io.world
                         .targets(&self.pose, &camera, self.sensor_model.report_grid());
                 let diagnostic = self.streams[3].then(|| SpotsReport {
-                    exposure: self.registers[&(0, 0x67)] & 0x7f,
-                    gain: self.registers[&(0, 0x68)],
+                    exposure: Exposure::from_register(self.registers[&EXPOSURE]).steps(),
+                    gain: self.registers[&GAIN],
                     spots: List::default(),
                 });
                 // The sensor drops frames while it re-enters Object mode after an exposure write.
@@ -1241,8 +1248,6 @@ mod tests {
     use super::super::transfer::{encode_request, read_all};
     use super::super::{Command, Target, UNIT_UUID};
     use super::*;
-
-    const EXPOSURE_REGISTER: (u8, u8) = (0, 0x67);
 
     fn markers_of(message: UnitMsg) -> Option<MarkersReport> {
         match message {
@@ -1320,7 +1325,7 @@ mod tests {
     }
 
     fn exposure(model: &Model) -> u8 {
-        model.units[&UNIT_UUID].registers[&EXPOSURE_REGISTER] & 0x7f
+        Exposure::from_register(model.units[&UNIT_UUID].registers[&EXPOSURE]).steps()
     }
 
     #[test]
@@ -1452,7 +1457,7 @@ mod tests {
             Request::SetTrackingExposure(odyssey_protocol::v1::TrackingExposure { exposure, gain })
         };
         // Without bit 7 the sensor subtracts frames, and markers only show while the unit moves.
-        let (bank, address) = EXPOSURE_REGISTER;
+        let (bank, address) = EXPOSURE;
         let raw = Request::WriteRegister(odyssey_protocol::WriteRegister {
             port: Port::Nf,
             bank,
@@ -1464,9 +1469,9 @@ mod tests {
             Ok(Response::Ok)
         ));
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
-        assert_eq!(unit.registers[&EXPOSURE_REGISTER], 0x80 | 5);
+        assert_eq!(unit.registers[&EXPOSURE], 0x80 | 5);
         assert_eq!(unit.registers[&(0xff, address)], 0x80 | 5);
-        unit.registers.insert(EXPOSURE_REGISTER, 20);
+        unit.registers.insert(EXPOSURE, 20);
         assert!(matches!(
             answered(&ask(&mut model, &mut transfers, pair(20, 4))),
             Ok(Response::Ok)
@@ -1476,7 +1481,7 @@ mod tests {
             Ok(Response::Ok)
         ));
         let unit = &model.units[&UNIT_UUID];
-        assert_eq!(unit.registers[&EXPOSURE_REGISTER], 0x80 | 0x14);
+        assert_eq!(unit.registers[&EXPOSURE], 0x80 | 0x14);
         assert_eq!(unit.registers[&(0, 0x68)], 4);
         assert!(!unit.sensor.as_ref().unwrap().adaptive());
         for invalid in [(0, 4), (128, 4), (20, 0), (20, 9)] {

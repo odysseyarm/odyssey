@@ -10,14 +10,14 @@ use odyssey_hub_common::device::{Device, EventsTransport};
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::ota;
+use odyssey_protocol::pag7665::{
+    CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER, GAIN_REGISTER,
+};
 use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError, TransportMode};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
 use tracing::{debug, info, warn};
 
-use super::screen_groups::{
-    CONFIGURED_BANK, EXPOSURE_REGISTER, GAIN_REGISTER, exposure_register, exposure_us,
-};
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
 use crate::device_tasks::messages::{
     BondInfo, Message, Reply, SystemPairingOutcome, pairing_failure,
@@ -164,7 +164,7 @@ impl DeviceHandler {
             && let Some((own, _)) = self.screen_groups.replaced_exposure()
         {
             let value = match address {
-                EXPOSURE_REGISTER => Some(exposure_register(own.exposure_us)),
+                EXPOSURE_REGISTER => Some(Exposure::from_micros(own.exposure_us).register()),
                 GAIN_REGISTER => Some(own.gain),
                 _ => None,
             };
@@ -199,8 +199,10 @@ impl DeviceHandler {
         match address {
             GAIN_REGISTER => self.edit_own_exposure(|own| own.gain = data).await,
             EXPOSURE_REGISTER => {
-                self.edit_own_exposure(|own| own.exposure_us = exposure_us(data))
-                    .await
+                self.edit_own_exposure(|own| {
+                    own.exposure_us = Exposure::from_register(data).micros();
+                })
+                .await
             }
             _ => Ok(()),
         }
@@ -224,7 +226,10 @@ impl DeviceHandler {
         }
         if port == 0
             && bank == 0
-            && matches!(address, 0x13 | EXPOSURE_REGISTER | GAIN_REGISTER)
+            && matches!(
+                address,
+                FRAME_RATE_REGISTER | EXPOSURE_REGISTER | GAIN_REGISTER
+            )
             && self.screen_groups.has_fixed_exposure()
         {
             let _ = reply.send(Err(SHARED_EXPOSURE_REFUSED.into()));

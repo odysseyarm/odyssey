@@ -29,6 +29,7 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMu
 use embassy_sync::signal::Signal;
 use embassy_time::Duration;
 use odyssey_protocol::defaults::{self, pag7665};
+use odyssey_protocol::pag7665::Exposure;
 pub use settings_region::get_settings_region;
 
 pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
@@ -641,8 +642,8 @@ impl PagSettings {
         if self.gain == 0 {
             self.gain = default.gain;
         }
-        if self.exposure & 0x7F == 0 {
-            self.exposure = (self.exposure & 0x80) | (default.exposure & 0x7F);
+        if Exposure::from_register(self.exposure).steps() == 0 {
+            self.exposure |= Exposure::from_register(default.exposure).steps();
         }
         if self.area_max == 0 {
             self.area_max = default.area_max;

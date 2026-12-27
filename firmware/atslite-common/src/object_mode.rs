@@ -29,6 +29,10 @@ use odyssey_protocol::image::{
     ImageStatusCode, ImageStreamConfig,
 };
 use odyssey_protocol::marker_hint::MarkerHint;
+use odyssey_protocol::pag7665::{
+    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure,
+    FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
+};
 use odyssey_protocol::v1::rpc::ERROR_KEY;
 use odyssey_protocol::v1::{
     Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
@@ -85,25 +89,6 @@ const IMAGE_SAVED_REGISTERS: [u8; 18] = [
     0x75, 0x76,
 ];
 
-/// PAG exposure register (bank 0): bit 7 is LED_Always_ON, bits 6:0 are exposure in 100 µs.
-const EXPOSURE_REGISTER: u8 = 0x67;
-const EXPOSURE_LED_ALWAYS_ON: u8 = 0x80;
-
-/// The exposure register for an exposure in 100 µs. Bit 7 of `exposure` is ignored.
-///
-/// LED_Always_ON is part of every write. Without it the sensor subtracts frames from each other,
-/// and the markers, which are always lit, only show while the tracker moves.
-const fn exposure_register(exposure: u8) -> u8 {
-    EXPOSURE_LED_ALWAYS_ON | exposure
-}
-
-/// PAG analog gain register (bank 0).
-const GAIN_REGISTER: u8 = 0x68;
-/// PAG frame rate register (bank 0), in frames per second.
-const FRAME_RATE_REGISTER: u8 = 0x13;
-const LIGHT_THRESHOLD_REGISTER: u8 = 0x6d;
-const AREA_MAX_HIGH_REGISTER: u8 = 0x71;
-
 /// Latest register 0x67 and 0x68 values the user configured (stored settings, then host
 /// writes). The adaptive controller drifts the live registers away from them, so FlashSettings
 /// persists these values instead of reading the registers back.
@@ -111,7 +96,10 @@ static USER_EXPOSURE: AtomicU8 = AtomicU8::new(0);
 static USER_GAIN: AtomicU8 = AtomicU8::new(0);
 /// Latest frame rate the user configured. It caps the exposure the controller may climb to.
 static USER_FRAME_RATE: AtomicU8 = AtomicU8::new(0);
+/// Latest values the user configured for the registers from the light threshold to the end of the
+/// largest area.
 static USER_DETECTION: [AtomicU8; 5] = [const { AtomicU8::new(0) }; 5];
+const AREA_MAX_HIGH_REGISTER: u8 = AREA_MAX_REGISTERS[1];
 static RESET_EXPOSURE: AtomicBool = AtomicBool::new(false);
 
 /// Newest hub hint with the time it arrived. Hints are only useful fresh, so a newer one
@@ -320,18 +308,18 @@ pub trait PagInterrupt {
 
 /// Reads the persisted PAG settings back from the sensor's bank 0 registers.
 async fn read_pag_settings<P: PagSensor>(pag: &mut P) -> Result<PagSettings, P::Error> {
-    let exposure = pag.read_register(0, 0x67).await?;
-    let gain = pag.read_register(0, 0x68).await?;
-    let light_threshold = pag.read_register(0, 0x6D).await?;
-    let area_min_lo = pag.read_register(0, 0x6E).await?;
-    let area_min_hi = pag.read_register(0, 0x6F).await?;
-    let area_max_lo = pag.read_register(0, 0x70).await?;
-    let area_max_hi = pag.read_register(0, 0x71).await?;
+    let exposure = pag.read_register(0, EXPOSURE_REGISTER).await?;
+    let gain = pag.read_register(0, GAIN_REGISTER).await?;
+    let light_threshold = pag.read_register(0, LIGHT_THRESHOLD_REGISTER).await?;
+    let area_min_lo = pag.read_register(0, AREA_MIN_REGISTERS[0]).await?;
+    let area_min_hi = pag.read_register(0, AREA_MIN_REGISTERS[1]).await?;
+    let area_max_lo = pag.read_register(0, AREA_MAX_REGISTERS[0]).await?;
+    let area_max_hi = pag.read_register(0, AREA_MAX_REGISTERS[1]).await?;
     let circle_r_min = pag.read_register(0, 0x23).await?;
     let circle_r_max = pag.read_register(0, 0x24).await?;
     let circle_k_min = pag.read_register(0, 0x77).await?;
     let circle_k_max = pag.read_register(0, 0x78).await?;
-    let frame_rate = pag.read_register(0, 0x13).await?;
+    let frame_rate = pag.read_register(0, FRAME_RATE_REGISTER).await?;
 
     Ok(PagSettings {
         exposure,
@@ -670,8 +658,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     }
                 }
                 Request::SetTrackingExposure(pair) => {
-                    if pair.exposure == 0 || pair.exposure > 127 || pair.gain == 0 || pair.gain > 8
-                    {
+                    if !pair.is_valid() {
                         Some(Err(Error::InvalidArgument))
                     } else if !image_state.ownership.settings_writable() {
                         Some(Err(Error::Busy))
@@ -691,7 +678,8 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                             } else {
                                 match write_setting(&mut *sensor, setting).await {
                                     Ok(()) => {
-                                        let configured = exposure_register(pair.exposure);
+                                        let configured =
+                                            Exposure::from_steps(pair.exposure).register();
                                         USER_EXPOSURE.store(configured, Ordering::Relaxed);
                                         USER_GAIN.store(pair.gain, Ordering::Relaxed);
                                         crate::settings::with_settings(|s| {
@@ -723,7 +711,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 }
                 Request::WriteRegister(mut register) => {
                     if (register.bank, register.address) == (0, EXPOSURE_REGISTER) {
-                        register.data = exposure_register(register.data);
+                        register.data = Exposure::from_register(register.data).register();
                     }
                     let mut pag = pag.lock().await;
                     // The ownership state may have changed while this request waited on the
@@ -761,7 +749,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 }
 
                 Request::ReadRegister(register)
-                    if register.port == Port::Wf && register.bank == 0xff =>
+                    if register.port == Port::Wf && register.bank == CONFIGURED_BANK =>
                 {
                     let data = match register.address {
                         EXPOSURE_REGISTER => Some(USER_EXPOSURE.load(Ordering::Relaxed)),
@@ -1488,7 +1476,7 @@ struct UserExposure {
 impl UserExposure {
     fn start(self) -> Setting {
         Setting {
-            exposure: self.exposure & !EXPOSURE_LED_ALWAYS_ON,
+            exposure: Exposure::from_register(self.exposure).steps(),
             gain: self.gain,
         }
     }
@@ -1520,7 +1508,7 @@ fn auto_exposure_enabled() -> bool {
 
 /// Writes an exposure and gain setting to the PAG.
 async fn write_setting<P: PagSensor>(sensor: &mut P, setting: Setting) -> Result<(), P::Error> {
-    let exposure = exposure_register(setting.exposure);
+    let exposure = Exposure::from_steps(setting.exposure).register();
     let writes = [
         (0, EXPOSURE_REGISTER, exposure),
         (0, GAIN_REGISTER, setting.gain),

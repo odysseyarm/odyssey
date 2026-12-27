@@ -8,13 +8,14 @@ use odyssey_hub_common::config::{
     TrackerGroups,
 };
 use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
+use odyssey_protocol::pag7665::Exposure;
 use tokio::sync::watch;
 
 use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
     ScreenGroupStore, WAIT, WireError, device, hello, oneshot, start_handler_with_screens,
 };
-use crate::device_tasks::handler::screen_groups::{EXPOSURE_RETRY_DELAY, exposure_register};
+use crate::device_tasks::handler::screen_groups::EXPOSURE_RETRY_DELAY;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::look_alikes::calibrated_screens;
 
@@ -41,7 +42,10 @@ const FACTORY: ScreenExposurePreset = ScreenExposurePreset {
 fn still_dark() -> FakeUnit {
     FakeUnit {
         presets: true,
-        kept: Some((exposure_register(DARK.exposure_us), DARK.gain)),
+        kept: Some((
+            Exposure::from_micros(DARK.exposure_us).register(),
+            DARK.gain,
+        )),
         ..FakeUnit::default()
     }
 }
