@@ -18,7 +18,7 @@ use nrf_sdc::mpsl;
 use odyssey_protocol::marker_control::OutputState;
 use trouble_host::prelude::Controller;
 
-use crate::hardware::{Markers, reset_safe};
+use crate::hardware::{Markers, device_id, reset_safe};
 
 /// Colour the button task forces over the normal status: the clear warning and confirmation.
 static LED_OVERRIDE: Mutex<CriticalSectionRawMutex, RefCell<Option<Led>>> =
@@ -34,13 +34,6 @@ fn set_led_override(led: Option<Led>) {
     }
 }
 
-/// Hardware uuid from FICR DEVICEID, least significant byte first.
-fn device_serial() -> [u8; 6] {
-    let low = embassy_nrf::pac::FICR.deviceid(0).read().to_le_bytes();
-    let high = embassy_nrf::pac::FICR.deviceid(1).read().to_le_bytes();
-    [low[0], low[1], low[2], low[3], high[0], high[1]]
-}
-
 /// Runs the BLE peripheral and resets the board if it stops.
 pub(crate) async fn run<C: Controller, F: NorFlash>(
     controller: C,
@@ -50,7 +43,7 @@ pub(crate) async fn run<C: Controller, F: NorFlash>(
 ) {
     ble_crypto::init(seed);
     if let Ok(table) = link::Table::new() {
-        link::run(controller, &table, flash, ota_flash, device_serial()).await;
+        link::run(controller, &table, flash, ota_flash, device_id()).await;
     }
     reset_safe();
 }
