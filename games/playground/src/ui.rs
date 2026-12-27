@@ -68,7 +68,10 @@ enum Live {
 }
 
 #[derive(Component)]
-struct Crosshair(Shooter);
+struct Crosshair {
+    shooter: Shooter,
+    color: Color,
+}
 
 /// A dot that travels along a link of the connection picture.
 #[derive(Component)]
@@ -1866,7 +1869,12 @@ fn place_crosshairs(
         (settings.crosshairs || !playing) && (*shooter != Shooter::Mouse || !playing || mouse_plays)
     });
     for (entity, crosshair, mut node) in &mut crosshairs {
-        let Some(index) = aims.iter().position(|(shooter, _)| *shooter == crosshair.0) else {
+        let index = aims
+            .iter()
+            .position(|(shooter, _)| *shooter == crosshair.shooter);
+        // A player's color can change, and then the crosshair is made again.
+        let same = crosshair.color == hub.color(crosshair.shooter);
+        let Some(index) = index.filter(|_| same) else {
             commands.entity(entity).despawn();
             continue;
         };
@@ -1874,9 +1882,10 @@ fn place_crosshairs(
         (node.left, node.top) = (percent(aim.x * 100.0), percent(aim.y * 100.0));
     }
     for (shooter, aim) in aims {
+        let color = hub.color(shooter);
         commands
             .spawn((
-                Crosshair(shooter),
+                Crosshair { shooter, color },
                 GlobalZIndex(10),
                 Node {
                     position_type: PositionType::Absolute,
@@ -1886,10 +1895,9 @@ fn place_crosshairs(
                 },
             ))
             .with_children(|center| {
-                for (size, border, color) in [
-                    (4.2, 1.1, Color::BLACK.with_alpha(0.6)),
-                    (3.8, 0.45, hub.color(shooter)),
-                ] {
+                for (size, border, color) in
+                    [(4.2, 1.1, Color::BLACK.with_alpha(0.6)), (3.8, 0.45, color)]
+                {
                     center.spawn((
                         Node {
                             position_type: PositionType::Absolute,
@@ -1916,7 +1924,7 @@ fn place_crosshairs(
                         font_size: FontSize::Vh(theme::CAPTION),
                         ..default()
                     },
-                    TextColor(hub.color(shooter)),
+                    TextColor(color),
                     TextShadow {
                         offset: Vec2::ONE,
                         ..default()
