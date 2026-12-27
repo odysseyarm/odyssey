@@ -533,19 +533,22 @@ impl Trace {
                     .all(|c| ids.contains(c.source_id.as_str())),
                 "scene camera references unknown source",
             )?;
+            // A trace can leave the measured surface out of the tracker's calibration, to show how
+            // it aims without it.
+            let but_surface = |calibration: &ScreenCalibration<f32>| ScreenCalibration {
+                surface: None,
+                ..calibration.clone()
+            };
             require(
                 scene.screens.len() == self.screens.len()
                     && scene.screens.iter().all(|scene_screen| {
                         self.screens.iter().any(|screen| {
                             scene_screen.id == screen.id
-                                && scene_screen.calibration.rotation == screen.calibration.rotation
-                                && scene_screen.calibration.homography
-                                    == screen.calibration.homography
-                                && scene_screen.calibration.object_points
-                                    == screen.calibration.object_points
+                                && but_surface(&scene_screen.calibration)
+                                    == but_surface(&screen.calibration)
                         })
                     }),
-                "scene and tracker screen calibrations must match exactly",
+                "scene and tracker screen calibrations must match, except for the surface",
             )?;
         }
         Ok(())

@@ -672,6 +672,8 @@ impl Perturbation {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_common::{MarkerPower, ScreenCalibration};
+
     use super::*;
     use crate::tracking_regression::{AccuracyStatus, evaluate, replay};
 
@@ -983,30 +985,31 @@ mod tests {
 
     #[test]
     fn scene_and_tracker_calibration_disagreement_is_rejected() {
-        let mut trace = builtin_scenarios().remove(0);
-        trace.validate().expect("canonical calibration shared");
-        trace.scene.as_mut().unwrap().screens[0]
-            .calibration
-            .homography[(0, 0)] *= 1.1;
-        assert!(
-            trace
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("calibrations must match")
-        );
-        let mut trace = builtin_scenarios().remove(0);
-        trace.scene.as_mut().unwrap().screens[0]
-            .calibration
-            .object_points[0]
-            .x += 0.001;
-        assert!(
-            trace
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("calibrations must match")
-        );
+        let changes: [fn(&mut ScreenCalibration<f32>); 3] = [
+            |screen| screen.homography[(0, 0)] *= 1.1,
+            |screen| screen.object_points[0].x += 0.001,
+            |screen| screen.marker_power = MarkerPower::High,
+        ];
+        let mut trace = surface_cases()
+            .into_iter()
+            .find(|trace| trace.screens[0].calibration.surface.is_some())
+            .expect("a display with a measured surface");
+        trace
+            .validate()
+            .expect("the scene and the tracker share one calibration");
+        trace.screens[0].calibration.surface = None;
+        trace
+            .validate()
+            .expect("the tracker may not know the surface");
+        for (index, change) in changes.into_iter().enumerate() {
+            let mut trace = trace.clone();
+            change(&mut trace.scene.as_mut().unwrap().screens[0].calibration);
+            let refused = trace.validate().unwrap_err().to_string();
+            assert!(
+                refused.contains("calibrations must match"),
+                "change {index}: {refused}"
+            );
+        }
     }
 
     #[test]

@@ -387,12 +387,7 @@ impl SceneAsset {
             && (embedded.cameras != scene.cameras
                 || embedded.screens.len() != scene.screens.len()
                 || !embedded.screens.iter().zip(&scene.screens).all(|(a, b)| {
-                    a.id == b.id
-                        && a.marker_ids == b.marker_ids
-                        && a.calibration.surface == b.calibration.surface
-                        && a.calibration.rotation == b.calibration.rotation
-                        && a.calibration.homography == b.calibration.homography
-                        && a.calibration.object_points == b.calibration.object_points
+                    a.id == b.id && a.marker_ids == b.marker_ids && a.calibration == b.calibration
                 }))
         {
             return Err(AssetError::Identity(
