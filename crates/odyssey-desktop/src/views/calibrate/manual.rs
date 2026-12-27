@@ -1129,7 +1129,8 @@ impl Render for ManualView {
     }
 }
 
-/// The questions before the first aim, in the order automatic calibration asks them.
+/// The questions before the first aim. Those that automatic calibration asks too have the same words
+/// and pickers.
 impl ManualView {
     fn setup(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
