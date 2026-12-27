@@ -26,6 +26,7 @@ use odyssey_hub_server_interface::{ScreenGroup, TrackingExposurePreset};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
+use self::brightness::Brightness;
 use self::guide::guidance;
 use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
@@ -90,9 +91,8 @@ struct AimState {
 #[derive(Clone, Default)]
 struct Live {
     spots: Vec<[f32; 2]>,
-    brightness: Option<usize>,
-    /// The position the tracker started at, before the player changed anything.
-    started_at: Option<usize>,
+    /// Known once the tracker lets the player change it.
+    brightness: Option<Brightness>,
 }
 
 impl AimState {
@@ -550,7 +550,7 @@ impl ManualView {
                     }
                 }
                 PatternEvent::Nudge(_) => {}
-                PatternEvent::Brightness(step) => this.change_brightness(step, cx),
+                PatternEvent::Brightness(step) => this.change_brightness(step),
             }).is_err() {
                 break;
             }
@@ -659,12 +659,17 @@ impl ManualView {
             // back when the hold drops. Firmware without fixed exposure just has no control.
             let exposure = match tracker.hold_calibration_exposure().await {
                 Ok((hold, exposure_us, gain)) => {
-                    live.send_modify(|live| {
-                        let rung = brightness::nearest(exposure_us, gain);
-                        live.brightness = Some(rung);
-                        live.started_at = Some(rung);
-                    });
-                    Some(hold)
+                    let start = Brightness::start(brightness::nearest(exposure_us, gain));
+                    live.send_modify(|live| live.brightness = Some(start));
+                    let (tracker, live) = (tracker.clone(), Arc::clone(&live));
+                    let changes = AbortOnDropHandle::new(runtime::spawn(async move {
+                        brightness::follow(&live, |exposure_us, gain| {
+                            let tracker = tracker.clone();
+                            async move { tracker.set_calibration_exposure(exposure_us, gain).await }
+                        })
+                        .await;
+                    }));
+                    Some((changes, hold))
                 }
                 Err(error) => {
                     tracing::info!(%error, "Brightness control is unavailable for this tracker");
@@ -698,16 +703,14 @@ impl ManualView {
                         Err(_) => None,
                     };
                     let update = hold.observe(&step, &layout, frame, std::time::Instant::now());
-                    let Live {
-                        spots, brightness, ..
-                    } = live.borrow().clone();
+                    let Live { spots, brightness } = live.borrow().clone();
                     let state = AimState {
                         index,
                         status: update.status,
                         progress: update.progress,
                         guide: guidance(&spots),
                         spots,
-                        brightness,
+                        brightness: brightness.map(|brightness| brightness.wanted),
                     };
                     tx.send_if_modified(|previous| {
                         if *previous == state {
@@ -808,18 +811,8 @@ impl ManualView {
 
     /// Remembers a changed brightness, so that the other trackers on the screen can get it too.
     fn note_brightness(&mut self) {
-        let Some(live) = &self.live else { return };
-        let Live {
-            brightness: Some(used),
-            started_at: Some(started),
-            ..
-        } = *live.borrow()
-        else {
-            return;
-        };
-        if used != started {
-            self.used_brightness = Some(used);
-        }
+        let brightness = self.live.as_ref().and_then(|live| live.borrow().brightness);
+        self.used_brightness = brightness.and_then(Brightness::changed_to);
     }
 
     /// The brightness that this calibration needed, when trackers on the screen don't share it yet.
@@ -849,33 +842,12 @@ impl ManualView {
     }
 
     /// Moves the tracker `step` rungs along the brightness scale.
-    fn change_brightness(&mut self, step: i32, cx: &mut Context<Self>) {
-        let (Some(live), Some(session), Some(client)) =
-            (self.live.clone(), &self.session, self.hub.read(cx).client())
-        else {
-            return;
-        };
-        let Some(before) = live.borrow().brightness else {
-            return;
-        };
-        let last = brightness::LADDER.len() - 1;
-        let next = before.saturating_add_signed(step as isize).min(last);
-        if next == before {
-            return;
-        }
-        live.send_modify(|live| live.brightness = Some(next));
-        let tracker = client.device(session.device.clone());
-        let (exposure_us, gain) = brightness::LADDER[next];
-        runtime::spawn(async move {
-            if let Err(error) = tracker.set_calibration_exposure(exposure_us, gain).await {
-                tracing::warn!(%error, "The tracker did not take the brightness change");
-                // Keep the position of the last setting the tracker took.
-                live.send_modify(|live| {
-                    if live.brightness == Some(next) {
-                        live.brightness = Some(before);
-                    }
-                });
-            }
+    fn change_brightness(&self, step: i32) {
+        let Some(live) = &self.live else { return };
+        live.send_if_modified(|live| {
+            live.brightness
+                .as_mut()
+                .is_some_and(|brightness| brightness.step(step as isize))
         });
     }
 
