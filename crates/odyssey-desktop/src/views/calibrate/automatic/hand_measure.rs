@@ -40,8 +40,18 @@ pub(super) const WRONG_MONITOR_ADVICE: &str = "The pattern opened on the wrong d
 pub(crate) enum HandMeasureEvent {
     /// The tech took the reading as the size of this monitor's picture.
     Applied(MonitorInfo, Reference),
-    /// The picture was closed from outside, so the measurement stopped.
-    Stopped,
+    /// The picture was lost, so the measurement stopped.
+    Stopped(PatternLoss),
+}
+
+/// What to tell someone when the measurement stopped because the picture was lost.
+pub(crate) const fn stopped_advice(loss: PatternLoss) -> &'static str {
+    match loss {
+        PatternLoss::Closed => {
+            "The line or frame was closed, so the measurement stopped. Start it again."
+        }
+        PatternLoss::WrongMonitor => WRONG_MONITOR_ADVICE,
+    }
 }
 
 /// What the host knows about the display that the card's start size depends on.
@@ -399,7 +409,7 @@ impl HandMeasure {
         };
         if !covers {
             self.cancel(cx);
-            cx.emit(HandMeasureEvent::Stopped);
+            cx.emit(HandMeasureEvent::Stopped(loss));
             return;
         }
         self.close_pattern(cx);
@@ -852,5 +862,57 @@ mod tests {
     #[test]
     fn width_is_given_in_both_units() {
         assert_eq!(width_words([1.0, 0.5]), "100.0 cm (39.4 in) wide");
+    }
+}
+
+#[cfg(all(test, feature = "ui-automation"))]
+mod ui_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{TestAppContext, WindowHandle};
+
+    use super::*;
+
+    /// A helper that measures the test display, with its picture beside the app's window.
+    fn open_helper(cx: &mut TestAppContext) -> WindowHandle<HandMeasure> {
+        crate::test_app::start(cx);
+        let helper = cx.add_window(|window, cx| {
+            let monitors = cx.new(MonitorSelection::new);
+            HandMeasure::new(monitors, window, cx)
+        });
+        helper
+            .update(cx, |helper, _, cx| {
+                let monitor = helper.monitors.read(cx).selected_monitor().cloned();
+                let monitor = monitor.expect("the test display");
+                helper.open(Method::Tape, monitor, Target::default(), cx);
+                helper.open.as_mut().expect("the helper is open").covers = false;
+            })
+            .expect("test window remains open");
+        helper
+    }
+
+    #[gpui::test]
+    fn a_picture_on_the_wrong_display_says_so(cx: &mut TestAppContext) {
+        let helper = open_helper(cx);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&events);
+        cx.update(|cx| {
+            let helper = helper.entity(cx).expect("test window remains open");
+            cx.subscribe(&helper, move |_, event: &HandMeasureEvent, _| {
+                if let HandMeasureEvent::Stopped(loss) = event {
+                    seen.borrow_mut().push(stopped_advice(*loss));
+                }
+            })
+            .detach();
+        });
+        helper
+            .update(cx, |helper, _, cx| {
+                helper.on_lost(PatternLoss::WrongMonitor, cx);
+                assert!(!helper.is_open());
+            })
+            .expect("test window remains open");
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [WRONG_MONITOR_ADVICE]);
     }
 }

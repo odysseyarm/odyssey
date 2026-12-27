@@ -5,7 +5,7 @@ use gpui::Context;
 use odyssey_autocalib::session::KnownSize;
 
 use super::Wizard;
-use crate::views::calibrate::automatic::hand_measure::{HandMeasureEvent, Target};
+use crate::views::calibrate::automatic::hand_measure::{HandMeasureEvent, Target, stopped_advice};
 use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::reference::{Method, Reference};
 
@@ -53,8 +53,7 @@ impl Wizard {
             .update(cx, |measure, cx| measure.open(method, monitor, target, cx));
     }
 
-    /// Takes the helper's reading as the screen's size, or reports that the
-    /// picture was closed from outside.
+    /// Takes the helper's reading as the screen's size, or says why the picture was lost.
     pub(super) fn on_measure_event(&mut self, event: &HandMeasureEvent, cx: &mut Context<Self>) {
         match event {
             HandMeasureEvent::Applied(monitor, reading) => {
@@ -64,10 +63,7 @@ impl Wizard {
                 self.manual_size = false;
                 cx.notify();
             }
-            HandMeasureEvent::Stopped => self.note(
-                "The line or frame was closed, so the measurement stopped. Start it again.".into(),
-                cx,
-            ),
+            HandMeasureEvent::Stopped(loss) => self.note(stopped_advice(*loss).into(), cx),
         }
     }
 

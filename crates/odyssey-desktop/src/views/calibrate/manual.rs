@@ -42,7 +42,7 @@ use crate::screen_groups::{ScreenGroups, new_place, power_of};
 use crate::theme::{MOTION_FEEDBACK, Palette, palette};
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{
-    HandMeasure, HandMeasureEvent, Target, prompt,
+    HandMeasure, HandMeasureEvent, Target, prompt, stopped_advice,
 };
 use crate::views::calibrate::automatic::kind::Finding;
 use crate::views::calibrate::automatic::pattern_window::{
@@ -195,11 +195,8 @@ impl ManualView {
                 this.size
                     .update(cx, |input, cx| input.set_value(text, window, cx));
             }
-            HandMeasureEvent::Stopped => {
-                this.error = Some(
-                    "The line or frame was closed, so the measurement stopped. Start it again."
-                        .into(),
-                );
+            HandMeasureEvent::Stopped(loss) => {
+                this.error = Some(stopped_advice(*loss).into());
                 cx.notify();
             }
         })
