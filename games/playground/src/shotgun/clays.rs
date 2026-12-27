@@ -462,8 +462,6 @@ impl Clays {
             a_missed.cmp(&b_missed).then(a.total_cmp(&b))
         });
 
-        let score = Score::of(&mut self.roster.scores, by);
-        score.shots += 1;
         let mut broke = 0;
         for (index, passed) in flying.into_iter().zip(&pellets) {
             let touched = passed.iter().filter(|pass| pass.touched);
@@ -481,10 +479,7 @@ impl Clays {
                 broke += 1;
             }
         }
-        score.points += broke;
-        score.hits += u32::from(broke > 0);
-        score.streak = if broke > 0 { score.streak + 1 } else { 0 };
-        score.best_streak = score.best_streak.max(score.streak);
+        Score::of(&mut self.roster.scores, by).count(broke);
         Some(Fired { lead, paths })
     }
 }

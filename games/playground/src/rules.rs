@@ -186,6 +186,19 @@ impl Score {
         &mut scores[index]
     }
 
+    /// Counts a shot. One without points is a miss, which ends the streak.
+    pub(crate) fn count(&mut self, points: u32) {
+        self.shots += 1;
+        if points > 0 {
+            self.points += points;
+            self.hits += 1;
+            self.streak += 1;
+            self.best_streak = self.best_streak.max(self.streak);
+        } else {
+            self.streak = 0;
+        }
+    }
+
     pub(crate) fn multiplier(&self) -> u32 {
         (1 + self.streak / HITS_PER_MULTIPLIER).min(MAX_MULTIPLIER)
     }
@@ -426,19 +439,15 @@ impl Round {
         }
         let target = struck.map(|index| self.targets.remove(index));
         let score = self.score(by);
-        score.shots += 1;
         let Some(target) = target else {
-            score.streak = 0;
+            score.count(0);
             return (path, vec![Event::Missed { by }]);
         };
         let skips = path.skips;
         let bonus = if skips > 0 { SKIP_BONUS } else { 0 };
         let points = (target.kind.points() + bonus) * score.multiplier();
-        score.points += points;
-        score.hits += 1;
+        score.count(points);
         score.skip_hits += u32::from(skips > 0);
-        score.streak += 1;
-        score.best_streak = score.best_streak.max(score.streak);
         (
             path,
             vec![Event::Hit {
@@ -460,6 +469,7 @@ impl Round {
             return vec![Event::WrongPlate { by }];
         }
         let score = self.score(by);
+        // Not `Score::count`, because Steady has no streak, and the points would show a multiplier.
         score.shots += 1;
         let event = target.map_or(Event::Missed { by }, |target| {
             let out = at.distance(target.center) / target.radius * RINGS as f32;
