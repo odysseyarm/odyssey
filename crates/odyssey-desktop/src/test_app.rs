@@ -1,6 +1,10 @@
 //! The app state that view tests need.
 
 use gpui::{AppContext as _, TestAppContext};
+use odyssey_hub_common::device::{
+    Device, DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
+};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use tokio::sync::watch;
 
 use crate::hub::{Hub, HubHandle};
@@ -26,4 +30,26 @@ pub(crate) fn start(cx: &mut TestAppContext) {
         let workspace = cx.new(Workspace::new);
         cx.set_global(WorkspaceHandle(workspace));
     });
+}
+
+/// A connected tracker for the views that need one.
+pub(crate) fn tracker(uuid: [u8; 6]) -> Device {
+    Device {
+        uuid,
+        transport: Transport::Usb,
+        control: true,
+        dfu: DfuMode::None,
+        auto_transport: false,
+        availability: DeviceAvailability::default(),
+        gate: DeviceGate::None,
+        firmware_identity: FirmwareVersion::default(),
+        firmware_version: [0; 3],
+        events_transport: EventsTransport::Wired,
+        events_connected: true,
+        product_id: 0x5211,
+        name: Device::name_bytes(""),
+        netcore_version: FirmwareVersion::default(),
+        netcore_known: false,
+        bootloader_version: FirmwareVersion::default(),
+    }
 }

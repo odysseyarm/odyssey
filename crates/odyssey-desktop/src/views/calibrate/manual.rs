@@ -956,6 +956,7 @@ impl ManualView {
                         if with_zero {
                             this.workspace
                                 .update(cx, |w, cx| w.set_alignment(uuid, Alignment::Saved, cx));
+                            crate::views::zero::saved_elsewhere(uuid, cx);
                         }
                         this.session = None;
                         cx.defer(crate::shell::finish_calibration);

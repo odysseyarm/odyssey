@@ -76,6 +76,23 @@ pub(crate) fn left_unsaved(cx: &App) -> Option<[u8; 6]> {
         .map(|(uuid, _)| *uuid)
 }
 
+/// Tells Zero that a calibration saved the zero of tracker `uuid`. Its controls outlive the window.
+pub(crate) fn saved_elsewhere(uuid: [u8; 6], cx: &mut App) {
+    let Some(ZeroWindow(window, kept)) = cx.try_global::<ZeroWindow>() else {
+        return;
+    };
+    let controls = match window.and_then(|window| window.read(cx).ok()) {
+        Some(zero) => zero.controls.get(&uuid),
+        None => kept.get(&uuid),
+    };
+    if let Some(controls) = controls.cloned() {
+        controls.update(cx, |controls, cx| {
+            controls.state.saved_elsewhere();
+            cx.notify();
+        });
+    }
+}
+
 pub(crate) fn open(monitor: DisplayId, cx: &mut App) {
     if cx.has_global::<OpeningZero>() {
         return;
@@ -484,5 +501,36 @@ impl Render for ZeroView {
                 )),
         );
         surface
+    }
+}
+
+#[cfg(all(test, feature = "ui-automation"))]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::workspace::Alignment;
+
+    #[gpui::test]
+    fn a_zero_that_a_calibration_saved_is_not_called_unsaved(cx: &mut TestAppContext) {
+        crate::test_app::start(cx);
+        let uuid = [7; 6];
+        let window = cx.add_window(|window, cx| {
+            cx.global::<WorkspaceHandle>()
+                .0
+                .clone()
+                .update(cx, |workspace, cx| {
+                    workspace.set_alignment(uuid, Alignment::Applied, cx);
+                });
+            let hub = cx.global::<HubHandle>().0.clone();
+            DeviceControls::new(crate::test_app::tracker(uuid), hub, window, cx)
+        });
+        let controls = window.root(cx).expect("test window open");
+        cx.update(|cx| {
+            cx.set_global(ZeroWindow(None, HashMap::from([(uuid, controls)])));
+            assert_eq!(left_unsaved(cx), Some(uuid));
+            saved_elsewhere(uuid, cx);
+            assert_eq!(left_unsaved(cx), None);
+        });
     }
 }
