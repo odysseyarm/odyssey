@@ -26,16 +26,13 @@ use odyssey_hub_common::events::Event;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
 use odyssey_usb::device::{MuxDevice, Session};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::sleep;
 use tracing::{debug, error, info, trace, warn};
 
 use self::direct_usb::Probed;
 use self::probes::Probes;
-use super::context::{
-    DeviceAddress, DeviceHandles, DeviceOffsets, DeviceTaskContext, ScreenCalibrations,
-    SightOffsets,
-};
+use super::context::{DeviceAddress, DeviceHandles, DeviceTaskContext, SavedSettings};
 use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
 use super::messages::{DongleState, Message};
 
@@ -80,29 +77,13 @@ pub(crate) struct Simulation {
 /// a hub manager per dongle. Never returns.
 pub(crate) async fn device_tasks(
     message_channel: mpsc::Sender<Message>,
-    screen_calibrations: ScreenCalibrations,
-    screen_groups: crate::screen_group_store::ScreenGroupStore,
-    device_offsets: DeviceOffsets,
-    sight_offsets: SightOffsets,
     event_sender: broadcast::Sender<Event>,
+    saved: SavedSettings,
     #[cfg(feature = "sim")] simulation: Simulation,
 ) -> Result<(), std::convert::Infallible> {
     tracing::info!("device_tasks starting");
-    let context = DeviceTaskContext {
-        message_channel,
-        screen_calibrations,
-        screen_groups,
-        device_offsets,
-        sight_offsets,
-        zero_bases: Arc::default(),
-        replaced_zeros: Arc::default(),
-        event_sender,
-        bond_names: Arc::new(Mutex::new(HashMap::new())),
-        screens_dir: odyssey_hub_common::config::screens_dir()
-            .ok()
-            .map(Arc::from),
-    };
-    let manager = UsbDeviceManager::new(context);
+    let manager =
+        UsbDeviceManager::new(DeviceTaskContext::new(message_channel, event_sender, saved));
     #[cfg(feature = "sim")]
     let manager = manager.with_simulator(simulation);
     manager.run().await
@@ -649,8 +630,6 @@ impl UsbDeviceManager {
 
 #[cfg(all(test, feature = "sim"))]
 mod tests {
-    use arc_swap::ArcSwap;
-    use arrayvec::ArrayVec;
     use odyssey_hub_common::accessory::{
         AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
     };
@@ -686,11 +665,8 @@ mod tests {
         let (message_channel, mut messages) = mpsc::channel(64);
         let manager = tokio::spawn(device_tasks(
             message_channel,
-            Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
-            crate::screen_group_store::ScreenGroupStore::default(),
-            Arc::new(Mutex::new(HashMap::default())),
-            Arc::default(),
             broadcast::channel(16).0,
+            SavedSettings::default(),
             Simulation {
                 simulator: Some(simulator),
                 discovery: false,
@@ -742,18 +718,11 @@ mod tests {
     }
 
     fn context(message_channel: mpsc::Sender<Message>) -> DeviceTaskContext {
-        DeviceTaskContext {
+        DeviceTaskContext::new(
             message_channel,
-            screen_calibrations: Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
-            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-            device_offsets: Arc::default(),
-            sight_offsets: Arc::default(),
-            zero_bases: Arc::default(),
-            replaced_zeros: Arc::default(),
-            event_sender: broadcast::channel(16).0,
-            bond_names: Arc::default(),
-            screens_dir: None,
-        }
+            broadcast::channel(16).0,
+            SavedSettings::default(),
+        )
     }
 
     /// A tracker at `address` as the system lists it, or its bootloader. There is no such device,
@@ -952,11 +921,8 @@ mod tests {
             let mut tasks = tokio::task::JoinSet::new();
             let devices = device_tasks(
                 message_channel,
-                Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
-                crate::screen_group_store::ScreenGroupStore::default(),
-                Arc::new(Mutex::new(HashMap::default())),
-                Arc::default(),
                 events.clone(),
+                SavedSettings::default(),
                 Simulation {
                     simulator: Some(simulator),
                     discovery: false,

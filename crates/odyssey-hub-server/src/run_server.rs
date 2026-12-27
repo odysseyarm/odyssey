@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::accessories::accessory_manager;
 use crate::bind_local_socket::bind_local_socket;
-use crate::device_tasks::{self, device_tasks};
+use crate::device_tasks::{self, SavedSettings, device_tasks};
 use crate::message_forwarder::MessageForwarder;
 use crate::server::{HubServer, ShotDelays};
 use crate::startup_config::StartupConfig;
@@ -173,15 +173,21 @@ pub async fn run_server(
         .await;
     });
     let device_task_events = server.event_sender.clone();
+    let saved = SavedSettings {
+        screen_calibrations: config.screen_calibrations,
+        screen_groups: config.screen_groups,
+        device_offsets: config.device_offsets,
+        sight_offsets: config.sight_offsets,
+        screens_dir: odyssey_hub_common::config::screens_dir()
+            .ok()
+            .map(Arc::from),
+    };
     let device_tasks_stream = stream::once(async move {
         tracing::info!("device_tasks_stream: starting");
         let result = device_tasks(
             device_sender,
-            config.screen_calibrations,
-            config.screen_groups,
-            config.device_offsets,
-            config.sight_offsets,
             device_task_events,
+            saved,
             #[cfg(feature = "sim")]
             device_tasks::Simulation {
                 simulator,

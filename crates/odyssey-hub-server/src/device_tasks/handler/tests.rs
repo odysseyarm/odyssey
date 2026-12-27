@@ -21,10 +21,10 @@ use odyssey_protocol::v1::{
 };
 use odyssey_protocol::{DeviceName, ImpactReport};
 use odyssey_usb::device::VmDevice;
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
-use crate::device_tasks::context::{DeviceTaskContext, ScreenCalibrationList};
+use crate::device_tasks::context::{DeviceTaskContext, SavedSettings, ScreenCalibrationList};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
 use crate::device_tasks::tracking::ZeroBasis;
@@ -400,18 +400,12 @@ fn start_handler_with_screens(
 ) -> Harness {
     let (message_channel, messages) = mpsc::channel(16);
     let (event_sender, events) = broadcast::channel(64);
-    let context = DeviceTaskContext {
-        message_channel,
+    let saved = SavedSettings {
         screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
         screen_groups,
-        device_offsets: Arc::new(Mutex::new(HashMap::new())),
-        sight_offsets: Arc::default(),
-        zero_bases: Arc::default(),
-        replaced_zeros: Arc::default(),
-        event_sender,
-        bond_names: Arc::new(Mutex::new(HashMap::new())),
-        screens_dir: None,
+        ..SavedSettings::default()
     };
+    let context = DeviceTaskContext::new(message_channel, event_sender, saved);
     let connections = DeviceConnections {
         control_device,
         events_device,

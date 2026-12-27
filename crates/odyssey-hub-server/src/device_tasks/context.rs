@@ -2,6 +2,7 @@
 //! offsets, and the table of running handlers.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -45,6 +46,18 @@ pub(super) type ReplacedZeros = Arc<Mutex<HashMap<DeviceAddress, ReplacedZero>>>
 /// Updated on USB rename so BLE reconnects use the current name.
 pub(super) type BondNames = Arc<Mutex<HashMap<DeviceAddress, String>>>;
 
+/// What the user saved for the screens and trackers, as the hub loaded it. The default has nothing
+/// saved and leaves the user's files alone, as tests and the tracking regression must.
+#[derive(Default)]
+pub(crate) struct SavedSettings {
+    pub(crate) screen_calibrations: ScreenCalibrations,
+    pub(crate) screen_groups: ScreenGroupStore,
+    pub(crate) device_offsets: DeviceOffsets,
+    pub(crate) sight_offsets: SightOffsets,
+    /// Where marker corrections are saved. `None` leaves stored calibrations alone.
+    pub(crate) screens_dir: Option<Arc<Path>>,
+}
+
 /// State and outboxes every device-facing task needs. Cloning is cheap (all shared).
 #[derive(Clone)]
 pub(super) struct DeviceTaskContext {
@@ -57,9 +70,7 @@ pub(super) struct DeviceTaskContext {
     pub(super) replaced_zeros: ReplacedZeros,
     pub(super) event_sender: broadcast::Sender<Event>,
     pub(super) bond_names: BondNames,
-    /// Where marker corrections are saved. `None` leaves stored calibrations alone, as tests
-    /// and the tracking regression must.
-    pub(super) screens_dir: Option<Arc<std::path::Path>>,
+    pub(super) screens_dir: Option<Arc<Path>>,
 }
 
 /// A running per-device handler task and the channel that reaches it.
@@ -85,6 +96,32 @@ impl Drop for RunningDevice {
 pub(super) type DeviceHandles = Arc<Mutex<HashMap<DeviceAddress, RunningDevice>>>;
 
 impl DeviceTaskContext {
+    pub(super) fn new(
+        message_channel: mpsc::Sender<Message>,
+        event_sender: broadcast::Sender<Event>,
+        saved: SavedSettings,
+    ) -> Self {
+        let SavedSettings {
+            screen_calibrations,
+            screen_groups,
+            device_offsets,
+            sight_offsets,
+            screens_dir,
+        } = saved;
+        Self {
+            message_channel,
+            screen_calibrations,
+            screen_groups,
+            device_offsets,
+            sight_offsets,
+            zero_bases: Arc::default(),
+            replaced_zeros: Arc::default(),
+            event_sender,
+            bond_names: Arc::default(),
+            screens_dir,
+        }
+    }
+
     /// Broadcasts a device event. Having no subscribers is normal, so a failed send is ignored.
     pub(super) fn emit_device_event(&self, device: &Device, kind: DeviceEventKind) {
         let _ = self

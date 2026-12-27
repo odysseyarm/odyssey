@@ -24,6 +24,7 @@ pub mod tracking_regression;
 mod transport_selection;
 mod usb_probe;
 
+pub(crate) use context::SavedSettings;
 pub(crate) use handler::check_exposure;
 #[cfg(feature = "sim")]
 pub(crate) use manager::Simulation;

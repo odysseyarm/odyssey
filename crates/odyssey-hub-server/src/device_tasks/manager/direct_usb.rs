@@ -595,16 +595,13 @@ fn unserved_usb_device(
 
 #[cfg(all(test, feature = "sim"))]
 mod tests {
-    use std::collections::HashMap;
     use std::time::Duration;
 
-    use arc_swap::ArcSwap;
-    use arrayvec::ArrayVec;
     use odyssey_sim::{Command, SensorModel, Simulator};
-    use tokio::sync::{Mutex, broadcast};
+    use tokio::sync::broadcast;
 
     use super::*;
-    use crate::device_tasks::context::DeviceTaskContext;
+    use crate::device_tasks::context::{DeviceTaskContext, SavedSettings};
 
     #[tokio::test]
     async fn simulated_registration_distinguishes_modern_from_reboot_required_cameras() {
@@ -619,19 +616,11 @@ mod tests {
                 .await
                 .unwrap();
             let (message_channel, mut messages) = mpsc::channel(16);
-            let context = DeviceTaskContext {
+            let mut manager = UsbDeviceManager::new(DeviceTaskContext::new(
                 message_channel,
-                screen_calibrations: Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
-                screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-                device_offsets: Arc::new(Mutex::new(HashMap::default())),
-                sight_offsets: Arc::default(),
-                zero_bases: Arc::default(),
-                replaced_zeros: Arc::default(),
-                event_sender: broadcast::channel(16).0,
-                bond_names: Arc::new(Mutex::new(HashMap::default())),
-                screens_dir: None,
-            };
-            let mut manager = UsbDeviceManager::new(context);
+                broadcast::channel(16).0,
+                SavedSettings::default(),
+            ));
             tokio::time::timeout(
                 Duration::from_secs(5),
                 manager.on_simulated_unit(

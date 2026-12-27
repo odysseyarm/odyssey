@@ -1556,6 +1556,7 @@ mod tests {
     use tokio::sync::broadcast;
 
     use super::*;
+    use crate::device_tasks::context::SavedSettings;
 
     #[test]
     fn only_the_screens_in_scope_are_matched() {
@@ -2133,18 +2134,11 @@ mod tests {
         calibrations: Arc<ScreenCalibrationList>,
     ) -> (Device, DeviceTaskContext, broadcast::Receiver<Event>) {
         let (event_sender, events) = broadcast::channel(8);
-        let context = DeviceTaskContext {
-            message_channel: mpsc::channel(4).0,
+        let saved = SavedSettings {
             screen_calibrations: Arc::new(arc_swap::ArcSwap::new(calibrations)),
-            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-            device_offsets: Arc::default(),
-            sight_offsets: Arc::default(),
-            zero_bases: Arc::default(),
-            replaced_zeros: Arc::default(),
-            event_sender,
-            bond_names: Arc::default(),
-            screens_dir: None,
+            ..SavedSettings::default()
         };
+        let context = DeviceTaskContext::new(mpsc::channel(4).0, event_sender, saved);
         let device = Device {
             uuid: [1; 6],
             transport: Transport::UsbMux,

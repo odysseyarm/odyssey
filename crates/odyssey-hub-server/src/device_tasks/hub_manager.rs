@@ -441,28 +441,21 @@ pub(super) async fn list_unserved_dongle(
 
 #[cfg(test)]
 mod tests {
-    use arc_swap::ArcSwap;
-    use tokio::sync::{Mutex, broadcast};
+    use tokio::sync::broadcast;
 
     use super::*;
+    use crate::device_tasks::context::SavedSettings;
 
     const WAIT: Duration = Duration::from_secs(5);
 
     #[tokio::test]
     async fn an_unserved_dongle_is_listed_without_a_live_channel_until_it_is_unplugged() {
         let (message_channel, mut messages) = mpsc::channel(8);
-        let context = DeviceTaskContext {
+        let context = DeviceTaskContext::new(
             message_channel,
-            screen_calibrations: Arc::new(ArcSwap::from_pointee(arrayvec::ArrayVec::default())),
-            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-            device_offsets: Arc::new(Mutex::new(HashMap::new())),
-            sight_offsets: Arc::default(),
-            zero_bases: Arc::default(),
-            replaced_zeros: Arc::default(),
-            event_sender: broadcast::channel(8).0,
-            bond_names: Arc::new(Mutex::new(HashMap::new())),
-            screens_dir: None,
-        };
+            broadcast::channel(8).0,
+            SavedSettings::default(),
+        );
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(list_unserved_dongle(
             context,

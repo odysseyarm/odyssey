@@ -17,9 +17,9 @@ pub use odyssey_sim::dataset::SceneTruth as Truth;
 use odyssey_usb::device::GeneralSettings;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc};
 
-use super::context::{DeviceTaskContext, ScreenCalibrationList};
+use super::context::{DeviceTaskContext, SavedSettings, ScreenCalibrationList};
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
 
@@ -572,18 +572,11 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         .collect();
     let (message_channel, _messages) = mpsc::channel(1);
     let (event_sender, mut events) = broadcast::channel(8);
-    let context = DeviceTaskContext {
-        message_channel,
+    let saved = SavedSettings {
         screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
-        screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-        device_offsets: Arc::new(Mutex::new(HashMap::new())),
-        sight_offsets: Arc::default(),
-        zero_bases: Arc::default(),
-        replaced_zeros: Arc::default(),
-        event_sender,
-        bond_names: Arc::new(Mutex::new(HashMap::new())),
-        screens_dir: None,
+        ..SavedSettings::default()
     };
+    let context = DeviceTaskContext::new(message_channel, event_sender, saved);
     let mut trackers = HashMap::new();
     let sources: HashMap<_, _> = trace.sources.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut outputs = Vec::with_capacity(trace.samples.len());
