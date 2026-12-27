@@ -509,7 +509,7 @@ fn select_boot_bank(
             None
         }
     };
-    let state = read_boot_state(flash);
+    let state = read_boot_state();
     let (offset, name) = match slot {
         Some(SLOT_A) => (Some(bank_a_start + SLOT_HEADER_LEN), "Bank A"),
         Some(SLOT_B) => (Some(bank_b_start + SLOT_HEADER_LEN), "Bank B"),
@@ -560,9 +560,7 @@ fn get_boot_state_manager() -> BootStateManager {
     BootStateManager::new(state_addr, journal_addr)
 }
 
-fn read_boot_state(
-    _flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
-) -> BootState {
+fn read_boot_state() -> BootState {
     get_boot_state_manager().read()
 }
 
@@ -1048,7 +1046,7 @@ async fn main(spawner: Spawner) -> ! {
         ram_dfu_request = false;
         dfu_flagged = false;
         // Clear SWAP_MAGIC, otherwise every boot lands in DFU.
-        let mut state = read_boot_state(&flash);
+        let mut state = read_boot_state();
         state.boot_counter = 0;
         let _ = write_boot_state(&flash, &state);
     }

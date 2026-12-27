@@ -110,15 +110,6 @@ impl<'d> DualBankFlashWriter<'d> {
         }
     }
 
-    /// Maps a DFU target to the flash bank to write. Identity: the DFU handler
-    /// already picks the inactive bank.
-    fn map_target(&self, target: DfuTarget) -> DfuTarget {
-        match target {
-            DfuTarget::NetCore => DfuTarget::NetCore,
-            _ => target,
-        }
-    }
-
     fn get_bank_range(&self, target: DfuTarget) -> (usize, usize) {
         unsafe extern "C" {
             static __bootloader_app_a_start: u32;
@@ -184,24 +175,14 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
         offset: usize,
         data: &[u8],
     ) -> Result<(), ()> {
-        let actual_target = self.map_target(target);
-        defmt::debug!(
-            "DFU write: interface={:?}, actual_target={:?}",
-            target,
-            actual_target
-        );
+        defmt::debug!("DFU write: target={:?}", target);
 
-        if !matches!(actual_target, DfuTarget::AppBankA | DfuTarget::AppBankB)
-            && !stage1_is_confirmed()
-        {
-            defmt::warn!(
-                "Refusing write to {:?}: stage1 is not confirmed",
-                actual_target
-            );
+        if !matches!(target, DfuTarget::AppBankA | DfuTarget::AppBankB) && !stage1_is_confirmed() {
+            defmt::warn!("Refusing write to {:?}: stage1 is not confirmed", target);
             return Err(());
         }
 
-        let (bank_start, bank_end) = self.get_bank_range(actual_target);
+        let (bank_start, bank_end) = self.get_bank_range(target);
 
         if bank_start == 0 {
             defmt::error!("Invalid target for dual-bank write: {:?}", target);
@@ -232,7 +213,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
         if target == DfuTarget::NetCore && offset == 0 {
             self.netcore_dfu_size = 0;
         }
-        let is_app = matches!(actual_target, DfuTarget::AppBankA | DfuTarget::AppBankB);
+        let is_app = matches!(target, DfuTarget::AppBankA | DfuTarget::AppBankB);
         if offset == 0 && !is_app {
             clear_netcore_dfu_info(self.flash)?;
             let pcd = get_pcd_region();
@@ -250,8 +231,8 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
 
         self.flash.lock(|flash_cell| {
             let mut flash = flash_cell.borrow_mut();
-            if matches!(actual_target, DfuTarget::AppBankA | DfuTarget::AppBankB) {
-                let requested_slot = if actual_target == DfuTarget::AppBankA {
+            if matches!(target, DfuTarget::AppBankA | DfuTarget::AppBankB) {
+                let requested_slot = if target == DfuTarget::AppBankA {
                     SLOT_A
                 } else {
                     SLOT_B
@@ -303,8 +284,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
         );
 
         // The bank written last is preferred on the next boot.
-        let actual_target = self.map_target(target);
-        let target_slot = match actual_target {
+        let target_slot = match target {
             DfuTarget::AppBankA => SLOT_A,
             DfuTarget::AppBankB => SLOT_B,
             DfuTarget::NetCore => {
@@ -371,7 +351,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
 
         self.flash.lock(|flash_cell| {
             let mut flash = flash_cell.borrow_mut();
-            let (bank_start, bank_end) = self.get_bank_range(actual_target);
+            let (bank_start, bank_end) = self.get_bank_range(target);
             // SAFETY: the reset vector lies inside the linker-defined application bank.
             let reset = unsafe { ((bank_start + 4) as *const u32).read_volatile() };
             if !better_boot::valid_vectors(
@@ -456,7 +436,7 @@ fn select_boot_bank(
             None
         }
     };
-    let state = read_boot_state(flash);
+    let state = read_boot_state();
     let (offset, name) = match slot {
         Some(SLOT_A) => (Some(bank_a_start), "Bank A"),
         Some(SLOT_B) => (Some(bank_b_start), "Bank B"),
@@ -522,9 +502,7 @@ fn get_boot_state_manager() -> BootStateManager {
     BootStateManager::new(state_addr, journal_addr)
 }
 
-fn read_boot_state(
-    _flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
-) -> BootState {
+fn read_boot_state() -> BootState {
     get_boot_state_manager().read()
 }
 
@@ -718,55 +696,6 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(watchdog_feeder(wdt_handle).expect("Failed to spawn watchdog feeder"));
 
     let flash = Mutex::new(RefCell::new(Nvmc::new(p.NVMC)));
-
-    // Debug aid: uncomment to always start the network core.
-    // {
-    //     defmt::info!("[DEBUG] Starting network core for debugging");
-    //     use embassy_nrf::pac::reset::vals::Forceoff;
-    //     use embassy_nrf::pac::spu::vals;
-
-    //     unsafe {
-    //         // Configure SPU to allow network core access
-    //         let spu = embassy_nrf::pac::SPU_S;
-
-    //         // Configure EXTDOMAIN[0] for network core access
-    //         spu.extdomain(0).perm().write(|w| {
-    //             w.set_securemapping(vals::ExtdomainPermSecuremapping::NON_SECURE);
-    //         });
-
-    //         // Erratum 161 workaround
-    //         (0x50005618 as *mut u32).write_volatile(1);
-
-    //         // Release network core reset
-    //         embassy_nrf::pac::RESET_S
-    //             .network()
-    //             .forceoff()
-    //             .write(|w| w.set_forceoff(Forceoff::RELEASE));
-
-    //         // Delay 5us (at 64MHz)
-    //         cortex_m::asm::delay(5 * 64);
-
-    //         // Hold
-    //         embassy_nrf::pac::RESET_S
-    //             .network()
-    //             .forceoff()
-    //             .write(|w| w.set_forceoff(Forceoff::HOLD));
-
-    //         // Delay 1us (at 64MHz)
-    //         cortex_m::asm::delay(1 * 64);
-
-    //         // Release again
-    //         embassy_nrf::pac::RESET_S
-    //             .network()
-    //             .forceoff()
-    //             .write(|w| w.set_forceoff(Forceoff::RELEASE));
-
-    //         // Clear erratum workaround
-    //         (0x50005618 as *mut u32).write_volatile(0);
-    //     }
-    //     defmt::info!("[DEBUG] Network core started for debugging");
-    // }
-    // embassy_time::Timer::after(embassy_time::Duration::from_millis(5000)).await;
 
     // Read any status the netcore bootloader left, then restore the RAM command from flash.
     let pcd = get_pcd_region();
@@ -1054,7 +983,7 @@ async fn main(spawner: Spawner) -> ! {
         ram_dfu_request = false;
         dfu_flagged = false;
         // Clear SWAP_MAGIC, otherwise every boot lands in DFU.
-        let mut state = read_boot_state(&flash);
+        let mut state = read_boot_state();
         state.boot_counter = 0;
         let _ = write_boot_state(&flash, &state);
     }
