@@ -457,53 +457,9 @@ async fn pmic_irq_task(
     utils::set_pin_sense(&port, pin, pac::gpio::vals::Sense::High);
     let mut irq = Input::new_async(irq_pin, Irqs, Pull::None);
 
-    loop {
-        irq.wait_for_high().await;
-        // nPM1300 events stay latched across an nRF reset and until written to clear. A
-        // VBUS_REMOVED left over from an earlier unplug holds the IRQ line high once VBUS is
-        // back, so clear it before reading the status instead of only when VBUS is absent.
-        pmic.lock()
-            .await
-            .clear_vbusin0_event_mask(npm1300_rs::mainreg::Vbusin0EventMask::VBUS_REMOVED)
-            .await
-            .unwrap();
-        if !pmic
-            .lock()
-            .await
-            .get_vbus_in_status()
-            .await
-            .unwrap()
-            .is_vbus_in_present
-        {
-            defmt::debug!("VBUS removed");
-            power::notify_vbus_removed();
-        }
-        pmic.lock()
-            .await
-            .clear_vbusin1_event_mask(
-                npm1300_rs::mainreg::Vbusin1EventMask::CC1_STATE_CHANGE
-                    | npm1300_rs::mainreg::Vbusin1EventMask::CC2_STATE_CHANGE,
-            )
-            .await
-            .unwrap();
-        let cc_status = pmic.lock().await.get_vbus_cc_status().await.unwrap();
-        use npm1300_rs::sysreg::VbusInCcCmp;
-        let high_power = matches!(
-            cc_status.vbusin_cc1_status,
-            VbusInCcCmp::MA1500HighPower | VbusInCcCmp::MA3000HighPower
-        ) || matches!(
-            cc_status.vbusin_cc2_status,
-            VbusInCcCmp::MA1500HighPower | VbusInCcCmp::MA3000HighPower
-        );
-        if high_power {
-            defmt::debug!("High-power CC detected -> raising limit");
-            pmic.lock()
-                .await
-                .set_vbus_in_current_limit(npm1300_rs::sysreg::VbusInCurrentLimit::MA500)
-                .await
-                .unwrap();
-        }
-    }
+    let event = async || irq.wait_for_high().await;
+    let Err(error) = atslite_common::vbus_limit::follow_vbus(pmic, event).await;
+    defmt::panic!("PMIC access failed: {:?}", defmt::Debug2Format(&error));
 }
 
 #[embassy_executor::task]

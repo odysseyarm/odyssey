@@ -570,50 +570,9 @@ async fn pmic_irq_task(
     utils::set_pin_sense(&port, pin, pac::gpio::vals::Sense::High);
     let mut irq = Input::new_async(irq_pin, Irqs, gpio::Pull::None);
 
-    loop {
-        irq.wait_for_high().await;
-        if !pmic
-            .lock()
-            .await
-            .get_vbus_in_status()
-            .await
-            .unwrap()
-            .is_vbus_in_present
-        {
-            pmic.lock()
-                .await
-                .clear_vbusin0_event_mask(npm1300_rs::mainreg::Vbusin0EventMask::VBUS_REMOVED)
-                .await
-                .unwrap();
-            defmt::debug!("VBUS removed");
-            power::notify_vbus_removed();
-        }
-        pmic.lock()
-            .await
-            .clear_vbusin1_event_mask(
-                npm1300_rs::mainreg::Vbusin1EventMask::CC1_STATE_CHANGE
-                    | npm1300_rs::mainreg::Vbusin1EventMask::CC2_STATE_CHANGE,
-            )
-            .await
-            .unwrap();
-        let cc_status = pmic.lock().await.get_vbus_cc_status().await.unwrap();
-        use npm1300_rs::sysreg::VbusInCcCmp;
-        let high_power = matches!(
-            cc_status.vbusin_cc1_status,
-            VbusInCcCmp::MA1500HighPower | VbusInCcCmp::MA3000HighPower
-        ) || matches!(
-            cc_status.vbusin_cc2_status,
-            VbusInCcCmp::MA1500HighPower | VbusInCcCmp::MA3000HighPower
-        );
-        if high_power {
-            defmt::debug!("High-power CC detected -> raising limit");
-            pmic.lock()
-                .await
-                .set_vbus_in_current_limit(npm1300_rs::sysreg::VbusInCurrentLimit::MA500)
-                .await
-                .unwrap();
-        }
-    }
+    let event = async || irq.wait_for_high().await;
+    let Err(error) = atslite_common::vbus_limit::follow_vbus(pmic, event).await;
+    defmt::panic!("PMIC access failed: {:?}", defmt::Debug2Format(&error));
 }
 
 #[embassy_executor::task]
