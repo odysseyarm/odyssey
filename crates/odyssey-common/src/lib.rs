@@ -1,8 +1,8 @@
 //! Calibration types shared by the hub, Desktop, the SDKs and the tracking code.
 //!
-//! Holds [`ScreenCalibration`], the [`Plane`] type, the OpenCV calibration structs in
-//! [`ocv_types`] and, with the `std` feature, the measured `ScreenSurface` and readers and
-//! writers for OpenCV camera and stereo calibration JSON.
+//! Holds [`ScreenCalibration`], the OpenCV calibration structs in [`ocv_types`] and, with the
+//! `std` feature, the measured `ScreenSurface` and readers and writers for OpenCV camera and
+//! stereo calibration JSON.
 
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 
@@ -11,7 +11,6 @@ mod calibration_json;
 #[cfg(feature = "std")]
 mod intrinsics_convert;
 pub mod ocv_types;
-mod plane;
 mod screen_calibration;
 #[cfg(feature = "std")]
 mod screen_surface;
@@ -24,7 +23,6 @@ pub use calibration_json::{
 };
 #[cfg(feature = "std")]
 pub use intrinsics_convert::ros_opencv_intrinsics_type_convert;
-pub use plane::Plane;
 #[cfg(feature = "std")]
 pub use screen_calibration::screen_file_name;
 pub use screen_calibration::{

@@ -163,7 +163,6 @@ pub struct Tilt {
 pub struct GravityEstimator {
     filter: Option<Madgwick>,
     last: Option<Duration>,
-    samples: usize,
 }
 
 impl GravityEstimator {
@@ -174,7 +173,6 @@ impl GravityEstimator {
     /// Consumes a reading, ignoring non-finite vectors and out-of-order
     /// timestamps. Neither may corrupt the last usable orientation or clock.
     pub fn push(&mut self, sample: &ImuSample) {
-        self.samples += 1;
         if !sample
             .accel
             .iter()
@@ -211,12 +209,6 @@ impl GravityEstimator {
         for s in samples {
             self.push(s);
         }
-    }
-
-    /// Samples consumed since creation, including ones skipped as non-finite, out of
-    /// order, or before a usable accelerometer reading started the filter.
-    pub fn sample_count(&self) -> usize {
-        self.samples
     }
 
     /// Whether an accelerometer reading long enough to give a gravity direction has

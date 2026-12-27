@@ -25,9 +25,9 @@ use odyssey_common::{ScreenCalibration, ScreenCalibrationError};
 use crate::camera::{CameraError, CameraGeometry, Extrinsics, Frames, Intrinsics, is_rotation};
 use crate::pattern::{Correspondence, DetectFailure, Pattern, detect};
 use crate::plane::{
-    HOMOGENEOUS_EPSILON, HomographyFit, Plane, PlaneFit, RansacParams, apply_homography,
-    distort_pixel, fit_homography, pinhole_ray, pixel_ray, project, project_pinhole,
-    ransac_homography, ransac_plane,
+    HOMOGENEOUS_EPSILON, Plane, PlaneFit, RansacParams, apply_homography, distort_pixel,
+    fit_homography, pinhole_ray, pixel_ray, project, project_pinhole, ransac_homography,
+    ransac_plane,
 };
 
 /// Color and depth frames merged per measurement.
@@ -189,7 +189,7 @@ impl SizeCheck {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SolveOptions {
     /// Declared screen size. When set, the screen is rectified in 2D to this
     /// size, so depth scale error does not affect the result.
@@ -197,19 +197,6 @@ pub struct SolveOptions {
     /// Seed for the plane and dot RANSAC searches. Fixed, so a measurement is
     /// reproducible.
     pub seed: u64,
-    /// Whether to locate dots by the perspective-corrected center instead of the raw
-    /// centroid. Only turn this off to measure what the correction buys.
-    pub perspective_correction: bool,
-}
-
-impl Default for SolveOptions {
-    fn default() -> Self {
-        Self {
-            known_size: None,
-            seed: 0,
-            perspective_correction: true,
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -249,7 +236,6 @@ pub enum SolveError {
 pub struct ScreenFit {
     /// Screen plane in the depth camera's frame, normal pointing away from the camera.
     pub plane_depth: Plane,
-    pub plane_color: Plane,
     pub camera_to_aligned: Matrix3<f64>,
     /// Takes gravity-aligned coordinates to the screen frame: origin at the
     /// screen's top-left corner, `x` right along the top edge, `y` down, `z`
@@ -266,14 +252,11 @@ pub struct ScreenFit {
     /// Screen corners in meters (top left, top right, bottom right, bottom
     /// left) in the screen frame.
     pub corners_m: [Point2<f64>; 4],
-    /// Width and height in meters before rectification.
-    pub measured_size_m: [f64; 2],
     /// Width and height in meters of the final screen model.
     pub size_m: [f64; 2],
     pub plane_rmse_m: f64,
     pub plane_max_error_m: f64,
     pub plane_inliers: usize,
-    pub depth_samples: usize,
     pub dots_used: usize,
     /// Where `size_m` comes from.
     pub size_source: SizeSource,
@@ -283,8 +266,6 @@ pub struct ScreenFit {
     /// Maps pattern unit coordinates to undistorted color pixels, as fitted to
     /// the averaged dot centers.
     pub unit_to_pixel: Matrix3<f64>,
-    /// Root-mean-square distance of the dots from the fitted homography, meters.
-    pub dot_rmse_m: f64,
     /// Screen corners (top left, top right, bottom right, bottom left) in the
     /// raw color image.
     pub quad_px: [Point2<f64>; 4],
@@ -359,11 +340,10 @@ pub fn solve_screen(
                 .map(|size| (k.source(), size))
         })
         .transpose()?;
-    let (dots, unit_to_pixel) =
-        merged_dots(geometry, pattern, frames, options.perspective_correction)?;
+    let (dots, unit_to_pixel) = merged_dots(geometry, pattern, frames)?;
 
     let color_from_depth = geometry.color_to_depth.inverse();
-    let (plane_fit, depth_samples) = fit_screen_plane(
+    let plane_fit = fit_screen_plane(
         geometry,
         frames,
         &unit_to_pixel,
@@ -421,7 +401,6 @@ pub fn solve_screen(
 
     Ok(ScreenFit {
         plane_depth,
-        plane_color,
         camera_to_aligned: plane_frames.alignment,
         screen_from_aligned,
         screen_from_color,
@@ -429,31 +408,27 @@ pub fn solve_screen(
         unit_to_screen,
         rectification,
         corners_m,
-        measured_size_m,
         size_m,
         plane_rmse_m: plane_fit.rmse,
         plane_max_error_m: plane_fit.max_error,
         plane_inliers: plane_fit.inliers.len(),
-        depth_samples,
         dots_used: dots_fit.inliers.len(),
         size_source,
         size_check,
         unit_to_pixel,
-        dot_rmse_m: dot_rmse(&dots_fit, &pattern_points, &plane_points),
         quad_px,
         camera_color: geometry.color,
     })
 }
 
-/// Fits the screen plane to the depth pixels that see the screen. Returns the
-/// fit and the number of depth samples it was drawn from.
+/// Fits the screen plane to the depth pixels that see the screen.
 fn fit_screen_plane(
     geometry: &CameraGeometry,
     frames: &[Frames],
     unit_to_pixel: &Matrix3<f64>,
     color_from_depth: &Extrinsics,
     seed: u64,
-) -> Result<(PlaneFit, usize), SolveError> {
+) -> Result<PlaneFit, SolveError> {
     let points = screen_depth_points(geometry, frames, unit_to_pixel, color_from_depth);
     if points.len() < MIN_PLANE_POINTS {
         return Err(SolveError::TooFewDepthPoints {
@@ -473,7 +448,7 @@ fn fit_screen_plane(
             found: fit.inliers.len(),
         });
     }
-    Ok((fit, points.len()))
+    Ok(fit)
 }
 
 /// The screen plane in the color frame and in the gravity-aligned frame, and
@@ -619,25 +594,6 @@ fn resolve_size(
     })
 }
 
-/// Root-mean-square distance of the homography's inlier dots from where the
-/// homography puts them, meters.
-fn dot_rmse(
-    fit: &HomographyFit,
-    pattern_points: &[Point2<f64>],
-    plane_points: &[Point2<f64>],
-) -> f64 {
-    let sum_sq: f64 = fit
-        .inliers
-        .iter()
-        .map(|&i| {
-            (apply_homography(&fit.h, pattern_points[i]).unwrap_or(plane_points[i])
-                - plane_points[i])
-                .norm_squared()
-        })
-        .sum();
-    (sum_sq / fit.inliers.len() as f64).sqrt()
-}
-
 /// Corners of the pattern's unit square, in the order of the corner arrays:
 /// top left, top right, bottom right, bottom left.
 const UNIT_SQUARE_CORNERS: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
@@ -718,7 +674,6 @@ fn merged_dots(
     geometry: &CameraGeometry,
     pattern: &Pattern,
     frames: &[Frames],
-    perspective_correction: bool,
 ) -> Result<(Vec<Correspondence>, Matrix3<f64>), SolveError> {
     let (sums, successes) = detect_burst(geometry, pattern, frames)?;
 
@@ -730,18 +685,12 @@ fn merged_dots(
             continue;
         }
         let dot = &pattern.dots()[index];
-        let corrected = Point2::from(sum.corrected / sum.frames as f64);
-        let centroid = Point2::from(sum.centroid / sum.frames as f64);
-        let pixel = if perspective_correction {
-            corrected
-        } else {
-            centroid
-        };
+        let pixel = Point2::from(sum.corrected / sum.frames as f64);
         dots.push(Correspondence {
             index,
             pattern: Point2::new(dot.u, dot.v),
             pixel,
-            centroid,
+            centroid: Point2::from(sum.centroid / sum.frames as f64),
             raw: distort_pixel(&geometry.color, pixel),
         });
     }
