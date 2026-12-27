@@ -176,3 +176,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Accessories that this computer's Bluetooth no longer hears leave the list after a minute. On Windows, accessories are also found after Bluetooth was off for less than a second.
 - On Linux, Odyssey leaves Bluetooth off when you turn it off.
 - If the file with your saved accessories can't be read, Odyssey no longer replaces it. A damaged `ui_state.json` is now in the dialog that offers to delete damaged settings files.
+- When you press **Pair** again and the tracker or dongle doesn't answer, Odyssey still tells you how the pairing that was already running ends. Before, it never said.

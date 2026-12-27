@@ -648,6 +648,28 @@ async fn pairing_can_start_again_while_someone_waits_for_the_last_attempt() {
     assert!(matches!(first.await.unwrap(), Err(Error::PairingReplaced)));
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_attempt_goes_on_when_the_caller_gives_up_on_a_restart() {
+    let (device, mut peer) = link();
+    start_pairing(&device, &mut peer).await;
+    let first = tokio::spawn({
+        let device = device.clone();
+        async move { device.wait_pairing_event().await }
+    });
+    tokio::task::yield_now().await;
+    let given_up =
+        tokio::time::timeout(Duration::from_millis(10), device.start_pairing(1000)).await;
+    given_up.unwrap_err();
+    peer.send(&UnitMsg::PairingResult(PairingResult {
+        result: Err(PairingError::BondsFull),
+    }))
+    .await;
+    assert!(matches!(
+        first.await.unwrap(),
+        Err(Error::Pairing(PairingError::BondsFull))
+    ));
+}
+
 /// Opens a radio link to a unit that has not answered `Hello` yet.
 fn open_over_radio() -> (tokio::task::JoinHandle<Result<Session>>, Peer) {
     let (outgoing, requests) = mpsc::channel(8);

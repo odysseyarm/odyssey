@@ -120,21 +120,19 @@ impl VmDevice {
             .await
     }
 
-    /// Starts pairing mode. A running attempt ends for its waiters, and the unit starts its
-    /// timeout over.
+    /// Starts pairing mode. Once the unit agrees, it starts its timeout over, and a running
+    /// attempt ends for its waiters.
     ///
     /// The outcome follows; read it with [`Self::wait_pairing_event`].
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        self.core.pairing.begin(timeout_ms);
-        self.core
-            .request_ok_within(
-                Request::StartPairing(PairingStart { timeout_ms }),
-                REPLY_TIMEOUT,
-            )
-            .await
+        let request = self.core.request_ok_within(
+            Request::StartPairing(PairingStart { timeout_ms }),
+            REPLY_TIMEOUT,
+        );
+        self.core.pairing.start(timeout_ms, request).await
     }
 
     /// Waits for the outcome of the pairing started with [`Self::start_pairing`].

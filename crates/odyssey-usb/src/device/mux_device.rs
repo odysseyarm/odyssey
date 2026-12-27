@@ -483,20 +483,19 @@ impl MuxDevice {
         self.core.accessories.subscribe()
     }
 
-    /// Starts pairing mode on the dongle for `timeout_ms` milliseconds. A running attempt ends
-    /// for its waiters, and the dongle starts over.
+    /// Starts pairing mode on the dongle for `timeout_ms` milliseconds. Once the dongle agrees, it
+    /// starts over, and a running attempt ends for its waiters.
     ///
     /// The outcome follows; read it with [`Self::wait_pairing_event`].
     ///
     /// # Errors
     /// Returns transport or request errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        self.core.pairing.begin(timeout_ms);
-        self.request_ok(
+        let request = self.request_ok(
             DongleRequest::StartPairing(PairingStart { timeout_ms }),
             REPLY_TIMEOUT,
-        )
-        .await
+        );
+        self.core.pairing.start(timeout_ms, request).await
     }
 
     /// Cancels dongle pairing mode, which ends the running attempt.
@@ -1065,6 +1064,43 @@ mod tests {
         report_pairing(&dongle, Ok(bonded_unit())).await;
         assert!(
             matches!(second.await.unwrap(), Ok(PairingEvent::Result(found)) if found == bonded_unit())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_goes_on_when_the_dongle_refuses_to_start_again() {
+        let (device, mut dongle) = dongle().await;
+        start_pairing(&device, &mut dongle).await;
+        let first = wait_for_pairing(&device);
+        let restarting = tokio::spawn({
+            let device = device.clone();
+            async move { device.start_pairing(500).await }
+        });
+        let (id, _) = dongle.request().await;
+        dongle
+            .answer(id, Err(odyssey_protocol::v1::Error::Failed))
+            .await;
+        assert!(restarting.await.unwrap().is_err());
+        report_pairing(&dongle, Ok(bonded_unit())).await;
+        assert!(
+            matches!(first.await.unwrap(), Ok(PairingEvent::Result(found)) if found == bonded_unit())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_report_reaches_the_first_waiter_when_the_answer_to_a_restart_is_lost() {
+        let (device, mut dongle) = dongle().await;
+        start_pairing(&device, &mut dongle).await;
+        let first = wait_for_pairing(&device);
+        let restarting = tokio::spawn({
+            let device = device.clone();
+            async move { device.start_pairing(500).await }
+        });
+        dongle.request().await;
+        report_pairing(&dongle, Ok(bonded_unit())).await;
+        assert!(matches!(restarting.await.unwrap(), Err(Error::Timeout(_))));
+        assert!(
+            matches!(first.await.unwrap(), Ok(PairingEvent::Result(found)) if found == bonded_unit())
         );
     }
 
