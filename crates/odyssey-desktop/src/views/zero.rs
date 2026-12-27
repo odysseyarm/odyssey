@@ -7,6 +7,7 @@ mod device_controls;
 mod device_state;
 mod device_sync;
 mod history;
+mod readiness;
 mod shot_delay_control;
 mod tracker_choice;
 mod zeroing;
@@ -324,9 +325,11 @@ impl Render for ZeroView {
             .selected_device
             .and_then(|uuid| self.controls.get(&uuid))
             .cloned();
-        let (ready, busy, changed) = selected.as_ref().map_or((false, false, false), |controls| {
+        let readiness = self.readiness(cx);
+        let ready = readiness.is_ready();
+        let (busy, changed) = selected.as_ref().map_or((false, false), |controls| {
             let controls = controls.read(cx);
-            (controls.ready, controls.busy(), controls.state.unsaved)
+            (controls.busy(), controls.state.unsaved)
         });
         let mut sidebar = div().id("zero-sidebar").size_full().p_4().flex().flex_col().gap_3()
             .occlude()
@@ -363,7 +366,6 @@ impl Render for ZeroView {
                 );
             }
         }
-        let message = self.readiness_message(cx);
         sidebar = sidebar.child(alert(
             if ready {
                 AlertKind::Success
@@ -371,11 +373,11 @@ impl Render for ZeroView {
                 AlertKind::Info
             },
             p,
-            div().child(message),
+            div().child(readiness.message(self.zero_on_each_shot)),
         ));
         if let Some(controls) = selected
             .as_ref()
-            .filter(|_| Self::zero_may_be_the_cause(message))
+            .filter(|_| readiness.zero_may_be_the_cause())
         {
             let controls = controls.clone();
             sidebar = sidebar

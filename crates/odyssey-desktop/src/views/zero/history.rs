@@ -152,10 +152,10 @@ pub(super) fn closest_sample(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn event_at(timestamp: u32) -> TrackingEvent {
+    pub(in crate::views::zero) fn event_at(timestamp: u32) -> TrackingEvent {
         let pose = odyssey_hub_common::events::Pose {
             rotation: nalgebra::Matrix3::identity(),
             translation: nalgebra::Matrix3x1::zeros(),
