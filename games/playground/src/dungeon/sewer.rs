@@ -230,3 +230,35 @@ pub(super) fn flow(
         water.uv_transform = Affine2::from_translation(Vec2::Y * along);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::sounds::tests::json;
+    use super::*;
+
+    #[test]
+    fn rats_come_out_of_the_holes_in_the_models() {
+        let model = json("sewer");
+        let nodes = model["nodes"].as_array().unwrap();
+        for piece in [Piece::Pipes, Piece::Passage] {
+            let hole = format!("{}.spawn_", piece.name());
+            let holes = nodes.iter().filter_map(|node| {
+                node["name"].as_str()?.starts_with(&hole).then_some(())?;
+                let at: [f32; 3] = serde_json::from_value(node["translation"].clone()).ok()?;
+                Some(Vec3::from(at))
+            });
+            let holes: Vec<_> = holes.collect();
+            let beds = beds([piece, Piece::Straight]).into_iter();
+            let dens = beds.filter_map(|(path, _)| match path {
+                Path::Ledge { den, .. } => Some(den? + Vec3::Z * STARTS[0]),
+                _ => None,
+            });
+            let dens: Vec<_> = dens.collect();
+            assert_eq!(dens.len(), holes.len(), "{piece:?}");
+            for den in dens {
+                let near = holes.iter().any(|hole| hole.distance(den) < 0.001);
+                assert!(near, "{piece:?}: {den} is not in {holes:?}");
+            }
+        }
+    }
+}

@@ -116,3 +116,26 @@ fn scatter(
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::rooms::tests::{app, build};
+    use super::*;
+
+    #[test]
+    fn what_breaks_falls_into_parts() {
+        for site in [Site::Dungeon, Site::Sewer] {
+            for name in ["barrel", "crate", "pot"] {
+                let (mut app, kits) = app(site);
+                let parts = frail(name).unwrap().parts;
+                build(&mut app, &kits, |pieces, place| {
+                    let mut broken = pieces.put(place, parts, Vec3::ZERO, 0.0);
+                    broken.observe(scatter);
+                });
+                let world = app.world_mut();
+                let loose = world.query::<&Loose>().iter(world).count();
+                assert!(loose > 3, "{loose} parts of a {name} in {site:?}");
+            }
+        }
+    }
+}

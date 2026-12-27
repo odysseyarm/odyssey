@@ -1031,7 +1031,28 @@ fn show(
 mod tests {
     use bevy::ecs::system::RunSystemOnce as _;
 
+    use super::sounds::tests::json;
     use super::*;
+
+    #[test]
+    fn the_jailer_has_every_part_that_the_code_names() {
+        let model = json("jailer");
+        let nodes = model["nodes"].as_array().unwrap();
+        for name in ["lock_0", "lock_1", "lock_2", "cage", "glow", "lantern"] {
+            assert!(nodes.iter().any(|node| node["name"] == name), "{name}");
+        }
+        let mut missing = vec![Part::Cage, Part::Head, Part::Key, Part::Lantern, Part::Body];
+        missing.extend([0, 1, 2].map(Part::Lock));
+        for extras in nodes.iter().filter_map(|node| node.get("extras")) {
+            let hurtbox = Hurtbox::read(&extras.to_string()).unwrap();
+            let (name, part) = (hurtbox.part.as_str(), Part::named(&hurtbox.part));
+            // Every name that `Part` doesn't know is the body.
+            let body = matches!(name, "body" | "arm" | "leg");
+            assert_eq!(part == Part::Body, body, "{name}");
+            missing.retain(|other| *other != part);
+        }
+        assert_eq!(missing, []);
+    }
 
     #[test]
     fn a_sound_that_repeats_changes_its_speed_a_little() {

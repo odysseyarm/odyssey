@@ -602,3 +602,147 @@ pub(super) fn place_tags(
         });
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use bevy::ecs::world::CommandQueue;
+    use bevy::platform::collections::HashMap;
+    use bevy::world_serialization::{WorldAsset, WorldSerializationPlugin};
+    use serde_json::Value;
+
+    use super::super::FURNITURE;
+    use super::super::run::{Prize, ROOMS, Room};
+    use super::super::sounds::tests::json;
+    use super::*;
+    use crate::dice::Dice;
+
+    /// The scenes of a kit, with the names and places of their parts but without their meshes.
+    fn kit(app: &mut App, site: Site) -> Gltf {
+        let model = json(site.name());
+        let list = |key: &str| model[key].as_array().expect("a list").clone();
+        let name = |thing: &Value| thing["name"].as_str().expect("a name").to_owned();
+        let mut scenes = app.world_mut().resource_mut::<Assets<WorldAsset>>();
+        let named_scenes = list("scenes")
+            .into_iter()
+            .map(|scene| name(&scene))
+            .map(|scene| {
+                let mut parts = World::new();
+                let own = format!("{scene}.");
+                for part in list("nodes").iter().map(name) {
+                    if part.starts_with(&own) {
+                        parts.spawn((Name::new(part), Transform::default()));
+                    }
+                }
+                (scene.into(), scenes.add(WorldAsset::new(parts)))
+            });
+        Gltf {
+            named_scenes: named_scenes.collect(),
+            scenes: Vec::new(),
+            meshes: Vec::new(),
+            named_meshes: HashMap::default(),
+            materials: Vec::new(),
+            named_materials: HashMap::default(),
+            nodes: Vec::new(),
+            named_nodes: HashMap::default(),
+            skins: Vec::new(),
+            named_skins: HashMap::default(),
+            default_scene: None,
+            animations: Vec::new(),
+            named_animations: HashMap::default(),
+            source: None,
+        }
+    }
+
+    /// An app with the kits of a site, in the order of `Models::kits`.
+    pub(in super::super) fn app(site: Site) -> (App, [Gltf; 2]) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+        ));
+        app.register_type::<Name>().register_type::<Transform>();
+        let sites = match site {
+            Site::Dungeon => [Site::Dungeon, Site::Sewer],
+            Site::Sewer => [Site::Sewer, Site::Dungeon],
+        };
+        let kits = sites.map(|site| kit(&mut app, site));
+        (app, kits)
+    }
+
+    /// Fills a new room, and lets the models arrive.
+    pub(in super::super) fn build(
+        app: &mut App,
+        [first, other]: &[Gltf; 2],
+        fill: impl FnOnce(&mut Pieces, Entity),
+    ) -> Entity {
+        let place = app.world_mut().spawn(Transform::default()).id();
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, app.world());
+        let mut pieces = Pieces {
+            commands: &mut commands,
+            kits: [first, other],
+        };
+        fill(&mut pieces, place);
+        queue.apply(app.world_mut());
+        app.update();
+        place
+    }
+
+    #[test]
+    fn every_room_finds_its_pieces_and_what_moves_in_them() {
+        for site in [Site::Dungeon, Site::Sewer] {
+            let (mut app, kits) = app(site);
+            let all = |number| Theme::all(site).iter().map(move |theme| (number, *theme));
+            let mut rooms: Vec<_> = (0..ROOMS).flat_map(all).collect();
+            if site == Site::Sewer {
+                rooms.push((ROOMS, Theme::Lair));
+            }
+            for (seed, (number, theme)) in rooms.repeat(8).into_iter().enumerate() {
+                let mut run = Run::new(site, 0, 1);
+                run.room = Room::new(site, number, theme, 1, &mut Dice::new(seed as u32));
+                run.room.prizes = Prize::ALL.to_vec();
+                let place = build(&mut app, &kits, |pieces, place| {
+                    match site {
+                        Site::Dungeon => fill(pieces, place, &run),
+                        Site::Sewer => sewer::fill(pieces, place, &run),
+                    }
+                    offer(pieces, place, &run);
+                });
+
+                let world = app.world_mut();
+                // The wall behind the giant worm has a grate too, which no door belongs to.
+                for (index, door) in run.room.doors.iter().enumerate() {
+                    let mut leaves = world.query::<&Leaf>();
+                    let leaves = leaves.iter(world).filter(|leaf| leaf.door == index);
+                    let double = site == Site::Dungeon && door.is_some();
+                    let count = if double { 2 } else { 1 };
+                    assert_eq!(leaves.count(), count, "{theme:?} {number}");
+                }
+                let (mut coals, mut flames) = (0, 0);
+                for fire in world.query::<&Fire>().iter(world) {
+                    match fire {
+                        Fire::Coals => coals += 1,
+                        Fire::Flame => flames += 1,
+                    }
+                }
+                let lamps = match site {
+                    Site::Dungeon => (2, 2),
+                    Site::Sewer => (0, 4),
+                };
+                assert_eq!((coals, flames), lamps, "{theme:?} {number}");
+                world.despawn(place);
+            }
+        }
+    }
+
+    #[test]
+    fn the_room_of_the_jailer_finds_its_pieces() {
+        let (mut app, kits) = app(Site::Dungeon);
+        build(&mut app, &kits, |pieces, place| {
+            for (name, at, quarters) in FURNITURE {
+                pieces.put(place, name, at, quarters);
+            }
+        });
+    }
+}

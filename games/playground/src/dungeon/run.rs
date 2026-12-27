@@ -556,7 +556,7 @@ pub(crate) enum Theme {
 
 impl Theme {
     /// The rooms before the last one.
-    const fn all(site: Site) -> &'static [Self] {
+    pub(super) const fn all(site: Site) -> &'static [Self] {
         match site {
             Site::Dungeon => &[Self::Nest, Self::Cellar, Self::Crypt, Self::Treasury],
             Site::Sewer => &[Self::Warren, Self::Swarm, Self::Pool],
@@ -606,7 +606,7 @@ const POTION: u32 = 3;
 const COIN: u32 = 300;
 
 impl Prize {
-    const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Heart,
         Self::Potion,
         Self::Key,
@@ -761,7 +761,13 @@ impl Room {
         }
     }
 
-    fn new(site: Site, number: usize, theme: Theme, players: usize, dice: &mut Dice) -> Self {
+    pub(super) fn new(
+        site: Site,
+        number: usize,
+        theme: Theme,
+        players: usize,
+        dice: &mut Dice,
+    ) -> Self {
         let mut room = Self::bare(number, theme);
         let left = match site {
             Site::Dungeon => room.fill(players, dice),
