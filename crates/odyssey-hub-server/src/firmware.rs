@@ -9,7 +9,6 @@ use std::num::NonZeroU8;
 use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
-use dfu_nusb::DfuNusb;
 pub use firmware_image::Component as DfuComponent;
 use firmware_image::{DFU_HEADER_LEN, dfu_header};
 use futures::io::{AsyncReadExt as _, Cursor};
@@ -64,13 +63,7 @@ fn legacy_bootloader_semver(bcd_device: u16) -> Option<semver::Version> {
 
 /// Whether `manifest` is a newer version than `device`.
 pub fn version_newer(device: [u32; 3], manifest: [u32; 3]) -> bool {
-    if manifest[0] != device[0] {
-        return manifest[0] > device[0];
-    }
-    if manifest[1] != device[1] {
-        return manifest[1] > device[1];
-    }
-    manifest[2] > device[2]
+    manifest > device
 }
 
 /// The manifest device type of a VID/PID, if it is a known device.
@@ -95,9 +88,10 @@ pub fn device_info_from_pid(pid: u16) -> Option<(u16, u16, &'static str)> {
 /// newer manifests alike, so a host never acts on entries it would misread.
 pub const SUPPORTED_MANIFEST_VERSION: u32 = 2;
 
-/// Network and offline-pack failures keep their concrete source errors.
-/// Callers tell an incompatible manifest from an incomplete pack by variant,
-/// without inspecting the user-facing message.
+/// Why firmware that ships with the app can't be read.
+///
+/// Every failure keeps its concrete source error. Callers tell an incompatible manifest from
+/// an incomplete pack by variant, without inspecting the user-facing message.
 #[derive(Debug, Error)]
 pub enum FirmwareSourceError {
     #[error(
@@ -369,41 +363,6 @@ pub fn read_marker_ota(version: &str, file: &FileEntry) -> Result<Vec<u8>, Firmw
     Ok(app)
 }
 
-/// The VID/PID of the connected known device whose USB serial is `uuid` (its BLE MAC).
-/// Serials encode the MAC as hex (e.g. "AABBCCDDEEFF"). Case, colons and dashes
-/// are ignored.
-pub fn find_device_vid_pid_by_uuid(uuid: &[u8; 6]) -> Option<(u16, u16)> {
-    let uuid_hex = format!(
-        "{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
-        uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5]
-    );
-    let devices = nusb::list_devices().wait().ok()?;
-    for dev in devices {
-        for &(vid, pid, _device_type) in DEVICE_MAP {
-            if dev.vendor_id() == vid
-                && dev.product_id() == pid
-                && let Some(serial) = dev.serial_number()
-            {
-                let serial_clean: String = serial.chars().filter(char::is_ascii_hexdigit).collect();
-                if serial_clean.eq_ignore_ascii_case(&uuid_hex) {
-                    return Some((vid, pid));
-                }
-            }
-        }
-    }
-    None
-}
-
-/// The first known device type with a device connected, and its VID/PID.
-pub fn find_any_known_device() -> Option<(u16, u16, &'static str)> {
-    for &(vid, pid, device_type) in DEVICE_MAP {
-        if find_device(vid, pid).is_ok() {
-            return Some((vid, pid, device_type));
-        }
-    }
-    None
-}
-
 /// Whether the device with `uuid` is connected and running its application. `false` when
 /// it is absent, cannot be opened, or exposes the DFU-mode interface.
 pub fn is_device_in_app_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
@@ -492,19 +451,6 @@ impl DfuError {
 pub const DFU_CLASS: u8 = 0xFE;
 pub const DFU_SUBCLASS: u8 = 0x01;
 pub const DFU_PROTOCOL_DFU_MODE: u8 = 0x02;
-
-/// The first USB device with this VID/PID.
-///
-/// # Errors
-/// Returns [`DfuError::Usb`] if USB enumeration fails, or
-/// [`DfuError::DeviceNotFound`] if no device has the requested VID/PID.
-pub fn find_device(vid: u16, pid: u16) -> Result<nusb::DeviceInfo, DfuError> {
-    nusb::list_devices()
-        .wait()
-        .map_err(DfuError::Usb)?
-        .find(|dev| dev.vendor_id() == vid && dev.product_id() == pid)
-        .ok_or(DfuError::DeviceNotFound)
-}
 
 /// Finds a USB device by VID/PID and UUID, matched against the USB serial number.
 ///
@@ -652,16 +598,6 @@ pub fn determine_target_slot_for_device(
     let device = info.open().wait()?;
     let interface_num = find_dfu_interface(&device)?;
     determine_target_slot(&device, interface_num)
-}
-
-/// Parses `SemVer` with `u32` core components, keeping the Nightly identity in its string field.
-pub fn parse_version(version: &str) -> Option<[u32; 3]> {
-    let version = semver::Version::parse(version).ok()?;
-    Some([
-        u32::try_from(version.major).ok()?,
-        u32::try_from(version.minor).ok()?,
-        u32::try_from(version.patch).ok()?,
-    ])
 }
 
 /// Finds a device that is currently running its bootloader.
@@ -1029,25 +965,6 @@ pub fn plan_recovery_steps(
     ])
 }
 
-/// Opens the DFU interface of the device with `uuid`, in its bootloader, at alt `alt`.
-///
-/// # Errors
-/// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
-/// if the DFU interface at `alt` cannot be opened.
-pub async fn open_dfu_device(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-    interface_num: u8,
-    alt: u8,
-) -> Result<DfuNusb, DfuError> {
-    let info = find_bootloader_by_uuid(uuid, vid, pid)?;
-    let device = info.open().wait()?;
-    let interface = device.claim_interface(interface_num).wait()?;
-    let dfu = dfu_download::open_dfu(device, interface, alt).await?;
-    Ok(dfu)
-}
-
 /// Sends DFU detach to a device running its application. It resets and
 /// re-enumerates in its bootloader.
 ///
@@ -1392,49 +1309,6 @@ pub async fn wait_for_dfu_device(
     }
 }
 
-/// Updates a device that runs its application.
-///
-/// Detaches it into DFU mode, waits up to 10 seconds for bootloader enumeration, flashes
-/// the exposed slot, then lets it reset into the new firmware.
-/// `actual_bootloader` (`None` means raw) is checked against `metadata` before detach.
-///
-/// # Errors
-/// Returns [`DfuError`] if detach, DFU enumeration, slot selection, or flashing
-/// fails.
-pub async fn update_firmware(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-    firmware: &[u8],
-    metadata: &DfuMetadata,
-    actual_bootloader: Option<&semver::Version>,
-) -> Result<(), DfuError> {
-    transfer_uses_header(metadata, actual_bootloader)?;
-
-    tracing::info!("Starting firmware update for {:04x}:{:04x}", vid, pid);
-    tracing::info!("Sending DFU detach...");
-    send_dfu_detach(uuid, vid, pid).await?;
-
-    tracing::info!("Waiting for device to enter DFU mode...");
-    wait_for_dfu_device(uuid, vid, pid, Duration::from_secs(10)).await?;
-
-    // The bootloader only identifies itself while it is the thing enumerating,
-    // so this is the one point in the update where its release is readable.
-    match read_bootloader_release_for_device(uuid, vid, pid).await {
-        Ok(release) => tracing::info!("Bootloader reports {:?}", release),
-        Err(e) => tracing::warn!("Could not read the bootloader release: {e}"),
-    }
-
-    let (slot_name, _slot_file, alt) = determine_target_slot_for_device(uuid, vid, pid)?;
-    tracing::info!("Target slot: {} (alt {})", slot_name, alt);
-
-    tracing::info!("Flashing firmware...");
-    flash_firmware(uuid, vid, pid, slot_name, alt, firmware, metadata).await?;
-
-    tracing::info!("Firmware update complete!");
-    Ok(())
-}
-
 #[cfg(test)]
 mod hardware_tests;
 
@@ -1508,27 +1382,6 @@ mod tests {
         assert!(version_newer([0, 1, 0], [1, 0, 0]));
         assert!(!version_newer([0, 1, 1], [0, 1, 0]));
         assert!(!version_newer([0, 1, 0], [0, 1, 0]));
-    }
-
-    #[test]
-    fn parses_only_well_formed_versions() {
-        assert_eq!(parse_version("0.2.0"), Some([0, 2, 0]));
-        assert_eq!(parse_version("1.20.300"), Some([1, 20, 300]));
-        assert_eq!(
-            parse_version("1.2.3-nightly.20261111.t201500.gabcdef012345"),
-            Some([1, 2, 3])
-        );
-        assert_eq!(
-            parse_version("4294967295.4294967295.4294967295"),
-            Some([u32::MAX; 3])
-        );
-        assert_eq!(parse_version("4294967296.0.0"), None);
-        assert_eq!(parse_version("0.4294967296.0"), None);
-        assert_eq!(parse_version("0.0.4294967296"), None);
-        assert_eq!(parse_version("0.2"), None);
-        assert_eq!(parse_version("0.2.0.1"), None);
-        assert_eq!(parse_version(""), None);
-        assert_eq!(parse_version("0.2.x"), None);
     }
 
     #[test]

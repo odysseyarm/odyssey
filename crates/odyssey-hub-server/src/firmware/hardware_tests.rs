@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use dfu_core::asynchronous::DfuAsyncIo as _;
+use dfu_nusb::DfuNusb;
 use eros::Context as _;
 use expect_test::expect;
 use odyssey_protocol::v1::BondRecord;
