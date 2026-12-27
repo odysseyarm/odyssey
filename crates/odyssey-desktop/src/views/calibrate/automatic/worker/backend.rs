@@ -3,6 +3,7 @@
 use odyssey_autocalib::camera::{CameraBackend as _, CameraError, CameraInfo, CaptureSettings};
 use odyssey_autocalib::orbbec::{self, OrbbecBackend, RuntimeStatus};
 use odyssey_autocalib::session::{Session, SessionOptions};
+use odyssey_autocalib::solve::METERS_PER_INCH;
 use odyssey_autocalib::synthetic::{SyntheticBackend, SyntheticScene};
 
 use crate::sdk_install;
@@ -91,7 +92,7 @@ pub(crate) fn demo_scene(
     } else {
         16.0 / 9.0
     };
-    let diagonal_m = diagonal_in * 0.0254;
+    let diagonal_m = diagonal_in * METERS_PER_INCH;
     let height = diagonal_m / (aspect * aspect + 1.0).sqrt();
     let mut scene = SyntheticScene {
         screen_size_m: [aspect * height, height],

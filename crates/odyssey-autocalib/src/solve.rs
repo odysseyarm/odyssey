@@ -77,7 +77,7 @@ const MIN_PLANE_INCIDENCE_COS: f64 = 0.1;
 const MIN_HORIZONTAL_ACROSS_NORM: f64 = 1e-3;
 
 /// Meters per inch, for screen diagonals.
-pub(crate) const METERS_PER_INCH: f64 = 0.0254;
+pub const METERS_PER_INCH: f64 = 0.0254;
 
 /// A screen size the user or the display itself declares, used as the scale
 /// anchor instead of the depth camera's measurement.

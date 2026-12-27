@@ -1,11 +1,10 @@
 //! The shot delay setting of the zero window, read from and written to the tracker through the
 //! hub.
 
-use std::time::Duration;
-
 use gpui::component::input::Input;
 use gpui::{Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
+use super::ANSWER_TIMEOUT;
 use super::device_controls::DeviceControls;
 use super::device_state::MAX_SHOT_DELAY_MS;
 use crate::components::ui::{ButtonKind, button};
@@ -68,7 +67,7 @@ impl DeviceControls {
         let done = runtime::spawn(async move {
             tokio::select! {
                 () = disconnected.cancelled() => Err("The tracker disconnected. Reconnect it to continue.".to_owned()),
-                result = tokio::time::timeout(Duration::from_secs(10), command) => result.unwrap_or_else(|_| Err("The tracker didn't answer within 10 seconds. Make sure it's turned on and nearby, then select Reload shot delay.".to_owned())),
+                result = tokio::time::timeout(ANSWER_TIMEOUT, command) => result.unwrap_or_else(|_| Err(format!("The tracker didn't answer within {} seconds. Make sure it's turned on and nearby, then select Reload shot delay.", ANSWER_TIMEOUT.as_secs()))),
             }
         });
         let controls = cx.entity();

@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
     ParentElement as _, Render, Rgba, SharedString, Styled as _, Subscription, Window, div, px,
 };
+use odyssey_autocalib::solve::METERS_PER_INCH;
 
 use super::pattern_window::{PatternEvent, PatternLoss, PatternMode, PatternSlot};
 use super::reference::{
@@ -424,7 +425,7 @@ pub(super) fn width_words(size_m: [f64; 2]) -> String {
     format!(
         "{:.1} cm ({:.1} in) wide",
         size_m[0] * 100.0,
-        size_m[0] / 0.0254
+        size_m[0] / METERS_PER_INCH
     )
 }
 

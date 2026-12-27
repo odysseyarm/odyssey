@@ -45,6 +45,8 @@ const TARGET_IMAGE_SIZE: (f32, f32) = (2021.0, 2481.0);
 const TARGET_MAX_WIDTH: f32 = 11.0 * 96.0;
 const TARGET_MAX_WIDTH_FRACTION: f32 = 0.4;
 const TRACKING_MAX_AGE: Duration = Duration::from_millis(500);
+/// How long the tracker may take to answer a command.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 type Controls = HashMap<[u8; 6], Entity<DeviceControls>>;
 

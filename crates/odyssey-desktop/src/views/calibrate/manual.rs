@@ -19,6 +19,7 @@ use gpui::{
 use nalgebra::Point2;
 use odyssey_autocalib::manual::{self, Fit, Quality};
 use odyssey_autocalib::session::KnownSize;
+use odyssey_autocalib::solve::METERS_PER_INCH;
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_common::device::Device;
@@ -56,6 +57,7 @@ use crate::views::calibrate::automatic::screens::{
     SCREEN_COUNT, default_power, high_power_screens, read_saved_screens, replaces_note,
     screen_label,
 };
+use crate::views::calibrate::automatic::settings::MANUAL_DIAGONAL_RANGE_IN;
 use crate::views::calibrate::screen_number_picker::screen_number_picker;
 use crate::views::device_label_in;
 use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
@@ -63,7 +65,7 @@ use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
 /// The aims that the screen is fitted to. The others check it.
 const FITTED_AIMS: usize = manual::TARGETS.len() - manual::CHECKS;
 /// Screen diagonal assumed when the size is left empty, a typical TV.
-const NOMINAL_DIAGONAL_MM: f64 = 1651.0;
+const NOMINAL_DIAGONAL_IN: f64 = 65.0;
 /// Smallest measured sight offset the scale can be recovered from.
 const MIN_SCALE_OFFSET_M: f64 = 0.03;
 struct Session {
@@ -187,12 +189,12 @@ impl ManualView {
         let picker = cx.new(|cx| {
             ScreenPicker::new(monitors.clone(), |p| card_title(p, "1. Which display?"), cx)
         });
-        let size = cx.new(|cx| InputState::new(window, cx).placeholder("65"));
+        let size =
+            cx.new(|cx| InputState::new(window, cx).placeholder(NOMINAL_DIAGONAL_IN.to_string()));
         let measure = cx.new(|cx| HandMeasure::new(monitors.clone(), window, cx));
         cx.subscribe_in(&measure, window, |this, _, event, window, cx| match event {
             HandMeasureEvent::Applied(monitor, reading) => {
-                let [width_m, height_m] = reading.size_m(monitor.key.width, monitor.key.height);
-                let text = format!("{:.1}", width_m.hypot(height_m) / 0.0254);
+                let text = diagonal_text(reading.size_m(monitor.key.width, monitor.key.height));
                 this.size
                     .update(cx, |input, cx| input.set_value(text, window, cx));
             }
@@ -454,7 +456,7 @@ impl ManualView {
             let Ok(Some(size_m)) = read.await else {
                 return;
             };
-            let text = format!("{:.1}", size_m[0].hypot(size_m[1]) / 0.0254);
+            let text = diagonal_text(size_m);
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.size.read(cx).value().trim().is_empty() {
                     this.size_exact = Some((text.clone(), size_m));
@@ -487,33 +489,38 @@ impl ManualView {
         // Only one picture may be up on the display at a time.
         self.measure.update(cx, HandMeasure::cancel);
         let monitors = self.workspace.read(cx).monitors.read(cx);
-        let Some(monitor) = monitors.selected_monitor().cloned() else {
+        let monitor = monitors.selected_monitor().cloned();
+        let Some((monitor, aspect)) = monitor.and_then(|monitor| {
+            let aspect = monitor.aspect()?;
+            Some((monitor, aspect))
+        }) else {
             self.error = Some("Select a connected display.".into());
             return;
         };
-        let key = &monitor.key;
-        let aspect = f64::from(key.width) / f64::from(key.height);
-        let mut guessed = false;
-        let size_m = {
-            let typed = self.size.read(cx).value().trim().to_owned();
-            if typed.is_empty() {
-                guessed = true;
-                let width_mm = NOMINAL_DIAGONAL_MM * aspect / aspect.hypot(1.0);
-                [width_mm * 0.001, width_mm * 0.001 / aspect]
-            } else if let Some((text, exact)) = &self.size_exact
-                && *text == typed
-            {
-                *exact
-            } else {
-                let diagonal_mm = reference::parse_length_mm(&typed, Unit::Inches).ok();
-                let Some(diagonal_mm) = diagonal_mm.filter(|d| (254.0..=10_160.0).contains(d))
-                else {
-                    self.error = Some("Enter the screen size in inches, from 10 to 400.".into());
-                    return;
+        let typed = self.size.read(cx).value().trim().to_owned();
+        let guessed = typed.is_empty();
+        let size_m = match &self.size_exact {
+            Some((text, exact)) if *text == typed => Some(*exact),
+            _ => {
+                let inches = if guessed {
+                    Some(NOMINAL_DIAGONAL_IN)
+                } else {
+                    reference::parse_length_mm(&typed, Unit::Inches)
+                        .map(|mm| mm / Unit::Inches.mm())
+                        .ok()
+                        .filter(|inches| MANUAL_DIAGONAL_RANGE_IN.contains(inches))
                 };
-                let width_mm = diagonal_mm * aspect / aspect.hypot(1.0);
-                [width_mm * 0.001, width_mm * 0.001 / aspect]
+                inches
+                    .and_then(|inches| KnownSize::Diagonal { inches }.size_for_aspect(aspect).ok())
             }
+        };
+        let Some(size_m) = size_m else {
+            self.error = Some(format!(
+                "Enter the screen size in inches, from {} to {}.",
+                MANUAL_DIAGONAL_RANGE_IN.start(),
+                MANUAL_DIAGONAL_RANGE_IN.end()
+            ));
+            return;
         };
         let sight = match self.chosen_sight(cx) {
             Ok(sight) => sight,
@@ -1325,6 +1332,11 @@ fn selected_kind(selected: bool) -> ButtonKind {
     } else {
         ButtonKind::Secondary
     }
+}
+
+/// A screen's diagonal in inches, as the size field takes it.
+fn diagonal_text([width_m, height_m]: [f64; 2]) -> String {
+    format!("{:.1}", width_m.hypot(height_m) / METERS_PER_INCH)
 }
 
 /// A short number field under its label.

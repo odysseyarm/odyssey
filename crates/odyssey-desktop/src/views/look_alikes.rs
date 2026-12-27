@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
+use odyssey_autocalib::solve::METERS_PER_INCH;
 use odyssey_hub_server_interface::{CalibratedScreen, LookAlike, MarkerMove};
 
 use crate::components::screen_picture::{Markers, direction, screen_picture};
@@ -45,7 +46,11 @@ pub(crate) fn warning_mark(
 
 /// `44 cm (17 in)`. A marker can't be placed more exactly by hand.
 fn distance(meters: f32) -> String {
-    format!("{:.0} cm ({:.0} in)", meters * 100.0, meters / 0.0254)
+    format!(
+        "{:.0} cm ({:.0} in)",
+        meters * 100.0,
+        f64::from(meters) / METERS_PER_INCH
+    )
 }
 
 fn what_to_do(screen: &CalibratedScreen, fix: Option<&MarkerMove>) -> String {
