@@ -1393,6 +1393,30 @@ async fn a_unit_whose_usb_link_fails_goes_on_over_bluetooth() {
     }
 }
 
+/// The scan queues both and notes the new cable at once, so the handler gets to the removal last.
+/// Without the note, every scan tries to open a unit that is in use.
+#[tokio::test]
+async fn a_quick_replug_keeps_the_note_that_the_cable_is_in_use() {
+    let ble = FakeLink::new();
+    let (first, second) = (FakeLink::new(), FakeLink::new());
+    let mut harness = start_auto_unit_over_ble(&ble);
+    let wired = Arc::clone(&harness.context.direct_usb_handler_uuids);
+    harness
+        .plug_usb(&first, TransportSelection::Automatic)
+        .await;
+    wired.lock().await.insert(UUID);
+    assert_eq!(harness.next_update().await.transport, Transport::Usb);
+
+    harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+    harness
+        .plug_usb(&second, TransportSelection::Automatic)
+        .await;
+    wired.lock().await.insert(UUID);
+    assert_eq!(harness.next_update().await.transport, Transport::UsbMux);
+    assert_eq!(harness.next_update().await.transport, Transport::Usb);
+    assert!(wired.lock().await.contains(&UUID));
+}
+
 /// The computer's own Bluetooth carries control too, unlike a dongle.
 #[tokio::test]
 async fn pulling_usb_gives_control_back_to_the_bluetooth_link() {

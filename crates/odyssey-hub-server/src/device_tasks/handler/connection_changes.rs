@@ -210,6 +210,13 @@ impl DeviceHandler {
         if over_radio {
             self.radio_control = replaced;
         }
+        // The scan noted this cable when it queued it. A removal queued before it took the note
+        // away again.
+        self.context
+            .direct_usb_handler_uuids
+            .lock()
+            .await
+            .insert(uuid);
         self.device.control = true;
         self.device.dfu = if dfu {
             DfuMode::Application
