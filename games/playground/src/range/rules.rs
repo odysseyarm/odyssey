@@ -8,6 +8,7 @@ use crate::dice::Dice;
 use crate::hub::Uuid;
 
 pub(crate) const YARD: f32 = 0.9144;
+pub(crate) const FOOT: f32 = 0.3048;
 pub(crate) const INCH: f32 = 0.0254;
 /// A target is never nearer to the eye than this.
 const NEAREST: f32 = 1.0;

@@ -15,8 +15,8 @@ use bevy::picking::mesh_picking::ray_cast::{
 };
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
-pub(crate) use rules::{Command, INCH, Place, Range, Targets, YARD};
-use rules::{Mark, Steel, SteelRange, group, mark};
+pub(crate) use rules::{Command, FOOT, INCH, Place, Range, Targets, YARD, group};
+use rules::{Mark, Steel, SteelRange, mark};
 use world::{Built, Hinge, Lane, Only, Plate, Sheet, Solid};
 pub(crate) use world::{FLOOR, Grounds, LAYER, Lit, Look, build as build_grounds, light};
 
@@ -578,7 +578,7 @@ mod tests {
     fn a_group_is_the_hits_on_one_paper() {
         let [near, far] = [1, 2].map(|id| Entity::from_raw_u32(id).unwrap());
         let mut hits = Hits::default();
-        let inch = Vec2::X * 0.0254;
+        let inch = Vec2::X * INCH;
         for (paper, at, text) in [
             (near, Vec2::ZERO, "1 hit"),
             (near, inch, "2 hits, 1.0 in group"),

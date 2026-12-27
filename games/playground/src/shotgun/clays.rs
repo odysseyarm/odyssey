@@ -8,7 +8,7 @@ use super::roster::Roster;
 use super::rules::{Load, PATH_STEP, STEP, across, step};
 use crate::dice::Dice;
 use crate::players::Shooter;
-use crate::range::FLOOR;
+use crate::range::{FLOOR, FOOT};
 use crate::rules::Score;
 
 /// Radius of a standard clay, 108 mm wide: <https://www.rrandgc.com/sporting-clays-faqs>
@@ -42,7 +42,6 @@ const LONGEST: f32 = 0.6;
 const BEYOND: f32 = 4.0;
 /// Most pellet paths kept for one shell.
 const PATHS: usize = 9;
-const FOOT: f32 = 0.3048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Flight {
