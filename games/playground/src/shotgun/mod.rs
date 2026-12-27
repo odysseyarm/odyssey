@@ -23,7 +23,7 @@ use crate::sound::Sound;
 use crate::theme::Fonts;
 use crate::trace::Frame;
 use crate::ui::{self, Popup};
-use crate::window::{Eye, aspect, glass_point, screen_point};
+use crate::window::{Eye, aspect, glass_point};
 
 /// The view without a calibrated screen or a tracker, in world units. It stands 3 m back from the
 /// screen, farther than in the range, so that far targets are not too small to see.
@@ -344,10 +344,7 @@ fn place_marks(
 
 /// Where a point in the scene shows, from the left and top of the screen.
 fn on_screen(eye: &Eye, window: &Window, at: Vec3) -> (Val, Val) {
-    let from = eye.in_scene();
-    let glass = from + (at - from) * (from.z / (from.z - at.z));
-    let aspect = aspect(window);
-    let screen = screen_point(glass / eye.unit, aspect);
+    let screen = eye.sees(at, aspect(window));
     (percent(screen.x * 100.0), percent(screen.y * 100.0))
 }
 

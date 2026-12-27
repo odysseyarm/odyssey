@@ -65,6 +65,14 @@ impl Eye {
         self.position * self.unit
     }
 
+    /// Where the point `at` of the scene shows, as a fraction of the screen from its top-left
+    /// corner.
+    pub(crate) fn sees(&self, at: Vec3, aspect: f32) -> Vec2 {
+        let from = self.in_scene();
+        let glass = from + (at - from) * (from.z / (from.z - at.z));
+        screen_point(glass / self.unit, aspect)
+    }
+
     pub(crate) fn follow(&mut self, goal: Vec3, slack: f32, seconds: f32) {
         self.average = self.average.lerp(goal, 1.0 - (-FOLLOW * seconds).exp());
         let away = self.position.distance(self.average);
@@ -248,6 +256,22 @@ mod tests {
                 let ndc = project(eye, glass_point(aim, 16.0 / 9.0));
                 let want = Vec2::new(aim.x * 2.0 - 1.0, 1.0 - aim.y * 2.0);
                 assert!(ndc.distance(want) < 1e-5, "{eye} {aim}: {ndc}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_shows_where_the_eye_sees_it_through_the_glass() {
+        let aspect = 16.0 / 9.0;
+        for unit in [1.0, 2.5] {
+            let eye = Eye::at(Vec3::new(-0.4, 0.3, 1.5), unit);
+            for aim in [Vec2::new(0.2, 0.9), Vec2::splat(0.5), Vec2::new(1.3, -0.2)] {
+                let glass = glass_point(aim, aspect) * unit;
+                for along in [0.5, 1.0, 4.0] {
+                    let at = eye.in_scene().lerp(glass, along);
+                    let shown = eye.sees(at, aspect);
+                    assert!(shown.distance(aim) < 1e-4, "{unit} {aim} {along}: {shown}");
+                }
             }
         }
     }

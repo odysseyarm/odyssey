@@ -49,7 +49,7 @@ use crate::settings::Settings;
 use crate::sound::Sound;
 use crate::trace::Frame;
 use crate::ui::Popup;
-use crate::window::{Eye, aspect, screen_point};
+use crate::window::{Eye, aspect};
 
 const LAYER: usize = 2;
 /// Distance of the far wall of a room from the glass.
@@ -949,13 +949,6 @@ fn shine(
     );
 }
 
-/// The point on the glass through which the eye sees `at`.
-fn on_glass(eye: &Eye, at: Vec3) -> Vec3 {
-    let from = eye.in_scene();
-    let line = at - from;
-    from + line * (from.z / -line.z)
-}
-
 /// Shows the state of the run in the nodes that `ui` made.
 fn show(
     run: Res<Run>,
@@ -988,7 +981,7 @@ fn show(
         let threat = threats.get(mark.0);
         if let Some((at, _)) = threat {
             // An attacker beside the screen still shows on which side it is.
-            let at = screen_point(on_glass(&eye, *at), aspect);
+            let at = eye.sees(*at, aspect);
             let at = at.clamp(Vec2::splat(0.05), Vec2::splat(0.95));
             (node.left, node.top) = (percent(at.x * 100.0), percent(at.y * 100.0));
         }
