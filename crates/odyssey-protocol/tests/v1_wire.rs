@@ -213,7 +213,7 @@ fn stream_report_encodings_are_pinned() {
 #[test]
 fn an_unknown_tag_is_skipped_and_the_next_message_reads() {
     let transfer = [
-        0x03, 0x7f, 0xaa, 0xbb, // tag 127 is past the 7 report tags
+        0x03, 0x7f, 0xaa, 0xbb, // tag 127 is past the report tags
         0x04, 0xc8, 0x01, 0x01, 0x02, // tag 200 as a two-byte varint, with a payload
         0x03, 0x04, 0xac, 0x02, // ImpactReport { timestamp: 300 }
     ];

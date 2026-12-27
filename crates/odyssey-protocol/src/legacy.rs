@@ -1,7 +1,7 @@
 //! Types for the two-sensor PAJ7025 units, which report near-field and wide-field markers
 //! together, and for the sensor mode that legacy firmware keeps in RAM.
 //!
-//! Current firmware reports [`MarkersReport`] instead.
+//! Trackers with one sensor report [`MarkersReport`] instead.
 //!
 //! Since: Odyssey Desktop 0.7.5.
 

@@ -138,7 +138,7 @@ The dongle speaks numeric wire protocol `0.10.0`. The vendor interface has class
 
 Two links carry `HostToDongle`:
 
-- Bulk OUT (up to 512 bytes per transfer). Responses, events, and relayed control transfers come back on bulk IN endpoint `0x81`, at most 265 bytes per transfer. Relayed reports come back on bulk IN endpoint `0x82`.
+- Bulk OUT (up to 512 bytes per transfer). Responses, events, and relayed control transfers come back on bulk IN endpoint `0x81`, at most `odyssey_protocol::v1::DONGLE_TX` bytes per transfer. Relayed reports come back on bulk IN endpoint `0x82`.
 - EP0 vendor requests on interface 0: SEND = bmRequestType Vendor|Interface|OUT, bRequest 0x30, wIndex 0, payload up to 256 bytes. RECV = Vendor|Interface|IN, bRequest 0x31, wIndex 0, one `Response` per read, zero length while the response is not ready. The dongle stalls a SEND while its request queue is full. The host then sends it again.
 
 A `Response` goes back on the link its request arrived on. Everything the dongle sends unprompted (`DevicesChanged`, `PairingResult`, `AccessoryCompletion`, `AccessoryEvent`, and `Relay`) uses only the bulk IN endpoints. A host therefore reads both bulk IN endpoints before it starts pairing and never polls EP0 for events. To enter Odyssey DFU, a host sends a standard USB DFU `DETACH` on the DFU runtime interface.

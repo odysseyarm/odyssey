@@ -26,8 +26,8 @@ const ENDPOINT_BUFFER_SIZE: usize = 4096;
 const VENDOR_SPECIFIC_CLASS: u8 = 0xFF;
 /// Initial capacity of the receive buffer for one transfer.
 const READ_SCRATCH_CAPACITY: usize = 256;
-/// Peers send transfers of at most `DONGLE_TX` (265) bytes. Refuse an unterminated transfer
-/// before it can grow the host's receive buffer without bound.
+/// Peers send transfers of at most `DONGLE_TX` bytes. Refuse an unterminated transfer before it
+/// can grow the host's receive buffer without bound.
 const MAX_TRANSFER_SIZE: usize = 4096;
 /// Unclassified read errors tolerated in a row before the reader gives up.
 const MAX_CONSECUTIVE_READ_ERRORS: u8 = 3;
