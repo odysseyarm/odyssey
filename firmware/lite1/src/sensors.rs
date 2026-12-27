@@ -1,17 +1,14 @@
 //! Object mode sensor traits implemented for the lite1 vision sensor and its interchangeable
 //! IMUs.
 
-use atslite_common::icm_fifo::{READ_WORDS, Recovery, next_read};
-use bytemuck::{cast_slice, from_bytes};
+use atslite_common::icm_fifo::{ACCEL_LSB_PER_G, GYRO_LSB_PER_DPS, IcmError, IcmFifo, IcmSample};
 use defmt::Format;
 use embassy_nrf::gpio::Input;
-use embassy_time::{Delay, Instant};
+use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
-use icm426xx::fifo::FifoPacket4;
 use pag7665qn::mode::{self, ModeT};
 use pag7665qn::spi::Pag7665QnSpi;
 use pag7665qn::{Interface, Pag7665Qn};
-use static_cell::ConstStaticCell;
 
 use crate::object_mode::{ImuData, ImuInterrupt, ImuSensor, PagInterrupt, PagSensor};
 
@@ -32,9 +29,8 @@ pub type PagDriver<M> = Pag7665Qn<
 #[derive(Debug, Format)]
 pub enum SensorError {
     Spi,
-    InvalidData,
+    Icm(IcmError),
     Lsm(crate::lsm::LsmError),
-    FifoOverflow,
 }
 
 /// The PAG7665QN as an object_mode [`PagSensor`].
@@ -172,7 +168,7 @@ impl PagInterrupt for Pag7665QnInterrupt {
     reason = "fields are embassy or driver types without Debug"
 )]
 pub enum Imu {
-    Icm(Icm42688Sensor),
+    Icm(IcmFifo<crate::imu::ImuSpi>),
     Lsm(crate::lsm::Lsm6dsv320xSensor),
 }
 
@@ -181,129 +177,39 @@ impl ImuSensor for Imu {
 
     async fn read_data(&mut self) -> Result<ImuData, Self::Error> {
         match self {
-            Self::Icm(sensor) => sensor.read_data().await,
+            Self::Icm(fifo) => fifo.next().await.map(icm_data).map_err(SensorError::Icm),
             Self::Lsm(sensor) => sensor.read_data().await.map_err(SensorError::Lsm),
         }
     }
 
     fn has_pending_data(&self) -> bool {
         match self {
-            Self::Icm(sensor) => sensor.has_pending_data(),
+            Self::Icm(fifo) => fifo.has_pending(),
             Self::Lsm(sensor) => sensor.has_pending_data(),
         }
     }
 
     fn latency_us(&self) -> u32 {
         match self {
-            Self::Icm(sensor) => sensor.latency_us(),
+            Self::Icm(_) => 0,
             Self::Lsm(sensor) => sensor.latency_us(),
         }
     }
 }
 
-/// The ICM-42688-P with buffered FIFO samples and its 32 kHz timestamp.
-#[expect(
-    missing_debug_implementations,
-    reason = "fields are embassy or driver types without Debug"
-)]
-pub struct Icm42688Sensor {
-    driver: crate::imu::IcmDriver,
-    buffer: &'static mut [u32; READ_WORDS],
-    packet_count: usize,
-    next_packet: usize,
-    ts_micros: u32,
-    ts_quarters: u32,
-    recovery: Recovery,
-}
-
-impl Icm42688Sensor {
-    pub fn new(driver: crate::imu::IcmDriver) -> Self {
-        static BUFFER: ConstStaticCell<[u32; READ_WORDS]> = ConstStaticCell::new([0; READ_WORDS]);
-        Self {
-            driver,
-            buffer: BUFFER.take(),
-            packet_count: 0,
-            next_packet: 0,
-            ts_micros: 0,
-            ts_quarters: 0,
-            recovery: Recovery::new(Instant::now().as_micros()),
-        }
-    }
-}
-
-impl ImuSensor for Icm42688Sensor {
-    type Error = SensorError;
-
-    async fn read_data(&mut self) -> Result<ImuData, Self::Error> {
-        if self.next_packet >= self.packet_count && !self.recovery.pending() {
-            let held = self
-                .driver
-                .read_fifo_count()
-                .await
-                .map_err(|_| SensorError::Spi)?;
-            // Later packets stay in the FIFO for the next read.
-            let (packets, words) = next_read(held);
-            self.packet_count = self
-                .driver
-                .read_fifo(&mut self.buffer[..words])
-                .await
-                .map_err(|_| SensorError::Spi)?
-                .min(packets);
-            self.next_packet = 0;
-            self.recovery
-                .observe_status(cast_slice::<u32, u8>(self.buffer)[1]);
-        }
-        if self.recovery.pending() {
-            self.packet_count = 0;
-            self.driver
-                .ll()
-                .bank::<0>()
-                .signal_path_reset()
-                .async_modify(|_, w| w.fifo_flush(1))
-                .await
-                .map_err(|_| SensorError::Spi)?;
-            self.ts_micros = self.recovery.flushed(Instant::now().as_micros());
-            self.ts_quarters = 0;
-            return Err(SensorError::FifoOverflow);
-        }
-        if self.packet_count == 0 {
-            return Err(SensorError::InvalidData);
-        }
-
-        let start = 4 + self.next_packet * 20;
-        let pkt = from_bytes::<FifoPacket4>(&cast_slice(self.buffer)[start..start + 20]);
-        self.next_packet += 1;
-        (self.ts_micros, self.ts_quarters) =
-            advance_icm_timestamp(self.ts_micros, self.ts_quarters, pkt.timestamp_raw());
-        self.recovery
-            .sampled(self.ts_micros, Instant::now().as_micros());
-        icm_data(pkt, self.ts_micros)
-    }
-
-    fn has_pending_data(&self) -> bool {
-        self.recovery.pending() || self.next_packet < self.packet_count
-    }
-}
-
-fn advance_icm_timestamp(micros: u32, fraction: u32, ticks: u16) -> (u32, u32) {
-    let quarters = fraction + 125 * u32::from(ticks);
-    (micros.wrapping_add(quarters / 4), quarters % 4)
-}
-
-#[inline(never)]
-fn icm_data(pkt: &FifoPacket4, timestamp_micros: u32) -> Result<ImuData, SensorError> {
-    let accel = [pkt.accel_data_x(), pkt.accel_data_y(), pkt.accel_data_z()];
-    let gyro = [pkt.gyro_data_x(), pkt.gyro_data_y(), pkt.gyro_data_z()];
-    if pkt.fifo_header & 0xf0 != 0x70 || accel.contains(&-524_288) || gyro.contains(&-524_288) {
-        return Err(SensorError::InvalidData);
-    }
-    let accel = accel.map(|raw| raw as f32 / 32768.0 * 9.806_65);
-    let gyro = gyro.map(|raw| (raw as f32 / 262.144).to_radians());
-    Ok(ImuData {
+/// Maps the ICM's axes to the board's and its scales to SI units.
+fn icm_data(sample: IcmSample) -> ImuData {
+    let accel = sample
+        .accel
+        .map(|raw| raw as f32 / ACCEL_LSB_PER_G * 9.806_65);
+    let gyro = sample
+        .gyro
+        .map(|raw| (raw as f32 / GYRO_LSB_PER_DPS).to_radians());
+    ImuData {
         accel: [accel[1], accel[0], -accel[2]],
         gyro: [gyro[1], gyro[0], -gyro[2]],
-        timestamp_micros,
-    })
+        timestamp_micros: sample.timestamp_micros,
+    }
 }
 
 /// Active-low data-ready line of the selected IMU.
@@ -379,45 +285,15 @@ mod tests {
 
     #[test]
     fn icm_maps_signed_motion_to_board_si_units() {
-        let packet = FifoPacket4 {
-            fifo_header: 0x78,
-            accel_data_y1: 0x08,
-            accel_data_z1: 0x10,
-            gyro_data_x1: 0x10,
-            ..FifoPacket4::default()
-        };
-        let sample = icm_data(&packet, 123).unwrap();
+        let sample = icm_data(IcmSample {
+            accel: [0, 32_768, 65_536],
+            gyro: [65_536, 0, 0],
+            timestamp_micros: 123,
+        });
         assert!((sample.accel[0] - 9.806_65).abs() < 0.000_01);
         assert_eq!(sample.accel[1], 0.0);
         assert!((sample.accel[2] + 2.0 * 9.806_65).abs() < 0.000_01);
         assert!((sample.gyro[1] - 250.0_f32.to_radians()).abs() < 0.000_01);
         assert_eq!(sample.timestamp_micros, 123);
-    }
-
-    #[test]
-    fn icm_rejects_empty_or_incomplete_fifo_samples() {
-        assert!(matches!(
-            icm_data(&FifoPacket4::default(), 0),
-            Err(SensorError::InvalidData)
-        ));
-        let packet = FifoPacket4 {
-            fifo_header: 0x78,
-            accel_data_x1: 0x80,
-            ..FifoPacket4::default()
-        };
-        assert!(matches!(
-            icm_data(&packet, 0),
-            Err(SensorError::InvalidData)
-        ));
-    }
-
-    #[test]
-    fn icm_timestamp_retains_fraction_and_wraps_microseconds() {
-        let (mut micros, mut fraction) = (0, 0);
-        for _ in 0..4 {
-            (micros, fraction) = advance_icm_timestamp(micros, fraction, 1);
-        }
-        assert_eq!((micros, fraction), (125, 0));
-        assert_eq!(advance_icm_timestamp(u32::MAX - 10, 0, 1), (20, 1));
     }
 }

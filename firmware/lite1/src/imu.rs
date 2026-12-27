@@ -1,29 +1,21 @@
 //! ICM-first IMU selection; LSM6DSV320X fallback on its independent SPI bus.
 
-use embassy_nrf::Peri;
+use atslite_common::icm_fifo::{self, Clkin, IcmFifo};
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Port, Pull};
-use embassy_nrf::gpiote::{self, OutputChannelPolarity};
 use embassy_nrf::peripherals::{SERIAL0, SERIAL1};
-use embassy_nrf::ppi::{self, Ppi};
 use embassy_nrf::spim::{self, Spim};
-use embassy_nrf::timer::{self, Timer};
+use embassy_nrf::{Peri, gpiote, ppi, timer};
 use embassy_time::{Delay, Duration, with_timeout};
 use embedded_hal_async::spi::SpiDevice;
 use embedded_hal_bus::spi::ExclusiveDevice;
-use icm426xx::{
-    Device, ICM42688, Icm42688, InterruptPolarity, OutputDataRate, Pin9Function, Ready,
-};
+use icm426xx::{Device, Icm42688};
 
 use crate::pins::{Icm42688p, Lsm6dsv320x};
 use crate::sensors::{Imu, SensorInterrupt};
 use crate::{Irqs, lsm};
 
-/// The ready ICM-42688-P on its own SPI bus.
-pub type IcmDriver = ICM42688<
-    ExclusiveDevice<Spim<'static, embassy_nrf::mode::Async>, Output<'static>, Delay>,
-    Ready,
-    Icm42688,
->;
+/// The SPI bus of the ICM-42688-P.
+pub type ImuSpi = ExclusiveDevice<Spim<'static, embassy_nrf::mode::Async>, Output<'static>, Delay>;
 
 /// IMU startup failed before a usable motion stream was available.
 #[derive(Debug, defmt::Format)]
@@ -106,50 +98,22 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
         .await
         .map_err(|_| InitError::Spi)?;
     if Icm42688::WHO_AM_I.contains(&identity[1]) {
-        let clkin_ch = gpiote::OutputChannel::new(
-            clkin_gpiote_ch,
+        let clkin = Clkin::start(
             icm_pins.clkin,
-            Level::Low,
-            OutputDrive::Standard,
-            OutputChannelPolarity::Toggle,
+            clkin_timer_instance,
+            clkin_ppi_ch,
+            clkin_gpiote_ch,
         );
-        // 8 MHz / 125 gives 64 kHz toggles, a 32 kHz CLKIN square wave.
-        let timer = Timer::new(clkin_timer_instance);
-        timer.set_frequency(timer::Frequency::F8MHz);
-        let cc = timer.cc(0);
-        cc.write(125);
-        cc.short_compare_clear();
-        let mut ppi_ch = Ppi::new_one_to_one(clkin_ppi_ch, cc.event_compare(), clkin_ch.task_out());
-        ppi_ch.enable();
-        timer.start();
-
-        // Sampled faster than reported; each message carries every sample since the one before it.
-        let imu_config = icm426xx::Config {
-            rate: OutputDataRate::Hz1000,
-            int1_polarity: InterruptPolarity::ActiveLow,
-            pin9_function: Pin9Function::Clkin,
-            // Interrupt on every packet.
-            fifo_watermark: 1,
-            ..icm426xx::Config::default()
-        };
-        let started = with_timeout(Duration::from_millis(250), async {
-            let mut driver = ICM42688::new(icm_spi).initialize(Delay, imu_config).await?;
-            embassy_time::Timer::after(atslite_common::icm_fifo::GYRO_START_UP).await;
-            driver.reset_fifo().await?;
-            Ok::<_, icm426xx::Error<_>>(driver)
-        })
-        .await;
+        let started = with_timeout(Duration::from_millis(250), icm_fifo::start(icm_spi)).await;
         if let Ok(Ok(driver)) = started {
             match lsm::Lsm6dsv320xSensor::standby(&mut lsm_spi) {
                 Ok(()) | Err(lsm::LsmError::WrongWhoAmI) => {}
                 Err(error) => return Err(InitError::Lsm(error)),
             }
-            timer.persist();
-            ppi_ch.persist();
-            clkin_ch.persist();
+            clkin.persist();
             defmt::info!("ICM42688 selected (WHO_AM_I {=u8:#x})", driver.who_am_i());
             return Ok((
-                Imu::Icm(crate::sensors::Icm42688Sensor::new(driver)),
+                Imu::Icm(IcmFifo::new(driver)),
                 SensorInterrupt { int1: icm_int },
             ));
         }
