@@ -18,7 +18,9 @@ use super::screen_groups::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, GAIN_REGISTER, exposure_register, exposure_us,
 };
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
-use crate::device_tasks::messages::{BondInfo, Message, Reply, SystemPairingOutcome};
+use crate::device_tasks::messages::{
+    BondInfo, Message, Reply, SystemPairingOutcome, pairing_failure,
+};
 use crate::device_tasks::native_ble;
 use crate::device_tasks::transport_selection::TransportSelection;
 
@@ -385,6 +387,9 @@ impl DeviceHandler {
                     Ok(bonded) => (true, bonded.addr, bonded.name.to_string(), String::new()),
                     // The newer attempt has a watcher of its own.
                     Err(UsbError::PairingReplaced) => return,
+                    Err(UsbError::Pairing(error)) => {
+                        (false, [0; 6], String::new(), pairing_failure(error).into())
+                    }
                     Err(e) => (false, [0; 6], String::new(), e.to_string()),
                 };
             context.emit_device_event(

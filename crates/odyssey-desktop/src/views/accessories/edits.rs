@@ -70,7 +70,14 @@ impl AccessoriesView {
                     }
                     Err(error) => {
                         let hint = if info.ty == AccessoryType::MarkerControlBoard {
-                            " Press and hold the marker board's power button for 3 seconds, until its light turns blue, then try again."
+                            let radios = &this.hub.read(cx).accessory_radios;
+                            let expiry = pairing_expiry(radios, &info.radio, id);
+                            // A board that is still ready to pair failed for another reason,
+                            // which follows in the message.
+                            match pairing_window(expiry, unix_time_ms()) {
+                                PairingWindow::Open => "",
+                                _ => " Press and hold the marker board's power button for 3 seconds, until its light turns blue, then try again.",
+                            }
                         } else {
                             " Make sure the accessory is turned on and within range, then try again."
                         };

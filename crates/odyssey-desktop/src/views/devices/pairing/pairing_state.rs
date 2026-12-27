@@ -37,7 +37,7 @@ pub(super) fn result_status(
     } else {
         format!("{paired_name} ({})", format_address(paired_address))
     };
-    format!("Paired with {label}. Unplug the dongle, then plug it back in.")
+    format!("Paired with {label}")
 }
 
 impl PairingState {
@@ -208,5 +208,6 @@ mod tests {
         assert!(state.pairing);
         state.finished(result_status(true, [1; 6], "Tracker", ""));
         assert!(!state.pairing);
+        assert_eq!(state.status, "Paired with Tracker (01:01:01:01:01:01)");
     }
 }
