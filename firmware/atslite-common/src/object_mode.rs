@@ -867,15 +867,15 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
             .map(|result| UnitMsg::Response { id, key, result })
             .into_iter()
             .chain(event);
-        let mut queued = true;
         for msg in responses {
-            queued = reply(msg, origin, reset_after_reply, usb_replies, l2cap).await;
-            if !queued {
+            if !reply(msg, origin, reset_after_reply, usb_replies, l2cap).await {
                 defmt::warn!("[object_mode] Dropped reply to {} - queue full", origin);
                 break;
             }
         }
-        if reset_after_reply && queued {
+        // The update is already handed to the bootloader, so not even a lost answer may keep the old
+        // firmware running.
+        if reset_after_reply {
             while !image_state.ownership.settings_writable() {
                 image_state.restore_complete.wait().await;
             }
