@@ -3,6 +3,7 @@
 
 use bevy::ecs::system::NonSendMarker;
 use bevy::prelude::*;
+use bevy::state::state::StateTransitionSystems;
 use bevy::window::{Monitor, OnMonitor, WindowMode};
 use bevy::winit::WINIT_WINDOWS;
 use odyssey_hub_common::ScreenInfo;
@@ -545,6 +546,11 @@ pub(crate) fn playing_aims(hub: &Hub, mouse: &Mouse, settings: &Settings) -> Vec
     aims
 }
 
+/// Reads the trackers and the mouse at the start of a frame. What uses a shot in `PreUpdate` runs
+/// after this.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ReadInput;
+
 pub(crate) struct PlayersPlugin;
 
 impl Plugin for PlayersPlugin {
@@ -557,9 +563,21 @@ impl Plugin for PlayersPlugin {
                 PreUpdate,
                 (place_window, (read_hub, read_mouse), move_eye)
                     .chain()
+                    .in_set(ReadInput)
                     .after(bevy::input::InputSystems),
+            )
+            .add_systems(
+                StateTransition,
+                forget_shots
+                    .after(StateTransitionSystems::EnterSchedules)
+                    .run_if(state_changed::<Screen>),
             );
     }
+}
+
+/// The shot that chose a game in the menu must not fire in the game too.
+fn forget_shots(mut shots: ResMut<Messages<Shot>>) {
+    shots.clear();
 }
 
 /// Finds the part of the screen that the window covers. The calibrated screen is the whole

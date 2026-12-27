@@ -13,7 +13,7 @@ use crate::dungeon::{
 use crate::game::{Action, Screen};
 use crate::hub::SCREENS;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
-use crate::players::{Hub, Mouse, Shooter, Shot, Target, Tracker, aims};
+use crate::players::{Hub, Mouse, ReadInput, Shooter, Shot, Target, Tracker, aims};
 use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
@@ -185,7 +185,7 @@ impl Plugin for UiPlugin {
         app.init_resource::<Focus>()
             .init_resource::<Fonts>()
             .add_message::<Press>()
-            .add_systems(PreUpdate, press.after(bevy::input::InputSystems))
+            .add_systems(PreUpdate, press.after(ReadInput))
             .add_systems(
                 PostUpdate,
                 (

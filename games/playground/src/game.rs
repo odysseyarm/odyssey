@@ -330,23 +330,42 @@ mod tests {
     use bevy::state::app::StatesPlugin;
 
     use super::*;
+    use crate::players::PlayersPlugin;
 
-    #[test]
-    fn escape_forgets_the_focused_button() {
+    /// The menus, the input and the flow between screens, without the scenes of the games.
+    fn app() -> App {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, StatesPlugin, GamePlugin))
-            .init_resource::<Hub>()
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
+            .init_asset::<Font>()
+            .init_asset::<StandardMaterial>()
             .insert_resource(Settings::default())
             .insert_resource(Supported(false))
             .init_resource::<Arguments>()
-            .init_resource::<Focus>()
+            .init_resource::<Kit>()
+            .init_resource::<Frame>()
+            .init_resource::<range::Range>()
+            .init_resource::<range::Zeroing>()
+            .init_resource::<range::Hits>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .add_message::<Press>()
-            .add_message::<Sound>();
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_message::<Sound>()
+            .add_plugins((PlayersPlugin, GamePlugin, ui::UiPlugin));
+        app.world_mut().spawn(Window::default());
+        app
+    }
+
+    fn show(app: &mut App, screen: Screen) {
         app.world_mut()
             .resource_mut::<NextState<Screen>>()
-            .set(Screen::Games);
+            .set(screen);
         app.update();
+        assert_eq!(app.world().resource::<State<Screen>>().get(), &screen);
+    }
+
+    #[test]
+    fn escape_forgets_the_focused_button() {
+        let mut app = app();
+        show(&mut app, Screen::Games);
         app.world_mut().resource_mut::<Focus>().0 = Some(3);
         app.update();
         assert_eq!(app.world().resource::<Focus>().0, Some(3));
@@ -361,6 +380,59 @@ mod tests {
             &Screen::Title
         );
         assert_eq!(app.world().resource::<Focus>().0, None);
+    }
+
+    #[test]
+    fn the_shot_that_opens_a_game_does_not_fire_in_it() {
+        #[derive(Resource, Default)]
+        struct Fired(usize);
+
+        for (menu, action, game) in [
+            (Screen::Games, Action::Play(Mode::Skim), Screen::Playing),
+            (Screen::Games, Action::Play(Mode::Steady), Screen::Playing),
+            (Screen::Games, Action::Open(Screen::Range), Screen::Range),
+            (
+                Screen::Games,
+                Action::Explore(Site::Dungeon),
+                Screen::Dungeon,
+            ),
+            (Screen::Games, Action::Explore(Site::Sewer), Screen::Dungeon),
+            (Screen::Loads, Action::Shotgun(Load::Slug), Screen::Shotgun),
+            (Screen::Loads, Action::Clays, Screen::Shotgun),
+        ] {
+            let mut app = app();
+            app.init_resource::<Fired>().add_systems(
+                Update,
+                (|mut shots: MessageReader<Shot>, mut fired: ResMut<Fired>| {
+                    fired.0 += shots.read().count();
+                })
+                .run_if(in_state(game)),
+            );
+            show(&mut app, menu);
+            let mut buttons = app.world_mut().query::<(&Action, &mut ComputedNode)>();
+            let (_, mut node) = buttons
+                .iter_mut(app.world_mut())
+                .find(|(other, _)| **other == action)
+                .expect("the menu has a button for the game");
+            node.size = Vec2::splat(1e4);
+            let mut windows = app.world_mut().query::<&mut Window>();
+            let mut window = windows.single_mut(app.world_mut()).unwrap();
+            window.set_cursor_position(Some(Vec2::splat(100.0)));
+
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.press(MouseButton::Left);
+            app.update();
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.clear();
+            app.update();
+            assert_eq!(
+                app.world().resource::<State<Screen>>().get(),
+                &game,
+                "{action:?}"
+            );
+            app.update();
+            assert_eq!(app.world().resource::<Fired>().0, 0, "{action:?}");
+        }
     }
 
     #[test]

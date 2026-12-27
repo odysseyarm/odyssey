@@ -78,10 +78,7 @@ fn enter(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut lights: Query<(&Lit, Option<&mut DirectionalLight>, Option<&mut SpotLight>)>,
-    mut shots: ResMut<Messages<Shot>>,
 ) {
-    // The shot that chose the game in the menu.
-    shots.clear();
     // The ray tracer knows only the lagoon.
     frame.wipe = 0.0;
     scene::enter_room(&mut commands.entity(*camera), LAYER);
