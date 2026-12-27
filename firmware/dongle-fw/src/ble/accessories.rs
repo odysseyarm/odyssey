@@ -429,6 +429,11 @@ pub async fn dispatcher(
                     complete(request.id, Err(Error::InvalidProfile), generation).await;
                     continue;
                 }
+                // The host can leave while this waits for the settings, which are locked during
+                // a flash write. `usb_lost` couldn't stop this session, which has no slot yet.
+                if usb::generation() != generation {
+                    continue;
+                }
                 let slot = SESSIONS.lock(|s| {
                     let mut s = s.borrow_mut();
                     let i = reserve(&mut s, address, profile)?;
