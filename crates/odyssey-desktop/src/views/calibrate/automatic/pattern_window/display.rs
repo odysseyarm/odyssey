@@ -5,8 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, DisplayId, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowOptions,
+    App, AppContext as _, DisplayId, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
 };
 use odyssey_autocalib::pattern::Pattern;
 use tokio::sync::mpsc::UnboundedSender;
@@ -25,12 +24,10 @@ pub(crate) struct PatternDisplay {
     wizard_closed: Rc<Cell<bool>>,
 }
 
-type Change = Box<dyn FnOnce(&mut PatternView, &mut Window)>;
-
 /// The window, which opens a moment after it was asked for.
 enum PatternWindow {
-    /// What to change once it is open, in order.
-    Opening(Vec<Change>),
+    /// What to show once it is open, if that changed meanwhile.
+    Opening(Option<PatternMode>),
     Open(WindowHandle<PatternView>),
 }
 
@@ -42,45 +39,18 @@ impl PatternDisplay {
         }
     }
 
-    /// Changes the window now, or as soon as it is open.
-    fn change(&self, change: impl FnOnce(&mut PatternView, &mut Window) + 'static, cx: &mut App) {
-        if let PatternWindow::Opening(changes) = &mut *self.window.borrow_mut() {
-            changes.push(Box::new(change));
+    /// Changes the picture now, or as soon as the window is open.
+    pub(crate) fn show(&self, mode: PatternMode, cx: &mut App) {
+        if let PatternWindow::Opening(next) = &mut *self.window.borrow_mut() {
+            *next = Some(mode);
             return;
         }
         if let Some(window) = self.open_window() {
-            let _ = window.update(cx, |view, window, cx| {
-                change(view, window);
+            let _ = window.update(cx, |view, _, cx| {
+                view.set_mode(mode);
                 cx.notify();
             });
         }
-    }
-
-    pub(crate) fn marker_positions(
-        &self,
-        gap_m: f64,
-        cx: &mut App,
-    ) -> Option<super::guide::Placement> {
-        self.open_window()?
-            .update(cx, |view, window, _| {
-                view.guide.as_ref()?.positions(window, gap_m)
-            })
-            .ok()
-            .flatten()
-    }
-
-    /// Puts the markers at `ticks`, such as where a saved calibration has them.
-    pub(crate) fn place_markers(&self, ticks: [[f64; 2]; 6], size_m: [f64; 2], cx: &mut App) {
-        self.change(
-            move |view, window| {
-                view.guide = Some(Box::new(super::guide::Guide::placed(ticks, size_m, window)));
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn show(&self, mode: PatternMode, cx: &mut App) {
-        self.change(move |view, _| view.set_mode(mode), cx);
     }
 
     /// Becomes true when the wizard closes the window.
@@ -129,7 +99,7 @@ pub(crate) fn open(
             })
         }
     });
-    let window = Rc::new(RefCell::new(PatternWindow::Opening(Vec::new())));
+    let window = Rc::new(RefCell::new(PatternWindow::Opening(None)));
     let opened = Rc::clone(&window);
 
     // Fullscreen is a request. If the window manager put the window on
@@ -151,11 +121,9 @@ pub(crate) fn open(
             let _ = window.update(cx, |_, window, _| window.remove_window());
             return;
         }
-        if let PatternWindow::Opening(changes) = opened.replace(PatternWindow::Open(window)) {
-            let _ = window.update(cx, |view, window, cx| {
-                for change in changes {
-                    change(view, window);
-                }
+        if let PatternWindow::Opening(Some(mode)) = opened.replace(PatternWindow::Open(window)) {
+            let _ = window.update(cx, |view, _, cx| {
+                view.set_mode(mode);
                 cx.notify();
             });
         }
@@ -193,54 +161,28 @@ mod tests {
 
     use super::*;
 
-    /// Shows the placement guides with a layout that differs from the standard one, and returns
-    /// where the markers are.
-    fn placed(before_it_opens: bool, cx: &mut TestAppContext) -> [[f64; 2]; 6] {
-        const SAVED: [[f64; 2]; 6] = [
-            [0.2, 0.0],
-            [0.6, 0.0],
-            [1.0, 0.3],
-            [1.0, 0.7],
-            [0.4, 1.0],
-            [0.0, 0.4],
-        ];
+    #[gpui::test]
+    fn a_picture_that_is_asked_for_before_the_window_opens_is_shown(cx: &mut TestAppContext) {
+        crate::test_app::start(cx);
         let (events, _lost) = tokio::sync::mpsc::unbounded_channel();
-        let place = |display: &PatternDisplay, cx: &mut TestAppContext| {
-            cx.update(|cx| display.place_markers(SAVED, [1.6, 0.9], cx));
-        };
         let display = cx.update(|cx| {
             let on = cx.primary_display().expect("the test display").id();
             open(
                 on,
                 (1600, 900),
                 Pattern::new(16.0 / 9.0),
-                PatternMode::ManualPlacement,
+                PatternMode::Black,
                 events,
                 cx,
             )
             .expect("the test display is attached")
         });
-        if before_it_opens {
-            assert!(display.open_window().is_none());
-            place(&display, cx);
-        }
+        assert!(display.open_window().is_none());
+        cx.update(|cx| display.show(PatternMode::Pattern, cx));
         cx.run_until_parked();
-        if !before_it_opens {
-            place(&display, cx);
-        }
-        cx.update(|cx| {
-            let ticks = display
-                .marker_positions(0.0, cx)
-                .expect("a valid layout")
-                .ticks;
-            display.close(cx);
-            ticks
-        })
-    }
-
-    #[gpui::test]
-    fn a_saved_layout_that_arrives_before_the_window_is_used(cx: &mut TestAppContext) {
-        crate::test_app::start(cx);
-        assert_eq!(placed(true, cx), placed(false, cx));
+        let window = display.open_window().expect("it is open now");
+        let shown = window.read_with(cx, |view, _| view.mode.clone());
+        assert_eq!(shown.expect("test window open"), PatternMode::Pattern);
+        cx.update(|cx| display.close(cx));
     }
 }

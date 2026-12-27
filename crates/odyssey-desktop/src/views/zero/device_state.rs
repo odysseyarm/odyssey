@@ -155,17 +155,6 @@ impl DeviceState {
         }
     }
 
-    /// A calibration has saved a new zero on the tracker, so nothing said here about the one
-    /// before is true any more.
-    pub(super) fn saved_elsewhere(&mut self) {
-        self.alignment = Alignment::Saved;
-        self.unsaved = false;
-        self.unknown = false;
-        self.error = None;
-        self.retry = None;
-        self.notice = None;
-    }
-
     /// Whether the last change to the zero can be undone.
     pub(super) fn can_undo(&self) -> bool {
         self.replaced.is_some() && self.pending.is_none()
@@ -235,26 +224,6 @@ mod tests {
         state.finish(Operation::Save, Ok(()));
         assert_eq!(state.alignment, Alignment::Saved);
         assert!(!state.has_unsaved_zero());
-    }
-
-    #[test]
-    fn a_zero_saved_by_a_calibration_settles_an_unsaved_one() {
-        for result in [
-            Ok(()),
-            Err(Failure {
-                message: "Disconnected".into(),
-                unknown: true,
-            }),
-        ] {
-            let mut state = DeviceState::new(Alignment::NotVerified);
-            state.begin(Operation::Apply);
-            state.finish(Operation::Apply, result);
-            assert!(state.has_unsaved_zero());
-            state.saved_elsewhere();
-            assert_eq!(state.alignment, Alignment::Saved);
-            assert!(!state.has_unsaved_zero());
-            assert!(state.error.is_none());
-        }
     }
 
     #[test]

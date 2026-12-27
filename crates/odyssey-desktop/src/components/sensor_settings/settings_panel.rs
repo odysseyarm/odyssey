@@ -17,6 +17,7 @@ use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server_interface::ExposureMode;
 
+use super::brightness::stepped;
 use super::exposure_rows::{exposure_rows, parse_exposure_gain};
 use super::field_issue::{FieldIssue, visible_issue};
 use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
@@ -190,13 +191,9 @@ impl SensorSettings {
     /// Moves the form's exposure and gain `step` rungs along the brightness scale. Empty or
     /// invalid fields start from the setting a tracker ships with.
     fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::views::calibrate::manual::brightness::{LADDER, nearest};
         let exposure = self.form.exposure_us.trim().parse::<u16>();
         let gain = self.form.gain.trim().parse::<u8>();
-        let next = nearest(exposure.unwrap_or(4000), gain.unwrap_or(4))
-            .saturating_add_signed(step)
-            .min(LADDER.len() - 1);
-        let (exposure_us, gain) = LADDER[next];
+        let (exposure_us, gain) = stepped((exposure.unwrap_or(4000), gain.unwrap_or(4)), step);
         self.form.exposure_us = exposure_us.to_string();
         self.form.gain = gain.to_string();
         self.push_exposure(window, cx);

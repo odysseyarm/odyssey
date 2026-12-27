@@ -6,8 +6,6 @@ use std::ops::RangeInclusive;
 /// Physical screen diagonals the wizard accepts. The solver would take any
 /// positive number. The range rejects a typo such as 550 for 55.
 pub(crate) const DIAGONAL_RANGE_IN: RangeInclusive<f64> = 10.0..=200.0;
-/// The same for manual calibration, which takes projected pictures by their diagonal too.
-pub(crate) const MANUAL_DIAGONAL_RANGE_IN: RangeInclusive<f64> = 10.0..=400.0;
 
 /// Color exposure in microseconds. The camera clamps to what it supports. The
 /// range covers the useful span from a bright screen in a dark room to a dim

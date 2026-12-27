@@ -193,7 +193,7 @@ fn header(p: &Palette, wizard: &Entity<Wizard>, demo: bool) -> impl IntoElement 
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.fg_muted)
-            .child("CALIBRATE SCREEN · AUTOMATIC"),
+            .child("CALIBRATE SCREEN"),
     );
     if demo {
         title = title.child(

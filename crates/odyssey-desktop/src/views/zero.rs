@@ -97,21 +97,6 @@ pub(crate) fn left_unsaved(cx: &App) -> Option<[u8; 6]> {
         .map(|(uuid, _)| *uuid)
 }
 
-/// Tells Zero that a calibration saved the zero of tracker `uuid`. Its controls outlive the window.
-pub(crate) fn saved_elsewhere(uuid: [u8; 6], cx: &mut App) {
-    let controls = match cx.try_global() {
-        Some(ZeroWindow::Closed(controls) | ZeroWindow::Opening(controls)) => Some(controls),
-        Some(ZeroWindow::Open(window)) => window.read(cx).ok().map(|zero| &zero.controls),
-        None => None,
-    };
-    if let Some(controls) = controls.and_then(|controls| controls.get(&uuid)).cloned() {
-        controls.update(cx, |controls, cx| {
-            controls.state.saved_elsewhere();
-            cx.notify();
-        });
-    }
-}
-
 pub(crate) fn open(monitor: DisplayId, cx: &mut App) {
     match *cx.default_global::<ZeroWindow>() {
         ZeroWindow::Closed(_) => {}
@@ -530,7 +515,7 @@ mod tests {
     use crate::workspace::Alignment;
 
     #[gpui::test]
-    fn a_zero_that_a_calibration_saved_is_not_called_unsaved(cx: &mut TestAppContext) {
+    fn an_unsaved_zero_is_remembered_after_the_window_closes(cx: &mut TestAppContext) {
         crate::test_app::start(cx);
         let uuid = [7; 6];
         let window = cx.add_window(|window, cx| {
@@ -547,8 +532,6 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(ZeroWindow::Closed(HashMap::from([(uuid, controls)])));
             assert_eq!(left_unsaved(cx), Some(uuid));
-            saved_elsewhere(uuid, cx);
-            assert_eq!(left_unsaved(cx), None);
         });
     }
 }

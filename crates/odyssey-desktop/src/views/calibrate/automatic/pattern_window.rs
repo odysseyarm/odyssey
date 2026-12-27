@@ -6,13 +6,11 @@
 //! [`PatternSlot`].
 
 mod display;
-mod guide;
-mod marker_art;
 mod mode;
 mod pictures;
 mod placement;
 mod screen;
 mod slot;
 
-pub(crate) use mode::{BrightnessView, PatternEvent, PatternLoss, PatternMode};
+pub(crate) use mode::{PatternEvent, PatternLoss, PatternMode};
 pub(crate) use slot::PatternSlot;
