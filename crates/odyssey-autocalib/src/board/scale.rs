@@ -9,14 +9,12 @@ use super::{
 };
 use crate::camera::{CameraGeometry, Frames};
 use crate::plane::{RansacParams, apply_homography, pixel_ray, project_pinhole, ransac_plane};
+use crate::solve::DEPTH_RANGE_M;
 
 /// Depth points in the board region needed before a plane is fitted.
 const MIN_DEPTH_POINTS: usize = 60;
 /// Inliers of the depth plane needed.
 const MIN_DEPTH_INLIERS: usize = 50;
-/// Depths outside this range (meters) are sensor noise or dropouts, not the
-/// board.
-const DEPTH_RANGE_M: (f64, f64) = (0.1, 10.0);
 /// The depth plane's inlier threshold is this constant (meters) plus
 /// [`PLANE_THRESHOLD_PER_METER`] times the board distance, since depth noise
 /// grows with distance.

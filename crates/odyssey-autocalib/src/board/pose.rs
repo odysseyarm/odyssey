@@ -6,7 +6,7 @@ use nalgebra::{DMatrix, DVector, Matrix3, Point2, Rotation3, Vector2, Vector3};
 
 use super::BoardError;
 use crate::camera::Intrinsics;
-use crate::plane::{apply_homography, project_pinhole};
+use crate::plane::{circle_center_bias, project_pinhole};
 
 /// A homography column shorter than this has no direction to decompose.
 const MIN_HOMOGRAPHY_COLUMN_NORM: f64 = 1e-12;
@@ -16,9 +16,6 @@ const UNPROJECTABLE_RESIDUAL_PX: f64 = 1e6;
 /// Rounds of fitting the pose and correcting the centroids for the bias that
 /// pose predicts.
 const BIAS_CORRECTION_ROUNDS: usize = 3;
-/// The imaged circle has no finite center (it is a parabola or hyperbola)
-/// when the homogeneous coordinate of its center is under this.
-const MIN_POLE_W: f64 = 1e-18;
 
 /// Levenberg-Marquardt iterations at most.
 const MAX_ITERATIONS: usize = 30;
@@ -221,35 +218,6 @@ fn refine_pose(
     (r, t)
 }
 
-/// How far a dot's measured centroid sits from the image of its true center:
-/// the offset between the center of the ellipse a circle of radius `rho`
-/// images to and the image of the circle's center, under `h`. A circle seen at
-/// an angle projects to an ellipse whose near half is bigger, so its centroid
-/// is not the image of the circle's center. The ellipse center is the pole of
-/// the line at infinity with respect to the imaged conic.
-fn centroid_bias(h: &Matrix3<f64>, g: Vector2<f64>, rho: f64) -> Option<Vector2<f64>> {
-    let inverse = h.try_inverse()?;
-    let circle = Matrix3::new(
-        1.0,
-        0.0,
-        -g.x,
-        0.0,
-        1.0,
-        -g.y,
-        -g.x,
-        -g.y,
-        g.x * g.x + g.y * g.y - rho * rho,
-    );
-    let conic = inverse.transpose() * circle * inverse;
-    let pole = conic.try_inverse()? * Vector3::new(0.0, 0.0, 1.0);
-    if pole.z.abs() < MIN_POLE_W {
-        return None;
-    }
-    let ellipse_center = Vector2::new(pole.x / pole.z, pole.y / pole.z);
-    let projected = apply_homography(h, Point2::from(g))?;
-    Some(ellipse_center - projected.coords)
-}
-
 /// The rigid pose of the board and the dot centers it was fitted to.
 #[derive(Debug)]
 pub(super) struct PoseFit {
@@ -298,7 +266,7 @@ pub(super) fn fit_pose(
         (r, t) = refine_pose(&observations, r, t);
         let h = pose_homography(intrinsics, &r, &t);
         for (i, g) in grid.iter().enumerate() {
-            let bias = centroid_bias(&h, *g, rho).unwrap_or_else(Vector2::zeros);
+            let bias = circle_center_bias(&h, Point2::from(*g), rho).unwrap_or_else(Vector2::zeros);
             centers[i] = measured[i] - bias;
         }
     }
