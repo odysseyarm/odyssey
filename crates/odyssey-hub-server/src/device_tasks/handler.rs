@@ -32,7 +32,7 @@ use tracing::{info, warn};
 
 use super::connection::streams_refused;
 use super::context::DeviceTaskContext;
-use super::messages::{DeviceTaskMessage, Message};
+use super::messages::{DeviceTaskMessage, ImageConflict, Message};
 use super::sensor_streams::{DeviceStreamEvent, SensorStreams, StreamRestartTimers};
 use super::tracking::DeviceTracker;
 use super::transport_selection::TransportSelection;
@@ -290,42 +290,16 @@ impl DeviceHandler {
         // Sensor operations and link replacement must never race the image session's
         // ownership of the camera mode. Capture ends before the control path below pauses
         // streams, changes transport or replaces an endpoint.
-        if self.image_session.is_some()
-            && matches!(
-                &message,
-                DeviceTaskMessage::ReadRegister { .. }
-                    | DeviceTaskMessage::WriteRegister { .. }
-                    | DeviceTaskMessage::ReadConfig { .. }
-                    | DeviceTaskMessage::WriteConfig { .. }
-                    | DeviceTaskMessage::FlashSettings { .. }
-                    | DeviceTaskMessage::OtaExchange { .. }
-                    | DeviceTaskMessage::WriteOtaObject { .. }
-                    | DeviceTaskMessage::SetTransportMode { .. }
-                    | DeviceTaskMessage::AddControlDevice { .. }
-                    | DeviceTaskMessage::RemoveControlDevice
-            )
-        {
+        let conflict = message.image_conflict();
+        if conflict != ImageConflict::None && self.image_session.is_some() {
             self.stop_image_session(Some(tonic::Status::aborted(
                 "image session ended for device control or transport change",
             )))
             .await;
         }
-        if self.image_reboot_required {
-            let refused = "Legacy image mode requires reboot/power-cycle and reconnect before sensor settings can be accessed.";
-            match message {
-                DeviceTaskMessage::ReadRegister { reply, .. }
-                | DeviceTaskMessage::ReadConfig { reply, .. } => {
-                    let _ = reply.send(Err(refused.to_owned()));
-                    return ControlFlow::Continue(());
-                }
-                DeviceTaskMessage::WriteRegister { reply, .. }
-                | DeviceTaskMessage::WriteConfig { reply, .. }
-                | DeviceTaskMessage::FlashSettings { reply } => {
-                    let _ = reply.send(Err(refused.to_owned()));
-                    return ControlFlow::Continue(());
-                }
-                _ => {}
-            }
+        if conflict == ImageConflict::NeedsSettings && self.image_reboot_required {
+            message.refuse_settings("Legacy image mode requires reboot/power-cycle and reconnect before sensor settings can be accessed.");
+            return ControlFlow::Continue(());
         }
         match message {
             DeviceTaskMessage::Reboot { reply } => {

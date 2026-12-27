@@ -517,6 +517,18 @@ async fn radio_update_is_refused_before_any_traffic_on_a_unit_without_the_ota_ca
 }
 
 impl Harness {
+    async fn ask<T>(
+        &self,
+        message: impl FnOnce(oneshot::Sender<Result<T, String>>) -> DeviceTaskMessage,
+    ) -> Result<T, String> {
+        let (reply, answer) = oneshot::channel();
+        self.send(message(reply)).await;
+        tokio::time::timeout(WAIT, answer)
+            .await
+            .expect("handler answers")
+            .expect("handler replies")
+    }
+
     /// Messages are handled in order, so once this reply arrives everything sent before
     /// it has been handled. An unknown config kind is refused without touching a link.
     async fn barrier(&self) {
@@ -1189,14 +1201,9 @@ async fn reports_come_back_after_a_refused_request() {
     let harness = start_auto_unit_over_ble(&ble);
     harness.barrier().await;
     ble.requests();
-    let (reply, answer) = oneshot::channel();
     harness
-        .send(DeviceTaskMessage::ReadConfig { kind: 0, reply })
-        .await;
-    tokio::time::timeout(WAIT, answer)
+        .ask(|reply| DeviceTaskMessage::ReadConfig { kind: 0, reply })
         .await
-        .expect("handler answers")
-        .expect("handler replies")
         .expect_err("the fake unit refuses it");
     let actions = ble.stream_actions();
     assert!(actions.contains(&StreamAction::DisableAll));
@@ -1724,6 +1731,73 @@ async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
     usb.report_impact(812).await;
     harness.expect_impact(812).await;
     drop(images);
+}
+
+/// An older tracker's sensor stays in image mode until it reboots, and can't answer until then.
+#[tokio::test]
+async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images() {
+    use futures::StreamExt as _;
+
+    type Ask<T> = fn(oneshot::Sender<Result<T, String>>) -> DeviceTaskMessage;
+
+    let mut usb = FakeLink::with_images(true);
+    let mut connected = device(true);
+    connected.product_id = odyssey_protocol::ProductId::AtsLite as u16;
+    connected.transport = Transport::Usb;
+    connected.events_transport = EventsTransport::Wired;
+    connected.events_connected = true;
+    let harness = start_handler_with_links(
+        connected,
+        None,
+        Some(usb.device.clone()),
+        Some(usb.device.clone()),
+    );
+    let mut images = request_images(&harness).await.expect("image stream starts");
+    usb.requests();
+
+    let reads: [Ask<u8>; 2] = [
+        |reply| DeviceTaskMessage::ReadRegister {
+            port: 0,
+            bank: 0,
+            address: 1,
+            reply,
+        },
+        |reply| DeviceTaskMessage::ReadConfig { kind: 0, reply },
+    ];
+    let writes: [Ask<()>; 3] = [
+        |reply| DeviceTaskMessage::WriteRegister {
+            port: 0,
+            bank: 0,
+            address: 1,
+            data: 1,
+            reply,
+        },
+        |reply| DeviceTaskMessage::WriteConfig {
+            kind: 0,
+            value: 1,
+            reply,
+        },
+        |reply| DeviceTaskMessage::FlashSettings { reply },
+    ];
+    for request in reads {
+        let refused = harness.ask(request).await.expect_err("refused");
+        assert!(refused.contains("reboot"), "{refused}");
+    }
+    for request in writes {
+        let refused = harness.ask(request).await.expect_err("refused");
+        assert!(refused.contains("reboot"), "{refused}");
+    }
+    let ended = images.next().await.expect("the stream says why it ends");
+    assert_eq!(
+        ended.expect_err("the images end").code(),
+        tonic::Code::Aborted
+    );
+    assert!(
+        usb.requests()
+            .iter()
+            .all(|request| matches!(request, Request::ImageCommand(ImageCommand::Stop { .. }))),
+        "nothing else reaches the tracker"
+    );
 }
 
 #[tokio::test]

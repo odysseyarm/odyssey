@@ -41,7 +41,7 @@ impl DeviceHandler {
         if self.held_exposure.is_some() {
             return Err("A calibration already controls this tracker's exposure.".into());
         }
-        if self.image_session.is_some() || self.image_reboot_required {
+        if self.is_in_image_mode() {
             return Err("Close the camera preview and restore tracking first.".into());
         }
         let links = self.packet_links();

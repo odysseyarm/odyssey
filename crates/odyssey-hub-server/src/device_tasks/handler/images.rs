@@ -74,6 +74,11 @@ fn image_error(error: odyssey_usb::Error) -> Status {
 }
 
 impl DeviceHandler {
+    /// Whether the camera sends images, or a tracker still needs a reboot after it did.
+    pub(super) fn is_in_image_mode(&self) -> bool {
+        self.image_session.is_some() || self.image_reboot_required
+    }
+
     #[expect(
         clippy::result_large_err,
         reason = "image RPC replies carry tonic::Status; boxing would add an allocation"

@@ -254,6 +254,83 @@ pub(crate) enum DeviceTaskMessage {
     RemoveEventsDevice(Arc<()>),
 }
 
+/// What a message does to a camera that sends images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ImageConflict {
+    /// It leaves the sensor alone, or checks for images itself.
+    None,
+    /// It uses the sensor or replaces a link, so the images have to end first.
+    EndsImages,
+    /// It also reaches sensor settings, which a tracker that needs a reboot after its images can't
+    /// serve before that.
+    NeedsSettings,
+}
+
+impl DeviceTaskMessage {
+    pub(super) fn image_conflict(&self) -> ImageConflict {
+        match self {
+            Self::ReadRegister { .. }
+            | Self::WriteRegister { .. }
+            | Self::ReadConfig { .. }
+            | Self::WriteConfig { .. }
+            | Self::FlashSettings { .. } => ImageConflict::NeedsSettings,
+            Self::OtaExchange { .. }
+            | Self::WriteOtaObject { .. }
+            | Self::SetTransportMode { .. }
+            | Self::AddControlDevice { .. }
+            | Self::RemoveControlDevice => ImageConflict::EndsImages,
+            Self::ResetZero
+            | Self::StartImages { .. }
+            | Self::Reboot { .. }
+            | Self::SaveZero
+            | Self::GetAutoExposure { .. }
+            | Self::SetAutoExposure { .. }
+            | Self::HoldExposure { .. }
+            | Self::SetHeldExposure { .. }
+            | Self::ReleaseExposure { .. }
+            | Self::SubscribeAims(_)
+            | Self::SubscribeScreenGroups(_)
+            | Self::FollowScreenGroup { .. }
+            | Self::SetOwnExposure { .. }
+            | Self::SetExposureMode { .. }
+            | Self::SaveAimCalibration { .. }
+            | Self::GetSightOffset(_)
+            | Self::WriteVendor(..)
+            | Self::MarkerHint(_)
+            | Self::Zero(..)
+            | Self::ClearZero
+            | Self::UndoZeroChange
+            | Self::StartPairing { .. }
+            | Self::CancelPairing { .. }
+            | Self::SetNetCoreVersion(_)
+            | Self::SetBootloaderVersion(_)
+            | Self::ListBonds { .. }
+            | Self::RemoveBond { .. }
+            | Self::PairSystemBluetooth { .. }
+            | Self::ClearBond { .. }
+            | Self::SetDeviceName { .. }
+            | Self::AddEventsDevice { .. }
+            | Self::RemoveEventsDevice(_) => ImageConflict::None,
+        }
+    }
+
+    /// Answers a request that [`ImageConflict::NeedsSettings`] with `reason`.
+    pub(super) fn refuse_settings(self, reason: &str) {
+        match self {
+            Self::ReadRegister { reply, .. } | Self::ReadConfig { reply, .. } => {
+                let _ = reply.send(Err(reason.to_owned()));
+            }
+            Self::WriteRegister { reply, .. }
+            | Self::WriteConfig { reply, .. }
+            | Self::FlashSettings { reply } => {
+                let _ = reply.send(Err(reason.to_owned()));
+            }
+            // Whoever waits for a reply gets an error once it is dropped here.
+            _ => {}
+        }
+    }
+}
+
 /// The channels that reach a device's handler task.
 pub(crate) struct DeviceChannels {
     /// `None` for a control-only device. A reconnect without one keeps the listed channel.

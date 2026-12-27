@@ -587,7 +587,7 @@ impl DeviceHandler {
         if self.held_exposure.is_some() {
             return Err("A calibration controls this tracker's exposure right now.".into());
         }
-        if self.image_session.is_some() || self.image_reboot_required {
+        if self.is_in_image_mode() {
             return Err(
                 "Close the camera preview and restore tracking before changing the exposure."
                     .into(),

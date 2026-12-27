@@ -151,10 +151,7 @@ impl DeviceHandler {
         }
         info!("AddEventsDevice - keeping BLE link of {uuid:02x?} as standby next to USB");
         self.events_owner = Some(owner);
-        let sensors = if !link.control_ready()
-            || self.image_session.is_some()
-            || self.image_reboot_required
-        {
+        let sensors = if !link.control_ready() || self.is_in_image_mode() {
             SensorStreams::stopped()
         } else {
             SensorStreams::start(&link, uuid).await

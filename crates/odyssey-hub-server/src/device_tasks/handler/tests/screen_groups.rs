@@ -137,12 +137,7 @@ impl Room {
         &self,
         message: impl FnOnce(oneshot::Sender<Result<T, String>>) -> DeviceTaskMessage,
     ) -> Result<T, String> {
-        let (reply, answer) = oneshot::channel();
-        self.harness.send(message(reply)).await;
-        tokio::time::timeout(WAIT, answer)
-            .await
-            .expect("handler answers")
-            .expect("handler replies")
+        self.harness.ask(message).await
     }
 
     /// What the tracker's settings show in this exposure or gain register.
