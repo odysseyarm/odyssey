@@ -25,11 +25,6 @@ impl ProductId {
         Self::ALL.into_iter().find(|id| *id as u16 == value)
     }
 
-    /// Since: Odyssey Desktop 0.6.0.
-    pub fn supports_control_endpoint(&self) -> bool {
-        matches!(self, Self::AtsLite | Self::Mux)
-    }
-
     /// Whether the device sees markers, rather than passing on what trackers send.
     ///
     /// Since: Unreleased.

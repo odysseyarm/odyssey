@@ -44,8 +44,6 @@ mod schema;
 mod version;
 
 pub mod accessory;
-/// Since: Unreleased.
-///
 pub mod bootloader_diagnostics;
 /// BLE bonds and the transport mode as firmware stores them in flash, and the tracker's BLE
 /// identifiers.
