@@ -187,3 +187,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Devices no longer says that nothing is paired with a dongle after the dongle failed to list its pairings once. It keeps showing the ones it knew.
 - Automatic calibration's Setup page names the size it uses. When you typed a size after measuring by hand, it said that it uses the measurement. For a projector, it always said that the camera measures the picture.
 - When the line or frame for measuring a screen by hand opens on the wrong display, Odyssey says so and how to allow it. Before, it said that the line or frame was closed.
+- "Couldn't show the line or frame on the chosen display" goes away when you choose another display or leave Setup.
