@@ -832,7 +832,6 @@ pub(crate) fn launch(cx: &mut App) {
                 file_type: ConfigFileType::UiState,
                 file_path: path.display().to_string(),
                 error_message,
-                using_default: true,
             };
             show_corruptions(&corruption, vec![damaged], cx);
         }

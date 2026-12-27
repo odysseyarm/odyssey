@@ -139,6 +139,5 @@ fn corruption_event(
         file_type,
         file_path: path.display().to_string(),
         error_message,
-        using_default: true,
     }
 }

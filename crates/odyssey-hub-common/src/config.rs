@@ -89,7 +89,6 @@ pub struct ConfigCorruptionEvent {
     pub file_type: ConfigFileType,
     pub file_path: String,
     pub error_message: String,
-    pub using_default: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
