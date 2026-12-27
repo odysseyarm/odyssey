@@ -644,9 +644,6 @@ dependencies = [
  "embassy-time",
  "embassy-time-driver",
  "embassy-usb",
- "embassy-usb-driver",
- "embedded-storage",
- "embedded-storage-async",
  "futures",
  "heapless 0.9.4",
  "marker-link",
@@ -657,7 +654,6 @@ dependencies = [
  "odyssey-protocol",
  "odyssey-version",
  "panic-probe",
- "serde",
  "static_cell",
  "trouble-host",
 ]
