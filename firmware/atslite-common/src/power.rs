@@ -123,9 +123,9 @@ where
 
     if woke_by_vbus || (rr.is_empty() && vbus_present) {
         if vbus_present {
-            leds.set_state(OFF_WHILE_CHARGING).await;
+            leds.set_state(OFF_WHILE_CHARGING);
         } else {
-            leds.set_state(LedState::Off).await;
+            leds.set_state(LedState::Off);
         }
         set_pending_ship_flag();
     }
@@ -157,7 +157,7 @@ where
         .is_vbus_in_present;
     if !vbus_present {
         defmt::trace!("Pending ship with no VBUS -> ship now");
-        leds.set_state(LedState::Off).await;
+        leds.set_state(LedState::Off);
         pmic.lock().await.enter_ship_mode().await?;
         loop {
             cortex_m::asm::wfe();
@@ -165,7 +165,7 @@ where
     }
     defmt::trace!("Pending ship but VBUS present -> wait for removal");
     // The charging light stays on while the unit is off with VBUS present.
-    leds.set_state(OFF_WHILE_CHARGING).await;
+    leds.set_state(OFF_WHILE_CHARGING);
     embassy_futures::select::select(
         async {
             VBUS_REMOVED_SIG.wait().await;

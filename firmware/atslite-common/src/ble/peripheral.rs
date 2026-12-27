@@ -157,7 +157,7 @@ pub async fn run<C>(
             }
             // custom_task may have been cancelled by either of the other futures. Cleanup belongs
             // to this connection owner, not to the tail of a cancellable child future.
-            session_ended().await;
+            session_ended();
         }
     })
     .await;
@@ -527,7 +527,7 @@ async fn custom_task<'a, C, P: PacketPool>(
         defmt::warn!("[custom_task] Rejecting unencrypted or unknown L2CAP peer");
         return;
     }
-    session_started(peer).await;
+    session_started(peer);
 
     // Each side asks for its own direction. Without it, a link carries 27 bytes a packet.
     if let Err(e) = conn
@@ -754,17 +754,17 @@ static CONNECTED_PEER: BlockingMutex<BmRaw, core::cell::Cell<Option<Identity>>> 
 
 /// Opens the L2CAP session of `peer`. From here on the queues belong to it, so they are emptied
 /// before it counts as connected and not again until it ends.
-async fn session_started(peer: Identity) {
+fn session_started(peer: Identity) {
     super::l2cap_bridge::channels().drain();
     CONNECTED_PEER.lock(|connected| connected.set(Some(peer)));
-    crate::power_state::update_led_for_ble_state().await;
+    crate::power_state::update_led_for_ble_state();
 }
 
 /// Undoes [`session_started`]. Also called for a connection that never got a session.
-async fn session_ended() {
+fn session_ended() {
     super::l2cap_bridge::channels().drain();
     CONNECTED_PEER.lock(|connected| connected.set(None));
-    crate::power_state::update_led_for_ble_state().await;
+    crate::power_state::update_led_for_ble_state();
 }
 
 static CURRENT_NAME: BlockingMutex<BmRaw, RefCell<heapless::String<32>>> =
@@ -871,7 +871,6 @@ pub fn is_connected_peer(bd_addr: [u8; 6]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use embassy_futures::block_on;
     use odyssey_protocol::v1::{Error, UnitMsg};
 
     use super::*;
@@ -888,7 +887,7 @@ mod tests {
         let before = session_generation();
         assert!(queue.try_send(answer(1)).is_ok());
 
-        block_on(session_started(Address::random([1, 2, 3, 4, 5, 6]).into()));
+        session_started(Address::random([1, 2, 3, 4, 5, 6]).into());
         assert!(is_connected());
         assert_ne!(session_generation(), before);
         assert!(queue.control_tx.is_empty());
@@ -901,7 +900,7 @@ mod tests {
 
         let during = session_generation();
         assert!(queue.try_send(answer(3)).is_ok());
-        block_on(session_ended());
+        session_ended();
         assert!(!is_connected());
         assert_ne!(session_generation(), during);
         assert!(queue.control_tx.is_empty());

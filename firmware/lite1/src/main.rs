@@ -135,7 +135,7 @@ async fn main(spawner: Spawner) {
         .await
         .unwrap();
     defmt::info!("Setting LED state TurningOn...");
-    pmic_leds.set_state(LedState::TurningOn).await;
+    pmic_leds.set_state(LedState::TurningOn);
     let pwr_btn_task = pwr_btn;
     defmt::info!("Spawning power_button_task...");
     spawner.spawn(power_button_task(pwr_btn_task, pmic, pmic_leds).unwrap());
@@ -367,12 +367,10 @@ async fn main(spawner: Spawner) {
             .unwrap(),
     );
 
-    pmic_leds
-        .set_state(LedState::Battery {
-            level: BatteryLevel::High,
-            ble_connected: false,
-        })
-        .await;
+    pmic_leds.set_state(LedState::Battery {
+        level: BatteryLevel::High,
+        ble_connected: false,
+    });
     defmt::info!("Initialization complete, starting object mode");
 
     let ctx = object_mode::ObjectModeContext {

@@ -4,8 +4,8 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
-use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use npm1300_rs::NPM1300;
 use npm1300_rs::leds::LedMode;
@@ -144,13 +144,15 @@ enum LedCmd {
 /// The one status LED.
 pub(crate) static PMIC_LEDS: PmicLedsHandle = PmicLedsHandle::new();
 
-/// Sends commands to the LED animator. While somebody has a [`LedHold`], all others are ignored.
+/// Tells the LED animator what to show. While somebody has a [`LedHold`], all others are ignored.
 #[expect(
     missing_debug_implementations,
-    reason = "the channel is an embassy type without Debug"
+    reason = "the signal is an embassy type without Debug"
 )]
 pub struct PmicLedsHandle {
-    commands: Channel<CriticalSectionRawMutex, LedCmd, 4>,
+    /// Only the newest command counts, so nobody waits for the animator. It stops while the PMIC
+    /// doesn't answer.
+    command: Signal<CriticalSectionRawMutex, LedCmd>,
     holds: AtomicU8,
 }
 
@@ -159,7 +161,7 @@ pub struct PmicLedsHandle {
 #[must_use]
 #[expect(
     missing_debug_implementations,
-    reason = "the channel is an embassy type without Debug"
+    reason = "the signal is an embassy type without Debug"
 )]
 pub struct LedHold<'a>(&'a PmicLedsHandle);
 
@@ -172,32 +174,31 @@ impl Drop for LedHold<'_> {
 impl PmicLedsHandle {
     const fn new() -> Self {
         Self {
-            commands: Channel::new(),
+            command: Signal::new(),
             holds: AtomicU8::new(0),
         }
     }
 
-    pub async fn set_state(&self, s: LedState) {
-        self.send(LedCmd::Set(s)).await;
+    pub fn set_state(&self, s: LedState) {
+        self.send(LedCmd::Set(s));
     }
 
     /// Like [`Self::set_state`], but keeps the current blink phase instead of restarting it.
-    pub async fn set_state_seamless(&self, s: LedState) {
-        self.send(LedCmd::SetSeamless(s)).await;
+    pub fn set_state_seamless(&self, s: LedState) {
+        self.send(LedCmd::SetSeamless(s));
     }
 
-    async fn send(&self, command: LedCmd) {
+    fn send(&self, command: LedCmd) {
         if self.holds.load(Ordering::Relaxed) == 0 {
-            self.commands.send(command).await;
+            self.command.signal(command);
         }
     }
 
     /// Shows `s` whatever others set, for as long as the caller keeps the hold.
-    pub async fn hold(&self, s: LedState) -> LedHold<'_> {
+    pub fn hold(&self, s: LedState) -> LedHold<'_> {
         self.holds.fetch_add(1, Ordering::Relaxed);
-        let hold = LedHold(self);
-        self.commands.send(LedCmd::Set(s)).await;
-        hold
+        self.command.signal(LedCmd::Set(s));
+        LedHold(self)
     }
 }
 
@@ -254,7 +255,7 @@ where
         loop {
             let (_, frame_ms) = cycle.frame(second);
             let frame_end = frame_start + Duration::from_millis(frame_ms);
-            match select(Timer::at(frame_end), PMIC_LEDS.commands.receive()).await {
+            match select(Timer::at(frame_end), PMIC_LEDS.command.wait()).await {
                 Either::First(()) => {
                     second = !second && cycle.second.is_some();
                     frame_start = Instant::now();
@@ -308,8 +309,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use embassy_futures::block_on;
-
     use super::*;
 
     const HIGH: LedState = LedState::Battery {
@@ -373,25 +372,26 @@ mod tests {
     #[test]
     fn nothing_changes_the_light_before_the_last_hold_ends() {
         let leds = PmicLedsHandle::new();
-        let set = || block_on(leds.set_state_seamless(HIGH));
+        let set = || leds.set_state_seamless(HIGH);
+        let turning_off = Some(LedCmd::Set(LedState::TurningOff));
 
-        let button = block_on(leds.hold(LedState::TurningOff));
-        assert_eq!(
-            leds.commands.try_receive(),
-            Ok(LedCmd::Set(LedState::TurningOff))
-        );
+        // The animator waits for the PMIC, and the light changes more than once.
+        for _ in 0..10 {
+            set();
+        }
+        let button = leds.hold(LedState::TurningOff);
         set();
-        assert!(leds.commands.is_empty());
+        assert_eq!(leds.command.try_take(), turning_off);
 
         // The battery runs empty while the button turns the unit off, and then USB is plugged in.
-        let empty_battery = block_on(leds.hold(LedState::TurningOff));
-        leds.commands.clear();
+        let empty_battery = leds.hold(LedState::TurningOff);
+        assert_eq!(leds.command.try_take(), turning_off);
         drop(empty_battery);
         set();
-        assert!(leds.commands.is_empty());
+        assert_eq!(leds.command.try_take(), None);
 
         drop(button);
         set();
-        assert_eq!(leds.commands.try_receive(), Ok(LedCmd::SetSeamless(HIGH)));
+        assert_eq!(leds.command.try_take(), Some(LedCmd::SetSeamless(HIGH)));
     }
 }

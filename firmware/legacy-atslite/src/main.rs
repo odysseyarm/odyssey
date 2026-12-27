@@ -254,7 +254,7 @@ async fn main(spawner: Spawner) {
         .await
         .unwrap();
     defmt::info!("Setting LED state TurningOn...");
-    pmic_leds.set_state(LedState::TurningOn).await;
+    pmic_leds.set_state(LedState::TurningOn);
     let pwr_btn_task = pwr_btn;
     defmt::info!("Spawning power_button_task...");
     spawner.spawn(power_button_task(pwr_btn_task, pmic, pmic_leds).unwrap());

@@ -20,12 +20,12 @@ pub static CHARGE_COMPLETE: AtomicBool = AtomicBool::new(false);
 
 /// Re-derives the LED state from the last battery reading and the BLE connection. Call it when
 /// the BLE connection changes so the LED reacts without waiting for the next battery tick.
-pub async fn update_led_for_ble_state() {
+pub fn update_led_for_ble_state() {
     let vbus_present = VBUS_PRESENT.load(Ordering::Relaxed);
     let soc = SOC_PERCENT.load(Ordering::Relaxed) as f32;
     let charged = CHARGE_COMPLETE.load(Ordering::Relaxed);
     let state = led_state(vbus_present, charged, soc);
-    PMIC_LEDS.set_state_seamless(state).await;
+    PMIC_LEDS.set_state_seamless(state);
 }
 
 fn led_state(vbus_present: bool, charged: bool, soc: f32) -> LedState {
@@ -213,7 +213,7 @@ pub async fn power_state_task(
         battery_low_since = low_since(low_before, now.as_micros(), v, vbus_present);
         if battery_low_since.is_some_and(|since| now.as_micros() - since >= EMPTY_BATTERY_US) {
             defmt::warn!("Battery empty at {} V - powering off", v);
-            let _hold = leds.hold(LedState::TurningOff).await;
+            let _hold = leds.hold(LedState::TurningOff);
             Timer::after_millis(1000).await;
             match power::power_off_unplugged(pmic).await {
                 Ok(()) => defmt::info!("USB connected - staying on"),
@@ -251,7 +251,6 @@ pub async fn power_state_task(
 
         defmt::trace!("[fg] soc={} %  vbus={}", soc, vbus_present);
 
-        leds.set_state_seamless(led_state(vbus_present, charged, soc))
-            .await;
+        leds.set_state_seamless(led_state(vbus_present, charged, soc));
     }
 }
