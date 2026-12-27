@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use odyssey_hub_common::device::DeviceGate;
@@ -485,14 +486,88 @@ fn label(node: Node) -> impl Bundle {
     backed(node, theme::BACKING)
 }
 
+/// The game that is played, or whose results show. Starting one removes the last.
+#[derive(SystemParam)]
+struct Played<'w> {
+    round: Option<Res<'w, Round>>,
+    run: Option<Res<'w, Run>>,
+    paper: Option<Res<'w, shotgun::Round>>,
+    clays: Option<Res<'w, Clays>>,
+}
+
+impl Played<'_> {
+    fn current(&self) -> Option<Game<'_>> {
+        let round = self.round.as_deref().map(Game::Round);
+        let run = self.run.as_deref().map(Game::Run);
+        let paper = self.paper.as_deref().map(Game::Paper);
+        round
+            .or(run)
+            .or(paper)
+            .or(self.clays.as_deref().map(Game::Clays))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Game<'a> {
+    Round(&'a Round),
+    Run(&'a Run),
+    Paper(&'a shotgun::Round),
+    Clays(&'a Clays),
+}
+
+impl<'a> Game<'a> {
+    fn roster(self) -> Option<&'a Roster> {
+        match self {
+            Self::Paper(round) => Some(&round.roster),
+            Self::Clays(clays) => Some(&clays.roster),
+            Self::Round(_) | Self::Run(_) => None,
+        }
+    }
+
+    fn scores(self) -> &'a [Score] {
+        match self {
+            Self::Round(round) => &round.scores,
+            Self::Run(run) => &run.group().scores,
+            Self::Paper(round) => &round.roster.scores,
+            Self::Clays(clays) => &clays.roster.scores,
+        }
+    }
+
+    fn points(self, shooter: Shooter) -> String {
+        let score = self.scores().iter().find(|score| score.shooter == shooter);
+        let points = score.map_or(0, |score| score.points);
+        match (self, score.map_or(1, Score::multiplier)) {
+            (Self::Round(_), times) if times > 1 => format!("{points} ×{times}"),
+            _ => points.to_string(),
+        }
+    }
+
+    /// Tells players apart when there are several.
+    fn number(self, shooter: Shooter) -> Option<usize> {
+        match self {
+            Self::Round(round) => round.number(shooter),
+            Self::Run(_) => None,
+            Self::Paper(_) | Self::Clays(_) => self.roster()?.number(shooter),
+        }
+    }
+
+    /// A warning before the game goes on without the players.
+    fn closing(self) -> Option<String> {
+        let (left, what) = match self {
+            Self::Round(round) => (round.closing()?, "Ending"),
+            Self::Paper(round) => (round.closing()?, "Moving on"),
+            Self::Run(_) | Self::Clays(_) => return None,
+        };
+        Some(format!("Nobody is shooting. {what} in {:.0}", left.ceil()))
+    }
+}
+
 fn rebuild(
     mut commands: Commands,
     screen: Res<State<Screen>>,
     settings: Res<Settings>,
     hub: Res<Hub>,
-    round: Option<Res<Round>>,
-    run: Option<Res<Run>>,
-    (shooting, clays): (Option<Res<shotgun::Round>>, Option<Res<Clays>>),
+    played: Played,
     fonts: Res<Fonts>,
     supported: Res<Supported>,
     range: Res<Range>,
@@ -501,37 +576,23 @@ fn rebuild(
     roots: Query<Entity, With<Root>>,
     mut built: Local<Option<Layout>>,
 ) {
-    let (scores, game) = if let Some(run) = &run {
-        let game = Played::Run(run.site, run.outcome());
-        (run.group().scores.clone(), game)
-    } else if let Some(shooting) = &shooting {
-        (
-            shooting.roster.scores.clone(),
-            Played::Shotgun(shooting.load),
-        )
-    } else if let Some(clays) = &clays {
-        (clays.roster.scores.clone(), Played::Clays)
-    } else {
-        let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode());
-        let scores = round.as_ref().map(|round| round.scores.clone());
-        (scores.unwrap_or_default(), Played::Round(mode))
+    let game = played.current();
+    let scores = match game {
+        // The range is not a game, so what was played before it does not matter there.
+        Some(game) if *screen.get() != Screen::Range => game.scores(),
+        _ => &[],
     };
-    // The range is not a game, so what was played before it does not matter there.
-    let listed = if *screen.get() == Screen::Range {
-        &[]
-    } else {
-        &scores[..]
-    };
-    let steady = round
-        .as_ref()
+    let steady = played
+        .round
+        .as_deref()
         .filter(|round| *screen.get() == Screen::Playing && round.mode() == Mode::Steady);
     let layout = Layout {
-        plates: steady.map_or_else(Vec::new, |round| round.plates()),
+        plates: steady.map_or_else(Vec::new, Round::plates),
         range: range.clone(),
         zeroing: !zeroing.0.is_empty(),
         standing: hub.standing().is_some(),
-        boss: run.as_ref().is_some_and(|run| run.room == ROOMS),
-        winners: steady.map_or_else(Vec::new, |round| round.winners()),
+        boss: played.run.as_ref().is_some_and(|run| run.room == ROOMS),
+        winners: steady.map_or_else(Vec::new, Round::winners),
         closing: steady.is_some_and(|round| round.closing().is_some()),
         aspect: window.width() / window.height().max(1.0),
         screen: *screen.get(),
@@ -545,7 +606,7 @@ fn rebuild(
             .iter()
             .map(|t| (hub.name(Shooter::Tracker(t.uuid)), t.wireless, t.gate))
             .collect(),
-        players: players(&hub, &settings, listed),
+        players: players(&hub, &settings, scores),
     };
     if built.as_ref() == Some(&layout) {
         return;
@@ -578,7 +639,7 @@ fn rebuild(
             Screen::Range => range_controls(root, &mut ui, &hub, &layout),
             Screen::Loads => loads(root, &mut ui),
             Screen::Shotgun => {
-                let shared = if clays.is_some() {
+                let shared = if played.clays.is_some() {
                     "Everyone shoots at the same clays"
                 } else {
                     "Everyone shares this target"
@@ -586,7 +647,11 @@ fn rebuild(
                 shotgun_hud(root, &ui, &hub, &layout.players, shared);
             }
             Screen::Dungeon => dungeon(root, &ui, &hub, &layout),
-            Screen::Results => results(root, &mut ui, &hub, &scores, game),
+            Screen::Results => {
+                if let Some(game) = game {
+                    results(root, &mut ui, &hub, game);
+                }
+            }
             Screen::Quit => quit(root, &mut ui),
             Screen::Choose => choose(root, &mut ui, &hub),
         });
@@ -1443,24 +1508,8 @@ fn quit(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
     });
 }
 
-/// The game that the results belong to.
-#[derive(PartialEq, Eq)]
-enum Played {
-    Round(Mode),
-    /// With the way it ended.
-    Run(Site, String),
-    Shotgun(Load),
-    Clays,
-}
-
-fn results(
-    root: &mut ChildSpawnerCommands,
-    ui: &mut Builder,
-    hub: &Hub,
-    scores: &[Score],
-    game: Played,
-) {
-    let mut ranked = scores.to_vec();
+fn results(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, game: Game) {
+    let mut ranked = game.scores().to_vec();
     ranked.sort_by_key(|score| std::cmp::Reverse(score.points));
     root.spawn(panel(Node {
         width: percent(100),
@@ -1468,11 +1517,17 @@ fn results(
         ..column(2.0)
     }))
     .with_children(|page| {
-        let (heading, again) = match &game {
-            Played::Round(mode) => (format!("{} results", mode.name()), Action::Play(*mode)),
-            Played::Run(site, outcome) => (outcome.clone(), Action::Explore(*site)),
-            Played::Shotgun(load) => (format!("{} results", load.name()), Action::Shotgun(*load)),
-            Played::Clays => ("Clays results".into(), Action::Clays),
+        let (heading, again) = match game {
+            Game::Round(round) => {
+                let mode = round.mode();
+                (format!("{} results", mode.name()), Action::Play(mode))
+            }
+            Game::Run(run) => (run.outcome(), Action::Explore(run.site)),
+            Game::Paper(round) => {
+                let load = round.load;
+                (format!("{} results", load.name()), Action::Shotgun(load))
+            }
+            Game::Clays(_) => ("Clays results".into(), Action::Clays),
         };
         page.spawn(ui.text(heading, theme::TITLE, theme::FG_STRONG, true));
         if ranked.is_empty() {
@@ -1489,7 +1544,9 @@ fn results(
                     .with_child(ui.text(text, theme::BODY, color, bold));
                 };
                 cell(hub.name(score.shooter), 32.0, color, true);
-                if let Played::Shotgun(load) = game {
+                let steady = matches!(game, Game::Round(round) if round.mode() == Mode::Steady);
+                if let Game::Paper(round) = game {
+                    let load = round.load;
                     let thing = if load == Load::Slug { "slug" } else { "pellet" };
                     let on = format!("{} on target", count(score.points, thing));
                     cell(on, 36.0, theme::FG_STRONG, true);
@@ -1499,13 +1556,13 @@ fn results(
                     cell(count(score.shots, "shell"), 18.0, theme::FG, false);
                     return;
                 }
-                if game == Played::Clays {
+                if let Game::Clays(_) = game {
                     let broken = format!("{} of {CLAYS} clays", score.points);
                     cell(broken, 26.0, theme::FG_STRONG, true);
                 } else {
                     cell(score.points.to_string(), 14.0, theme::FG_STRONG, true);
                 }
-                if game == Played::Round(Mode::Steady) {
+                if steady {
                     let average = score.points as f32 / score.shots.max(1) as f32;
                     cell(format!("{average:.1} a shot"), 24.0, theme::FG, false);
                     cell(count(score.bullseyes, "bullseye"), 24.0, theme::FG, false);
@@ -1523,7 +1580,7 @@ fn results(
                     theme::FG,
                     false,
                 );
-                if game == Played::Round(Mode::Skim) {
+                if let Game::Round(_) = game {
                     cell(count(score.skip_hits, "skip shot"), 24.0, theme::FG, false);
                 }
             });
@@ -1699,28 +1756,39 @@ fn count(number: u32, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 
-fn points(scores: &[Score], shooter: Shooter) -> String {
-    let score = scores.iter().find(|score| score.shooter == shooter);
-    score.map_or(0, |score| score.points).to_string()
-}
-
 fn refresh(
     hub: Res<Hub>,
-    round: Option<Res<Round>>,
-    run: Option<Res<Run>>,
-    shooting: Option<Res<shotgun::Round>>,
-    clays: Option<Res<Clays>>,
+    played: Played,
     zeroing: Res<Zeroing>,
     hits: Res<Hits>,
     mut texts: Query<(&Live, &mut Text)>,
 ) {
-    let roster: Option<&Roster> = match (&shooting, &clays) {
-        (Some(shooting), _) => Some(&shooting.roster),
-        (None, Some(clays)) => Some(&clays.roster),
-        (None, None) => None,
-    };
+    let game = played.current();
+    let (round, run) = (played.round.as_deref(), played.run.as_deref());
     for (live, mut text) in &mut texts {
         let value = match *live {
+            Live::Clock => round.map(|round| {
+                let left = (ROUND_SECONDS - round.clock.max(0.0)).ceil() as u32;
+                format!("{}:{:02}", left / 60, left % 60)
+            }),
+            Live::Countdown => round
+                .filter(|round| round.clock < 0.0)
+                .map(|round| format!("{:.0}", (-round.clock).ceil())),
+            Live::Score(shooter) => game.map(|game| game.points(shooter)),
+            Live::Left(shooter) => round.map(|round| {
+                let winners = round.winners();
+                match STEADY_SHOTS - round.shots(shooter) {
+                    _ if winners.contains(&shooter) => {
+                        if winners.len() > 1 { "Tie" } else { "Winner" }.into()
+                    }
+                    0 => "Done".into(),
+                    left => format!("{left} left"),
+                }
+            }),
+            Live::Number(shooter) => game
+                .and_then(|game| game.number(shooter))
+                .map(|number| number.to_string()),
+            Live::Closing => game.and_then(Game::closing),
             Live::Tracker(shooter) => hub
                 .trackers
                 .iter()
@@ -1738,47 +1806,6 @@ fn refresh(
                         _ => "Needs attention in Odyssey Desktop".into(),
                     }
                 }),
-            Live::Hits(shooter) => Some(hits.text(shooter)),
-            Live::Stage if clays.is_some() => clays.as_ref().map(|clays| clays.place()),
-            Live::Yards if clays.is_some() => {
-                clays.as_ref().map(|clays| clays.flight().name().to_owned())
-            }
-            Live::Stage => shooting.as_ref().map(|shooting| {
-                let target = shooting.stage + 1;
-                format!("{}, target {target} of {STAGES}", shooting.load.name())
-            }),
-            Live::Yards => shooting
-                .as_ref()
-                .map(|shooting| format!("{} yd", shooting.yards())),
-            Live::Shells(shooter) => roster.map(|roster| {
-                let left = roster.left(shooter);
-                format!("{} left", count(u32::from(left), "shell"))
-            }),
-            Live::Closing if shooting.is_some() => shooting.as_ref().map(|shooting| {
-                shooting.closing().map_or_else(String::new, |left| {
-                    format!("Nobody is shooting. Moving on in {:.0}", left.ceil())
-                })
-            }),
-            Live::Number(shooter) if roster.is_some() => roster
-                .and_then(|roster| roster.number(shooter))
-                .map(|number| number.to_string()),
-            Live::Score(shooter) if roster.is_some() => {
-                roster.map(|roster| points(&roster.scores, shooter))
-            }
-            Live::Room => run.as_ref().map(|run| run.place()),
-            Live::Goal => run.as_ref().map(|run| run.goal()),
-            Live::Hearts => run.as_ref().map(|run| {
-                let (left, most) = (run.group().hearts as usize, run.group().most as usize);
-                // A longer row would cover the goal.
-                let hearts: Vec<_> = (0..most)
-                    .map(|heart| if heart < left { '♥' } else { '♡' })
-                    .collect();
-                let rows: Vec<String> = hearts.chunks(5).map(|row| row.iter().collect()).collect();
-                rows.join("\n")
-            }),
-            Live::Score(shooter) if run.is_some() => {
-                run.as_ref().map(|run| points(&run.group().scores, shooter))
-            }
             Live::Aiming(shooter) => hub
                 .trackers
                 .iter()
@@ -1796,41 +1823,37 @@ fn refresh(
                         _ => "Not aimed at the screen".into(),
                     },
                 ),
-            _ => round.as_ref().map(|round| match *live {
-                Live::Clock => {
-                    let left = (ROUND_SECONDS - round.clock.max(0.0)).ceil() as u32;
-                    format!("{}:{:02}", left / 60, left % 60)
+            Live::Hits(shooter) => Some(hits.text(shooter)),
+            Live::Stage => match game {
+                Some(Game::Paper(round)) => {
+                    let target = round.stage + 1;
+                    Some(format!(
+                        "{}, target {target} of {STAGES}",
+                        round.load.name()
+                    ))
                 }
-                Live::Countdown if round.clock < 0.0 => format!("{:.0}", (-round.clock).ceil()),
-                Live::Score(shooter) => round
-                    .scores
-                    .iter()
-                    .find(|score| score.shooter == shooter)
-                    .map_or_else(
-                        || "0".into(),
-                        |score| match score.multiplier() {
-                            1 => score.points.to_string(),
-                            times => format!("{} ×{times}", score.points),
-                        },
-                    ),
-                Live::Left(shooter) => {
-                    let winners = round.winners();
-                    match STEADY_SHOTS - round.shots(shooter) {
-                        _ if winners.contains(&shooter) => {
-                            if winners.len() > 1 { "Tie" } else { "Winner" }.into()
-                        }
-                        0 => "Done".into(),
-                        left => format!("{left} left"),
-                    }
-                }
-                Live::Number(shooter) if round.mode() == Mode::Steady => {
-                    let number = round.number(shooter);
-                    number.map_or_else(String::new, |number| number.to_string())
-                }
-                Live::Closing => round.closing().map_or_else(String::new, |left| {
-                    format!("Nobody is shooting. Ending in {:.0}", left.ceil())
-                }),
-                _ => String::new(),
+                Some(Game::Clays(clays)) => Some(clays.place()),
+                Some(Game::Round(_) | Game::Run(_)) | None => None,
+            },
+            Live::Yards => match game {
+                Some(Game::Paper(round)) => Some(format!("{} yd", round.yards())),
+                Some(Game::Clays(clays)) => Some(clays.flight().name().into()),
+                Some(Game::Round(_) | Game::Run(_)) | None => None,
+            },
+            Live::Shells(shooter) => game.and_then(Game::roster).map(|roster| {
+                let left = roster.left(shooter);
+                format!("{} left", count(u32::from(left), "shell"))
+            }),
+            Live::Room => run.map(Run::place),
+            Live::Goal => run.map(Run::goal),
+            Live::Hearts => run.map(|run| {
+                let (left, most) = (run.group().hearts as usize, run.group().most as usize);
+                // A longer row would cover the goal.
+                let hearts: Vec<_> = (0..most)
+                    .map(|heart| if heart < left { '♥' } else { '♡' })
+                    .collect();
+                let rows: Vec<String> = hearts.chunks(5).map(|row| row.iter().collect()).collect();
+                rows.join("\n")
             }),
         }
         .unwrap_or_default();
@@ -2009,7 +2032,9 @@ fn animate_popups(
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce as _;
     use bevy::state::app::StatesPlugin;
+    use expect_test::expect;
 
     use super::*;
     use crate::players::Glass;
@@ -2040,10 +2065,67 @@ mod tests {
         app
     }
 
+    /// The texts of the page after a frame, from its start to its end.
     fn texts(app: &mut App) -> Vec<String> {
+        let read =
+            |page: Single<Entity, With<Root>>, children: Query<&Children>, texts: Query<&Text>| {
+                let nodes = children.iter_descendants_depth_first(*page);
+                let texts = nodes.filter_map(|node| texts.get(node).ok());
+                texts.map(|text| text.0.clone()).collect::<Vec<_>>()
+            };
         app.update();
-        let mut texts = app.world_mut().query::<&Text>();
-        texts.iter(app.world()).map(|text| text.0.clone()).collect()
+        let texts = app.world_mut().run_system_once(read);
+        texts.expect("one page is open")
+    }
+
+    #[test]
+    fn every_game_shows_its_own_texts() {
+        fn shown(screen: Screen, game: impl Resource) -> String {
+            let mut app = app(screen);
+            app.insert_resource(game);
+            app.update();
+            let mut texts = texts(&mut app);
+            texts.retain(|text| !text.is_empty());
+            texts.join(" | ")
+        }
+
+        let mouse = [Shooter::Mouse];
+        let mut skim = Round::new(Mode::Skim, 1, RULES);
+        let score = Score::of(&mut skim.scores, Shooter::Mouse);
+        (score.points, score.shots, score.hits, score.streak) = (700, 5, 5, 5);
+        let mut steady = Round::new(Mode::Steady, 1, RULES);
+        steady.seat(vec![Shooter::Mouse, Shooter::Tracker([1; 6])], 1.0, None);
+        let mut slow = steady.clone();
+        slow.advance(28.0);
+        let mut run = Run::new(Site::Sewer, 1, 1);
+        run.advance(2.0, 1);
+        let mut paper = shotgun::Round::new(Load::Slug, 1);
+        paper.advance(2.0, &mouse);
+        let shown = [
+            shown(Screen::Playing, skim.clone()),
+            shown(Screen::Results, skim),
+            shown(Screen::Playing, steady.clone()),
+            shown(Screen::Playing, slow),
+            shown(Screen::Results, steady),
+            shown(Screen::Dungeon, run.clone()),
+            shown(Screen::Results, run),
+            shown(Screen::Shotgun, paper.clone()),
+            shown(Screen::Results, paper),
+            shown(Screen::Shotgun, Clays::new(1)),
+            shown(Screen::Results, Clays::new(1)),
+        ];
+        expect![[r#"
+            Mouse | 700 ×2 | 1:00 | 3
+            Skim results | Mouse | 700 | 100% accuracy | 0 in a row | 0 skip shots | Play again | Choose a game | Main menu
+            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | 3
+            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | Nobody is shooting. Ending in 5
+            Steady results | No shots fired | Play again | Choose a game | Main menu
+            Mouse | 0 | ♥♥♥♥♥ | Tunnel 1 of 5 | Shoot every creature
+            You reached tunnel 1 of 5 | No shots fired | Play again | Choose a game | Main menu
+            Mouse | 0 | 2 shells left | Slug, target 1 of 4 | 64 yd
+            Slug results | No shots fired | Play again | Choose a game | Main menu
+            Mouse | 0 | 2 shells left | Stand 1 of 5, one clay | Crosser
+            Clays results | No shots fired | Play again | Choose a game | Main menu"#]].assert_eq(&shown.join("\n"));
     }
 
     #[test]

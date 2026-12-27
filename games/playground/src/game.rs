@@ -117,36 +117,24 @@ fn act(
     mut sounds: MessageWriter<Sound>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    let seed = time.elapsed().subsec_nanos();
     for Press(action) in presses.read() {
         info!("{action:?}");
         sounds.write(Sound::Select);
         match *action {
             Action::Open(screen) => next.set(screen),
             Action::Play(mode) => {
-                let seed = time.elapsed().subsec_nanos();
                 let round = Round::new(mode, seed, rules(&hub, &settings, *supported));
-                clear_games(&mut commands);
-                commands.insert_resource(round);
-                next.set(Screen::Playing);
+                start(&mut commands, &mut next, Screen::Playing, round);
             }
             Action::Shotgun(load) => {
-                let seed = time.elapsed().subsec_nanos();
-                clear_games(&mut commands);
-                commands.insert_resource(shotgun::Round::new(load, seed));
-                next.set(Screen::Shotgun);
+                let round = shotgun::Round::new(load, seed);
+                start(&mut commands, &mut next, Screen::Shotgun, round);
             }
-            Action::Clays => {
-                let seed = time.elapsed().subsec_nanos();
-                clear_games(&mut commands);
-                commands.insert_resource(Clays::new(seed));
-                next.set(Screen::Shotgun);
-            }
+            Action::Clays => start(&mut commands, &mut next, Screen::Shotgun, Clays::new(seed)),
             Action::Explore(site) => {
-                let players = hub.present(&settings).len();
-                let seed = time.elapsed().subsec_nanos();
-                clear_games(&mut commands);
-                commands.insert_resource(Run::new(site, seed, players));
-                next.set(Screen::Dungeon);
+                let run = Run::new(site, seed, hub.present(&settings).len());
+                start(&mut commands, &mut next, Screen::Dungeon, run);
             }
             Action::Step(setting, up) => {
                 if let Some(changed) = settings.stepped(setting, up) {
@@ -170,12 +158,19 @@ fn act(
     }
 }
 
-/// Removes the last game, whose results would show instead of the next one's.
-fn clear_games(commands: &mut Commands) {
+/// Starts a game in place of the last one, whose results would show instead of its own.
+fn start(
+    commands: &mut Commands,
+    next: &mut NextState<Screen>,
+    screen: Screen,
+    game: impl Resource,
+) {
     commands.remove_resource::<Round>();
     commands.remove_resource::<Run>();
     commands.remove_resource::<shotgun::Round>();
     commands.remove_resource::<Clays>();
+    commands.insert_resource(game);
+    next.set(screen);
 }
 
 fn rules(hub: &Hub, settings: &Settings, supported: Supported) -> Rules {
