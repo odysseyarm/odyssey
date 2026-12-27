@@ -63,6 +63,8 @@ const PROBE_RETRY_MAX: Duration = Duration::from_secs(300);
 /// Wait after a failed session, doubling up to [`SESSION_RETRY_MAX`] while the failures continue.
 const SESSION_RETRY_MIN: Duration = Duration::from_secs(2);
 const SESSION_RETRY_MAX: Duration = Duration::from_secs(15);
+const RADIO_UNAVAILABLE: &str =
+    "Selected accessory radio unavailable or accessory capability not supported";
 pub(crate) type MarkerDemandCounts = [usize; (odyssey_common::MAX_SCREEN_ID + 1) as usize];
 
 #[derive(Clone)]
@@ -269,9 +271,7 @@ enum RadioEvent {
     Connection {
         address: [u8; 6],
         generation: u64,
-        state: AccessoryConnectionState,
-        error: Option<String>,
-        physical: bool,
+        status: SessionStatus,
     },
     MarkerUpdate {
         address: [u8; 6],
@@ -310,13 +310,12 @@ struct Session {
     info: AccessoryInfo,
 }
 
-/// Everything the manager tracks for one address. `status` is the last
-/// connection state the session reported, and is cleared when its session
-/// is replaced.
+/// Everything the manager tracks for one address. `status` is the last one that
+/// the session reported, and is cleared when its session is replaced.
 #[derive(Default)]
 struct AccessoryState {
     session: Option<Session>,
-    status: Option<ConnectionStatus>,
+    status: Option<SessionStatus>,
     pending_one_shot: Option<OneShotCommand>,
 }
 
@@ -333,10 +332,27 @@ impl AccessoryState {
     }
 }
 
-struct ConnectionStatus {
-    state: AccessoryConnectionState,
-    error: Option<String>,
-    physical: bool,
+/// How far a session has come.
+#[derive(Debug, PartialEq, Eq)]
+enum SessionStatus {
+    Idle,
+    /// Waits until the accessory shows up, without taking a place on the radio.
+    Searching,
+    Connecting,
+    Connected,
+    Failed(String),
+}
+
+impl SessionStatus {
+    /// What clients see. They don't tell searching from connecting.
+    fn published(&self) -> (AccessoryConnectionState, Option<String>) {
+        match self {
+            Self::Idle => (AccessoryConnectionState::Idle, None),
+            Self::Searching | Self::Connecting => (AccessoryConnectionState::Connecting, None),
+            Self::Connected => (AccessoryConnectionState::Connected, None),
+            Self::Failed(error) => (AccessoryConnectionState::Failed, Some(error.clone())),
+        }
+    }
 }
 
 struct MarkerUpdateStatus {
@@ -628,9 +644,7 @@ impl AccessoryManager {
             RadioEvent::Connection {
                 address,
                 generation,
-                state: connection_state,
-                error,
-                physical,
+                status,
             } => {
                 if let Some(accessory) = self.states.get_mut(&address)
                     && accessory
@@ -638,11 +652,7 @@ impl AccessoryManager {
                         .as_ref()
                         .is_some_and(|session| session.generation == generation)
                 {
-                    accessory.status = Some(ConnectionStatus {
-                        state: connection_state,
-                        error,
-                        physical,
-                    });
+                    accessory.status = Some(status);
                 }
             }
             RadioEvent::MarkerUpdate { address, status } => {
@@ -833,10 +843,7 @@ impl AccessoryManager {
                     .as_ref()
                     .and_then(|radio| self.radios.get(radio))
                     .and_then(|worker| worker.info.error.clone())
-                    .unwrap_or_else(|| {
-                        "Selected accessory radio unavailable or accessory capability not supported"
-                            .into()
-                    });
+                    .unwrap_or_else(|| RADIO_UNAVAILABLE.into());
                 let _ = reply.send(Err(error));
             }
             self.states.remove(&address);
@@ -963,20 +970,28 @@ impl AccessoryManager {
                     .flatten()
             });
             let marker = self.marker_updates.get(&address);
-            let (state, error, physical) = if !radio.available || !radio.accessory_supported {
-                (AccessoryConnectionState::RadioUnavailable, radio.error.clone().or_else(|| Some("Selected accessory radio unavailable or accessory capability not supported".into())), false)
+            let (state, error) = if !radio.available || !radio.accessory_supported {
+                (
+                    AccessoryConnectionState::RadioUnavailable,
+                    Some(
+                        radio
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| RADIO_UNAVAILABLE.into()),
+                    ),
+                )
             } else if let Some(advice) = marker.and_then(|status| status.advice) {
-                (AccessoryConnectionState::Failed, Some(advice.into()), false)
-            } else if let Some(status) = status {
-                (status.state, status.error.clone(), status.physical)
+                (AccessoryConnectionState::Failed, Some(advice.into()))
             } else {
-                (AccessoryConnectionState::Idle, None, false)
+                status.unwrap_or(&SessionStatus::Idle).published()
             };
             if !matches!(radio.radio, AccessoryRadio::Dongle { .. }) {
                 if state == AccessoryConnectionState::Connected {
                     radio.connected_accessories += 1;
                 }
-                if state == AccessoryConnectionState::Connecting && physical {
+                if state == AccessoryConnectionState::Connecting
+                    && status != Some(&SessionStatus::Searching)
+                {
                     radio.connecting_accessories += 1;
                 }
             }
@@ -1051,15 +1066,13 @@ struct SessionContext {
 }
 
 impl SessionContext {
-    async fn state(&self, state: AccessoryConnectionState, error: Option<String>, physical: bool) {
+    async fn report(&self, status: SessionStatus) {
         let _ = self
             .updates
             .send(RadioEvent::Connection {
                 address: self.address,
                 generation: self.generation,
-                state,
-                error,
-                physical,
+                status,
             })
             .await;
     }
@@ -1075,8 +1088,7 @@ impl SessionContext {
             () = self.stop.cancelled() => return Err("Marker OTA canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
-        self.state(AccessoryConnectionState::Connecting, None, true)
-            .await;
+        self.report(SessionStatus::Connecting).await;
         if let Err(error) = link.connect_for_update(&self.info).await {
             let _ = link.disconnect(false).await;
             return Err(format!(
@@ -1129,8 +1141,7 @@ impl SessionContext {
             () = self.stop.cancelled() => return Err("Accessory enrollment canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
-        self.state(AccessoryConnectionState::Connecting, None, true)
-            .await;
+        self.report(SessionStatus::Connecting).await;
         let marker = self.info.ty == AccessoryType::MarkerControlBoard;
         let saved = self.info_watch.borrow().clone();
         let result = tokio::select! {
@@ -1158,8 +1169,7 @@ impl SessionContext {
             () = self.stop.cancelled() => return Err("Marker mode reset canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
-        self.state(AccessoryConnectionState::Connecting, None, true)
-            .await;
+        self.report(SessionStatus::Connecting).await;
         let mut connected = false;
         let result = tokio::select! {
             () = self.stop.cancelled() => Err("Marker mode reset canceled".into()),
@@ -1215,8 +1225,7 @@ impl SessionContext {
                     &self.demand.borrow(),
                 )
             {
-                self.state(AccessoryConnectionState::Idle, None, false)
-                    .await;
+                self.report(SessionStatus::Idle).await;
                 tokio::select! {
                     () = self.stop.cancelled() => return,
                     _ = self.info_watch.changed() => {},
@@ -1224,8 +1233,7 @@ impl SessionContext {
                 }
                 continue;
             }
-            self.state(AccessoryConnectionState::Connecting, None, false)
-                .await;
+            self.report(SessionStatus::Searching).await;
             let mut unwanted = std::pin::pin!(self.unwanted());
             let link = tokio::select! {
                 () = self.stop.cancelled() => return,
@@ -1234,8 +1242,7 @@ impl SessionContext {
             };
             let result = match link {
                 Ok(mut link) => {
-                    self.state(AccessoryConnectionState::Connecting, None, true)
-                        .await;
+                    self.report(SessionStatus::Connecting).await;
                     let setup = tokio::select! {
                         () = self.stop.cancelled() => Ok(false),
                         () = &mut unwanted => Ok(false),
@@ -1270,13 +1277,11 @@ impl SessionContext {
             let mut pause = SESSION_RETRY_MIN;
             if let Err(error) = result {
                 tracing::warn!(?self.address, %error, "Accessory session failed");
-                self.state(AccessoryConnectionState::Failed, Some(error), false)
-                    .await;
+                self.report(SessionStatus::Failed(error)).await;
                 pause = retry;
                 retry = (retry * 2).min(SESSION_RETRY_MAX);
             } else {
-                self.state(AccessoryConnectionState::Idle, None, false)
-                    .await;
+                self.report(SessionStatus::Idle).await;
             }
             tokio::select! {
                 () = self.stop.cancelled() => return,
@@ -1293,8 +1298,7 @@ impl SessionContext {
         if marker {
             link.marker_demand(true).await?;
         }
-        self.state(AccessoryConnectionState::Connected, None, true)
-            .await;
+        self.report(SessionStatus::Connected).await;
         let mut renew = time::interval(MARKER_RENEW_INTERVAL);
         renew.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         renew.tick().await;
@@ -1530,7 +1534,7 @@ mod tests {
         address: [u8; 6],
         info: AccessoryInfo,
         radio: AccessoryRadio,
-        state: AccessoryConnectionState,
+        status: SessionStatus,
     ) {
         manager.generation += 1;
         let generation = manager.generation;
@@ -1546,9 +1550,7 @@ mod tests {
         manager.apply(RadioEvent::Connection {
             address,
             generation,
-            state,
-            error: None,
-            physical: true,
+            status,
         });
     }
 
@@ -1591,7 +1593,7 @@ mod tests {
         let (mut manager, info_sender, _demand) = manager_for_state_test(HashMap::new());
         let radio = insert_state_radio(&mut manager, "00:11:22:33:44:55", true);
         let mut configured = HashMap::new();
-        for n in 0..10 {
+        for n in 0..11 {
             let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
             info.radio = radio.clone();
             configured.insert([n; 6], info.clone());
@@ -1600,10 +1602,10 @@ mod tests {
                 [n; 6],
                 info,
                 radio.clone(),
-                if n < 8 {
-                    AccessoryConnectionState::Connected
-                } else {
-                    AccessoryConnectionState::Connecting
+                match n {
+                    0..8 => SessionStatus::Connected,
+                    8 | 9 => SessionStatus::Connecting,
+                    _ => SessionStatus::Searching,
                 },
             );
         }
@@ -1655,7 +1657,7 @@ mod tests {
             [9; 6],
             info.clone(),
             assigned.clone(),
-            AccessoryConnectionState::Connected,
+            SessionStatus::Connected,
         );
         manager.publish();
         let snapshots = manager.handle.snapshots.borrow();
@@ -1732,8 +1734,7 @@ mod tests {
         assert!(matches!(
             state,
             RadioEvent::Connection {
-                state: AccessoryConnectionState::Idle,
-                physical: false,
+                status: SessionStatus::Idle,
                 ..
             }
         ));
