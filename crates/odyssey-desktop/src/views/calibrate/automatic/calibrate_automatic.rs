@@ -9,7 +9,6 @@ use gpui::{
     Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
 
-use super::quality::{Verdict, assess};
 use super::wizard::{Stage, Wizard};
 use super::{markers, measuring, position, problem, review, setup};
 use crate::components::scroll::scroll_area;
@@ -64,21 +63,6 @@ impl CalibrateAutomaticView {
         }
     }
 
-    /// Whether the step's main button would be enabled and is the one Enter
-    /// should press.
-    fn primary_ready(&self, cx: &gpui::App) -> bool {
-        let state = self.wizard.read(cx);
-        match state.stage {
-            Stage::Position if state.same_monitor => state.preview.is_some(),
-            Stage::Position => state.position_ready(),
-            Stage::Review => state.review.as_ref().is_some_and(|review| {
-                let verdict = assess(&review.outcome().measures).verdict;
-                matches!(verdict, Verdict::Good | Verdict::Poor)
-            }),
-            _ => false,
-        }
-    }
-
     /// Whether Enter means the step's main button. A button with the focus has its own meaning.
     pub(super) fn enter_is_free(&self, window: &Window, cx: &gpui::App) -> bool {
         self.focus.is_focused(window) || self.position.read(cx).slider_focused(window, cx)
@@ -92,31 +76,15 @@ impl CalibrateAutomaticView {
                     w.back_to_setup(cx);
                 }
             }),
-            "enter" if self.armed && self.enter_is_free(window, cx) => self.press_primary(cx),
-            _ => {}
-        }
-    }
-
-    fn press_primary(&self, cx: &mut Context<Self>) {
-        if !self.primary_ready(cx) {
-            return;
-        }
-        self.wizard.update(cx, |w, cx| match w.stage {
-            Stage::Position if w.same_monitor => w.start_countdown(cx),
-            Stage::Position => w.measure_screen(cx),
-            Stage::Review => {
-                let verdict = w
-                    .review
-                    .as_ref()
-                    .map(|review| assess(&review.outcome().measures).verdict);
-                if verdict == Some(Verdict::Poor) {
-                    w.begin_position(cx);
-                } else if !w.saving {
-                    w.save(cx);
-                }
+            "enter" if self.armed && self.enter_is_free(window, cx) => {
+                self.wizard.update(cx, |wizard, cx| {
+                    if let Some(action) = wizard.main_action() {
+                        wizard.run(action, cx);
+                    }
+                });
             }
             _ => {}
-        });
+        }
     }
 }
 
@@ -145,7 +113,7 @@ impl Render for CalibrateAutomaticView {
         }
         // The main button becomes available while the tech holds the camera, so
         // Enter is the natural next move.
-        if self.primary_ready(cx) && !self.armed {
+        if !self.armed && wizard.read(cx).main_action().is_some() {
             self.armed = true;
             window.focus(&self.focus, cx);
         }

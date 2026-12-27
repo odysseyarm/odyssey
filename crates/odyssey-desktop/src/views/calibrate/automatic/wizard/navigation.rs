@@ -9,9 +9,47 @@ use crate::hub::HubHandle;
 use crate::runtime;
 use crate::views::calibrate::automatic::hand_measure::HandMeasure;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
+use crate::views::calibrate::automatic::quality::{Verdict, assess};
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind};
 
+/// What the recommended button of a step does. Enter does the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MainAction {
+    StartCountdown,
+    MeasureScreen,
+    Save,
+    Recalibrate,
+}
+
 impl Wizard {
+    /// The action that the step recommends, while it is possible. A calibration that is only fair
+    /// has none, so that Enter doesn't choose between saving it and trying again.
+    pub(crate) fn main_action(&self) -> Option<MainAction> {
+        match self.stage {
+            Stage::Position if self.same_monitor => {
+                self.preview.is_some().then_some(MainAction::StartCountdown)
+            }
+            Stage::Position => self.position_ready().then_some(MainAction::MeasureScreen),
+            Stage::Review if !self.saving => {
+                match assess(&self.review.as_ref()?.outcome().measures).verdict {
+                    Verdict::Good => self.can_save().then_some(MainAction::Save),
+                    Verdict::Fair => None,
+                    Verdict::Poor => Some(MainAction::Recalibrate),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn run(&mut self, action: MainAction, cx: &mut Context<Self>) {
+        match action {
+            MainAction::StartCountdown => self.start_countdown(cx),
+            MainAction::MeasureScreen => self.measure_screen(cx),
+            MainAction::Save => self.save(cx),
+            MainAction::Recalibrate => self.begin_position(cx),
+        }
+    }
+
     pub(crate) fn set_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
         self.exposure_restart = None;
