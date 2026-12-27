@@ -447,12 +447,12 @@ fn shoot(
         return;
     };
     let aspect = aspect(&window);
-    for shot in shots.read() {
+    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
         // `ui` takes it as a press.
-        let pressed = buttons
+        if buttons
             .iter()
-            .any(|button| on_button(&window, shot.aim, button));
-        if pressed || (shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings)) {
+            .any(|button| on_button(&window, shot.aim, button))
+        {
             continue;
         }
         let standing = |plate: Option<&Plate>| {

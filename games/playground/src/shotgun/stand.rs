@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use super::clays::{CALL, Clays, DISC, Event, Phase, THICK, View};
 use super::{beyond_glass, diagram, on_screen};
 use crate::game::Screen;
-use crate::players::{Hub, Shooter, Shot};
+use crate::players::{Hub, Shot};
 use crate::range::{FLOOR, LAYER};
 use crate::scene::{self, Kit};
 use crate::settings::Settings;
@@ -161,10 +161,7 @@ fn play(
 
     // Only the last shell of a frame has its drawing on screen.
     let mut last = None;
-    for shot in shots.read() {
-        if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
-            continue;
-        }
+    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
         let color = hub.color(shot.shooter);
         let dir = glass_point(shot.aim, aspect) * eye.unit - from;
         let Some(fired) = round.shoot(shot.shooter, from, dir, shot.ago) else {

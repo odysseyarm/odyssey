@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, WindowMode};
 
 use crate::dungeon::{Run, Site};
-use crate::players::{Hub, Shooter, Shot, Target, View};
+use crate::players::{Hub, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
@@ -246,10 +246,7 @@ fn play(
     if round.mode() == Mode::Steady {
         events = round.seat(hub.present(&settings), aspect, hub.sight());
     }
-    for shot in shots.read() {
-        if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
-            continue;
-        }
+    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
         let color = hub.color(shot.shooter);
         let glass = glass_point(shot.aim, aspect);
         let (path, results) = round.shoot(shot.shooter, eye.position, glass);
@@ -365,7 +362,7 @@ mod tests {
     use bevy::state::app::StatesPlugin;
 
     use super::*;
-    use crate::players::PlayersPlugin;
+    use crate::players::{PlayersPlugin, Shooter};
 
     /// The menus, the input and the flow between screens, without the scenes of the games.
     fn app() -> App {

@@ -381,6 +381,11 @@ impl Hub {
         settings.mouse_player || self.here().next().is_none()
     }
 
+    /// Whether a shot belongs to someone who plays. The mouse clicks menus without playing.
+    pub(crate) fn counts(&self, shot: &Shot, settings: &Settings) -> bool {
+        shot.shooter != Shooter::Mouse || self.mouse_plays(settings)
+    }
+
     /// The camera and the choice of targets both follow this. It depends on who plays here,
     /// not on who aims at this moment.
     pub(crate) fn view(&self, settings: &Settings) -> View {
@@ -920,6 +925,31 @@ mod tests {
         let aimed = hub.trackers[1].latest.unwrap();
         assert!(hub.shot([2; 6], &aimed).is_none());
         assert_eq!(hub.trackers[1].shots, 0);
+    }
+
+    #[test]
+    fn a_click_counts_only_while_the_mouse_plays() {
+        let alone = Settings::default();
+        let joined = Settings {
+            mouse_player: true,
+            ..alone.clone()
+        };
+        for (trackers, settings, clicks) in [
+            (vec![], &alone, true),
+            (vec![tracker(1)], &alone, false),
+            (vec![tracker(1)], &joined, true),
+        ] {
+            let hub = hub(trackers);
+            for (shooter, counts) in [(Shooter::Mouse, clicks), (Shooter::Tracker([1; 6]), true)] {
+                let shot = Shot {
+                    shooter,
+                    aim: Vec2::ZERO,
+                    from: None,
+                    ago: 0.0,
+                };
+                assert_eq!(hub.counts(&shot, settings), counts, "{shooter:?}");
+            }
+        }
     }
 
     #[test]

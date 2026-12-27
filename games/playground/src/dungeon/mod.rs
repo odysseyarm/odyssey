@@ -40,7 +40,7 @@ use sounds::{Bank, EARS};
 use crate::flashlight::{self, Flashlights};
 use crate::game::Screen;
 use crate::mips;
-use crate::players::{Hub, LATEST, Mouse, Shooter, Shot, playing_aims};
+use crate::players::{Hub, LATEST, Mouse, Shot, playing_aims};
 use crate::range::look_at;
 use crate::scene::{self, Kit};
 use crate::settings::Settings;
@@ -666,10 +666,7 @@ fn play(
             happened.write(Happened { event, shot: None });
         }
     }
-    for shot in shots.read() {
-        if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
-            continue;
-        }
+    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
         let (glass, end, target) = sight.along(shot.aim, shot.ago);
         scene::spawn_tracers(
             &mut commands,
