@@ -254,11 +254,8 @@ mod tests {
     }
 
     #[test]
-    fn the_guides_of_manual_calibration_are_the_usual_marker_places() {
-        let ticks = pts(crate::manual::TICKS);
-        let ordered = tracker_order(&ticks).unwrap().order.map(|n| ticks[n]);
-        assert_eq!(ordered, pts(odyssey_common::EDGE_MARKERS));
-        assert_eq!(ordered, pts(EDGE));
+    fn the_usual_marker_places_are_in_tracker_order() {
+        assert_eq!(pts(odyssey_common::EDGE_MARKERS), pts(EDGE));
     }
 
     #[test]

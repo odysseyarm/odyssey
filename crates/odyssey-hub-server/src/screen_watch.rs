@@ -1,7 +1,6 @@
 //! Hot reload of `screens/screen_<id>.json`.
 //!
-//! The calibration wizard, hand edits and manual calibration all write these
-//! files while the hub is running. A cheap mtime poll picks up the changes, since
+//! The calibration wizard and hand edits write these files while the hub is running. A cheap mtime poll picks up the changes, since
 //! `notify` is not in the dependency tree and six `stat` calls a second cost nothing.
 
 use std::path::{Path, PathBuf};

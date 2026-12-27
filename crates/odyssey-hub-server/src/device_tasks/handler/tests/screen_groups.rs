@@ -152,16 +152,6 @@ impl Room {
         .expect("the register is readable")
     }
 
-    /// Changes the exposure the way a calibration does while someone tunes it.
-    async fn calibrate_with(&self, preset: ScreenExposurePreset) {
-        self.ask(|reply| DeviceTaskMessage::HoldExposure { reply })
-            .await
-            .expect("held");
-        self.ask(|reply| DeviceTaskMessage::SetHeldExposure { preset, reply })
-            .await
-            .expect("the tracker takes it");
-    }
-
     fn saved(&self) -> TrackerGroups {
         let groups = self.store.current();
         groups.tracker(super::UUID).expect("it was here").clone()
@@ -549,76 +539,6 @@ async fn a_tracker_moved_while_it_was_away_gets_its_own_exposure_back() {
     assert_eq!((saved.own, saved.replaced_by), (Some(BRIGHT), None));
 }
 
-/// The calibration's exposure is still in the tracker when it comes back. It must not pass for the
-/// tracker's own.
-#[tokio::test]
-async fn a_calibration_that_lost_the_tracker_leaves_its_exposure_alone() {
-    for (mode, group, expected) in [
-        (ExposureMode::Group, None, &[(1, 5)][..]),
-        (ExposureMode::Group, Some(BRIGHT), &[(20, 2)]),
-        (ExposureMode::Auto, None, &[(1, 5)]),
-        (ExposureMode::Fixed, None, &[(1, 5)]),
-    ] {
-        let room = Room::open(true).await;
-        if mode != ExposureMode::Group {
-            room.take_exposure_from(mode).await.unwrap();
-        }
-        room.calibrate_with(DARK).await;
-        let Room { harness, store, .. } = room;
-        drop(harness.commands);
-        harness.task.await.expect("the handler ends");
-
-        if let Some(preset) = group {
-            let screens = calibrated_screens(&harness.context.screen_calibrations.load());
-            store
-                .edit(|groups| groups.set_exposure(FIRST, preset, &screens))
-                .unwrap();
-        }
-        let mut room = Room::open_saved(still_dark(), store).await;
-        room.sync().await;
-        let sent = room.link.requests();
-        let exposures: Vec<_> = sent
-            .iter()
-            .filter_map(|request| match request {
-                Request::SetTrackingExposure(set) => Some((set.exposure, set.gain)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(exposures, expected, "{mode:?} {group:?}");
-        let last = sent.iter().rev().find_map(|request| match request {
-            Request::SetTrackingExposure(_) => Some(false),
-            Request::SetAutoExposure(auto) => Some(*auto),
-            _ => None,
-        });
-        assert_eq!(last, Some(mode == ExposureMode::Auto), "{mode:?}");
-        let saved = room.saved();
-        assert_eq!(saved.before_calibration, None);
-        assert_eq!(saved.replaced_by, group);
-        if mode == ExposureMode::Group {
-            assert_eq!(saved.own, Some(FACTORY));
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_finished_calibration_leaves_nothing_to_put_back() {
-    let mut room = Room::open(true).await;
-    room.calibrate_with(DARK).await;
-    assert!(room.saved().before_calibration.is_some());
-    room.sync().await;
-    assert_eq!(
-        room.exposures(),
-        [(60, 5)],
-        "the calibration still needs it"
-    );
-    room.ask(|reply| DeviceTaskMessage::ReleaseExposure { reply })
-        .await
-        .unwrap();
-    room.sync().await;
-    assert_eq!(room.exposures(), [(1, 5)]);
-    assert_eq!(room.saved(), TrackerGroups::new(super::UUID));
-}
-
 /// The tracker may have taken the group's exposure, so finding it there says nothing about its own.
 #[tokio::test(start_paused = true)]
 async fn a_lost_answer_does_not_make_the_groups_exposure_the_trackers_own() {
@@ -686,85 +606,30 @@ async fn a_move_stays_when_it_happens_while_the_tracker_answers() {
     room.sees(|reply| reply.active_group == Some(second)).await;
 }
 
-/// Outside a group's exposure too, a tracker must not keep the calibration's.
+/// Also when the tracker doesn't say again what it supports.
 #[tokio::test(start_paused = true)]
-async fn a_calibration_that_could_not_be_undone_is_undone_later() {
-    for mode in [ExposureMode::Fixed, ExposureMode::Auto] {
-        let mut room = Room::open_with(losing(1)).await;
-        room.take_exposure_from(mode).await.unwrap();
-        room.calibrate_with(DARK).await;
-        assert_eq!(room.exposures(), [(60, 5)]);
-        room.ask(|reply| DeviceTaskMessage::ReleaseExposure { reply })
-            .await
-            .unwrap();
-        room.sync().await;
-        assert_eq!(
-            room.exposures(),
-            [(1, 5)],
-            "{mode:?}: it waits before it tries again"
-        );
-        assert_eq!(room.saved().before_calibration, Some(FACTORY));
-        tokio::time::sleep(EXPOSURE_RETRY_DELAY).await;
-        room.sync().await;
-        assert_eq!(room.exposures(), [(1, 5)], "{mode:?}");
-    }
-}
-
-/// Another program can change the exposure of a tracker whose group has none.
-#[tokio::test(start_paused = true)]
-async fn a_lost_answer_does_not_bring_back_an_older_exposure_of_the_trackers_own() {
-    let store = ScreenGroupStore::default();
-    store.edit_tracker(super::UUID, |saved| saved.note_own(BRIGHT));
-    let mut room = Room::open_saved(losing(1), store).await;
-    room.calibrate_with(DARK).await;
-    room.ask(|reply| DeviceTaskMessage::ReleaseExposure { reply })
-        .await
-        .unwrap();
-    tokio::time::sleep(EXPOSURE_RETRY_DELAY).await;
-    room.sync().await;
-    room.sync().await;
-    assert_eq!(room.exposures(), [(60, 5), (1, 5), (1, 5)]);
-    assert_eq!(room.saved().own, Some(FACTORY));
-}
-
-/// The calibration goes on, so what it measures must not change when a cable goes in. It has to be
-/// undone also when the tracker doesn't say again what it supports.
-#[tokio::test(start_paused = true)]
-async fn a_calibration_keeps_its_exposure_when_a_cable_goes_in() {
+async fn a_cable_that_goes_in_gets_the_groups_exposure() {
     for loses_features in [false, true] {
-        a_cable_goes_in_during_a_calibration(loses_features).await;
-    }
-}
+        let room = Room::open(true).await;
+        room.set_exposure(FIRST, BRIGHT);
+        room.follow().await.expect("the tracker takes it");
 
-async fn a_cable_goes_in_during_a_calibration(loses_features: bool) {
-    let room = Room::open(true).await;
-    room.set_exposure(FIRST, BRIGHT);
-    room.follow().await.expect("the tracker takes it");
-    room.calibrate_with(DARK).await;
-
-    let tracker = FakeUnit {
-        loses_features,
-        ..still_dark()
-    };
-    let mut cable = FakeLink::spawn(tracker, hello(ALL_CAPABILITIES, IDENTITY));
-    room.harness
-        .plug_usb(&cable, TransportSelection::Automatic)
-        .await;
-    room.sync().await;
-    let mut exposures = || -> Vec<_> {
+        let tracker = FakeUnit {
+            loses_features,
+            ..still_dark()
+        };
+        let mut cable = FakeLink::spawn(tracker, hello(ALL_CAPABILITIES, IDENTITY));
+        room.harness
+            .plug_usb(&cable, TransportSelection::Automatic)
+            .await;
+        room.sync().await;
         let sent = cable.requests().into_iter();
-        sent.filter_map(|request| match request {
-            Request::SetTrackingExposure(set) => Some((set.exposure, set.gain)),
-            _ => None,
-        })
-        .collect()
-    };
-    assert_eq!(exposures(), [(60, 5)]);
-
-    room.ask(|reply| DeviceTaskMessage::ReleaseExposure { reply })
-        .await
-        .expect("released");
-    room.sync().await;
-    assert_eq!(exposures(), [(20, 2)], "its group's again");
-    assert_eq!(room.saved().before_calibration, None);
+        let exposures: Vec<_> = sent
+            .filter_map(|request| match request {
+                Request::SetTrackingExposure(set) => Some((set.exposure, set.gain)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(exposures, [(20, 2)]);
+    }
 }

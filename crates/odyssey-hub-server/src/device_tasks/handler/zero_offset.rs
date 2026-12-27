@@ -90,61 +90,6 @@ impl DeviceHandler {
         }
     }
 
-    pub(super) async fn on_save_aim_calibration(
-        &mut self,
-        screen_id: u8,
-        screen: Box<odyssey_common::ScreenCalibration<f32>>,
-        zero: Option<Isometry3<f32>>,
-    ) -> Result<(), String> {
-        #[cfg(feature = "sim")]
-        if !crate::sim::persists(self.device.uuid) {
-            return Err("Use --temp-config to calibrate a simulated tracker.".into());
-        }
-
-        let _write_guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.lock().await;
-        let mut calibrations = (**self.context.screen_calibrations.load()).clone();
-        let previous = calibrations
-            .iter()
-            .find(|(id, _)| *id == screen_id)
-            .map(|(_, replaced)| replaced.clone());
-        if let (Some(previous), Some(dir)) = (previous, self.context.screens_dir.clone()) {
-            let correction =
-                odyssey_autocalib::session::Correction::recalibration(screen_id, previous);
-            tokio::task::spawn_blocking(move || {
-                odyssey_autocalib::session::save_history(&dir, &correction)
-            })
-            .await
-            .map_err(|error| format!("Could not keep the earlier calibration: {error}"))?
-            .map_err(|error| format!("Could not keep the earlier calibration: {error}"))?;
-        }
-        if let Some((_, active)) = calibrations.iter_mut().find(|(id, _)| *id == screen_id) {
-            active.clone_from(&screen);
-        } else {
-            calibrations
-                .try_push((screen_id, (*screen).clone()))
-                .map_err(|_full| "screen calibration list is full".to_owned())?;
-            calibrations.sort_unstable_by_key(|(id, _)| *id);
-        }
-        odyssey_hub_common::config::aim_calibration_save_async(
-            self.device.uuid,
-            zero,
-            screen_id,
-            &screen,
-        )
-        .await
-        .map_err(|error| format!("Could not save the calibration: {error:?}"))?;
-        self.context
-            .screen_calibrations
-            .store(std::sync::Arc::new(calibrations));
-
-        if let Some(zero) = zero {
-            self.set_offset(Some(zero)).await;
-            self.context.take_replaced_zero(self.device.uuid).await;
-        }
-        self.tracker.reset_after_calibration();
-        Ok(())
-    }
-
     /// The live sight origin; `None` while it is the assumed default.
     pub(super) async fn on_get_sight_offset(&mut self) -> Option<[f32; 2]> {
         let origin = self.sight_offset().await.vector;

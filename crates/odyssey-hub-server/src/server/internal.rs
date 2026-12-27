@@ -1,4 +1,4 @@
-//! The `Internal` RPCs for the Odyssey app and support tools: aim calibration, accessories,
+//! The `Internal` RPCs for the Odyssey app and support tools: zeroing, accessories,
 //! images, OTA, unit config, pairing, bonds, transport mode and naming.
 //!
 //! They carry no compatibility promise. Most forward a command to a unit's handler or a
@@ -7,31 +7,27 @@
 use std::sync::Arc;
 
 use futures::stream::BoxStream;
-use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
+use nalgebra::Point2;
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
-    AimCalibrationRequest, AimFrame, AutoExposureReply, Bond, CancelDonglePairingRequest,
-    CancelPairingRequest, ChooseScreensRequest, ClearBondRequest, ClearDongleBondsRequest, Device,
-    DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureMode,
-    ExposureState, ListBondsReply, ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView,
-    MoveAllTrackersRequest, MoveTrackersRequest, PairSystemBluetoothReply,
-    PairSystemBluetoothRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
-    RemoveScreenGroupRequest, ScreenGroupChangeReply, ScreenGroupListReply, ScreenGroupsReply,
-    SetAutoExposureRequest, SetCalibrationExposureRequest, SetDeviceNameRequest,
+    AutoExposureReply, Bond, CancelDonglePairingRequest, CancelPairingRequest,
+    ChooseScreensRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply,
+    EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureMode, ListBondsReply,
+    ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MoveAllTrackersRequest,
+    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
+    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
+    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetDeviceNameRequest,
     SetGroupExposureRequest, SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
     StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
     SystemPairingResult, TrackingExposurePreset, TransportModeReply, UndoScreenGroupChangeRequest,
     Vector2, WriteConfigRequest, ZeroRequest, camera_from_wire,
 };
 use odyssey_protocol::image::ImageStreamConfig;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Response, Status};
-
-/// Marker views go out at most this often.
-const MARKER_VIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 use super::HubServer;
 use super::accessory_info::accept;
@@ -39,51 +35,12 @@ use super::device_uuid::{requested_trackers, requested_uuid};
 use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte};
-use super::task_sender::TaskSender;
 use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{
     DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome, check_exposure,
 };
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::wire_list;
-
-/// Lets a calibration tune a tracker's exposure until the returned channel closes. Then the
-/// tracker gets its own back.
-///
-/// The client can go away at any moment, also before the tracker has answered, so the task that
-/// asks for the hold is the one that ends it.
-async fn hold_exposure(
-    task: TaskSender<DeviceTaskMessage>,
-) -> Result<mpsc::Receiver<Result<ExposureState, Status>>, RpcError> {
-    let (tx, out) = mpsc::channel(1);
-    let (held, answer) = oneshot::channel();
-    tokio::spawn(async move {
-        let start = match task
-            .request(|reply| DeviceTaskMessage::HoldExposure { reply })
-            .await
-        {
-            Ok(start) => start,
-            Err(error) => {
-                let _ = held.send(Err(error));
-                return;
-            }
-        };
-        let state = ExposureState {
-            exposure_us: u32::from(start.exposure_us),
-            gain: u32::from(start.gain),
-        };
-        if held.send(Ok(())).is_ok() && tx.send(Ok(state)).await.is_ok() {
-            tx.closed().await;
-        }
-        let _ = task
-            .request(|reply| DeviceTaskMessage::ReleaseExposure { reply })
-            .await;
-    });
-    answer
-        .await
-        .map_err(|_closed| RpcError::ReplyDropped { task: "device" })??;
-    Ok(out)
-}
 
 /// The exposure and gain of a request.
 fn requested_exposure(
@@ -154,9 +111,6 @@ impl Internal for HubServer {
         BoxStream<'static, Result<odyssey_hub_server_interface::AccessoryRadiosReply, Status>>;
     type SubscribeDongleListStream = BoxStream<'static, Result<DongleListReply, Status>>;
     type StreamImagesStream = crate::device_tasks::image_stream::ImageResponseStream;
-    type HoldCalibrationExposureStream = ReceiverStream<Result<ExposureState, Status>>;
-    type SubscribeMarkerViewStream = BoxStream<'static, Result<MarkerView, Status>>;
-    type SubscribeAimsStream = BoxStream<'static, Result<AimFrame, Status>>;
     type SubscribeScreenGroupListStream = ReceiverStream<Result<ScreenGroupListReply, Status>>;
     type SubscribeScreenGroupsStream = BoxStream<'static, Result<ScreenGroupsReply, Status>>;
 
@@ -178,53 +132,6 @@ impl Internal for HubServer {
             event,
         ))?;
         Ok(ok_empty())
-    }
-
-    async fn subscribe_aims(
-        &self,
-        request: tonic::Request<Device>,
-    ) -> Result<Response<Self::SubscribeAimsStream>, Status> {
-        let task = self.device_task(
-            "subscribe_aims",
-            requested_uuid(Some(request.into_inner()))?,
-        )?;
-        let frames = task.request(DeviceTaskMessage::SubscribeAims).await?;
-        let stream = futures::stream::unfold(frames, |mut frames| async move {
-            frames.changed().await.ok()?;
-            let rays = frames
-                .borrow_and_update()
-                .rays
-                .iter()
-                .flatten()
-                .map(|p| Vector2 { x: p.x, y: p.y })
-                .collect();
-            Some((Ok(AimFrame { rays }), frames))
-        });
-        Ok(Response::new(Box::pin(stream)))
-    }
-
-    async fn subscribe_marker_view(
-        &self,
-        request: tonic::Request<Device>,
-    ) -> Result<Response<Self::SubscribeMarkerViewStream>, Status> {
-        let task = self.device_task(
-            "subscribe_marker_view",
-            requested_uuid(Some(request.into_inner()))?,
-        )?;
-        let frames = task.request(DeviceTaskMessage::SubscribeAims).await?;
-        let stream = futures::stream::unfold(frames, |mut frames| async move {
-            // A picture people read needs about ten frames a second, not the sensor's rate.
-            tokio::time::sleep(MARKER_VIEW_INTERVAL).await;
-            frames.changed().await.ok()?;
-            let spots = frames
-                .borrow_and_update()
-                .visible
-                .iter()
-                .map(|p| Vector2 { x: p.x, y: p.y })
-                .collect();
-            Some((Ok(MarkerView { spots }), frames))
-        });
-        Ok(Response::new(Box::pin(stream)))
     }
 
     async fn subscribe_screen_groups(
@@ -416,19 +323,6 @@ impl Internal for HubServer {
         Ok(ok_empty())
     }
 
-    async fn hold_calibration_exposure(
-        &self,
-        request: tonic::Request<Device>,
-    ) -> Result<Response<Self::HoldCalibrationExposureStream>, Status> {
-        let task = self.device_task(
-            "hold_calibration_exposure",
-            requested_uuid(Some(request.into_inner()))?,
-        )?;
-        Ok(Response::new(ReceiverStream::new(
-            hold_exposure(task).await?,
-        )))
-    }
-
     async fn get_auto_exposure(
         &self,
         request: tonic::Request<Device>,
@@ -451,92 +345,6 @@ impl Internal for HubServer {
         let task = self.device_task("set_auto_exposure", requested_uuid(request.device)?)?;
         task.request(|reply| DeviceTaskMessage::SetAutoExposure {
             enabled: request.enabled,
-            reply,
-        })
-        .await?;
-        Ok(ok_empty())
-    }
-
-    async fn set_calibration_exposure(
-        &self,
-        request: tonic::Request<SetCalibrationExposureRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let request = request.into_inner();
-        let preset = requested_exposure(Some(TrackingExposurePreset {
-            exposure_us: request.exposure_us,
-            gain: request.gain,
-        }))?;
-        let task = self.device_task("set_calibration_exposure", requested_uuid(request.device)?)?;
-        task.request(|reply| DeviceTaskMessage::SetHeldExposure { preset, reply })
-            .await?;
-        Ok(ok_empty())
-    }
-
-    async fn save_aim_calibration(
-        &self,
-        request: tonic::Request<AimCalibrationRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let request = request.into_inner();
-        let power = request.marker_power();
-        let task = self.device_task("save_aim_calibration", requested_uuid(request.device)?)?;
-        let screen_id = request_byte(
-            request.screen_id,
-            odyssey_common::MAX_SCREEN_ID,
-            "screen_id",
-        )?;
-        let zero = match (request.sight_origin_m, request.sight_direction) {
-            (Some(origin), Some(direction)) => {
-                let direction: Vector3<f32> = direction.into();
-                if !(origin.x.hypot(origin.y) <= 1.0
-                    && direction.z > 0.0
-                    && (direction.norm() - 1.0).abs() < 1e-4)
-                {
-                    return Err(RpcError::InvalidField("sight line").into());
-                }
-                Some(Isometry3::from_parts(
-                    Translation3::new(origin.x, origin.y, 0.0),
-                    UnitQuaternion::rotation_between(&Vector3::z(), &direction)
-                        .ok_or(RpcError::InvalidField("sight_direction"))?,
-                ))
-            }
-            (None, None) => None,
-            _ => return Err(RpcError::InvalidField("sight line").into()),
-        };
-        let screen = {
-            let size = request.size_m.ok_or(RpcError::MissingField("size_m"))?;
-            if ![size.x, size.y].iter().all(|d| (0.01..=100.0).contains(d))
-                || request.markers_m.len() != 6
-                || !request
-                    .markers_m
-                    .iter()
-                    .all(|m| m.x.abs() <= 2.0 * size.x && m.y.abs() <= 2.0 * size.y)
-            {
-                return Err(RpcError::InvalidField("screen geometry").into());
-            }
-            let points = std::array::from_fn(|i| {
-                let p = &request.markers_m[i];
-                Point2::new(f64::from(p.x), f64::from(p.y))
-            });
-            let layout = odyssey_autocalib::placement::tracker_order(&points)
-                .map_err(|_error| RpcError::InvalidField("marker placement"))?;
-            Box::new(odyssey_common::ScreenCalibration {
-                marker_power: power.into(),
-                rotation: UnitQuaternion::identity(),
-                surface: None,
-                homography: Matrix3::from_diagonal(&Vector3::new(
-                    size.x.recip(),
-                    size.y.recip(),
-                    1.0,
-                )),
-                object_points: layout
-                    .order
-                    .map(|i| Point3::from(points[i].coords.cast::<f32>().push(0.0))),
-            })
-        };
-        task.request(|reply| DeviceTaskMessage::SaveAimCalibration {
-            screen_id,
-            screen,
-            zero,
             reply,
         })
         .await?;
@@ -937,52 +745,5 @@ impl Internal for HubServer {
         self.device_list_change_sender.send_replace(());
 
         Ok(ok_empty())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use odyssey_hub_common::config::ScreenExposurePreset;
-
-    use super::*;
-
-    const START: ScreenExposurePreset = ScreenExposurePreset {
-        exposure_us: 100,
-        gain: 5,
-    };
-
-    #[tokio::test]
-    async fn a_calibration_that_is_cancelled_as_it_starts_gives_the_exposure_back() {
-        let (commands, mut tracker) = mpsc::channel(1);
-        let hold = tokio::spawn(hold_exposure(TaskSender::new("device", commands)));
-        let Some(DeviceTaskMessage::HoldExposure { reply }) = tracker.recv().await else {
-            panic!("the calibration holds the exposure first");
-        };
-        hold.abort();
-        let _ = hold.await;
-        reply.send(Ok(START)).expect("someone waits for the answer");
-        assert!(matches!(
-            tracker.recv().await,
-            Some(DeviceTaskMessage::ReleaseExposure { .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn a_calibration_holds_the_exposure_until_it_ends() {
-        let (commands, mut tracker) = mpsc::channel(1);
-        let hold = tokio::spawn(hold_exposure(TaskSender::new("device", commands)));
-        let Some(DeviceTaskMessage::HoldExposure { reply }) = tracker.recv().await else {
-            panic!("the calibration holds the exposure first");
-        };
-        reply.send(Ok(START)).expect("someone waits for the answer");
-        let mut held = hold.await.unwrap().expect("held");
-        let state = held.recv().await.unwrap().unwrap();
-        assert_eq!((state.exposure_us, state.gain), (100, 5));
-        assert!(tracker.try_recv().is_err(), "nothing ends it yet");
-        drop(held);
-        assert!(matches!(
-            tracker.recv().await,
-            Some(DeviceTaskMessage::ReleaseExposure { .. })
-        ));
     }
 }

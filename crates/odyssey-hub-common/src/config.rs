@@ -396,7 +396,7 @@ fn update_ui_state_at(path: &Path, edit: impl FnOnce(&mut UiState)) -> std::io::
     // The worker, not its awaiting future, owns this guard: cancelling the caller
     // cannot let an older in-flight write land after a newer edit.
     let _guard = lock_files(&UI_STATE_WRITE_LOCK);
-    let mut state = read_to_replace(path, parse_ui_state)?.map_or_default(|(state, _)| state);
+    let mut state = read_to_replace(path, parse_ui_state)?.unwrap_or_default();
     edit(&mut state);
     save_ui_state_to(path, &state)?;
     Ok(state)
@@ -448,14 +448,13 @@ fn save_ui_state_to(path: &Path, state: &UiState) -> std::io::Result<()> {
     replace_file(path, &serde_json::to_vec_pretty(state)?)
 }
 
-/// Reads a file that is about to be replaced. Returns what it holds, parsed and as text, or `None`
-/// without a file.
+/// Reads a file that is about to be replaced. Returns what it holds, or `None` without a file.
 ///
 /// A file that can't be read is an error, because replacing it would lose what is in it.
 fn read_to_replace<T>(
     path: &Path,
     parse: impl FnOnce(&str) -> Result<T, json5::Error>,
-) -> std::io::Result<Option<(T, String)>> {
+) -> std::io::Result<Option<T>> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -470,7 +469,7 @@ fn read_to_replace<T>(
             ),
         )
     })?;
-    Ok(Some((value, contents)))
+    Ok(Some(value))
 }
 
 fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -537,37 +536,19 @@ fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
     value: Option<T>,
 ) -> std::io::Result<()> {
     let _guard = lock_files(&TRACKER_FILE_WRITE_LOCK);
-    let (changed, _) = stage_tracker_entry(path, uuid, value)?;
-    changed.persist(path).map_err(|error| error.error)?;
-    Ok(())
-}
-
-/// The entries of a file that is about to be replaced, and its text if it exists.
-fn saved_entries<T: serde::de::DeserializeOwned>(
-    path: &Path,
-) -> std::io::Result<(HexKeyMapN<T, 6>, Option<String>)> {
-    Ok(
-        match read_to_replace(path, |contents| json5::from_str(contents))? {
-            Some((entries, contents)) => (entries, Some(contents)),
-            None => (HexKeyMapN(HashMap::new()), None),
-        },
-    )
-}
-
-/// Stages the file at `path` with one tracker's entry set or removed and the others as they were.
-/// Also returns what the file holds now, `None` without a file. The caller holds the write lock.
-fn stage_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
-    path: &Path,
-    uuid: [u8; 6],
-    value: Option<T>,
-) -> std::io::Result<(tempfile::NamedTempFile, Option<String>)> {
-    let (mut entries, previous) = saved_entries::<T>(path)?;
+    let mut entries = saved_entries(path)?;
     match value {
         Some(value) => entries.0.insert(uuid, value),
         None => entries.0.remove(&uuid),
     };
     let changed = json5::to_string(&entries).map_err(std::io::Error::other)?;
-    Ok((stage_file(path, changed.as_bytes())?, previous))
+    replace_file(path, changed.as_bytes())
+}
+
+/// The entries of a file that is about to be replaced.
+fn saved_entries<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<HexKeyMapN<T, 6>> {
+    let saved = read_to_replace(path, |contents| json5::from_str(contents))?;
+    Ok(saved.unwrap_or_else(|| HexKeyMapN(HashMap::new())))
 }
 
 /// Sight origin in tracker coordinates, in meters, when the mount has not been measured.
@@ -609,71 +590,6 @@ pub async fn device_offset_save_async(
 ) -> Result<(), ConfigError> {
     let path = config_root()?.join(ZEROS_FILE);
     tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, zero)).await??;
-    Ok(())
-}
-
-/// Saves a screen and one tracker's zero, leaving other saved zeros alone.
-///
-/// Without a zero, only the screen is written and the tracker keeps its saved zero. If replacing
-/// the screen fails, the writer rolls back the offsets file.
-///
-/// # Errors
-/// Returns an error if validation, encoding, or either file replacement fails.
-pub async fn aim_calibration_save_async(
-    uuid: [u8; 6],
-    zero: Option<nalgebra::Isometry3<f32>>,
-    screen_id: u8,
-    screen: &ScreenCalibration<f32>,
-) -> Result<(), ConfigError> {
-    if screen_id > odyssey_common::MAX_SCREEN_ID {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "screen id is out of range",
-        )
-        .into());
-    }
-    screen.validate().map_err(|error| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
-    })?;
-    let screen = serde_json::to_vec(screen).map_err(std::io::Error::other)?;
-    let offsets_path = config_root()?.join(ZEROS_FILE);
-    let screen_path = screens_dir()?.join(screen_file_name(screen_id));
-    tokio::task::spawn_blocking(move || {
-        replace_calibration_pair(&offsets_path, &screen_path, uuid, zero, &screen)
-    })
-    .await??;
-    Ok(())
-}
-
-fn replace_calibration_pair(
-    offsets_path: &Path,
-    screen_path: &Path,
-    uuid: [u8; 6],
-    zero: Option<nalgebra::Isometry3<f32>>,
-    screen: &[u8],
-) -> std::io::Result<()> {
-    let Some(zero) = zero else {
-        return replace_file(screen_path, screen);
-    };
-    let _guard = lock_files(&TRACKER_FILE_WRITE_LOCK);
-    let (new_offsets, old_offsets) = stage_tracker_entry(offsets_path, uuid, Some(zero))?;
-    let new_screen = stage_file(screen_path, screen)?;
-    new_offsets
-        .persist(offsets_path)
-        .map_err(|error| error.error)?;
-    if let Err(error) = new_screen.persist(screen_path) {
-        let rollback = match old_offsets {
-            Some(contents) => replace_file(offsets_path, contents.as_bytes()),
-            None => std::fs::remove_file(offsets_path),
-        };
-        return match rollback {
-            Ok(()) => Err(error.error),
-            Err(rollback_error) => Err(std::io::Error::other(format!(
-                "screen replacement failed: {}; offset rollback failed: {rollback_error}",
-                error.error
-            ))),
-        };
-    }
     Ok(())
 }
 
@@ -791,32 +707,6 @@ mod tests {
     use crate::accessory::{AccessoryRadio, AccessoryType};
 
     #[test]
-    fn paired_calibration_write_restores_offsets_when_screen_replace_fails() {
-        let directory = tempfile::tempdir().unwrap();
-        let offsets_path = directory.path().join("device_offsets.json");
-        let screen_dir = directory.path().join("screens");
-        std::fs::create_dir(&screen_dir).unwrap();
-        let screen_path = screen_dir.join("screen_2.json");
-        std::fs::create_dir(&screen_path).unwrap();
-        let original_offsets = b"{}";
-        std::fs::write(&offsets_path, original_offsets).unwrap();
-
-        assert!(
-            replace_calibration_pair(
-                &offsets_path,
-                &screen_path,
-                [1; 6],
-                Some(nalgebra::Isometry3::identity()),
-                b"{new screen}",
-            )
-            .is_err()
-        );
-
-        assert_eq!(std::fs::read(&offsets_path).unwrap(), original_offsets);
-        assert!(screen_path.is_dir());
-    }
-
-    #[test]
     fn saving_for_one_tracker_keeps_the_others_and_refuses_an_invalid_file() {
         let directory = tempfile::tempdir().unwrap();
         // The folder is missing on the first start.
@@ -894,7 +784,7 @@ mod tests {
         };
         let accessories = HexKeyMapN(HashMap::from([([1; 6], magazine), ([0xff; 6], board)]));
         replace_accessory_map(&path, &json5::to_string(&accessories).unwrap()).unwrap();
-        let (saved, _) = saved_entries::<AccessoryInfo>(&path).unwrap();
+        let saved = saved_entries::<AccessoryInfo>(&path).unwrap();
         assert_eq!(saved.0, accessories.0);
     }
 
