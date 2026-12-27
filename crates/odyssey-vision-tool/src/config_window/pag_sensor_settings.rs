@@ -1,13 +1,16 @@
 //! The settings form of a PAG7665QN sensor: frame rate, exposure, gain,
 //! thresholds and, on the PAG7665QN, circle detection.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use eframe::egui;
 use eros::Result;
 use odyssey_protocol::Port;
 use odyssey_protocol::defaults::pag7665;
-use odyssey_protocol::pag7665::{CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER};
+use odyssey_protocol::pag7665::{
+    CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, FRAME_RATES, GAIN_REGISTER, GAINS, LARGEST_AREAS,
+};
 use odyssey_protocol::v1::{Request, Response};
 use odyssey_usb::device::VmDevice;
 
@@ -17,11 +20,7 @@ use super::{
 
 /// The step and range of [`Exposure`].
 const EXPOSURE_STEP_US: i32 = 100;
-const EXPOSURES_US: std::ops::RangeInclusive<i32> = EXPOSURE_STEP_US..=12_700;
-/// The sensor stops at a frame rate, a gain or a largest area of 0.
-const FRAME_RATES: std::ops::RangeInclusive<i32> = 1..=255;
-const GAINS: std::ops::RangeInclusive<i32> = 1..=255;
-const LARGEST_AREAS: std::ops::RangeInclusive<i32> = 1..=u16::MAX as i32;
+const EXPOSURES_US: RangeInclusive<i32> = EXPOSURE_STEP_US..=12_700;
 
 /// The circle parameters are Q3.5 fixed point numbers.
 const CIRCLE_FIXED_POINT_SCALE: f32 = 32.0;
@@ -44,6 +43,11 @@ pub(super) struct PagSensorSettingsForm {
     circle_k_max: i32,
 }
 
+/// The values of a register as the numbers of the form.
+fn form_range<T: Copy + Into<i32>>(registers: &RangeInclusive<T>) -> RangeInclusive<i32> {
+    (*registers.start()).into()..=(*registers.end()).into()
+}
+
 /// The effect of a click inside the form that the owner has to carry out.
 pub(super) enum PagAction {
     None,
@@ -60,7 +64,7 @@ impl PagSensorSettingsForm {
                 ui.label(egui::RichText::new(&self.cid).monospace());
             });
             form_row(ui, "FPS", |ui| {
-                ui.add(egui::DragValue::new(&mut self.fps).range(FRAME_RATES));
+                ui.add(egui::DragValue::new(&mut self.fps).range(form_range(&FRAME_RATES)));
             });
             if let Some(enabled) = &mut self.auto_exposure {
                 experimental_form_row(
@@ -81,7 +85,7 @@ impl PagSensorSettingsForm {
                 );
             });
             form_row(ui, "Gain", |ui| {
-                ui.add(egui::DragValue::new(&mut self.gain).range(GAINS));
+                ui.add(egui::DragValue::new(&mut self.gain).range(form_range(&GAINS)));
             });
             form_row(ui, "Light threshold", |ui| {
                 ui.add(egui::DragValue::new(&mut self.light_threshold).range(0..=255));
@@ -93,7 +97,10 @@ impl PagSensorSettingsForm {
                 );
             });
             form_row(ui, "Area threshold max", |ui| {
-                ui.add(egui::DragValue::new(&mut self.area_threshold_max).range(LARGEST_AREAS));
+                ui.add(
+                    egui::DragValue::new(&mut self.area_threshold_max)
+                        .range(form_range(&LARGEST_AREAS)),
+                );
             });
             if self.circle_error.is_none() {
                 circle_row(ui, "Circle R min", &mut self.circle_r_min);
@@ -197,15 +204,19 @@ impl PagSensorSettingsForm {
 
     pub(super) fn validate(&self, errors: &mut Vec<String>) {
         for (name, value, range) in [
-            ("fps", self.fps, FRAME_RATES),
-            ("gain", self.gain, GAINS),
+            ("fps", self.fps, form_range(&FRAME_RATES)),
+            ("gain", self.gain, form_range(&GAINS)),
             ("light threshold", self.light_threshold, 0..=255),
             (
                 "area threshold min",
                 self.area_threshold_min,
                 0..=i32::from(u16::MAX),
             ),
-            ("area threshold max", self.area_threshold_max, LARGEST_AREAS),
+            (
+                "area threshold max",
+                self.area_threshold_max,
+                form_range(&LARGEST_AREAS),
+            ),
         ] {
             if !range.contains(&value) {
                 let (min, max) = range.into_inner();
@@ -390,7 +401,7 @@ mod tests {
             errors(&form),
             [
                 "fps: must be between 1 and 255",
-                "gain: must be between 1 and 255",
+                "gain: must be between 1 and 8",
                 "area threshold max: must be between 1 and 65535",
             ]
         );

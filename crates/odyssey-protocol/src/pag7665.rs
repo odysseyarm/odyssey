@@ -1,10 +1,12 @@
-//! Registers of the PAG7665QN that hosts and firmware both read or write, and the format of its
-//! exposure register.
+//! Registers of the PAG7665QN that hosts and firmware both read or write, the values it tracks with,
+//! and the format of its exposure register.
 //!
 //! They are in bank 0 of [`Port::Nf`](crate::Port::Nf), where the sensor uses them. The values a
 //! tracker starts with are in [`defaults::pag7665`](crate::defaults::pag7665).
 //!
 //! Since: Unreleased.
+
+use core::ops::RangeInclusive;
 
 /// Exposure time and LED mode. See [`Exposure`].
 ///
@@ -30,6 +32,20 @@ pub const AREA_MIN_REGISTERS: [u8; 2] = [0x6e, 0x6f];
 ///
 /// Since: Unreleased.
 pub const AREA_MAX_REGISTERS: [u8; 2] = [0x70, 0x71];
+
+/// Values of [`FRAME_RATE_REGISTER`]. The sensor stops at 0.
+///
+/// Since: Unreleased.
+pub const FRAME_RATES: RangeInclusive<u8> = 1..=u8::MAX;
+/// Values of [`GAIN_REGISTER`].
+///
+/// Since: Unreleased.
+pub const GAINS: RangeInclusive<u8> = 1..=8;
+/// Values of [`AREA_MAX_REGISTERS`]. The sensor reports no object when it is 0, or when it is below
+/// the area of the smallest object.
+///
+/// Since: Unreleased.
+pub const LARGEST_AREAS: RangeInclusive<u16> = 1..=u16::MAX;
 
 /// Bank of [`Port::Wf`](crate::Port::Wf) where [`EXPOSURE_REGISTER`] and [`GAIN_REGISTER`] read
 /// back what the user configured. Auto exposure moves the ones that the sensor uses.

@@ -203,3 +203,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - A legacy ATS VM in update mode is no longer listed as a dongle that needs to be set up.
 - When you change something on a tracker or dongle that has just been removed, the error says that it wasn't found. Before, it only said "device" or "dongle".
 - The log file no longer grows by about 12 MB an hour for each tracker that you use. Before, it listed every hint about marker positions, and an update wrote the whole firmware into it.
+- The camera settings of a tracker no longer accept numbers that its sensor can't track with, such as an **Area threshold max** of 0 or one below **Area threshold min**. The Vision Tool has the same limits now. It takes a gain of 1 to 8 for an ATS Lite1, and a frame period of up to 104.8575 ms for an ATS VM or a legacy ATS Lite.

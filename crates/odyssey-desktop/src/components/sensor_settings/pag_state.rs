@@ -2,6 +2,7 @@
 //! them back. `tracker_exposure` reads and writes the exposure and gain.
 
 use odyssey_hub_client::client::DeviceClient;
+use odyssey_protocol::pag7665::{FRAME_RATES, LARGEST_AREAS};
 
 use super::field_issue::{FieldChecker, FieldIssue};
 use super::registers::{NEAR_FIELD_PORT, Register, RegisterRun, Registers};
@@ -46,10 +47,14 @@ pub(super) struct PagValues {
 
 pub(super) fn pag_validate(state: &PagState) -> Result<PagValues, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
-    let fps = check.check_u8_in(PAG_FPS, &state.fps, 1..=u8::MAX);
-    let light_threshold = check.check_u8(PAG_LIGHT, &state.light_threshold);
-    let area_lower = check.check_u16(PAG_AREA_MIN, &state.area_lower);
-    let area_upper = check.check_u16(PAG_AREA_MAX, &state.area_upper);
+    let fps = check.check(PAG_FPS, &state.fps, &FRAME_RATES);
+    let light_threshold = check.check(PAG_LIGHT, &state.light_threshold, &(0..=u8::MAX));
+    let area_upper = check.check(PAG_AREA_MAX, &state.area_upper, &LARGEST_AREAS);
+    let area_lower = check.check(
+        PAG_AREA_MIN,
+        &state.area_lower,
+        &(0..=area_upper.unwrap_or(u16::MAX)),
+    );
 
     let (Some(fps), Some(light_threshold), Some(area_lower), Some(area_upper)) =
         (fps, light_threshold, area_lower, area_upper)
@@ -105,3 +110,31 @@ pub(super) const PAG_FPS: &str = "Frame rate";
 pub(super) const PAG_LIGHT: &str = "Light threshold";
 pub(super) const PAG_AREA_MIN: &str = "Area threshold min";
 pub(super) const PAG_AREA_MAX: &str = "Area threshold max";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::sensor_settings::field_issue::test_support::{issues, ok};
+
+    #[test]
+    fn settings_that_stop_the_sensor_are_refused() {
+        ok(pag_validate(&pag_load_defaults()));
+        let refused = |change: fn(&mut PagState)| {
+            let mut state = pag_load_defaults();
+            change(&mut state);
+            issues(pag_validate(&state))
+                .iter()
+                .map(|issue| issue.field)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(refused(|state| state.fps = "0".into()), [PAG_FPS]);
+        assert_eq!(
+            refused(|state| state.area_upper = "0".into()),
+            [PAG_AREA_MAX]
+        );
+        assert_eq!(
+            refused(|state| state.area_lower = "501".into()),
+            [PAG_AREA_MIN]
+        );
+    }
+}

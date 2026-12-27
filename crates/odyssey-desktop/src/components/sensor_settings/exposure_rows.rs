@@ -3,9 +3,10 @@
 use gpui::component::input::InputState;
 use gpui::{App, Entity, IntoElement, ParentElement as _, Styled as _, div};
 use odyssey_hub_server_interface::TrackingExposurePreset;
+use odyssey_protocol::pag7665::GAINS;
 
 use super::number_field::limited_row;
-use super::tracker_exposure::{PAG_GAIN_RANGE, PAG_MAX_EXPOSURE_US};
+use super::tracker_exposure::PAG_MAX_EXPOSURE_US;
 use crate::theme::Palette;
 
 const EXPOSURE_STEP_US: u32 = 100;
@@ -22,7 +23,7 @@ fn exposure_hint(raw: &str) -> String {
 /// The amplification a gain register value gives, for display next to the field.
 fn gain_hint(raw: &str) -> String {
     match raw.trim().parse::<u8>() {
-        Ok(value) if PAG_GAIN_RANGE.contains(&value) => {
+        Ok(value) if GAINS.contains(&value) => {
             format!("1 to 8 ({}x)", value * GAIN_MULTIPLIER_PER_STEP)
         }
         _ => "1 to 8 (4x to 32x)".into(),
@@ -42,7 +43,7 @@ pub(crate) fn exposure_preset(
         .trim()
         .parse::<u32>()
         .ok()
-        .filter(|gain| PAG_GAIN_RANGE.contains(&u8::try_from(*gain).unwrap_or(0)));
+        .filter(|gain| GAINS.contains(&u8::try_from(*gain).unwrap_or(0)));
     match (exposure_us, gain) {
         (Some(exposure_us), Some(gain)) => Ok(TrackingExposurePreset { exposure_us, gain }),
         _ => Err([

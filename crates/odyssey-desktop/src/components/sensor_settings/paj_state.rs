@@ -2,6 +2,9 @@
 //! them back.
 
 use odyssey_hub_client::client::DeviceClient;
+use odyssey_protocol::paj7025::{
+    FRAME_PERIODS, LARGEST_AREAS, OBJECT_COUNTS, RESOLUTIONS, exposures,
+};
 
 use super::field_issue::{FieldChecker, FieldIssue};
 use super::gain_table::{GAIN_TABLE, gain_index_from_reg};
@@ -28,11 +31,6 @@ const RESOLUTION_Y: RegisterRun<2> = RegisterRun::new(0x0C, [0x62, 0x63]);
 /// Latch registers. Writing 1 to both applies the staged values.
 const SYNC_BANK_1: Register = Register::new(0x01, 0x01);
 const SYNC_BANK_0: Register = Register::new(0x00, 0x01);
-
-const MAX_OBJECT_COUNT_LIMIT: u8 = 16;
-const RESOLUTION_LIMIT: u16 = 4095;
-/// The frame period register is 24 bits wide.
-const FRAME_PERIOD_LIMIT: u32 = 0xFF_FFFF;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct PajState {
@@ -126,25 +124,31 @@ pub(super) struct PajValues {
 
 pub(super) fn paj_validate(state: &PajState) -> Result<PajValues, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
-    let brightness = check.check_u8(PAJ_BRIGHTNESS, &state.brightness_threshold);
-    let noise = check.check_u8(PAJ_NOISE, &state.noise_threshold);
-    let area_min = check.check_u8(PAJ_AREA_MIN, &state.area_threshold_min);
-    let area_max = check.check_u16(PAJ_AREA_MAX, &state.area_threshold_max);
-    let max_objects = check.check_u8_up_to(
-        PAJ_MAX_OBJECTS,
-        &state.max_object_cnt,
-        MAX_OBJECT_COUNT_LIMIT,
+    let brightness = check.check(PAJ_BRIGHTNESS, &state.brightness_threshold, &(0..=u8::MAX));
+    let noise = check.check(PAJ_NOISE, &state.noise_threshold, &(0..=u8::MAX));
+    let area_max = check.check(PAJ_AREA_MAX, &state.area_threshold_max, &LARGEST_AREAS);
+    let largest_min = area_max.and_then(|max| u8::try_from(max).ok());
+    let area_min = check.check(
+        PAJ_AREA_MIN,
+        &state.area_threshold_min,
+        &(0..=largest_min.unwrap_or(u8::MAX)),
     );
-    let exposure = check.check_u16(PAJ_EXPOSURE, &state.exposure_time);
-    let frame_period = check.check(PAJ_FRAME_PERIOD, &state.frame_period, FRAME_PERIOD_LIMIT);
-    let resolution_x =
-        check.check_u16_up_to(PAJ_RESOLUTION_X, &state.resolution_x, RESOLUTION_LIMIT);
-    let resolution_y =
-        check.check_u16_up_to(PAJ_RESOLUTION_Y, &state.resolution_y, RESOLUTION_LIMIT);
-    let operation_mode = check.check_u8_up_to(PAJ_OPERATION_MODE, &state.operation_mode, 1);
-    let frame_subtraction =
-        check.check_u8_up_to(PAJ_FRAME_SUBTRACTION, &state.frame_subtraction, 1);
-    let gain_index = check.check(PAJ_GAIN, &state.gain_index, (GAIN_TABLE.len() - 1) as u32);
+    let max_objects = check.check(PAJ_MAX_OBJECTS, &state.max_object_cnt, &OBJECT_COUNTS);
+    let frame_period = check.check(PAJ_FRAME_PERIOD, &state.frame_period, &FRAME_PERIODS);
+    let exposure = check.check(
+        PAJ_EXPOSURE,
+        &state.exposure_time,
+        &exposures(frame_period.unwrap_or(*FRAME_PERIODS.end())),
+    );
+    let resolution_x = check.check(PAJ_RESOLUTION_X, &state.resolution_x, &RESOLUTIONS);
+    let resolution_y = check.check(PAJ_RESOLUTION_Y, &state.resolution_y, &RESOLUTIONS);
+    let operation_mode = check.check(PAJ_OPERATION_MODE, &state.operation_mode, &(0..=1));
+    let frame_subtraction = check.check(PAJ_FRAME_SUBTRACTION, &state.frame_subtraction, &(0..=1));
+    let gain_index = check.check(
+        PAJ_GAIN,
+        &state.gain_index,
+        &(0..=(GAIN_TABLE.len() - 1) as u32),
+    );
 
     let (
         Some(brightness_threshold),
@@ -313,6 +317,46 @@ mod tests {
         bad.resolution_y = "9000".into();
         let fields: Vec<_> = issues(paj_validate(&bad)).iter().map(|i| i.field).collect();
         assert_eq!(fields, vec![PAJ_BRIGHTNESS, PAJ_RESOLUTION_Y]);
+    }
+
+    #[test]
+    fn settings_that_stop_the_sensor_are_refused() {
+        for port in [0, 1] {
+            ok(paj_validate(&paj_load_defaults(port)));
+        }
+        let refused = |change: fn(&mut PajState)| {
+            let mut state = paj_load_defaults(0);
+            change(&mut state);
+            issues(paj_validate(&state))
+                .iter()
+                .map(|issue| issue.field)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            refused(|state| state.max_object_cnt = "0".into()),
+            [PAJ_MAX_OBJECTS]
+        );
+        assert_eq!(
+            refused(|state| state.area_threshold_max = "0".into()),
+            [PAJ_AREA_MAX]
+        );
+        // The smallest area is 10.
+        assert_eq!(
+            refused(|state| state.area_threshold_max = "9".into()),
+            [PAJ_AREA_MIN]
+        );
+        assert_eq!(
+            refused(|state| state.resolution_x = "0".into()),
+            [PAJ_RESOLUTION_X]
+        );
+        assert_eq!(
+            refused(|state| state.frame_period = "0".into()),
+            [PAJ_FRAME_PERIOD]
+        );
+        assert_eq!(
+            refused(|state| state.exposure_time = "11391".into()),
+            [PAJ_EXPOSURE]
+        );
     }
 
     #[test]

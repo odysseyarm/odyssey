@@ -57,6 +57,7 @@ pub mod link;
 pub mod marker_control;
 pub mod marker_hint;
 pub mod pag7665;
+pub mod paj7025;
 pub mod usb_diagnostics;
 pub mod v1;
 pub mod wire;

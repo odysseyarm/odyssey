@@ -5,6 +5,7 @@ use futures::StreamExt as _;
 use gpui::Div;
 use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply, TrackingExposurePreset};
+use odyssey_protocol::pag7665::GAINS;
 
 use super::registers::{NEAR_FIELD_PORT, Register, Registers};
 use crate::components::ui;
@@ -12,8 +13,6 @@ use crate::theme::Palette;
 
 const EXPOSURE: Register = Register::new(0x00, 0x67);
 const GAIN: Register = Register::new(0x00, 0x68);
-/// Register 0x68 accepts 1 to 8, and the sensor amplifies by 4x the value (PixArt, by email).
-pub(super) const PAG_GAIN_RANGE: core::ops::RangeInclusive<u8> = 1..=8;
 
 // The exposure register holds 100us units in its low 7 bits and the
 // "LED always on" flag in bit 7.
@@ -40,7 +39,7 @@ pub(crate) async fn read_live_exposure(client: &DeviceClient) -> eros::Result<Ex
     let registers = Registers::new(client, NEAR_FIELD_PORT);
     let exposure_us = decode_exposure_us(registers.read(EXPOSURE).await?);
     let gain = registers.read(GAIN).await?;
-    if !PAG_GAIN_RANGE.contains(&gain) {
+    if !GAINS.contains(&gain) {
         eros::bail!("Invalid camera gain: {gain}");
     }
     Ok(ExposureGain { exposure_us, gain })

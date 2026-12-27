@@ -6,6 +6,9 @@ use std::time::Duration;
 use eframe::egui;
 use eros::{Context as _, Result};
 use odyssey_protocol::Port;
+use odyssey_protocol::paj7025::{
+    FRAME_PERIODS, LARGEST_AREAS, OBJECT_COUNTS, RESOLUTIONS, exposures,
+};
 use odyssey_usb::device::VmDevice;
 
 use super::{FIELD_WIDTH, form_grid, form_row, register_value, retry_checked};
@@ -225,20 +228,18 @@ impl PajSensorSettingsForm {
         }
         validators! {
             "exposure time" exposure_time: u16 {
-                |x| (x >= 100, "must be >= 20 µs"),
-                |x| ((200..=i64::from(frame_period) - 27000).contains(&(i64::from(x)*2)), "must be between 20 µs and frame period − 2.7 ms"),
+                |x| (exposures(frame_period).contains(&x), "must be between 20 µs and frame period − 2.7 ms"),
             },
             "frame period" frame_period: u32 {
-                |x| (x >= 49780, "must be >= 4.978 ms"),
-                |x| (x <= 0x00ff_ffff, "must fit the 24-bit frame-period register"),
+                |x| (FRAME_PERIODS.contains(&x), "must be between 4.978 ms and 104.8575 ms"),
             },
             "brightness threshold" brightness_threshold: u8,
             "noise threshold" noise_threshold: u8,
             "area threshold min" area_threshold_min: u8,
-            "area threshold max" area_threshold_max: u16 { |x| (x < (1 << 14), "must be < 16384") },
-            "max object count" max_object_cnt: u8 { |x| ((1..=16).contains(&x), "must be between 1 and 16") },
-            "scale resolution X" resolution_x: u16 { |x| ((1..=4095).contains(&x), "must be between 1 and 4095") },
-            "scale resolution Y" resolution_y: u16 { |x| ((1..=4095).contains(&x), "must be between 1 and 4095") },
+            "area threshold max" area_threshold_max: u16 { |x| (LARGEST_AREAS.contains(&x), "must be between 1 and 16383") },
+            "max object count" max_object_cnt: u8 { |x| (OBJECT_COUNTS.contains(&x), "must be between 1 and 16") },
+            "scale resolution X" resolution_x: u16 { |x| (RESOLUTIONS.contains(&x), "must be between 1 and 4095") },
+            "scale resolution Y" resolution_y: u16 { |x| (RESOLUTIONS.contains(&x), "must be between 1 and 4095") },
         }
         if u16::from(area_threshold_min) > area_threshold_max {
             errors.push("area threshold min: must not exceed area threshold max".into());
@@ -410,13 +411,13 @@ mod tests {
     }
 
     #[test]
-    fn frame_period_must_fit_the_three_byte_register() {
+    fn frame_period_must_fit_the_register() {
         let mut form = form();
-        form.frame_period = "16777215".into();
+        form.frame_period = "1048575".into();
         let mut errors = Vec::new();
         form.validate(&mut errors);
         assert!(errors.is_empty(), "{errors:?}");
-        form.frame_period = "16777216".into();
+        form.frame_period = "1048576".into();
         form.validate(&mut errors);
         assert!(errors.iter().any(|error| error.starts_with("frame period")));
     }

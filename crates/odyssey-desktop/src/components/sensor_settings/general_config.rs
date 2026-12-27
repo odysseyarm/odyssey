@@ -25,8 +25,8 @@ pub(super) fn general_validate(
     suppress_ms: &str,
 ) -> Result<GeneralValues, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
-    let impact_threshold = check.check_u8(IMPACT_THRESHOLD_FIELD, impact_threshold);
-    let suppress_ms = check.check_u8(SUPPRESS_FIELD, suppress_ms);
+    let impact_threshold = check.check(IMPACT_THRESHOLD_FIELD, impact_threshold, &(0..=u8::MAX));
+    let suppress_ms = check.check(SUPPRESS_FIELD, suppress_ms, &(0..=u8::MAX));
 
     let (Some(impact_threshold), Some(suppress_ms)) = (impact_threshold, suppress_ms) else {
         return Err(check.into_issues());
