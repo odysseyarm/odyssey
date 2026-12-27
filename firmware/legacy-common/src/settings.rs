@@ -15,7 +15,6 @@ mod settings_region {
 }
 
 use core::convert::Infallible;
-use core::sync::atomic::{AtomicPtr, Ordering};
 
 use cfg_noodle::flash::Flash;
 use cfg_noodle::minicbor::{CborLen, Decode, Encode};
@@ -39,37 +38,6 @@ use static_cell::StaticCell;
 use crate::Paj;
 
 pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
-
-/// `StorageList` in use, this module's own `LIST` or an external one. Set by
-/// `init_settings` or `init_legacy_settings`.
-static ACTIVE_LIST: AtomicPtr<StorageList<NoodleRawMutex>> = AtomicPtr::new(core::ptr::null_mut());
-
-/// Flush function: this module's `settings_flush_now` or an external one, such as
-/// atslite-common's.
-static FLUSH_FN: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
-
-/// Persists general settings to flash. Boards that delegate general settings to
-/// another crate must register it (legacy atslite delegates to atslite-common).
-static GENERAL_WRITE_FN: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
-
-pub fn register_general_write_fn(f: fn(&GeneralSettings)) {
-    GENERAL_WRITE_FN.store(f as *mut (), Ordering::Release);
-}
-
-fn active_list() -> &'static StorageList<NoodleRawMutex> {
-    let ptr = ACTIVE_LIST.load(Ordering::Acquire);
-    assert!(!ptr.is_null(), "settings not initialized");
-    // SAFETY: set_active publishes a live `'static` StorageList pointer with Release ordering.
-    unsafe { &*ptr }
-}
-
-fn flush() {
-    let ptr = FLUSH_FN.load(Ordering::Acquire);
-    assert!(!ptr.is_null(), "settings not initialized");
-    // SAFETY: set_active publishes only a `fn()` pointer with Release ordering.
-    let f: fn() = unsafe { core::mem::transmute(ptr) };
-    f();
-}
 
 static NODE_PAJS: StorageListNode<PajsSettings> = StorageListNode::new("settings/pajs");
 static NODE_GENERAL: StorageListNode<GeneralSettings> = StorageListNode::new("settings/general");
@@ -120,11 +88,6 @@ pub async fn settings_wait_settled(timeout: Duration) {
     }
 }
 
-fn set_active(list: &'static StorageList<NoodleRawMutex>, flush_fn: fn()) {
-    ACTIVE_LIST.store(list as *const _ as *mut _, Ordering::Release);
-    FLUSH_FN.store(flush_fn as *mut (), Ordering::Release);
-}
-
 /// Self-contained init that spawns its own worker on this module's LIST, for
 /// boards that share no settings infrastructure with another crate (the VM).
 pub async fn init_settings(
@@ -144,8 +107,6 @@ pub async fn init_settings(
     assert!((region.end - region.start) as usize >= 2 * PAGE_SIZE);
 
     spawner.spawn(settings_worker(flash_dev, region.clone(), Duration::from_secs(10)).unwrap());
-
-    set_active(&LIST, settings_flush_now);
 
     let (h_pajs, h_general, h_transient, h_ble_bond) = join4(
         NODE_PAJS.attach_with_default(&LIST, PajsSettings::default),
@@ -171,6 +132,11 @@ pub async fn init_settings(
         general,
         transient,
         ble_bond,
+        storage: Storage {
+            list: &LIST,
+            flush: settings_flush_now,
+            write_general: None,
+        },
     };
 
     s.apply(pajr2, pajr3).await?;
@@ -183,13 +149,13 @@ pub async fn init_settings(
 /// The caller must already run the worker on that list and apply
 /// the returned sensor settings. Await it together with the external crate's node
 /// loading so one flash read serves both. No worker is spawned and the BLE bond is
-/// left to the external crate.
+/// left to the external crate, which also stores the general settings: `write_general` hands them
+/// over, and `flush` asks its worker for a write pass.
 pub async fn init_legacy_settings(
     list: &'static StorageList<NoodleRawMutex>,
-    flush_fn: fn(),
+    flush: fn(),
+    write_general: fn(&GeneralSettings),
 ) -> &'static mut Settings {
-    set_active(list, flush_fn);
-
     // NODE_GENERAL belongs to atslite-common ("settings/general"). The caller
     // fills general settings from it after loading that crate's nodes.
     let (h_pajs, h_transient) = join(
@@ -209,6 +175,11 @@ pub async fn init_legacy_settings(
         transient,
         // The external crate owns the BLE bond. This is a placeholder.
         ble_bond: BleBondSettings::default(),
+        storage: Storage {
+            list,
+            flush,
+            write_general: Some(write_general),
+        },
     };
 
     SETTINGS_CELL.init(s)
@@ -220,6 +191,23 @@ pub struct Settings {
     pub general: GeneralSettings,
     pub transient: TransientSettings,
     pub ble_bond: BleBondSettings,
+    storage: Storage,
+}
+
+/// Where [`Settings`] are stored.
+struct Storage {
+    /// This module's own `LIST`, or that of the crate the board shares its storage with.
+    list: &'static StorageList<NoodleRawMutex>,
+    /// Asks the worker of `list` for a write pass.
+    flush: fn(),
+    /// Stores the general settings where the other crate owns that record.
+    write_general: Option<fn(&GeneralSettings)>,
+}
+
+impl core::fmt::Debug for Storage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Storage").finish_non_exhaustive()
+    }
 }
 
 impl Settings {
@@ -232,52 +220,40 @@ impl Settings {
     }
 
     pub fn write(&self) {
-        let list = active_list();
         embassy_futures::block_on(async {
-            let mut hp = NODE_PAJS.attach(list).await.unwrap();
+            let mut hp = NODE_PAJS.attach(self.storage.list).await.unwrap();
             hp.write(&self.pajs).await.unwrap();
         });
-        // General settings may be owned by an external crate (e.g. atslite-common on legacy).
-        let gw_ptr = GENERAL_WRITE_FN.load(Ordering::Acquire);
-        if !gw_ptr.is_null() {
-            // SAFETY: register_general_write_fn stores only this function-pointer type.
-            let f: fn(&GeneralSettings) = unsafe { core::mem::transmute(gw_ptr) };
-            f(&self.general);
+        if let Some(write_general) = self.storage.write_general {
+            write_general(&self.general);
         } else {
             embassy_futures::block_on(async {
-                let mut hg = NODE_GENERAL.attach(list).await.unwrap();
+                let mut hg = NODE_GENERAL.attach(self.storage.list).await.unwrap();
                 hg.write(&self.general).await.unwrap();
             });
         }
-        flush();
+        (self.storage.flush)();
     }
 
     pub fn transient_write(&self) {
-        let list = active_list();
         embassy_futures::block_on(async {
-            let mut ht = NODE_TRANSIENT.attach(list).await.unwrap();
+            let mut ht = NODE_TRANSIENT.attach(self.storage.list).await.unwrap();
             ht.write(&self.transient).await.unwrap();
         });
-        flush();
+        (self.storage.flush)();
     }
 
     pub fn ble_bond_write(&self) {
-        let list = active_list();
         embassy_futures::block_on(async {
-            let mut hb = NODE_BLE_BOND.attach(list).await.unwrap();
+            let mut hb = NODE_BLE_BOND.attach(self.storage.list).await.unwrap();
             hb.write(&self.ble_bond).await.unwrap();
         });
-        flush();
+        (self.storage.flush)();
     }
 
     pub fn ble_bond_clear(&mut self) {
         self.ble_bond = BleBondSettings::default();
-        let list = active_list();
-        embassy_futures::block_on(async {
-            let mut hb = NODE_BLE_BOND.attach(list).await.unwrap();
-            hb.write(&self.ble_bond).await.unwrap();
-        });
-        flush();
+        self.ble_bond_write();
     }
 }
 

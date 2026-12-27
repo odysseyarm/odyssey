@@ -172,10 +172,8 @@ fn ota_flash_slots(
 }
 
 /// Copies the general settings from legacy-common's settings into atslite-common and
-/// persists them through atslite-common's flash node.
-///
-/// Registered as the
-/// `GENERAL_WRITE_FN`, so a bulk `FlashSettings` over BLE ends up here.
+/// persists them through atslite-common's flash node. `Settings::write()` calls it for a
+/// `FlashSettings` request.
 fn sync_and_write_general(general: &settings::GeneralSettings) {
     atslite_common::settings::with_settings(|atslite_s| {
         atslite_s.general.impact_threshold = general.impact_threshold;
@@ -419,7 +417,11 @@ async fn main(spawner: Spawner) {
     // device_control_task uses for FlashSettings, SetDeviceName and WriteConfig) share the
     // worker's LIST, so loading them together costs one flash read.
     let (settings_ref, mut atslite_settings) = join(
-        settings::init_legacy_settings(&shared_settings::LIST, shared_settings::settings_flush_now),
+        settings::init_legacy_settings(
+            &shared_settings::LIST,
+            shared_settings::settings_flush_now,
+            sync_and_write_general,
+        ),
         shared_settings::init_nodes(shared_settings::GeneralSettings::two_cameras),
     )
     .await;
@@ -448,10 +450,6 @@ async fn main(spawner: Spawner) {
 
     log_boot_state("after settings init");
     defmt::info!("Settings initialization complete");
-
-    // A BLE FlashSettings control frame, which legacy-common's object mode serves through
-    // `Settings::write()`, persists general settings through atslite-common's flash node.
-    settings::register_general_write_fn(sync_and_write_general);
 
     spawner.spawn(
         legacy_atslite::device_control_task::device_control_task(
