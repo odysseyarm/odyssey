@@ -838,6 +838,27 @@ mod tests {
             ),
             "{subscribed:?}"
         );
+
+        run(
+            &mut host.model,
+            Target::default(),
+            Command::Pair { timeout_ms: 1000 },
+        );
+        let lists = |host: &mut Host| -> Vec<Vec<Uuid>> {
+            from_dongle(&mut host.transfers)
+                .into_iter()
+                .filter_map(|message| match message {
+                    DongleToHost::DevicesChanged(devices) => Some(devices.0.to_vec()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(lists(&mut host), [vec![UNIT_UUID]]);
+        let away = Command::BleRange { in_range: false };
+        run(&mut host.model, Target::default(), away.clone());
+        assert_eq!(lists(&mut host), [Vec::<Uuid>::new()]);
+        run(&mut host.model, Target::default(), away);
+        assert!(lists(&mut host).is_empty(), "nothing changed");
     }
 
     #[test]
