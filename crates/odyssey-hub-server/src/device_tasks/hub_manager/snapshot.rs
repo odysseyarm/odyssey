@@ -6,7 +6,7 @@ use std::sync::Arc;
 use odyssey_protocol::v1::Hello;
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 
-use super::{DeviceSnapshot, HubManager, MAX_HUB_CONNECT_ATTEMPTS, ManagedDevice};
+use super::{DeviceSnapshot, HubManager, HubUnit, MAX_HUB_CONNECT_ATTEMPTS};
 use crate::device_tasks::connection::{
     Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
 };
@@ -31,17 +31,10 @@ impl HubManager {
         let new_set: HashSet<DeviceAddress> = snapshot.into_iter().collect();
         // A transport switch can end a handler before the dongle reports a new
         // address. A fresh snapshot must be able to attach a replacement handler.
-        self.managed_devices
-            .retain(|_, device| !device.commands.is_closed());
+        self.units.retain(|_, unit| !unit.lost_its_handler());
         self.failed_adds
             .retain(|address, _| new_set.contains(address));
-        // Managed devices are keyed by BLE address, device_handles by UUID.
-        let existing_set: HashSet<DeviceAddress> = self
-            .managed_devices
-            .keys()
-            .chain(self.listed.keys())
-            .copied()
-            .collect();
+        let existing_set: HashSet<DeviceAddress> = self.units.keys().copied().collect();
 
         let added: Vec<DeviceAddress> = new_set.difference(&existing_set).copied().collect();
         tracing::info!(
@@ -139,9 +132,8 @@ impl HubManager {
         if result.is_err() {
             return;
         }
-        // Tracked by BLE address so it gets cleaned up when the hub disconnects.
-        self.managed_devices
-            .insert(address, ManagedDevice { uuid, commands });
+        self.units
+            .insert(address, HubUnit::Served { uuid, commands });
     }
 
     /// Opens a link to the unit and sends `Hello`, whose answer says whether its streams have
@@ -194,7 +186,7 @@ impl HubManager {
         tracing::warn!("Dongle unit {address:02x?} is {unserved:?}; listing it without control");
         let name = self.context.remembered_name(address).await;
         let device = unserved_radio_device(address, name, unserved);
-        self.listed.insert(address, device.clone());
+        self.units.insert(address, HubUnit::Listed(device.clone()));
         self.context
             .send_message(Message::Connect(device, DeviceChannels { commands: None }))
             .await;
@@ -216,45 +208,15 @@ impl HubManager {
         self.context.remembered_name(address).await
     }
 
-    /// Releases the units this hub managed that are gone from the snapshot.
+    /// Releases the units that are gone from the snapshot.
     async fn release_departed_devices(&mut self, still_connected: &HashSet<DeviceAddress>) {
-        let departed: Vec<DeviceAddress> = self
-            .managed_devices
-            .keys()
-            .copied()
-            .filter(|address| !still_connected.contains(address))
+        let departed: Vec<_> = self
+            .units
+            .extract_if(|address, _| !still_connected.contains(address))
             .collect();
-        for address in departed {
-            let Some(device) = self.managed_devices.remove(&address) else {
-                continue;
-            };
-            let uuid = device.uuid;
-            tracing::info!(
-                "DevicesSnapshot: BLE device {address:02x?} (UUID {uuid:02x?}) disconnected from hub"
-            );
-
-            // Let the handler decide whether to continue (if it has USB control) or exit.
-            // It sends Disconnect itself if it has no remaining connections.
-            tracing::info!(
-                "Sending RemoveEventsDevice to {uuid:02x?} (may still have USB control)"
-            );
-            let _ = device
-                .commands
-                .send(DeviceTaskMessage::RemoveEventsDevice(Arc::clone(
-                    &self.events_owner,
-                )))
-                .await;
-        }
-        let departed_listed: Vec<DeviceAddress> = self
-            .listed
-            .keys()
-            .copied()
-            .filter(|address| !still_connected.contains(address))
-            .collect();
-        for address in departed_listed {
-            if let Some(device) = self.listed.remove(&address) {
-                self.context.send_message(Message::Disconnect(device)).await;
-            }
+        for (address, unit) in departed {
+            tracing::info!("DevicesSnapshot: BLE device {address:02x?} disconnected from hub");
+            self.release(address, unit).await;
         }
     }
 }
