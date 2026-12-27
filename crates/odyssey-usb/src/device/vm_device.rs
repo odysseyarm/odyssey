@@ -9,8 +9,8 @@ use futures::{Stream, StreamExt as _, stream};
 use nusb::DeviceInfo;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{
-    Hello, HostHello, HostMsg, Request, Response, StreamAction, StreamUpdate, TransportMode,
-    UnitMsg, WireKey,
+    Hello, HostHello, HostMsg, ReportSupport, Request, Response, StreamAction, StreamUpdate,
+    TransportMode, UnitMsg, WireKey,
 };
 use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use parking_lot::Mutex;
@@ -93,7 +93,6 @@ pub(super) struct Core {
     pub(super) requests: Arc<super::request_table::RequestTable<Response>>,
     pub(super) tx: TransferTx,
     pub(super) hello: OnceLock<Hello>,
-    report_support: OnceLock<[bool; 7]>,
     endpoints: OnceLock<Option<Vec<WireKey>>>,
     relay_only: bool,
     streams: streams::Streams,
@@ -186,10 +185,6 @@ impl Core {
     }
 }
 
-fn report_support(hello: &Hello) -> [bool; 7] {
-    std::array::from_fn(|tag| hello.supports_report(tag as u8))
-}
-
 /// A unit's client: requests, report streams and image sessions over one link.
 ///
 /// Clones share the link, which closes when the last clone drops.
@@ -217,7 +212,6 @@ impl VmDevice {
             requests: Arc::new(super::request_table::RequestTable::new()),
             tx: TransferTx { writer, limit },
             hello: OnceLock::new(),
-            report_support: OnceLock::new(),
             endpoints: OnceLock::new(),
             relay_only,
             streams: streams::Streams::default(),
@@ -283,7 +277,6 @@ impl VmDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        let _ = device.core.report_support.set(report_support(&hello));
         Ok(judge(device, hello, radio))
     }
 
@@ -320,7 +313,6 @@ impl VmDevice {
         incoming: mpsc::Receiver<(odyssey_protocol::v1::Channel, Vec<u8>)>,
     ) -> Self {
         let device = Self::start(Transport::from_channels(outgoing, incoming), false);
-        let _ = device.core.report_support.set(report_support(&hello));
         let _ = device.core.hello.set(hello);
         device
     }
@@ -444,12 +436,6 @@ impl VmDevice {
             .hello
             .get()
             .expect("a VmDevice is returned only after the unit answered Hello")
-    }
-
-    /// Whether this link supports the compact report variant at `tag`.
-    #[must_use]
-    pub fn supports_report(&self, tag: u8) -> bool {
-        self.hello().supports_report(tag)
     }
 
     /// Whether the link can carry normal control and report traffic.
@@ -799,7 +785,7 @@ async fn run_dispatcher(
                 None => break,
             },
         };
-        let report_support = *core.report_support.get().unwrap_or(&[false; 7]);
+        let report_support = core.hello.get().map_or_default(ReportSupport::of);
         let mut reports = Vec::new();
         for item in messages::<UnitMsg>(channel, &transfer, "unit", Some(report_support)) {
             let message = match item {

@@ -324,9 +324,10 @@ topics!(DongleToHost in dongle_topics {
     "odyssey/DongleToHost/AccessoryEvent" AccessoryEventTopic: AccessoryEvent(accessory::Event);
 });
 
-/// Report tags of [`UnitMsg`]: its variants before `Response`.
+/// Report tags of [`UnitMsg`]: its variants before `Response`. `SpotsReport` has a tag, but no
+/// [`ReportKind`](super::ReportKind).
 #[cfg(any(feature = "std", not(feature = "device")))]
-const UNIT_REPORTS: u16 = 8;
+const UNIT_REPORTS: u16 = super::ReportKind::ALL.len() as u16 + 1;
 
 /// Sequence number of a topic. A request and its reply carry a nonzero request ID instead.
 const TOPIC_SEQ: VarSeq = VarSeq::Seq1(0);

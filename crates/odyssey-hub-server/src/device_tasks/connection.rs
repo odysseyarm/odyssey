@@ -3,7 +3,7 @@
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
-use odyssey_protocol::v1::Hello;
+use odyssey_protocol::v1::{Hello, ReportKind};
 use odyssey_usb::device::{Session, VmDevice, schema_mismatch};
 use odyssey_usb::{Error, Result};
 use tracing::{info, warn};
@@ -84,18 +84,25 @@ pub(super) fn classify(attempt: Result<Session>) -> Result<Connection> {
 
 /// A partial match keeps the link usable. The reader skips incompatible reports.
 pub(super) fn streams_refused(hello: &Hello) -> bool {
-    schema_mismatch(hello).is_some() && !(0..7).any(|tag| hello.supports_report(tag))
+    schema_mismatch(hello).is_some()
+        && !ReportKind::ALL
+            .into_iter()
+            .any(|kind| hello.supports_report(kind))
 }
 
 /// Whether every marker report the unit's firmware sends decodes here.
 pub(super) fn markers_supported(hello: &Hello) -> bool {
     // Lite1 picks dense or sparse per frame; legacy firmware sends combined frames.
-    let tags: &[u8] = match ProductId::from_u16(hello.product_id) {
-        Some(ProductId::AtsPro) => &[0, 1],
-        Some(ProductId::AtsVm | ProductId::AtsLite) => &[6],
-        Some(ProductId::Mux) | None => &[0, 1, 6],
+    let kinds: &[ReportKind] = match ProductId::from_u16(hello.product_id) {
+        Some(ProductId::AtsPro) => &[ReportKind::Markers, ReportKind::SparseMarkers],
+        Some(ProductId::AtsVm | ProductId::AtsLite) => &[ReportKind::LegacyMarkers],
+        Some(ProductId::Mux) | None => &[
+            ReportKind::Markers,
+            ReportKind::SparseMarkers,
+            ReportKind::LegacyMarkers,
+        ],
     };
-    tags.iter().all(|&tag| hello.supports_report(tag))
+    kinds.iter().all(|&kind| hello.supports_report(kind))
 }
 
 /// The device-list gate for a unit that answered `Hello`.

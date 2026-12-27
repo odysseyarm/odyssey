@@ -7,8 +7,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use odyssey_protocol::v1::Channel;
 use odyssey_protocol::v1::frame::{Decode, Item, Message, Reader, Writer};
+use odyssey_protocol::v1::{Channel, ReportSupport};
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -139,7 +139,7 @@ pub(super) fn messages<M: Decode>(
     channel: Channel,
     transfer: &[u8],
     label: &'static str,
-    report_support: Option<[bool; 7]>,
+    report_support: Option<ReportSupport>,
 ) -> impl Iterator<Item = std::result::Result<M, u16>> {
     let reader = Reader::<M>::new(channel, transfer);
     let reader = match report_support {

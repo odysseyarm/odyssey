@@ -5,12 +5,11 @@ use core::cmp::Ordering;
 
 use odyssey_protocol_macros::protocol_type;
 
-use super::{Capabilities, DeviceKind};
+use super::{Capabilities, DeviceKind, ReportKind};
 use crate::{FirmwareVersion, List};
 
 const REPORT_SCHEMA_EXTENSION_TAG: u8 = 1;
-const REPORT_SCHEMA_COUNT: usize = 7;
-const REPORT_SCHEMA_EXTENSION_LEN: usize = REPORT_SCHEMA_COUNT * 4;
+const REPORT_SCHEMA_EXTENSION_LEN: usize = ReportKind::ALL.len() * 4;
 
 /// Capacity of [`Hello::extensions`] in bytes.
 ///
@@ -109,10 +108,10 @@ impl Hello {
         }
     }
 
-    /// Returns whether the peer's schema for compact report `tag` matches this build's.
+    /// Returns whether the peer's schema for this compact report matches this build's.
     #[must_use]
-    pub fn supports_report(&self, tag: u8) -> bool {
-        if self.kind != DeviceKind::Tracker || tag >= REPORT_SCHEMA_COUNT as u8 {
+    pub fn supports_report(&self, kind: ReportKind) -> bool {
+        if self.kind != DeviceKind::Tracker {
             return false;
         }
         if self.data_schema_hash == crate::DATA_SCHEMA_HASH {
@@ -126,9 +125,8 @@ impl Hello {
         if value.len() != REPORT_SCHEMA_EXTENSION_LEN {
             return false;
         }
-        let start = usize::from(tag) * 4;
-        crate::schema::report_schema_fingerprint(tag)
-            .is_some_and(|expected| value[start..start + 4] == expected)
+        let start = kind as usize * 4;
+        value[start..start + 4] == crate::schema::report_schema_fingerprint(kind)
     }
 
     /// Compares the device's compatibility family with this build's family.
@@ -165,10 +163,8 @@ impl Hello {
         let mut extensions = List::default();
         let _ = extensions.0.push(REPORT_SCHEMA_EXTENSION_TAG);
         let _ = extensions.0.push(REPORT_SCHEMA_EXTENSION_LEN as u8);
-        for tag in 0..REPORT_SCHEMA_COUNT as u8 {
-            let fingerprint = crate::schema::report_schema_fingerprint(tag)
-                .expect("report schema tag is in range");
-            for byte in fingerprint {
+        for kind in ReportKind::ALL {
+            for byte in crate::schema::report_schema_fingerprint(kind) {
                 let _ = extensions.0.push(byte);
             }
         }
@@ -192,15 +188,14 @@ mod tests {
         );
         peer.data_schema_hash[0] ^= 1;
         peer.extensions.0[2 + 4] ^= 1;
-        assert!(peer.supports_report(0));
-        assert!(!peer.supports_report(1));
-        assert!(peer.supports_report(2));
-        assert!(!peer.supports_report(7));
+        assert!(peer.supports_report(ReportKind::Markers));
+        assert!(!peer.supports_report(ReportKind::SparseMarkers));
+        assert!(peer.supports_report(ReportKind::Imu));
         peer.extensions.0.pop();
-        assert!(!peer.supports_report(0));
+        assert!(!peer.supports_report(ReportKind::Markers));
         peer.extensions.0.clear();
-        assert!(!peer.supports_report(0));
+        assert!(!peer.supports_report(ReportKind::Markers));
         peer.data_schema_hash = crate::DATA_SCHEMA_HASH;
-        assert!(peer.supports_report(0));
+        assert!(peer.supports_report(ReportKind::Markers));
     }
 }

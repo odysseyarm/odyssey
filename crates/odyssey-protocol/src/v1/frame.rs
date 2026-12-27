@@ -9,7 +9,7 @@ use core::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
 
-use super::{Channel, MAX_MESSAGE, UnitMsg};
+use super::{Channel, MAX_MESSAGE, ReportKind, ReportSupport, UnitMsg};
 
 /// A message a [`Writer`] encodes.
 ///
@@ -73,7 +73,7 @@ pub struct Reader<'a, M> {
     rest: &'a [u8],
     channel: Channel,
     message: PhantomData<fn() -> M>,
-    report_support: Option<[bool; 7]>,
+    report_support: Option<ReportSupport>,
 }
 
 impl<'a, M> Reader<'a, M> {
@@ -90,7 +90,7 @@ impl<'a, M> Reader<'a, M> {
 
     /// Creates a reader that skips unsupported compact-report tags before decoding payloads.
     #[must_use]
-    pub const fn with_report_support(mut self, report_support: [bool; 7]) -> Self {
+    pub const fn with_report_support(mut self, report_support: ReportSupport) -> Self {
         self.report_support = Some(report_support);
         self
     }
@@ -132,7 +132,7 @@ impl<M: Decode> Iterator for Reader<'_, M> {
                 if channel == Channel::Data
                     && let Some(support) = report_support
                     && let Some(&tag) = message.first()
-                    && support.get(usize::from(tag)) == Some(&false)
+                    && ReportKind::from_tag(tag).is_some_and(|kind| !support.contains(kind))
                 {
                     return Item::Unknown(u16::from(tag));
                 }
