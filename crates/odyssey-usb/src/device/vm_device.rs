@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace, warn};
 
-use super::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
+use super::control_transfer::{QUICK_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
 use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
 use super::pairing::Pairing;
@@ -39,10 +39,44 @@ pub use streams::{MarkerReport, MotionReport, Report, StreamKind};
 #[cfg(test)]
 mod tests;
 
-/// Upper bound on a single request/response round trip.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often `Hello` is sent over a radio before its silence counts as firmware without it.
 const RADIO_HELLO_ATTEMPTS: usize = 3;
+
+/// How long a unit may take to answer `request`.
+fn request_timeout(request: &Request) -> Duration {
+    match request {
+        Request::Hello(_)
+        | Request::ReadProp(_)
+        | Request::ReadConfig(_)
+        | Request::WriteConfig(_)
+        | Request::ListBonds
+        | Request::CancelPairing
+        | Request::GetTransportMode
+        | Request::SetTransportMode(_)
+        | Request::Reboot
+        | Request::PowerOff => QUICK_REQUEST_TIMEOUT,
+        Request::SupportedEndpoints
+        | Request::StreamUpdate(_)
+        | Request::ReadRegister(_)
+        | Request::WriteRegister(_)
+        | Request::MarkerHint(_)
+        | Request::Vendor(_)
+        | Request::ImageCommand(_)
+        | Request::GetAutoExposure
+        | Request::SetAutoExposure(_)
+        | Request::SetTrackingExposure(_)
+        // Over USB, the unit may take 2 s to get its radio ready before it answers.
+        | Request::StartPairing(_)
+        // The rest write flash.
+        | Request::FlashSettings
+        | Request::SetName(_)
+        | Request::AddBond(_)
+        | Request::RemoveBond(_)
+        | Request::ClearBonds
+        | Request::Ota(_)
+        | Request::NrfDfu(_) => REQUEST_TIMEOUT,
+    }
+}
 
 /// Whether a USB connection insists on the device being in USB data mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +127,8 @@ impl Core {
     }
 
     pub(super) async fn request(&self, body: Request) -> Result<Response> {
-        self.request_within(body, REQUEST_TIMEOUT).await
+        let timeout = request_timeout(&body);
+        self.request_within(body, timeout).await
     }
 
     pub(super) async fn request_ok_within(&self, body: Request, timeout: Duration) -> Result<()> {
@@ -104,7 +139,8 @@ impl Core {
     }
 
     pub(super) async fn request_ok(&self, body: Request) -> Result<()> {
-        self.request_ok_within(body, REQUEST_TIMEOUT).await
+        let timeout = request_timeout(&body);
+        self.request_ok_within(body, timeout).await
     }
 
     /// Sends a request whose answer nobody awaits.
@@ -229,10 +265,10 @@ impl VmDevice {
         let request = Request::Hello(HostHello::CURRENT);
         let answer = if radio {
             device
-                .request_with_retry(request, REPLY_TIMEOUT, RADIO_HELLO_ATTEMPTS)
+                .request_with_retry(request, QUICK_REQUEST_TIMEOUT, RADIO_HELLO_ATTEMPTS)
                 .await
         } else {
-            device.core.request_within(request, REPLY_TIMEOUT).await
+            device.core.request(request).await
         };
         let hello = match answer {
             Ok(Response::Hello(hello)) => hello,
@@ -448,7 +484,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport-closed, timeout, request-slot, or [`Error::Device`] errors.
     pub async fn request(&self, body: Request) -> Result<Response> {
-        self.core.request(body).await
+        self.core.request_within(body, REQUEST_TIMEOUT).await
     }
 
     /// Queries endpoint keys supported by the connected firmware.
@@ -720,9 +756,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or device-refusal errors.
     pub async fn flash_settings(&self) -> Result<()> {
-        self.core
-            .request_ok_within(Request::FlashSettings, FLASH_WRITE_REPLY_TIMEOUT)
-            .await
+        self.core.request_ok(Request::FlashSettings).await
     }
 
     /// Stops firmware streaming and closes existing subscriptions. Generation checks keep old

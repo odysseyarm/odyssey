@@ -18,7 +18,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, trace};
 
-use super::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
+use super::control_transfer::{QUICK_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
 use super::mux_accessory::AccessoryDispatcher;
 use super::mux_transport::{MuxTransport, UnitRoutes, lock_routes};
 use super::pairing::Pairing;
@@ -34,8 +34,6 @@ const REQUEST_DEVICES_ATTEMPTS: usize = 3;
 const REQUEST_DEVICES_BACKOFF: Duration = Duration::from_millis(200);
 /// How long `request_devices` waits for one answer.
 const DEVICES_TIMEOUT: Duration = Duration::from_secs(1);
-/// Upper bound on one request/response round trip.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Device-list changes queued for their waiter.
 const CHANGES_BUFFER: usize = 16;
 const MAX_RELAY_DEPTH: usize = 4;
@@ -72,6 +70,30 @@ pub enum PairingEvent {
     Result(BondedDevice),
     /// Pairing ended without a bond.
     Failed(PairingError),
+}
+
+/// How long the dongle may take to answer `request`.
+fn request_timeout(request: &DongleRequest) -> Duration {
+    match request {
+        DongleRequest::ListDevices => DEVICES_TIMEOUT,
+        DongleRequest::Hello(_)
+        | DongleRequest::SupportedEndpoints
+        | DongleRequest::ListBonds
+        | DongleRequest::ListAccessoryBonds
+        | DongleRequest::StartPairing(_)
+        | DongleRequest::CancelPairing => QUICK_REQUEST_TIMEOUT,
+        DongleRequest::SubscribeDevices
+        | DongleRequest::UnsubscribeDevices
+        | DongleRequest::Accessory(_)
+        // The rest write flash.
+        | DongleRequest::AddBond(_)
+        | DongleRequest::UpdateBondName(_)
+        | DongleRequest::ClearBonds
+        | DongleRequest::RemoveAccessoryBond(_) => REQUEST_TIMEOUT,
+        DongleRequest::MarkerOta(_) => {
+            Duration::from_millis(odyssey_protocol::accessory::REQUEST_TIMEOUT_MILLIS)
+        }
+    }
 }
 
 fn update_only_hello(hello: &Hello) -> bool {
@@ -254,7 +276,7 @@ impl MuxDevice {
             _lifetime: Arc::new(cancel.drop_guard()),
         };
         let hello = match device
-            .request_within(DongleRequest::Hello(HostHello::CURRENT), REPLY_TIMEOUT)
+            .request(DongleRequest::Hello(HostHello::CURRENT))
             .await?
         {
             DongleResponse::Hello(hello) => hello,
@@ -310,10 +332,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport errors and unexpected replies.
     pub async fn supported_endpoints(&self) -> Result<Option<Vec<WireKey>>> {
-        match self
-            .request_within(DongleRequest::SupportedEndpoints, REPLY_TIMEOUT)
-            .await
-        {
+        match self.request(DongleRequest::SupportedEndpoints).await {
             Ok(DongleResponse::SupportedEndpoints(keys)) => Ok(Some(keys.0.into_iter().collect())),
             Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => Ok(None),
             Ok(other) => Err(Error::unexpected(&other)),
@@ -321,12 +340,8 @@ impl MuxDevice {
         }
     }
 
-    /// Sends `body` and waits for its response, `timeout` for both together.
-    async fn request_within(
-        &self,
-        body: DongleRequest,
-        timeout: Duration,
-    ) -> Result<DongleResponse> {
+    /// Sends `body` and waits for its response, [`request_timeout`] for both together.
+    async fn request(&self, body: DongleRequest) -> Result<DongleResponse> {
         if self.core.hello.get().is_some_and(update_only_hello) && !update_only_request(&body) {
             return Err(Error::UpdateRequired);
         }
@@ -334,14 +349,14 @@ impl MuxDevice {
         let sender = self.core.request_tx.with_limit(self.peer_limit());
         self.core
             .requests
-            .exchange(body.key(), timeout, async |id| {
+            .exchange(body.key(), request_timeout(&body), async |id| {
                 sender.send(&HostToDongle::Request { id, body }).await
             })
             .await
     }
 
-    async fn request_ok(&self, body: DongleRequest, timeout: Duration) -> Result<()> {
-        match self.request_within(body, timeout).await? {
+    async fn request_ok(&self, body: DongleRequest) -> Result<()> {
+        match self.request(body).await? {
             DongleResponse::Ok => Ok(()),
             other => Err(Error::unexpected(&other)),
         }
@@ -394,10 +409,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport errors or [`Error::Timeout`] after the answer deadline.
     pub async fn request_devices(&self) -> Result<DeviceSnapshot> {
-        (async || match self
-            .request_within(DongleRequest::ListDevices, DEVICES_TIMEOUT)
-            .await?
-        {
+        (async || match self.request(DongleRequest::ListDevices).await? {
             DongleResponse::Devices(devices) => Ok(devices.0),
             other => Err(Error::unexpected(&other)),
         })
@@ -418,8 +430,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport or request errors.
     pub async fn subscribe_device_list(&self) -> Result<()> {
-        self.request_ok(DongleRequest::SubscribeDevices, REQUEST_TIMEOUT)
-            .await
+        self.request_ok(DongleRequest::SubscribeDevices).await
     }
 
     /// Stops device-list notifications.
@@ -427,8 +438,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport or request errors.
     pub async fn unsubscribe_device_list(&self) -> Result<()> {
-        self.request_ok(DongleRequest::UnsubscribeDevices, REQUEST_TIMEOUT)
-            .await
+        self.request_ok(DongleRequest::UnsubscribeDevices).await
     }
 
     /// Receives the next device-list change.
@@ -455,7 +465,7 @@ impl MuxDevice {
         self.core
             .accessories
             .request(command, |request| {
-                self.request_ok(DongleRequest::Accessory(request), REQUEST_TIMEOUT)
+                self.request_ok(DongleRequest::Accessory(request))
             })
             .await
     }
@@ -465,11 +475,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns a dongle refusal, transport error, or timeout.
     pub async fn marker_ota_exchange(&self, request: MarkerOtaExchange) -> Result<MarkerOtaReply> {
-        let timeout = Duration::from_millis(odyssey_protocol::accessory::REQUEST_TIMEOUT_MILLIS);
-        match self
-            .request_within(DongleRequest::MarkerOta(request), timeout)
-            .await?
-        {
+        match self.request(DongleRequest::MarkerOta(request)).await? {
             DongleResponse::MarkerOta(reply) => Ok(reply),
             other => Err(Error::unexpected(&other)),
         }
@@ -490,10 +496,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport or request errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        let request = self.request_ok(
-            DongleRequest::StartPairing(PairingStart { timeout_ms }),
-            REPLY_TIMEOUT,
-        );
+        let request = self.request_ok(DongleRequest::StartPairing(PairingStart { timeout_ms }));
         self.core.pairing.start(timeout_ms, request).await
     }
 
@@ -502,8 +505,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport or request errors.
     pub async fn cancel_pairing(&self) -> Result<()> {
-        self.request_ok(DongleRequest::CancelPairing, REPLY_TIMEOUT)
-            .await?;
+        self.request_ok(DongleRequest::CancelPairing).await?;
         self.core.pairing.stopped().await;
         Ok(())
     }
@@ -526,8 +528,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport or request errors.
     pub async fn clear_bonds(&self) -> Result<()> {
-        self.request_ok(DongleRequest::ClearBonds, FLASH_WRITE_REPLY_TIMEOUT)
-            .await?;
+        self.request_ok(DongleRequest::ClearBonds).await?;
         self.core.pairing.stopped().await;
         Ok(())
     }
@@ -537,10 +538,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport or request errors.
     pub async fn list_bonds(&self) -> Result<Vec<BondedDevice>> {
-        match self
-            .request_within(DongleRequest::ListBonds, REPLY_TIMEOUT)
-            .await?
-        {
+        match self.request(DongleRequest::ListBonds).await? {
             DongleResponse::Bonds(bonds) => Ok(bonds.0.into_iter().collect()),
             other => Err(Error::unexpected(&other)),
         }
@@ -552,10 +550,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns transport errors and unexpected replies.
     pub async fn list_accessory_bonds(&self) -> Result<Option<Vec<[u8; 6]>>> {
-        match self
-            .request_within(DongleRequest::ListAccessoryBonds, REPLY_TIMEOUT)
-            .await
-        {
+        match self.request(DongleRequest::ListAccessoryBonds).await {
             Ok(DongleResponse::AccessoryBonds(boards)) => Ok(Some(boards.0.into_iter().collect())),
             Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => Ok(None),
             Ok(other) => Err(Error::unexpected(&other)),
@@ -569,11 +564,8 @@ impl MuxDevice {
     /// Returns [`Error::Device`] with `InvalidArgument` for a board the dongle isn't paired with,
     /// plus transport errors.
     pub async fn remove_accessory_bond(&self, address: [u8; 6]) -> Result<()> {
-        self.request_ok(
-            DongleRequest::RemoveAccessoryBond(address),
-            FLASH_WRITE_REPLY_TIMEOUT,
-        )
-        .await
+        self.request_ok(DongleRequest::RemoveAccessoryBond(address))
+            .await
     }
 
     /// Updates the name of the bond identified by `unit`.
@@ -581,11 +573,8 @@ impl MuxDevice {
     /// # Errors
     /// Returns [`Error::Device`] with `InvalidArgument` for an unknown unit, plus transport errors.
     pub async fn update_bond_name(&self, unit: [u8; 6], name: DeviceName) -> Result<()> {
-        self.request_ok(
-            DongleRequest::UpdateBondName(UpdateBondName { unit, name }),
-            FLASH_WRITE_REPLY_TIMEOUT,
-        )
-        .await
+        self.request_ok(DongleRequest::UpdateBondName(UpdateBondName { unit, name }))
+            .await
     }
 
     /// Adds a bond and waits for the flash write.
@@ -593,8 +582,7 @@ impl MuxDevice {
     /// # Errors
     /// Returns [`Error::Device`] with `Failed` when the store is full, plus transport errors.
     pub async fn add_bond(&self, bond: BondRecord) -> Result<()> {
-        self.request_ok(DongleRequest::AddBond(bond), FLASH_WRITE_REPLY_TIMEOUT)
-            .await
+        self.request_ok(DongleRequest::AddBond(bond)).await
     }
 }
 
@@ -1005,10 +993,10 @@ mod tests {
         let (device, _dongle) = dongle().await;
         // One more than the queue to the dongle holds.
         for _ in 0..=64 {
-            let answer = tokio::time::timeout(2 * REPLY_TIMEOUT, device.list_bonds())
+            let answer = tokio::time::timeout(2 * QUICK_REQUEST_TIMEOUT, device.list_bonds())
                 .await
                 .expect("the request ends on its own");
-            assert!(matches!(answer, Err(Error::Timeout(REPLY_TIMEOUT))));
+            assert!(matches!(answer, Err(Error::Timeout(QUICK_REQUEST_TIMEOUT))));
         }
     }
 

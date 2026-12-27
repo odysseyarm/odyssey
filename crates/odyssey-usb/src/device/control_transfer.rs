@@ -27,7 +27,7 @@ const REQUEST_RECV: u8 = 0x31;
 const SEND_TIMEOUT: Duration = Duration::from_millis(1000);
 /// How long a dongle may refuse a transfer because its queue is full. It answers its requests one
 /// by one, and some of them write flash.
-const BUSY_TIMEOUT: Duration = FLASH_WRITE_REPLY_TIMEOUT;
+const BUSY_TIMEOUT: Duration = REQUEST_TIMEOUT;
 /// Pause before a refused transfer is sent again.
 const BUSY_BACKOFF: Duration = Duration::from_millis(20);
 /// Length of one poll. A send waits at most this long behind a poll that found nothing.
@@ -39,10 +39,10 @@ const EMPTY_POLL_BACKOFF: Duration = Duration::from_millis(2);
 /// Largest transfer the host asks for in one poll.
 pub(super) const RECV_BUFFER_LENGTH: u16 = odyssey_protocol::v1::EP0_TRANSFER as u16;
 
-/// How long to wait for the reply to an ordinary request.
-pub(super) const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long to wait for a reply that follows a flash write.
-pub(super) const FLASH_WRITE_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for the reply to a request. Long enough for a flash write.
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for the reply to a request that a device answers at once.
+pub(super) const QUICK_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Runs the EP0 task of one interface. Ends, and cancels `cancel`, when the endpoint fails, the
 /// receiver of `incoming` is gone or `cancel` fires.
