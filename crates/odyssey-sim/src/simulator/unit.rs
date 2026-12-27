@@ -35,7 +35,7 @@ use super::model::{Errors, send};
 use super::plant::{EXPOSURE, GAIN, Sensor};
 use super::transfer::{ToHost, USB_TRANSFER, encode, pack, relay, unit_channel};
 use super::world::World;
-use super::{SensorModel, SimError, Transport, UnitState, Uuid};
+use super::{STEP_MS, SensorModel, SimError, Transport, UnitState, Uuid};
 use crate::dataset::ScenePose;
 
 pub(crate) type Registers = BTreeMap<(u8, u8), u8>;
@@ -50,8 +50,6 @@ const BLE_RECONNECT_MS: u64 = 10;
 /// Untimed poses further apart than this are a series of stops: the unit
 /// jumps to each.
 const MAX_POSE_INTERVAL_MS: u64 = 100;
-/// The simulator's clock step. No move takes less.
-const STEP_MS: u64 = 10;
 const MAX_POSES_AHEAD: usize = 256;
 /// Pose changes faster than a hand moves are jumps, not motion.
 const MAX_SPIN_RAD_S: f64 = 20.0;
@@ -129,6 +127,7 @@ fn turn(from: &ScenePose, to: &ScenePose) -> Vector3<f64> {
 /// Whether a hand can carry the unit from one timed pose to the next. If not,
 /// the unit holds still and jumps when the second is due.
 fn travels(from: &(u64, ScenePose), to: &(u64, ScenePose)) -> bool {
+    // No move takes less than a clock step.
     let dt_s = to.0.saturating_sub(from.0).max(STEP_MS) as f64 / 1000.0;
     let distance = (Vector3::from(to.1.position_m) - Vector3::from(from.1.position_m)).norm();
     turn(&from.1, &to.1).norm() <= MAX_SPIN_RAD_S * dt_s && distance <= MAX_SPEED_M_S * dt_s

@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 use super::model::Model;
-use super::{ClockMode, Pending, Request, Snapshot, Uuid, mark_stopped};
+use super::{ClockMode, Pending, Request, STEP_MS, Snapshot, Uuid, mark_stopped};
 
 struct Publication(watch::Sender<Snapshot>);
 
@@ -47,7 +47,7 @@ pub(crate) async fn run(
     let publication = Publication(snapshots);
     let mut units: BTreeMap<Uuid, mpsc::Receiver<Vec<u8>>> = BTreeMap::new();
     let mut dongles: BTreeMap<Uuid, mpsc::Receiver<Vec<u8>>> = BTreeMap::new();
-    let mut ticker = tokio::time::interval(Duration::from_millis(10));
+    let mut ticker = tokio::time::interval(Duration::from_millis(STEP_MS));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker.tick().await;
     // A late tick advances by the time that passed, so simulator time keeps

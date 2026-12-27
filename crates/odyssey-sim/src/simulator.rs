@@ -28,6 +28,8 @@ const UUID_PREFIX: [u8; 3] = *b"SIM";
 pub const UNIT_UUID: Uuid = unit_uuid(0);
 pub const DONGLE_UUID: Uuid = dongle_uuid(0);
 const CAPACITY: usize = 64;
+/// The clock step.
+const STEP_MS: u64 = 10;
 
 /// Address of the `index`th simulated unit.
 pub const fn unit_uuid(index: u8) -> Uuid {

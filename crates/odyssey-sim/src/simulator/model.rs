@@ -18,8 +18,8 @@ use super::dongle::{Bond, Dongle};
 use super::unit::{Io, Link, Unit};
 use super::world::World;
 use super::{
-    AccessoryKind, Command, DONGLE_UUID, SensorModel, SimError, Snapshot, Target, UNIT_UUID, Uuid,
-    accessory_uuid, is_simulated,
+    AccessoryKind, Command, DONGLE_UUID, STEP_MS, SensorModel, SimError, Snapshot, Target,
+    UNIT_UUID, Uuid, accessory_uuid, is_simulated,
 };
 use crate::dataset::ScenePose;
 
@@ -394,7 +394,7 @@ impl Model {
                 // Fixed substeps make scripted reporting and timeout order independent of command
                 // batching.
                 while self.time_ms < end {
-                    self.tick(self.time_ms.saturating_add(10).min(end));
+                    self.tick(self.time_ms.saturating_add(STEP_MS).min(end));
                 }
             }
         }
