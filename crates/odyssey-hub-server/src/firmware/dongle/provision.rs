@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use nusb::hotplug::{HotplugEvent, HotplugWatch};
+use nusb::hotplug::HotplugEvent;
 use odyssey_protocol::USB_VENDOR_ID;
 use serialport::{SerialPort, SerialPortType};
 
@@ -17,8 +17,8 @@ use super::layout::{
 use super::nordic::{self, Link, Package, Query};
 use super::{
     DongleTarget, DongleUpdateError, DongleUpdateProgress, FACTORY_BOOTLOADER_PID, FirmwareEntry,
-    connected_targets, download_application, enter_bootloader, flash_application, is_dongle,
-    package, read_asset,
+    download_application, enter_bootloader, flash_application, is_dongle, package, read_asset,
+    wait_for_port,
 };
 
 const SERIAL_PORT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -168,25 +168,6 @@ pub async fn provision_dongle(
         &*on_progress,
     )
     .await
-}
-
-async fn wait_for_port(
-    target: &DongleTarget,
-    watch: &mut HotplugWatch,
-    matches_mode: impl Fn(&DongleTarget) -> bool,
-) -> Result<DongleTarget, DongleUpdateError> {
-    loop {
-        if let Some(found) = connected_targets()
-            .await?
-            .into_iter()
-            .find(|found| found.same_port(target) && matches_mode(found))
-        {
-            return Ok(found);
-        }
-        if watch.next().await.is_none() {
-            return Err(DongleUpdateError::IdentityChanged);
-        }
-    }
 }
 
 async fn query_factory(

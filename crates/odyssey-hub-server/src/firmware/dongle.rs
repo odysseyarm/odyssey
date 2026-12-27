@@ -19,6 +19,7 @@ mod layout {
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use nusb::hotplug::HotplugWatch;
 use odyssey_protocol::{ProductId, USB_VENDOR_ID};
 use thiserror::Error;
 
@@ -158,6 +159,27 @@ pub async fn connected_targets() -> Result<Vec<DongleTarget>, DongleUpdateError>
         .collect())
 }
 
+/// Waits until the USB port of `target` has a dongle that `matches_mode`, which can be another
+/// dongle than before.
+async fn wait_for_port(
+    target: &DongleTarget,
+    watch: &mut HotplugWatch,
+    matches_mode: impl Fn(&DongleTarget) -> bool,
+) -> Result<DongleTarget, DongleUpdateError> {
+    loop {
+        if let Some(found) = connected_targets()
+            .await?
+            .into_iter()
+            .find(|found| found.same_port(target) && matches_mode(found))
+        {
+            return Ok(found);
+        }
+        if watch.next().await.is_none() {
+            return Err(DongleUpdateError::IdentityChanged);
+        }
+    }
+}
+
 async fn wait_for_mode(
     target: &DongleTarget,
     bootloader: bool,
@@ -165,22 +187,17 @@ async fn wait_for_mode(
 ) -> Result<DongleTarget, DongleUpdateError> {
     let mut watch = nusb::watch_devices()?;
     let wait = async {
-        loop {
-            if let Some(found) = connected_targets().await?.into_iter().find(|candidate| {
-                candidate.same_port(target) && candidate.in_bootloader == bootloader
-            }) {
-                if !found.id.eq_ignore_ascii_case(&target.id) {
-                    return Err(DongleUpdateError::IdentityChanged);
-                }
-                if bootloader && found.factory_bootloader {
-                    return Err(DongleUpdateError::ProvisioningRequired);
-                }
-                return Ok(found);
-            }
-            if watch.next().await.is_none() {
-                return Err(DongleUpdateError::IdentityChanged);
-            }
+        let found = wait_for_port(target, &mut watch, |found| {
+            found.in_bootloader == bootloader
+        })
+        .await?;
+        if !found.id.eq_ignore_ascii_case(&target.id) {
+            return Err(DongleUpdateError::IdentityChanged);
         }
+        if bootloader && found.factory_bootloader {
+            return Err(DongleUpdateError::ProvisioningRequired);
+        }
+        Ok(found)
     };
     tokio::time::timeout(timeout, wait)
         .await
