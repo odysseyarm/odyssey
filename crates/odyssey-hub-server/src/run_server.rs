@@ -26,7 +26,6 @@ const EVENT_BROADCAST_CAPACITY: usize = 256;
 
 const DEVICE_LIST_CHANGE_CAPACITY: usize = 12;
 const DONGLE_LIST_CHANGE_CAPACITY: usize = 16;
-const ACCESSORY_MAP_CAPACITY: usize = 12;
 
 /// Which of the hub's long-running parts ended, as seen by the supervising loop.
 #[derive(Debug)]
@@ -77,7 +76,6 @@ pub async fn run_server(
     let (event_sender, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
     let (device_list_change_sender, _) = broadcast::channel::<()>(DEVICE_LIST_CHANGE_CAPACITY);
     let (dongle_list_change_sender, _) = broadcast::channel::<()>(DONGLE_LIST_CHANGE_CAPACITY);
-    let (accessory_map_sender, _) = broadcast::channel(ACCESSORY_MAP_CAPACITY);
 
     // Both background tasks also stop if the run_server future itself is dropped.
     let background_cancel = cancel_token.child_token();
@@ -102,13 +100,13 @@ pub async fn run_server(
 
     let (accessory_info_sender, accessory_info_receiver) =
         watch::channel(config.accessory_info.clone());
-    let accessory_map = Arc::new(parking_lot::Mutex::new(
+    let accessory_map = watch::Sender::new(
         config
             .accessory_info
             .into_iter()
             .map(|(id, info)| (id, (info, false)))
             .collect(),
-    ));
+    );
 
     let marker_demand = crate::accessories::MarkerDemand::default();
     let marker_demand_watch = marker_demand.subscribe();
@@ -121,8 +119,7 @@ pub async fn run_server(
         screen_calibrations: Arc::clone(&config.screen_calibrations),
         screen_groups: config.screen_groups.clone(),
         shot_delays: ShotDelays::new(config.device_shot_delays),
-        accessory_map: Arc::clone(&accessory_map),
-        accessory_map_sender: accessory_map_sender.clone(),
+        accessory_map: accessory_map.clone(),
         accessory_radios: accessory_radios.clone(),
         accessory_config_lock: Arc::default(),
         dongle_list: crate::dongle_list::DongleList::default(),
@@ -158,9 +155,8 @@ pub async fn run_server(
         accessory_manager(
             event_sender,
             accessory_info_receiver,
-            accessory_map_sender,
-            device_list,
             accessory_map,
+            device_list,
             marker_demand_watch,
             accessory_dongles,
             accessory_radios,

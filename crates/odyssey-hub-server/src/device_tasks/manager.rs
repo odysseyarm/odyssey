@@ -927,9 +927,8 @@ mod tests {
             tasks.spawn(accessory_manager(
                 events,
                 info,
-                broadcast::channel(16).0,
+                tokio::sync::watch::Sender::default(),
                 crate::device_list::DeviceList::default(),
-                std::sync::Arc::default(),
                 demand.subscribe(),
                 dongles,
                 radios.clone(),

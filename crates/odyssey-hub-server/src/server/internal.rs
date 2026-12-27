@@ -648,9 +648,6 @@ impl Internal for HubServer {
         })?;
         self.merge_accessory_info(incoming.clone());
         self.accessory_info_sender.send_replace(incoming);
-        let _ = self
-            .accessory_map_sender
-            .send(self.accessory_map_snapshot());
         Ok(ok_empty())
     }
 

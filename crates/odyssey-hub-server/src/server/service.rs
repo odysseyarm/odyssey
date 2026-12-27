@@ -4,6 +4,7 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
@@ -16,8 +17,7 @@ use odyssey_hub_server_interface::{
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::StreamExt as _;
-use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
-use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
+use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 use tonic::{Response, Status};
 
 use super::HubServer;
@@ -110,7 +110,7 @@ pub(super) fn tracking_event_from_proto(
 impl Service for HubServer {
     // Concrete tokio_stream wrappers, so the crate needs no futures_core.
     type SubscribeDeviceListStream = ReceiverStream<Result<DeviceListReply, Status>>;
-    type SubscribeAccessoryMapStream = ReceiverStream<Result<AccessoryMapReply, Status>>;
+    type SubscribeAccessoryMapStream = BoxStream<'static, Result<AccessoryMapReply, Status>>;
     type SubscribeEventsStream = EventSubscription;
     type HoldMarkersStream = ReceiverStream<Result<EmptyReply, Status>>;
     type SubscribeShotDelayStream = ReceiverStream<Result<GetShotDelayReply, Status>>;
@@ -136,7 +136,7 @@ impl Service for HubServer {
     ) -> Result<Response<AccessoryMapReply>, Status> {
         let _ = request;
         Ok(Response::new(AccessoryMapReply::from(
-            self.accessory_map_snapshot(),
+            self.accessory_map.borrow().clone(),
         )))
     }
 
@@ -145,38 +145,10 @@ impl Service for HubServer {
         request: tonic::Request<SubscribeAccessoryMapRequest>,
     ) -> Result<Response<Self::SubscribeAccessoryMapStream>, Status> {
         let _ = request;
-        // The current map first, then every map the broadcast carries.
-        let mut bcast = BroadcastStream::new(self.accessory_map_sender.subscribe());
-        let init = self.accessory_map_snapshot();
-
-        let (tx, rx) = mpsc::channel::<Result<AccessoryMapReply, Status>>(SUBSCRIPTION_BUFFER);
-        let _ = tx.try_send(Ok(AccessoryMapReply::from(init)));
-
-        // Detached on purpose: ends by itself when the client goes away.
-        tokio::spawn(async move {
-            loop {
-                let item = tokio::select! {
-                    () = tx.closed() => break,
-                    item = bcast.next() => item,
-                };
-                let Some(item) = item else { break };
-                match item {
-                    Ok(map) => {
-                        if tx.send(Ok(AccessoryMapReply::from(map))).await.is_err() {
-                            break;
-                        }
-                    }
-                    // The map is sent whole, so the next update supersedes anything
-                    // missed. Dropping the subscription would freeze the accessory
-                    // list for the rest of the session.
-                    Err(BroadcastStreamRecvError::Lagged(n)) => {
-                        tracing::debug!("accessory map subscriber lagged {n} updates");
-                    }
-                }
-            }
-        });
-
-        Ok(Response::new(ReceiverStream::new(rx)))
+        let maps = WatchStream::new(self.accessory_map.subscribe());
+        Ok(Response::new(Box::pin(
+            maps.map(|map| Ok(AccessoryMapReply::from(map))),
+        )))
     }
 
     async fn update_accessory_info_map(
@@ -217,10 +189,6 @@ impl Service for HubServer {
         // Publish canonical state before waking the accessory manager.
         self.merge_accessory_info(fresh.clone());
         self.accessory_info_sender.send_replace(fresh);
-        // The whole status map goes out so the UI refreshes.
-        let _ = self
-            .accessory_map_sender
-            .send(self.accessory_map_snapshot());
 
         Ok(ok_empty())
     }

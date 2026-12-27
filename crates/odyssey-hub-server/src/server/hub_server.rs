@@ -7,7 +7,6 @@ use arc_swap::ArcSwap;
 use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
 use odyssey_hub_server_interface::{DeviceListReply, Dongle, DongleListReply, FirmwareVersion};
-use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
@@ -43,9 +42,9 @@ pub(crate) struct HubServer {
 
     pub shot_delays: ShotDelays,
 
-    /// Accessory state, and the broadcast of the whole map to subscribers.
-    pub accessory_map: Arc<Mutex<AccessoryMap>>,
-    pub accessory_map_sender: broadcast::Sender<AccessoryMap>,
+    /// The configured accessories and whether each is connected. The accessory manager changes it
+    /// too, and every subscriber gets it whole.
+    pub accessory_map: watch::Sender<AccessoryMap>,
     pub accessory_radios: crate::accessories::AccessoryRadios,
     pub accessory_config_lock: Arc<tokio::sync::Mutex<()>>,
 
@@ -113,25 +112,18 @@ impl HubServer {
             .unwrap_or(0)
     }
 
-    fn lock_accessory_map(&self) -> MutexGuard<'_, AccessoryMap> {
-        self.accessory_map.lock()
-    }
-
-    pub(super) fn accessory_map_snapshot(&self) -> AccessoryMap {
-        self.lock_accessory_map().clone()
-    }
-
     /// Takes new accessory info into the shared map. A changed accessory type needs a
     /// new notification subscription, so it does not keep its connected flag.
     pub(super) fn merge_accessory_info(&self, info: AccessoryInfoMap) {
-        let mut map = self.lock_accessory_map();
-        map.retain(|id, _| info.contains_key(id));
-        for (id, info) in info {
-            let connected = map.get(&id).is_some_and(|(previous, connected)| {
-                previous.ty == info.ty && previous.radio == info.radio && *connected
-            });
-            map.insert(id, (info, connected));
-        }
+        self.accessory_map.send_modify(|map| {
+            map.retain(|id, _| info.contains_key(id));
+            for (id, info) in info {
+                let connected = map.get(&id).is_some_and(|(previous, connected)| {
+                    previous.ty == info.ty && previous.radio == info.radio && *connected
+                });
+                map.insert(id, (info, connected));
+            }
+        });
     }
 }
 
@@ -256,8 +248,7 @@ mod tests {
             screen_calibrations: Arc::new(ArcSwap::from_pointee(Calibrations::default())),
             screen_groups: ScreenGroupStore::default(),
             shot_delays: ShotDelays::default(),
-            accessory_map: Arc::default(),
-            accessory_map_sender: broadcast::channel(1).0,
+            accessory_map: watch::Sender::default(),
             accessory_radios: crate::accessories::AccessoryRadios::new().0,
             accessory_config_lock: Arc::default(),
             dongle_list: DongleList::default(),
@@ -659,14 +650,47 @@ mod tests {
         let server = server();
         let old = AccessoryInfo::with_defaults("old", AccessoryType::DryFireMag);
         let updated = AccessoryInfo::with_defaults("updated", AccessoryType::MantisX);
-        *server.lock_accessory_map() =
-            [([1; 6], (old.clone(), true)), ([2; 6], (old, false))].into();
+        server
+            .accessory_map
+            .send_replace([([1; 6], (old.clone(), true)), ([2; 6], (old, false))].into());
 
         server.merge_accessory_info([([1; 6], updated.clone())].into());
         assert_eq!(
-            server.accessory_map_snapshot(),
+            *server.accessory_map.borrow(),
             [([1; 6], (updated, false))].into()
         );
+    }
+
+    /// The accessory manager can see a connection come up while a change to the settings goes out.
+    #[tokio::test]
+    async fn subscribers_end_on_the_newest_accessory_map() {
+        use common::accessory::{AccessoryInfo, AccessoryType};
+        use futures::{FutureExt as _, StreamExt as _};
+        use odyssey_hub_server_interface::SubscribeAccessoryMapRequest;
+        use odyssey_hub_server_interface::service_server::Service as _;
+
+        let server = server();
+        let info = AccessoryInfo::with_defaults("magazine", AccessoryType::DryFireMag);
+        let mut maps = server
+            .subscribe_accessory_map(tonic::Request::new(SubscribeAccessoryMapRequest {}))
+            .await
+            .unwrap()
+            .into_inner();
+        let mut sent = || -> Option<AccessoryMap> {
+            let reply = maps.next().now_or_never()?.unwrap().unwrap();
+            Some(reply.try_into().unwrap())
+        };
+        assert_eq!(sent(), Some(AccessoryMap::new()));
+
+        server.merge_accessory_info([([1; 6], info.clone())].into());
+        assert_eq!(sent(), Some([([1; 6], (info.clone(), false))].into()));
+
+        server.merge_accessory_info([([1; 6], info.clone())].into());
+        server.accessory_map.send_modify(|map| {
+            map.insert([1; 6], (info.clone(), true));
+        });
+        assert_eq!(sent(), Some([([1; 6], (info, true))].into()));
+        assert_eq!(sent(), None, "nothing older follows");
     }
 
     #[test]

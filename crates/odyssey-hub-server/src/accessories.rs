@@ -31,7 +31,6 @@ mod transport;
 
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::sync::Arc;
 use std::time::Duration;
 
 use btleplug::platform::Peripheral;
@@ -43,7 +42,6 @@ use odyssey_hub_common::device::DfuMode;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, ImpactEvent};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::{accessory as wire, marker_control};
-use parking_lot::Mutex;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
@@ -341,8 +339,7 @@ struct AccessoryManager {
     events: mpsc::Receiver<RadioEvent>,
     updates: mpsc::Sender<RadioEvent>,
     event_tx: broadcast::Sender<Event>,
-    map_tx: broadcast::Sender<AccessoryMap>,
-    shared_map: Arc<Mutex<AccessoryMap>>,
+    map: watch::Sender<AccessoryMap>,
     device_list: DeviceList,
     dongle_list: DongleList,
     stop: CancellationToken,
@@ -367,9 +364,8 @@ struct Probe {
 pub(crate) async fn accessory_manager(
     event_tx: broadcast::Sender<Event>,
     info: watch::Receiver<AccessoryInfoMap>,
-    map_tx: broadcast::Sender<AccessoryMap>,
+    map: watch::Sender<AccessoryMap>,
     device_list: DeviceList,
-    shared_map: Arc<Mutex<AccessoryMap>>,
     demand: watch::Receiver<MarkerDemandCounts>,
     dongle_list: DongleList,
     handle: AccessoryRadios,
@@ -431,8 +427,7 @@ pub(crate) async fn accessory_manager(
         events,
         updates,
         event_tx,
-        map_tx,
-        shared_map,
+        map,
         device_list,
         dongle_list,
         stop,
@@ -997,11 +992,11 @@ impl AccessoryManager {
                 true
             }
         });
-        let mut previous = self.shared_map.lock();
-        if *previous != map {
-            previous.clone_from(&map);
-            let _ = self.map_tx.send(map);
-        }
+        self.map.send_if_modified(|previous| {
+            let changed = *previous != map;
+            *previous = map;
+            changed
+        });
     }
 }
 
@@ -1476,8 +1471,7 @@ mod tests {
                 events,
                 updates,
                 event_tx: broadcast::channel(4).0,
-                map_tx: broadcast::channel(4).0,
-                shared_map: Arc::default(),
+                map: watch::Sender::default(),
                 device_list: DeviceList::default(),
                 dongle_list: DongleList::default(),
                 stop: CancellationToken::new(),
@@ -1574,7 +1568,7 @@ mod tests {
                 .connections[0];
             assert_eq!(link.state, expected);
             assert_eq!(link.error.as_deref(), advice);
-            assert!(!manager.shared_map.lock()[&address].1);
+            assert!(!manager.map.borrow()[&address].1);
         }
         manager.stop.cancel();
     }
@@ -1611,8 +1605,8 @@ mod tests {
         assert_eq!((native.capacity, native.accessory_capacity), (None, None));
         assert_eq!(
             manager
-                .shared_map
-                .lock()
+                .map
+                .borrow()
                 .values()
                 .filter(|(_, connected)| *connected)
                 .count(),
@@ -1689,7 +1683,7 @@ mod tests {
             missing.connections[0].state,
             AccessoryConnectionState::RadioUnavailable
         );
-        assert_eq!(manager.shared_map.lock().get(&[9; 6]), Some(&(info, false)));
+        assert_eq!(manager.map.borrow().get(&[9; 6]), Some(&(info, false)));
         let session = manager.states[&[9; 6]].session.as_ref().unwrap();
         assert!(session.stop.is_cancelled());
         assert_eq!(session.radio, assigned);
