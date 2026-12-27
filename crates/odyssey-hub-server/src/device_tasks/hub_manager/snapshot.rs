@@ -3,19 +3,16 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
-use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::v1::{Hello, Prop, PropId};
+use odyssey_protocol::v1::Hello;
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 
 use super::{DeviceSnapshot, HubManager, MAX_HUB_CONNECT_ATTEMPTS, ManagedDevice};
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, firmware_identity, schema_gate, unserved_radio_device,
+    Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
 };
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::handler::DeviceConnections;
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
-use crate::device_tasks::transport_selection::TransportSelection;
 
 impl HubManager {
     /// Brings the managed units in line with a snapshot. On a retry (`is_retry`) units that
@@ -99,32 +96,14 @@ impl HubManager {
             hello.firmware_version,
             hello.protocol,
         );
-        let netcore_version = FirmwareVersion::from(hello.netcore_version);
+        let name = self.device_name(&vm_device, address).await;
         let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
-        let device = Device {
-            uuid,
-            transport: Transport::UsbMux,
-            control: false,
-            dfu: DfuMode::None,
-            auto_transport: TransportSelection::for_hello(&hello) == TransportSelection::Automatic,
-            gate: if !hello.protocol_compatibility().is_eq()
-                || !self.hub.hello().protocol_compatibility().is_eq()
-            {
-                DeviceGate::UpdateRequired
-            } else {
-                schema_gate(uuid, &hello)
-            },
-            firmware_identity: firmware_identity(&hello).unwrap_or_default(),
-            firmware_version: hello.firmware_version.core(),
-            events_transport: EventsTransport::Bluetooth,
-            events_connected: false,
-            product_id: hello.product_id,
-            name: self.device_name(&vm_device, address).await,
-            netcore_known: netcore_version.known().is_some(),
-            netcore_version,
-            bootloader_version: hello.bootloader_version.into(),
+        let device = radio_device(
+            &hello,
+            !self.speaks_our_protocol(&hello),
+            name,
             availability,
-        };
+        );
 
         // The handler gets the link with AddEventsDevice, whether it was just started or a cable
         // created it. Starting with the events device races: startup reads config before
@@ -170,11 +149,6 @@ impl HubManager {
     ///
     /// A failure is counted so the retry tick gives up after [`MAX_HUB_CONNECT_ATTEMPTS`]. A
     /// unit that answers but is not served is listed.
-    ///
-    /// Old firmware keeps a separate set of streams per link, and the ones a previous
-    /// session left on this link are stopped before anything else is read. Firmware that
-    /// picks its own transport shares one set between USB and BLE, so a reset here would
-    /// cut off the reports a plugged-in unit is sending over USB.
     async fn connect_to_device(
         &mut self,
         address: DeviceAddress,
@@ -186,9 +160,8 @@ impl HubManager {
         let connected = async {
             let connection = classify(route.open(None).await)?;
             if let Connection::Ready { device, hello } = &connection
-                && hello.protocol_compatibility().is_eq()
-                && self.hub.hello().protocol_compatibility().is_eq()
-                && TransportSelection::for_hello(hello) == TransportSelection::Manual
+                && self.speaks_our_protocol(hello)
+                && keeps_streams_per_link(hello)
             {
                 device.clear_all_streams().await?;
             }
@@ -219,47 +192,28 @@ impl HubManager {
     /// BLE address is the only identity it offers.
     async fn list_unserved(&mut self, address: DeviceAddress, unserved: Unserved) {
         tracing::warn!("Dongle unit {address:02x?} is {unserved:?}; listing it without control");
-        let remembered = self
-            .context
-            .bond_names
-            .lock()
-            .await
-            .get(&address)
-            .cloned()
-            .unwrap_or_default();
-        let device = unserved_radio_device(address, Device::name_bytes(&remembered), unserved);
+        let name = self.context.remembered_name(address).await;
+        let device = unserved_radio_device(address, name, unserved);
         self.listed.insert(address, device.clone());
         self.context
             .send_message(Message::Connect(device, DeviceChannels { commands: None }))
             .await;
     }
 
+    /// Whether both the unit and the dongle that reaches it can be used as they are.
+    fn speaks_our_protocol(&self, hello: &Hello) -> bool {
+        hello.protocol_compatibility().is_eq() && self.hub.hello().protocol_compatibility().is_eq()
+    }
+
     /// Reads the name from the unit and pushes it to the dongle so its bond cache is always
     /// fresh. Falls back to the name remembered for the address.
     async fn device_name(&self, vm_device: &VmDevice, address: DeviceAddress) -> [u8; 33] {
-        if let Ok(Prop::Name(name)) = vm_device.read_prop(PropId::Name).await
-            && !name.is_empty()
+        if let Some(name) = self.context.reported_name(vm_device, address).await
+            && let Err(e) = self.hub.update_bond_name(address, name).await
         {
-            let name_text = name.to_string();
-            self.context
-                .bond_names
-                .lock()
-                .await
-                .insert(address, name_text.clone());
-            if let Err(e) = self.hub.update_bond_name(address, name).await {
-                tracing::warn!("Failed to push name to dongle: {e}");
-            }
-            return Device::name_bytes(&name_text);
+            tracing::warn!("Failed to push name to dongle: {e}");
         }
-        let remembered = self
-            .context
-            .bond_names
-            .lock()
-            .await
-            .get(&address)
-            .cloned()
-            .unwrap_or_default();
-        Device::name_bytes(&remembered)
+        self.context.remembered_name(address).await
     }
 
     /// Releases the units this hub managed that are gone from the snapshot.

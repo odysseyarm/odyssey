@@ -11,6 +11,9 @@ use nalgebra::{Isometry3, Translation3};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
+use odyssey_protocol::DeviceName;
+use odyssey_protocol::v1::{Prop, PropId};
+use odyssey_usb::device::VmDevice;
 use tokio::sync::{Mutex, broadcast, mpsc};
 
 use super::messages::Message;
@@ -104,6 +107,31 @@ impl DeviceTaskContext {
         let _ = self
             .event_sender
             .send(Event::DeviceEvent(DeviceEvent(device.clone(), kind)));
+    }
+
+    /// Asks a unit behind Bluetooth for its name, and remembers it for the unit's address.
+    pub(super) async fn reported_name(
+        &self,
+        link: &VmDevice,
+        address: DeviceAddress,
+    ) -> Option<DeviceName> {
+        let Ok(Prop::Name(name)) = link.read_prop(PropId::Name).await else {
+            return None;
+        };
+        if name.is_empty() {
+            return None;
+        }
+        self.bond_names
+            .lock()
+            .await
+            .insert(address, name.to_string());
+        Some(name)
+    }
+
+    /// The last known name of a unit behind Bluetooth, empty without one.
+    pub(super) async fn remembered_name(&self, address: DeviceAddress) -> [u8; 33] {
+        let names = self.bond_names.lock().await;
+        Device::name_bytes(names.get(&address).map_or("", String::as_str))
     }
 
     /// Ends the undo of the last reset or removal of a tracker's zero, and returns what it would

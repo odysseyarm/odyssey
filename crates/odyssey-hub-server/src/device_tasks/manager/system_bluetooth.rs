@@ -10,16 +10,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eros::Context as _;
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
-use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::v1::{Capabilities, Prop, PropId};
+use odyssey_hub_common::device::{Device, DeviceGate};
+use odyssey_protocol::v1::Capabilities;
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, firmware_identity, schema_gate, unserved_radio_device,
+    Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
 };
 use crate::device_tasks::context::{DeviceAddress, DeviceTaskContext};
 use crate::device_tasks::device_handles::DeviceHandles;
@@ -27,7 +26,6 @@ use crate::device_tasks::handler::DeviceConnections;
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
 use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
-use crate::device_tasks::transport_selection::TransportSelection;
 
 /// How long a unit is left alone after its link ends or fails to open, so a unit that
 /// advertises but refuses the link is not retried on every scan.
@@ -223,53 +221,24 @@ async fn register(
             return Ok(Outcome::Listed);
         }
     };
-    let selection = TransportSelection::for_hello(&hello);
-    // Firmware that picks its own transport shares one set of streams between its links, so
-    // only the older firmware has leftovers from a previous session to clear.
     let update_only = !hello.protocol_compatibility().is_eq();
-    if !update_only && selection == TransportSelection::Manual {
+    if !update_only && keeps_streams_per_link(&hello) {
         vm_device
             .clear_all_streams()
             .await
             .context("Clearing the streams of a previous session failed")?;
     }
 
-    let uuid = hello.serial;
-    let name = device_name(&vm_device, address, context).await;
-
-    let gate = if update_only {
-        DeviceGate::UpdateRequired
-    } else {
-        schema_gate(uuid, &hello)
-    };
-    let streams = !update_only && gate != DeviceGate::SchemaMismatch;
-    let packet_control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
-    let netcore_version = FirmwareVersion::from(hello.netcore_version);
+    context.reported_name(&vm_device, address).await;
+    let name = context.remembered_name(address).await;
     let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
-    // No `Transport` value names the system adapter: the units' OTA and device-list
-    // handling for a Bluetooth-only unit keys on `UsbMux`.
-    let device = Device {
-        uuid,
-        transport: Transport::UsbMux,
-        control: packet_control,
-        dfu: DfuMode::None,
-        auto_transport: selection == TransportSelection::Automatic,
-        gate,
-        firmware_identity: firmware_identity(&hello).unwrap_or_default(),
-        firmware_version: hello.firmware_version.core(),
-        events_transport: EventsTransport::Bluetooth,
-        events_connected: streams,
-        product_id: hello.product_id,
-        name,
-        netcore_known: netcore_version.known().is_some(),
-        netcore_version,
-        bootloader_version: hello.bootloader_version.into(),
-        availability,
-    };
+    let mut device = radio_device(&hello, update_only, name, availability);
+    device.control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
+    device.events_connected = !update_only && device.gate != DeviceGate::SchemaMismatch;
 
     // The link is both: control frames ride the packet link for units that carry them.
     let connections = DeviceConnections {
-        control_device: packet_control.then(|| vm_device.clone()),
+        control_device: device.control.then(|| vm_device.clone()),
         events_device: Some(vm_device.clone()),
     };
     let Ok(commands) = handles.start(context, device, connections, None).await else {
@@ -294,43 +263,10 @@ async fn list_unserved(
     unserved: &UnservedUnits,
 ) {
     warn!("System Bluetooth unit {address:02x?} is {kind:?}; listing it without control");
-    let remembered = context
-        .bond_names
-        .lock()
-        .await
-        .get(&address)
-        .cloned()
-        .unwrap_or_default();
-    let device = unserved_radio_device(address, Device::name_bytes(&remembered), kind);
+    let name = context.remembered_name(address).await;
+    let device = unserved_radio_device(address, name, kind);
     unserved.lock().insert(address, device.clone());
     context
         .send_message(Message::Connect(device, DeviceChannels { commands: None }))
         .await;
-}
-
-/// The name the unit reports, else the one remembered for its address.
-async fn device_name(
-    vm_device: &VmDevice,
-    address: DeviceAddress,
-    context: &DeviceTaskContext,
-) -> [u8; 33] {
-    if let Ok(Prop::Name(name)) = vm_device.read_prop(PropId::Name).await
-        && !name.is_empty()
-    {
-        let name = name.to_string();
-        context
-            .bond_names
-            .lock()
-            .await
-            .insert(address, name.clone());
-        return Device::name_bytes(&name);
-    }
-    let remembered = context
-        .bond_names
-        .lock()
-        .await
-        .get(&address)
-        .cloned()
-        .unwrap_or_default();
-    Device::name_bytes(&remembered)
 }
