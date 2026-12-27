@@ -1,10 +1,10 @@
-//! Owner bond storage for the marker board, and the enrollment window that lets a new owner bond.
+//! Owner bond storage for the marker board.
 //!
 //! One owner bond is kept in two alternating flash pages. Each record carries a generation, and
 //! the newest one that decodes is the owner.
 
 use embedded_storage_async::nor_flash::NorFlash;
-use odyssey_protocol::marker_control::ENROLLMENT_SECONDS;
+
 pub const BOND_PAGE_SIZE: u32 = 4096;
 const MCB1: [u8; 4] = *b"MCB1";
 const MCB2: [u8; 4] = *b"MCB2";
@@ -101,42 +101,6 @@ impl OwnerBond {
                         && bond.irk.is_none()
                         && self.matches_address_key_security(bond))
             })
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct Enrollment {
-    deadline: Option<u64>,
-}
-
-impl Enrollment {
-    pub const fn new() -> Self {
-        Self { deadline: None }
-    }
-    pub fn open(&mut self, now: u64) {
-        self.deadline = Some(now.saturating_add(u64::from(ENROLLMENT_SECONDS) * 1000));
-    }
-
-    pub fn active(&self, now: u64) -> bool {
-        self.deadline.is_some_and(|deadline| now < deadline)
-    }
-
-    pub fn deadline(&self) -> Option<u64> {
-        self.deadline
-    }
-
-    pub fn remaining_seconds(&self, now: u64) -> u8 {
-        let remaining = self.deadline.unwrap_or(now).saturating_sub(now);
-        remaining.div_ceil(1000).min(u64::from(ENROLLMENT_SECONDS)) as u8
-    }
-
-    pub fn next_change_at(&self, now: u64) -> Option<u64> {
-        let seconds = self.remaining_seconds(now);
-        (seconds != 0).then(|| self.deadline.unwrap() - u64::from(seconds - 1) * 1000)
-    }
-
-    pub fn close(&mut self) {
-        self.deadline = None;
     }
 }
 
@@ -531,46 +495,6 @@ mod tests {
         let mut impostor = public_alias;
         impostor.ltk = [2; 16];
         assert!(!legacy.permits(true, Some(&impostor)));
-    }
-    #[test]
-    fn physical_window_reports_exact_countdown_boundaries() {
-        let mut enrollment = Enrollment::default();
-        assert_eq!(enrollment.remaining_seconds(0), 0);
-        assert_eq!(enrollment.next_change_at(0), None);
-        enrollment.open(100);
-        for elapsed in 0..180 {
-            let now = 100 + elapsed * 1000;
-            assert_eq!(enrollment.remaining_seconds(now), (180 - elapsed) as u8);
-            assert_eq!(
-                enrollment.remaining_seconds(now + 999),
-                (180 - elapsed) as u8
-            );
-            assert_eq!(enrollment.next_change_at(now), Some(now + 1000));
-            assert!(enrollment.active(now + 999));
-        }
-        assert!(!enrollment.active(180_100));
-        assert_eq!(enrollment.remaining_seconds(180_100), 0);
-        assert_eq!(enrollment.next_change_at(180_100), None);
-    }
-
-    #[test]
-    fn physical_window_reopens_closes_and_saturates() {
-        let mut enrollment = Enrollment::new();
-        enrollment.open(100);
-        assert_eq!(enrollment.remaining_seconds(1100), 179);
-        enrollment.open(1100);
-        assert_eq!(enrollment.remaining_seconds(1100), 180);
-        assert_eq!(enrollment.next_change_at(1100), Some(2100));
-        enrollment.close();
-        assert!(!enrollment.active(1100));
-        assert_eq!(enrollment.remaining_seconds(1100), 0);
-        assert_eq!(enrollment.next_change_at(1100), None);
-        enrollment.open(2100);
-        assert_eq!(enrollment.remaining_seconds(2100), 180);
-        enrollment.open(u64::MAX - 1);
-        assert_eq!(enrollment.remaining_seconds(u64::MAX - 1), 1);
-        assert_eq!(enrollment.next_change_at(u64::MAX - 1), Some(u64::MAX));
-        assert_eq!(enrollment.remaining_seconds(u64::MAX), 0);
     }
     #[test]
     fn persisted_owner_reloads_and_failed_replacement_keeps_old_owner() {

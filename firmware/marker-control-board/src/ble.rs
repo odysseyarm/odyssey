@@ -13,8 +13,9 @@ use embassy_time::{Instant, Timer};
 use embedded_storage_async::nor_flash::NorFlash;
 pub(crate) use marker_control_board::link::CHANGED;
 use marker_control_board::link::{self, OTA_ACTIVE, OTA_TRIAL, state};
-use marker_control_board::{ButtonAction, Led, OutputState, PowerButton};
+use marker_control_board::{ButtonAction, Led, PowerButton};
 use nrf_sdc::mpsl;
+use odyssey_protocol::marker_control::OutputState;
 use trouble_host::prelude::Controller;
 
 use crate::hardware::{Markers, reset_safe};
@@ -73,7 +74,7 @@ pub(crate) async fn outputs(mut markers: Markers<'_>) {
                     LED_OVERRIDE
                         .lock(|cell| *cell.borrow())
                         .map(|led| (led, None))
-                        .unwrap_or_else(|| s.led(pairing, now))
+                        .unwrap_or_else(|| Led::status(s, pairing, now))
                 },
             )
         });

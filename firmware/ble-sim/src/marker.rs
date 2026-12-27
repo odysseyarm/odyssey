@@ -11,11 +11,11 @@ use embassy_futures::select::{Either3, Either4, select, select3, select4};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use marker_control_board::OutputState;
 use marker_control_board::link::{
     self, CHANGED, OTA_ACTIVE, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING,
     OTA_CONFIRM_REQUEST, OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL,
 };
+use odyssey_protocol::marker_control::OutputState;
 
 use crate::bsim::unix::UnixTransport;
 use crate::flash::RamFlash;

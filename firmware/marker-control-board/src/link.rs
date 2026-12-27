@@ -32,8 +32,8 @@ use embassy_time::{Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use firmware_image::Component;
 use odyssey_protocol::marker_control::{
-    DEMAND_UUID, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, SERVICE_UUID, WriteError, max_ota_frame,
-    parse_demand,
+    DEMAND_UUID, Enrollment, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, OutputState, SERVICE_UUID,
+    WriteError, max_ota_frame, parse_demand,
 };
 use odyssey_protocol::ota::{Code, Image, Request, STATUS_LEN, Status};
 use odyssey_protocol::v1::frame::Writer;
@@ -50,8 +50,8 @@ use trouble_host::prelude::{
     appearance, gatt_server, gatt_service,
 };
 
-use crate::security::{BondStore, Enrollment, OwnerAddressKind, OwnerBond};
-use crate::{OutputState, valid_vectors};
+use crate::security::{BondStore, OwnerAddressKind, OwnerBond};
+use crate::valid_vectors;
 
 include!(concat!(env!("OUT_DIR"), "/layout.rs"));
 
@@ -340,7 +340,7 @@ pub fn state<R>(f: impl FnOnce(&mut OutputState) -> R) -> R {
 /// Opens the enrollment window, during which a new owner may pair, and drops any demand.
 pub fn open_enrollment() {
     ENROLLMENT.lock(|window| window.borrow_mut().open(Instant::now().as_millis()));
-    state(OutputState::disconnect);
+    state(OutputState::clear_demand);
     CHANGED.signal(());
     ENROLLMENT_CHANGED.signal(());
 }
@@ -455,7 +455,7 @@ async fn serve<C: Controller, F: NorFlash, O: NorFlash>(
             let _ = session(server, &conn, &mut bonds, current_bond, ota_flash, serial).await;
         }
         OTA_ACTIVE.store(false, Ordering::Release);
-        state(OutputState::disconnect);
+        state(OutputState::clear_demand);
         CHANGED.signal(());
         if conn.raw().is_connected() {
             // The controller needs the only connection slot free before advertising again.
