@@ -1048,6 +1048,17 @@ async fn main(spawner: Spawner) -> ! {
         netcore_dfu_pending
     );
 
+    // A session that writes firmware starts from the confirmed application. An update still
+    // waiting for its trial would use it up here, and its bank could not be written.
+    if should_enter_dfu
+        && flash
+            .lock(|cell| {
+                get_boot_state_manager().cancel_update(&mut *cell.borrow_mut(), PAGE_SIZE as u32)
+            })
+            .is_err()
+    {
+        defmt::warn!("Failed to cancel the pending application update");
+    }
     let (boot_offset, boot_bank_name, _, boot_failure) = select_boot_bank(&flash);
     if boot_offset.is_none() {
         should_enter_dfu = true;
