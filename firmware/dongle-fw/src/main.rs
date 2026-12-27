@@ -62,18 +62,9 @@ use crate::ble::{ACTIVE_CONNECTIONS, ActiveConnections, BleManager, DevicePacket
 use crate::host::Host;
 use crate::storage::{BondData, Settings};
 
-// Commands for the task that owns the host's bond database, which is preloaded
-// at boot. ClearBonds sends PurgeBonds here and waits on HOST_MGMT_DONE before
-// replying, so the host never keeps an LTK the dongle has forgotten.
-enum HostMgmtCmd {
-    PurgeBonds,
-    AddBond(BondData),
-    RemoveBond(ble::central::Uuid),
-}
+/// The Bluetooth host stack, which holds a copy of the stored bonds.
+type HostStack = &'static trouble_host::Stack<'static, Controller, Pool>;
 
-static HOST_MGMT_CH: Channel<ThreadModeRawMutex, HostMgmtCmd, 2> = Channel::new();
-static HOST_MGMT_DONE: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
-static HOST_MGMT_ADD_RESULT: SyncSignal<ThreadModeRawMutex, Result<(), ()>> = SyncSignal::new();
 static BONDS_CLEARED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 static MPSL_STARTED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 static BLE_STARTED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
@@ -263,7 +254,7 @@ async fn main(mut spawner: Spawner) {
     ble_crypto::init(seed);
     let address =
         trouble_host::Address::random(odyssey_protocol::control::ble_address(usb::device_serial()));
-    let stack: &'static trouble_host::Stack<'static, Controller, Pool> = STACK_CELL.init(
+    let stack: HostStack = STACK_CELL.init(
         trouble_host::new(sdc, resources)
             .set_random_address(address)
             .build(),
@@ -285,8 +276,7 @@ async fn main(mut spawner: Spawner) {
 
     let active_connections = ACTIVE_CONNECTIONS.init(ActiveConnections::new());
 
-    // Preloaded bonds let reconnects encrypt without re-pairing. ClearBonds
-    // purges them from the host through HOST_MGMT_CH so no stale LTK survives.
+    // Preloaded bonds let reconnects encrypt without re-pairing.
     {
         if let Some(bond) = settings.tracker().await {
             let _ = stack.add_bond_information(marker_link::bond_information(&bond));
@@ -309,8 +299,6 @@ async fn main(mut spawner: Spawner) {
     spawner.spawn(unwrap!(host_ctrl_task(control)));
     info!("Spawning host_tx_task");
     spawner.spawn(unwrap!(host_tx_task(tx)));
-    info!("Spawning host_mgmt_task");
-    spawner.spawn(unwrap!(host_mgmt_task(stack, settings)));
 
     static DEVICE_PACKETS: StaticCell<DevicePacketChannel> = StaticCell::new();
     let device_packets = DEVICE_PACKETS.init(DevicePacketChannel::new());
@@ -319,6 +307,7 @@ async fn main(mut spawner: Spawner) {
     let device_queues = DEVICE_QUEUES.init(ble::central::DeviceQueues::new());
 
     let host = Host {
+        stack,
         settings,
         active_connections,
         device_queues,
@@ -359,7 +348,7 @@ async fn main(mut spawner: Spawner) {
         stack
     )));
 
-    spawner.spawn(unwrap!(bond_storage_task(settings)));
+    spawner.spawn(unwrap!(bond_storage_task(stack, settings)));
     #[cfg(dongle_stage)]
     spawner.spawn(unwrap!(boot_confirmation_task(
         flash,
@@ -370,7 +359,7 @@ async fn main(mut spawner: Spawner) {
 }
 
 #[embassy_executor::task]
-async fn bond_storage_task(settings: &'static Settings) -> ! {
+async fn bond_storage_task(stack: HostStack, settings: &'static Settings) -> ! {
     use ble::security::{BOND_COMMANDS, BondCommand};
 
     loop {
@@ -382,8 +371,7 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
                 settings.clear_tracker().await;
                 ble::task_slots::stop_all().await;
                 while BOND_COMMANDS.try_receive().is_ok() {}
-                HOST_MGMT_CH.send(HostMgmtCmd::PurgeBonds).await;
-                HOST_MGMT_DONE.wait().await;
+                ble::security::forget_trackers(stack, settings).await;
                 settings.clear_tracker_name().await;
                 BONDS_CLEARED.signal(());
                 continue;
@@ -395,11 +383,11 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
         if !paired && !known {
             // The pairing was cancelled or ran out of time just before the tracker was done.
             info!("Dropping the bond of {:02x}, pairing is over", tracker);
-            forget_tracker(tracker).await;
+            forget_tracker(stack, tracker);
             continue;
         }
         let result = match bond {
-            Some(bond) => store_bond(settings, bond).await,
+            Some(bond) => store_bond(stack, settings, bond).await,
             None => Ok(()),
         };
         if paired {
@@ -414,7 +402,7 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
             )
             .await;
             if failed && !known {
-                forget_tracker(tracker).await;
+                forget_tracker(stack, tracker);
             }
         }
     }
@@ -422,8 +410,12 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
 
 /// Stores `bond` and the name its tracker advertises. After a failed write, the tracker that was
 /// paired before stays.
-async fn store_bond(settings: &Settings, bond: BondData) -> Result<(), PairingError> {
-    if store_tracker(settings, bond).await.is_err() {
+async fn store_bond(
+    stack: HostStack,
+    settings: &Settings,
+    bond: BondData,
+) -> Result<(), PairingError> {
+    if store_tracker(stack, settings, bond).await.is_err() {
         defmt::error!("Failed to commit the bond of {:02x}", bond.bd_addr);
         return Err(PairingError::Cancelled);
     }
@@ -435,14 +427,14 @@ async fn store_bond(settings: &Settings, bond: BondData) -> Result<(), PairingEr
 }
 
 /// Stores `bond` in place of the one before it, whose tracker the dongle forgets.
-async fn store_tracker(settings: &Settings, bond: BondData) -> Result<(), ()> {
+async fn store_tracker(stack: HostStack, settings: &Settings, bond: BondData) -> Result<(), ()> {
     let before = settings.store_tracker(bond).await?;
     if let Some(before) = before.filter(|before| before.bd_addr != bond.bd_addr) {
         info!(
             "{:02x} takes the place of {:02x}",
             bond.bd_addr, before.bd_addr
         );
-        forget_tracker(before.bd_addr).await;
+        forget_tracker(stack, before.bd_addr);
     }
     Ok(())
 }
@@ -457,8 +449,8 @@ async fn tracker_name(settings: &Settings, tracker: &[u8; 6]) -> heapless::Strin
 }
 
 /// Makes the host stack forget a tracker that has no stored bond, and the central drop its link.
-async fn forget_tracker(tracker: ble::central::Uuid) {
-    HOST_MGMT_CH.send(HostMgmtCmd::RemoveBond(tracker)).await;
+fn forget_tracker(stack: HostStack, tracker: ble::central::Uuid) {
+    ble::security::forget(stack, BdAddr::new(tracker));
     ble::central::RESTART_CENTRAL.signal(());
 }
 
@@ -577,44 +569,6 @@ async fn host_ctrl_task(
         match ctrl.run().await {
             Ok(_) => defmt::warn!("host_ctrl_task: run() completed unexpectedly"),
             Err(_) => defmt::error!("host_ctrl_task: encountered an error"),
-        }
-    }
-}
-
-#[embassy_executor::task]
-async fn host_mgmt_task(
-    stack: &'static trouble_host::Stack<'static, Controller, Pool>,
-    settings: &'static Settings,
-) -> ! {
-    defmt::info!("host_mgmt_task: starting");
-    loop {
-        match HOST_MGMT_CH.receive().await {
-            HostMgmtCmd::PurgeBonds => {
-                // Include bonds paired just before cancellation, even if their
-                // persistence notification was still queued or was cancelled.
-                let mut purged = 0_u32;
-                while let Some(identity) =
-                    stack.with_bond_information(|bonds| bonds.first().map(|bond| bond.identity))
-                {
-                    if stack.remove_bond_information(identity).is_err() {
-                        break;
-                    }
-                    purged += 1;
-                }
-                defmt::info!("host_mgmt: purged {} bond(s) from host DB", purged);
-                for bond in settings.get_accessory_bonds().await.slots.iter().flatten() {
-                    let _ = stack.add_bond_information(marker_link::bond_information(bond));
-                }
-                HOST_MGMT_DONE.signal(());
-            }
-            HostMgmtCmd::AddBond(bd) => {
-                let info = marker_link::bond_information(&bd);
-                let result = stack.add_bond_information(info).map_err(|_| ());
-                HOST_MGMT_ADD_RESULT.signal(result);
-            }
-            HostMgmtCmd::RemoveBond(tracker) => {
-                ble::security::forget(stack, BdAddr::new(tracker));
-            }
         }
     }
 }
