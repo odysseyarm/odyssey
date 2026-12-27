@@ -938,8 +938,8 @@ mod tests {
 
     #[test]
     fn ui_state_round_trips_through_disk() {
-        let dir = std::env::temp_dir().join(format!("odyssey-ui-state-rt-{}", std::process::id()));
-        let path = dir.join("nested").join("ui_state.json");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nested").join("ui_state.json");
         let mut screen_groups = ScreenGroups::default();
         let screens = CalibratedScreens::new(vec![(0, MarkerPower::High)], Vec::new());
         screen_groups.keep_up(&screens);
@@ -995,14 +995,12 @@ mod tests {
                 other => panic!("expected Success, got {other:?}"),
             }
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn ui_state_ignores_the_removed_radio_ota_proofs() {
-        let dir = std::env::temp_dir().join(format!("odyssey-ui-state-old-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ui_state.json");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui_state.json");
         std::fs::write(
             &path,
             r#"{"prefer_camera_size":true,"radio_ota_bootloader_proofs":{"010203040506":{"app_version":"1.2.3","bootloader_version":"0.2.0"}}}"#,
@@ -1013,7 +1011,6 @@ mod tests {
             ConfigLoadResult::Success(loaded) => assert!(loaded.prefer_camera_size),
             other => panic!("expected Success, got {other:?}"),
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1049,23 +1046,21 @@ mod tests {
 
     #[test]
     fn ui_state_missing_file_uses_default() {
-        let path = std::env::temp_dir().join("odyssey-ui-state-missing/ui_state.json");
-        let result = block_on(load_ui_state_from(path));
+        let directory = tempfile::tempdir().unwrap();
+        let result = block_on(load_ui_state_from(directory.path().join("ui_state.json")));
         assert!(matches!(result, ConfigLoadResult::NotFoundUsingDefault));
         assert_eq!(result.into_value(), UiState::default());
     }
 
     #[test]
     fn ui_state_corrupt_file_falls_back_to_default() {
-        let dir = std::env::temp_dir().join(format!("odyssey-ui-state-bad-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ui_state.json");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui_state.json");
         std::fs::write(&path, "{ selected_monitor: [oops").unwrap();
 
         let result = block_on(load_ui_state_from(path));
         assert!(result.is_corrupted());
         assert_eq!(result.into_value(), UiState::default());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

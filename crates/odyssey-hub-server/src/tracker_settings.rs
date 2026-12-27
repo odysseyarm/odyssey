@@ -84,21 +84,16 @@ mod tests {
     /// The settings directory is fixed for a whole process, so the test gets one of its own.
     #[test]
     fn a_simulated_tracker_leaves_the_users_files_alone() {
-        let root = std::env::temp_dir().join(format!(
-            "odyssey-tracker-settings-test-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "tracker_settings::tests::saves_for_a_real_and_a_simulated_tracker",
                 "--include-ignored",
             ])
-            .env(CONFIG_ROOT_ENV, &root)
+            .env(CONFIG_ROOT_ENV, root.path())
             .status()
             .unwrap();
-        std::fs::remove_dir_all(&root).expect("scratch config removable");
         assert!(status.success());
     }
 
