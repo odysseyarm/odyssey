@@ -10,6 +10,8 @@
 
 use nusb::{DeviceInfo, MaybeFuture as _};
 
+use crate::firmware::{DfuError, UsbUnit, bootloader_pid};
+
 /// Serial numbers that identify nothing.
 ///
 /// The legacy ATS Lite bootloader reports a hardcoded string for every unit
@@ -76,15 +78,11 @@ pub(crate) fn recovery_uuid(vid: u16, pid: u16) -> Option<[u8; 6]> {
 /// Current bootloaders take a product id of their own, so the two modes can be told
 /// apart from the descriptor alone. Older bootloaders still answer on the
 /// application's id, so a device being recovered has to be looked for there too.
-pub(crate) fn find_bootloader_sharing_app_pid(
-    uuid: [u8; 6],
-    vid: u16,
-    app_pid: u16,
-) -> Result<DeviceInfo, crate::firmware::DfuError> {
+pub(crate) fn find_bootloader_sharing_app_pid(unit: &UsbUnit) -> Result<DeviceInfo, DfuError> {
     tracing::debug!(
         "No bootloader at {:04x}:{:04x}; looking for one that still shares the application id",
-        vid,
-        crate::firmware::bootloader_pid(app_pid)
+        unit.vid,
+        bootloader_pid(unit.app_pid)
     );
-    crate::firmware::find_device_by_uuid(&uuid, vid, app_pid)
+    unit.find_application()
 }

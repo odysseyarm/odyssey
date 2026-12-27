@@ -5,10 +5,11 @@ pub mod dongle;
 /// Sends complete application and net-core images over acknowledged OTA transports.
 pub mod ota;
 pub mod pack;
+mod usb_unit;
+
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use backon::{ConstantBuilder, Retryable as _};
 pub use firmware_image::Component as DfuComponent;
 use nusb::MaybeFuture as _;
 use odyssey_firmware_manifest::asset_filename;
@@ -22,7 +23,7 @@ use odyssey_version::legacy_bootloader_version;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-use self::dfu_download::Detach;
+pub use self::usb_unit::UsbUnit;
 use crate::policy;
 
 /// The manifest's device type name for each known (VID, PID).
@@ -374,16 +375,6 @@ pub fn read_marker_ota(version: &str, file: &FileEntry) -> Result<Vec<u8>, Firmw
     Ok(app)
 }
 
-/// Whether the device with `uuid` is connected and running its application. `false` when
-/// it is absent, cannot be opened, or exposes the DFU-mode interface.
-pub fn is_device_in_app_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
-    find_device_by_uuid(uuid, vid, pid).is_ok_and(|info| {
-        info.open()
-            .wait()
-            .is_ok_and(|device| !shows_dfu_mode(&device))
-    })
-}
-
 #[derive(Debug, Error)]
 pub enum DfuError {
     #[error("Device not found")]
@@ -603,65 +594,7 @@ pub fn determine_target_slot(
     }
 }
 
-/// [`determine_target_slot`] for the device with `uuid` while it runs its bootloader.
-///
-/// # Errors
-/// Returns [`DfuError`] if the device cannot be found, opened, or inspected, or
-/// does not expose a suitable application slot.
-pub fn determine_target_slot_for_device(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-) -> Result<(&'static str, &'static str, u8), DfuError> {
-    let (device, interface_num) = open_bootloader(*uuid, vid, pid)?;
-    determine_target_slot(&device, interface_num)
-}
-
-/// Finds a device that is currently running its bootloader.
-///
-/// Callers pass the application's product id throughout. The bootloader
-/// enumerates under its own id, so the translation lives here instead of at
-/// every call site.
-///
-/// # Errors
-/// Returns [`DfuError`] if the bootloader cannot be found by UUID.
-pub fn find_bootloader_by_uuid(
-    uuid: &[u8; 6],
-    vid: u16,
-    app_pid: u16,
-) -> Result<nusb::DeviceInfo, DfuError> {
-    match find_device_by_uuid(uuid, vid, bootloader_pid(app_pid)) {
-        Ok(info) => Ok(info),
-        // Bootloaders that predate their own product id enumerate under the
-        // application's id instead.
-        Err(_) => crate::migration::find_bootloader_sharing_app_pid(*uuid, vid, app_pid),
-    }
-}
-
-/// Opens a device that is running its bootloader, and finds its DFU interface.
-fn open_bootloader(uuid: [u8; 6], vid: u16, app_pid: u16) -> Result<(nusb::Device, u8), DfuError> {
-    let device = find_bootloader_by_uuid(&uuid, vid, app_pid)?
-        .open()
-        .wait()?;
-    let interface_num = find_dfu_interface(&device)?;
-    Ok((device, interface_num))
-}
-
-/// Reads the bootloader's `SemVer`, preferring the counter identity over the historical
-/// descriptor-4 Cargo versions. The unversioned USB default `0x0010` yields `None`.
-///
-/// # Errors
-/// Returns [`DfuError`] when the device is missing, reports unknown legacy
-/// counter, or lacks a readable modern `SemVer`.
-pub async fn read_bootloader_release_for_device(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-) -> Result<Option<semver::Version>, DfuError> {
-    let info = find_bootloader_by_uuid(uuid, vid, pid)?;
-    read_bootloader_release(&info).await
-}
-
+/// [`UsbUnit::bootloader_release`] of a bootloader that was found already.
 async fn read_bootloader_release(
     info: &nusb::DeviceInfo,
 ) -> Result<Option<semver::Version>, DfuError> {
@@ -705,41 +638,6 @@ pub struct DfuReport {
     pub reason: Option<String>,
 }
 
-/// Reads what the stage2 bootloader of the device with `uuid` reports in DFU mode.
-///
-/// # Errors
-/// Returns [`DfuError`] when the device is missing or its bootloader version cannot be
-/// read. Descriptors that stage2 does not serve read as unknown instead.
-pub async fn read_dfu_report_for_device(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-) -> Result<DfuReport, DfuError> {
-    use odyssey_protocol::bootloader_diagnostics::{DFU_REASON_INDEX, NETCORE_VERSION_INDEX};
-
-    let info = find_bootloader_by_uuid(uuid, vid, pid)?;
-    let bootloader = read_bootloader_release(&info).await?;
-    let bcd_device = info.device_version();
-    // Counter-identified and unversioned bootloaders predate the diagnostic descriptors.
-    if bcd_device & 0xF000 == 0xF000 || bcd_device == 0x0010 {
-        return Ok(DfuReport {
-            bootloader,
-            ..DfuReport::default()
-        });
-    }
-    let device = info.open().await?;
-    let netcore = read_optional_descriptor(&device, NETCORE_VERSION_INDEX)
-        .await
-        .and_then(|text| text.parse::<FirmwareVersion>().ok())
-        .unwrap_or_default();
-    let reason = read_optional_descriptor(&device, DFU_REASON_INDEX).await;
-    Ok(DfuReport {
-        bootloader,
-        netcore,
-        reason,
-    })
-}
-
 /// A string descriptor that an older stage2 stalls, or serves empty, reads as `None`.
 async fn read_optional_descriptor(device: &nusb::Device, index: u8) -> Option<String> {
     let index = NonZeroU8::new(index)?;
@@ -754,35 +652,6 @@ async fn read_optional_descriptor(device: &nusb::Device, index: u8) -> Option<St
         .await
         .ok()?;
     (!text.is_empty()).then_some(text)
-}
-
-/// Whether the device is running its bootloader right now.
-///
-/// Only DFU-mode interfaces count. Applications expose a runtime DFU interface too.
-pub fn is_device_in_dfu_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
-    find_bootloader_by_uuid(uuid, vid, pid).is_ok_and(|info| lists_dfu_mode(&info))
-}
-
-/// Finds the alt setting that writes the stage2 bootloader itself.
-///
-/// # Errors
-/// Returns [`DfuError`] if the bootloader cannot be found, opened, or inspected,
-/// or does not expose its bootloader alternate setting.
-pub fn find_bootloader_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<u8, DfuError> {
-    let (device, interface_num) = open_bootloader(*uuid, vid, pid)?;
-    find_alt_for_slot(&device, interface_num, "BOOTLOADER")
-}
-
-/// Finds the alt setting that writes the nRF5340 net core image.
-///
-/// The stage2 bootloader serves it, so the device must already be in DFU mode.
-///
-/// # Errors
-/// Returns [`DfuError`] if the bootloader cannot be found, opened, or inspected,
-/// or does not expose its net-core alternate setting.
-pub fn find_netcore_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<u8, DfuError> {
-    let (device, interface_num) = open_bootloader(*uuid, vid, pid)?;
-    find_alt_for_slot(&device, interface_num, NETCORE_ALT_LABEL)
 }
 
 /// The application cannot run on any bootloader this device will end up with.
@@ -961,69 +830,6 @@ pub fn plan_recovery_steps(
     ])
 }
 
-/// Sends DFU detach to a device running its application. It resets and
-/// re-enumerates in its bootloader.
-///
-/// An immediate reset can interrupt the control transfer. Transfer errors count as
-/// success only when the same device enumerates its DFU-mode interface within 10 s.
-///
-/// # Errors
-/// Returns [`DfuError`] if the device cannot be found, opened, or claimed, if its
-/// DFU interface cannot be opened, or if detach fails without subsequent DFU-mode
-/// enumeration.
-pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), DfuError> {
-    let info = find_device_by_uuid(uuid, vid, pid)?;
-    let device = info.open().wait()?;
-
-    let interface_num = find_dfu_interface(&device)?;
-    let interface = device.claim_interface(interface_num).wait()?;
-
-    match dfu_download::detach(device, interface).await? {
-        Detach::Acknowledged => Ok(()),
-        Detach::Interrupted(error) => wait_for_dfu_device(uuid, vid, pid, Duration::from_secs(10))
-            .await
-            .map_err(|_absent| error.into()),
-    }
-}
-
-/// Flashes `firmware` into `slot` on the device with `uuid`.
-///
-/// The device must already be in its bootloader. `slot` is `APP_A` or `APP_B`,
-/// written through alt setting `alt`. Progress is logged every 10%, and `progress` gets the
-/// written and total bytes of the image.
-/// `metadata.component` must match the image's role, and the bootloader's format generation
-/// must match the release's floor.
-///
-/// # Errors
-/// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
-/// if the DFU transfer fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the device, the place on it, the image and who watches"
-)]
-pub async fn flash_firmware_with_progress<F>(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-    slot: &str,
-    alt: u8,
-    firmware: &[u8],
-    metadata: &DfuMetadata,
-    progress: F,
-) -> Result<(), DfuError>
-where
-    F: FnMut(usize, usize) + Unpin,
-{
-    let version = read_bootloader_release_for_device(uuid, vid, pid).await?;
-    let use_metadata = transfer_uses_header(metadata, version.as_ref())?;
-    let (device, interface_num) = open_bootloader(*uuid, vid, pid)?;
-    let interface = device.claim_interface(interface_num).wait()?;
-    let dfu = dfu_download::open(device, interface, alt).await?;
-    tracing::info!("Flashing {} bytes to slot {slot}", firmware.len());
-    let component = use_metadata.then_some(metadata.component);
-    dfu_download::download_image(dfu, component, firmware, progress).await
-}
-
 #[derive(Debug, Clone)]
 pub struct DfuMetadata {
     pub component: DfuComponent,
@@ -1063,47 +869,6 @@ fn uses_header(component: DfuComponent, version: &semver::Version) -> bool {
         _ => semver::Version::new(0, 0, 6),
     };
     *version >= floor
-}
-
-/// The bootloader is not (yet) enumerated in DFU mode.
-struct NotInDfuMode;
-
-/// Polls every 100 ms until the device with `uuid` shows its DFU-mode interface (protocol
-/// 0x02, not the application's runtime 0x01).
-///
-/// # Errors
-/// Returns [`DfuError::DeviceNotFound`] once `timeout` has passed without the
-/// device exposing its DFU-mode interface.
-pub async fn wait_for_dfu_device(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-    timeout: Duration,
-) -> Result<(), DfuError> {
-    tracing::debug!(
-        "wait_for_dfu_device: starting poll for {:04x}:{:04x}",
-        vid,
-        pid
-    );
-
-    let poll = (|| async {
-        // The bootloader is listed before it can be opened, and the caller goes on to open it.
-        match open_bootloader(*uuid, vid, pid) {
-            Ok((device, _)) if shows_dfu_mode(&device) => Ok(()),
-            _ => Err(NotInDfuMode),
-        }
-    })
-    .retry(
-        ConstantBuilder::default()
-            .with_delay(Duration::from_millis(100))
-            .without_max_times(),
-    );
-    if let Ok(Ok(())) = tokio::time::timeout(timeout, poll).await {
-        Ok(())
-    } else {
-        tracing::debug!("wait_for_dfu_device: timeout after {timeout:?}");
-        Err(DfuError::DeviceNotFound)
-    }
 }
 
 #[cfg(test)]

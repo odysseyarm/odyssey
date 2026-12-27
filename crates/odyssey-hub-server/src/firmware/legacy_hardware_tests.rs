@@ -27,16 +27,20 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
             "an application image lacks the legacy ATS Lite USB product string"
         );
     }
-    let (vid, pid) = (0x1915, 0x5210);
-    let session = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, vid, pid)?).await?;
+    let unit = UsbUnit {
+        uuid,
+        vid: USB_VENDOR_ID,
+        app_pid: ProductId::AtsLite as u16,
+    };
+    let session = VmDevice::connect_usb_any_mode(unit.find_application()?).await?;
     eros::ensure!(
         matches!(session, Session::UpdateRequired),
         "the assigned unit must run fielded firmware that predates the integrity-header format"
     );
     drop(session);
-    send_dfu_detach(&uuid, vid, pid).await?;
-    wait_for_dfu_device(&uuid, vid, pid, Duration::from_secs(10)).await?;
-    let mut bootloader = read_bootloader_release_for_device(&uuid, vid, pid).await?;
+    unit.detach().await?;
+    unit.wait_for_dfu_mode(Duration::from_secs(10)).await?;
+    let mut bootloader = unit.bootloader_release().await?;
     // This application confirms its boot in the 0.0.6 stage2 journal, so an older stage2
     // is replaced first, as Odyssey does. Stage1 swaps it in and reverts a failed boot.
     let stage2_floor = semver::Version::new(0, 0, 6);
@@ -45,22 +49,13 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         .is_none_or(|version| version < &stage2_floor)
     {
         let stage2 = std::fs::read(images.join("stage2-bootloader.bin"))?;
-        let alt = find_bootloader_alt_for_device(&uuid, vid, pid)?;
+        let alt = unit.bootloader_alt()?;
         let stage2_metadata = DfuMetadata {
             component: DfuComponent::LegacyAtsliteBootloader,
             requires_bootloader: stage2_floor.clone(),
         };
-        flash_firmware_with_progress(
-            &uuid,
-            vid,
-            pid,
-            "BOOT",
-            alt,
-            &stage2,
-            &stage2_metadata,
-            |_, _| {},
-        )
-        .await?;
+        unit.flash("BOOT", alt, &stage2, &stage2_metadata, |_, _| {})
+            .await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             eros::ensure!(
@@ -68,15 +63,15 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
                 "unit did not return after the stage2 update"
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
-            if is_device_in_app_mode(&uuid, vid, pid) {
-                send_dfu_detach(&uuid, vid, pid).await?;
-                wait_for_dfu_device(&uuid, vid, pid, Duration::from_secs(10)).await?;
+            if unit.is_in_app_mode() {
+                unit.detach().await?;
+                unit.wait_for_dfu_mode(Duration::from_secs(10)).await?;
             }
-            if is_device_in_dfu_mode(&uuid, vid, pid) {
+            if unit.is_in_dfu_mode() {
                 break;
             }
         }
-        bootloader = read_bootloader_release_for_device(&uuid, vid, pid).await?;
+        bootloader = unit.bootloader_release().await?;
         eros::ensure!(
             bootloader
                 .as_ref()
@@ -89,11 +84,8 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         requires_bootloader: semver::Version::new(0, 0, 6),
     };
     transfer_uses_header(&metadata, bootloader.as_ref())?;
-    let net_alt = find_netcore_alt_for_device(&uuid, vid, pid)?;
-    flash_firmware_with_progress(
-        &uuid,
-        vid,
-        pid,
+    let net_alt = unit.netcore_alt()?;
+    unit.flash(
         "NET",
         net_alt,
         &payloads[0],
@@ -105,7 +97,7 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
     )
     .await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while is_device_in_dfu_mode(&uuid, vid, pid) {
+    while unit.is_in_dfu_mode() {
         eros::ensure!(
             tokio::time::Instant::now() < deadline,
             "net-core download did not reset bootloader"
@@ -114,33 +106,33 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
     }
     // Stage2 boots the application after the net-core copy unless DFU is still requested.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(150);
-    while !is_device_in_dfu_mode(&uuid, vid, pid) {
+    while !unit.is_in_dfu_mode() {
         eros::ensure!(
             tokio::time::Instant::now() < deadline,
             "device did not return after the net-core copy"
         );
-        if is_device_in_app_mode(&uuid, vid, pid) {
-            send_dfu_detach(&uuid, vid, pid).await?;
-            wait_for_dfu_device(&uuid, vid, pid, Duration::from_secs(10)).await?;
+        if unit.is_in_app_mode() {
+            unit.detach().await?;
+            unit.wait_for_dfu_mode(Duration::from_secs(10)).await?;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let (slot, _, alt) = determine_target_slot_for_device(&uuid, vid, pid)?;
+    let (slot, _, alt) = unit.target_slot()?;
     let payload = match slot {
         "APP_A" => &payloads[1],
         "APP_B" => &payloads[2],
         _ => eros::bail!("expected legacy dual-bank application slot, found {slot}"),
     };
-    flash_firmware_with_progress(&uuid, vid, pid, slot, alt, payload, &metadata, |_, _| {}).await?;
+    unit.flash(slot, alt, payload, &metadata, |_, _| {}).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while !is_device_in_app_mode(&uuid, vid, pid) {
+    while !unit.is_in_app_mode() {
         eros::ensure!(
             tokio::time::Instant::now() < deadline,
             "legacy application did not return"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, vid, pid)?)
+    let device = VmDevice::connect_usb_any_mode(unit.find_application()?)
         .await?
         .into_device()?;
     let hello = device.hello();
@@ -170,14 +162,14 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
     drop(device);
     tokio::time::sleep(Duration::from_secs(3)).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while !is_device_in_app_mode(&uuid, vid, pid) {
+    while !unit.is_in_app_mode() {
         eros::ensure!(
             tokio::time::Instant::now() < deadline,
             "legacy application did not return after the reboot"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let session = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, vid, pid)?).await?;
+    let session = VmDevice::connect_usb_any_mode(unit.find_application()?).await?;
     let Session::Ready { hello: after, .. } = &session else {
         eros::bail!(
             "the unit fell back to firmware that predates postcard format generation 1 after the reboot"

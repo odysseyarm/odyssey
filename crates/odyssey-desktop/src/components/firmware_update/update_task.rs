@@ -268,9 +268,14 @@ async fn run_firmware_update(
             "Couldn't read the installed firmware version. Make sure the USB cable is pushed in firmly, then try again."
         );
     }
+    let unit = firmware::UsbUnit {
+        uuid: device.uuid,
+        vid,
+        app_pid: pid,
+    };
     let dfu_report = if in_bootloader {
         Some(
-            firmware::read_dfu_report_for_device(&device.uuid, vid, pid)
+            unit.dfu_report()
                 .await
                 .map_err(|error| eros::error!("Couldn't read the version of update mode. Make sure the USB cable is pushed in firmly, then try again. ({error})"))?,
         )
@@ -725,9 +730,10 @@ impl DfuSession<'_> {
         )
         .await?;
 
-        let (slot_name, slot_file, alt) =
-            firmware::determine_target_slot_for_device(&self.uuid, self.vid, self.pid)
-                .context("Failed to determine target slot")?;
+        let (slot_name, slot_file, alt) = self
+            .unit()
+            .target_slot()
+            .context("Failed to determine target slot")?;
 
         tracing::info!(
             "Target slot: {} (alt {}), firmware file: {}",

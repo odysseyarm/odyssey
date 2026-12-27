@@ -105,7 +105,9 @@ impl DfuSession<'_> {
     pub(super) async fn flash_netcore(&self, image: &ReleaseImage) -> eros::Result<Flashed> {
         self.enter_dfu().await?;
 
-        let alt = firmware::find_netcore_alt_for_device(&self.uuid, self.vid, self.pid)
+        let alt = self
+            .unit()
+            .netcore_alt()
             .context("The net core cannot be updated over DFU")?;
         tracing::info!(
             "Updating net core to version {} on alt {}",

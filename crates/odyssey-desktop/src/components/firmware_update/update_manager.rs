@@ -314,11 +314,16 @@ impl FirmwareUpdateManager {
         let epoch = cache.begin(uuid)?;
         drop(cache);
         let manager = self.clone();
+        let unit = firmware::UsbUnit {
+            uuid,
+            vid,
+            app_pid: pid,
+        };
         runtime::spawn(async move {
             loop {
                 // An update reads the report itself, and has the device open.
                 if !manager.is_updating(uuid) {
-                    match firmware::read_dfu_report_for_device(&uuid, vid, pid).await {
+                    match unit.dfu_report().await {
                         Ok(report) => {
                             manager.bootloader_cache.lock().finish(uuid, epoch, report);
                             break;
