@@ -32,7 +32,9 @@ use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::{MonitorInfo, ScreenPicker};
 use crate::components::scroll::scroll_area;
-use crate::components::sight_offset::{field_text, parse_origin, position as sight_position};
+use crate::components::sight_offset::{
+    field_text, parse_origin, position as sight_position, presets,
+};
 use crate::components::ui::{
     AlertKind, ButtonKind, alert, button, card, card_title, experimental, page,
 };
@@ -109,26 +111,17 @@ impl AimState {
 }
 
 /// Where the tracker's sight is, as the player chose it before aiming.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum SightChoice {
-    /// A tracker on the standard Picatinny rail of a handgun.
-    Picatinny,
-    /// An ATS aligned with the sight line, so the offset is zero.
-    Boresighted,
+    /// The sight origin of one of the [`presets`], in meters.
+    Preset([f32; 2]),
     Measured,
 }
 
 impl SightChoice {
-    /// The sight origin in the tracker's frame, in meters, for a preset.
-    fn preset(self) -> Option<[f64; 2]> {
-        match self {
-            Self::Picatinny => {
-                let origin = config::DEFAULT_SIGHT_ORIGIN;
-                Some([f64::from(origin.x), f64::from(origin.y)])
-            }
-            Self::Boresighted => Some([0.0; 2]),
-            Self::Measured => None,
-        }
+    /// What is chosen until the player says otherwise: the standard rail of a handgun.
+    fn assumed() -> Self {
+        Self::Preset(config::DEFAULT_SIGHT_ORIGIN.xy().into())
     }
 }
 
@@ -237,7 +230,7 @@ impl ManualView {
             high_power: [false; SCREEN_COUNT],
             power_choice: None,
             session: None,
-            sight: SightChoice::Picatinny,
+            sight: SightChoice::assumed(),
             sight_below,
             edge_margin,
             sight_left,
@@ -314,7 +307,7 @@ impl ManualView {
         let uuid = device.uuid;
         if self.sight_loaded_for.replace(uuid).is_some() {
             // What is there belongs to the tracker before.
-            self.sight = SightChoice::Picatinny;
+            self.sight = SightChoice::assumed();
             for field in [&self.sight_below, &self.sight_left] {
                 field.update(cx, |input, cx| input.set_value("", window, cx));
             }
@@ -361,13 +354,13 @@ impl ManualView {
 
     /// The fixed sight offset in meters, from the chosen preset or the typed millimeters.
     fn chosen_sight(&self, cx: &App) -> Result<[f64; 2], String> {
-        if let Some(preset) = self.sight.preset() {
-            return Ok(preset);
+        match self.sight {
+            SightChoice::Preset(origin) => Ok(origin.map(f64::from)),
+            SightChoice::Measured => parse_origin(
+                self.sight_left.read(cx).value().as_ref(),
+                self.sight_below.read(cx).value().as_ref(),
+            ),
         }
-        parse_origin(
-            self.sight_left.read(cx).value().as_ref(),
-            self.sight_below.read(cx).value().as_ref(),
-        )
     }
 
     /// Follows the display chosen on the page. Another display proposes the screen it was
@@ -1273,8 +1266,8 @@ impl ManualView {
                     }),
                 )),
             };
-        let choice = |id: &'static str, label: &'static str, which: SightChoice| {
-            button(id, label, selected_kind(self.sight == which), p)
+        let choice = |label: &'static str, which: SightChoice| {
+            button(label, label, selected_kind(self.sight == which), p)
                 .small()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sight = which;
@@ -1288,20 +1281,13 @@ impl ManualView {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(choice(
-                        "sight-picatinny",
-                        "Picatinny rail, handgun",
-                        SightChoice::Picatinny,
-                    ))
-                    .child(choice(
-                        "sight-boresight",
-                        "ATS boresighted",
-                        SightChoice::Boresighted,
-                    ))
-                    .child(choice("sight-measured", "Measure it", SightChoice::Measured)),
+                    .children(
+                        presets().map(|(name, origin)| choice(name, SightChoice::Preset(origin))),
+                    )
+                    .child(choice("Measure it", SightChoice::Measured)),
             );
-        if let Some(preset) = self.sight.preset() {
-            let (across, height) = sight_position([preset[0] as f32, preset[1] as f32]);
+        if let SightChoice::Preset(origin) = self.sight {
+            let (across, height) = sight_position(origin);
             return stage.child(format!("{height}. {across}."));
         }
         stage
