@@ -112,9 +112,24 @@ impl HubServer {
             .unwrap_or(0)
     }
 
+    /// Saves the configured accessories, then tells the clients and the accessory manager.
+    /// `_editing` is the lock on `accessory_config_lock`, held since `accessories` was read.
+    pub(super) async fn store_accessory_info(
+        &self,
+        _editing: &tokio::sync::MutexGuard<'_, ()>,
+        accessories: AccessoryInfoMap,
+    ) -> Result<(), RpcError> {
+        save_accessory_info(&accessories).await.map_err(|error| {
+            RpcError::TaskFailed(format!("failed to save accessory info map: {error}"))
+        })?;
+        self.merge_accessory_info(accessories.clone());
+        self.accessory_info_sender.send_replace(accessories);
+        Ok(())
+    }
+
     /// Takes new accessory info into the shared map. A changed accessory type needs a
     /// new notification subscription, so it does not keep its connected flag.
-    pub(super) fn merge_accessory_info(&self, info: AccessoryInfoMap) {
+    fn merge_accessory_info(&self, info: AccessoryInfoMap) {
         self.accessory_map.send_modify(|map| {
             map.retain(|id, _| info.contains_key(id));
             for (id, info) in info {
@@ -223,9 +238,7 @@ fn dongle_list_reply_from(dongles: &[DongleInfo]) -> DongleListReply {
 }
 
 /// Saves the configured accessories, leaving simulated ones out of the user's own files.
-pub(super) async fn save_accessory_info(
-    info: &AccessoryInfoMap,
-) -> Result<(), common::config::ConfigError> {
+async fn save_accessory_info(info: &AccessoryInfoMap) -> Result<(), common::config::ConfigError> {
     #[cfg(feature = "sim")]
     let info = &info
         .iter()

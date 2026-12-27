@@ -23,7 +23,7 @@ use tonic::{Response, Status};
 use super::HubServer;
 use super::accessory_info::accept_map;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
-use super::hub_server::{SUBSCRIPTION_BUFFER, save_accessory_info};
+use super::hub_server::SUBSCRIPTION_BUFFER;
 use super::rpc_error::RpcError;
 use crate::device_tasks::DeviceTaskMessage;
 
@@ -159,37 +159,10 @@ impl Service for HubServer {
             .into_inner()
             .try_into()
             .map_err(Status::invalid_argument)?;
-        let _guard = self.accessory_config_lock.lock().await;
+        let editing = self.accessory_config_lock.lock().await;
         accept_map(&mut incoming, &self.accessory_info_sender.borrow())
             .map_err(Status::invalid_argument)?;
-
-        save_accessory_info(&incoming)
-            .await
-            .map_err(|e| Status::internal(format!("failed to save accessory info map: {e}")))?;
-
-        // Reloading gives the canonical form of what was saved.
-        let fresh_result = common::config::accessory_map_async().await;
-        let fresh = if fresh_result.is_corrupted() {
-            tracing::warn!("Saved but file is corrupted on reload; using incoming");
-            incoming
-        } else {
-            let saved = fresh_result.into_value();
-            #[cfg(feature = "sim")]
-            let saved = saved
-                .into_iter()
-                .chain(
-                    incoming
-                        .into_iter()
-                        .filter(|(address, _)| !crate::sim::persists(*address)),
-                )
-                .collect();
-            saved
-        };
-
-        // Publish canonical state before waking the accessory manager.
-        self.merge_accessory_info(fresh.clone());
-        self.accessory_info_sender.send_replace(fresh);
-
+        self.store_accessory_info(&editing, incoming).await?;
         Ok(ok_empty())
     }
 

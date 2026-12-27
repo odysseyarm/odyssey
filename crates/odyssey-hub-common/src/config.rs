@@ -871,6 +871,7 @@ fn replace_accessory_map(path: &Path, contents: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accessory::{AccessoryRadio, AccessoryType};
 
     #[test]
     fn paired_calibration_write_restores_offsets_when_screen_replace_fails() {
@@ -936,6 +937,26 @@ mod tests {
         std::fs::write(&path, damaged).unwrap();
         replace_accessory_map(&path, "{}").expect_err("the damaged file may be repaired");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+    }
+
+    /// The hub goes on with the accessories it saved without reading them again.
+    #[test]
+    fn saved_accessories_are_read_back_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("accessory_map.json");
+        let magazine = AccessoryInfo {
+            assignment: std::num::NonZeroU64::new((1 << 48) - 1),
+            ..AccessoryInfo::with_defaults("\"Mag\" 1", AccessoryType::DryFireMag)
+        };
+        let board = AccessoryInfo {
+            screen_id: Some(odyssey_common::MAX_SCREEN_ID),
+            radio: AccessoryRadio::Dongle { id: "A1".into() },
+            ..AccessoryInfo::with_defaults("Marker", AccessoryType::MarkerControlBoard)
+        };
+        let accessories = HexKeyMapN(HashMap::from([([1; 6], magazine), ([0xff; 6], board)]));
+        replace_accessory_map(&path, &json5::to_string(&accessories).unwrap()).unwrap();
+        let (saved, _) = saved_entries::<AccessoryInfo>(&path).unwrap();
+        assert_eq!(saved.0, accessories.0);
     }
 
     #[test]
