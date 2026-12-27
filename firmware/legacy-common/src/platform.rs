@@ -1,5 +1,7 @@
 //! Traits each board crate (legacy-vm, legacy-atslite) implements so the core
 //! logic here stays board-independent.
+pub use donger_common::links::Link;
+
 use crate::odyssey_protocol::FirmwareVersion;
 use crate::odyssey_protocol::v1::{Capabilities, HostMsg, Request, UnitMsg};
 use crate::settings::SettingsStore;
@@ -58,21 +60,6 @@ pub trait L2capReceiver {
 pub trait L2capSender {
     fn send(&self, msg: UnitMsg) -> impl Future<Output = ()>;
     fn try_send(&self, msg: UnitMsg) -> Result<(), ()>;
-}
-
-/// The link a request arrived on, and so where its answers go.
-#[derive(Clone, Copy, Debug)]
-pub enum Link {
-    /// USB bulk, in the connection numbered by `usb::generation`.
-    Usb {
-        /// Connection the request arrived in; an answer for an older one is dropped.
-        generation: u32,
-    },
-    /// BLE L2CAP, in the session numbered by `L2capChannels::session_generation`.
-    Ble {
-        /// Session the request arrived in.
-        session: u32,
-    },
 }
 
 pub trait Platform {

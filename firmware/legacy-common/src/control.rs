@@ -1,6 +1,7 @@
 //! The requests every state of a legacy board answers the same way, in object mode and in image
 //! mode, on USB bulk and on BLE.
 
+use donger_common::links;
 use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, Prop, PropId, Request,
@@ -30,8 +31,6 @@ pub struct Control {
     pub(crate) forward: fn(u16, Request, Link) -> bool,
     pub(crate) set_pending_ship_flag: fn() -> bool,
     pub(crate) ota: Option<ota_channel::OtaHandle>,
-    pub(crate) usb_negotiated: Option<(u32, bool)>,
-    pub(crate) ble_negotiated: Option<(u32, bool)>,
 }
 
 /// How a request was answered.
@@ -61,7 +60,7 @@ impl Control {
         link: Link,
     ) -> Result<Handled, Request> {
         if !matches!(&request, Request::Hello(_))
-            && !self.negotiated(link)
+            && !links::is_negotiated(link)
             && !(request.allowed_for_update() && self.ota_ready(link))
         {
             return Ok(Handled::answer(Err(Error::Unsupported)));
@@ -100,7 +99,7 @@ impl Control {
             }
             Request::Hello(host) => {
                 let hello = self.hello(link);
-                self.set_negotiated(link, true, host.is_compatible());
+                links::set_hello(link, host.is_compatible());
                 Handled::answer(Ok(Response::Hello(hello)))
             }
             Request::ReadProp(prop) => Handled::answer(self.read_prop(prop).map(Response::Prop)),
@@ -211,28 +210,10 @@ impl Control {
         }
         hello
     }
-    pub(crate) fn negotiated(&self, link: Link) -> bool {
-        match link {
-            Link::Usb { generation } => self.usb_negotiated == Some((generation, true)),
-            Link::Ble { session } => self.ble_negotiated == Some((session, true)),
-        }
-    }
 
+    /// Whether the host on `link` may update this unit.
     pub(crate) fn ota_ready(&self, link: Link) -> bool {
-        let negotiated = match link {
-            Link::Usb { generation } => self.usb_negotiated.is_some_and(|(id, _)| id == generation),
-            Link::Ble { session } => self.ble_negotiated.is_some_and(|(id, _)| id == session),
-        };
-        negotiated && self.ota.is_some()
-    }
-
-    fn set_negotiated(&mut self, link: Link, valid: bool, selected: bool) {
-        match link {
-            Link::Usb { generation } => {
-                self.usb_negotiated = valid.then_some((generation, selected))
-            }
-            Link::Ble { session } => self.ble_negotiated = valid.then_some((session, selected)),
-        }
+        links::said_hello(link) && self.ota.is_some()
     }
 
     fn read_prop(&self, prop: PropId) -> Result<Prop, Error> {
@@ -293,8 +274,6 @@ mod tests {
             forward,
             set_pending_ship_flag: || false,
             ota: None,
-            usb_negotiated: None,
-            ble_negotiated: None,
         };
         let hello = answer(&mut control, Request::Hello(HostHello::CURRENT));
         assert!(matches!(hello, Some(Ok(Response::Hello(_)))));
