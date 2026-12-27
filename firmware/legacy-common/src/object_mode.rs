@@ -10,6 +10,7 @@ use core::cell::{Cell, RefCell};
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use donger_common::links;
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::spim::Error;
@@ -42,8 +43,6 @@ use crate::platform::{
 };
 use crate::settings::{PajsSettings, Settings, paj_exposure_us, store_and_reset};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
-
-mod transport;
 
 type Channel<T, const N: usize> = embassy_sync::channel::Channel<NoopRawMutex, T, N>;
 type Sender<'a, T, const N: usize> = embassy_sync::channel::Sender<'a, NoopRawMutex, T, N>;
@@ -434,8 +433,8 @@ async fn usb_snd_loop<L: L2capChannels>(
                 Some(report) => report,
                 None => reports.receive().await,
             };
-            match transport::queued_transport(&msg, data_mode(), usb::is_active()) {
-                Some(TransportMode::Usb) => {
+            match report_link(data_mode(), l2cap_channels.session_generation()) {
+                Some(Link::Usb { .. }) => {
                     let queued = || reports.try_receive();
                     let (used, unsent) =
                         match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
@@ -455,7 +454,7 @@ async fn usb_snd_loop<L: L2capChannels>(
                     )
                     .await;
                 }
-                Some(TransportMode::Ble) => {
+                Some(Link::Ble { .. }) => {
                     let _ = l2cap_channels.data_tx().try_send(msg);
                 }
                 None => {}
@@ -465,6 +464,20 @@ async fn usb_snd_loop<L: L2capChannels>(
     match select(control, data).await {
         Either::First(never) | Either::Second(never) => never,
     }
+}
+
+/// Returns the link that reports go to, or `None` while its host has not said a compatible `Hello`.
+/// The streams stay on when a host leaves, and the next one may not know their format.
+fn report_link(mode: TransportMode, ble_session: u32) -> Option<Link> {
+    let link = match mode {
+        TransportMode::Usb => Link::Usb {
+            generation: usb::generation(),
+        },
+        TransportMode::Ble => Link::Ble {
+            session: ble_session,
+        },
+    };
+    links::is_negotiated(link).then_some(link)
 }
 
 async fn write_usb<E: core::fmt::Debug>(
@@ -830,5 +843,26 @@ impl ImpactSettings {
             .store(settings.impact_threshold, Ordering::Relaxed);
         self.suppress_ms
             .store(settings.suppress_ms, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_go_only_to_a_host_that_said_hello_in_this_session() {
+        assert_eq!(report_link(TransportMode::Ble, 7), None);
+        links::set_hello(Link::Ble { session: 7 }, true);
+        assert_eq!(
+            report_link(TransportMode::Ble, 7),
+            Some(Link::Ble { session: 7 })
+        );
+        // Another host connects while the streams are still on.
+        assert_eq!(report_link(TransportMode::Ble, 8), None);
+        links::set_hello(Link::Ble { session: 8 }, false);
+        assert_eq!(report_link(TransportMode::Ble, 8), None);
+        // The Bluetooth host is still there, but reports go to USB now.
+        assert_eq!(report_link(TransportMode::Usb, 7), None);
     }
 }
