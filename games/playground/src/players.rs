@@ -14,9 +14,9 @@ use crate::game::Screen;
 use crate::hub::{Link, SCREENS, Update as HubUpdate, Uuid};
 use crate::plates::Sight;
 use crate::range::Range;
-use crate::rules::{DESIGN_EYE, Mode, Round};
+use crate::rules::{Mode, Round};
 use crate::settings::Settings;
-use crate::window::{Eye, Pane, WIDTH, aspect, within_lagoon, within_room};
+use crate::window::{DESIGN_EYE, Eye, Pane, WIDTH, aspect, within_lagoon, within_room};
 use crate::{Arguments, shotgun, theme};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.

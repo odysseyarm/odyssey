@@ -3,6 +3,7 @@
 mod effects;
 mod group;
 mod hurtbox;
+mod look;
 mod props;
 mod rooms;
 mod rules;
@@ -31,6 +32,7 @@ use bevy::tasks::ComputeTaskPool;
 use bevy::ui::UiSystems;
 use bevy::world_serialization::WorldInstanceReady;
 use hurtbox::Hurtbox;
+use look::{FLOOR, LANTERN, NIGHT};
 use rooms::{Lives, Passed};
 use rules::{Event, Part};
 use run::Aimed;
@@ -50,11 +52,6 @@ use crate::ui::Popup;
 use crate::window::{Eye, aspect, screen_point};
 
 const LAYER: usize = 2;
-/// Meters below the center of the screen.
-const FLOOR: f32 = -1.35;
-/// About a third of the brightness of the indoor range at night.
-const NIGHT: f32 = 8.0;
-const LANTERN: f32 = 20_000.0;
 /// Distance of the far wall of a room from the glass.
 const BACK: f32 = 12.0;
 static FILES: [(&str, &[u8]); 11] = [

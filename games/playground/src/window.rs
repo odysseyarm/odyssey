@@ -5,13 +5,13 @@ use bevy::camera::{CameraProjection, SubCameraView};
 use bevy::math::Vec3A;
 use bevy::prelude::*;
 
-use crate::rules::DESIGN_EYE;
-
 /// Every scene is laid out for a screen this wide. Real screens are scaled to it, so the
 /// composition is the same on a monitor and on a projector.
 pub(crate) const WIDTH: f32 = 1.6;
 pub(crate) const NEAR: f32 = 0.05;
 const FAR: f32 = 400.0;
+/// The eye the scene is composed for: two screen heights back, looking slightly down.
+pub(crate) const DESIGN_EYE: Vec3 = Vec3::new(0.0, 0.08, 2.0);
 
 /// Rate at which the average of the measured eye follows it.
 const FOLLOW: f32 = 7.0;

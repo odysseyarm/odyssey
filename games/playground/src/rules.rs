@@ -55,9 +55,6 @@ impl Mode {
     }
 }
 
-/// The eye the scene is composed for: two screen heights back, looking slightly down.
-pub(crate) const DESIGN_EYE: Vec3 = Vec3::new(0.0, 0.08, 2.0);
-
 /// Fixed obstacles, as centers and half extents.
 pub(crate) const PILLARS: [(Vec3, Vec3); 2] = [
     (Vec3::new(-0.38, -0.3, -1.2), Vec3::new(0.08, 1.0, 0.08)),
@@ -543,6 +540,7 @@ mod tests {
     use expect_test::expect;
 
     use super::*;
+    use crate::window::DESIGN_EYE;
 
     const ALL: Rules = Rules {
         reflections: true,

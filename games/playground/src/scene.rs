@@ -13,10 +13,10 @@ use bevy::solari::scene::RaytracingMesh3d;
 use crate::game::Screen;
 use crate::optics::{Path, SEABED_Y, WATER_Y};
 use crate::players::{Hub, Shooter, Shot};
-use crate::rules::{BAFFLES, DESIGN_EYE, Kind, PILLARS, Target};
+use crate::rules::{BAFFLES, Kind, PILLARS, Target};
 use crate::settings::Settings;
 use crate::trace::{Frame, SUN, Supported};
-use crate::window::{Eye, WindowProjection, aspect};
+use crate::window::{DESIGN_EYE, Eye, WindowProjection, aspect};
 
 const TRACER_SPEED: f32 = 45.0;
 /// Seconds from the head of a tracer to its tail.

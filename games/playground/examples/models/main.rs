@@ -35,6 +35,8 @@ mod beam;
 #[expect(dead_code, reason = "the viewer has no doors or prizes to shoot")]
 #[path = "../../src/dungeon/hurtbox.rs"]
 mod hurtbox;
+#[path = "../../src/dungeon/look.rs"]
+mod look;
 #[path = "../../src/mips.rs"]
 mod mips;
 #[path = "../../src/dungeon/sounds.rs"]
@@ -45,19 +47,11 @@ mod wav;
 #[path = "../../src/window.rs"]
 mod window;
 
-mod rules {
-    pub(crate) const DESIGN_EYE: bevy::math::Vec3 = bevy::math::Vec3::new(0.0, 0.08, 2.0);
-}
-
 use hurtbox::Hurtbox;
-use rules::DESIGN_EYE;
+use look::{FLOOR, LANTERN, NIGHT};
 use sounds::{Bank, EARS, SOUNDS};
-use window::{WindowProjection, aspect, glass_point};
+use window::{DESIGN_EYE, WindowProjection, aspect, glass_point};
 
-/// These match the dungeon, so that the models look here as they do in the game.
-const FLOOR: f32 = -1.35;
-const LANTERN: f32 = 20_000.0;
-const NIGHT: f32 = 8.0;
 const DAY: f32 = 700.0;
 
 const CREATURES: [&str; 8] = [

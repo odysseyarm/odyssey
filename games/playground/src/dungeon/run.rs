@@ -12,8 +12,8 @@ use super::rules::Fight;
 use super::{FLOOR, sewer};
 use crate::dice::Dice;
 use crate::players::Shooter;
-use crate::rules::{DESIGN_EYE, Score};
-use crate::window::WIDTH;
+use crate::rules::Score;
+use crate::window::{DESIGN_EYE, WIDTH};
 
 /// Rooms before the last one.
 pub(crate) const ROOMS: usize = 4;
