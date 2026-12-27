@@ -106,6 +106,10 @@ const IMAGE_SAVED_REGISTERS: [u8; 18] = [
     regs::ROI_Y1,
 ];
 
+/// How long a restart waits for the camera after an image session. A camera that answers needs well
+/// under a second.
+const IMAGE_RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// What the user configured: the stored settings, then what a host wrote. The adaptive controller
 /// drifts the live exposure and gain away from it, so FlashSettings persists these two instead of
 /// reading the registers back.
@@ -830,9 +834,14 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
         // The update is already handed to the bootloader, so not even a lost answer may keep the old
         // firmware running.
         if reset_after_reply {
-            while !image_state.ownership.settings_writable() {
-                image_state.restore_complete.wait().await;
-            }
+            // An image session that just ended gives the camera its mode back first. A camera that
+            // stopped answering never gets there, and a restart is what may help it.
+            let restored = async {
+                while !image_state.ownership.settings_writable() {
+                    image_state.restore_complete.wait().await;
+                }
+            };
+            let _ = with_timeout(IMAGE_RESTORE_TIMEOUT, restored).await;
             crate::settings::store_and_reset(Duration::from_millis(100)).await;
         }
     }
