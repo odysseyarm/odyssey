@@ -14,7 +14,7 @@ use odyssey_cv::{
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{Capabilities, UnitMsg};
-use odyssey_protocol::{ImuReport, MarkersReport, SpotsReport};
+use odyssey_protocol::{ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use odyssey_usb::device::{GeneralSettings, MarkerReport, MotionReport, VmDevice};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use parking_lot::Mutex;
@@ -203,11 +203,7 @@ fn process_points(
     let markers = tuples
         .iter()
         .zip(&normalized)
-        .map(|(&(mot_id, _), &normalized)| Marker {
-            mot_id,
-            pattern_id: None,
-            normalized,
-        })
+        .map(|(&(mot_id, _), &normalized)| Marker { mot_id, normalized })
         .collect();
     ProcessedPoints {
         tuples,
@@ -420,19 +416,10 @@ fn observe_frame(runner: &mut MotRunner, frame: Frame, time: u32) -> MarkerHintS
 
     update_raycast(runner);
 
-    // Nothing matches WF markers into the `*_markers` / `wf_reproj` lists,
-    // so every point stays unmatched and those lists stay empty. The
-    // canvases still read them.
     runner.state.legacy_markers = legacy;
     runner.state.nf_markers2 = near.markers;
     runner.state.wf_markers2 = wide.markers;
-    runner.state.nf_points = near.tuples;
-    runner.state.wf_points = wide.tuples;
-    runner.state.nf_markers.clear();
-    runner.state.wf_markers.clear();
-    runner.state.wf_reproj.clear();
-
-    runner.state.push_aimpoint();
+    runner.state.last_frame_aim = runner.state.aim();
 
     (matched.len() >= MIN_HINT_POINTS)
         .then(|| (Instant::now(), MarkerHint::new(&matched, brightness)))
@@ -525,23 +512,19 @@ async fn impact_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()>
         .await
         .context("failed to start impact stream")?;
     while let Some(impact) = impact_stream.next().await {
-        let runner = runner.lock();
-        if runner.record_impact {
-            let (aimpoint, cant, position) = runner.state.latest_aimpoint();
-            runner.datapoints.lock().push(TestFrame {
-                fv_aimpoint_x: Some(aimpoint.x),
-                fv_aimpoint_y: Some(aimpoint.y),
-                opposite_cant: Some(cant),
-                position_x: Some(position.x),
-                position_y: Some(position.y),
-                position_z: Some(position.z),
-            });
-        }
-        if runner.record_packets {
-            runner.push_recorded_packet(UnitMsg::ImpactReport(impact))?;
-        }
+        on_impact(&runner.lock(), impact)?;
     }
     bail!("impact stream ended")
+}
+
+fn on_impact(runner: &MotRunner, impact: ImpactReport) -> Result<()> {
+    if runner.record_impact {
+        runner.datapoints.lock().push(runner.state.last_frame_aim);
+    }
+    if runner.record_packets {
+        runner.push_recorded_packet(UnitMsg::ImpactReport(impact))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -613,11 +596,7 @@ mod tests {
             tuples: (0..).zip(normalized.iter().copied()).collect(),
             markers: (0..)
                 .zip(&normalized)
-                .map(|(mot_id, &normalized)| Marker {
-                    mot_id,
-                    pattern_id: None,
-                    normalized,
-                })
+                .map(|(mot_id, &normalized)| Marker { mot_id, normalized })
                 .collect(),
             normalized,
         };
@@ -663,6 +642,23 @@ mod tests {
             assert!(worst < 3e-3, "{worst} m with frames {late} us late");
             assert!(hints.borrow().is_some());
         }
+    }
+
+    #[test]
+    fn an_impact_counts_for_the_aim_of_the_last_frame() {
+        let mut runner = runner(screen());
+        runner.record_impact = true;
+        let (hints, _) = watch::channel(None);
+        observe_frame(&mut runner, swept_frame(0), 0);
+        let aimed = runner.state.aim();
+        assert_ne!(aimed, TestFrame::default());
+        // Motion after the frame moves the aim that the window shows.
+        for end in (10_000..=100_000).step_by(10_000) {
+            on_motion(&mut runner, swept_motion(end), &hints);
+        }
+        assert_ne!(runner.state.aim(), aimed);
+        on_impact(&runner, ImpactReport { timestamp: 100_000 }).unwrap();
+        assert_eq!(*runner.datapoints.lock(), [aimed]);
     }
 
     #[test]

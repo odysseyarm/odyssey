@@ -362,16 +362,7 @@ impl VisionTool {
 
     fn add_datapoint(&self) {
         let runner = self.runner.lock();
-        let state = &runner.state;
-        let frame = TestFrame {
-            fv_aimpoint_x: Some(state.fv_aimpoint.x),
-            fv_aimpoint_y: Some(state.fv_aimpoint.y),
-            opposite_cant: Some(state.cant().to_degrees()),
-            position_x: Some(state.translation_mat.x),
-            position_y: Some(state.translation_mat.y),
-            position_z: Some(state.translation_mat.z),
-        };
-        self.datapoints.lock().push(frame);
+        self.datapoints.lock().push(runner.state.aim());
     }
 
     /// Asks where to save, then writes the datapoints as CSV, off the UI thread.

@@ -29,7 +29,6 @@ struct CanvasState {
     legacy_markers: bool,
     nf_markers2: ArrayVec<Marker, 16>,
     wf_markers2: ArrayVec<Marker, 16>,
-    wf_reproj: ArrayVec<Point2<f32>, 16>,
     spots_report: Option<SpotsReport>,
     focal: Vector2<f32>,
     pose: Isometry3<f32>,
@@ -45,7 +44,6 @@ impl CanvasState {
             legacy_markers: state.legacy_markers,
             nf_markers2: state.nf_markers2.clone(),
             wf_markers2: state.wf_markers2.clone(),
-            wf_reproj: state.wf_reproj.clone(),
             spots_report: runner.spots_report.clone(),
             focal: Vector2::new(
                 runner.general_config.camera_model_nf.p.m11,
@@ -203,20 +201,6 @@ fn spot_geometry(x: u16, y: u16, area: u32) -> (f64, f64, f64) {
     )
 }
 
-/// Colour for a marker by its pattern id. Ids below `known` cycle red/green/blue,
-/// others are magenta.
-fn pattern_color(pattern_id: Option<u8>, known: u8, unmatched: Color32) -> Color32 {
-    match pattern_id {
-        Some(id) if id < known => match id % 3 {
-            0 => Color32::from_rgb(255, 0, 0),
-            1 => Color32::from_rgb(0, 255, 0),
-            _ => Color32::from_rgb(0, 0, 255),
-        },
-        Some(_) => Color32::from_rgb(255, 0, 255),
-        None => unmatched,
-    }
-}
-
 fn draw_markers(
     painter: &Painter,
     state: &CanvasState,
@@ -246,7 +230,7 @@ fn draw_markers(
         }
         let p = gravity_rot * p.cast();
         let position = to_pos(draw_tf * p);
-        painter.circle_filled(position, 2.5, pattern_color(marker.pattern_id, 9, OUTLINE));
+        painter.circle_filled(position, 2.5, OUTLINE);
         if let Some(p) = pointer {
             let d = p.distance(position);
             if d < distance {
@@ -263,16 +247,7 @@ fn draw_markers(
         }
         let p = gravity_rot * p.cast();
         let position = to_pos(draw_tf * p);
-        draw_crosshair_rotated(
-            painter,
-            position,
-            5.0,
-            thin(pattern_color(
-                marker.pattern_id,
-                6,
-                Color32::from_rgb(255, 0, 0),
-            )),
-        );
+        draw_crosshair_rotated(painter, position, 5.0, thin(Color32::from_rgb(255, 0, 0)));
         if let Some(p) = pointer {
             let d = p.distance(position);
             if d < distance {
@@ -316,19 +291,6 @@ fn draw_markers(
             };
             draw_crosshair_rotated(painter, p, 20., thin(Color32::from_gray(77)));
         }
-    }
-    for p in &state.wf_reproj {
-        let p = normalized_scale * p;
-        if !p.coords.iter().all(|coordinate| coordinate.is_finite()) {
-            continue;
-        }
-        let p = to_pos(draw_tf * (gravity_rot * p.cast()));
-        draw_crosshair_rotated(
-            painter,
-            p,
-            20.,
-            Stroke::new(2., Color32::from_rgb(160, 32, 240)),
-        );
     }
 }
 
