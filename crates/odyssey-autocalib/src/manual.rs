@@ -16,7 +16,10 @@ pub const TICKS: [[f64; 2]; 6] = [
     [0.8, 1.0],
 ];
 
-/// The final three targets check the solution independently.
+/// How many of the last [`TARGETS`] only check the solution. The others are fitted.
+const CHECKS: usize = 3;
+
+/// Where to aim, in order. The texts in Odyssey Desktop name these numbers too.
 pub const TARGETS: [[f64; 2]; 15] = [
     [0.12, 0.12],
     [0.50, 0.12],
@@ -400,7 +403,8 @@ fn moves_enough(views: &[View]) -> bool {
         && views.iter().any(|v| v.screen_to_camera[(1, 0)] < -0.2)
 }
 
-/// Estimates the screen and sight line in meters from 12 aims and three independent checks.
+/// Estimates the screen and sight line in meters from the aims at [`TARGETS`]. The last of them
+/// only check the result.
 ///
 /// `sight` fixes the sight origin in meters. `None` estimates it to recover a missing screen size.
 ///
@@ -473,7 +477,7 @@ fn fit(
         anchors: anchored.then_some(anchors),
         limits,
     };
-    let (training, checks) = samples.split_at(samples.len() - 3);
+    let (training, checks) = samples.split_at(samples.len() - CHECKS);
     let mut views = training
         .iter()
         .map(|s| initial_view(&geometry.markers, s, meters(s.target)))
@@ -537,7 +541,7 @@ fn fit(
         check_rms = check_rms.max(refine(&mut geometry, std::slice::from_mut(&mut view))?);
         squared += (view.hit - meters(sample.target)).norm_squared();
     }
-    let validation_mm = 1000.0 * (squared / 3.0).sqrt();
+    let validation_mm = 1000.0 * (squared / checks.len() as f64).sqrt();
     let screen_mm = marker_rms_mm(&geometry, &views)?;
     if !validation_mm.is_finite()
         || (sight.is_none() && validation_mm > SCALE_ESTIMATE_CHECK_MM_LIMIT * scale)
