@@ -2131,6 +2131,7 @@ mod tests {
             screen_calibrations: Arc::new(arc_swap::ArcSwap::new(calibrations)),
             screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
             device_offsets: Arc::default(),
+            sight_offsets: Arc::default(),
             zero_bases: Arc::default(),
             device_shot_delays: Arc::default(),
             shot_delay_watch: Arc::default(),

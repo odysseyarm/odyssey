@@ -18,7 +18,16 @@ pub(super) struct ReplacedZero {
 impl DeviceHandler {
     pub(super) async fn on_reset_zero(&mut self) {
         debug!("ResetZero requested for {:02x?}", self.device.uuid);
-        let saved = Self::saved_offset(self.device.uuid).await;
+        let uuid = self.device.uuid;
+        let saved = Self::saved_offset(uuid).await;
+        if saved.is_none() {
+            let sight_offset = Self::saved_sight_offset(uuid).await;
+            let mut sight_offsets = self.context.sight_offsets.lock().await;
+            match sight_offset {
+                Some(sight_offset) => sight_offsets.insert(uuid, sight_offset),
+                None => sight_offsets.remove(&uuid),
+            };
+        }
         self.replace_zero(saved).await;
     }
 
@@ -27,7 +36,27 @@ impl DeviceHandler {
             "ClearZero - removing stored device offset for {:02x?}",
             self.device.uuid
         );
+        // It belongs to the mount, so the next zero needs it again.
+        let sight_offset = self.sight_offset().await;
+        self.context
+            .sight_offsets
+            .lock()
+            .await
+            .insert(self.device.uuid, sight_offset);
         self.replace_zero(None).await;
+    }
+
+    /// Where the sight line starts on the tracker, whether it has a zero or not.
+    async fn sight_offset(&mut self) -> Translation3<f32> {
+        let uuid = &self.device.uuid;
+        if let Some(zero) = self.context.device_offsets.lock().await.get(uuid) {
+            return zero.translation;
+        }
+        let sight_offsets = self.context.sight_offsets.lock().await;
+        sight_offsets
+            .get(uuid)
+            .copied()
+            .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.into())
     }
 
     /// Puts `offset` in place of the zero in use, which [`Self::on_undo_zero_change`] can bring
@@ -127,8 +156,7 @@ impl DeviceHandler {
 
     /// The live sight origin; `None` while it is the assumed default.
     pub(super) async fn on_get_sight_offset(&mut self) -> Option<[f32; 2]> {
-        let offsets = self.context.device_offsets.lock().await;
-        let origin = offsets.get(&self.device.uuid)?.translation.vector;
+        let origin = self.sight_offset().await.vector;
         (origin != DEFAULT_SIGHT_ORIGIN).then_some([origin.x, origin.y])
     }
 
@@ -142,7 +170,7 @@ impl DeviceHandler {
             .await
             .get(&self.device.uuid)
             .copied();
-        let result = save_offset(self.device.uuid, zero).await;
+        let result = self.save_zero(zero).await;
         if let Err(error) = &result {
             warn!(
                 "Failed to save the zero of {:02x?}: {error}",
@@ -155,6 +183,22 @@ impl DeviceHandler {
         );
     }
 
+    async fn save_zero(
+        &mut self,
+        zero: Option<Isometry3<f32>>,
+    ) -> Result<(), odyssey_hub_common::config::ConfigError> {
+        let uuid = self.device.uuid;
+        #[cfg(feature = "sim")]
+        if !crate::sim::persists(uuid) {
+            return Ok(());
+        }
+        if zero.is_none() {
+            let sight_offset = self.context.sight_offsets.lock().await.get(&uuid).copied();
+            odyssey_hub_common::config::sight_offset_save_async(uuid, sight_offset).await?;
+        }
+        odyssey_hub_common::config::device_offset_save_async(uuid, zero).await
+    }
+
     pub(super) async fn on_zero(
         &mut self,
         translation: Option<Translation3<f32>>,
@@ -164,16 +208,7 @@ impl DeviceHandler {
         let uuid = self.device.uuid;
         let translation = match translation {
             Some(translation) => translation,
-            None => self
-                .context
-                .device_offsets
-                .lock()
-                .await
-                .get(&uuid)
-                .map_or_else(
-                    || Translation3::from(DEFAULT_SIGHT_ORIGIN),
-                    |offset| offset.translation,
-                ),
+            None => self.sight_offset().await,
         };
         info!(
             "Zero received for {uuid:02x?}, translation: {:?}, target: {:?}, has_tracking_event: {}",
@@ -239,16 +274,17 @@ impl DeviceHandler {
             .get(&uuid)
             .copied()
     }
-}
 
-/// Writes the offset of one unit to the configuration.
-async fn save_offset(
-    uuid: [u8; 6],
-    offset: Option<Isometry3<f32>>,
-) -> Result<(), odyssey_hub_common::config::ConfigError> {
-    #[cfg(feature = "sim")]
-    if !crate::sim::persists(uuid) {
-        return Ok(());
+    /// The sight offset last written to the configuration for this unit without a zero.
+    async fn saved_sight_offset(uuid: [u8; 6]) -> Option<Translation3<f32>> {
+        #[cfg(feature = "sim")]
+        if !crate::sim::persists(uuid) {
+            return None;
+        }
+        odyssey_hub_common::config::sight_offsets_async()
+            .await
+            .into_value()
+            .get(&uuid)
+            .copied()
     }
-    odyssey_hub_common::config::device_offset_save_async(uuid, offset).await
 }

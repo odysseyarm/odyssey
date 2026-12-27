@@ -403,6 +403,7 @@ fn start_handler_with_screens(
         screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
         screen_groups,
         device_offsets: Arc::new(Mutex::new(HashMap::new())),
+        sight_offsets: Arc::default(),
         zero_bases: Arc::default(),
         device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
         shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
@@ -1012,6 +1013,47 @@ async fn zero_scenarios() {
         .into_value();
     assert_eq!(disk[&UUID].translation, Translation3::identity());
     assert_eq!(disk[&other], saved, "the other tracker's zero wasn't saved");
+
+    // The sight offset belongs to the mount, so it stays for the next zero.
+    harness
+        .context
+        .device_offsets
+        .lock()
+        .await
+        .insert(UUID, fitted);
+    let sight_offset = [fitted.translation.x, fitted.translation.y];
+    for command in [
+        DeviceTaskMessage::ClearZero,
+        DeviceTaskMessage::SaveZero,
+        DeviceTaskMessage::ResetZero,
+    ] {
+        harness.send(command).await;
+        assert!(matches!(
+            harness.next_device_event().await,
+            DeviceEventKind::ZeroResult(true) | DeviceEventKind::SaveZeroResult(true)
+        ));
+        assert_eq!(offset(&harness).await, None);
+        let (reply, answer) = oneshot::channel();
+        harness.send(DeviceTaskMessage::GetSightOffset(reply)).await;
+        assert_eq!(answer.await.unwrap().unwrap(), Some(sight_offset));
+    }
+    let disk = odyssey_hub_common::config::sight_offsets_async()
+        .await
+        .into_value();
+    assert_eq!(disk, HashMap::from([(UUID, fitted.translation)]));
+    harness
+        .send(DeviceTaskMessage::Zero(
+            None,
+            Point2::new(0.5, 0.5),
+            Some(event),
+        ))
+        .await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::ZeroResult(true)
+    ));
+    let zero = offset(&harness).await.unwrap();
+    assert_eq!(zero.translation, fitted.translation);
 }
 
 /// The next connection starts with other optics, so it has to know how the zero was taken.

@@ -27,6 +27,10 @@ pub use screen_groups::{
     TrackerGroups, screens_label,
 };
 
+const ZEROS_FILE: &str = "device_offsets.json";
+const SIGHT_OFFSETS_FILE: &str = "sight_offsets.json";
+const SHOT_DELAYS_FILE: &str = "device_shot_delays.json";
+
 pub const APP_INFO: AppInfo = AppInfo {
     name: "odyssey",
     author: "odysseyarm",
@@ -472,55 +476,39 @@ fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<tempfile::NamedTe
 }
 
 pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16>> {
-    let config_dir = match config_root() {
-        Ok(dir) => dir,
+    load_tracker_entries(SHOT_DELAYS_FILE).await
+}
+
+/// Loads a file with one entry per tracker.
+async fn load_tracker_entries<T: serde::de::DeserializeOwned>(
+    file: &str,
+) -> ConfigLoadResult<HashMap<[u8; 6], T>> {
+    let path = match config_root() {
+        Ok(dir) => dir.join(file),
         Err(e) => {
-            tracing::error!("Failed to get config directory: {}", e);
+            tracing::error!("Failed to get config directory: {e}");
             return ConfigLoadResult::NotFoundUsingDefault;
         }
     };
-    let path = config_dir.join("device_shot_delays.json");
-
-    match fs::try_exists(&path).await {
-        Ok(true) => {
-            tracing::info!("Loading device delays from {}", path.display());
-            match fs::read_to_string(&path).await {
-                Ok(contents) => match json5::from_str::<HexKeyMapN<u16, 6>>(&contents) {
-                    Ok(HexKeyMapN(map)) => ConfigLoadResult::Success(map),
-                    Err(e) => {
-                        tracing::error!(
-                            "Corrupted device shot delays file at {}: {}. Using defaults.",
-                            path.display(),
-                            e
-                        );
-                        ConfigLoadResult::CorruptedUsingDefault {
-                            path,
-                            error: e.to_string(),
-                        }
-                    }
-                },
-                Err(e) => {
-                    tracing::error!(
-                        "Failed to read device shot delays file at {}: {}. Using defaults.",
-                        path.display(),
-                        e
-                    );
-                    ConfigLoadResult::CorruptedUsingDefault {
-                        path,
-                        error: e.to_string(),
-                    }
-                }
+    let error = match fs::read_to_string(&path).await {
+        Ok(contents) => match json5::from_str::<HexKeyMapN<T, 6>>(&contents) {
+            Ok(HexKeyMapN(map)) => {
+                tracing::info!("Loaded {}", path.display());
+                return ConfigLoadResult::Success(map);
             }
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            tracing::info!("No {} yet, using defaults", path.display());
+            return ConfigLoadResult::NotFoundUsingDefault;
         }
-        Ok(false) => {
-            tracing::warn!("Device shot delays file not found, using default values");
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-        Err(e) => {
-            tracing::error!("Failed to check if device shot delays file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-    }
+        Err(e) => e.to_string(),
+    };
+    tracing::error!(
+        "Failed to load {}: {error}. Using defaults.",
+        path.display()
+    );
+    ConfigLoadResult::CorruptedUsingDefault { path, error }
 }
 
 /// Saves the shot delay of one tracker, in milliseconds, keeping the other saved delays.
@@ -529,7 +517,7 @@ pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16
 /// Returns an error if the config directory is unavailable, the saved delays can't be read, or
 /// writing the file fails.
 pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(), ConfigError> {
-    let path = config_root()?.join("device_shot_delays.json");
+    let path = config_root()?.join(SHOT_DELAYS_FILE);
     tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, Some(delay))).await??;
     Ok(())
 }
@@ -603,57 +591,27 @@ pub const DEFAULT_SIGHT_ORIGIN: nalgebra::Vector3<f32> = nalgebra::Vector3::new(
 
 pub async fn device_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebra::Isometry3<f32>>>
 {
-    let config_dir = match config_root() {
-        Ok(dir) => dir,
-        Err(e) => {
-            tracing::error!("Failed to get config directory: {}", e);
-            return ConfigLoadResult::NotFoundUsingDefault;
-        }
-    };
-    let path = config_dir.join("device_offsets.json");
+    load_tracker_entries(ZEROS_FILE).await
+}
 
-    match fs::try_exists(&path).await {
-        Ok(true) => {
-            tracing::info!("Loading device offsets from {}", path.display());
-            match fs::read_to_string(&path).await {
-                Ok(contents) => {
-                    match json5::from_str::<HexKeyMapN<nalgebra::Isometry3<f32>, 6>>(&contents) {
-                        Ok(HexKeyMapN(map)) => ConfigLoadResult::Success(map),
-                        Err(e) => {
-                            tracing::error!(
-                                "Corrupted device offsets file at {}: {}. Using defaults.",
-                                path.display(),
-                                e
-                            );
-                            ConfigLoadResult::CorruptedUsingDefault {
-                                path,
-                                error: e.to_string(),
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::error!(
-                        "Failed to read device offsets file at {}: {}. Using defaults.",
-                        path.display(),
-                        e
-                    );
-                    ConfigLoadResult::CorruptedUsingDefault {
-                        path,
-                        error: e.to_string(),
-                    }
-                }
-            }
-        }
-        Ok(false) => {
-            tracing::warn!("Device offsets file not found, using default values");
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-        Err(e) => {
-            tracing::error!("Failed to check if device offsets file exists: {}", e);
-            ConfigLoadResult::NotFoundUsingDefault
-        }
-    }
+/// The sight offsets of trackers without a zero. A zero has its own.
+pub async fn sight_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebra::Translation3<f32>>>
+{
+    load_tracker_entries(SIGHT_OFFSETS_FILE).await
+}
+
+/// Saves or removes the sight offset of one tracker without a zero, keeping the other saved ones.
+///
+/// # Errors
+/// Returns an error if the config directory is unavailable, the saved sight offsets can't be read,
+/// or writing the file fails.
+pub async fn sight_offset_save_async(
+    uuid: [u8; 6],
+    sight_offset: Option<nalgebra::Translation3<f32>>,
+) -> Result<(), ConfigError> {
+    let path = config_root()?.join(SIGHT_OFFSETS_FILE);
+    tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, sight_offset)).await??;
+    Ok(())
 }
 
 /// Saves the zero of one tracker, or removes its saved zero, keeping the zeros saved for others.
@@ -665,7 +623,7 @@ pub async fn device_offset_save_async(
     uuid: [u8; 6],
     zero: Option<nalgebra::Isometry3<f32>>,
 ) -> Result<(), ConfigError> {
-    let path = config_root()?.join("device_offsets.json");
+    let path = config_root()?.join(ZEROS_FILE);
     tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, zero)).await??;
     Ok(())
 }
@@ -697,7 +655,7 @@ pub async fn aim_calibration_save_async(
     let config_dir = config_root()?;
     tokio::task::spawn_blocking(move || {
         replace_calibration_pair(
-            &config_dir.join("device_offsets.json"),
+            &config_dir.join(ZEROS_FILE),
             &config_dir.join("screens").join(screen_file_name(screen_id)),
             uuid,
             zero,
