@@ -29,6 +29,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::{Duration, Timer};
 use embassy_usb::{Builder, msos};
 use embedded_storage::nor_flash::NorFlash;
+use nrf5340_pcd::{PcdRegion, PcdStatusCode};
 use odyssey_protocol::bootloader_diagnostics::{self, DfuReason};
 use panic_probe as _;
 
@@ -36,9 +37,6 @@ embassy_nrf::bind_interrupts!(struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<peripherals::USBD>;
     USBREGULATOR => embassy_nrf::usb::vbus_detect::InterruptHandler;
 });
-
-// PCD is shared with the net core bootloader. Every mutable field is atomic.
-use legacy_atslite_pcd::{PcdRegion, PcdStatusCode};
 
 // App core DFU request flag in high RAM.
 #[repr(C)]
@@ -841,12 +839,12 @@ async fn main(spawner: Spawner) -> ! {
             let state_addr = &__bootloader_state_start as *const u32 as usize;
             core::ptr::read_volatile((state_addr + 24) as *const u32)
         };
-        match legacy_atslite_pcd::next_copy_attempt(stored_attempts) {
+        match nrf5340_pcd::next_copy_attempt(stored_attempts) {
             Some(attempt) => {
                 defmt::info!(
                     "Net core copy attempt {}/{}",
                     attempt,
-                    legacy_atslite_pcd::MAX_COPY_ATTEMPTS
+                    nrf5340_pcd::MAX_COPY_ATTEMPTS
                 );
                 if persist_netcore_copy_attempt(
                     &flash,
@@ -862,7 +860,7 @@ async fn main(spawner: Spawner) -> ! {
             None => {
                 defmt::error!(
                     "Net core copy abandoned after {} attempts",
-                    legacy_atslite_pcd::MAX_COPY_ATTEMPTS
+                    nrf5340_pcd::MAX_COPY_ATTEMPTS
                 );
                 if clear_netcore_dfu_info(&flash).is_err() {
                     defmt::warn!("Failed to clear persisted netcore DFU info");

@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "lite1-pcd"
+name = "nrf5340-pcd"
 version = "0.1.0"

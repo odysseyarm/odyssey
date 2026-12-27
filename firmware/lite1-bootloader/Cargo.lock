@@ -831,17 +831,13 @@ dependencies = [
  "embedded-storage",
  "firmware-image",
  "lite1-boot",
- "lite1-pcd",
  "memory-spec",
+ "nrf5340-pcd",
  "odyssey-protocol",
  "odyssey-version",
  "panic-probe",
  "static_cell",
 ]
-
-[[package]]
-name = "lite1-pcd"
-version = "0.1.0"
 
 [[package]]
 name = "litrs"
@@ -978,6 +974,10 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
 ]
+
+[[package]]
+name = "nrf5340-pcd"
+version = "0.1.0"
 
 [[package]]
 name = "nrfxlib-sys"

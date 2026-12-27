@@ -18,8 +18,8 @@ use defmt_rtt as _;
 use embassy_nrf::nvmc::{Nvmc, PAGE_SIZE};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
-use lite1_pcd::{PcdRegion, PcdStatusCode};
 use nrf_pac as pac;
+use nrf5340_pcd::{PcdRegion, PcdStatusCode};
 #[cfg(not(feature = "rtt"))]
 use panic_halt as _;
 #[cfg(feature = "rtt")]

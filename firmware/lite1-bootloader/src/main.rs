@@ -46,7 +46,7 @@ embassy_nrf::bind_interrupts!(struct Irqs {
     USBREGULATOR => embassy_nrf::usb::vbus_detect::InterruptHandler;
 });
 
-use lite1_pcd::{PcdRegion, PcdStatusCode};
+use nrf5340_pcd::{PcdRegion, PcdStatusCode};
 
 const DFU_ENTRY_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -850,12 +850,12 @@ async fn main(spawner: Spawner) -> ! {
             let state_addr = &__bootloader_state_start as *const u32 as usize;
             core::ptr::read_volatile((state_addr + 24) as *const u32)
         };
-        match lite1_pcd::next_copy_attempt(stored_attempts) {
+        match nrf5340_pcd::next_copy_attempt(stored_attempts) {
             Some(attempt) => {
                 defmt::debug!(
                     "Net core copy attempt {}/{}",
                     attempt,
-                    lite1_pcd::MAX_COPY_ATTEMPTS
+                    nrf5340_pcd::MAX_COPY_ATTEMPTS
                 );
                 if persist_netcore_copy_attempt(
                     &flash,
@@ -871,7 +871,7 @@ async fn main(spawner: Spawner) -> ! {
             None => {
                 defmt::error!(
                     "Net core copy abandoned after {} attempts",
-                    lite1_pcd::MAX_COPY_ATTEMPTS
+                    nrf5340_pcd::MAX_COPY_ATTEMPTS
                 );
                 if clear_netcore_dfu_info(&flash).is_err() {
                     defmt::warn!("Failed to clear persisted netcore DFU info");

@@ -745,17 +745,13 @@ dependencies = [
  "embedded-hal-async",
  "embedded-storage",
  "firmware-image",
- "legacy-atslite-pcd",
  "memory-spec",
+ "nrf5340-pcd",
  "odyssey-protocol",
  "odyssey-version",
  "panic-probe",
  "static_cell",
 ]
-
-[[package]]
-name = "legacy-atslite-pcd"
-version = "0.1.0"
 
 [[package]]
 name = "libc"
@@ -882,6 +878,10 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
 ]
+
+[[package]]
+name = "nrf5340-pcd"
+version = "0.1.0"
 
 [[package]]
 name = "nu-ansi-term"

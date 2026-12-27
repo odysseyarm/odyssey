@@ -1,32 +1,28 @@
+#![no_std]
 #![expect(
     unsafe_code,
-    reason = "shared-memory accessors form references to the cross-core PCD SRAM region"
+    reason = "Shared SRAM register access requires fixed-address raw pointers"
 )]
-#![no_std]
 
-//! Peripheral CPU DFU (PCD) for nRF5340 network core firmware updates.
+//! Peripheral CPU DFU (PCD): how the nRF5340 application core tells the
+//! network core bootloader to install a network core image, through shared
+//! SRAM in the ICMSG region.
 //!
-//! The application core uses it to hand network core firmware update
-//! instructions to the network core bootloader through shared SRAM (ICMSG region).
-//!
-//! Protocol flow:
 //! 1. The app core writes the netcore image to the DFU partition in app flash.
-//! 2. The app core writes a [`PcdCmd`] to shared SRAM.
-//! 3. The app core resets the network core.
-//! 4. The netcore bootloader reads the [`PcdCmd`] from shared SRAM.
-//! 5. If an update is pending, the netcore copies the image and writes a [`PcdStatus`].
-//! 6. The netcore boots its application.
-//! 7. The netcore application confirms its boot by writing a [`PcdStatus`].
+//! 2. It writes a [`PcdCmd`] to shared SRAM and resets the network core.
+//! 3. The netcore bootloader reads the command, copies the image if one is
+//!    pending, and reports the outcome in [`PcdStatus`].
+//! 4. The netcore application boots and confirms itself through [`PcdStatus`].
 //!
-//! Shared access uses atomics, including diagnostic words. Neither core creates
-//! an exclusive Rust reference to SRAM that the other core may still access.
+//! Both cores hold shared references to this region. Every mutable word is atomic; never
+//! create an exclusive reference while the other core may access it.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-/// Marks a valid PCD command structure.
+/// Marks a valid [`PcdCmd`].
 pub const PCD_CMD_MAGIC: u32 = 0x50434431; // "PCD1"
 
-/// Marks a valid PCD status structure.
+/// Marks a valid [`PcdStatus`].
 pub const PCD_STATUS_MAGIC: u32 = 0x50434453; // "PCDS"
 
 /// How many times the application core starts the network core bootloader for
@@ -68,13 +64,11 @@ pub struct PcdStatus {
     /// A [`PcdStatusCode`].
     pub status: AtomicU32,
 
-    /// Not part of the protocol. The app core bootloader stores the page-padded
-    /// image size in `[0]` and a progress marker ('NTP'/'NTD') in `[1]`, for
-    /// debugging without RTT.
+    /// Not part of the protocol. For debugging without RTT, the app core bootloader stores the
+    /// page-padded image size in `[0]` and a progress marker (`NTP` or `NTD`) in `[1]`.
     pub reserved: [AtomicU32; 2],
 }
 
-/// Status codes for [`PcdStatus`].
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PcdStatusCode {
@@ -87,7 +81,6 @@ pub enum PcdStatusCode {
     /// Copy finished and verified.
     Success = 2,
 
-    /// The copy failed.
     FailedCopy = 3,
 
     /// The copied image did not match the source.
@@ -98,29 +91,14 @@ pub enum PcdStatusCode {
 }
 
 impl PcdCmd {
-    /// Returns the command at `addr`.
-    ///
-    /// # Safety
-    ///
-    /// `addr` must be aligned for `Self` and point to initialized, readable and
-    /// writable SRAM that remains mapped for `'static`. Concurrent access must
-    /// use atomics.
-    /// The non-atomic `image_sha` must not be mutated while this reference lives.
-    pub unsafe fn at(addr: usize) -> &'static Self {
-        unsafe { &*(addr as *const Self) }
-    }
-
-    /// Returns whether the command carries [`PCD_CMD_MAGIC`].
     pub fn is_valid(&self) -> bool {
         self.magic.load(Ordering::Acquire) == PCD_CMD_MAGIC
     }
 
-    /// Returns the image address in app core flash.
     pub fn get_image_addr(&self) -> u32 {
         self.image_addr.load(Ordering::Acquire)
     }
 
-    /// Returns the image size in bytes.
     pub fn get_image_size(&self) -> u32 {
         self.image_size.load(Ordering::Acquire)
     }
@@ -140,18 +118,6 @@ impl PcdCmd {
 }
 
 impl PcdStatus {
-    /// Returns the status at `addr`.
-    ///
-    /// # Safety
-    ///
-    /// `addr` must be aligned for `Self` and point to initialized, readable and
-    /// writable SRAM that remains mapped for `'static`. All concurrent access
-    /// must use atomics.
-    pub unsafe fn at(addr: usize) -> &'static Self {
-        unsafe { &*(addr as *const Self) }
-    }
-
-    /// Returns whether the status carries [`PCD_STATUS_MAGIC`].
     pub fn is_valid(&self) -> bool {
         self.magic.load(Ordering::Acquire) == PCD_STATUS_MAGIC
     }
@@ -184,7 +150,6 @@ impl PcdStatus {
         self.magic.store(PCD_STATUS_MAGIC, Ordering::Release);
     }
 
-    /// Invalidates the status.
     pub fn clear(&self) {
         self.magic.store(0, Ordering::Release);
     }
@@ -199,13 +164,15 @@ pub struct PcdRegion {
 }
 
 impl PcdRegion {
-    /// Returns the PCD region at `addr`.
-    ///
     /// # Safety
     ///
-    /// `addr` must satisfy the requirements of [`PcdCmd::at`] and
-    /// [`PcdStatus::at`] for the corresponding fields.
+    /// `addr` must be aligned for `PcdRegion`, point to initialized shared SRAM
+    /// containing valid command and status atomics, and remain mapped for
+    /// `'static`. No caller may create a mutable reference while either core
+    /// can access the atomics.
     pub unsafe fn at(addr: usize) -> &'static Self {
+        // SAFETY: The caller guarantees alignment, initialization, mapping lifetime, and shared
+        // atomic access.
         unsafe { &*(addr as *const Self) }
     }
 
