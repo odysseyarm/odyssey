@@ -743,7 +743,7 @@ pub(crate) struct Run {
     pub(crate) prizes: Vec<Prize>,
     /// The rooms behind the doors. The jailer has no theme.
     pub(crate) doors: Vec<Option<Theme>>,
-    group: Group,
+    pub(crate) group: Group,
     pub(crate) fight: Option<Fight>,
     /// Hits that the whole room takes.
     effort: u32,
@@ -778,12 +778,6 @@ impl Run {
         let theme = themes[run.dice.roll(themes.len() as u32) as usize];
         run.fill(theme, players);
         run
-    }
-
-    pub(crate) fn group(&self) -> &Group {
-        self.fight
-            .as_ref()
-            .map_or(&self.group, |fight| &fight.group)
     }
 
     pub(crate) fn won(&self) -> bool {
@@ -1041,6 +1035,7 @@ impl Run {
         self.since += seconds;
         self.quiet += seconds;
         self.clock += seconds;
+        // During the fight too, which leaves this to the run.
         self.group.heal(seconds);
         for creature in &mut self.creatures {
             creature.since += seconds;
@@ -1083,8 +1078,7 @@ impl Run {
                     self.begin(Stage::Fighting);
                 } else {
                     self.creatures.clear();
-                    let group = std::mem::take(&mut self.group);
-                    self.fight = Some(Fight::new(self.dice.roll(u32::MAX), group));
+                    self.fight = Some(Fight::new(self.dice.roll(u32::MAX)));
                     self.begin(Stage::Jailer);
                 }
                 events.push(Event::Entered);
@@ -1369,6 +1363,7 @@ mod tests {
 
     use expect_test::expect;
 
+    use super::super::group::WOUND;
     use super::super::sounds::tests::clips;
     use super::*;
     use crate::players::LATEST;
@@ -1412,7 +1407,7 @@ mod tests {
                 let _ = writeln!(log, "{:5.1} {line}", run.clock);
             }
         }
-        let group = run.group();
+        let group = &run.group;
         let points: u32 = group.scores.iter().map(|score| score.points).sum();
         let _ = writeln!(
             log,
@@ -1880,9 +1875,27 @@ mod tests {
         }
         run.begin(Stage::Leaving(0));
         assert_eq!(run.advance(OPEN + GLIDE, 1), [Event::Entered]);
-        let group = run.group();
+        let Run { fight, group, .. } = &mut run;
+        let fight = fight.as_mut().unwrap();
+        fight.advance(group, GRACE, 1);
+        let opened = super::super::rules::Event::LockBroke(0);
+        assert!(fight.shoot(group, ONE, None, 0.0).contains(&opened));
         assert_eq!((group.hearts, group.most), (3, 6));
         assert_eq!((group.keys, group.power), (1, 2));
+    }
+
+    #[test]
+    fn the_mark_of_a_lost_heart_fades_as_fast_in_front_of_the_jailer() {
+        let mut run = facing(Kind::Bat);
+        for fight in [None, Some(Fight::new(1))] {
+            run.fight = fight;
+            run.group.hurt();
+            run.advance(WOUND / 4.0, 1);
+            if let Some(fight) = &mut run.fight {
+                fight.advance(&mut run.group, WOUND / 4.0, 1);
+            }
+            assert!((run.group.wound - 0.75).abs() < 1e-6, "{}", run.group.wound);
+        }
     }
 
     #[test]

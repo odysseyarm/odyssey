@@ -5,7 +5,7 @@ use crate::rules::Score;
 
 const HEARTS: u32 = 5;
 /// Seconds in which the mark of a lost heart fades.
-const WOUND: f32 = 0.6;
+pub(super) const WOUND: f32 = 0.6;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Group {

@@ -536,7 +536,7 @@ impl<'a> Game<'a> {
     fn scores(self) -> &'a [Score] {
         match self {
             Self::Round(round) => &round.scores,
-            Self::Run(run) => &run.group().scores,
+            Self::Run(run) => &run.group.scores,
             Self::Paper(round) => &round.roster.scores,
             Self::Clays(clays) => &clays.roster.scores,
         }
@@ -1849,7 +1849,7 @@ fn refresh(hub: Res<Hub>, played: Played, hits: Res<Hits>, mut texts: Query<(&Li
             Live::Room => run.map(Run::place),
             Live::Goal => run.map(Run::goal),
             Live::Hearts => run.map(|run| {
-                let (left, most) = (run.group().hearts as usize, run.group().most as usize);
+                let (left, most) = (run.group.hearts as usize, run.group.most as usize);
                 // A longer row would cover the goal.
                 let hearts: Vec<_> = (0..most)
                     .map(|heart| if heart < left { '♥' } else { '♡' })

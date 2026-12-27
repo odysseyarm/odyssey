@@ -661,8 +661,9 @@ fn play(
         shots.clear();
         return;
     }
-    if let Some(fight) = &mut run.fight {
-        for event in fight.advance(time.delta_secs(), players) {
+    let Run { fight, group, .. } = &mut *run;
+    if let Some(fight) = fight {
+        for event in fight.advance(group, time.delta_secs(), players) {
             happened.write(Happened { event, shot: None });
         }
     }
@@ -677,12 +678,13 @@ fn play(
         );
         sounds.write(Sound::Shot);
         let at = Some((shot.aim, end));
-        if let Some(fight) = &mut run.fight {
+        let Run { fight, group, .. } = &mut *run;
+        if let Some(fight) = fight {
             let part = match target {
                 Some(Target::Jailer(part)) => Some(part),
                 _ => None,
             };
-            for event in fight.shoot(shot.shooter, part, shot.ago) {
+            for event in fight.shoot(group, shot.shooter, part, shot.ago) {
                 happened.write(Happened { event, shot: at });
             }
         } else {
@@ -944,7 +946,7 @@ fn shine(
         &mut lights,
         eye,
         ends,
-        run.group().beam(),
+        run.group.beam(),
         LAYER,
         Screen::Dungeon,
     );
@@ -1016,7 +1018,7 @@ fn show(
         });
     }
     for mut edge in edges {
-        *edge = BorderColor::from(crate::theme::DANGER_INK.with_alpha(run.group().wound));
+        *edge = BorderColor::from(crate::theme::DANGER_INK.with_alpha(run.group.wound));
     }
     let built = places.iter().any(|place| place.0 == run.room);
     for mut shade in shades {
