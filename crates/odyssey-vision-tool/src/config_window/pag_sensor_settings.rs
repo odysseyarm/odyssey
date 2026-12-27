@@ -7,6 +7,7 @@ use eframe::egui;
 use eros::Result;
 use odyssey_protocol::Port;
 use odyssey_protocol::defaults::pag7665;
+use odyssey_protocol::pag7665::{CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER};
 use odyssey_protocol::v1::{Request, Response};
 use odyssey_usb::device::{ProductId, VmDevice};
 
@@ -14,16 +15,13 @@ use super::{
     FIELD_WIDTH, experimental_form_row, form_grid, form_row, register_value, retry_checked,
 };
 
-/// Exposure is written in steps of 100 µs, in a 7-bit register field. The field's 0 means 1000 µs.
+/// The step and range of [`Exposure`].
 const EXPOSURE_STEP_US: i32 = 100;
 const EXPOSURES_US: std::ops::RangeInclusive<i32> = EXPOSURE_STEP_US..=12_700;
 /// The sensor stops at a frame rate, a gain or a largest area of 0.
 const FRAME_RATES: std::ops::RangeInclusive<i32> = 1..=255;
 const GAINS: std::ops::RangeInclusive<i32> = 1..=255;
 const LARGEST_AREAS: std::ops::RangeInclusive<i32> = 1..=u16::MAX as i32;
-/// `LED_Always_ON`, the top bit of the exposure register. Without it the sensor subtracts frames
-/// from each other, and the markers only show while the tracker moves.
-const EXPOSURE_LED_ALWAYS_ON: u8 = 0x80;
 
 /// The circle parameters are Q3.5 fixed point numbers.
 const CIRCLE_FIXED_POINT_SCALE: f32 = 32.0;
@@ -152,12 +150,11 @@ impl PagSensorSettingsForm {
 
         // The PAG7665QN keeps these registers at different addresses from the PAG7661QN.
         let (expo, area_threshold_min, area_threshold_max, light_threshold, gain) = if is_pag7665 {
+            let configured = |address| device.read_register(Port::Wf, CONFIGURED_BANK, address);
             let (expo, gain) = if auto_exposure.is_some() {
                 (
-                    retry_checked(|| device.read_register(Port::Wf, 0xff, 0x67), timeout, 3)
-                        .await?,
-                    retry_checked(|| device.read_register(Port::Wf, 0xff, 0x68), timeout, 3)
-                        .await?,
+                    retry_checked(|| configured(EXPOSURE_REGISTER), timeout, 3).await?,
+                    retry_checked(|| configured(GAIN_REGISTER), timeout, 3).await?,
                 )
             } else {
                 (
@@ -337,10 +334,8 @@ impl PagSensorSettingsForm {
     }
 
     fn exposure_register(&self) -> Result<u8> {
-        Ok(
-            register_value::<u8>(self.exposure_us / EXPOSURE_STEP_US, "exposure time")?
-                | EXPOSURE_LED_ALWAYS_ON,
-        )
+        let micros = register_value(self.exposure_us, "exposure time")?;
+        Ok(Exposure::from_micros(micros).register())
     }
 
     fn circle_registers(&self) -> Result<Option<[u8; 4]>> {
@@ -386,7 +381,7 @@ fn circle_row(ui: &mut egui::Ui, label: &str, value: &mut i32) {
 
 /// The exposure time in the exposure register, in microseconds.
 fn exposure_us(register: u8) -> i32 {
-    i32::from(register & !EXPOSURE_LED_ALWAYS_ON) * EXPOSURE_STEP_US
+    Exposure::from_register(register).micros().into()
 }
 
 #[cfg(test)]
@@ -402,6 +397,13 @@ mod tests {
             };
             assert_eq!(form.exposure_register().unwrap(), register);
             assert_eq!(exposure_us(register), time);
+        }
+    }
+
+    #[test]
+    fn a_register_value_of_0_shows_the_time_that_the_sensor_exposes() {
+        for register in [0x00, 0x80] {
+            assert_eq!(exposure_us(register), 1000);
         }
     }
 
