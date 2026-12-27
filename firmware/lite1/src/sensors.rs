@@ -8,7 +8,7 @@ use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use pag7665qn::mode::{self, ModeT};
 use pag7665qn::spi::Pag7665QnSpi;
-use pag7665qn::{Interface, Pag7665Qn};
+use pag7665qn::{Interface, Pag7665Qn, regs};
 
 use crate::object_mode::{ImuData, ImuInterrupt, ImuSensor, PagInterrupt, PagSensor};
 
@@ -108,12 +108,12 @@ impl PagSensor for Pag7665QnSensor {
         let roi = match self.image_roi {
             Some(roi) => roi,
             None => {
-                let roi = self.read_register(0, 0x72).await?;
+                let roi = self.read_register(0, regs::ROI_CTRL).await?;
                 self.image_roi = Some(roi);
                 roi
             }
         };
-        self.write_register(0, 0x72, roi & !1).await?;
+        self.write_register(0, regs::ROI_CTRL, roi & !1).await?;
         self.driver
             .switch_mode_mut(mode::Mode::Image)
             .await
@@ -131,7 +131,7 @@ impl PagSensor for Pag7665QnSensor {
         let roi = async {
             if let Some(roi) = self.image_roi {
                 self.switch_to_idle().await?;
-                self.write_register(0, 0x72, roi).await?;
+                self.write_register(0, regs::ROI_CTRL, roi).await?;
                 self.image_roi = None;
             }
             Ok::<(), SensorError>(())

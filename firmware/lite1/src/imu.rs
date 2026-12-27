@@ -14,6 +14,9 @@ use crate::pins::{Icm42688p, Lsm6dsv320x};
 use crate::sensors::{Imu, SensorInterrupt};
 use crate::{Irqs, lsm};
 
+const ICM_WHO_AM_I: u8 = 0x75;
+const ICM_READ: u8 = 0x80;
+
 /// The SPI bus of the ICM-42688-P.
 pub type ImuSpi = ExclusiveDevice<Spim<'static, embassy_nrf::mode::Async>, Output<'static>, Delay>;
 
@@ -92,7 +95,7 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
         Delay,
     );
 
-    let mut identity = [0x75 | 0x80, 0];
+    let mut identity = [ICM_WHO_AM_I | ICM_READ, 0];
     icm_spi
         .transfer_in_place(&mut identity)
         .await

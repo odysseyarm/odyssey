@@ -41,6 +41,7 @@ use odyssey_protocol::{
     BatteryReport, ImuBatcher, List, MotionClock, Port, ReadRegisterResponse, SpotFeature,
     SpotsReport,
 };
+use pag7665qn::regs;
 use report_queue::ReportQueue;
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
@@ -81,12 +82,28 @@ const IMAGE_HEIGHT: u16 = 240;
 const IMAGE_PIXELS: usize = IMAGE_WIDTH as usize * IMAGE_HEIGHT as usize;
 const IMAGE_QUEUE: usize = 2;
 // Registers saved before an image session and restored after it: the live settings, flashed
-// or not, including ROI and sensor-size selection. The meaning of SENSOR_SIZE_SEL (0x12) is not
+// or not, including ROI and sensor-size selection. The meaning of SENSOR_SIZE_SEL is not
 // documented in this repository, so it is restored verbatim instead of set to a guessed 320×240
 // selector.
 const IMAGE_SAVED_REGISTERS: [u8; 18] = [
-    0x67, 0x68, 0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x23, 0x24, 0x77, 0x78, 0x13, 0x12, 0x72, 0x73, 0x74,
-    0x75, 0x76,
+    EXPOSURE_REGISTER,
+    GAIN_REGISTER,
+    LIGHT_THRESHOLD_REGISTER,
+    AREA_MIN_REGISTERS[0],
+    AREA_MIN_REGISTERS[1],
+    AREA_MAX_REGISTERS[0],
+    AREA_MAX_REGISTERS[1],
+    regs::CIRCLE_R_LB,
+    regs::CIRCLE_R_UB,
+    regs::CIRCLE_K_LB,
+    regs::CIRCLE_K_UB,
+    FRAME_RATE_REGISTER,
+    regs::SENSOR_SIZE_SEL,
+    regs::ROI_CTRL,
+    regs::ROI_X0_LO,
+    regs::ROI_Y0,
+    regs::ROI_X1_LO,
+    regs::ROI_Y1,
 ];
 
 /// What the user configured: the stored settings, then what a host wrote. The adaptive controller
@@ -256,10 +273,10 @@ async fn read_pag_settings<P: PagSensor>(pag: &mut P) -> Result<PagSettings, P::
     let area_min_hi = pag.read_register(0, AREA_MIN_REGISTERS[1]).await?;
     let area_max_lo = pag.read_register(0, AREA_MAX_REGISTERS[0]).await?;
     let area_max_hi = pag.read_register(0, AREA_MAX_REGISTERS[1]).await?;
-    let circle_r_min = pag.read_register(0, 0x23).await?;
-    let circle_r_max = pag.read_register(0, 0x24).await?;
-    let circle_k_min = pag.read_register(0, 0x77).await?;
-    let circle_k_max = pag.read_register(0, 0x78).await?;
+    let circle_r_min = pag.read_register(0, regs::CIRCLE_R_LB).await?;
+    let circle_r_max = pag.read_register(0, regs::CIRCLE_R_UB).await?;
+    let circle_k_min = pag.read_register(0, regs::CIRCLE_K_LB).await?;
+    let circle_k_max = pag.read_register(0, regs::CIRCLE_K_UB).await?;
     let frame_rate = pag.read_register(0, FRAME_RATE_REGISTER).await?;
 
     Ok(PagSettings {

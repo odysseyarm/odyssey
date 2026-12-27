@@ -28,74 +28,70 @@ const HANDSHAKE_POLLS: usize = 100;
 /// this gives a slow sensor 500 ms.
 const POWER_ON_POLLS: usize = 25;
 
-// PAG7665QN register addresses, bank 0x00 unless noted.
-#[expect(
-    dead_code,
-    reason = "datasheet register map; not every register is driven yet"
-)]
-mod regs {
+/// Register addresses from the datasheet, in bank 0 unless noted.
+pub mod regs {
     // Identification
-    pub(crate) const PART_ID_LO: u8 = 0x00;
-    pub(crate) const PART_ID_HI: u8 = 0x01;
+    pub const PART_ID_LO: u8 = 0x00;
+    pub const PART_ID_HI: u8 = 0x01;
 
     // Status and control
-    pub(crate) const INTO_STATUS: u8 = 0x04;
-    pub(crate) const CPU_RESET_ENL: u8 = 0x0A;
-    pub(crate) const REPORT_BUF_SEL: u8 = 0x0E;
-    pub(crate) const RPT_SRAM_DATA: u8 = 0x0F;
+    pub const INTO_STATUS: u8 = 0x04;
+    pub const CPU_RESET_ENL: u8 = 0x0A;
+    pub const REPORT_BUF_SEL: u8 = 0x0E;
+    pub const RPT_SRAM_DATA: u8 = 0x0F;
 
     // Mode control
-    pub(crate) const OP_MODE_HOST: u8 = 0x10;
-    pub(crate) const SENSOR_SIZE_SEL: u8 = 0x12;
-    pub(crate) const SENSOR_FRAME_RATE: u8 = 0x13;
-    pub(crate) const OP_MODE_ACTIVE: u8 = 0x14;
+    pub const OP_MODE_HOST: u8 = 0x10;
+    pub const SENSOR_SIZE_SEL: u8 = 0x12;
+    pub const SENSOR_FRAME_RATE: u8 = 0x13;
+    pub const OP_MODE_ACTIVE: u8 = 0x14;
 
     // Firmware version
-    pub(crate) const FW_MAJOR_VERSION: u8 = 0x15;
-    pub(crate) const FW_MINOR_VERSION: u8 = 0x7C;
-    pub(crate) const FW_CUSTOMER_NUM: u8 = 0x7D;
-    pub(crate) const FW_REVISION_NUM: u8 = 0x7E;
+    pub const FW_MAJOR_VERSION: u8 = 0x15;
+    pub const FW_MINOR_VERSION: u8 = 0x7C;
+    pub const FW_CUSTOMER_NUM: u8 = 0x7D;
+    pub const FW_REVISION_NUM: u8 = 0x7E;
 
     // Circle detection parameters
-    pub(crate) const CIRCLE_R_LB: u8 = 0x23;
-    pub(crate) const CIRCLE_R_UB: u8 = 0x24;
-    pub(crate) const CIRCLE_K_LB: u8 = 0x77;
-    pub(crate) const CIRCLE_K_UB: u8 = 0x78;
+    pub const CIRCLE_R_LB: u8 = 0x23;
+    pub const CIRCLE_R_UB: u8 = 0x24;
+    pub const CIRCLE_K_LB: u8 = 0x77;
+    pub const CIRCLE_K_UB: u8 = 0x78;
 
     // Object output
-    pub(crate) const OBJ_COUNT: u8 = 0x25;
-    pub(crate) const OBJ_DATA_START: u8 = 0x26; // 8 bytes per object, 8 objects max per read
+    pub const OBJ_COUNT: u8 = 0x25;
+    pub const OBJ_DATA_START: u8 = 0x26; // 8 bytes per object, 8 objects max per read
 
     // Manual power control
-    pub(crate) const MANUAL_POWER_CTRL: u8 = 0x2F;
-    pub(crate) const MANUAL_POWER_TRIG: u8 = 0x30;
+    pub const MANUAL_POWER_CTRL: u8 = 0x2F;
+    pub const MANUAL_POWER_TRIG: u8 = 0x30;
 
     // Sensor settings. These addresses differ from the PAG7661QN.
-    pub(crate) const SENSOR_EXPO: u8 = 0x67; // bit[7]=LED_Always_ON, bits[6:0]=time in 100 µs steps
-    pub(crate) const SENSOR_GAIN: u8 = 0x68; // Analog gain
-    pub(crate) const OBJ_LIGHT_THRD: u8 = 0x6D;
-    pub(crate) const OBJ_AREA_LB_LO: u8 = 0x6E; // Area lower bound [7:0]
-    pub(crate) const OBJ_AREA_LB_HI: u8 = 0x6F; // Area lower bound [15:8]
-    pub(crate) const OBJ_AREA_UB_LO: u8 = 0x70; // Area upper bound [7:0]
-    pub(crate) const OBJ_AREA_UB_HI: u8 = 0x71; // Area upper bound [15:8]
+    pub const SENSOR_EXPO: u8 = 0x67; // bit[7]=LED_Always_ON, bits[6:0]=time in 100 µs steps
+    pub const SENSOR_GAIN: u8 = 0x68; // Analog gain
+    pub const OBJ_LIGHT_THRD: u8 = 0x6D;
+    pub const OBJ_AREA_LB_LO: u8 = 0x6E; // Area lower bound [7:0]
+    pub const OBJ_AREA_LB_HI: u8 = 0x6F; // Area lower bound [15:8]
+    pub const OBJ_AREA_UB_LO: u8 = 0x70; // Area upper bound [7:0]
+    pub const OBJ_AREA_UB_HI: u8 = 0x71; // Area upper bound [15:8]
 
     // ROI (Region of Interest)
-    pub(crate) const ROI_CTRL: u8 = 0x72; // bit[5]=X1[8], bit[4]=X0[8], bit[0]=ROI_EN
-    pub(crate) const ROI_X0_LO: u8 = 0x73; // X0[7:0]
-    pub(crate) const ROI_Y0: u8 = 0x74; // Y0[7:0]
-    pub(crate) const ROI_X1_LO: u8 = 0x75; // X1[7:0]
-    pub(crate) const ROI_Y1: u8 = 0x76; // Y1[7:0]
+    pub const ROI_CTRL: u8 = 0x72; // bit[5]=X1[8], bit[4]=X0[8], bit[0]=ROI_EN
+    pub const ROI_X0_LO: u8 = 0x73; // X0[7:0]
+    pub const ROI_Y0: u8 = 0x74; // Y0[7:0]
+    pub const ROI_X1_LO: u8 = 0x75; // X1[7:0]
+    pub const ROI_Y1: u8 = 0x76; // Y1[7:0]
 
     // Error registers
-    pub(crate) const FW_ERROR_TYPE: u8 = 0x7A;
-    pub(crate) const FW_ERROR_CODE: u8 = 0x7B;
+    pub const FW_ERROR_TYPE: u8 = 0x7A;
+    pub const FW_ERROR_CODE: u8 = 0x7B;
 
     // Bank select, reachable from every bank.
-    pub(crate) const BANK_NO: u8 = 0x7F;
+    pub const BANK_NO: u8 = 0x7F;
 
     // Bank 0x06 registers
-    pub(crate) mod bank6 {
-        pub(crate) const SW_RESET: u8 = 0x1F;
+    pub mod bank6 {
+        pub const SW_RESET: u8 = 0x1F;
     }
 }
 

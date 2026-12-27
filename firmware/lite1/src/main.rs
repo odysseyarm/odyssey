@@ -39,6 +39,7 @@ use lite1::{
 use lite1_boot_api::BootConfirmation;
 use npm1300_rs::NPM1300;
 use odyssey_protocol::control::device::TransportMode;
+use odyssey_protocol::pag7665::Exposure;
 use pag7665qn::{Pag7665Qn, mode};
 use static_cell::StaticCell;
 
@@ -208,8 +209,7 @@ async fn main(spawner: Spawner) {
     let pag_settings = &settings.pag;
     pag.set_sensor_fps(pag_settings.frame_rate).await.unwrap();
     pag.set_sensor_gain(pag_settings.gain).await.unwrap();
-    // Bit 7 of the saved byte is not part of the time.
-    let exposure_us = u16::from(pag_settings.exposure & 0x7F) * 100;
+    let exposure_us = Exposure::from_register(pag_settings.exposure).micros();
     pag.set_sensor_exposure_us(exposure_us).await.unwrap();
     pag.set_area_lower_bound(pag_settings.area_min)
         .await
