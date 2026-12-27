@@ -4,6 +4,7 @@
 use bevy::math::Vec2;
 use bevy::prelude::Resource;
 
+use crate::dice::Dice;
 use crate::hub::Uuid;
 
 pub(crate) const YARD: f32 = 0.9144;
@@ -177,7 +178,7 @@ pub(crate) struct SteelRange {
     pub(crate) stands: Vec<Steel>,
     clock: f32,
     next_at: f32,
-    random: u32,
+    dice: Dice,
 }
 
 impl SteelRange {
@@ -186,7 +187,7 @@ impl SteelRange {
             stands: vec![Steel::Down; stands],
             clock: 0.0,
             next_at: STEEL_DELAY,
-            random: seed | 1,
+            dice: Dice::unmixed(seed),
         }
     }
 
@@ -203,12 +204,12 @@ impl SteelRange {
                 .filter(|stand| self.stands[*stand] == Steel::Down)
                 .collect();
             let standing = self.stands.len() - down.len();
-            if down.is_empty() || standing >= MOST_STANDING || self.roll(100) >= STEEL_CHANCE {
+            if down.is_empty() || standing >= MOST_STANDING || self.dice.roll(100) >= STEEL_CHANCE {
                 continue;
             }
-            let stand = down[self.roll(down.len() as u32) as usize];
-            self.stands[stand] = if self.roll(100) < FRIENDLY_CHANCE {
-                Steel::Friendly(self.clock + 2.0 + self.roll(3000) as f32 / 1000.0)
+            let stand = down[self.dice.roll(down.len() as u32) as usize];
+            self.stands[stand] = if self.dice.roll(100) < FRIENDLY_CHANCE {
+                Steel::Friendly(self.clock + 2.0 + self.dice.roll(3000) as f32 / 1000.0)
             } else {
                 Steel::Enemy
             };
@@ -220,13 +221,6 @@ impl SteelRange {
         self.stands
             .get_mut(stand)
             .map_or(Steel::Down, |stand| std::mem::replace(stand, Steel::Down))
-    }
-
-    fn roll(&mut self, sides: u32) -> u32 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 17;
-        self.random ^= self.random << 5;
-        self.random % sides
     }
 }
 

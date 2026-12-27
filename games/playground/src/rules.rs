@@ -4,6 +4,7 @@
 use bevy::math::Vec3;
 use bevy::prelude::Resource;
 
+use crate::dice::Dice;
 use crate::optics::{self, Path, Shape};
 use crate::plates::{self, Plate, Sight};
 use crate::players::Shooter;
@@ -228,7 +229,7 @@ pub(crate) struct Round {
     pub(crate) rules: Rules,
     next_at: f32,
     next_id: u32,
-    random: u32,
+    dice: Dice,
 }
 
 /// Limits on the kinds of targets. They can change during a round, when a tracker joins or
@@ -266,7 +267,7 @@ impl Round {
             rules,
             next_at: 0.0,
             next_id: 0,
-            random: seed | 1,
+            dice: Dice::unmixed(seed),
         }
     }
 
@@ -484,7 +485,7 @@ impl Round {
     }
 
     fn appear(&mut self) -> Option<Target> {
-        let kind = match self.roll(10) {
+        let kind = match self.dice.roll(10) {
             0..=3 => Kind::Float,
             4..=5 => Kind::Sunk,
             6..=7 => Kind::Lean,
@@ -503,7 +504,7 @@ impl Round {
                     .any(|t| t.kind == kind && t.slot == *slot)
             })
             .collect();
-        let slot = *free.get(self.roll(free.len().max(1) as u32) as usize)?;
+        let slot = *free.get(self.dice.roll(free.len().max(1) as u32) as usize)?;
         Some(self.place(kind, slot, self.next_at + 5.0))
     }
 
@@ -532,14 +533,6 @@ impl Round {
         };
         self.targets.push(target);
         target
-    }
-
-    /// Xorshift: a round must replay the same way from the same seed.
-    fn roll(&mut self, sides: u32) -> u32 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 17;
-        self.random ^= self.random << 5;
-        self.random % sides
     }
 }
 
