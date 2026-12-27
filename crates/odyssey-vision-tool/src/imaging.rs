@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eros::{Context as _, Result};
 use odyssey_lens_calibration::{
-    MonoCalibration, Observation, Pattern, Sensor, StereoCalibration, Target, detect, load_image,
-    save_image, solve_mono, solve_stereo,
+    MonoCalibration, Observation, Pattern, Sensor, StereoCalibration, StereoView, Target, detect,
+    load_image, save_image, solve_mono, solve_stereo,
 };
 use odyssey_protocol::image::{ImageFrame, ImageStreamConfig};
 use odyssey_protocol::legacy::CombinedMarkersReport;
@@ -81,6 +81,13 @@ struct Capture {
     detected: Observation,
 }
 
+/// One camera's pictures of the target, and the lens fitted to them.
+#[derive(Default)]
+struct CameraSet {
+    captures: Vec<Capture>,
+    fit: Option<MonoCalibration>,
+}
+
 pub(crate) struct ApplyCalibration {
     pub nf: Option<String>,
     pub wf: Option<String>,
@@ -89,7 +96,7 @@ pub(crate) struct ApplyCalibration {
 }
 
 enum WorkResult {
-    Mono(MonoCalibration),
+    Mono(Port, MonoCalibration),
     Stereo(StereoCalibration),
     Imported(Vec<Capture>),
     Saved,
@@ -110,12 +117,10 @@ pub(crate) struct ImageWindow {
     dataset_device: Option<[u8; 6]>,
     current: Option<Preview>,
     texture: Option<egui::TextureHandle>,
-    nf: Vec<Capture>,
-    wf: Vec<Capture>,
+    nf: CameraSet,
+    wf: CameraSet,
     pending_pair: Option<Capture>,
-    pairs: Vec<(Observation, Observation)>,
-    mono_nf: Option<MonoCalibration>,
-    mono_wf: Option<MonoCalibration>,
+    pairs: Vec<StereoView>,
     stereo: Option<StereoCalibration>,
     job: Option<JoinHandle<Result<WorkResult>>>,
     cancel: Arc<AtomicBool>,
@@ -164,12 +169,10 @@ impl ImageWindow {
             dataset_device: None,
             current: None,
             texture: None,
-            nf: Vec::new(),
-            wf: Vec::new(),
+            nf: CameraSet::default(),
+            wf: CameraSet::default(),
             pending_pair: None,
             pairs: Vec::new(),
-            mono_nf: None,
-            mono_wf: None,
             stereo: None,
             job: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -298,26 +301,11 @@ impl ImageWindow {
             {
                 if !self.cancel.load(Ordering::Relaxed) {
                     match result {
-                        Ok(Ok(WorkResult::Mono(result))) => {
-                            if result.sensor == Sensor::Paj7025WideField {
-                                self.mono_wf = Some(result);
-                            } else {
-                                self.mono_nf = Some(result);
-                            }
+                        Ok(Ok(WorkResult::Mono(camera, result))) => {
+                            self.camera_set_mut(camera).fit = Some(result);
                         }
                         Ok(Ok(WorkResult::Stereo(result))) => self.stereo = Some(result),
-                        Ok(Ok(WorkResult::Imported(captures))) => {
-                            self.mono_nf = None;
-                            self.mono_wf = None;
-                            self.stereo = None;
-                            for capture in captures {
-                                if capture.frame.camera == Port::Nf {
-                                    self.nf.push(capture);
-                                } else {
-                                    self.wf.push(capture);
-                                }
-                            }
-                        }
+                        Ok(Ok(WorkResult::Imported(captures))) => self.add_captures(captures),
                         Ok(Ok(WorkResult::Saved)) => self.notice = "Export completed".into(),
                         Ok(Ok(WorkResult::Cancelled)) => self.notice = "Operation cancelled".into(),
                         Ok(Ok(WorkResult::RebootRequested)) => self.notice = "Reboot acknowledged. Recovery completes only after USB returns and configuration reconnect succeeds. If it does not recover, fully power-cycle it; unplugging USB alone may not power off a battery-powered unit.".into(),
@@ -333,13 +321,33 @@ impl ImageWindow {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
     }
+    fn camera_set(&self, camera: Port) -> &CameraSet {
+        match camera {
+            Port::Nf => &self.nf,
+            Port::Wf => &self.wf,
+        }
+    }
+    fn camera_set_mut(&mut self, camera: Port) -> &mut CameraSet {
+        match camera {
+            Port::Nf => &mut self.nf,
+            Port::Wf => &mut self.wf,
+        }
+    }
+    /// Adds each capture to its camera. The fits don't include them, so they go.
+    fn add_captures(&mut self, captures: Vec<Capture>) {
+        for capture in captures {
+            let camera = capture.frame.camera;
+            self.camera_set_mut(camera).captures.push(capture);
+        }
+        self.nf.fit = None;
+        self.wf.fit = None;
+        self.stereo = None;
+    }
     fn reset(&mut self) {
-        self.nf.clear();
-        self.wf.clear();
+        self.nf = CameraSet::default();
+        self.wf = CameraSet::default();
         self.pairs.clear();
         self.pending_pair = None;
-        self.mono_nf = None;
-        self.mono_wf = None;
         self.stereo = None;
     }
     fn start(&mut self, device: &VmDevice, legacy: bool) {
@@ -520,12 +528,12 @@ impl ImageWindow {
         ui.label(if two_cameras {
             format!(
                 "Captures: NF {} / WF {} · paired poses {}",
-                self.nf.len(),
-                self.wf.len(),
+                self.nf.captures.len(),
+                self.wf.captures.len(),
                 self.pairs.len()
             )
         } else {
-            format!("Captures: {}", self.nf.len())
+            format!("Captures: {}", self.nf.captures.len())
         });
         ui.add_enabled_ui(self.job.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -560,7 +568,7 @@ impl ImageWindow {
                 }
                 if ui
                     .add_enabled(
-                        !self.nf.is_empty() || !self.wf.is_empty(),
+                        !self.nf.captures.is_empty() || !self.wf.captures.is_empty(),
                         egui::Button::new("Export captures…"),
                     )
                     .clicked()
@@ -585,15 +593,17 @@ impl ImageWindow {
                 } else {
                     &[Port::Nf]
                 };
-                for camera in cameras {
-                    let captures = if *camera == Port::Nf { &self.nf } else { &self.wf };
-                    let sensor = sensor(*camera, two_cameras);
+                for &camera in cameras {
+                    let sensor = sensor(camera, two_cameras);
                     let label = format!("Solve {} intrinsics", sensor.label());
                     if ui
-                        .add_enabled(captures.len() >= 3, egui::Button::new(label))
+                        .add_enabled(
+                            self.camera_set(camera).captures.len() >= 3,
+                            egui::Button::new(label),
+                        )
                         .clicked()
                     {
-                        self.solve_mono(sensor, target.clone());
+                        self.solve_mono(camera, sensor, target.clone());
                     }
                 }
                 if two_cameras {
@@ -601,7 +611,7 @@ impl ImageWindow {
                 }
             });
         });
-        for result in [&self.mono_nf, &self.mono_wf].into_iter().flatten() {
+        for result in [&self.nf.fit, &self.wf.fit].into_iter().flatten() {
             let label = result.sensor.label();
             ui.label(format!(
                 "{label}: RMS {:.4} native pixels · {} views",
@@ -620,7 +630,7 @@ impl ImageWindow {
                 result.rms, result.captures, result.translation
             ));
         }
-        let fitted = self.mono_nf.is_some() || self.mono_wf.is_some() || self.stereo.is_some();
+        let fitted = self.nf.fit.is_some() || self.wf.fit.is_some() || self.stereo.is_some();
         ui.add_enabled_ui(fitted && self.job.is_none(), |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Export calibration JSON…").clicked() {
@@ -664,14 +674,15 @@ impl ImageWindow {
     }
     /// Buttons for how the two cameras of a PAJ7025 tracker sit relative to each other.
     fn show_stereo(&mut self, ui: &mut egui::Ui, target: &Target) {
-        let ready = self.pairs.len() >= 3 && self.mono_nf.is_some() && self.mono_wf.is_some();
+        let ready = self.pairs.len() >= 3 && self.nf.fit.is_some() && self.wf.fit.is_some();
         if ui
             .add_enabled(ready, egui::Button::new("Solve stereo"))
             .clicked()
         {
             self.solve_stereo(target.clone());
         }
-        let same_number = self.nf.len() >= 3 && self.nf.len() == self.wf.len();
+        let (nf, wf) = (&self.nf.captures, &self.wf.captures);
+        let same_number = nf.len() >= 3 && nf.len() == wf.len();
         if ui
             .add_enabled(
                 same_number,
@@ -679,11 +690,13 @@ impl ImageWindow {
             )
             .clicked()
         {
-            self.pairs = self
-                .wf
+            self.pairs = wf
                 .iter()
-                .zip(&self.nf)
-                .map(|(wf, nf)| (wf.detected.clone(), nf.detected.clone()))
+                .zip(nf)
+                .map(|(wf, nf)| StereoView {
+                    wide: wf.detected.clone(),
+                    near: nf.detected.clone(),
+                })
                 .collect();
             self.stereo = None;
             self.notice = "Paired datasets by index. Only valid when each matching NF/WF image depicts the same stationary board pose.".into();
@@ -698,12 +711,8 @@ impl ImageWindow {
             frame: Arc::clone(&preview.frame),
             detected,
         };
-        let collection = if capture.frame.camera == Port::Nf {
-            &mut self.nf
-        } else {
-            &mut self.wf
-        };
-        if collection.iter().any(|c| {
+        let captured = &self.camera_set(capture.frame.camera).captures;
+        if captured.iter().any(|c| {
             c.frame.frame_id == capture.frame.frame_id
                 && c.frame.timestamp_us == capture.frame.timestamp_us
         }) {
@@ -724,31 +733,29 @@ impl ImageWindow {
                     self.notice = "Stereo frame dimensions differ".into();
                     return;
                 }
-                let (wf, nf) = if first.frame.camera == Port::Wf {
-                    (first.detected, capture.detected.clone())
-                } else {
-                    (capture.detected.clone(), first.detected)
-                };
-                self.pairs.push((wf, nf));
+                let second = capture.detected.clone();
+                self.pairs.push(match first.frame.camera {
+                    Port::Wf => StereoView {
+                        wide: first.detected,
+                        near: second,
+                    },
+                    Port::Nf => StereoView {
+                        wide: second,
+                        near: first.detected,
+                    },
+                });
             } else {
                 self.pending_pair = Some(capture.clone());
             }
         }
-        collection.push(capture);
-        self.mono_nf = None;
-        self.mono_wf = None;
-        self.stereo = None;
+        self.add_captures(vec![capture]);
     }
     fn begin_job(&mut self) {
         self.cancel = Arc::new(AtomicBool::new(false));
         self.notice.clear();
     }
-    fn solve_mono(&mut self, sensor: Sensor, target: Target) {
-        let captures = if sensor == Sensor::Paj7025WideField {
-            &self.wf
-        } else {
-            &self.nf
-        };
+    fn solve_mono(&mut self, camera: Port, sensor: Sensor, target: Target) {
+        let captures = &self.camera_set(camera).captures;
         if captures
             .iter()
             .any(|c| (c.frame.width, c.frame.height) != sensor.resolution())
@@ -766,13 +773,12 @@ impl ImageWindow {
         self.begin_job();
         let cancel = Arc::clone(&self.cancel);
         self.job = Some(self.runtime.spawn_blocking(move || {
-            Ok(WorkResult::Mono(solve_mono(
-                &views, &target, sensor, &cancel,
-            )?))
+            let fit = solve_mono(&views, &target, sensor, &cancel)?;
+            Ok(WorkResult::Mono(camera, fit))
         }));
     }
     fn solve_stereo(&mut self, target: Target) {
-        let (Some(wf), Some(nf)) = (self.mono_wf.clone(), self.mono_nf.clone()) else {
+        let (Some(wf), Some(nf)) = (self.wf.fit.clone(), self.nf.fit.clone()) else {
             return;
         };
         let pairs = self.pairs.clone();
@@ -793,8 +799,8 @@ impl ImageWindow {
         };
         let json = (|| -> Result<ApplyCalibration> {
             Ok(ApplyCalibration {
-                nf: mono(&self.mono_nf)?,
-                wf: mono(&self.mono_wf)?,
+                nf: mono(&self.nf.fit)?,
+                wf: mono(&self.wf.fit)?,
                 stereo: self.stereo.as_ref().map(|r| r.json(target)).transpose()?,
                 flash,
             })
@@ -868,7 +874,9 @@ impl ImageWindow {
         }));
     }
     fn export_captures(&mut self) {
-        let captures = self.nf.iter().chain(&self.wf).cloned().collect::<Vec<_>>();
+        let captures = [&self.nf, &self.wf]
+            .map(|set| set.captures.clone())
+            .concat();
         self.begin_job();
         let cancel = Arc::clone(&self.cancel);
         self.job = Some(self.runtime.spawn(async move {
@@ -1113,6 +1121,71 @@ mod tests {
         [camera.p[(0, 0)], camera.p[(0, 2)]]
     }
 
+    /// What the window shows after `camera` found a target with a single point at `[frame_id, 0]`.
+    fn preview(camera: Port, frame_id: u32) -> Preview {
+        Preview {
+            frame: Arc::new(ImageFrame {
+                frame_id,
+                timestamp_us: 0,
+                camera,
+                width: 98,
+                height: 98,
+                pixels: Vec::new(),
+                objects: Vec::new(),
+                objects_timestamp_us: 0,
+            }),
+            detected: Some(Observation {
+                image: vec![[f64::from(frame_id), 0.0]],
+            }),
+            detection_error: None,
+            target: Target::default(),
+            received: Instant::now(),
+            fps: None,
+            color: egui::ColorImage::default(),
+        }
+    }
+
+    #[test]
+    fn a_new_capture_makes_every_fit_stale() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for camera in [Port::Nf, Port::Wf] {
+            let mut window = ImageWindow::new(runtime.handle().clone(), egui::Context::default());
+            window.nf.fit = Some(fit(Sensor::Paj7025NearField, 97.0, 48.5));
+            window.wf.fit = Some(fit(Sensor::Paj7025WideField, 48.5, 48.5));
+            window.stereo = Some(StereoCalibration {
+                rotation: [0.0; 9],
+                translation: [0.0; 3],
+                rms: 0.1,
+                captures: 3,
+            });
+            window.current = Some(preview(camera, 1));
+            window.capture(false);
+            assert_eq!(window.camera_set(camera).captures.len(), 1);
+            assert!(window.nf.fit.is_none());
+            assert!(window.wf.fit.is_none());
+            assert!(window.stereo.is_none());
+        }
+    }
+
+    #[test]
+    fn a_stereo_pair_knows_its_cameras_in_any_order() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let seen = |frame_id| preview(Port::Nf, frame_id).detected.unwrap();
+        for (first, second, wide, near) in [(Port::Wf, Port::Nf, 1, 2), (Port::Nf, Port::Wf, 2, 1)]
+        {
+            let mut window = ImageWindow::new(runtime.handle().clone(), egui::Context::default());
+            for (frame_id, camera) in [(1, first), (2, second)] {
+                window.current = Some(preview(camera, frame_id));
+                window.capture(true);
+            }
+            let pair = StereoView {
+                wide: seen(wide),
+                near: seen(near),
+            };
+            assert_eq!(window.pairs, [pair]);
+        }
+    }
+
     #[test]
     fn a_calibration_is_in_the_units_that_its_sensor_reports() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1124,15 +1197,15 @@ mod tests {
         };
 
         // No tracker is connected: the window keeps its fits when the tracker reboots.
-        window.mono_nf = Some(fit(Sensor::Paj7025NearField, 97.0, 48.5));
-        window.mono_wf = Some(fit(Sensor::Paj7025WideField, 48.5, 48.5));
+        window.nf.fit = Some(fit(Sensor::Paj7025NearField, 97.0, 48.5));
+        window.wf.fit = Some(fit(Sensor::Paj7025WideField, 48.5, 48.5));
         let legacy = window.apply(false, &target, false).unwrap();
         close(focal_and_center(legacy.nf), [4094.0, 2047.0]);
         close(focal_and_center(legacy.wf), [2047.0, 2047.0]);
 
         // The simulator gives this sensor the same units as a real tracker.
         let [focal, _, center, ..] = defaults::PAG7665_CAMERA.camera_matrix.map(f64::from);
-        window.mono_nf = Some(fit(Sensor::Pag7665, focal / 64.0, center / 64.0));
+        window.nf.fit = Some(fit(Sensor::Pag7665, focal / 64.0, center / 64.0));
         for synthetic in [false, true] {
             let modern = window.apply(synthetic, &target, false).unwrap();
             close(focal_and_center(modern.nf), [focal, center]);
