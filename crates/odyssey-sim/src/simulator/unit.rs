@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use nalgebra::{Quaternion, UnitQuaternion, Vector3};
+use nalgebra::{UnitQuaternion, Vector3};
 use odyssey_protocol::control::{BondEntry, MAX_BONDS};
 use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::image::{
@@ -107,11 +107,6 @@ pub(crate) fn reset_registers(sensor_model: SensorModel) -> Registers {
     .collect()
 }
 
-fn rotation(pose: &ScenePose) -> UnitQuaternion<f64> {
-    let [x, y, z, w] = pose.orientation_xyzw;
-    UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z))
-}
-
 /// Device axes are the negated x, z, y of camera axes.
 fn device_axes(camera: Vector3<f64>) -> [f32; 3] {
     [-camera.x as f32, -camera.z as f32, -camera.y as f32]
@@ -120,12 +115,15 @@ fn device_axes(camera: Vector3<f64>) -> [f32; 3] {
 /// What the accelerometer reads while the unit is held still: the reaction to
 /// gravity, which points along world +Y.
 fn resting_accel(pose: &ScenePose) -> [f32; 3] {
-    device_axes(rotation(pose).inverse_transform_vector(&Vector3::new(0.0, -GRAVITY_M_S2, 0.0)))
+    device_axes(
+        pose.rotation()
+            .inverse_transform_vector(&Vector3::new(0.0, -GRAVITY_M_S2, 0.0)),
+    )
 }
 
 /// The turn from `from` to `to` as a rotation vector in camera axes.
 fn turn(from: &ScenePose, to: &ScenePose) -> Vector3<f64> {
-    (rotation(from).inverse() * rotation(to)).scaled_axis()
+    (from.rotation().inverse() * to.rotation()).scaled_axis()
 }
 
 /// Whether a hand can carry the unit from one timed pose to the next. If not,
@@ -138,7 +136,7 @@ fn travels(from: &(u64, ScenePose), to: &(u64, ScenePose)) -> bool {
 
 /// The pose `fraction` of the way from `from` to `to`.
 fn between(from: &ScenePose, to: &ScenePose, fraction: f64) -> ScenePose {
-    let turned = rotation(from) * UnitQuaternion::from_scaled_axis(turn(from, to) * fraction);
+    let turned = from.rotation() * UnitQuaternion::from_scaled_axis(turn(from, to) * fraction);
     ScenePose {
         position_m: std::array::from_fn(|i| {
             from.position_m[i] + (to.position_m[i] - from.position_m[i]) * fraction
@@ -488,12 +486,7 @@ impl Unit {
         at_ms: Option<u64>,
         now_ms: u64,
     ) -> Result<(), SimError> {
-        let [x, y, z, w] = pose.orientation_xyzw;
-        if !pose.position_m.iter().all(|value| value.is_finite())
-            || !((x * x + y * y + z * z + w * w).sqrt() - 1.0)
-                .abs()
-                .le(&1e-6)
-        {
+        if !pose.is_valid() {
             return Err(SimError::InvalidInput(
                 "a pose needs a finite position and a unit quaternion",
             ));
@@ -1014,7 +1007,7 @@ impl Unit {
             .any(|value| !value.is_finite() || value.abs() > 0.0)
         {
             let [x, y, z] = self.gyro.map(f64::from);
-            let turned = rotation(&self.pose)
+            let turned = self.pose.rotation()
                 * UnitQuaternion::from_scaled_axis(Vector3::new(-x, -z, -y) * dt_s);
             self.pose.orientation_xyzw = [turned.i, turned.j, turned.k, turned.w];
         }
