@@ -27,10 +27,11 @@ use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
 use embassy_nrf::nvmc::PAGE_SIZE;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
+use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, WithTimeout};
-use odyssey_protocol::accessory::BOND_CAPACITY;
+use odyssey_protocol::accessory::{ACCESSORY_CAPACITY, BOND_CAPACITY};
 pub(crate) use settings_region::get_settings_region;
 use static_cell::StaticCell;
 
@@ -44,13 +45,12 @@ static NODE_ACCESSORY_BONDS: StorageListNode<AccessoryBondsSettings> =
 static COMMIT_PENDING: AtomicBool = AtomicBool::new(false);
 static COMMIT_RESULT: Signal<ThreadModeRawMutex, Result<(), ()>> = Signal::new();
 static COMMIT_LOCK: AsyncMutex<ThreadModeRawMutex, ()> = AsyncMutex::new(());
-static ACCESSORY_STORES: embassy_sync::channel::Channel<
-    ThreadModeRawMutex,
-    (BondData, usize, u64),
-    3,
-> = embassy_sync::channel::Channel::new();
-static ACCESSORY_STORE_RESULTS: [Signal<ThreadModeRawMutex, (u64, Result<(), ()>)>; 3] =
-    [const { Signal::new() }; 3];
+/// Bonds to store, with the accessory's slot and a token for the result.
+static ACCESSORY_STORES: Channel<ThreadModeRawMutex, (BondData, usize, u64), ACCESSORY_CAPACITY> =
+    Channel::new();
+/// The result for each accessory slot.
+static ACCESSORY_STORE_RESULTS: [Signal<ThreadModeRawMutex, (u64, Result<(), ()>)>;
+    ACCESSORY_CAPACITY] = [const { Signal::new() }; ACCESSORY_CAPACITY];
 
 pub(crate) async fn persist_accessory_bond(
     bond: BondData,
