@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
-use crate::device_tasks::context::ScreenCalibrationList;
+use crate::device_tasks::context::Calibrations;
 use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::{ScreenGroupStore, usable_group, wire_group};
@@ -45,7 +45,7 @@ enum GivenExposure {
 pub(super) struct ScreenGroups {
     uuid: [u8; 6],
     shared: Arc<SharedGroups>,
-    screens: Arc<ScreenCalibrationList>,
+    screens: Arc<Calibrations>,
     /// `shared` as it applies to `screens`.
     groups: Vec<ScreenGroup>,
     /// The group the tracker is in. It can be gone or without a screen.
@@ -63,7 +63,7 @@ pub(super) struct ScreenGroups {
 fn placed(
     uuid: [u8; 6],
     shared: &SharedGroups,
-    screens: &ScreenCalibrationList,
+    screens: &Calibrations,
 ) -> (Vec<ScreenGroup>, Option<u32>) {
     let screens = calibrated_screens(screens);
     let settled = shared.settled(&screens);
@@ -78,7 +78,7 @@ impl ScreenGroups {
     pub(super) fn new(
         uuid: [u8; 6],
         shared: Arc<SharedGroups>,
-        screens: Arc<ScreenCalibrationList>,
+        screens: Arc<Calibrations>,
     ) -> Self {
         let (groups, group) = placed(uuid, &shared, &screens);
         Self {
@@ -339,11 +339,7 @@ impl ScreenGroups {
     }
 
     /// Takes over changed groups or calibrations.
-    pub(super) fn refresh(
-        &mut self,
-        shared: Arc<SharedGroups>,
-        screens: Arc<ScreenCalibrationList>,
-    ) {
+    pub(super) fn refresh(&mut self, shared: Arc<SharedGroups>, screens: Arc<Calibrations>) {
         let calibrated = !Arc::ptr_eq(&self.screens, &screens);
         if !calibrated && Arc::ptr_eq(&self.shared, &shared) {
             return;

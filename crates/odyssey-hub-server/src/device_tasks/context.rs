@@ -17,13 +17,13 @@ use tokio::sync::{Mutex, broadcast, mpsc};
 use super::messages::Message;
 use super::tracking::{ReplacedZero, ZeroBasis};
 use crate::screen_group_store::ScreenGroupStore;
-pub(super) use crate::screen_watch::Calibrations as ScreenCalibrationList;
+pub(super) use crate::screen_watch::Calibrations;
 
 /// BLE address (or, for wired units, the device UUID that stands in for it).
 pub(super) type DeviceAddress = [u8; 6];
 
 /// Screen calibrations, swapped atomically by the server when the user recalibrates.
-pub(super) type ScreenCalibrations = Arc<ArcSwap<ScreenCalibrationList>>;
+pub(super) type ScreenCalibrations = Arc<ArcSwap<Calibrations>>;
 
 /// Saved zero offsets keyed by device UUID.
 pub(super) type DeviceOffsets = Arc<Mutex<HashMap<DeviceAddress, Isometry3<f32>>>>;

@@ -24,7 +24,7 @@ use odyssey_usb::device::VmDevice;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::{CALL_TIMEOUT, DeviceConnections, DeviceHandler, DeviceHandlerInit};
-use crate::device_tasks::context::{DeviceTaskContext, SavedSettings, ScreenCalibrationList};
+use crate::device_tasks::context::{Calibrations, DeviceTaskContext, SavedSettings};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
 use crate::device_tasks::tracking::ZeroBasis;
@@ -401,7 +401,7 @@ fn start_handler_with_screens(
     owner: Option<Arc<()>>,
     control_device: Option<VmDevice>,
     events_device: Option<VmDevice>,
-    screens: ScreenCalibrationList,
+    screens: Calibrations,
     screen_groups: ScreenGroupStore,
 ) -> Harness {
     let (message_channel, messages) = mpsc::channel(16);

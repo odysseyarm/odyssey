@@ -67,7 +67,7 @@ fn capture_with_markers(
         &report,
         &[],
         MarkersReport::UNITS_PER_PX,
-        &ScreenCalibrationList::new(),
+        &Calibrations::new(),
     );
     assert!(frames.has_changed().expect("tracker is connected"));
     Sample {
@@ -299,7 +299,7 @@ fn final_manual_fit_is_unusable_above_100_mm_of_aim_error() {
 
 #[test]
 fn manual_zero_from_client_pose_rotates_the_sight_origin_with_the_tracker() {
-    let mut screens = ScreenCalibrationList::new();
+    let mut screens = Calibrations::new();
     screens.push((0, display()));
     let mut filter = FoveatedAimpointState::new();
     let target = Point2::new(0.7, 0.4);
@@ -358,7 +358,7 @@ fn the_marker_view_reports_every_spot_as_a_fraction_of_the_image() {
         &report,
         &[],
         MarkersReport::UNITS_PER_PX,
-        &ScreenCalibrationList::new(),
+        &Calibrations::new(),
     );
     let view = frames.borrow().clone();
     assert!(view.rays.is_none());

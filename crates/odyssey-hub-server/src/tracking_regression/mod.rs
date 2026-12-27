@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{broadcast, mpsc};
 
-use super::context::{DeviceTaskContext, SavedSettings, ScreenCalibrationList};
+use super::context::{Calibrations, DeviceTaskContext, SavedSettings};
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
 use crate::screen_watch::SLOTS;
@@ -569,7 +569,7 @@ impl Trace {
 /// capture evaluation failure.
 pub async fn replay(trace: &Trace) -> Result<Report, Error> {
     trace.validate()?;
-    let screens: ScreenCalibrationList = trace
+    let screens: Calibrations = trace
         .screens
         .iter()
         .map(|s| (s.id, s.calibration.clone()))
