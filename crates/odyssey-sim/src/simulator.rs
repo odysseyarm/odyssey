@@ -1,6 +1,7 @@
 //! Opt-in host model of the Odyssey device protocols, not a firmware emulator.
 
 mod accessory;
+mod configs;
 mod dongle;
 mod image_stream;
 mod model;

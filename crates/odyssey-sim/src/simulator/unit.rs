@@ -17,16 +17,17 @@ use odyssey_protocol::pag7665::{
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
-    BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, ConfigValue, DeviceKind,
-    Error, GyroConfig, Hello, HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop,
-    PropId, Request, Response, Stream, StreamAction, TransportMode, UnitMsg,
+    BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, DeviceKind, Error, Hello,
+    HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop, PropId, Request, Response,
+    Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
-    ReadRegisterResponse, SpotFeature, SpotsReport, USB_INTERFACE_PROTOCOL, defaults,
+    ReadRegisterResponse, SpotFeature, SpotsReport, USB_INTERFACE_PROTOCOL,
 };
 use tokio::sync::mpsc;
 
+use super::configs::Configs;
 use super::image_stream::ImageSession;
 use super::model::{Errors, send};
 use super::plant::{EXPOSURE, GAIN, Sensor};
@@ -202,13 +203,13 @@ pub(crate) struct Unit {
     battery_percent: u8,
     charging: bool,
     shots: u64,
-    configs: [ConfigValue; 7],
-    persisted: [ConfigValue; 7],
+    configs: Configs,
+    persisted: Configs,
     persisted_auto_exposure: bool,
     registers: Registers,
     persisted_registers: Registers,
-    /// Enabled report streams, by `stream_index`.
-    streams: [bool; 5],
+    /// Enabled report streams.
+    streams: Vec<Stream>,
     /// Reports to send, in order.
     reports: Vec<UnitMsg>,
     last_shot: Option<u64>,
@@ -232,32 +233,12 @@ fn running_batcher() -> ImuBatcher {
     batcher
 }
 
-fn stream_index(stream: Stream) -> Option<usize> {
-    match stream {
-        Stream::Markers => Some(0),
-        Stream::Imu => Some(1),
-        Stream::Impact => Some(2),
-        Stream::Spots => Some(3),
-        Stream::Battery => Some(4),
-        Stream::Unknown(_) => None,
-    }
-}
-
 impl Unit {
     pub(crate) fn new(uuid: Uuid, sensor_model: SensorModel, world: &World) -> Self {
-        let camera = CameraConfig {
+        let configs = Configs::new(CameraConfig {
             matrix: sensor_model.camera_matrix(),
             distortion: [0.0; 5],
-        };
-        let configs = [
-            ConfigValue::ImpactThreshold(defaults::IMPACT_THRESHOLD),
-            ConfigValue::SuppressMs(defaults::SUPPRESS_MS),
-            ConfigValue::Accel(odyssey_protocol::AccelConfig::default().into()),
-            ConfigValue::Gyro(GyroConfig::default()),
-            ConfigValue::CameraNf(camera),
-            ConfigValue::CameraWf(camera),
-            ConfigValue::StereoIso(nalgebra::Isometry3::<f32>::identity().into()),
-        ];
+        });
         let mut unit = Self {
             uuid,
             name: "Odyssey Simulator".to_owned(),
@@ -291,7 +272,7 @@ impl Unit {
             configs,
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
-            streams: [false; 5],
+            streams: Vec::new(),
             reports: Vec::new(),
             last_shot: None,
             last_imu: 0,
@@ -555,13 +536,9 @@ impl Unit {
     }
 
     pub(crate) fn shot(&mut self, io: &mut Io<'_>) {
-        let ConfigValue::SuppressMs(suppress) = self.configs[1] else {
-            unreachable!()
-        };
-        if self
-            .last_shot
-            .is_none_or(|time| io.now_ms.saturating_sub(time) >= u64::from(suppress))
-        {
+        if self.last_shot.is_none_or(|time| {
+            io.now_ms.saturating_sub(time) >= u64::from(self.configs.suppress_ms)
+        }) {
             self.last_shot = Some(io.now_ms);
             self.shots = self.shots.wrapping_add(1);
             let report = ImpactReport {
@@ -600,19 +577,6 @@ impl Unit {
                     .insert((0, address), self.registers[&(CONFIGURED_BANK, address)]);
             }
         }
-    }
-
-    fn write_config(&mut self, config: ConfigValue) {
-        let index = match config {
-            ConfigValue::ImpactThreshold(_) => 0,
-            ConfigValue::SuppressMs(_) => 1,
-            ConfigValue::Accel(_) => 2,
-            ConfigValue::Gyro(_) => 3,
-            ConfigValue::CameraNf(_) => 4,
-            ConfigValue::CameraWf(_) => 5,
-            ConfigValue::StereoIso(_) => 6,
-        };
-        self.configs[index] = config;
     }
 
     fn product_id(&self) -> ProductId {
@@ -782,14 +746,9 @@ impl Unit {
                     TransportMode::Ble
                 })
             }
-            Request::ReadConfig(id) => Response::Config(
-                self.configs
-                    .get(usize::from(id.code()))
-                    .copied()
-                    .ok_or(Error::Unsupported)?,
-            ),
+            Request::ReadConfig(id) => Response::Config(self.configs.read(id)?),
             Request::WriteConfig(value) => {
-                self.write_config(value);
+                self.configs.write(value);
                 Response::Ok
             }
             Request::GetAutoExposure => {
@@ -860,15 +819,18 @@ impl Unit {
             }
             Request::StreamUpdate(update) => {
                 match update.action {
-                    StreamAction::DisableAll => self.streams.fill(false),
+                    StreamAction::DisableAll => self.streams.clear(),
                     StreamAction::Enable | StreamAction::Disable => {
-                        let enable = update.action == StreamAction::Enable;
-                        match stream_index(update.stream) {
-                            _ if update.stream == Stream::Spots && self.sensor.is_none() => {
+                        match update.stream {
+                            Stream::Unknown(_) => return Err(Error::Unsupported),
+                            Stream::Spots if self.sensor.is_none() => {
                                 return Err(Error::Unsupported);
                             }
-                            Some(index) => self.streams[index] = enable,
-                            None => return Err(Error::Unsupported),
+                            _ => {}
+                        }
+                        self.streams.retain(|stream| *stream != update.stream);
+                        if update.action == StreamAction::Enable {
+                            self.streams.push(update.stream);
                         }
                     }
                     StreamAction::Unknown(_) => return Err(Error::Unsupported),
@@ -1067,7 +1029,7 @@ impl Unit {
             sensor.restart(self.persisted_auto_exposure);
         }
         self.registers = self.persisted_registers.clone();
-        self.streams.fill(false);
+        self.streams.clear();
         self.reports.clear();
         self.image_mode_generation = None;
         self.pairing_deadline = None;
@@ -1115,7 +1077,7 @@ impl Unit {
 
     /// Queues a stream report, if the host enabled `stream`.
     fn report(&mut self, message: UnitMsg, stream: Stream) {
-        if stream_index(stream).is_some_and(|index| self.streams[index]) {
+        if self.streams.contains(&stream) {
             self.reports.push(message);
         }
     }
@@ -1175,15 +1137,13 @@ impl Unit {
         if self.images.is_some() || self.image_mode_generation.is_some() {
             return;
         }
-        let ConfigValue::CameraNf(camera) = self.configs[4] else {
-            unreachable!()
-        };
+        let camera = self.configs.camera_nf;
         let report = match &mut self.sensor {
             Some(sensor) => {
                 let markers =
                     io.world
                         .targets(&self.pose, &camera, self.sensor_model.report_grid());
-                let diagnostic = self.streams[3].then(|| SpotsReport {
+                let diagnostic = self.streams.contains(&Stream::Spots).then(|| SpotsReport {
                     exposure: Exposure::from_register(self.registers[&EXPOSURE]).steps(),
                     gain: self.registers[&GAIN],
                     spots: List::default(),
@@ -1219,7 +1179,7 @@ impl Unit {
             ),
         };
         // As in the firmware, a frame goes out with the motion up to it.
-        if self.streams[0]
+        if self.streams.contains(&Stream::Markers)
             && let Some(batch) = self.imu.take()
         {
             self.report(UnitMsg::ImuBatch(batch), Stream::Imu);
@@ -1559,7 +1519,7 @@ mod tests {
             .expect("unnegotiated stream is refused");
         let messages = read_all::<UnitMsg>(&transfer);
         assert!(matches!(answered(&messages), Err(Error::Unsupported)));
-        assert!(!model.units[&UNIT_UUID].streams[1]);
+        assert!(!model.units[&UNIT_UUID].streams.contains(&Stream::Imu));
 
         let messages = ask(
             &mut model,
