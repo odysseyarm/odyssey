@@ -607,6 +607,21 @@ async fn forgotten_streams_send_no_disable() {
     assert!(peer.try_request().is_none());
 }
 
+#[tokio::test(start_paused = true)]
+async fn requests_time_out_when_the_unit_stops_reading() {
+    let (device, _peer) = link();
+    // One more than the queue to the unit holds.
+    for _ in 0..=64 {
+        let answer = tokio::time::timeout(2 * REQUEST_TIMEOUT, device.request(Request::ListBonds))
+            .await
+            .expect("the request ends on its own");
+        assert!(matches!(answer, Err(Error::Timeout(REQUEST_TIMEOUT))));
+    }
+    let sending = device.core.send_detached(Request::ListBonds);
+    let sent = tokio::time::timeout(2 * REQUEST_TIMEOUT, sending).await;
+    assert!(matches!(sent, Ok(Err(Error::Timeout(REQUEST_TIMEOUT)))));
+}
+
 /// Starts pairing, which the unit must hear about and acknowledges.
 async fn start_pairing(device: &VmDevice, peer: &mut Peer) {
     let starting = tokio::spawn({

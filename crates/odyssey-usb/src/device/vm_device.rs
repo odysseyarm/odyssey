@@ -78,22 +78,20 @@ impl Core {
         }
     }
 
-    /// Sends `body` and waits `timeout` for the response carrying its id.
+    /// Sends `body` and waits for its response, `timeout` for both together.
     pub(super) async fn request_within(
         &self,
         body: Request,
         timeout: Duration,
     ) -> Result<Response> {
         self.check_request(&body)?;
-        let (slot, answer) = self.requests.reserve(body.key())?;
-        self.sender()
-            .send(&HostMsg::Request { id: slot.id, body })
-            .await?;
-        tokio::time::timeout(timeout, answer)
+        self.requests
+            .exchange(body.key(), timeout, async |id| {
+                self.sender().send(&HostMsg::Request { id, body }).await
+            })
             .await
-            .map_err(|_elapsed| Error::Timeout(timeout))?
-            .map_err(|_closed| Error::Closed)?
     }
+
     pub(super) async fn request(&self, body: Request) -> Result<Response> {
         self.request_within(body, REQUEST_TIMEOUT).await
     }
@@ -113,7 +111,12 @@ impl Core {
     pub(super) async fn send_detached(&self, body: Request) -> Result<()> {
         self.check_request(&body)?;
         let id = self.requests.detached_id();
-        self.sender().send(&HostMsg::Request { id, body }).await
+        tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            self.sender().send(&HostMsg::Request { id, body }),
+        )
+        .await
+        .map_err(|_elapsed| Error::Timeout(REQUEST_TIMEOUT))?
     }
 
     fn check_request(&self, request: &Request) -> Result<()> {

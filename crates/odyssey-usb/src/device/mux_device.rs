@@ -321,7 +321,7 @@ impl MuxDevice {
         }
     }
 
-    /// Sends `body` and waits for its response.
+    /// Sends `body` and waits for its response, `timeout` for both together.
     async fn request_within(
         &self,
         body: DongleRequest,
@@ -331,16 +331,15 @@ impl MuxDevice {
             return Err(Error::UpdateRequired);
         }
         let _poll = self.core.interest.as_ref().map(Interest::hold);
-        let (slot, answer) = self.core.requests.reserve(body.key())?;
         let sender = self.core.request_tx.with_limit(self.peer_limit());
-        sender
-            .send(&HostToDongle::Request { id: slot.id, body })
-            .await?;
-        tokio::time::timeout(timeout, answer)
+        self.core
+            .requests
+            .exchange(body.key(), timeout, async |id| {
+                sender.send(&HostToDongle::Request { id, body }).await
+            })
             .await
-            .map_err(|_elapsed| Error::Timeout(timeout))?
-            .map_err(|_closed| Error::Closed)?
     }
+
     async fn request_ok(&self, body: DongleRequest, timeout: Duration) -> Result<()> {
         match self.request_within(body, timeout).await? {
             DongleResponse::Ok => Ok(()),
@@ -999,6 +998,18 @@ mod tests {
             device.receive_snapshot().await.unwrap().as_slice(),
             &[[2; 6]]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_time_out_when_the_dongle_stops_reading() {
+        let (device, _dongle) = dongle().await;
+        // One more than the queue to the dongle holds.
+        for _ in 0..=64 {
+            let answer = tokio::time::timeout(2 * REPLY_TIMEOUT, device.list_bonds())
+                .await
+                .expect("the request ends on its own");
+            assert!(matches!(answer, Err(Error::Timeout(REPLY_TIMEOUT))));
+        }
     }
 
     /// Starts pairing, which the dongle must hear about and acknowledges.
