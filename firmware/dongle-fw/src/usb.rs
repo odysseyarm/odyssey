@@ -17,6 +17,7 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::{Driver as NrfUsbDriver, Endpoint, In, Out};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
+use embassy_sync::signal::Signal;
 use embassy_sync::watch::{DynReceiver, Watch};
 use embassy_time::Duration;
 use embassy_usb::msos::windows_version;
@@ -36,8 +37,23 @@ pub(crate) const PID: u16 = 0x5212;
 
 static GENERATION: AtomicU32 = AtomicU32::new(0);
 
+/// Counts the hosts the dongle has lost. Work for one host is dropped once the number changes.
 pub(crate) fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
+}
+
+/// Ends the wait of the task that sends [`crate::HOST_RESPONSES`].
+pub(crate) static TX_RESET: Signal<ThreadModeRawMutex, ()> = Signal::new();
+
+/// Drops everything that belongs to the host that is gone.
+fn connection_lost() {
+    // Goes first, because work that is still under way checks it.
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    USB_CONFIG_WATCH.sender().send(false);
+    TX_RESET.signal(());
+    crate::HOST_RESPONSES.clear();
+    crate::DEVICE_LIST_CHANGED.reset();
+    crate::ble::accessories::usb_lost();
 }
 
 const DEVICE_INTERFACE_GUIDS: &[&str] = &["{B0714FF4-0D68-4222-A73A-7CE3B8B9A601}"];
@@ -210,20 +226,15 @@ impl embassy_usb::Handler for MyHandler {
 
     fn enabled(&mut self, enabled: bool) {
         if !enabled {
-            GENERATION.fetch_add(1, Ordering::Relaxed);
-            USB_CONFIG_WATCH.sender().send(false);
-            crate::ble::accessories::usb_lost();
+            connection_lost();
         }
     }
 
     fn reset(&mut self) {
         defmt::warn!("USB bus reset");
-        GENERATION.fetch_add(1, Ordering::Relaxed);
-        // Report deconfigured on bus reset so the tasks re-arm and re-enumeration
-        // starts clean when the dongle is plugged in before the PC boots or after a
-        // failed enumeration.
-        USB_CONFIG_WATCH.sender().send(false);
-        crate::ble::accessories::usb_lost();
+        // The tasks re-arm and re-enumeration starts clean when the dongle is plugged in before
+        // the PC boots or after a failed enumeration.
+        connection_lost();
     }
 
     fn addressed(&mut self, addr: u8) {
@@ -232,10 +243,10 @@ impl embassy_usb::Handler for MyHandler {
 
     fn configured(&mut self, configured: bool) {
         defmt::info!("USB configured: {}", configured);
-        USB_CONFIG_WATCH.sender().send(configured);
-        if !configured {
-            GENERATION.fetch_add(1, Ordering::Relaxed);
-            crate::ble::accessories::usb_lost();
+        if configured {
+            USB_CONFIG_WATCH.sender().send(true);
+        } else {
+            connection_lost();
         }
     }
 

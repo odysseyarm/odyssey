@@ -3,7 +3,7 @@
 //! Marker OTA control frames use write/read. Data writes and their notifications travel
 //! separately so the host can keep several writes in flight.
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::Mutex;
@@ -26,14 +26,13 @@ use trouble_host::prelude::{
 
 use super::central::ACCESSORY_INTERVAL;
 use crate::host::Link;
+use crate::usb;
 
 static SCANNING: AtomicBool = AtomicBool::new(false);
-pub(crate) static EPOCH: AtomicU32 = AtomicU32::new(0);
-pub(crate) static TX_RESET: Signal<ThreadModeRawMutex, ()> = Signal::new();
 struct Queued<T> {
     request: T,
     received: Instant,
-    epoch: u32,
+    generation: u32,
 }
 static REQUESTS: Channel<ThreadModeRawMutex, Queued<Request>, { wire::MAX_PENDING_REQUESTS }> =
     Channel::new();
@@ -79,7 +78,7 @@ struct OtaReply {
 }
 
 impl OtaReply {
-    async fn send(self, result: Result<MarkerOtaReply, WireError>, epoch: u32) {
+    async fn send(self, result: Result<MarkerOtaReply, WireError>, generation: u32) {
         let result = result.map(DongleResponse::MarkerOta);
         match self.link {
             Link::Bulk => {
@@ -89,7 +88,7 @@ impl OtaReply {
                         key: self.key,
                         result,
                     },
-                    epoch,
+                    generation,
                 )
                 .await;
             }
@@ -105,10 +104,10 @@ enum Pending {
 }
 
 impl Pending {
-    async fn disconnected(self, epoch: u32) {
+    async fn disconnected(self, generation: u32) {
         match self {
-            Self::Control(id) => complete(id, Err(Error::Disconnected), epoch).await,
-            Self::Ota(reply) => reply.send(Err(WireError::Failed), epoch).await,
+            Self::Control(id) => complete(id, Err(Error::Disconnected), generation).await,
+            Self::Ota(reply) => reply.send(Err(WireError::Failed), generation).await,
         }
     }
 }
@@ -261,16 +260,16 @@ fn event(value: Event) {
     }
 }
 
-async fn complete(id: u32, result: Result<Reply, Error>, epoch: u32) {
+async fn complete(id: u32, result: Result<Reply, Error>, generation: u32) {
     send(
         DongleToHost::AccessoryCompletion(Completion { id, result }),
-        epoch,
+        generation,
     )
     .await;
 }
 
-async fn send(mut message: DongleToHost, epoch: u32) {
-    while EPOCH.load(Ordering::Acquire) == epoch {
+async fn send(mut message: DongleToHost, generation: u32) {
+    while usb::generation() == generation {
         match crate::HOST_RESPONSES.try_send(message) {
             Ok(()) => return,
             Err(embassy_sync::channel::TrySendError::Full(returned)) => message = returned,
@@ -289,7 +288,7 @@ pub(crate) fn submit(request: Request) -> Result<(), QueueFull> {
         .try_send(Queued {
             request,
             received: Instant::now(),
-            epoch: EPOCH.load(Ordering::Acquire),
+            generation: usb::generation(),
         })
         .map_err(|_| QueueFull)
 }
@@ -305,7 +304,7 @@ pub(crate) fn submit_marker_ota(
         Queued {
             request: MarkerCommand::Ota(OtaReply { link, id, key }, request),
             received: Instant::now(),
-            epoch: EPOCH.load(Ordering::Acquire),
+            generation: usb::generation(),
         },
     )
     .map_err(|error| match error {
@@ -340,12 +339,9 @@ fn queue_marker_command(address: [u8; 6], queued: Queued<MarkerCommand>) -> Resu
     }
 }
 
+/// Stops every session and drops the requests of the host that is gone.
 pub(crate) fn usb_lost() {
-    EPOCH.fetch_add(1, Ordering::AcqRel);
-    TX_RESET.signal(());
     SCANNING.store(false, Ordering::Release);
-    crate::HOST_RESPONSES.clear();
-    crate::DEVICE_LIST_CHANGED.reset();
     REQUESTS.clear();
     SESSIONS.lock(|sessions| {
         for session in sessions.borrow_mut().iter_mut().flatten() {
@@ -368,12 +364,16 @@ pub async fn dispatcher(
 ) {
     loop {
         let queued = REQUESTS.receive().await;
-        let Queued { request, epoch, .. } = queued;
-        if EPOCH.load(Ordering::Acquire) != epoch {
+        let Queued {
+            request,
+            generation,
+            ..
+        } = queued;
+        if usb::generation() != generation {
             continue;
         }
         if queued.received.elapsed() > Duration::from_millis(wire::REQUEST_TIMEOUT_MILLIS) {
-            complete(request.id, Err(Error::Timeout), epoch).await;
+            complete(request.id, Err(Error::Timeout), generation).await;
             continue;
         }
         let result = match request.command {
@@ -418,15 +418,15 @@ pub async fn dispatcher(
                         .copied()
                 });
                 let Some(peer) = peer else {
-                    complete(request.id, Err(Error::UnknownPeer), epoch).await;
+                    complete(request.id, Err(Error::UnknownPeer), generation).await;
                     continue;
                 };
                 if peer.profile != profile {
-                    complete(request.id, Err(Error::InvalidProfile), epoch).await;
+                    complete(request.id, Err(Error::InvalidProfile), generation).await;
                     continue;
                 }
                 if settings.get_bond(peer.address.addr).await.is_some() {
-                    complete(request.id, Err(Error::InvalidProfile), epoch).await;
+                    complete(request.id, Err(Error::InvalidProfile), generation).await;
                     continue;
                 }
                 let slot = SESSIONS.lock(|s| {
@@ -445,7 +445,7 @@ pub async fn dispatcher(
                             peer,
                             enroll,
                             request.id,
-                            epoch,
+                            generation,
                             queued.received,
                         ) {
                             Ok(token) => {
@@ -474,7 +474,7 @@ pub async fn dispatcher(
                     if state.disconnect.is_some() {
                         return Err(Error::Busy);
                     }
-                    state.disconnect = Some((request.id, epoch));
+                    state.disconnect = Some((request.id, generation));
                     STOP[i].signal(());
                     Ok(())
                 });
@@ -489,7 +489,7 @@ pub async fn dispatcher(
                     Queued {
                         request: MarkerCommand::Control(request),
                         received: queued.received,
-                        epoch,
+                        generation,
                     },
                 ) {
                     Ok(()) => continue,
@@ -497,7 +497,7 @@ pub async fn dispatcher(
                 }
             }
         };
-        complete(request.id, result, epoch).await;
+        complete(request.id, result, generation).await;
     }
 }
 
@@ -548,7 +548,7 @@ async fn accessory_session(
     peer: Peer,
     enroll: bool,
     connect_id: u32,
-    epoch: u32,
+    generation: u32,
     received: Instant,
 ) {
     let conn = RefCell::new(None::<Connection<'static, crate::Pool>>);
@@ -584,7 +584,7 @@ async fn accessory_session(
                 peer,
                 enroll,
                 slot,
-                (u64::from(epoch) << 32) | u64::from(connect_id),
+                (u64::from(generation) << 32) | u64::from(connect_id),
             )
             .await?;
         } else {
@@ -660,14 +660,14 @@ async fn accessory_session(
                     s.connected = true;
                 }
             });
-            complete(connect_id, Ok(Reply::Done()), epoch).await;
+            complete(connect_id, Ok(Reply::Done()), generation).await;
             connected.set(true);
             send(
                 DongleToHost::AccessoryEvent(Event::Connected {
                     address: host_address(peer.address.addr),
                     profile: peer.profile,
                 }),
-                epoch,
+                generation,
             )
             .await;
             if let Some(listener) = listener.as_mut() {
@@ -694,7 +694,7 @@ async fn accessory_session(
             let mut outstanding = 0;
             loop {
                 let queued = COMMANDS[slot].receive().await;
-                if queued.epoch != epoch {
+                if queued.generation != generation {
                     continue;
                 }
                 pending.set(Some(queued.request.pending()));
@@ -708,12 +708,14 @@ async fn accessory_session(
                         let Some(characteristic) =
                             ota_characteristic.as_ref().and_then(Option::as_ref)
                         else {
-                            reply.send(Err(WireError::Unsupported), epoch).await;
+                            reply.send(Err(WireError::Unsupported), generation).await;
                             pending.set(None);
                             continue;
                         };
                         if request.frame.len() > usize::from(ota_frame) {
-                            reply.send(Err(WireError::InvalidArgument), epoch).await;
+                            reply
+                                .send(Err(WireError::InvalidArgument), generation)
+                                .await;
                             pending.set(None);
                             continue;
                         }
@@ -725,7 +727,9 @@ async fn accessory_session(
                             if (data && outstanding == marker_control::OTA_WINDOW)
                                 || (!data && outstanding == 0)
                             {
-                                reply.send(Err(WireError::InvalidArgument), epoch).await;
+                                reply
+                                    .send(Err(WireError::InvalidArgument), generation)
+                                    .await;
                                 pending.set(None);
                                 continue;
                             }
@@ -765,7 +769,7 @@ async fn accessory_session(
                                         max_frame: ota_frame,
                                         firmware_version: marker_version.clone(),
                                     }),
-                                    epoch,
+                                    generation,
                                 )
                                 .await;
                             pending.set(None);
@@ -784,7 +788,7 @@ async fn accessory_session(
                             Err(_) => Err(Error::Timeout),
                             // An ATT refusal rejects the frame, not the link.
                             Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => {
-                                reply.send(Err(WireError::Failed), epoch).await;
+                                reply.send(Err(WireError::Failed), generation).await;
                                 pending.set(None);
                                 continue;
                             }
@@ -809,7 +813,7 @@ async fn accessory_session(
                             firmware_version: marker_version.clone(),
                         });
                         reply
-                            .send(answer.map_err(|_| WireError::Failed), epoch)
+                            .send(answer.map_err(|_| WireError::Failed), generation)
                             .await;
                         pending.set(None);
                         result?;
@@ -862,11 +866,11 @@ async fn accessory_session(
                     }
                 };
                 if matches!(result, Err(Error::Unsupported)) {
-                    complete(request.id, result, epoch).await;
+                    complete(request.id, result, generation).await;
                     pending.set(None);
                     continue;
                 }
-                complete(request.id, result, epoch).await;
+                complete(request.id, result, generation).await;
                 pending.set(None);
                 if let Err(e) = result {
                     return Err(e);
@@ -930,22 +934,26 @@ async fn accessory_session(
         }
     });
     if !connected.get() {
-        complete(connect_id, result, epoch).await;
+        complete(connect_id, result, generation).await;
     }
     if let Some(request) = pending.get() {
-        request.disconnected(epoch).await;
+        request.disconnected(generation).await;
     }
     while let Ok(queued) = COMMANDS[slot].try_receive() {
-        queued.request.pending().disconnected(queued.epoch).await;
+        queued
+            .request
+            .pending()
+            .disconnected(queued.generation)
+            .await;
     }
-    if EPOCH.load(Ordering::Acquire) == epoch {
+    if usb::generation() == generation {
         if let Err(error) = result {
             send(
                 DongleToHost::AccessoryEvent(Event::Error {
                     address: host_address(peer.address.addr),
                     error,
                 }),
-                epoch,
+                generation,
             )
             .await;
         }
@@ -953,7 +961,7 @@ async fn accessory_session(
             DongleToHost::AccessoryEvent(Event::Disconnected {
                 address: host_address(peer.address.addr),
             }),
-            epoch,
+            generation,
         )
         .await;
     }

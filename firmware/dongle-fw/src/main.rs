@@ -715,12 +715,12 @@ async fn host_responses_tx_task(
         info!("USB TX host task: configured");
 
         loop {
-            let generation = ble::accessories::EPOCH.load(Ordering::Acquire);
+            let generation = usb::generation();
             // Bounded wait so a deconfigure is noticed while idle.
             let response = match embassy_time::with_timeout(
                 embassy_time::Duration::from_millis(250),
                 embassy_futures::select::select3(
-                    ble::accessories::TX_RESET.wait(),
+                    usb::TX_RESET.wait(),
                     HOST_RESPONSES.receive(),
                     DEVICE_LIST_CHANGED.wait(),
                 ),
@@ -757,7 +757,7 @@ async fn host_responses_tx_task(
             // Hold the lock across the write. The other task then waits for the
             // endpoint instead of finding None and dropping its message.
             let mut ep_guard = match embassy_futures::select::select(
-                ble::accessories::TX_RESET.wait(),
+                usb::TX_RESET.wait(),
                 ep_mutex.lock(),
             )
             .await
@@ -765,7 +765,7 @@ async fn host_responses_tx_task(
                 embassy_futures::select::Either::First(()) => break,
                 embassy_futures::select::Either::Second(guard) => guard,
             };
-            if ble::accessories::EPOCH.load(Ordering::Acquire) != generation {
+            if usb::generation() != generation {
                 continue;
             }
             if let Some(endpoint) = &mut *ep_guard {
