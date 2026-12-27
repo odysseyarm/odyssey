@@ -6,7 +6,7 @@ use gpui::{App, AppContext as _, Context, Task, Window};
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::display::{DisplayLookup, LookupNote, LookupSource};
 use odyssey_autocalib::session::{Correction, SessionOptions, corrections};
-use odyssey_hub_common::config::{self, UiState};
+use odyssey_hub_common::config;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::{AttemptFile, CameraList, Stage, Wizard};
@@ -98,13 +98,14 @@ impl Wizard {
             saved: [false; SCREEN_COUNT],
             high_power: [false; SCREEN_COUNT],
             corrections: vec![Vec::new(); SCREEN_COUNT],
-            ui_state: UiState::default(),
+            ui_state: None,
             ui_state_writer: cx.global::<UiStateWriter>().clone(),
             cameras: CameraList::Searching,
             camera_choice: args.camera.clone(),
             size_text: args.diagonal_in.map_or_default(|d| d.to_string()),
             size_field: SizeField::Diagonal,
             kind_choice: args.kind,
+            camera_size_choice: None,
             power_choice: None,
             screen_groups,
             finding: None,
@@ -184,7 +185,7 @@ impl Wizard {
             };
             let high_power = high_power.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                this.ui_state = state;
+                this.ui_state = Some(state);
                 this.high_power = high_power;
                 this.saved = saved;
                 this.setup_ready = true;

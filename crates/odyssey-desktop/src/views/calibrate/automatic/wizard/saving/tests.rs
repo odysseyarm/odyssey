@@ -62,6 +62,7 @@ async fn save_scenarios() {
     assert!(written.screens[0], "the saved screen is reported as taken");
     assert!(written.path.contains(&dir.display().to_string()));
     let state = config::ui_state_async().await.into_value();
+    assert_eq!(written.ui_state.as_ref(), Some(&state));
     assert_eq!(state.calibration_screens, [monitor().link(0)]);
     assert_eq!(state.display_kind(&monitor().key), Some(DisplayKind::Flat));
 
@@ -87,7 +88,7 @@ async fn save_scenarios() {
         "only a saved calibration adds to the history"
     );
     assert_eq!(kept[0].previous, original);
-    undo_save(written.replaced.expect("the original was kept"), writer)
+    let (state, _) = undo_save(written.replaced.expect("the original was kept"), writer)
         .await
         .expect("the original comes back");
     assert_eq!(
@@ -95,7 +96,8 @@ async fn save_scenarios() {
         original
     );
     assert_eq!(corrections(&dir, 0).expect("the history is readable"), []);
-    let state = config::ui_state_async().await.into_value();
+    assert_eq!(state, Some(config::ui_state_async().await.into_value()));
+    let state = state.expect("the display is forgotten");
     assert_eq!(state.calibration_screens, []);
     assert_eq!(state.display_kind(&monitor().key), None);
 }

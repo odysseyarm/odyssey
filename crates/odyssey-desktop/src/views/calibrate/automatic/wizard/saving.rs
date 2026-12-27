@@ -26,6 +26,8 @@ use crate::workspace::{Workspace, WorkspaceHandle};
 #[derive(Debug)]
 struct Written {
     path: String,
+    /// The settings with the screen and kind remembered. `None` when they didn't change.
+    ui_state: Option<UiState>,
     screens: [bool; SCREEN_COUNT],
     replaced: Option<Replaced>,
 }
@@ -96,6 +98,7 @@ async fn write_calibration(
     .map_err(eros::ErrorUnion::from)
     .and_then(|result| result)?;
     let mut displays = None;
+    let mut ui_state = None;
     if let Some((monitor, kind)) = remember {
         let (before, was) = tokio::sync::oneshot::channel();
         let update = writer.update(move |state| {
@@ -103,13 +106,15 @@ async fn write_calibration(
             state.remember_calibration_screen(monitor.link(screen_id));
             state.remember_display_kind(monitor.key, kind);
         });
-        if let Err(e) = update.await {
-            tracing::warn!("could not remember the screen: {e:?}");
+        match update.await {
+            Ok(state) => ui_state = Some(state),
+            Err(e) => tracing::warn!("could not remember the screen: {e:?}"),
         }
         displays = was.await.ok();
     }
     Ok(Written {
         path: path.display().to_string(),
+        ui_state,
         screens: read_saved_screens().await,
         replaced: correction.map(|correction| Replaced {
             correction,
@@ -124,11 +129,12 @@ fn reread_links(cx: &mut App) {
     workspace.update(cx, Workspace::refresh_calibrations);
 }
 
-/// Puts back what a save replaced, and rereads which screens hold a calibration.
+/// Puts back what a save replaced, and rereads which screens hold a calibration. Returns the
+/// settings too, if they changed.
 async fn undo_save(
     replaced: Replaced,
     writer: UiStateWriter,
-) -> eros::Result<[bool; SCREEN_COUNT]> {
+) -> eros::Result<(Option<UiState>, [bool; SCREEN_COUNT])> {
     let Replaced {
         correction,
         displays,
@@ -139,10 +145,11 @@ async fn undo_save(
     .await
     .map_err(eros::ErrorUnion::from)
     .and_then(|result| result)?;
-    if let Some(displays) = displays {
-        writer.update(|state| displays.put_back(state)).await?;
-    }
-    Ok(read_saved_screens().await)
+    let ui_state = match displays {
+        Some(displays) => Some(writer.update(|state| displays.put_back(state)).await?),
+        None => None,
+    };
+    Ok((ui_state, read_saved_screens().await))
 }
 
 impl Wizard {
@@ -219,9 +226,9 @@ impl Wizard {
         let screen_id = self.screen_id();
         self.saving = true;
         cx.notify();
-        let key = self.selected.clone();
         let kind = self.kind();
-        let remember = key.clone().map(|key| (key, kind));
+        let remember = self.selected.clone().map(|monitor| (monitor, kind));
+        let remembers = remember.is_some();
         let calibration = ScreenCalibration {
             marker_power: self.marker_power(),
             ..measured
@@ -251,9 +258,11 @@ impl Wizard {
                 match written {
                     Ok(written) => {
                         let remembered_before = this.remembered_screen;
-                        if let Some(monitor) = key {
+                        if remembers {
                             this.remembered_screen = Some(screen_id);
-                            this.ui_state.remember_display_kind(monitor.key, kind);
+                        }
+                        if written.ui_state.is_some() {
+                            this.ui_state = written.ui_state;
                         }
                         this.saved = written.screens;
                         review.saved_to = Some(SavedInfo {
@@ -296,7 +305,6 @@ impl Wizard {
         self.saving = true;
         cx.notify();
         let session = self.session;
-        let displays = replaced.displays.clone();
         let undo = runtime::spawn(undo_save(replaced, self.ui_state_writer.clone()));
         self.save_task = Some(cx.spawn(async move |this, cx| {
             let undone = undo
@@ -313,9 +321,9 @@ impl Wizard {
                     return;
                 };
                 match undone {
-                    Ok(screens) => {
-                        if let Some(displays) = displays {
-                            displays.put_back(&mut this.ui_state);
+                    Ok((ui_state, screens)) => {
+                        if ui_state.is_some() {
+                            this.ui_state = ui_state;
                             this.remembered_screen = remembered_before;
                         }
                         this.saved = screens;

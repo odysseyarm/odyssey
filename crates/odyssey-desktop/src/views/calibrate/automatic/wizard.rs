@@ -133,7 +133,8 @@ pub(crate) struct Wizard {
     pub high_power: [bool; SCREEN_COUNT],
     /// Automatic corrections the hub saved per screen id, newest first.
     pub corrections: Vec<Vec<Correction>>,
-    ui_state: UiState,
+    /// What the settings file held when it was last read or saved. `None` until it is read.
+    ui_state: Option<UiState>,
     ui_state_writer: UiStateWriter,
     pub cameras: CameraList,
     pub camera_choice: Option<String>,
@@ -145,6 +146,9 @@ pub(crate) struct Wizard {
     /// The tech's explicit answer to "What are you calibrating?" Until then
     /// the remembered or default kind shows. Set it with [`Wizard::set_kind`].
     kind_choice: Option<DisplayKind>,
+    /// Whether the camera measures flat screens, if it was chosen here. Until then the remembered
+    /// setting shows.
+    camera_size_choice: Option<bool>,
     /// The tech's answer to "How are the markers powered?"; until then Setup
     /// keeps the screen's own or suggests one from the kind.
     power_choice: Option<odyssey_common::MarkerPower>,

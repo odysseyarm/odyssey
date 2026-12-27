@@ -58,7 +58,8 @@ impl Wizard {
         let remembered = self
             .selected
             .as_ref()
-            .and_then(|monitor| self.ui_state.display_kind(&monitor.key));
+            .zip(self.ui_state.as_ref())
+            .and_then(|(monitor, state)| state.display_kind(&monitor.key));
         kind::default_kind(remembered)
     }
 
@@ -120,12 +121,16 @@ impl Wizard {
     /// Whether flat screens are sized by the camera rather than by what the
     /// display reports. A remembered setting, off until someone turns it on.
     pub(crate) fn prefer_camera_size(&self) -> bool {
-        self.ui_state.prefer_camera_size
+        self.camera_size_choice.unwrap_or_else(|| {
+            self.ui_state
+                .as_ref()
+                .is_some_and(|state| state.prefer_camera_size)
+        })
     }
 
     /// Turns the camera-size preference on or off and remembers it.
     pub(crate) fn set_prefer_camera_size(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.ui_state.prefer_camera_size = on;
+        self.camera_size_choice = Some(on);
         cx.notify();
         // Enqueue before spawning so rapid toggles are saved in the order they were made.
         let update = self

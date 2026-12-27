@@ -201,6 +201,7 @@ mod tests {
 
     use gpui::{AppContext as _, Entity, TestAppContext, WindowHandle};
     use odyssey_common::MarkerPower;
+    use odyssey_hub_common::config::UiState;
 
     use super::{Stage, Wizard};
     use crate::cli::CalibrateArgs;
@@ -383,6 +384,25 @@ mod tests {
             answer(wizard);
             wizard.calibrate_another(cx);
             blank(wizard);
+        });
+    }
+
+    #[gpui::test]
+    fn settings_that_arrive_late_do_not_replace_a_choice(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, _| {
+            let remembered = |on| {
+                let mut state = UiState::default();
+                state.prefer_camera_size = on;
+                Some(state)
+            };
+            wizard.ui_state = remembered(true);
+            assert!(wizard.prefer_camera_size());
+            wizard.camera_size_choice = Some(false);
+            assert!(!wizard.prefer_camera_size());
+            wizard.camera_size_choice = Some(true);
+            wizard.ui_state = remembered(false);
+            assert!(wizard.prefer_camera_size());
         });
     }
 
