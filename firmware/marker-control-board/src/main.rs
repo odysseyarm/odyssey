@@ -333,6 +333,7 @@ async fn main(spawner: Spawner) {
         use embassy_embedded_hal::flash::partition::Partition;
         use embassy_sync::blocking_mutex::raw::NoopRawMutex;
         use embassy_sync::mutex::Mutex as AsyncMutex;
+        use embassy_time::with_timeout;
 
         let mpsl_p =
             mpsl::Peripherals::new(p.RTC0, p.TIMER0, p.TEMP, p.PPI_CH19, p.PPI_CH30, p.PPI_CH31);
@@ -430,7 +431,10 @@ async fn main(spawner: Spawner) {
                         }
                         OTA_COMMIT_RESULT.signal(committed);
                         if committed {
-                            OTA_RESET_REQUEST.wait().await;
+                            // The session asks for the reset once its answer is out. If it fails
+                            // before that, nobody asks, and the markers would stay off.
+                            let _ = with_timeout(Duration::from_secs(5), OTA_RESET_REQUEST.wait())
+                                .await;
                             reset_safe();
                         }
                     }
