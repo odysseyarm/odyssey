@@ -122,6 +122,9 @@ unify across applications.
   boards only.
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
+- `tracker-link` is the Bluetooth side of both ATS Lite trackers: advertising, pairing and the
+  message channels. `atslite-common` gives it the stored bonds, so it also runs in the pairing
+  simulation.
 - `atslite-net-core` is the network-core firmware of both ATS Lite trackers. `lite1-net-core` and
   `legacy-atslite-net-core` only add their memory map and version.
 - `hci-commands` runs the Bluetooth commands of the application core on Nordic's controller and
@@ -517,6 +520,11 @@ once with private addresses. A run covers about 200 simulated seconds and takes
 a few seconds. A second test connects one dongle to two boards at the same time,
 and a third finds a board by scanning while two trackers are off.
 
+`test_tracker_pairing.py` does the same for an ATS Lite tracker (`tracker-link`) and
+a dongle. It pairs them for the first time, again while they are connected, and
+after one of them forgot the other. A stand-in for the network core answers the
+tracker's Bluetooth commands with `hci-commands`, as the real one does.
+
 The radio comes from [BSWorld](https://github.com/XiaoMi/bsworld) and BabbleSim.
 Follow the BSWorld README to set up a checkout and build BabbleSim, then run:
 
@@ -529,12 +537,13 @@ export BSWORLD_ROOT="$PWD" PYTHONPATH="$PWD"
 export BSIM_OUT_PATH="$PWD/.cache/babblesim/build"
 export BSIM_COMPONENTS_PATH="$PWD/.cache/babblesim/components"
 python -m pytest -p bsworld.plugin -c pyproject.toml --rootdir "$sim" \
-  "$sim/test_marker_pairing.py"
+  "$sim"
 ```
 
 CI builds the simulator but does not run it, because BSWorld is not packaged
-there. The simulation leaves out the SoftDevice Controller, the USB link, and the
-rest of the dongle firmware.
+there. The unit tests of `tracker-link` and `hci-commands` run in CI. The
+simulation leaves out the SoftDevice Controller, the USB link, and the rest of the
+dongle and tracker firmware.
 
 ### Standard builds and USB updates
 

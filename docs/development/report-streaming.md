@@ -15,7 +15,7 @@ A relayed payload must fit the dongle's transfer buffer after relay framing.
 For that reason, firmware sizes packed reports and OTA chunks to
 `MAX_RELAYED_TRANSFER`, even on a direct USB link. The byte budgets come from
 the [protocol limits](../../crates/odyssey-protocol/src/v1/limits.rs) and the
-[firmware packing target](../../firmware/atslite-common/src/packing.rs).
+[firmware packing target](../../firmware/tracker-link/src/packing.rs).
 This shared target is not tuned for direct USB throughput.
 
 ## Report packing and measurement time

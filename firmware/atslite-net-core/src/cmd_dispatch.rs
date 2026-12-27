@@ -1,44 +1,22 @@
 //! Dispatch of HCI commands from the application core to the SoftDevice Controller by opcode.
 
+use bt_hci::cmd::Opcode;
 use bt_hci::cmd::controller_baseband::*;
 use bt_hci::cmd::info::*;
 use bt_hci::cmd::le::*;
 use bt_hci::cmd::link_control::*;
 use bt_hci::cmd::status::*;
-use bt_hci::cmd::{Cmd, Opcode};
-use hci_commands::{Reply, run, run_later};
+use hci_commands::{Reply, answer};
 use nrf_sdc::SoftdeviceController;
 use nrf_sdc::vendor::*;
 
-macro_rules! dispatch_cmd {
-    (
-        $ctrl:expr, $opcode:expr, $payload:expr,
-        [ $( $(@ $async:tt)? $ty:ty ),* $(,)? ]
-    ) => {
-        match $opcode {
-            $(
-                <$ty as Cmd>::OPCODE =>
-                    dispatch_cmd!(@arm $ctrl, $payload, { $($async)? }, $ty),
-            )*
-            unknown => Reply::unknown(unknown),
-        }
-    };
-    (@arm $ctrl:expr, $payload:expr, {async}, $ty:ty) => {
-        run_later::<$ty, _>($ctrl, $payload).await
-    };
-    (@arm $ctrl:expr, $payload:expr, {}, $ty:ty) => {
-        run::<$ty, _>($ctrl, $payload).await
-    };
-}
-
-/// Runs a command and returns its answer. `@async` marks the commands that the controller only
-/// starts.
+/// Runs a command and returns its answer.
 pub(crate) async fn answer(
     ctrl: &SoftdeviceController<'_>,
     opcode: Opcode,
     payload: &[u8],
 ) -> Reply {
-    dispatch_cmd!(ctrl, opcode, payload, [
+    answer!(ctrl, opcode, payload, [
         // §7.1 Link Control
         @async Disconnect,
         @async ReadRemoteVersionInformation,

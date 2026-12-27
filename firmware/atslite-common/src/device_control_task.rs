@@ -271,11 +271,13 @@ async fn handle_request(
         }
 
         Request::ListBonds => {
+            let bonds: peripheral::HostBonds =
+                settings::with_settings(|settings| settings.bond_infos().collect());
             respond(
                 origin,
                 id,
                 key,
-                Ok(Response::Bonds(peripheral::bond_slots())),
+                Ok(Response::Bonds(peripheral::bond_slots(&bonds))),
                 false,
             )
             .await;

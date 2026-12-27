@@ -53,7 +53,7 @@ pub(crate) fn refuse(id: u16) {
         result: Err(Error::Unsupported),
     };
     if L2CAP_CONTROL_TX.try_send(refusal).is_err() {
-        defmt::warn!("BLE control queue full, dropping a refusal");
+        warn!("BLE control queue full, dropping a refusal");
     }
 }
 

@@ -33,12 +33,11 @@ use trouble_host::prelude::{
 
 use crate::bsim::unix::UnixTransport;
 use crate::{
-    BOND_CLEAR_SECS, HostController, MARKER_SERIAL, POWER_OFF_SECS, POWER_ON_SECS,
+    BOND_CLEAR_SECS, DONGLE_ADDRESS, HostController, MARKER_SERIAL, POWER_OFF_SECS, POWER_ON_SECS,
     SECOND_MARKER_SERIAL, controller,
 };
 
-/// Random static addresses: top two bits set (Core v5.4 Vol 6 Part B 1.3.2.1).
-const DONGLE_ADDRESS: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xc0];
+/// A random static address: top two bits set (Core v5.4 Vol 6 Part B 1.3.2.1).
 const STRANGER_ADDRESS: [u8; 6] = [0x03, 0x00, 0x00, 0x00, 0x00, 0xc0];
 const DONGLE_IRK: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
 /// Trackers that never answer.

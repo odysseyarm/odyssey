@@ -1,20 +1,27 @@
-//! The marker board's BLE peripheral and the dongle's marker handshake as native Linux hosts on
+//! The Bluetooth code of the marker board, the tracker and the dongle as native Linux hosts on
 //! BSWorld's simulated radio. One process runs one role:
 //!
 //! ```text
-//! ble-sim marker|second-marker|dongle|dongle-rpa|dongle-two|dongle-busy SIM_DIR PHY_ID DEV_ID HCI_SOCKET
+//! ble-sim ROLE SIM_DIR PHY_ID DEV_ID HCI_SOCKET
 //! ```
 //!
 //! [`marker`] runs `marker_control_board::link` on RAM flash and [`dongle`] runs `marker_link`,
 //! the code the two firmwares use. The processes share only the radio and the simulated clock, so
 //! the board's power cut and bond clear happen at the fixed times below, and the dongle waits
 //! for them. `test_marker_pairing.py` asserts the logs.
+//!
+//! [`tracker`] runs `tracker_link` and [`relay`] the dongle's side of it. Both follow the times in
+//! [`steps`], and `test_tracker_pairing.py` asserts the logs.
 #![expect(unsafe_code, reason = "the copied bsim adapter calls libc")]
 
 mod bsim;
 mod dongle;
 mod flash;
 mod marker;
+mod netcore;
+mod relay;
+mod steps;
+mod tracker;
 
 use std::io;
 use std::path::Path;
@@ -25,12 +32,27 @@ use bsim::unix::UnixTransport;
 use bt_hci::controller::ExternalController;
 use bt_hci::transport::{PacketToController, PacketToHost, Transport};
 
+const ROLES: [&str; 8] = [
+    "marker",
+    "second-marker",
+    "dongle",
+    "dongle-rpa",
+    "dongle-two",
+    "dongle-busy",
+    "tracker",
+    "dongle-tracker",
+];
+
 /// HCI command and event queue depth for the external controller.
 const HCI_SLOTS: usize = 8;
 /// The board advertises the random static address that `ble_address` derives from its serial.
 const MARKER_SERIAL: [u8; 6] = [0x01, 0x00, 0x00, 0x4d, 0x48, 0xc0];
 /// The board that `dongle-two` uses next to the first.
 const SECOND_MARKER_SERIAL: [u8; 6] = [0x02, 0x00, 0x00, 0x4d, 0x48, 0xc0];
+/// The tracker advertises an address that comes from its serial in the same way.
+const TRACKER_SERIAL: [u8; 6] = [0x03, 0x00, 0x00, 0x4d, 0x48, 0xc0];
+/// A random static address: top two bits set (Core v5.4 Vol 6 Part B 1.3.2.1).
+const DONGLE_ADDRESS: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xc0];
 /// The board loses power, with no link up.
 const POWER_OFF_SECS: u64 = 40;
 /// Power returns. The gap holds one whole connect attempt.
@@ -48,10 +70,7 @@ fn main() -> io::Result<()> {
         return Err(usage());
     };
     let dev_id = dev_id.parse().map_err(|_| usage())?;
-    if !matches!(
-        role.as_str(),
-        "marker" | "second-marker" | "dongle" | "dongle-rpa" | "dongle-two" | "dongle-busy"
-    ) {
+    if !ROLES.contains(&role.as_str()) {
         return Err(usage());
     }
     let clock = BabbleSim::connect(Path::new(sim_dir), phy_id, dev_id)?;
@@ -63,6 +82,8 @@ fn main() -> io::Result<()> {
             "second-marker" => marker::run(&transport, SECOND_MARKER_SERIAL).await,
             "dongle-two" => dongle::run_two(&transport).await,
             "dongle-busy" => dongle::run_busy(&transport).await,
+            "tracker" => tracker::run(&transport).await,
+            "dongle-tracker" => relay::run(&transport).await,
             role => dongle::run(&transport, role == "dongle-rpa").await,
         }
     })
@@ -71,7 +92,10 @@ fn main() -> io::Result<()> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: ble-sim marker|second-marker|dongle|dongle-rpa|dongle-two|dongle-busy SIM_DIR PHY_ID DEV_ID HCI_SOCKET",
+        format!(
+            "usage: ble-sim {} SIM_DIR PHY_ID DEV_ID HCI_SOCKET",
+            ROLES.join("|")
+        ),
     )
 }
 

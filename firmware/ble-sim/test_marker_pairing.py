@@ -8,42 +8,12 @@ private addresses. `firmware/README.md` says how to run this file.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
-from bsworld.devices import AppSlot, ProcessInstance
 from bsworld.topology import BluetoothTopology
-from tests.integration.applications import create_application
+from hosts import create_host
 
-_LOG_SUBDIR = Path("odyssey")
-_DEFAULT_BINARY = Path(__file__).resolve().parent / "target" / "debug" / "ble-sim"
 # Simulated seconds. The longest silent step waits for the bond clear at 150 s.
 _STEP_TIMEOUT = 180.0
-
-
-def _create_host(topo: BluetoothTopology, role: str) -> ProcessInstance:
-    binary = Path(os.environ.get("ODYSSEY_BLE_SIM_BIN", _DEFAULT_BINARY))
-    if not binary.is_file():
-        pytest.fail(
-            f"ble-sim binary missing: {binary}; run `cargo build` in firmware/ble-sim"
-        )
-
-    def argv(executable: Path, slot: AppSlot) -> list[str | Path]:
-        return [
-            executable,
-            role,
-            slot.hci_sock.parent,
-            slot.phy_id,
-            str(slot.dev_id),
-            slot.hci_sock,
-        ]
-
-    host = create_application(
-        topo, binary=binary, argv=argv, label=role, log_subdir=_LOG_SUBDIR / role
-    )
-    host.attach(topo.add_controller(log_subdir=_LOG_SUBDIR / role))
-    return host
 
 
 @pytest.mark.parametrize(
@@ -52,8 +22,8 @@ def _create_host(topo: BluetoothTopology, role: str) -> ProcessInstance:
 async def test_marker_board_lifecycle(
     topo: BluetoothTopology, role: str, peer_irk: str
 ) -> None:
-    marker = _create_host(topo, "marker")
-    dongle = _create_host(topo, role)
+    marker = create_host(topo, "marker")
+    dongle = create_host(topo, role)
     topo.set_channel_attenuation(default_db=45.0)
 
     await topo.start()
@@ -90,8 +60,8 @@ async def test_marker_board_lifecycle(
 
 async def test_two_boards_are_secured_at_once(topo: BluetoothTopology) -> None:
     for role in ("marker", "second-marker"):
-        _create_host(topo, role)
-    dongle = _create_host(topo, "dongle-two")
+        create_host(topo, role)
+    dongle = create_host(topo, "dongle-two")
     topo.set_channel_attenuation(default_db=45.0)
 
     await topo.start()
@@ -105,8 +75,8 @@ async def test_two_boards_are_secured_at_once(topo: BluetoothTopology) -> None:
 
 
 async def test_board_is_found_while_trackers_are_off(topo: BluetoothTopology) -> None:
-    _create_host(topo, "marker")
-    dongle = _create_host(topo, "dongle-busy")
+    create_host(topo, "marker")
+    dongle = create_host(topo, "dongle-busy")
     topo.set_channel_attenuation(default_db=45.0)
 
     await topo.start()
