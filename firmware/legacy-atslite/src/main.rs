@@ -10,6 +10,7 @@
 
 use core::cell::RefCell;
 
+use atslite_common::ota::{FlashSlots, Product};
 use atslite_common::settings as shared_settings;
 use atslite_common::startup_diagnostics::{self, Phase};
 use better_dfu::application::DfuMarker;
@@ -19,7 +20,6 @@ use defmt_rtt as _;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
-use embassy_futures::select::select;
 use embassy_nrf::gpio::{self, Input, Pin};
 use embassy_nrf::mode::Async;
 use embassy_nrf::nvmc::Nvmc;
@@ -113,65 +113,6 @@ impl<'a> DfuMarker for AppDfuMarker<'a> {
     }
 }
 
-fn ota_flash_slots(
-    flash: &'static Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>,
-) -> atslite_common::ota::FlashSlots {
-    unsafe extern "C" {
-        static __bootloader_app_a_start: u32;
-        static __bootloader_app_a_end: u32;
-        static __bootloader_app_b_start: u32;
-        static __bootloader_app_b_end: u32;
-        static __bootloader_dfu_start: u32;
-        static __bootloader_dfu_end: u32;
-        static __bootloader_state_start: u32;
-        static __bootloader_journal_start: u32;
-        static __stage2_bootloader_start: u32;
-        static __stage2_bootloader_end: u32;
-        static __stage1_state_start: u32;
-        static __netcore_primary_start: u32;
-        static __netcore_primary_end: u32;
-        static __ota_app_ram_start: u32;
-        static __ota_app_ram_end: u32;
-        static __ota_netcore_ram_start: u32;
-        static __ota_netcore_ram_end: u32;
-    }
-    let addr = |symbol: *const u32| symbol as u32;
-    let (app_a, app_b, stage, boot_state, netcore, app_ram, netcore_ram) = {
-        (
-            addr(&raw const __bootloader_app_a_start)..addr(&raw const __bootloader_app_a_end),
-            addr(&raw const __bootloader_app_b_start)..addr(&raw const __bootloader_app_b_end),
-            addr(&raw const __bootloader_dfu_start)..addr(&raw const __bootloader_dfu_end),
-            addr(&raw const __bootloader_state_start),
-            addr(&raw const __netcore_primary_start)..addr(&raw const __netcore_primary_end),
-            addr(&raw const __ota_app_ram_start)..addr(&raw const __ota_app_ram_end),
-            addr(&raw const __ota_netcore_ram_start)..addr(&raw const __ota_netcore_ram_end),
-        )
-    };
-    let current = ota_flash_slots as *const () as usize as u32;
-    let running_app = if app_a.contains(&current) {
-        0
-    } else if app_b.contains(&current) {
-        1
-    } else {
-        unreachable!("app code address must belong to one linked bank")
-    };
-    atslite_common::ota::FlashSlots::new(atslite_common::ota::Layout {
-        flash,
-        app_banks: [app_a, app_b],
-        running_app,
-        app_ram,
-        netcore_stage: stage,
-        netcore_active: netcore,
-        netcore_ram,
-        stage2: addr(&raw const __stage2_bootloader_start)
-            ..addr(&raw const __stage2_bootloader_end),
-        stage1_state: addr(&raw const __stage1_state_start),
-        boot_state,
-        boot_journal: &raw const __bootloader_journal_start as u32,
-        product: atslite_common::ota::Product::LegacyAtslite,
-    })
-}
-
 /// The general settings as object mode reads them. atslite-common stores them, as its device
 /// control changes them too. This function and [`store_general`] name every field, so a new one
 /// can't be left out.
@@ -245,7 +186,11 @@ async fn main(spawner: Spawner) {
     BootConfirmation::cache_boot_state();
     log_boot_state("at startup");
     spawner.spawn(
-        atslite_common::ota::task(ota_flash_slots(nvmc), BootConfirmation::mark_booted).unwrap(),
+        atslite_common::ota::task(
+            FlashSlots::new(nvmc, Product::LegacyAtslite),
+            BootConfirmation::mark_booted,
+        )
+        .unwrap(),
     );
 
     defmt::info!("Splitting board peripherals...");
@@ -296,22 +241,17 @@ async fn main(spawner: Spawner) {
     static PMIC_LEDS_HANDLE: StaticCell<PmicLedsHandle> = StaticCell::new();
     let pmic_leds = PMIC_LEDS_HANDLE.init(handle);
 
-    // The stage2 bootloader already started the watchdog.
-    use embassy_nrf::wdt::{Config as WdtConfig, HaltConfig, SleepConfig, Watchdog};
-    let mut wdt_config = WdtConfig::default();
-    wdt_config.timeout_ticks = 32768 * 60;
-    wdt_config.action_during_sleep = SleepConfig::Run;
-    wdt_config.action_during_debug_halt = HaltConfig::Pause;
-    let (_wdt, [wdt_handle]) = Watchdog::try_new(p.WDT0, wdt_config).expect("Watchdog init failed");
-    spawner.spawn(watchdog_feeder(wdt_handle).unwrap());
+    atslite_common::watchdog::spawn_feeder(&spawner, p.WDT0);
     let l2cap_channels = AtsliteL2capChannels::new();
 
     defmt::info!("Power button handling...");
     let mut pwr_btn = Input::new_async(board.pmic.pwr_btn, Irqs, gpio::Pull::Up);
     defmt::info!("handle_boot_vbus_policy...");
-    handle_boot_vbus_policy(pmic, pmic_leds).await.unwrap();
+    power::handle_boot_vbus_policy(pmic, pmic_leds)
+        .await
+        .unwrap();
     defmt::info!("handle_pending_ship...");
-    handle_pending_ship(pmic, pmic_leds, &mut pwr_btn)
+    power::handle_pending_ship(pmic, pmic_leds, &mut pwr_btn)
         .await
         .unwrap();
     defmt::info!("Setting LED state TurningOn...");
@@ -605,14 +545,6 @@ async fn led_task(mut anim: PmicLedAnimator<'static, Twim<'static, Async>, Delay
 }
 
 #[embassy_executor::task]
-async fn watchdog_feeder(mut wdt_handle: embassy_nrf::wdt::WatchdogHandle) {
-    loop {
-        Timer::after_secs(30).await;
-        wdt_handle.feed();
-    }
-}
-
-#[embassy_executor::task]
 async fn power_button_task(
     btn: Input<'static, Async>,
     pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
@@ -641,81 +573,4 @@ async fn usb_pmic_config_task(
 
 fn active_transport() -> TransportMode {
     atslite_transport::report_transport(usb::is_active())
-}
-
-async fn handle_pending_ship(
-    pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
-    leds: &PmicLedsHandle,
-    pwr_btn: &mut Input<'_, Async>,
-) -> Result<
-    (),
-    npm1300_rs::NPM1300Error<<Twim<'static, Async> as embedded_hal_async::i2c::ErrorType>::Error>,
-> {
-    if !power::take_pending_ship_flag() {
-        return Ok(());
-    }
-    let vbus_present = pmic
-        .lock()
-        .await
-        .get_vbus_in_status()
-        .await?
-        .is_vbus_in_present;
-    if !vbus_present {
-        defmt::trace!("Pending ship with no VBUS -> ship now");
-        leds.set_state(LedState::Off).await;
-        pmic.lock().await.enter_ship_mode().await?;
-        loop {
-            cortex_m::asm::wfe();
-        }
-    }
-    defmt::trace!("Pending ship but VBUS present -> wait for removal");
-    // Faux-off with VBUS present keeps the red charging LED on.
-    leds.set_state(LedState::BattCharging).await;
-    select(
-        async {
-            power::VBUS_REMOVED_SIG.wait().await;
-            pmic.lock().await.enter_ship_mode().await.unwrap();
-            loop {}
-        },
-        power_button::wait_for_full_press(pwr_btn),
-    )
-    .await;
-    Ok(())
-}
-
-async fn handle_boot_vbus_policy(
-    pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
-    leds: &PmicLedsHandle,
-) -> Result<
-    (),
-    npm1300_rs::NPM1300Error<<Twim<'static, Async> as embedded_hal_async::i2c::ErrorType>::Error>,
-> {
-    use embassy_nrf::reset::ResetReason;
-    let rr = embassy_nrf::reset::read_reasons();
-    embassy_nrf::reset::clear_reasons();
-    defmt::trace!("Reset reasons: {:?}", defmt::Debug2Format(&rr));
-
-    let vbus_present = pmic
-        .lock()
-        .await
-        .get_vbus_in_status()
-        .await?
-        .is_vbus_in_present;
-    let woke_by_gpio = rr.contains(ResetReason::RESETPIN);
-    let woke_by_vbus = rr.contains(ResetReason::VBUS);
-
-    if woke_by_gpio {
-        defmt::trace!("Booted via GPIO");
-        return Ok(());
-    }
-
-    if woke_by_vbus || (rr.is_empty() && vbus_present) {
-        if vbus_present {
-            leds.set_state(LedState::BattCharging).await;
-        } else {
-            leds.set_state(LedState::Off).await;
-        }
-        power::set_pending_ship_flag();
-    }
-    Ok(())
 }

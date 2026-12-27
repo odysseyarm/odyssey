@@ -7,6 +7,8 @@ use npm1300_rs::charger::DischargeCurrentLimit;
 use npm1300_rs::mainreg::Vbusin1EventMask;
 use npm1300_rs::sysreg::VbusInCurrentLimit;
 
+use crate::pmic_leds::{LedState, PmicLedsHandle};
+
 /// Raised when VBUS goes away.
 pub static VBUS_REMOVED_SIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -79,6 +81,95 @@ where
     defmt::trace!("System resetting into faux off due to long-press with VBUS present");
 
     SCB::sys_reset();
+}
+
+/// Marks ship mode as pending if VBUS instead of the power button started the unit, so that
+/// [`handle_pending_ship`] keeps it off while it charges.
+pub async fn handle_boot_vbus_policy<I2c, Delay>(
+    pmic: &embassy_sync::mutex::Mutex<
+        embassy_sync::blocking_mutex::raw::NoopRawMutex,
+        npm1300_rs::NPM1300<I2c, Delay>,
+    >,
+    leds: &PmicLedsHandle,
+) -> Result<(), npm1300_rs::NPM1300Error<I2c::Error>>
+where
+    I2c: embedded_hal_async::i2c::I2c,
+    Delay: embedded_hal_async::delay::DelayNs,
+{
+    use embassy_nrf::reset::ResetReason;
+    let rr = embassy_nrf::reset::read_reasons();
+    embassy_nrf::reset::clear_reasons();
+    defmt::trace!("Reset reasons: {:?}", defmt::Debug2Format(&rr));
+
+    let vbus_present = pmic
+        .lock()
+        .await
+        .get_vbus_in_status()
+        .await?
+        .is_vbus_in_present;
+    let woke_by_gpio = rr.contains(ResetReason::RESETPIN);
+    let woke_by_vbus = rr.contains(ResetReason::VBUS);
+
+    if woke_by_gpio {
+        defmt::trace!("Booted via GPIO");
+        return Ok(());
+    }
+
+    if woke_by_vbus || (rr.is_empty() && vbus_present) {
+        if vbus_present {
+            leds.set_state(LedState::BattCharging).await;
+        } else {
+            leds.set_state(LedState::Off).await;
+        }
+        set_pending_ship_flag();
+    }
+    Ok(())
+}
+
+/// Finishes a power-off from before the reset, if one is pending: enters ship mode, and with VBUS
+/// present waits for its removal first. Returns if none is pending or the button turns the unit on.
+pub async fn handle_pending_ship<I2c, Delay>(
+    pmic: &embassy_sync::mutex::Mutex<
+        embassy_sync::blocking_mutex::raw::NoopRawMutex,
+        npm1300_rs::NPM1300<I2c, Delay>,
+    >,
+    leds: &PmicLedsHandle,
+    pwr_btn: &mut embassy_nrf::gpio::Input<'_, embassy_nrf::mode::Async>,
+) -> Result<(), npm1300_rs::NPM1300Error<I2c::Error>>
+where
+    I2c: embedded_hal_async::i2c::I2c,
+    Delay: embedded_hal_async::delay::DelayNs,
+{
+    if !take_pending_ship_flag() {
+        return Ok(());
+    }
+    let vbus_present = pmic
+        .lock()
+        .await
+        .get_vbus_in_status()
+        .await?
+        .is_vbus_in_present;
+    if !vbus_present {
+        defmt::trace!("Pending ship with no VBUS -> ship now");
+        leds.set_state(LedState::Off).await;
+        pmic.lock().await.enter_ship_mode().await?;
+        loop {
+            cortex_m::asm::wfe();
+        }
+    }
+    defmt::trace!("Pending ship but VBUS present -> wait for removal");
+    // The charging light stays on while the unit is off with VBUS present.
+    leds.set_state(LedState::BattCharging).await;
+    embassy_futures::select::select(
+        async {
+            VBUS_REMOVED_SIG.wait().await;
+            pmic.lock().await.enter_ship_mode().await.unwrap();
+            loop {}
+        },
+        crate::power_button::wait_for_full_press(pwr_btn),
+    )
+    .await;
+    Ok(())
 }
 
 pub async fn pmic_setup<I2c, Delay>(
