@@ -128,9 +128,10 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
+        // Over USB, the unit may take 2 s to get its radio ready before it answers.
         let request = self.core.request_ok_within(
             Request::StartPairing(PairingStart { timeout_ms }),
-            REPLY_TIMEOUT,
+            FLASH_WRITE_REPLY_TIMEOUT,
         );
         self.core.pairing.start(timeout_ms, request).await
     }
@@ -163,7 +164,7 @@ impl VmDevice {
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn clear_bond(&self) -> Result<()> {
         self.core
-            .request_ok_within(Request::ClearBonds, REPLY_TIMEOUT)
+            .request_ok_within(Request::ClearBonds, FLASH_WRITE_REPLY_TIMEOUT)
             .await
     }
 

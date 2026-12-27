@@ -508,7 +508,7 @@ impl DeviceHandler {
             return;
         };
         info!("ClearBond: sending clear to device {uuid:02x?}");
-        let result = call_with_timeout(CALL_TIMEOUT, "clear_bond", device.clear_bond()).await;
+        let result = call_with_timeout(SLOW_CALL_TIMEOUT, "clear_bond", device.clear_bond()).await;
         info!("ClearBond result for {uuid:02x?}: {result:?}");
         let _ = reply.send(result);
     }

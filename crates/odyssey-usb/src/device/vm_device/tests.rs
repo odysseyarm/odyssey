@@ -622,6 +622,22 @@ async fn requests_time_out_when_the_unit_stops_reading() {
     assert!(matches!(sent, Ok(Err(Error::Timeout(REQUEST_TIMEOUT)))));
 }
 
+#[tokio::test(start_paused = true)]
+async fn slow_answers_to_pairing_and_bond_requests_are_awaited() {
+    let (device, mut peer) = link();
+    let requests = tokio::spawn(async move {
+        device.start_pairing(1000).await?;
+        device.clear_bond().await
+    });
+    for _ in 0..2 {
+        let (id, _) = peer.request().await;
+        // Longer than the 2 s that the unit gives its radio to start advertising.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        peer.ok(id).await;
+    }
+    requests.await.unwrap().unwrap();
+}
+
 /// Starts pairing, which the unit must hear about and acknowledges.
 async fn start_pairing(device: &VmDevice, peer: &mut Peer) {
     let starting = tokio::spawn({
