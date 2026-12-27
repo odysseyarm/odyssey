@@ -184,8 +184,8 @@ pub struct Images<'a> {
     /// [`OtaError::BootloaderFloor`] before any image is sent when it cannot run.
     /// ATS Lite reports it over the control channel (`Device::bootloader_version`); see
     /// `RADIO_OTA_MIN_BOOTLOADER` in odyssey-desktop's
-    /// `firmware_update/update_manager.rs` for why. Marker physical-provisioning
-    /// generations define their compatible floor in `accessories/ota.rs`.
+    /// `firmware_update/update_manager.rs` for why. Every marker board has the same one,
+    /// `MARKER_BOOTLOADER` in `firmware.rs`.
     pub known_bootloader_floor: &'a semver::Version,
     /// Stage2 bootloader image of the release. Its manifest `version` is what the unit
     /// must report after the bootloader round.

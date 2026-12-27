@@ -14,10 +14,10 @@ use crate::firmware::{DfuError, UsbUnit, bootloader_pid};
 
 /// Serial numbers that identify nothing.
 ///
-/// The legacy ATS Lite bootloader reports a hardcoded string for every unit
-/// (`firmware/legacy-atslite-bootloader/src/main.rs`), so a device of that generation
-/// sitting in DFU cannot have its serial matched against a uuid. The current
-/// bootloader derives the serial from FICR instead.
+/// The first bootloader of the legacy ATS Lite reports a hardcoded string for every unit,
+/// so a device of that generation sitting in DFU cannot have its serial matched against a
+/// uuid. The current one (`firmware/legacy-atslite-bootloader/src/main.rs`) derives the
+/// serial from FICR instead.
 const PLACEHOLDER_SERIALS: &[&str] = &["1235678"];
 
 pub(crate) fn is_placeholder_serial(serial: Option<&str>) -> bool {
