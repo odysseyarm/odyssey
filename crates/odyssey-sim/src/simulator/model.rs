@@ -14,7 +14,7 @@ use odyssey_protocol::v1::{
 use tokio::sync::{broadcast, mpsc};
 
 use super::accessory::{self, Accessories, Accessory};
-use super::dongle::Dongle;
+use super::dongle::{Bond, Dongle};
 use super::unit::{Io, Link, Unit};
 use super::world::World;
 use super::{
@@ -358,9 +358,7 @@ impl Model {
                     unit.clear_bonds();
                 }
                 if let Some(dongle) = self.dongles.get_mut(&dongle) {
-                    dongle.pairing_deadline = None;
-                    dongle.bonds.clear();
-                    dongle.bond_names.clear();
+                    dongle.clear_bonds(&mut self.errors);
                 }
             }
             Command::Screens { screens } => {
@@ -423,9 +421,11 @@ impl Model {
             };
             unit.pairing_deadline = None;
             unit.bond = Some(bond(dongle.uuid));
-            dongle.store_bond(bond(unit.uuid));
             let name = DeviceName::from_str_lossy(&unit.name);
-            dongle.bond_names.insert(unit.uuid, name.clone());
+            dongle.bond = Some(Bond {
+                entry: bond(unit.uuid),
+                name: name.clone(),
+            });
             unit.pairing_result(
                 Ok(BondedDevice {
                     addr: dongle.uuid,
@@ -458,10 +458,12 @@ impl Model {
                 .filter(|ours| ours.is_bonded)
                 .and_then(|ours| {
                     self.dongles.get(&ours.bd_addr).filter(|dongle| {
-                        dongle
-                            .bonds
-                            .get(&unit.uuid)
-                            .is_some_and(|theirs| theirs.is_bonded && theirs.ltk == ours.ltk)
+                        dongle.bond.as_ref().is_some_and(|bond| {
+                            let theirs = &bond.entry;
+                            theirs.bd_addr == unit.uuid
+                                && theirs.is_bonded
+                                && theirs.ltk == ours.ltk
+                        })
                     })
                 });
             unit.bonded = dongle.is_some();
@@ -533,8 +535,9 @@ mod tests {
     use odyssey_protocol::image::{ImageCommand, ImageStatusCode, ImageStreamConfig};
     use odyssey_protocol::marker_control::Mode;
     use odyssey_protocol::v1::{
-        BLE_SDU, Capabilities, DONGLE_RX, DeviceKind, DongleRequest, DongleResponse, HostHello,
-        MarkerOtaExchange, Request, Response, Stream, StreamAction, StreamUpdate, UnitMsg,
+        BLE_SDU, BondRecord, Capabilities, DONGLE_RX, DeviceKind, DongleRequest, DongleResponse,
+        HostHello, MarkerOtaExchange, PairingStart, Request, Response, Stream, StreamAction,
+        StreamUpdate, UnitMsg, UpdateBondName,
     };
     use odyssey_protocol::{List, Port, ota};
 
@@ -1372,6 +1375,62 @@ mod tests {
         model.mux_transfer(DONGLE_UUID, &hello);
         assert!(from_dongle(&mut transfers).is_empty());
         assert!(matches!(reported.try_recv(), Ok(SimError::Unsupported(_))));
+    }
+
+    #[test]
+    fn a_dongle_keeps_the_name_of_a_unit_until_it_gets_another_one() {
+        let mut host = Host::new();
+        let bond = |unit| {
+            DongleRequest::AddBond(BondRecord {
+                addr: unit,
+                ltk: [0; 16],
+                security_level: 2,
+                bonded: true,
+                irk: None,
+            })
+        };
+        let name = |host: &mut Host| match host.request(DongleRequest::ListBonds).remove(0) {
+            DongleToHost::Response {
+                result: Ok(DongleResponse::Bonds(bonds)),
+                ..
+            } => bonds.first().map(|bond| bond.name.to_string()),
+            other => panic!("ListBonds is answered: {other:?}"),
+        };
+        host.request(bond(unit_uuid(0)));
+        host.request(DongleRequest::UpdateBondName(UpdateBondName {
+            unit: unit_uuid(0),
+            name: DeviceName::from_str_lossy("Left"),
+        }));
+        host.request(bond(unit_uuid(0)));
+        assert_eq!(name(&mut host).as_deref(), Some("Left"));
+        host.request(bond(unit_uuid(1)));
+        assert_eq!(name(&mut host).as_deref(), Some(""));
+        host.request(DongleRequest::ClearBonds);
+        assert_eq!(name(&mut host), None);
+    }
+
+    #[test]
+    fn clearing_the_bonds_of_a_dongle_cancels_its_pairing() {
+        let mut host = Host::new();
+        host.request(DongleRequest::StartPairing(PairingStart {
+            timeout_ms: 1000,
+        }));
+        let messages = host.request(DongleRequest::ClearBonds);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [
+                    DongleToHost::PairingResult(PairingResult {
+                        result: Err(PairingError::Cancelled)
+                    }),
+                    DongleToHost::Response {
+                        result: Ok(DongleResponse::Ok),
+                        ..
+                    }
+                ]
+            ),
+            "{messages:?}"
+        );
     }
 
     #[test]
