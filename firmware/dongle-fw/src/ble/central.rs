@@ -92,8 +92,8 @@ impl DeviceQueues {
         }
     }
 
-    /// Hands the task in `slot`, which serves `uuid`, its queue, emptied of anything left by
-    /// the device that held it before.
+    /// Hands the task in `slot`, which serves `uuid`, its queue, emptied of anything still
+    /// sent to the device that held it before.
     pub(crate) async fn register(
         &self,
         slot: TaskSlot,
@@ -113,8 +113,12 @@ impl DeviceQueues {
         self.queues.lock().await.get(uuid).copied()
     }
 
+    /// Takes the queue of `uuid` out of use. Emptying it lets a sender go on that waits for
+    /// room: nobody takes anything out until the next device registers.
     pub(crate) async fn unregister(&self, uuid: &Uuid) {
-        self.queues.lock().await.remove(uuid);
+        if let Some(queue) = self.queues.lock().await.remove(uuid) {
+            queue.clear();
+        }
     }
 }
 

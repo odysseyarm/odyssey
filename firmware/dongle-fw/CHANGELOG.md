@@ -24,3 +24,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Only a program that asked for them gets messages about trackers that connect or leave. Before, the dongle kept sending them when the computer restarted without cutting its power.
 - The dongle no longer connects an accessory for a computer that has just disconnected. Before, the accessory could stay busy until it was switched off.
 - When the dongle can't save a tracker's new name or the removal of its pairing, it tells the computer. Before, it restarted and dropped every connection.
+- The dongle keeps answering the computer when its tracker switches off or goes out of range. Before, if the computer was just sending a lot to the tracker, the dongle could stop answering until the tracker was back.
