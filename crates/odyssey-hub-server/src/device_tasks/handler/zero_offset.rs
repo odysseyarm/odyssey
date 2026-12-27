@@ -101,7 +101,6 @@ impl DeviceHandler {
         }
 
         let _write_guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.lock().await;
-        let mut offsets = self.context.device_offsets.lock().await;
         let mut calibrations = (**self.context.screen_calibrations.load()).clone();
         let previous = calibrations
             .iter()
@@ -145,7 +144,7 @@ impl DeviceHandler {
             .store(std::sync::Arc::new(calibrations));
 
         if let Some(zero) = zero {
-            offsets.insert(self.device.uuid, zero);
+            self.set_offset(Some(zero)).await;
             self.context.take_replaced_zero(self.device.uuid).await;
         }
         self.tracker.reset_after_calibration();
