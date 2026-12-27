@@ -60,12 +60,12 @@ type Pool = DefaultPacketPool;
 
 use crate::ble::{ACTIVE_CONNECTIONS, ActiveConnections, BleManager, DevicePacketChannel};
 use crate::host::Host;
-use crate::storage::{BondData, Settings};
+use crate::storage::{BondData, DeviceNameEntry, Settings};
 
 /// The Bluetooth host stack, which holds a copy of the stored bonds.
 type HostStack = &'static trouble_host::Stack<'static, Controller, Pool>;
 
-static BONDS_CLEARED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
+static BONDS_CLEARED: SyncSignal<ThreadModeRawMutex, Result<(), ()>> = SyncSignal::new();
 static MPSL_STARTED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 static BLE_STARTED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 struct HostEventHandler;
@@ -368,12 +368,12 @@ async fn bond_storage_task(stack: HostStack, settings: &'static Settings) -> ! {
             BondCommand::Clear => {
                 // Without bonds the central starts no new task. Stop the running ones, so none
                 // can store another bond, before dropping what they had queued.
-                settings.clear_tracker().await;
+                let tracker = settings.clear_tracker().await;
                 ble::task_slots::stop_all().await;
                 while BOND_COMMANDS.try_receive().is_ok() {}
                 ble::security::forget_trackers(stack, settings).await;
-                settings.clear_tracker_name().await;
-                BONDS_CLEARED.signal(());
+                let name = settings.set_tracker_name(None).await;
+                BONDS_CLEARED.signal(tracker.and(name));
                 continue;
             }
         };
@@ -421,7 +421,10 @@ async fn store_bond(
     }
     let name = tracker_name(settings, &bond.bd_addr).await;
     if !name.is_empty() {
-        settings.set_tracker_name(bond.bd_addr, &name).await;
+        let entry = DeviceNameEntry::new(bond.bd_addr, &name);
+        if settings.set_tracker_name(Some(entry)).await.is_err() {
+            warn!("Failed to store the name of {:02x}", bond.bd_addr);
+        }
     }
     Ok(())
 }

@@ -23,3 +23,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - The dongle takes all requests that the computer may have open at once. Before, a few more while it saved something ended the connection to the computer.
 - Only a program that asked for them gets messages about trackers that connect or leave. Before, the dongle kept sending them when the computer restarted without cutting its power.
 - The dongle no longer connects an accessory for a computer that has just disconnected. Before, the accessory could stay busy until it was switched off.
+- When the dongle can't save a tracker's new name or the removal of its pairing, it tells the computer. Before, it restarted and dropped every connection.

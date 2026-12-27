@@ -17,7 +17,7 @@ use trouble_host::prelude::BdAddr;
 
 use crate::ble::central::{self, ActiveConnections, DeviceQueues};
 use crate::ble::{Transfer, accessories, security};
-use crate::storage::{BondData, Settings};
+use crate::storage::{BondData, DeviceNameEntry, Settings};
 use crate::{control, pairing, usb};
 
 static NORMAL_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -202,9 +202,9 @@ impl Host {
                 security::BOND_COMMANDS
                     .send(security::BondCommand::Clear)
                     .await;
-                crate::BONDS_CLEARED.wait().await;
-                crate::storage::commit_settings()
-                    .await
+                let cleared = crate::BONDS_CLEARED.wait().await;
+                cleared
+                    .and(crate::storage::commit_settings().await)
                     .map(|()| DongleResponse::Ok)
                     .map_err(|()| Error::Failed)
             }
@@ -304,9 +304,11 @@ impl Host {
         {
             return Err(Error::InvalidArgument);
         }
+        let entry = DeviceNameEntry::new(update.unit, &update.name.0);
         self.settings
-            .set_tracker_name(update.unit, &update.name.0)
-            .await;
+            .set_tracker_name(Some(entry))
+            .await
+            .map_err(|()| Error::Failed)?;
         crate::storage::commit_settings()
             .await
             .map_err(|()| Error::Failed)?;
