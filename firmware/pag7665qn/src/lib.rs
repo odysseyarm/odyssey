@@ -24,6 +24,10 @@ use types::{CircleParams, IntOStatus, Roi};
 /// Polls, 1 ms apart, before a sensor-controlled mode or report-buffer handshake times out.
 const HANDSHAKE_POLLS: usize = 100;
 
+/// Polls, 10 ms apart, after the first 250 ms of the power-on time. The datasheet allows 300 ms, so
+/// this gives a slow sensor 500 ms.
+const POWER_ON_POLLS: usize = 25;
+
 // PAG7665QN register addresses, bank 0x00 unless noted.
 #[expect(
     dead_code,
@@ -123,8 +127,8 @@ impl<S: SpiDevice, D: DelayNs, M: ModeT> Pag7665Qn<Pag7665QnSpi<S>, D, M> {
     /// # Errors
     ///
     /// [`InitError::FailedPartIdCheck`] if the part ID is not 0x7660 after one retry,
-    /// [`InitError::FailedBootLoader`] if power-on ready is not set 250 ms after the CPU is
-    /// enabled.
+    /// [`InitError::FailedBootLoader`] if power-on ready is not set about 500 ms after the
+    /// CPU is enabled.
     ///
     /// Initialization also returns an interface error if an SPI operation fails.
     pub async fn init_spi<O: digital::Wait>(
@@ -182,12 +186,14 @@ async fn initialize<I: Interface, D: DelayNs>(
     bus.write(regs::OP_MODE_HOST, &[initial_mode as u8]).await?;
     bus.write(regs::CPU_RESET_ENL, &[1]).await?;
 
-    // The datasheet allows up to 300 ms for power-on ready. This waits 250 ms.
     timer.delay_ms(250).await;
-    let mut int_o_status = [0];
-    bus.read(regs::INTO_STATUS, &mut int_o_status).await?;
-    if int_o_status[0] & 1 != 1 {
-        return Err(InitError::FailedBootLoader);
+    let mut polls = 0;
+    while bus.read_byte(regs::INTO_STATUS).await? & 1 != 1 {
+        if polls == POWER_ON_POLLS {
+            return Err(InitError::FailedBootLoader);
+        }
+        polls += 1;
+        timer.delay_ms(10).await;
     }
 
     bus.write(regs::INTO_STATUS, &[0]).await?;
@@ -949,6 +955,7 @@ pub enum Error<I, O, M> {
 
 #[cfg(test)]
 mod tests {
+    use core::cell::Cell;
     use core::task::{Context, Poll, Waker};
 
     use super::*;
@@ -1058,6 +1065,71 @@ mod tests {
         match future.as_mut().poll(&mut context) {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("mock sensor unexpectedly suspended"),
+        }
+    }
+
+    /// A sensor that reports power-on ready at some time after its CPU was enabled.
+    struct StartingSensor<'a> {
+        now_ms: &'a Cell<u32>,
+        enabled_at_ms: Option<u32>,
+        start_ms: u32,
+    }
+
+    impl Interface for StartingSensor<'_> {
+        type Error = ();
+
+        async fn write(&mut self, address: u8, _: &[u8]) -> Result<(), ()> {
+            if address == regs::CPU_RESET_ENL {
+                self.enabled_at_ms = Some(self.now_ms.get());
+            }
+            Ok(())
+        }
+
+        async fn read(&mut self, address: u8, data: &mut [u8]) -> Result<(), ()> {
+            match address {
+                regs::PART_ID_LO => data.copy_from_slice(&[0x60, 0x76]),
+                regs::INTO_STATUS => {
+                    let ready = self
+                        .enabled_at_ms
+                        .is_some_and(|start| self.now_ms.get() - start >= self.start_ms);
+                    data[0] = u8::from(ready);
+                }
+                _ => data.fill(0),
+            }
+            Ok(())
+        }
+    }
+
+    struct Clock<'a>(&'a Cell<u32>);
+
+    impl DelayNs for Clock<'_> {
+        async fn delay_ns(&mut self, ns: u32) {
+            self.0.set(self.0.get() + ns / 1_000_000);
+        }
+    }
+
+    #[test]
+    fn a_sensor_that_starts_slowly_is_waited_for() {
+        // The time from the enabled CPU to the end of the wait, for each start time.
+        for (start_ms, waited_ms) in [(100, Some(250)), (300, Some(300)), (501, None)] {
+            let now_ms = Cell::new(0);
+            let mut bus = StartingSensor {
+                now_ms: &now_ms,
+                enabled_at_ms: None,
+                start_ms,
+            };
+            let result = ready(initialize(&mut bus, &mut Clock(&now_ms), Mode::Idle));
+            let waited = now_ms.get() - bus.enabled_at_ms.unwrap();
+            match waited_ms {
+                Some(expected) => {
+                    result.unwrap();
+                    assert_eq!(waited, expected);
+                }
+                None => {
+                    assert!(matches!(result, Err(InitError::FailedBootLoader)));
+                    assert_eq!(waited, 500);
+                }
+            }
         }
     }
 
