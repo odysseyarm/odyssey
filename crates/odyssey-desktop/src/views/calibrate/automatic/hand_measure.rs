@@ -469,7 +469,7 @@ impl HandMeasure {
     }
 }
 
-const NO_PICTURE: &str = "Couldn't show the line or frame on the chosen display. Check the display in step 2, then try again.";
+const NO_PICTURE: &str = "Couldn't show the line or frame on the chosen display. Check \"Which display?\", then try again.";
 
 impl Render for HandMeasure {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
