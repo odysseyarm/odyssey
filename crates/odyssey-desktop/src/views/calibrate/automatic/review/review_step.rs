@@ -209,7 +209,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     let mut facts: Vec<AnyElement> = quality
         .checks
         .iter()
-        .map(|check| fact(p, check.label, check.value.clone()))
+        .map(|check| fact(p, check.kind.label(), check.value.clone()))
         .collect();
     facts.push(fact(
         p,
