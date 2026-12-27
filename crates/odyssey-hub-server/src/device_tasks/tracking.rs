@@ -302,6 +302,13 @@ pub(super) struct ZeroBasis {
     pending: Option<UnitQuaternion<f32>>,
 }
 
+/// A zero that was replaced, with what the tracker knew about how it was taken.
+#[derive(Debug)]
+pub(super) struct ReplacedZero {
+    pub(super) offset: Option<Isometry3<f32>>,
+    pub(super) basis: ZeroBasis,
+}
+
 #[cfg(all(test, feature = "sim"))]
 impl ZeroBasis {
     pub(super) const fn moved_to(rotation: UnitQuaternion<f32>) -> Self {
@@ -2133,6 +2140,7 @@ mod tests {
             device_offsets: Arc::default(),
             sight_offsets: Arc::default(),
             zero_bases: Arc::default(),
+            replaced_zeros: Arc::default(),
             device_shot_delays: Arc::default(),
             shot_delay_watch: Arc::default(),
             event_sender,

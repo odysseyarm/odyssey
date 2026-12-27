@@ -579,6 +579,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         device_offsets: Arc::new(Mutex::new(HashMap::new())),
         sight_offsets: Arc::default(),
         zero_bases: Arc::default(),
+        replaced_zeros: Arc::default(),
         device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
         shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
         event_sender,

@@ -13,7 +13,7 @@ use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
 
 use super::messages::{DeviceTaskMessage, Message};
-use super::tracking::ZeroBasis;
+use super::tracking::{ReplacedZero, ZeroBasis};
 use crate::screen_group_store::ScreenGroupStore;
 
 /// BLE address (or, for wired units, the device UUID that stands in for it).
@@ -35,6 +35,10 @@ pub(super) type SightOffsets = Arc<Mutex<HashMap<DeviceAddress, Translation3<f32
 
 /// How the zero of each tracker that disconnected was taken, for when it comes back.
 pub(super) type ZeroBases = Arc<Mutex<HashMap<DeviceAddress, ZeroBasis>>>;
+
+/// What the last reset or removal of each tracker's zero replaced, until that zero changes again.
+/// It is kept here so that it can still be undone after the tracker disconnects and comes back.
+pub(super) type ReplacedZeros = Arc<Mutex<HashMap<DeviceAddress, ReplacedZero>>>;
 
 /// Configured shot delay (milliseconds) per device UUID.
 pub(super) type ShotDelays = Arc<RwLock<HashMap<DeviceAddress, u16>>>;
@@ -60,6 +64,7 @@ pub(super) struct DeviceTaskContext {
     pub(super) device_offsets: DeviceOffsets,
     pub(super) sight_offsets: SightOffsets,
     pub(super) zero_bases: ZeroBases,
+    pub(super) replaced_zeros: ReplacedZeros,
     pub(super) device_shot_delays: ShotDelays,
     pub(super) shot_delay_watch: ShotDelayWatchers,
     pub(super) event_sender: broadcast::Sender<Event>,
@@ -94,6 +99,12 @@ impl DeviceTaskContext {
         let _ = self
             .event_sender
             .send(Event::DeviceEvent(DeviceEvent(device.clone(), kind)));
+    }
+
+    /// Ends the undo of the last reset or removal of a tracker's zero, and returns what it would
+    /// have put back.
+    pub(super) async fn take_replaced_zero(&self, uuid: DeviceAddress) -> Option<ReplacedZero> {
+        self.replaced_zeros.lock().await.remove(&uuid)
     }
 
     /// Tells the server's device list about a change. The list outlives every task, so a

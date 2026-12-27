@@ -94,7 +94,7 @@ The style guide's [Undo and confirm](../design/README.md#undo-and-confirm) secti
 - **Moved trackers, and grouped, renamed or separated screens:** the hub keeps where every screen and tracker was before the last such change (`ScreenGroupStore::undo`). It refuses to undo when a screen or tracker moved since.
 - **Restored calibration:** `session::restore` returns the calibration and the history entries it replaced, and `session::undo_restore` writes them back.
 - **Replaced calibration:** automatic calibration adds the old one to the history before it saves. **Undo** restores it, puts back which screen each display had, and returns to the result, which isn't saved any more.
-- **Zero:** the hub keeps the zero that the last reset or removal replaced until the tracker is zeroed again (`UndoZeroChange`).
+- **Zero:** the hub keeps the zero that the last reset or removal replaced until the tracker is zeroed again, even if the tracker disconnects in between (`UndoZeroChange`).
 
 Closing Zero tracker keeps every tracker's state in memory, so opening it again continues where it was. Setup shows a zero that isn't saved.
 
