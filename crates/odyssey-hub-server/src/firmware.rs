@@ -365,33 +365,11 @@ pub fn read_marker_ota(version: &str, file: &FileEntry) -> Result<Vec<u8>, Firmw
 /// Whether the device with `uuid` is connected and running its application. `false` when
 /// it is absent, cannot be opened, or exposes the DFU-mode interface.
 pub fn is_device_in_app_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
-    let Ok(info) = find_device_by_uuid(uuid, vid, pid) else {
-        return false;
-    };
-    let Ok(device) = info.open().wait() else {
-        return false;
-    };
-
-    // A DFU interface in DFU mode means the bootloader is running.
-    if let Ok(interface_num) = find_dfu_interface(&device) {
-        for config in device.configurations() {
-            for interface in config.interfaces() {
-                if interface.interface_number() != interface_num {
-                    continue;
-                }
-                for alt in interface.alt_settings() {
-                    if alt.class() == DFU_CLASS
-                        && alt.subclass() == DFU_SUBCLASS
-                        && alt.protocol() == DFU_PROTOCOL_DFU_MODE
-                    {
-                        return false;
-                    }
-                }
-            }
-        }
-    }
-
-    true
+    find_device_by_uuid(uuid, vid, pid).is_ok_and(|info| {
+        info.open()
+            .wait()
+            .is_ok_and(|device| !shows_dfu_mode(&device))
+    })
 }
 
 #[derive(Debug, Error)]
@@ -449,7 +427,37 @@ impl DfuError {
 /// bootloader from the runtime interface an application also exposes.
 pub const DFU_CLASS: u8 = 0xFE;
 pub const DFU_SUBCLASS: u8 = 0x01;
-pub const DFU_PROTOCOL_DFU_MODE: u8 = 0x02;
+const DFU_PROTOCOL_DFU_MODE: u8 = 0x02;
+
+/// Whether an interface says that the bootloader is running.
+///
+/// The class alone says nothing. An application exposes a DFU interface too, the *runtime*
+/// one that takes a detach.
+const fn is_dfu_mode(class: u8, subclass: u8, protocol: u8) -> bool {
+    class == DFU_CLASS && subclass == DFU_SUBCLASS && protocol == DFU_PROTOCOL_DFU_MODE
+}
+
+/// Whether a device is in its bootloader, by what the operating system lists for it.
+pub(crate) fn lists_dfu_mode(info: &nusb::DeviceInfo) -> bool {
+    info.interfaces().any(|interface| {
+        is_dfu_mode(
+            interface.class(),
+            interface.subclass(),
+            interface.protocol(),
+        )
+    })
+}
+
+/// Whether a device that could be opened is in its bootloader.
+fn shows_dfu_mode(device: &nusb::Device) -> bool {
+    device.configurations().any(|config| {
+        config.interfaces().any(|interface| {
+            interface
+                .alt_settings()
+                .any(|alt| is_dfu_mode(alt.class(), alt.subclass(), alt.protocol()))
+        })
+    })
+}
 
 /// Finds a USB device by VID/PID and UUID, matched against the USB serial number.
 ///
@@ -593,9 +601,7 @@ pub fn determine_target_slot_for_device(
     vid: u16,
     pid: u16,
 ) -> Result<(&'static str, &'static str, u8), DfuError> {
-    let info = find_bootloader_by_uuid(uuid, vid, pid)?;
-    let device = info.open().wait()?;
-    let interface_num = find_dfu_interface(&device)?;
+    let (device, interface_num) = open_bootloader(*uuid, vid, pid)?;
     determine_target_slot(&device, interface_num)
 }
 
@@ -618,6 +624,15 @@ pub fn find_bootloader_by_uuid(
         // application's id instead.
         Err(_) => crate::migration::find_bootloader_sharing_app_pid(*uuid, vid, app_pid),
     }
+}
+
+/// Opens a device that is running its bootloader, and finds its DFU interface.
+fn open_bootloader(uuid: [u8; 6], vid: u16, app_pid: u16) -> Result<(nusb::Device, u8), DfuError> {
+    let device = find_bootloader_by_uuid(&uuid, vid, app_pid)?
+        .open()
+        .wait()?;
+    let interface_num = find_dfu_interface(&device)?;
+    Ok((device, interface_num))
 }
 
 /// Reads the bootloader's `SemVer`, preferring the counter identity over the historical
@@ -733,13 +748,7 @@ async fn read_optional_descriptor(device: &nusb::Device, index: u8) -> Option<St
 ///
 /// Only DFU-mode interfaces count. Applications expose a runtime DFU interface too.
 pub fn is_device_in_dfu_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
-    find_bootloader_by_uuid(uuid, vid, pid).is_ok_and(|info| {
-        info.interfaces().any(|i| {
-            i.class() == DFU_CLASS
-                && i.subclass() == DFU_SUBCLASS
-                && i.protocol() == DFU_PROTOCOL_DFU_MODE
-        })
-    })
+    find_bootloader_by_uuid(uuid, vid, pid).is_ok_and(|info| lists_dfu_mode(&info))
 }
 
 /// Finds the alt setting that writes the stage2 bootloader itself.
@@ -748,9 +757,7 @@ pub fn is_device_in_dfu_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or inspected,
 /// or does not expose its bootloader alternate setting.
 pub fn find_bootloader_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<u8, DfuError> {
-    let info = find_bootloader_by_uuid(uuid, vid, pid)?;
-    let device = info.open().wait()?;
-    let interface_num = find_dfu_interface(&device)?;
+    let (device, interface_num) = open_bootloader(*uuid, vid, pid)?;
     find_alt_for_slot(&device, interface_num, "BOOTLOADER")
 }
 
@@ -762,9 +769,7 @@ pub fn find_bootloader_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Res
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or inspected,
 /// or does not expose its net-core alternate setting.
 pub fn find_netcore_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<u8, DfuError> {
-    let info = find_bootloader_by_uuid(uuid, vid, pid)?;
-    let device = info.open().wait()?;
-    let interface_num = find_dfu_interface(&device)?;
+    let (device, interface_num) = open_bootloader(*uuid, vid, pid)?;
     find_alt_for_slot(&device, interface_num, NETCORE_ALT_LABEL)
 }
 
@@ -1019,10 +1024,8 @@ where
 {
     let version = read_bootloader_release_for_device(uuid, vid, pid).await?;
     let use_metadata = transfer_uses_header(metadata, version.as_ref())?;
-    let info = find_bootloader_by_uuid(uuid, vid, pid)?;
-    let device = info.open().wait()?;
-    let interface = find_dfu_interface(&device)?;
-    let interface = device.claim_interface(interface).wait()?;
+    let (device, interface_num) = open_bootloader(*uuid, vid, pid)?;
+    let interface = device.claim_interface(interface_num).wait()?;
     let dfu = dfu_download::open(device, interface, alt).await?;
     tracing::info!("Flashing {} bytes to slot {slot}", firmware.len());
     let component = use_metadata.then_some(metadata.component);
@@ -1073,45 +1076,6 @@ fn uses_header(component: DfuComponent, version: &semver::Version) -> bool {
 /// The bootloader is not (yet) enumerated in DFU mode.
 struct NotInDfuMode;
 
-/// Whether the device with `uuid` currently shows its DFU-mode interface (protocol 0x02,
-/// not the application's runtime 0x01).
-fn is_in_dfu_mode(uuid: [u8; 6], vid: u16, pid: u16) -> bool {
-    let Ok(info) = find_bootloader_by_uuid(&uuid, vid, pid) else {
-        return false;
-    };
-    tracing::debug!("wait_for_dfu_device: found device, checking DFU mode");
-    let Ok(device) = info.open().wait() else {
-        return false;
-    };
-    let Ok(interface_num) = find_dfu_interface(&device) else {
-        return false;
-    };
-    for config in device.configurations() {
-        for interface in config.interfaces() {
-            if interface.interface_number() != interface_num {
-                continue;
-            }
-            for alt in interface.alt_settings() {
-                tracing::debug!(
-                    "wait_for_dfu_device: alt {} class={:02x} subclass={:02x} protocol={:02x}",
-                    alt.alternate_setting(),
-                    alt.class(),
-                    alt.subclass(),
-                    alt.protocol()
-                );
-                if alt.class() == DFU_CLASS
-                    && alt.subclass() == DFU_SUBCLASS
-                    && alt.protocol() == DFU_PROTOCOL_DFU_MODE
-                {
-                    tracing::debug!("wait_for_dfu_device: device is in DFU mode!");
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 /// Polls every 100 ms until the device with `uuid` shows its DFU-mode interface (protocol
 /// 0x02, not the application's runtime 0x01).
 ///
@@ -1131,10 +1095,10 @@ pub async fn wait_for_dfu_device(
     );
 
     let poll = (|| async {
-        if is_in_dfu_mode(*uuid, vid, pid) {
-            Ok(())
-        } else {
-            Err(NotInDfuMode)
+        // The bootloader is listed before it can be opened, and the caller goes on to open it.
+        match open_bootloader(*uuid, vid, pid) {
+            Ok((device, _)) if shows_dfu_mode(&device) => Ok(()),
+            _ => Err(NotInDfuMode),
         }
     })
     .retry(

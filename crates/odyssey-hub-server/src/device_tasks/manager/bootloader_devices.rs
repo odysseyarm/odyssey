@@ -10,7 +10,7 @@ use super::direct_usb::Probed;
 use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id};
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::messages::{DeviceChannels, Message};
-use crate::firmware::{DFU_CLASS, DFU_PROTOCOL_DFU_MODE, DFU_SUBCLASS};
+use crate::firmware::{DFU_CLASS, DFU_SUBCLASS, lists_dfu_mode};
 
 const DFU_PROTOCOL_RUNTIME: u8 = 0x01;
 
@@ -31,7 +31,7 @@ impl UsbDeviceManager {
         {
             return;
         }
-        if !is_in_bootloader(dev_info) {
+        if !lists_dfu_mode(dev_info) {
             return;
         }
         self.track_dfu_device(dev_info, direct_usb_id, None, None)
@@ -49,7 +49,7 @@ impl UsbDeviceManager {
             present.dfu_ids.insert(usb_id);
             return;
         }
-        if is_in_bootloader(dev_info) || has_dfu_runtime(dev_info) {
+        if lists_dfu_mode(dev_info) || has_dfu_runtime(dev_info) {
             let info = dev_info.clone();
             self.probes.start(&usb_id, async move {
                 Probed::MarkerControlBoard {
@@ -66,7 +66,7 @@ impl UsbDeviceManager {
         usb_id: &str,
         firmware_identity: Option<FirmwareVersion>,
     ) {
-        let application_version = (!is_in_bootloader(dev_info)).then(|| {
+        let application_version = (!lists_dfu_mode(dev_info)).then(|| {
             firmware_identity
                 .and_then(|version| version.known().map(|version| version.core))
                 .unwrap_or([0; 3])
@@ -186,17 +186,6 @@ fn has_dfu_runtime(dev_info: &nusb::DeviceInfo) -> bool {
         interface.class() == DFU_CLASS
             && interface.subclass() == DFU_SUBCLASS
             && interface.protocol() == DFU_PROTOCOL_RUNTIME
-    })
-}
-
-/// An application-mode ATS Lite also exposes a class 0xFE interface, for the DFU *runtime*
-/// descriptor it uses to accept a detach, so the class alone says nothing: only protocol
-/// 0x02 means the bootloader is running.
-fn is_in_bootloader(dev_info: &nusb::DeviceInfo) -> bool {
-    dev_info.interfaces().any(|interface| {
-        interface.class() == DFU_CLASS
-            && interface.subclass() == DFU_SUBCLASS
-            && interface.protocol() == DFU_PROTOCOL_DFU_MODE
     })
 }
 
