@@ -16,8 +16,8 @@ use super::layout::{
 use super::nordic::{self, Link, Package, Query};
 use super::{
     DongleTarget, DongleUpdateError, DongleUpdateProgress, FACTORY_BOOTLOADER_PID, FirmwareEntry,
-    VID, connected_targets, download_application, enter_bootloader, flash_application, package,
-    read_asset,
+    VID, connected_targets, download_application, enter_bootloader, flash_application, is_dongle,
+    package, read_asset,
 };
 
 const SERIAL_PORT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -79,8 +79,7 @@ pub async fn provision_dongle(
     }
     let factory = target.device().await?;
     if factory.product_id() != FACTORY_BOOTLOADER_PID
-        || !matches!(target.id.len(), 12 | 16)
-        || !target.id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !is_dongle(factory.product_id(), &target.id)
     {
         return Err(DongleUpdateError::IdentityChanged);
     }

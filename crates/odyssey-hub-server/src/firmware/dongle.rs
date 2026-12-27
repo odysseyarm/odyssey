@@ -47,13 +47,11 @@ impl DongleTarget {
     }
 
     fn from_device(device: &nusb::DeviceInfo) -> Option<Self> {
-        if device.vendor_id() != VID
-            || ![APP_PID, BOOTLOADER_PID, FACTORY_BOOTLOADER_PID].contains(&device.product_id())
-        {
-            return None;
-        }
         let id = device.serial_number()?;
-        if id.is_empty() || device.port_chain().is_empty() {
+        if device.vendor_id() != VID
+            || !is_dongle(device.product_id(), id)
+            || device.port_chain().is_empty()
+        {
             return None;
         }
         Some(Self {
@@ -77,6 +75,19 @@ impl DongleTarget {
                         .is_some_and(|id| id.eq_ignore_ascii_case(&self.id))
             })
             .ok_or(DongleUpdateError::IdentityChanged)
+    }
+}
+
+/// Whether a device with the vendor id [`VID`] is a dongle.
+fn is_dongle(product_id: u16, serial: &str) -> bool {
+    match product_id {
+        APP_PID | BOOTLOADER_PID => !serial.is_empty(),
+        // A legacy ATS VM in update mode has this id too, with a serial number that is the same
+        // on every unit and isn't an address.
+        FACTORY_BOOTLOADER_PID => {
+            matches!(serial.len(), 12 | 16) && serial.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+        _ => false,
     }
 }
 
@@ -390,6 +401,19 @@ mod tests {
                 "{version} {files}"
             );
         }
+    }
+
+    #[test]
+    fn a_tracker_in_update_mode_is_not_a_dongle_to_set_up() {
+        // The serial number that every legacy ATS VM reports.
+        assert!(!is_dongle(FACTORY_BOOTLOADER_PID, "1235678"));
+        for serial in ["C0FFEE123456", "00112233aabbccdd"] {
+            assert!(is_dongle(FACTORY_BOOTLOADER_PID, serial), "{serial}");
+        }
+        assert!(!is_dongle(FACTORY_BOOTLOADER_PID, "C0FFEE12345Z"));
+        assert!(is_dongle(APP_PID, "C0FFEE123456"));
+        assert!(!is_dongle(APP_PID, ""));
+        assert!(!is_dongle(0x5211, "C0FFEE123456"));
     }
 
     #[test]

@@ -200,3 +200,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - An automatic correction no longer replaces a calibration that you save or restore at the same moment.
 - If you leave Setup while the camera software downloads and come back, Setup shows the download instead of offering to start a second one.
 - An accessory that connects or disconnects at the moment you change an accessory's settings shows its new state. Before, the old one could stay until the next change.
+- A legacy ATS VM in update mode is no longer listed as a dongle that needs to be set up.
