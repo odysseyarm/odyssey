@@ -13,19 +13,15 @@ use crate::device::general_settings::GeneralSettings;
 use crate::{Error, Result};
 
 impl VmDevice {
-    async fn prop(&self, id: PropId) -> Result<Prop> {
-        match self.core.request(Request::ReadProp(id)).await? {
-            Response::Prop(prop) => Ok(prop),
-            other => Err(Error::unexpected(&other)),
-        }
-    }
-
     /// Reads the property `id`.
     ///
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
     pub async fn read_prop(&self, id: PropId) -> Result<Prop> {
-        self.prop(id).await
+        match self.core.request(Request::ReadProp(id)).await? {
+            Response::Prop(prop) => Ok(prop),
+            other => Err(Error::unexpected(&other)),
+        }
     }
 
     /// Reads the net core's full version text, empty when the net core reports none.
@@ -33,7 +29,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_netcore_version(&self) -> Result<FirmwareVersion> {
-        match self.prop(PropId::NetCoreVersion).await? {
+        match self.read_prop(PropId::NetCoreVersion).await? {
             Prop::NetCoreVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),
         }
@@ -45,7 +41,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_bootloader_version(&self) -> Result<FirmwareVersion> {
-        match self.prop(PropId::BootloaderVersion).await? {
+        match self.read_prop(PropId::BootloaderVersion).await? {
             Prop::BootloaderVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),
         }
@@ -56,7 +52,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_firmware_version(&self) -> Result<FirmwareVersion> {
-        match self.prop(PropId::FirmwareVersion).await? {
+        match self.read_prop(PropId::FirmwareVersion).await? {
             Prop::FirmwareVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),
         }
@@ -67,7 +63,7 @@ impl VmDevice {
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_uuid(&self) -> Result<[u8; 6]> {
-        match self.prop(PropId::Uuid).await? {
+        match self.read_prop(PropId::Uuid).await? {
             Prop::Uuid(uuid) => Ok(uuid),
             other => Err(Error::unexpected(&other)),
         }
