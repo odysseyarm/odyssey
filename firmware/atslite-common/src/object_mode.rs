@@ -880,7 +880,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 image_state.restore_complete.wait().await;
             }
             Timer::after_millis(100).await;
-            crate::settings::settings_wait_settled(Duration::from_millis(500)).await;
+            crate::settings::STORE.wait_settled().await;
             cortex_m::peripheral::SCB::sys_reset();
         }
     }

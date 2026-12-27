@@ -1,14 +1,14 @@
 //! Code shared by the firmware of all trackers: COBS framing (`packet`) and the state of the USB
-//! connection (`usb_connection`). The `settings` feature adds the task that keeps settings in
-//! flash (`settings_worker`), and the `atslite` feature adds nRF5340 USB device setup with WinUSB
+//! connection (`usb_connection`). The `settings` feature adds the store for the settings
+//! (`settings_worker`), and the `atslite` feature adds nRF5340 USB device setup with WinUSB
 //! support (`usb_device`).
 
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(
-    feature = "atslite",
+    any(feature = "atslite", feature = "settings"),
     expect(
         unsafe_code,
-        reason = "USB serial descriptor conversion uses a checked ASCII-hex buffer"
+        reason = "the USB serial number comes from a checked ASCII-hex buffer, and the linker script names the flash area for the settings"
     )
 )]
 

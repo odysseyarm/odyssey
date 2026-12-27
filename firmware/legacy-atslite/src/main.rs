@@ -390,14 +390,10 @@ async fn main(spawner: Spawner) {
     });
     shared_settings::init_core(&spawner, nvmc_async).await;
 
-    // The legacy nodes and atslite-common's nodes share the worker's LIST, so loading them
+    // The legacy nodes and atslite-common's nodes share the worker's list, so loading them
     // together costs one flash read.
     let (settings_ref, mut atslite_settings) = join(
-        settings::init_legacy_settings(
-            &shared_settings::LIST,
-            shared_settings::settings_flush_now,
-            store_general,
-        ),
+        settings::init_legacy_settings(&shared_settings::STORE, store_general),
         shared_settings::init_nodes(shared_settings::GeneralSettings::two_cameras),
     )
     .await;

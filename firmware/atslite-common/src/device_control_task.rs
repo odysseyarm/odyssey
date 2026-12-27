@@ -406,7 +406,7 @@ async fn handle_request(
             // settings worker writes asynchronously. Resetting through a page
             // erase loses the change and can leave the node undecodable, which
             // costs the device its next boot.
-            settings::settings_wait_settled(Duration::from_millis(500)).await;
+            settings::STORE.wait_settled().await;
             cortex_m::peripheral::SCB::sys_reset();
         }
 

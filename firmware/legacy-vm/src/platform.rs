@@ -36,7 +36,7 @@ impl legacy_common::platform::Platform for VmPlatform {
 
     fn set_ble_name(_name: &str) {}
 
-    async fn settings_wait_settled(timeout: embassy_time::Duration) {
-        legacy_common::settings::settings_wait_settled(timeout).await;
+    fn settings_store() -> &'static legacy_common::settings::SettingsStore {
+        &legacy_common::settings::STORE
     }
 }

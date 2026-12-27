@@ -1,50 +1,29 @@
 //! Flash-backed settings for atslite boards, stored with cfg-noodle: the BLE bond, general
 //! device settings and PAG sensor settings.
 
-mod settings_region {
-    unsafe extern "C" {
-        static __settings_start: u32;
-        static __settings_end: u32;
-    }
-    pub fn get_settings_region() -> core::ops::Range<u32> {
-        let s = core::ptr::addr_of!(__settings_start) as u32;
-        let e = core::ptr::addr_of!(__settings_end) as u32;
-        s..e
-    }
-}
-
 use core::cell::RefCell;
 
 use cfg_noodle::flash::Flash;
 use cfg_noodle::minicbor::{CborLen, Decode, Encode};
-use cfg_noodle::mutex::raw_impls::cs::CriticalSectionRawMutex as NoodleRawMutex;
 use cfg_noodle::sequential_storage::cache::Cache;
-use cfg_noodle::{StorageList, StorageListNode, minicbor};
+use cfg_noodle::{StorageListNode, minicbor};
 use defmt::Format;
+use donger_common::settings_worker::{self, SettingsStore, settings_region, text_cbor};
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
-use embassy_nrf::nvmc::{Nvmc, PAGE_SIZE};
+use embassy_nrf::nvmc::Nvmc;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
-use embassy_sync::signal::Signal;
-use embassy_time::Duration;
+use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use odyssey_protocol::defaults::{self, pag7665};
 use odyssey_protocol::pag7665::Exposure;
-pub use settings_region::get_settings_region;
 
-pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
+pub static STORE: SettingsStore = SettingsStore::new();
 
 // Firmware before multi-bond support kept one bond here. Read once to migrate it.
 static NODE_BLE_BOND: StorageListNode<BleBondSettings> = StorageListNode::new("settings/ble_bond");
 static NODE_BLE_BONDS: StorageListNode<BleBonds> = StorageListNode::new("settings/ble_bonds");
 static NODE_GENERAL: StorageListNode<GeneralSettings> = StorageListNode::new("settings/general");
 static NODE_PAG: StorageListNode<PagSettings> = StorageListNode::new("settings/pag");
-
-static SETTINGS_FLUSH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-/// Raised after the worker has finished a write pass. A reset between the
-/// request and this point interrupts an NVMC erase, which loses the change and
-/// can leave the node undecodable.
-static SETTINGS_SETTLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 // Access is synchronous on the single-threaded application executor: a settings borrow never
 // survives an await and cannot alias the object-mode, USB-control or BLE handlers.
@@ -72,68 +51,28 @@ pub fn with_settings<R>(f: impl FnOnce(&mut Settings) -> R) -> R {
 }
 
 #[embassy_executor::task]
-async fn settings_worker(
+async fn worker_task(
     flash_dev: embassy_embedded_hal::adapter::BlockingAsync<Nvmc<'static>>,
     region: core::ops::Range<u32>,
-    auto_interval: Duration,
 ) {
     let mut flash = Flash::new(flash_dev, region, Cache::new_uncached());
-    let mut buffer = [0u8; 4080];
-    donger_common::settings_worker::run(
-        &LIST,
-        &mut flash,
-        &mut buffer,
-        &SETTINGS_FLUSH,
-        &SETTINGS_SETTLED,
-        auto_interval,
-        |error| {
-            if matches!(error, cfg_noodle::error::LoadStoreError::FlashRead(_)) {
-                crate::startup_diagnostics::Phase::SettingsUnreadable.publish();
-            } else {
-                crate::startup_diagnostics::Phase::SettingsInconsistent.publish();
-            }
-        },
-    )
+    settings_worker::run(&STORE, &mut flash, |error| {
+        if matches!(error, cfg_noodle::error::LoadStoreError::FlashRead(_)) {
+            crate::startup_diagnostics::Phase::SettingsUnreadable.publish();
+        } else {
+            crate::startup_diagnostics::Phase::SettingsInconsistent.publish();
+        }
+    })
     .await
 }
 
-#[inline]
-pub fn settings_flush_now() {
-    SETTINGS_FLUSH.signal(());
-}
-
-/// Waits until the worker has completed a write pass, up to `timeout`.
-///
-/// Callers that reset the chip must go through this. Otherwise the reset can
-/// land in the middle of a page erase.
-pub async fn settings_wait_settled(timeout: Duration) {
-    // A completion from an earlier pass says nothing about writes queued since then.
-    SETTINGS_SETTLED.reset();
-    settings_flush_now();
-    if embassy_time::with_timeout(timeout, SETTINGS_SETTLED.wait())
-        .await
-        .is_err()
-    {
-        defmt::warn!("settings did not settle within {:?}, continuing", timeout);
-    }
-}
-
 /// Spawns the settings I/O worker. Call before `init_nodes()` or any `attach_with_default` on
-/// `LIST`. Attaches no nodes. Call `publish` after loading the board's nodes.
+/// `STORE`. Attaches no nodes. Call `publish` after loading the board's nodes.
 pub async fn init_core(
     spawner: &Spawner,
     flash_dev: embassy_embedded_hal::adapter::BlockingAsync<Nvmc<'static>>,
 ) {
-    let region = get_settings_region();
-    defmt::info!(
-        "[settings] Settings flash region: {:#010x}..{:#010x} (size={}KB)",
-        region.start,
-        region.end,
-        (region.end - region.start) / 1024
-    );
-    assert!((region.end - region.start) as usize >= 2 * PAGE_SIZE);
-
-    spawner.spawn(settings_worker(flash_dev, region.clone(), Duration::from_secs(10)).unwrap());
+    spawner.spawn(worker_task(flash_dev, settings_region()).unwrap());
 }
 
 /// Loads every node of this crate, moving a bond stored by single-bond firmware into the first
@@ -143,10 +82,10 @@ pub async fn init_core(
 /// `general` is what a tracker without saved settings starts with. It has the board's cameras.
 pub async fn init_nodes(general: fn() -> GeneralSettings) -> Settings {
     let (h_legacy, h_bonds, h_general, h_pag) = join4(
-        NODE_BLE_BOND.attach_with_default(&LIST, ble_bond_default),
-        NODE_BLE_BONDS.attach_with_default(&LIST, BleBonds::default),
-        NODE_GENERAL.attach_with_default(&LIST, general),
-        NODE_PAG.attach_with_default(&LIST, PagSettings::default),
+        NODE_BLE_BOND.attach_with_default(&STORE.list, ble_bond_default),
+        NODE_BLE_BONDS.attach_with_default(&STORE.list, BleBonds::default),
+        NODE_GENERAL.attach_with_default(&STORE.list, general),
+        NODE_PAG.attach_with_default(&STORE.list, PagSettings::default),
     )
     .await;
     let (mut h_legacy, mut h_bonds) = (h_legacy.unwrap(), h_bonds.unwrap());
@@ -159,7 +98,7 @@ pub async fn init_nodes(general: fn() -> GeneralSettings) -> Settings {
             h_bonds.write(&bonds).await.unwrap();
         }
         h_legacy.write(&ble_bond_default()).await.unwrap();
-        settings_flush_now();
+        STORE.flush_now();
     }
 
     Settings {
@@ -286,62 +225,26 @@ impl Settings {
 
     fn ble_bonds_write(&self) {
         embassy_futures::block_on(async {
-            let mut hb = NODE_BLE_BONDS.attach(&LIST).await.unwrap();
+            let mut hb = NODE_BLE_BONDS.attach(&STORE.list).await.unwrap();
             hb.write(&self.ble_bonds).await.unwrap();
         });
-        settings_flush_now();
+        STORE.flush_now();
     }
 
     pub fn general_write(&self) {
         embassy_futures::block_on(async {
-            let mut hg = NODE_GENERAL.attach(&LIST).await.unwrap();
+            let mut hg = NODE_GENERAL.attach(&STORE.list).await.unwrap();
             hg.write(&self.general).await.unwrap();
         });
-        settings_flush_now();
+        STORE.flush_now();
     }
 
     pub fn pag_write(&self) {
         embassy_futures::block_on(async {
-            let mut hp = NODE_PAG.attach(&LIST).await.unwrap();
+            let mut hp = NODE_PAG.attach(&STORE.list).await.unwrap();
             hp.write(&self.pag).await.unwrap();
         });
-        settings_flush_now();
-    }
-}
-
-mod heapless_str32_cbor {
-    use cfg_noodle::minicbor::decode::Error;
-    use cfg_noodle::minicbor::encode::{Error as EncodeError, Write};
-    use cfg_noodle::minicbor::{Decoder, Encoder};
-
-    pub(super) fn encode<Ctx, W: Write>(
-        s: &heapless::String<32>,
-        e: &mut Encoder<W>,
-        _ctx: &mut Ctx,
-    ) -> Result<(), EncodeError<W::Error>> {
-        e.str(s.as_str())?;
-        Ok(())
-    }
-
-    pub(super) fn decode<'b, Ctx>(
-        d: &mut Decoder<'b>,
-        _ctx: &mut Ctx,
-    ) -> Result<heapless::String<32>, Error> {
-        let s = d.str()?;
-        let mut hs: heapless::String<32> = heapless::String::new();
-        for c in s.chars() {
-            if hs.push(c).is_err() {
-                break;
-            }
-        }
-        Ok(hs)
-    }
-
-    pub(super) fn cbor_len<Ctx>(s: &heapless::String<32>, _ctx: &mut Ctx) -> usize {
-        let n = s.as_bytes().len();
-        // CBOR text string: 1-byte header for n ≤ 23, 2-byte header for n ≤ 255
-        let header = if n <= 23 { 1 } else { 2 };
-        header + n
+        STORE.flush_now();
     }
 }
 
@@ -366,7 +269,7 @@ pub struct GeneralSettings {
     #[n(7)]
     pub stereo_iso: odyssey_protocol::wire::StereoCalibrationParams,
     #[n(8)]
-    #[cbor(with = "heapless_str32_cbor")]
+    #[cbor(with = "text_cbor")]
     pub name: heapless::String<32>,
     // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
     // 2026. Decoding skips it, and a new field must not use it.
@@ -662,8 +565,8 @@ mod tests {
     };
 
     use super::{
-        BleBondSettings, BleBonds, ble_bond_default, ble_bond_from_bond_info, ble_bond_infos,
-        ble_bond_to_bond_infos, learn_bond_address_kind, untyped_bond_index,
+        BleBondSettings, BleBonds, GeneralSettings, ble_bond_default, ble_bond_from_bond_info,
+        ble_bond_infos, ble_bond_to_bond_infos, learn_bond_address_kind, untyped_bond_index,
     };
 
     const MAX_BONDS: usize = odyssey_protocol::control::MAX_BONDS;
@@ -694,6 +597,29 @@ mod tests {
     struct LegacyBleBonds {
         #[n(0)]
         slots: [BleBondSettings; MAX_BONDS],
+    }
+
+    #[test]
+    fn a_name_is_stored_as_plain_text() {
+        for length in [0, 23, 24, 32] {
+            let name = &"abcdefghijklmnopqrstuvwxyz012345"[..length];
+            let general = GeneralSettings {
+                name: name.try_into().unwrap(),
+                ..GeneralSettings::default()
+            };
+            let mut stored = [0; 512];
+            let mut encoder = minicbor::Encoder::new(&mut stored[..]);
+            encoder.encode(&general).unwrap();
+            let used = 512 - encoder.into_writer().len();
+            // cfg-noodle asks for the length before it writes.
+            assert_eq!(minicbor::len(&general), used);
+            // The name is the last field.
+            let mut text = minicbor::Decoder::new(&stored[..used]);
+            text.set_position(used - length - if length < 24 { 1 } else { 2 });
+            assert_eq!(text.str().unwrap(), name);
+            let loaded: GeneralSettings = minicbor::decode(&stored[..used]).unwrap();
+            assert_eq!(loaded.name, name);
+        }
     }
 
     #[test]

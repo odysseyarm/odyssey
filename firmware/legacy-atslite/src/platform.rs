@@ -6,6 +6,7 @@ use atslite_common::icm_fifo;
 use legacy_common::odyssey_protocol::FirmwareVersion;
 use legacy_common::odyssey_protocol::v1::{Capabilities, Request};
 use legacy_common::platform::Link;
+use legacy_common::settings::SettingsStore;
 
 use crate::imu::{AtsliteImu, AtsliteImuInterrupt};
 use crate::l2cap::AtsliteL2capChannels;
@@ -47,8 +48,8 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         crate::utils::device_id()
     }
 
-    async fn settings_wait_settled(timeout: embassy_time::Duration) {
-        atslite_common::settings::settings_wait_settled(timeout).await;
+    fn settings_store() -> &'static SettingsStore {
+        &atslite_common::settings::STORE
     }
 
     fn set_ble_name(name: &str) {

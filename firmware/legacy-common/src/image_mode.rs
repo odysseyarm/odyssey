@@ -487,7 +487,7 @@ async fn serve<P: Platform>(
     }
     if reset {
         Timer::after_millis(100).await;
-        P::settings_wait_settled(Duration::from_millis(500)).await;
+        P::settings_store().wait_settled().await;
         cortex_m::peripheral::SCB::sys_reset();
     }
     stop

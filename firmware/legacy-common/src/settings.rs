@@ -2,42 +2,27 @@
 //! initialized settings. External persistence callbacks borrow general settings
 //! from that owner and never build a second mutable reference.
 
-mod settings_region {
-    unsafe extern "C" {
-        static __settings_start: u32;
-        static __settings_end: u32;
-    }
-    pub fn get_settings_region() -> core::ops::Range<u32> {
-        let s = core::ptr::addr_of!(__settings_start) as u32;
-        let e = core::ptr::addr_of!(__settings_end) as u32;
-        s..e
-    }
-}
-
 use core::convert::Infallible;
 
+use cfg_noodle::StorageListNode;
 use cfg_noodle::flash::Flash;
 use cfg_noodle::minicbor::{CborLen, Decode, Encode};
-use cfg_noodle::mutex::raw_impls::cs::CriticalSectionRawMutex as NoodleRawMutex;
 use cfg_noodle::sequential_storage::cache::Cache;
-use cfg_noodle::{StorageList, StorageListNode};
 use defmt::Format;
+pub use donger_common::settings_worker::SettingsStore;
+use donger_common::settings_worker::{self, settings_region, text_cbor};
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join4};
-use embassy_nrf::nvmc::{Nvmc, PAGE_SIZE};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::signal::Signal;
-use embassy_time::Duration;
+use embassy_nrf::nvmc::Nvmc;
 use embedded_hal_bus::spi::DeviceError;
 use odyssey_protocol::defaults;
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use paj7025::Paj7025Error;
-pub use settings_region::get_settings_region;
 use static_cell::StaticCell;
 
 use crate::Paj;
 
-pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
+pub static STORE: SettingsStore = SettingsStore::new();
 
 static NODE_PAJS: StorageListNode<PajsSettings> = StorageListNode::new("settings/pajs");
 static NODE_GENERAL: StorageListNode<GeneralSettings> = StorageListNode::new("settings/general");
@@ -46,49 +31,18 @@ static NODE_TRANSIENT: StorageListNode<TransientSettings> =
 
 static NODE_BLE_BOND: StorageListNode<BleBondSettings> = StorageListNode::new("settings/ble_bond");
 
-static SETTINGS_FLUSH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-static SETTINGS_SETTLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-
 static SETTINGS_CELL: StaticCell<Settings> = StaticCell::new();
 
 #[embassy_executor::task]
-async fn settings_worker(
+async fn worker_task(
     flash_dev: embassy_embedded_hal::adapter::BlockingAsync<Nvmc<'static>>,
     region: core::ops::Range<u32>,
-    auto_interval: Duration,
 ) {
     let mut flash = Flash::new(flash_dev, region, Cache::new_uncached());
-    let mut buffer = [0u8; 4080];
-    donger_common::settings_worker::run(
-        &LIST,
-        &mut flash,
-        &mut buffer,
-        &SETTINGS_FLUSH,
-        &SETTINGS_SETTLED,
-        auto_interval,
-        |_| {},
-    )
-    .await
+    settings_worker::run(&STORE, &mut flash, |_| {}).await
 }
 
-#[inline]
-pub fn settings_flush_now() {
-    SETTINGS_FLUSH.signal(());
-}
-
-/// Waits for the VM's settings worker to finish a write pass before resetting.
-pub async fn settings_wait_settled(timeout: Duration) {
-    SETTINGS_SETTLED.reset();
-    settings_flush_now();
-    if embassy_time::with_timeout(timeout, SETTINGS_SETTLED.wait())
-        .await
-        .is_err()
-    {
-        defmt::warn!("settings did not settle within {:?}, continuing", timeout);
-    }
-}
-
-/// Self-contained init that spawns its own worker on this module's LIST, for
+/// Self-contained init that spawns its own worker on this module's `STORE`, for
 /// boards that share no settings infrastructure with another crate (the VM).
 pub async fn init_settings(
     spawner: &Spawner,
@@ -97,22 +51,13 @@ pub async fn init_settings(
     pajr3: &mut Paj<'_>,
 ) -> Result<&'static mut Settings, Paj7025Error<DeviceError<embassy_nrf::spim::Error, Infallible>>>
 {
-    let region = get_settings_region();
-    defmt::info!(
-        "[settings] Settings flash region: {:#010x}..{:#010x} (size={}KB)",
-        region.start,
-        region.end,
-        (region.end - region.start) / 1024
-    );
-    assert!((region.end - region.start) as usize >= 2 * PAGE_SIZE);
-
-    spawner.spawn(settings_worker(flash_dev, region.clone(), Duration::from_secs(10)).unwrap());
+    spawner.spawn(worker_task(flash_dev, settings_region()).unwrap());
 
     let (h_pajs, h_general, h_transient, h_ble_bond) = join4(
-        NODE_PAJS.attach_with_default(&LIST, PajsSettings::default),
-        NODE_GENERAL.attach_with_default(&LIST, GeneralSettings::default),
-        NODE_TRANSIENT.attach_with_default(&LIST, TransientSettings::default),
-        NODE_BLE_BOND.attach_with_default(&LIST, BleBondSettings::default),
+        NODE_PAJS.attach_with_default(&STORE.list, PajsSettings::default),
+        NODE_GENERAL.attach_with_default(&STORE.list, GeneralSettings::default),
+        NODE_TRANSIENT.attach_with_default(&STORE.list, TransientSettings::default),
+        NODE_BLE_BOND.attach_with_default(&STORE.list, BleBondSettings::default),
     )
     .await;
     let (h_pajs, h_general, h_transient, h_ble_bond) = (
@@ -133,8 +78,7 @@ pub async fn init_settings(
         transient,
         ble_bond,
         storage: Storage {
-            list: &LIST,
-            flush: settings_flush_now,
+            store: &STORE,
             write_general: None,
         },
     };
@@ -143,24 +87,22 @@ pub async fn init_settings(
     Ok(SETTINGS_CELL.init(s))
 }
 
-/// Attaches the legacy settings nodes to an external `StorageList` (e.g. from
-/// atslite-common).
+/// Attaches the legacy settings nodes to the store of another crate (e.g. atslite-common).
 ///
-/// The caller must already run the worker on that list and apply
+/// The caller must already run the worker of that store and apply
 /// the returned sensor settings. Await it together with the external crate's node
 /// loading so one flash read serves both. No worker is spawned and the BLE bond is
 /// left to the external crate, which also stores the general settings: `write_general` hands them
-/// over, and `flush` asks its worker for a write pass.
+/// over.
 pub async fn init_legacy_settings(
-    list: &'static StorageList<NoodleRawMutex>,
-    flush: fn(),
+    store: &'static SettingsStore,
     write_general: fn(&GeneralSettings),
 ) -> &'static mut Settings {
     // NODE_GENERAL belongs to atslite-common ("settings/general"). The caller
     // fills general settings from it after loading that crate's nodes.
     let (h_pajs, h_transient) = join(
-        NODE_PAJS.attach_with_default(list, PajsSettings::default),
-        NODE_TRANSIENT.attach_with_default(list, TransientSettings::default),
+        NODE_PAJS.attach_with_default(&store.list, PajsSettings::default),
+        NODE_TRANSIENT.attach_with_default(&store.list, TransientSettings::default),
     )
     .await;
     let (h_pajs, h_transient) = (h_pajs.unwrap(), h_transient.unwrap());
@@ -176,8 +118,7 @@ pub async fn init_legacy_settings(
         // The external crate owns the BLE bond. This is a placeholder.
         ble_bond: BleBondSettings::default(),
         storage: Storage {
-            list,
-            flush,
+            store,
             write_general: Some(write_general),
         },
     };
@@ -196,10 +137,8 @@ pub struct Settings {
 
 /// Where [`Settings`] are stored.
 struct Storage {
-    /// This module's own `LIST`, or that of the crate the board shares its storage with.
-    list: &'static StorageList<NoodleRawMutex>,
-    /// Asks the worker of `list` for a write pass.
-    flush: fn(),
+    /// This module's own `STORE`, or that of the crate the board shares its storage with.
+    store: &'static SettingsStore,
     /// Stores the general settings where the other crate owns that record.
     write_general: Option<fn(&GeneralSettings)>,
 }
@@ -221,8 +160,7 @@ impl Settings {
             transient: TransientSettings::default(),
             ble_bond: BleBondSettings::default(),
             storage: Storage {
-                list: &LIST,
-                flush: || {},
+                store: &STORE,
                 write_general: Some(|_| {}),
             },
         }))
@@ -238,34 +176,40 @@ impl Settings {
 
     pub fn write(&self) {
         embassy_futures::block_on(async {
-            let mut hp = NODE_PAJS.attach(self.storage.list).await.unwrap();
+            let mut hp = NODE_PAJS.attach(&self.storage.store.list).await.unwrap();
             hp.write(&self.pajs).await.unwrap();
         });
         if let Some(write_general) = self.storage.write_general {
             write_general(&self.general);
         } else {
             embassy_futures::block_on(async {
-                let mut hg = NODE_GENERAL.attach(self.storage.list).await.unwrap();
+                let mut hg = NODE_GENERAL.attach(&self.storage.store.list).await.unwrap();
                 hg.write(&self.general).await.unwrap();
             });
         }
-        (self.storage.flush)();
+        self.storage.store.flush_now();
     }
 
     pub fn transient_write(&self) {
         embassy_futures::block_on(async {
-            let mut ht = NODE_TRANSIENT.attach(self.storage.list).await.unwrap();
+            let mut ht = NODE_TRANSIENT
+                .attach(&self.storage.store.list)
+                .await
+                .unwrap();
             ht.write(&self.transient).await.unwrap();
         });
-        (self.storage.flush)();
+        self.storage.store.flush_now();
     }
 
     pub fn ble_bond_write(&self) {
         embassy_futures::block_on(async {
-            let mut hb = NODE_BLE_BOND.attach(self.storage.list).await.unwrap();
+            let mut hb = NODE_BLE_BOND
+                .attach(&self.storage.store.list)
+                .await
+                .unwrap();
             hb.write(&self.ble_bond).await.unwrap();
         });
-        (self.storage.flush)();
+        self.storage.store.flush_now();
     }
 
     pub fn ble_bond_clear(&mut self) {
@@ -589,41 +533,6 @@ impl PajsSettings {
     }
 }
 
-mod heapless_str32_cbor {
-    use cfg_noodle::minicbor::decode::Error;
-    use cfg_noodle::minicbor::encode::{Error as EncodeError, Write};
-    use cfg_noodle::minicbor::{Decoder, Encoder};
-
-    pub(super) fn encode<Ctx, W: Write>(
-        s: &heapless::String<32>,
-        e: &mut Encoder<W>,
-        _ctx: &mut Ctx,
-    ) -> Result<(), EncodeError<W::Error>> {
-        e.str(s.as_str())?;
-        Ok(())
-    }
-
-    pub(super) fn decode<'b, Ctx>(
-        d: &mut Decoder<'b>,
-        _ctx: &mut Ctx,
-    ) -> Result<heapless::String<32>, Error> {
-        let s = d.str()?;
-        let mut hs: heapless::String<32> = heapless::String::new();
-        for c in s.chars() {
-            if hs.push(c).is_err() {
-                break;
-            }
-        }
-        Ok(hs)
-    }
-
-    pub(super) fn cbor_len<Ctx>(s: &heapless::String<32>, _ctx: &mut Ctx) -> usize {
-        let n = s.as_bytes().len();
-        let header = if n <= 23 { 1 } else { 2 };
-        header + n
-    }
-}
-
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
 pub struct GeneralSettings {
     #[n(0)]
@@ -645,7 +554,7 @@ pub struct GeneralSettings {
     #[n(7)]
     pub transport_mode: odyssey_protocol::control::device::TransportMode,
     #[n(8)]
-    #[cbor(with = "heapless_str32_cbor")]
+    #[cbor(with = "text_cbor")]
     pub name: heapless::String<32>,
     // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
     // 2026. Decoding skips it, and a new field must not use it.

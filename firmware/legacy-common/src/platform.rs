@@ -2,6 +2,7 @@
 //! logic here stays board-independent.
 use crate::odyssey_protocol::FirmwareVersion;
 use crate::odyssey_protocol::v1::{Capabilities, HostMsg, Request, UnitMsg};
+use crate::settings::SettingsStore;
 
 /// One IMU sample.
 #[derive(Debug)]
@@ -100,8 +101,8 @@ pub trait Platform {
     /// Returns the device ID of this board.
     fn device_id() -> [u8; 8];
 
-    /// Waits for this board's settings worker before resetting flash hardware.
-    fn settings_wait_settled(timeout: embassy_time::Duration) -> impl Future<Output = ()>;
+    /// Returns the store whose worker writes this board's settings.
+    fn settings_store() -> &'static SettingsStore;
 
     /// Features this board implements, reported in `Hello`.
     const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
