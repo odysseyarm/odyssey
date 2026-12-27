@@ -48,9 +48,9 @@ const ENROLL_TIMEOUT: Duration = Duration::from_secs(28);
 const OTA_IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a shot sensor's link on the host's own Bluetooth is checked.
 const LINK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
-/// How long an accessory stays listed after a dongle last heard it. Longer than the 45 s a dongle
+/// How long an accessory stays listed after a radio last heard it. Longer than the 45 s a dongle
 /// can go without scanning while it tries devices that are off.
-const NEARBY_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const NEARBY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Which radio an accessory session talks through.
 #[derive(Clone)]

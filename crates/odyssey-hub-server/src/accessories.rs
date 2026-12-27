@@ -848,6 +848,7 @@ impl AccessoryManager {
             event_tx: self.event_tx.clone(),
             device_list: self.device_list.clone(),
             stop: stop.clone(),
+            shutdown: self.stop.clone(),
         };
         let enrolled_radio = worker.info.radio.clone();
         let task = tokio::spawn(async move {
@@ -1033,7 +1034,10 @@ struct SessionContext {
     updates: mpsc::Sender<RadioEvent>,
     event_tx: broadcast::Sender<Event>,
     device_list: DeviceList,
+    /// Ends this session, for example when its radio goes away.
     stop: CancellationToken,
+    /// Ends every session, when the hub stops.
+    shutdown: CancellationToken,
 }
 
 impl SessionContext {
@@ -1069,18 +1073,16 @@ impl SessionContext {
                 "Could not connect to marker over selected Bluetooth radio: {error}"
             ));
         }
-        let result = ota::update(&mut link, &self.info, desktop_version).await;
+        // A radio that goes away doesn't end the update, which connects again by itself.
+        let result = tokio::select! {
+            () = self.shutdown.cancelled() => Err("Marker OTA canceled".into()),
+            result = ota::update(&mut link, &self.info, desktop_version) => result,
+        };
         if result.is_ok() {
             self.report_marker_update(&link).await;
         }
-        let disconnected = link.disconnect(false).await;
-        match (result, disconnected) {
-            (Ok(message), Ok(())) => Ok(message),
-            (Err(error), _) => Err(error),
-            (_, Err(error)) => Err(format!(
-                "Marker update finished but disconnect failed: {error}"
-            )),
-        }
+        self.end(&link, false).await;
+        result
     }
 
     /// Connects once, reads the marker's Hello version through an OTA query and disconnects.
@@ -1130,8 +1132,15 @@ impl SessionContext {
                 link.connect(&self.info, true).await
             } => result,
         };
-        let disconnected = link.disconnect(marker).await;
-        result.and(disconnected)
+        self.end(&link, marker).await;
+        result
+    }
+
+    /// Disconnects once the work on `link` is done. A failure here doesn't undo that work.
+    async fn end(&self, link: &Link, marker: bool) {
+        if let Err(error) = link.disconnect(marker).await {
+            tracing::warn!(address = ?self.address, %error, "Could not disconnect the accessory");
+        }
     }
 
     async fn reset_marker_mode(mut self) -> Result<(), String> {
@@ -1151,8 +1160,8 @@ impl SessionContext {
             } => result,
         };
         self.report_marker_update(&link).await;
-        let disconnected = link.disconnect(connected).await;
-        result.and(disconnected)
+        self.end(&link, connected).await;
+        result
     }
 
     /// Resolves once nothing asks for this marker board any more. Pends forever for other
@@ -1709,6 +1718,7 @@ mod tests {
             event_tx: broadcast::channel(4).0,
             device_list: DeviceList::default(),
             stop: stop.clone(),
+            shutdown: CancellationToken::new(),
         };
         let task = tokio::spawn(context.run());
         let state = states.recv().await.unwrap();
@@ -1811,6 +1821,7 @@ mod tests {
             event_tx: broadcast::channel(4).0,
             device_list: DeviceList::default(),
             stop: CancellationToken::new(),
+            shutdown: CancellationToken::new(),
         };
         let task = tokio::spawn(context.reset_marker_mode());
         let events = broadcast::channel(4).0;
@@ -1946,6 +1957,7 @@ mod tests {
             event_tx: broadcast::channel(4).0,
             device_list: DeviceList::default(),
             stop: CancellationToken::new(),
+            shutdown: CancellationToken::new(),
         };
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
@@ -2040,6 +2052,7 @@ mod tests {
             event_tx: broadcast::channel(4).0,
             device_list: DeviceList::default(),
             stop: stop.clone(),
+            shutdown: CancellationToken::new(),
         };
         let own = demand.acquire(Some(1));
         let task = tokio::spawn(context.run());
@@ -2088,6 +2101,7 @@ mod tests {
             event_tx,
             device_list,
             stop: stop.clone(),
+            shutdown: CancellationToken::new(),
         };
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
@@ -2117,6 +2131,50 @@ mod tests {
         assert_eq!(command, wire::Command::Disconnect { address });
         reply.send(Ok(wire::Reply::Done())).unwrap();
         task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accessory_that_paired_stays_paired_when_the_disconnect_fails() {
+        let address = [1; 6];
+        let info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
+        let (_info_sender, info_watch) = watch::channel(HashMap::new());
+        let (list, mut incoming) = listed_dongle();
+        let context = SessionContext {
+            address,
+            generation: 1,
+            info,
+            backend: RadioBackend::Dongle(list, "test".into()),
+            nearby: watch::channel(HashMap::new()).1,
+            info_watch,
+            demand: MarkerDemand::default().subscribe(),
+            updates: mpsc::channel(64).0,
+            event_tx: broadcast::channel(4).0,
+            device_list: DeviceList::default(),
+            stop: CancellationToken::new(),
+            shutdown: CancellationToken::new(),
+        };
+        let task = tokio::spawn(context.enroll());
+        let events = broadcast::channel(4).0;
+        let (command, reply) = next_command(&mut incoming, &events).await;
+        assert!(matches!(
+            command,
+            wire::Command::Connect { enroll: true, .. }
+        ));
+        reply.send(Ok(wire::Reply::Done())).unwrap();
+        events
+            .send(wire::Event::Connected {
+                address,
+                profile: wire::Profile::DryFireMag,
+            })
+            .unwrap();
+        let (command, reply) = next_command(&mut incoming, &events).await;
+        assert_eq!(command, wire::Command::Disconnect { address });
+        reply
+            .send(Err(odyssey_usb::Error::Accessory(
+                wire::Error::NotConnected,
+            )))
+            .unwrap();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -2222,6 +2280,7 @@ mod tests {
             event_tx: broadcast::channel(4).0,
             device_list: DeviceList::default(),
             stop: stop.clone(),
+            shutdown: CancellationToken::new(),
         };
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;

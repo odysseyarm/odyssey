@@ -2,20 +2,23 @@
 //! discovering accessories, and pairing, with the `BlueZ` bond cleanup enrollment needs on
 //! Linux.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use btleplug::api::{Central as _, Manager as _, Peripheral as _, ScanFilter};
 use btleplug::platform::{Adapter, Manager, Peripheral};
-use odyssey_hub_common::accessory::{AccessoryRadio, DiscoveredAccessory};
+use futures::StreamExt as _;
+use futures::stream::BoxStream;
+use odyssey_hub_common::accessory::{AccessoryRadio, AccessoryType, DiscoveredAccessory};
 use odyssey_protocol::marker_control;
 use tokio::sync::watch;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 #[cfg(target_os = "linux")]
 use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
 
-use super::transport::{PairingWindows, cache_discovery, profile, unix_time_ms};
+use super::transport::{NEARBY_TIMEOUT, PairingWindows, cache_discovery, profile, unix_time_ms};
 use super::{RadioBackend, RadioDescriptor, RadioEvent, detected_type, io};
 #[cfg(target_os = "linux")]
 use crate::device_tasks::native_ble;
@@ -124,6 +127,80 @@ async fn bluez() -> Result<bluez_async::BluetoothSession, String> {
     native_ble::session().await.map_err(|e| e.to_string())
 }
 
+/// What a scan tells besides the system's list of devices.
+enum ScanNews {
+    /// The device with this id advertised.
+    Heard(String),
+    /// The radio was turned on or off, which ended the scan.
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(dead_code, reason = "only Windows ends a scan with its radio")
+    )]
+    RadioSwitched,
+}
+
+#[cfg(target_os = "linux")]
+async fn scan_news(_adapter: &Adapter) -> Result<BoxStream<'static, ScanNews>, String> {
+    use bluez_async::{BluetoothEvent, DeviceEvent};
+
+    // The adapter's own events ask BlueZ about the device again for every advertisement.
+    let events = io(bluez().await?.event_stream()).await?;
+    Ok(events
+        .filter_map(|event| {
+            std::future::ready(match event {
+                BluetoothEvent::Device {
+                    id,
+                    event:
+                        DeviceEvent::Rssi { .. }
+                        | DeviceEvent::ServiceData { .. }
+                        | DeviceEvent::ManufacturerData { .. },
+                } => Some(ScanNews::Heard(id.to_string())),
+                _ => None,
+            })
+        })
+        .boxed())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn scan_news(adapter: &Adapter) -> Result<BoxStream<'static, ScanNews>, String> {
+    use btleplug::api::CentralEvent;
+
+    let events = io(adapter.events()).await?;
+    Ok(events
+        .filter_map(|event| {
+            std::future::ready(match event {
+                CentralEvent::DeviceDiscovered(id)
+                | CentralEvent::DeviceUpdated(id)
+                | CentralEvent::ManufacturerDataAdvertisement { id, .. }
+                | CentralEvent::ServiceDataAdvertisement { id, .. }
+                | CentralEvent::ServicesAdvertisement { id, .. } => {
+                    Some(ScanNews::Heard(id.to_string()))
+                }
+                #[cfg(target_os = "windows")]
+                CentralEvent::StateUpdate(_) => Some(ScanNews::RadioSwitched),
+                _ => None,
+            })
+        })
+        .boxed())
+}
+
+/// When each accessory was last heard. The system's list also has devices that are long gone:
+/// `BlueZ` keeps every paired one, and btleplug keeps all it ever saw on the other systems.
+#[derive(Default)]
+struct LastHeard(HashMap<[u8; 6], Instant>);
+
+impl LastHeard {
+    fn hear(&mut self, address: [u8; 6]) {
+        self.0.insert(address, Instant::now());
+    }
+
+    fn is_near(&self, address: [u8; 6]) -> bool {
+        self.0
+            .get(&address)
+            .is_some_and(|heard| heard.elapsed() < NEARBY_TIMEOUT)
+    }
+}
+
 pub(super) async fn discover(
     native: NativeRadio,
     radio: AccessoryRadio,
@@ -148,9 +225,24 @@ pub(super) async fn discover(
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         let mut discoveries = HashMap::new();
         let mut pairing_windows = PairingWindows::default();
+        let mut last_heard = LastHeard::default();
+        let mut heard = HashSet::new();
+        let mut news = scan_news(&adapter).await?;
         start_scan(&adapter).await?;
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                news = news.next() => match news {
+                    Some(ScanNews::Heard(id)) => {
+                        heard.insert(id);
+                        continue;
+                    }
+                    Some(ScanNews::RadioSwitched) => {
+                        return Err("The Bluetooth radio was turned on or off".to_string());
+                    }
+                    None => return Err("Bluetooth stopped reporting devices".to_string()),
+                }
+            }
             // A replaced worker's late StopDiscovery ends this D-Bus client's discovery, so
             // BlueZ discovery is asked for again on every tick. WinRT adds a handler per start.
             if cfg!(target_os = "linux") {
@@ -177,15 +269,27 @@ pub(super) async fn discover(
                 };
                 let accessory =
                     cache_discovery(&mut discoveries, address, profile(ty), name.as_bytes());
-                if ty == odyssey_hub_common::accessory::AccessoryType::MarkerControlBoard
+                if ty == AccessoryType::MarkerControlBoard
                     && let Some(seconds) = advertised_pairing_window(&properties.service_data)
                 {
                     accessory.pairing_window_expires_at_ms =
                         pairing_windows.update(address, seconds, unix_time_ms());
                 }
-                found.push(accessory.clone());
+                // A connected marker board doesn't advertise, and stays in the list.
+                if heard.contains(&peripheral.id().to_string())
+                    || ty == AccessoryType::MarkerControlBoard
+                        && last_heard.is_near(address)
+                        && io(peripheral.is_connected()).await.unwrap_or(false)
+                {
+                    last_heard.hear(address);
+                }
+                if last_heard.is_near(address) {
+                    found.push(accessory.clone());
+                }
+                // One that went silent can still be connected to.
                 by_address.insert(address, peripheral);
             }
+            heard.clear();
             nearby.send_replace(by_address);
             events
                 .send(RadioEvent::Discovery {
@@ -350,9 +454,20 @@ pub(super) async fn pair(peripheral: &Peripheral) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::accessory::AccessoryType;
-
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accessory_is_near_until_it_was_silent_for_a_minute() {
+        let mut last_heard = LastHeard::default();
+        assert!(!last_heard.is_near([1; 6]), "listed by the system only");
+        last_heard.hear([1; 6]);
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        last_heard.hear([2; 6]);
+        assert!(last_heard.is_near([1; 6]));
+        tokio::time::advance(NEARBY_TIMEOUT / 2).await;
+        assert!(!last_heard.is_near([1; 6]));
+        assert!(last_heard.is_near([2; 6]));
+    }
 
     #[test]
     fn service_data_detects_nameless_marker_without_assuming_pairing_mode() {
