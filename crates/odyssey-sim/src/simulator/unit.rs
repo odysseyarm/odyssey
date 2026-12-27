@@ -1725,6 +1725,23 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_bonds_leaves_pairing_to_end_with_a_result() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let start = Request::StartPairing(PairingStart { timeout_ms: 1000 });
+        ask(&mut model, &mut transfers, start);
+        model
+            .command(Target::default(), Command::ClearBonds)
+            .unwrap();
+        model
+            .command(Target::default(), Command::Advance { millis: 1000 })
+            .unwrap();
+        let ended = std::iter::from_fn(|| transfers.try_recv().ok())
+            .flat_map(|transfer| read_all::<UnitMsg>(&transfer))
+            .any(|message| matches!(message, UnitMsg::PairingResult(_)));
+        assert!(ended, "whoever waits for the result gets one");
+    }
+
+    #[test]
     fn starting_pairing_again_only_restarts_its_timeout() {
         let (mut model, mut transfers) = unit_on_usb();
         let start = |timeout_ms| Request::StartPairing(PairingStart { timeout_ms });
