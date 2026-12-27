@@ -14,7 +14,7 @@ pub(super) enum RpcError {
     #[error("{0} is out of range")]
     InvalidField(&'static str),
     /// No listed device or dongle matches the request.
-    #[error("{task}")]
+    #[error("{task} not found")]
     NotFound { task: &'static str },
     /// The task's command channel is closed or full.
     #[error("{task} task not available")]
@@ -42,5 +42,18 @@ impl From<RpcError> for Status {
             RpcError::TaskUnavailable { .. } => Self::unavailable(message),
             RpcError::ReplyDropped { .. } | RpcError::TaskFailed(_) => Self::internal(message),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Desktop shows the text as it is.
+    #[test]
+    fn a_missing_device_is_named_with_what_is_wrong() {
+        let status = Status::from(RpcError::NotFound { task: "device" });
+        assert_eq!(status.code(), tonic::Code::NotFound);
+        assert_eq!(status.message(), "device not found");
     }
 }

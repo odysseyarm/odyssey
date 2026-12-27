@@ -194,7 +194,7 @@ impl Service for HubServer {
         let (_, calibration) = calibrations
             .iter()
             .find(|(screen_id, _)| *screen_id == id)
-            .ok_or_else(|| Status::not_found("screen id"))?;
+            .ok_or_else(|| Status::not_found(format!("screen {id} is not calibrated")))?;
         let bounds = calibration
             .bounds()
             .ok_or_else(|| Status::failed_precondition("screen calibration has invalid bounds"))?;
