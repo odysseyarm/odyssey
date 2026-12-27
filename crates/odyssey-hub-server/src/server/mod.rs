@@ -7,6 +7,8 @@ mod hub_server;
 mod internal;
 mod rpc_error;
 mod service;
+mod shot_delays;
 mod task_sender;
 
 pub(crate) use hub_server::HubServer;
+pub(crate) use shot_delays::ShotDelays;

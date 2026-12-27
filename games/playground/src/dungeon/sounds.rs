@@ -1073,12 +1073,18 @@ pub(crate) mod tests {
         }
     }
 
+    /// What a model file says about its scenes, nodes and clips.
+    pub(crate) fn json(model: &str) -> serde_json::Value {
+        let path = format!("{}/assets/{model}.glb", env!("CARGO_MANIFEST_DIR"));
+        let file = std::fs::read(path).expect("the model exists");
+        let size = file[12..16].try_into().expect("four bytes");
+        let size = u32::from_le_bytes(size) as usize;
+        serde_json::from_slice(&file[20..20 + size]).expect("a glTF file starts with its JSON")
+    }
+
     /// The names and lengths of the clips in a model.
     pub(crate) fn clips(model: &str) -> Vec<(String, f64)> {
-        let path = format!("{}/assets/{model}.glb", env!("CARGO_MANIFEST_DIR"));
-        let file = std::fs::read(path).unwrap();
-        let size = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
-        let json: serde_json::Value = serde_json::from_slice(&file[20..20 + size]).unwrap();
+        let json = json(model);
         let end = |sampler: &serde_json::Value| {
             let times = sampler["input"].as_u64().unwrap() as usize;
             json["accessors"][times]["max"][0].as_f64().unwrap()

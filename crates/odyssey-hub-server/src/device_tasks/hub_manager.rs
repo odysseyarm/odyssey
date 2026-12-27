@@ -17,7 +17,6 @@ use futures::stream::{self, BoxStream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
-use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Result;
 use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent};
 use tokio::sync::{mpsc, oneshot};
@@ -27,8 +26,11 @@ use tracing::{debug, error, info, warn};
 
 use self::commands::ControlCommand;
 use self::dongle::DongleIdentity;
-use super::context::{DeviceAddress, DeviceHandles, DeviceTaskContext};
-use super::messages::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message};
+use super::context::{DeviceAddress, DeviceTaskContext};
+use super::device_handles::DeviceHandles;
+use super::messages::{
+    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, pairing_failure,
+};
 
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
 /// manager waits for a fresh snapshot instead of retrying on its own.
@@ -60,9 +62,16 @@ enum HubEvent {
     Command(ControlCommand),
 }
 
-struct ManagedDevice {
-    uuid: DeviceAddress,
-    commands: mpsc::Sender<DeviceTaskMessage>,
+/// A unit the dongle reports that answered.
+enum HubUnit {
+    /// Its handler has the dongle's link. `commands` reaches the handler that took it, not a
+    /// replacement that happens to have the same UUID after a reboot.
+    Served {
+        uuid: DeviceAddress,
+        commands: mpsc::Sender<DeviceTaskMessage>,
+    },
+    /// Only in the device list, as it is there.
+    Listed(Device),
 }
 
 /// Manages one dongle: tracks which units it reports over Bluetooth, gives each a
@@ -76,16 +85,20 @@ pub(super) struct HubManager {
     dongle: DongleIdentity,
     /// Unique to this manager incarnation, even when a dongle reconnects at the same address.
     events_owner: Arc<()>,
-    /// Devices managed by this hub, for cleanup on exit. Keyed by BLE address (not UUID) so
-    /// snapshot diffs work even when a device's UUID differs from its BLE address. The
-    /// value retains the original handler so cleanup cannot detach a newer connection.
-    managed_devices: HashMap<DeviceAddress, ManagedDevice>,
-    /// Units the dongle reports that answered but are not served, listed as they are and
-    /// keyed by BLE address like `managed_devices`.
-    listed: HashMap<DeviceAddress, Device>,
+    /// Keyed by BLE address (not UUID) so snapshot diffs work even when a unit's UUID differs
+    /// from its BLE address.
+    units: HashMap<DeviceAddress, HubUnit>,
+    /// The bonds the dongle listed last. It can fail to list them while it still has them.
+    bonded: Vec<DeviceAddress>,
     last_snapshot: DeviceSnapshot,
     /// Consecutive failed connect attempts, by BLE address.
     failed_adds: HashMap<DeviceAddress, u8>,
+}
+
+impl HubUnit {
+    fn lost_its_handler(&self) -> bool {
+        matches!(self, Self::Served { commands, .. } if commands.is_closed())
+    }
 }
 
 impl HubManager {
@@ -113,27 +126,24 @@ impl HubManager {
             shutdown,
         } = init;
         let dongle = DongleIdentity::from_hello(&hub, &serial);
-        let manager = Self {
+        let mut manager = Self {
             context,
             device_handles,
             hub,
             serial,
             dongle,
             events_owner: Arc::new(()),
-            managed_devices: HashMap::new(),
-            listed: HashMap::new(),
+            units: HashMap::new(),
+            bonded: Vec::new(),
             last_snapshot: DeviceSnapshot::new(),
             failed_adds: HashMap::new(),
         };
 
-        let bonded_devices = manager.list_bonds_at_startup().await;
+        manager.list_bonds_at_startup().await;
         let (commands_tx, commands_rx) = mpsc::channel(DONGLE_COMMAND_CHANNEL_CAPACITY);
         manager
             .context
-            .send_message(Message::DongleConnect(
-                manager.dongle.info(Vec::new(), bonded_devices),
-                commands_tx,
-            ))
+            .send_message(Message::DongleConnect(manager.dongle_info(), commands_tx))
             .await;
         tracing::info!("Registered dongle '{}' in dongle list", manager.dongle.id);
         (manager, commands_rx, shutdown)
@@ -256,15 +266,17 @@ impl HubManager {
         (snapshots, retry_ticks, command_events).merge().boxed()
     }
 
-    /// A tick only matters while some device failed to connect and still has attempts
-    /// left. Then the last snapshot runs again so the device is retried even though the
-    /// dongle sends no new snapshot.
+    /// A tick only matters while some device failed to connect and still has attempts left, or
+    /// lost its handler while the dongle kept the link. Then the last snapshot runs again so the
+    /// device is retried even though the dongle sends no new snapshot.
     async fn on_retry_tick(&mut self) {
-        if !self
+        let failed = self
             .failed_adds
             .values()
-            .any(|attempts| *attempts < MAX_HUB_CONNECT_ATTEMPTS)
-        {
+            .any(|attempts| *attempts < MAX_HUB_CONNECT_ATTEMPTS);
+        // A handler that ends drops the messages it hasn't read, this dongle's link among them.
+        let lost_handler = self.units.values().any(HubUnit::lost_its_handler);
+        if !failed && !lost_handler {
             return;
         }
         let snapshot = self.last_snapshot.clone();
@@ -309,10 +321,9 @@ impl HubManager {
             ControlCommand::ClearBonds { reply } => {
                 let result = self.hub.clear_bonds().await.map_err(|e| e.to_string());
                 if result.is_ok() {
+                    self.bonded.clear();
                     self.context
-                        .send_message(Message::DongleUpdate(
-                            self.dongle.info(self.connected_addresses(), Vec::new()),
-                        ))
+                        .send_message(Message::DongleUpdate(self.dongle_info()))
                         .await;
                 }
                 let _ = reply.send(result);
@@ -336,7 +347,7 @@ impl HubManager {
                     (true, device.addr, device.name.to_string(), String::new())
                 }
                 Ok(PairingEvent::Failed(error)) => {
-                    (false, [0; 6], String::new(), pairing_failure(error))
+                    (false, [0; 6], String::new(), pairing_failure(error).into())
                 }
                 // The newer attempt has a watcher of its own.
                 Err(odyssey_usb::Error::PairingReplaced) => return,
@@ -365,7 +376,7 @@ impl HubManager {
     }
 
     /// Unregisters the dongle and takes its Bluetooth events away from the units it served.
-    async fn shut_down(self) {
+    async fn shut_down(mut self) {
         self.context
             .send_message(Message::DongleDisconnect(self.dongle.id.clone()))
             .await;
@@ -374,37 +385,39 @@ impl HubManager {
         tracing::info!(
             "Hub manager task ending for hub {:?}, cleaning up {} devices",
             self.serial,
-            self.managed_devices.len()
+            self.units.len()
         );
-        for (address, device) in &self.managed_devices {
-            // Target the handler that accepted this hub's events, not a replacement
-            // that happens to have the same UUID after a reboot.
-            tracing::info!(
-                "Sending RemoveEventsDevice for addr {:02x?} (UUID {:02x?})",
-                address,
-                device.uuid
-            );
-            let _ = device
-                .commands
-                .send(DeviceTaskMessage::RemoveEventsDevice(Arc::clone(
-                    &self.events_owner,
-                )))
-                .await;
-        }
-        for device in self.listed.values() {
-            self.context
-                .send_message(Message::Disconnect(device.clone()))
-                .await;
+        for (address, unit) in std::mem::take(&mut self.units) {
+            self.release(address, unit).await;
         }
         tracing::info!("Hub manager task ended for hub {}", self.serial);
     }
 
-    fn connected_addresses(&self) -> Vec<DeviceAddress> {
-        self.managed_devices
-            .keys()
-            .chain(self.listed.keys())
-            .copied()
-            .collect()
+    /// Takes back what the hub manager gave a unit that the dongle doesn't reach any more.
+    async fn release(&self, address: DeviceAddress, unit: HubUnit) {
+        match unit {
+            // The handler decides whether to continue (if it has USB control) or exit. It sends
+            // Disconnect itself if it has no remaining connections.
+            HubUnit::Served { uuid, commands } => {
+                tracing::info!(
+                    "Sending RemoveEventsDevice for addr {address:02x?} (UUID {uuid:02x?}, may \
+                     still have USB control)"
+                );
+                let _ = commands
+                    .send(DeviceTaskMessage::RemoveEventsDevice(Arc::clone(
+                        &self.events_owner,
+                    )))
+                    .await;
+            }
+            HubUnit::Listed(device) => {
+                self.context.send_message(Message::Disconnect(device)).await;
+            }
+        }
+    }
+
+    fn dongle_info(&self) -> DongleInfo {
+        self.dongle
+            .info(self.units.keys().copied().collect(), self.bonded.clone())
     }
 }
 
@@ -433,41 +446,23 @@ pub(super) async fn list_unserved_dongle(
     context.send_message(Message::DongleDisconnect(id)).await;
 }
 
-fn pairing_failure(error: PairingError) -> String {
-    match error {
-        PairingError::Timeout => "Pairing timed out".into(),
-        PairingError::Cancelled => "Pairing cancelled".into(),
-        other => format!("Pairing failed: {other:?}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use arc_swap::ArcSwap;
-    use tokio::sync::{Mutex, RwLock, broadcast};
+    use tokio::sync::broadcast;
 
     use super::*;
+    use crate::device_tasks::context::SavedSettings;
 
     const WAIT: Duration = Duration::from_secs(5);
 
     #[tokio::test]
     async fn an_unserved_dongle_is_listed_without_a_live_channel_until_it_is_unplugged() {
         let (message_channel, mut messages) = mpsc::channel(8);
-        let context = DeviceTaskContext {
+        let context = DeviceTaskContext::new(
             message_channel,
-            screen_calibrations: Arc::new(ArcSwap::from_pointee(arrayvec::ArrayVec::default())),
-            screen_groups: crate::screen_group_store::ScreenGroupStore::default(),
-            device_offsets: Arc::new(Mutex::new(HashMap::new())),
-            zero_bases: Arc::default(),
-            device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
-            shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
-            event_sender: broadcast::channel(8).0,
-            direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
-            bond_names: Arc::new(Mutex::new(HashMap::new())),
-            screens_dir: None,
-        };
+            broadcast::channel(8).0,
+            SavedSettings::default(),
+        );
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(list_unserved_dongle(
             context,
@@ -492,5 +487,218 @@ mod tests {
             .expect("the dongle is unlisted");
         assert!(matches!(message, Some(Message::DongleDisconnect(id)) if id == "serial"));
         task.await.expect("the task ends");
+    }
+
+    #[cfg(feature = "sim")]
+    mod served {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+        use odyssey_protocol::v1::{
+            BondedDevice, Capabilities, Channel, DeviceKind, DongleRequest, DongleResponse,
+            DongleToHost, Error as WireError, Hello, HostToDongle,
+        };
+        use odyssey_protocol::{DeviceName, FirmwareVersion, List};
+        use odyssey_usb::device::Session;
+        use tokio_util::task::AbortOnDropHandle;
+
+        use super::*;
+
+        const TRANSFER_LIMIT: usize = 512;
+        const SILENT_UNIT: DeviceAddress = [8; 6];
+        const NO_UNITS: [DeviceAddress; 0] = [];
+
+        /// A dongle that reports the units a test gives it. None of them answers. It has a bond
+        /// with [`SILENT_UNIT`].
+        #[derive(Clone)]
+        struct FakeDongle {
+            replies: mpsc::Sender<(Channel, Vec<u8>)>,
+            /// Whether it fails at everything to do with its bonds.
+            bonds_fail: Arc<AtomicBool>,
+        }
+
+        impl FakeDongle {
+            async fn connect() -> (Self, MuxDevice) {
+                let (outgoing, mut transfers) = mpsc::channel::<Vec<u8>>(64);
+                let (replies, incoming) = mpsc::channel(64);
+                let dongle = Self {
+                    replies,
+                    bonds_fail: Arc::default(),
+                };
+                let answers = dongle.clone();
+                tokio::spawn(async move {
+                    while let Some(transfer) = transfers.recv().await {
+                        for item in Reader::<HostToDongle>::new(Channel::Control, &transfer) {
+                            let Item::Message(HostToDongle::Request { id, body }) = item else {
+                                continue;
+                            };
+                            let key = body.key();
+                            let result = answers.answer(&body);
+                            answers
+                                .send(&DongleToHost::Response { id, key, result })
+                                .await;
+                        }
+                    }
+                });
+                let session = MuxDevice::connect_simulated(
+                    odyssey_protocol::USB_INTERFACE_PROTOCOL,
+                    outgoing,
+                    incoming,
+                )
+                .await;
+                let Ok(Session::Ready { device, .. }) = session else {
+                    panic!("the dongle connects");
+                };
+                (dongle, device)
+            }
+
+            async fn send(&self, message: &DongleToHost) {
+                let mut buffer = [0; TRANSFER_LIMIT];
+                let mut writer = Writer::new(&mut buffer, TRANSFER_LIMIT);
+                writer.push(message).expect("fits one transfer");
+                let transfer = writer.finish().to_vec();
+                let _ = self.replies.send((Channel::Control, transfer)).await;
+            }
+
+            async fn reports(&self, units: &[DeviceAddress]) {
+                let units = List(heapless::Vec::from_slice(units).expect("they fit"));
+                self.send(&DongleToHost::DevicesChanged(units)).await;
+            }
+
+            fn answer(&self, request: &DongleRequest) -> Result<DongleResponse, WireError> {
+                match request {
+                    DongleRequest::Hello(_) => Ok(DongleResponse::Hello(Hello::new(
+                        DeviceKind::Dongle,
+                        odyssey_protocol::ProductId::Mux as u16,
+                        [9; 6],
+                        FirmwareVersion::default(),
+                        Capabilities::default(),
+                        TRANSFER_LIMIT as u16,
+                    ))),
+                    DongleRequest::ListDevices => Ok(DongleResponse::Devices(List::default())),
+                    DongleRequest::ListBonds | DongleRequest::ClearBonds
+                        if self.bonds_fail.load(Ordering::Relaxed) =>
+                    {
+                        Err(WireError::Failed)
+                    }
+                    DongleRequest::ListBonds => {
+                        let bond = BondedDevice {
+                            addr: SILENT_UNIT,
+                            name: DeviceName::default(),
+                        };
+                        let bonds = heapless::Vec::from_slice(&[bond]).expect("one fits");
+                        Ok(DongleResponse::Bonds(List(bonds)))
+                    }
+                    DongleRequest::ClearBonds | DongleRequest::SubscribeDevices => {
+                        Ok(DongleResponse::Ok)
+                    }
+                    _ => Err(WireError::Unsupported),
+                }
+            }
+        }
+
+        async fn next(messages: &mut mpsc::Receiver<Message>) -> Message {
+            tokio::time::timeout(Duration::from_secs(60), messages.recv())
+                .await
+                .expect("the hub manager reports")
+                .expect("the hub manager runs")
+        }
+
+        /// The dongle's next entry in the dongle list.
+        async fn updated(messages: &mut mpsc::Receiver<Message>) -> DongleInfo {
+            loop {
+                if let Message::DongleUpdate(dongle) = next(messages).await {
+                    return dongle;
+                }
+            }
+        }
+
+        fn init(hub: MuxDevice) -> (HubManagerInit, mpsc::Receiver<Message>, oneshot::Sender<()>) {
+            let (message_channel, messages) = mpsc::channel(64);
+            let (shutdown, shutdown_rx) = oneshot::channel();
+            let context = DeviceTaskContext::new(
+                message_channel,
+                broadcast::channel(8).0,
+                SavedSettings::default(),
+            );
+            let init = HubManagerInit {
+                hub,
+                serial: "serial".to_owned(),
+                context,
+                device_handles: DeviceHandles::default(),
+                shutdown: shutdown_rx,
+            };
+            (init, messages, shutdown)
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_unit_that_cannot_be_served_is_listed_while_the_dongle_reaches_it() {
+            let (dongle, hub) = FakeDongle::connect().await;
+            let (init, mut messages, shutdown) = init(hub);
+            let task = tokio::spawn(HubManager::serve(init));
+            assert!(matches!(
+                next(&mut messages).await,
+                Message::DongleConnect(..)
+            ));
+            assert_eq!(updated(&mut messages).await.connected_devices, NO_UNITS);
+
+            dongle.reports(&[SILENT_UNIT]).await;
+            assert!(matches!(next(&mut messages).await,
+                Message::Connect(unit, _) if unit.uuid == SILENT_UNIT));
+            assert_eq!(
+                updated(&mut messages).await.connected_devices,
+                [SILENT_UNIT]
+            );
+            dongle.reports(&[]).await;
+            assert!(matches!(next(&mut messages).await,
+                Message::Disconnect(unit) if unit.uuid == SILENT_UNIT));
+            assert_eq!(updated(&mut messages).await.connected_devices, NO_UNITS);
+
+            dongle.reports(&[SILENT_UNIT]).await;
+            assert_eq!(
+                updated(&mut messages).await.connected_devices,
+                [SILENT_UNIT]
+            );
+            shutdown.send(()).expect("the dongle is served");
+            assert!(matches!(
+                next(&mut messages).await,
+                Message::DongleDisconnect(_)
+            ));
+            assert!(matches!(next(&mut messages).await,
+                Message::Disconnect(unit) if unit.uuid == SILENT_UNIT));
+            task.await.expect("the task ends");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_dongle_that_fails_to_list_its_bonds_keeps_the_ones_it_had() {
+            let (dongle, hub) = FakeDongle::connect().await;
+            let (init, mut messages, _shutdown) = init(hub);
+            let _task = AbortOnDropHandle::new(tokio::spawn(HubManager::serve(init)));
+            let Message::DongleConnect(connected, commands) = next(&mut messages).await else {
+                panic!("expected DongleConnect");
+            };
+            assert_eq!(connected.bonded_devices, [SILENT_UNIT]);
+            let clear_bonds = async || {
+                let (reply, answer) = oneshot::channel();
+                let sent = commands.send(DongleTaskMessage::ClearBonds { reply }).await;
+                sent.expect("the hub manager runs");
+                answer.await.expect("the hub manager answers")
+            };
+            assert_eq!(updated(&mut messages).await.bonded_devices, [SILENT_UNIT]);
+
+            dongle.bonds_fail.store(true, Ordering::Relaxed);
+            dongle.reports(&[]).await;
+            assert_eq!(updated(&mut messages).await.bonded_devices, [SILENT_UNIT]);
+            clear_bonds().await.expect_err("the dongle fails");
+            dongle.reports(&[]).await;
+            assert_eq!(updated(&mut messages).await.bonded_devices, [SILENT_UNIT]);
+
+            dongle.bonds_fail.store(false, Ordering::Relaxed);
+            clear_bonds().await.expect("the dongle clears them");
+            assert_eq!(updated(&mut messages).await.bonded_devices, NO_UNITS);
+            dongle.bonds_fail.store(true, Ordering::Relaxed);
+            dongle.reports(&[]).await;
+            assert_eq!(updated(&mut messages).await.bonded_devices, NO_UNITS);
+        }
     }
 }

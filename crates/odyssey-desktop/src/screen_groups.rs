@@ -6,18 +6,18 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use odyssey_common::MarkerPower;
-use odyssey_hub_client::client::{Client, DeviceClient, RpcError};
+use odyssey_hub_client::client::{DeviceClient, RpcError};
 use odyssey_hub_common::config::screens_label;
 use odyssey_hub_server_interface::{
     self as wire, CalibratedScreen, ExposureMode, LookAlike, ScreenGroup, ScreenGroupChangeReply,
     ScreenGroupListReply, ScreenGroupsReply, TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::hub::Hub;
 use crate::runtime;
@@ -63,26 +63,6 @@ fn is_on(reply: &ScreenGroupsReply, group: &ScreenGroup) -> bool {
                 let mut screens = place.screen_ids.iter();
                 screens.any(|screen| group.screen_ids.contains(screen))
             })
-}
-
-/// How long the hub may take to notice a calibration that was just saved.
-const PLACE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The group of a screen that was just calibrated, once the hub has it.
-pub(crate) async fn new_place(client: &Client, screen: u8) -> Option<u32> {
-    let mut lists = client.subscribe_screen_group_list().await.ok()?;
-    let found = async {
-        while let Some(Ok(list)) = lists.next().await {
-            if let Some(group) = list.groups.iter().find(|group| has_screen(group, screen)) {
-                return Some(group.id);
-            }
-        }
-        None
-    };
-    tokio::time::timeout(PLACE_TIMEOUT, found)
-        .await
-        .ok()
-        .flatten()
 }
 
 /// The name someone gave the group. Until then it is called by the numbers of its screens.
@@ -136,19 +116,10 @@ pub(crate) enum Did {
     Automatic { name: String, screens: Vec<u8> },
 }
 
-/// Stops the stream's reader when the page that follows it goes away.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Reads a hub stream on the runtime until it ends or the receiver goes away.
+/// Reads a hub stream on the runtime until it ends, or the handle or the receiver goes away.
 fn follow<T, S>(
     subscribe: impl Future<Output = Result<S, RpcError>> + Send + 'static,
-) -> (AbortOnDrop, mpsc::Receiver<T>)
+) -> (AbortOnDropHandle<()>, mpsc::Receiver<T>)
 where
     T: Send + 'static,
     S: futures::Stream<Item = Result<T, RpcError>> + Unpin + Send,
@@ -168,7 +139,7 @@ where
             }
         }
     });
-    (AbortOnDrop(reader), receive)
+    (AbortOnDropHandle::new(reader), receive)
 }
 
 impl ScreenGroups {

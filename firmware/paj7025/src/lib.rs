@@ -18,7 +18,6 @@
 //! Stopping reception must never recreate a register SPI master on these pins.
 
 pub mod types;
-mod u2048;
 
 #[cfg(test)]
 mod tests;
@@ -442,11 +441,6 @@ where
 }
 
 pub mod low_level {
-    #[expect(
-        non_camel_case_types,
-        reason = "device_driver DSL requires its integer type alias to use this exact name"
-    )]
-    type u2048 = crate::u2048::U2048x;
     device_driver::create_device!(
         device_name: Paj7025,
         dsl: {
@@ -592,13 +586,6 @@ pub mod low_level {
                         value: uint = 0..12,
                     }
                 },
-            },
-            block Output {
-                register Bank5 {
-                    const ADDRESS = 0x0500;
-                    const SIZE_BITS = 2048;
-                    value: uint = 0..2048,
-                }
             },
         }
     );

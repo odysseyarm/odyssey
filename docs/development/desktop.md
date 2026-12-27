@@ -35,7 +35,7 @@ The sidebar has one page for each thing people come to do:
 - **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.
 - **Settings** holds everything about the app itself, and USB diagnostics for a device that doesn't show up on its own page.
 
-Calibration and Zero tracker open from Setup and have no sidebar entry. Manual calibration asks its questions in the same order as automatic calibration, with the same words and pickers. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
+Calibration and Zero tracker open from Setup and have no sidebar entry. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
 
 ## The list of trackers
 
@@ -53,7 +53,7 @@ A tracker can aim at several screens without being moved. Odyssey works out whic
 
 In the code, screens that go together are a `ScreenGroup`. The user interface doesn't use that word. It names a group by its screens, such as "Screens 2 and 3". A group has one marker power, and one exposure and gain that its trackers share. A tracker looks only for the screens in its group, so aiming at another one of them doesn't change its camera settings, and a screen outside it isn't tracked.
 
-A tracker knows a screen only by where its six markers are. Two screens with the same arrangement never go together, and neither do two that a tracker could take for each other from some place in front of them. `crates/odyssey-hub-server/src/look_alikes.rs` compares them with the tracker's own matcher. The app then says which marker to move and how far. That warning is on **Screens**, on **Setup** and at the end of an automatic calibration, and a symbol beside **Screens** in the sidebar stays until it is fixed. [Placement for several screens](../../crates/odyssey-autocalib/MARKERS.md#placement-for-several-screens) has the rules.
+A tracker knows a screen only by where its six markers are. Two screens with the same arrangement never go together, and neither do two that a tracker could take for each other from some place in front of them. `crates/odyssey-hub-server/src/look_alikes.rs` compares them with the tracker's own matcher. The app then says which marker to move and how far. That warning is on **Screens**, on **Setup** and at the end of a calibration, and a symbol beside **Screens** in the sidebar stays until it is fixed. [Placement for several screens](../../crates/odyssey-autocalib/MARKERS.md#placement-for-several-screens) has the rules.
 
 When calibrating a screen, select the power your markers use: **Low power** with two wires connected, or **High power** with the third wire connected too. Use these names everywhere, and leave the wiring to the question mark beside the choice. Desk and TV setups start with low power selected; projectors start with high power selected. These are suggestions, not wiring detection.
 
@@ -73,15 +73,13 @@ A screen lights up only while the aim point is on it (`views/screens/aim.rs`). T
 
 What people rarely need is in the card's menu, with the marker power and the shared exposure at the top. Keep it that way, so the page stays a picture. **Move all trackers here** also moves trackers that aren't connected, and shows only when a connected tracker is somewhere else. When only the exposure keeps a card from joining an earlier one, it says so and offers **Use the same exposure**. Earlier versions could make a group without a screen, or several with the same one. Those keep working, and **Remove** deletes an empty one.
 
-`views/moves.rs` has what Setup, Screens and the end of an automatic calibration share: the offer to move the chosen tracker to a screen, and the message that says what changed, with **Undo**. **Games** uses it too: **Play** moves the connected tracker when it can't aim at the game's screen. With several trackers connected, it asks first, because someone else may be using them.
+`views/moves.rs` has what Setup, Screens and the end of a calibration share: the offer to move the chosen tracker to a screen, and the message that says what changed, with **Undo**. **Games** uses it too: **Play** moves the connected tracker when it can't aim at the game's screen. With several trackers connected, it asks first, because someone else may be using them.
 
 In a tracker's settings on **Devices**, **Exposure mode** picks what sets its exposure and gain. **Shared** uses the values of the screen it is on and is the default. **Custom** gives the tracker a pair of its own, which it keeps when it moves, and **Auto**, which is experimental, lets the tracker adjust them. The choice applies and is saved at once. The fields always show the values in use, and they are read-only for **Auto**. Their save button names who gets them: every tracker on the screen, or this one. **Save tracker settings** leaves them out. **Setup** marks every tracker that has a custom exposure or uses auto exposure with a badge, because someone has to know it is different. After a move, the message names the trackers that keep a custom exposure and offers **Use shared exposure**. Older firmware offers only what it supports.
 
 A tracker holds one exposure and gain at a time, so applying the shared pair replaces its own. The hub keeps the tracker's own pair in `named_screen_groups` meanwhile. It answers for that pair when the tracker's settings read or write it, puts it back when the tracker stops sharing, and swaps it in while the tracker saves its settings to flash.
 
 **Edit exposure** sets the shared exposure and gain without a tracker, and applying it turns off auto exposure. Trackers that aren't connected get it when they connect. To check a screen, select **Check the markers** in the card's menu, and from where you play, aim at it until it shows **Markers detected**. The steps and results show only after you select it. This confirms the tracker saw all six calibration markers there; repeat the check when the lighting or your position changes.
-
-When a manual calibration needed another brightness, the first screen with that marker power gets it. After that, the result page asks first, because the screens that share the exposure would change too.
 
 Applying a shared exposure requires firmware that supports fixed exposure presets. Other trackers can move too, but keep one exposure, so use the same marker power on every screen you want to track with them.
 
@@ -93,8 +91,8 @@ The style guide's [Undo and confirm](../design/README.md#undo-and-confirm) secti
 
 - **Moved trackers, and grouped, renamed or separated screens:** the hub keeps where every screen and tracker was before the last such change (`ScreenGroupStore::undo`). It refuses to undo when a screen or tracker moved since.
 - **Restored calibration:** `session::restore` returns the calibration and the history entries it replaced, and `session::undo_restore` writes them back.
-- **Replaced calibration:** automatic calibration adds the old one to the history before it saves. **Undo** restores it, puts back which screen each display had, and returns to the result, which isn't saved any more.
-- **Zero:** the hub keeps the zero that the last reset or removal replaced until the tracker is zeroed again (`UndoZeroChange`).
+- **Replaced calibration:** calibration adds the old one to the history before it saves. **Undo** restores it, puts back which screen each display had, and returns to the result, which isn't saved any more.
+- **Zero:** the hub keeps the zero that the last reset or removal replaced until the tracker is zeroed again, even if the tracker disconnects in between (`UndoZeroChange`).
 
 Closing Zero tracker keeps every tracker's state in memory, so opening it again continues where it was. Setup shows a zero that isn't saved.
 

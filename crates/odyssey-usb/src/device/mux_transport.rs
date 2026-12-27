@@ -6,10 +6,11 @@
 //! carries relayed reports. The bulk readers therefore run before any request.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use nusb::Interface;
 use odyssey_protocol::v1::{Channel, DONGLE_RX, EP0_TRANSFER};
+use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -28,14 +29,8 @@ pub(super) struct UnitRoute {
 
 pub(super) type UnitRoutes = Mutex<HashMap<[u8; 6], UnitRoute>>;
 
-/// The routing table is a plain map that is never left half-updated, so a panic elsewhere while
-/// it was held does not invalidate it.
-pub(super) fn lock_routes(routes: &UnitRoutes) -> MutexGuard<'_, HashMap<[u8; 6], UnitRoute>> {
-    routes.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 pub(super) fn register_route(routes: &UnitRoutes, address: [u8; 6], route: UnitRoute) {
-    let mut routes = lock_routes(routes);
+    let mut routes = routes.lock();
     if let Some(previous) = routes.insert(address, route) {
         previous.cancel.cancel();
     }
@@ -46,7 +41,7 @@ pub(super) fn unregister_route(
     address: [u8; 6],
     registered: &mpsc::WeakSender<Incoming>,
 ) {
-    let mut routes = lock_routes(routes);
+    let mut routes = routes.lock();
     if let Some(registered) = registered.upgrade()
         && routes
             .get(&address)
@@ -167,7 +162,8 @@ mod tests {
         assert!(old_cancel.is_cancelled());
         assert!(old_receiver.recv().await.is_none());
         unregister_route(&routes, address, &old_registration);
-        lock_routes(&routes)
+        routes
+            .lock()
             .get(&address)
             .unwrap()
             .sender

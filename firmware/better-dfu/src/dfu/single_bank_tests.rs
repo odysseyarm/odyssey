@@ -226,11 +226,30 @@ fn single_bank_rejects_malformed_truncated_corrupt_extra_and_oversized_images() 
 fn single_bank_cannot_select_network_or_bootloader_targets() {
     let mut aligned = AlignedBuffer([0; 128]);
     let (mut handler, _, _) = control(aligned.as_mut(), 12);
-    let app_target = handler.target;
+    let app_target = handler.target();
     handler.set_alternate_setting(InterfaceNumber(0), 1);
-    assert_eq!(handler.target, app_target);
+    assert_eq!(handler.target(), app_target);
     handler.set_alternate_setting(InterfaceNumber(0), 2);
-    assert_eq!(handler.target, app_target);
+    assert_eq!(handler.target(), app_target);
+}
+
+#[cfg(feature = "integrity")]
+#[test]
+fn a_download_after_an_aborted_one_erases_the_first_sector() {
+    let first = image(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let second = image(&[8, 9, 10, 11, 12, 13, 14, 15]);
+    let mut aligned = AlignedBuffer([0; 128]);
+    let (mut handler, dfu, _) = control(aligned.as_mut(), 12);
+
+    download(&mut handler, 0, &first[..DFU_HEADER_LEN + 4]);
+    status(&mut handler);
+    assert_eq!(&dfu.0.borrow()[..4], &[0, 1, 2, 3]);
+    handler.reset_state();
+
+    download(&mut handler, 0, &second);
+    status(&mut handler);
+    assert!(matches!(handler.state, State::Download));
+    assert_eq!(&dfu.0.borrow()[..8], &[8, 9, 10, 11, 12, 13, 14, 15]);
 }
 
 #[test]

@@ -85,6 +85,11 @@ impl<DFU: NorFlash, STATE: NorFlash> FirmwareWriter for BlockingFirmwareUpdater<
         offset: usize,
         data: &[u8],
     ) -> Result<(), Self::Error> {
+        if offset == 0 {
+            // The updater doesn't erase the sector it erased last. That is this one if the
+            // download before was aborted in it.
+            self.erase_dfu(0, DFU::ERASE_SIZE as u32)?;
+        }
         self.write_firmware(offset, data)
     }
 
@@ -124,7 +129,8 @@ pub struct Control<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usi
     pending: usize,
     buf: AlignedBuffer<BLOCK_SIZE>,
     reset: RST,
-    target: DfuTarget,
+    /// Alternate setting the host selected last. The USB stack selects 0 again after a bus reset.
+    alternate: u8,
     active_bank_is_a: bool,
     single_bank_capacity: Option<usize>,
     app_string: Option<StringIndex>,
@@ -162,11 +168,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             pending: 0,
             buf: AlignedBuffer([0; BLOCK_SIZE]),
             reset,
-            target: if active_bank_is_a {
-                DfuTarget::AppBankB
-            } else {
-                DfuTarget::AppBankA
-            },
+            alternate: 0,
             active_bank_is_a,
             single_bank_capacity: None,
             app_string: None,
@@ -261,7 +263,20 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         self.download_started_flag = Some(flag);
     }
 
-    fn reset_boot_state(&mut self) {
+    /// Image a download is for.
+    fn target(&self) -> DfuTarget {
+        match self.alternate {
+            1 => DfuTarget::NetCore,
+            2 => DfuTarget::Bootloader,
+            // The app bank that is not running.
+            _ if self.active_bank_is_a => DfuTarget::AppBankB,
+            _ => DfuTarget::AppBankA,
+        }
+    }
+
+    /// Forgets the download. The next one is for the alternate setting that is selected, as USB
+    /// keeps it selected too.
+    fn reset_state(&mut self) {
         self.state = State::DfuIdle;
         self.status = Status::Ok;
         self.offset = 0;
@@ -270,15 +285,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         self.pending = 0;
         self.target_changed_during_download = false;
         self.verifier_reset();
-        self.target = if self.active_bank_is_a {
-            DfuTarget::AppBankB
-        } else {
-            DfuTarget::AppBankA
-        };
-    }
-
-    fn reset_state(&mut self) {
-        self.reset_boot_state();
     }
 
     fn verifier_reset(&mut self) {
@@ -301,7 +307,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             return Err(Status::ErrAddress);
         }
         self.writer
-            .write_for_target(self.target, self.written_offset, &self.buf.0[..len])
+            .write_for_target(self.target(), self.written_offset, &self.buf.0[..len])
             .map_err(Into::into)?;
         self.written_offset = end;
         Ok(())
@@ -353,7 +359,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     #[cfg(feature = "integrity")]
     fn expected_component(&self) -> Option<Component> {
         self.component_override
-            .or_else(|| self.writer.component_for_target(self.target))
+            .or_else(|| self.writer.component_for_target(self.target()))
     }
 
     fn finish_download(&mut self) -> Result<(), Status> {
@@ -374,11 +380,11 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         #[cfg(feature = "integrity")]
         if !raw {
             self.writer
-                .write_integrity_header(self.target, &self.header)
+                .write_integrity_header(self.target(), &self.header)
                 .map_err(Into::into)?;
         }
         self.writer
-            .mark_updated_for_target(self.target)
+            .mark_updated_for_target(self.target())
             .map_err(Into::into)
     }
 
@@ -413,35 +419,14 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
             return;
         }
         if self.state != State::DfuIdle {
+            // Refuses the next block, which would go to another image than the ones before it.
             self.target_changed_during_download = true;
-            return;
         }
         if self.single_bank_capacity.is_some() && alternate != 0 {
             return;
         }
-        match alternate {
-            0 => {
-                // Alt 0 is whichever app bank is not running.
-                self.target = if self.active_bank_is_a {
-                    info!("Alt setting 0 selected: Bank B (inactive, active=A)");
-                    DfuTarget::AppBankB
-                } else {
-                    info!("Alt setting 0 selected: Bank A (inactive, active=B)");
-                    DfuTarget::AppBankA
-                };
-            }
-            1 => {
-                info!("Alt setting 1 selected: Network Core");
-                self.target = DfuTarget::NetCore;
-            }
-            2 => {
-                info!("Alt setting 2 selected: Bootloader");
-                self.target = DfuTarget::Bootloader;
-            }
-            _ => {
-                warn!("Unknown alt setting {}", alternate);
-            }
-        }
+        self.alternate = alternate;
+        info!("Alt setting {} selected: {:?}", alternate, self.target());
     }
 
     fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
@@ -487,7 +472,6 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
             Ok(Request::Abort) => {
                 info!("Abort requested");
                 self.reset_state();
-                self.reset_boot_state();
                 Some(OutResponse::Accepted)
             }
             Ok(Request::Dnload) if self.attrs.contains(DfuAttributes::CAN_DOWNLOAD) => {
@@ -521,7 +505,7 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                 if data.is_empty() {
                     match self.finish_download() {
                         Ok(()) => {
-                            self.reset_boot_state();
+                            self.reset_state();
                             self.status = Status::Ok;
                             self.state = State::ManifestSync;
                         }
@@ -862,6 +846,40 @@ mod tests {
         }
     }
 
+    /// Keeps the target of the last write.
+    struct Recorder<'a>(&'a Cell<Option<DfuTarget>>);
+
+    impl FirmwareWriter for Recorder<'_> {
+        const WRITE_SIZE: usize = 1;
+        type Error = ();
+
+        fn write_for_target(&mut self, target: DfuTarget, _: usize, _: &[u8]) -> Result<(), ()> {
+            self.0.set(Some(target));
+            Ok(())
+        }
+
+        fn mark_updated_for_target(&mut self, _: DfuTarget) -> Result<(), ()> {
+            Ok(())
+        }
+
+        #[cfg(feature = "integrity")]
+        fn component_for_target(&self, _: DfuTarget) -> Option<Component> {
+            None
+        }
+    }
+
+    fn send<W: FirmwareWriter, R: Reset>(
+        control: &mut Control<'_, W, R, 4>,
+        request: u8,
+        value: u16,
+        data: &[u8],
+    ) {
+        let mut req = embassy_usb::control::Request::parse(&[0x21, request, 0, 0, 0, 0, 0, 0]);
+        req.value = value;
+        req.length = data.len() as u16;
+        let _response = control.control_out(req, data);
+    }
+
     struct NoReset;
 
     impl Reset for NoReset {
@@ -999,6 +1017,40 @@ mod tests {
             assert!(flag.get());
             control.set_alternate_setting(InterfaceNumber(0), 1);
             assert!(flag.get());
+        }
+    }
+
+    #[test]
+    fn a_download_after_abort_or_clear_status_goes_to_the_selected_setting() {
+        for (alternate, target) in [
+            (0, DfuTarget::AppBankB),
+            (1, DfuTarget::NetCore),
+            (2, DfuTarget::Bootloader),
+        ] {
+            for request in [Request::Abort, Request::ClrStatus] {
+                let written = Cell::new(None);
+                let mut control = Control::<_, _, 4>::new(
+                    Recorder(&written),
+                    DfuAttributes::CAN_DOWNLOAD,
+                    NoReset,
+                    true,
+                );
+                control.interface = Some(InterfaceNumber(0));
+                control.set_alternate_setting(InterfaceNumber(0), alternate);
+                send(&mut control, request as u8, 0, &[]);
+                send(&mut control, Request::Dnload as u8, 0, &[1]);
+                assert_eq!(written.get(), Some(target));
+
+                // A setting selected in the middle of a download counts after it.
+                control.state = State::Download;
+                control.set_alternate_setting(InterfaceNumber(0), 1);
+                send(&mut control, Request::Dnload as u8, 1, &[1]);
+                assert!(control.state == State::Error);
+                assert_eq!(written.get(), Some(target));
+                send(&mut control, request as u8, 0, &[]);
+                send(&mut control, Request::Dnload as u8, 0, &[1]);
+                assert_eq!(written.get(), Some(DfuTarget::NetCore));
+            }
         }
     }
 

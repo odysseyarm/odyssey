@@ -140,7 +140,8 @@ macro_rules! ob {
     }};
 }
 
-/// Logs a failed best-effort step and carries on.
+/// Logs the SDK's error and drops it, for a step that may fail and for a caller that reports the
+/// failure in its own words.
 fn best_effort<T>(what: &str, result: Result<T, CameraError>) -> Option<T> {
     result.map_err(|e| tracing::warn!("{what}: {e}")).ok()
 }
@@ -289,13 +290,16 @@ impl DeviceList {
 
 impl Device {
     fn supports(&self, id: ffi::ob_property_id) -> bool {
-        ob!(
-            self.sdk,
-            ob_device_is_property_supported(
-                self.as_ptr(),
-                id,
-                ffi::OBPermissionType_OB_PERMISSION_READ_WRITE
-            )
+        best_effort(
+            "ob_device_is_property_supported",
+            ob!(
+                self.sdk,
+                ob_device_is_property_supported(
+                    self.as_ptr(),
+                    id,
+                    ffi::OBPermissionType_OB_PERMISSION_READ_WRITE
+                )
+            ),
         )
         .unwrap_or(false)
     }
@@ -411,13 +415,17 @@ enum Projector {
 impl Projector {
     fn detect(device: &Device) -> Option<Self> {
         if device.supports(ffi::OBPropertyID_OB_PROP_LASER_CONTROL_INT) {
-            let original = device
-                .get_int(ffi::OBPropertyID_OB_PROP_LASER_CONTROL_INT)
-                .ok()?;
+            let original = best_effort(
+                "projector state",
+                device.get_int(ffi::OBPropertyID_OB_PROP_LASER_CONTROL_INT),
+            )?;
             return Some(Self::Control { original });
         }
         if device.supports(ffi::OBPropertyID_OB_PROP_LASER_BOOL) {
-            let original = device.get_bool(ffi::OBPropertyID_OB_PROP_LASER_BOOL).ok()?;
+            let original = best_effort(
+                "projector state",
+                device.get_bool(ffi::OBPropertyID_OB_PROP_LASER_BOOL),
+            )?;
             return Some(Self::Switch { original });
         }
         None
@@ -650,6 +658,62 @@ const IR_SOURCES: [IrSource; 2] = [
     },
 ];
 
+/// One stream's profiles, and the one streaming would use if any fits.
+struct StreamOffer {
+    profiles: ProfileList,
+    best: Option<Choice>,
+}
+
+impl StreamOffer {
+    fn new(profiles: ProfileList, formats: &[ffi::ob_format]) -> Result<Self, CameraError> {
+        let best = profiles.best(formats)?;
+        Ok(Self { profiles, best })
+    }
+}
+
+/// What a camera offers for each stream.
+struct Streams {
+    color: StreamOffer,
+    /// The first imager that has a Y8 profile at the streaming rate.
+    ir: Option<(IrSource, StreamOffer)>,
+    depth: StreamOffer,
+}
+
+impl Streams {
+    fn choose(pipeline: &Pipeline) -> Result<Self, CameraError> {
+        let color_formats: Vec<_> = COLOR_FORMATS.iter().map(|(f, _)| *f).collect();
+        let color = best_effort(
+            "color profiles",
+            ProfileList::for_sensor_type(pipeline, ffi::OBSensorType_OB_SENSOR_COLOR),
+        )
+        .ok_or(CameraError::Unsupported("a color stream"))?;
+        let color = StreamOffer::new(color, &color_formats)?;
+
+        let mut ir = None;
+        for source in IR_SOURCES {
+            let Some(profiles) = best_effort(
+                "infrared profiles",
+                ProfileList::for_sensor_type(pipeline, source.sensor),
+            ) else {
+                continue;
+            };
+            let offer = StreamOffer::new(profiles, &[ffi::OBFormat_OB_FORMAT_Y8])?;
+            if offer.best.is_some() {
+                ir = Some((source, offer));
+                break;
+            }
+        }
+
+        let depth = best_effort(
+            "depth profiles",
+            ProfileList::for_sensor_type(pipeline, ffi::OBSensorType_OB_SENSOR_DEPTH),
+        )
+        .ok_or(CameraError::Unsupported("a depth stream"))?;
+        let depth = StreamOffer::new(depth, &[ffi::OBFormat_OB_FORMAT_Y16])?;
+        Ok(Self { color, ir, depth })
+    }
+}
+
 impl Frame {
     /// Wraps a frame the SDK handed out, or `None` for null.
     fn adopt(sdk: &Sdk, raw: *mut ffi::ob_frame) -> Option<Self> {
@@ -691,7 +755,10 @@ impl Frame {
 
     /// The sub-frame of a frameset, or `None` if the set lacks that stream.
     fn sub_frame(&self, kind: ffi::ob_frame_type) -> Option<Self> {
-        let raw = ob!(self.sdk, ob_frameset_get_frame(self.as_ptr(), kind)).ok()?;
+        let raw = best_effort(
+            "ob_frameset_get_frame",
+            ob!(self.sdk, ob_frameset_get_frame(self.as_ptr(), kind)),
+        )?;
         Self::adopt(&self.sdk, raw)
     }
 }
@@ -1038,43 +1105,33 @@ impl OrbbecBackend {
     ) -> Result<Vec<OfferedProfile>, CameraError> {
         let sdk = self.sdk()?;
         let opened = Opened::open(&sdk, camera)?;
-        let color_formats: Vec<_> = COLOR_FORMATS.iter().map(|(f, _)| *f).collect();
+        let Streams { color, ir, depth } = Streams::choose(&opened.pipeline)?;
+        let ir = ir.map(|(_, ir)| ir);
         let mut out = Vec::new();
-        let mut list_stream =
-            |stream: &'static str, list: &ProfileList, formats: &[ffi::ob_format]| {
-                let chosen = list.best(formats)?;
-                for i in 0..list.len()? {
-                    let profile = list.get(i)?;
-                    let (width, height) = profile.size()?;
-                    let (format, fps) = (profile.format()?, profile.fps()?);
-                    out.push(OfferedProfile {
-                        stream,
-                        width,
-                        height,
-                        fps,
-                        format: format_name(format),
-                        chosen: chosen.as_ref().is_some_and(|c| {
-                            c.format == format && c.profile.size().ok() == Some((width, height))
-                        }) && fps == STREAM_FPS,
-                    });
-                }
-                Ok::<(), CameraError>(())
-            };
-        let color =
-            ProfileList::for_sensor_type(&opened.pipeline, ffi::OBSensorType_OB_SENSOR_COLOR)?;
-        list_stream("color", &color, &color_formats)?;
-        for source in IR_SOURCES {
-            let Ok(list) = ProfileList::for_sensor_type(&opened.pipeline, source.sensor) else {
+        for (stream, offer) in [
+            ("color", Some(&color)),
+            ("infrared", ir.as_ref()),
+            ("depth", Some(&depth)),
+        ] {
+            let Some(StreamOffer { profiles, best }) = offer else {
                 continue;
             };
-            if list.best(&[ffi::OBFormat_OB_FORMAT_Y8])?.is_some() {
-                list_stream("infrared", &list, &[ffi::OBFormat_OB_FORMAT_Y8])?;
-                break;
+            for i in 0..profiles.len()? {
+                let profile = profiles.get(i)?;
+                let (width, height) = profile.size()?;
+                let (format, fps) = (profile.format()?, profile.fps()?);
+                out.push(OfferedProfile {
+                    stream,
+                    width,
+                    height,
+                    fps,
+                    format: format_name(format),
+                    chosen: best.as_ref().is_some_and(|c| {
+                        c.format == format && c.profile.size().ok() == Some((width, height))
+                    }) && fps == STREAM_FPS,
+                });
             }
         }
-        let depth =
-            ProfileList::for_sensor_type(&opened.pipeline, ffi::OBSensorType_OB_SENSOR_DEPTH)?;
-        list_stream("depth", &depth, &[ffi::OBFormat_OB_FORMAT_Y16])?;
         Ok(out)
     }
 }
@@ -1121,14 +1178,15 @@ impl Opened {
         let Ok(uid) = CString::new(camera.id.as_str()) else {
             return Err(CameraError::NoDevice);
         };
-        let raw = ob!(
-            sdk,
-            ob_device_list_get_device_by_uid(devices.as_ptr(), uid.as_ptr())
-        );
-        let device = match raw {
-            Ok(raw) => Device::new(sdk, raw, "ob_device_list_get_device_by_uid")?,
-            Err(_) => return Err(CameraError::NoDevice),
-        };
+        let raw = best_effort(
+            "opening the camera",
+            ob!(
+                sdk,
+                ob_device_list_get_device_by_uid(devices.as_ptr(), uid.as_ptr())
+            ),
+        )
+        .ok_or(CameraError::NoDevice)?;
+        let device = Device::new(sdk, raw, "ob_device_list_get_device_by_uid")?;
         let pipeline = Pipeline::new(
             sdk,
             ob!(sdk, ob_create_pipeline_with_device(device.as_ptr()))?,
@@ -1217,47 +1275,23 @@ impl OrbbecStream {
         // `CameraInfo::link` lets the UI warn about a capped link. Other combinations
         // that fit are not searched for, and there is no fallback when frames do not
         // arrive.
-        let color_formats: Vec<_> = COLOR_FORMATS.iter().map(|(f, _)| *f).collect();
-        let Ok(color_list) =
-            ProfileList::for_sensor_type(&pipeline, ffi::OBSensorType_OB_SENSOR_COLOR)
-        else {
-            return Err(CameraError::Unsupported("a color stream"));
-        };
-        let color = color_list
-            .best(&color_formats)?
-            .ok_or(CameraError::Unsupported(
-                "an RGB-convertible color stream at the streaming frame rate",
-            ))?;
+        let streams = Streams::choose(&pipeline)?;
+        let color = streams.color.best.ok_or(CameraError::Unsupported(
+            "an RGB-convertible color stream at the streaming frame rate",
+        ))?;
         let convert = COLOR_FORMATS
             .iter()
             .find(|(f, _)| *f == color.format)
             .and_then(|(_, c)| *c);
-
-        let mut ir = None;
-        for source in IR_SOURCES {
-            let Ok(list) = ProfileList::for_sensor_type(&pipeline, source.sensor) else {
-                continue;
-            };
-            if let Some(choice) = list.best(&[ffi::OBFormat_OB_FORMAT_Y8])? {
-                ir = Some((source, choice));
-                break;
-            }
-        }
-        let (ir_source, ir) = ir.ok_or(CameraError::Unsupported(
-            "a Y8 infrared stream at the streaming frame rate",
+        let (ir_frame, ir) = streams
+            .ir
+            .and_then(|(source, ir)| Some((source.frame, ir.best?)))
+            .ok_or(CameraError::Unsupported(
+                "a Y8 infrared stream at the streaming frame rate",
+            ))?;
+        let depth = streams.depth.best.ok_or(CameraError::Unsupported(
+            "a Y16 depth stream at the streaming frame rate",
         ))?;
-
-        let Ok(depth_list) =
-            ProfileList::for_sensor_type(&pipeline, ffi::OBSensorType_OB_SENSOR_DEPTH)
-        else {
-            return Err(CameraError::Unsupported("a depth stream"));
-        };
-        let depth =
-            depth_list
-                .best(&[ffi::OBFormat_OB_FORMAT_Y16])?
-                .ok_or(CameraError::Unsupported(
-                    "a Y16 depth stream at the streaming frame rate",
-                ))?;
 
         let geometry = CameraGeometry {
             color: color.profile.intrinsics()?,
@@ -1315,7 +1349,7 @@ impl OrbbecStream {
             imu: Vec::new(),
             imu_state,
             converter,
-            ir_frame: ir_source.frame,
+            ir_frame,
             projector,
             pipeline,
             pipeline_started: false,

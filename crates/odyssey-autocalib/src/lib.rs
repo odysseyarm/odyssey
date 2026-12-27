@@ -1,8 +1,5 @@
-//! Screen calibration, fitted from a tracker's guided aims or measured with a depth camera.
-//!
-//! [`manual`] fits a flat screen and a tracker's sight line from guided aims. Automatic
-//! calibration has a depth camera look at the screen while the screen shows a known dot
-//! pattern.
+//! Screen calibration with a depth camera, which looks at the screen while the screen shows a known
+//! dot pattern.
 //!
 //! The depth image gives the screen's plane in metric units, the color image
 //! gives the pattern's pose within that plane, and the infrared image gives the
@@ -18,7 +15,6 @@ pub mod board;
 pub mod camera;
 pub mod display;
 pub mod imu;
-pub mod manual;
 pub mod markers;
 #[expect(
     unsafe_code,

@@ -1,6 +1,7 @@
 //! Simulated image capture: a synthetic checkerboard streamed to the host as image chunks.
 
 use nalgebra::{Matrix3, Rotation3, Vector3};
+use odyssey_protocol::Port;
 use odyssey_protocol::image::{IMAGE_CHUNK_CAPACITY, ImageChunk, ImageStreamConfig};
 use odyssey_protocol::v1::{Channel, UnitMsg};
 use tokio::sync::mpsc;
@@ -24,6 +25,7 @@ pub(super) struct ImageSession {
     width: u16,
     height: u16,
     board_distance_m: f32,
+    mirrored: bool,
     frame_id: u32,
     timestamp_us: u32,
     next_frame_ms: u64,
@@ -50,6 +52,7 @@ impl ImageSession {
                 SensorModel::Pag7665qn => MODERN_BOARD_DISTANCE_M,
                 SensorModel::Paj7025 => LEGACY_BOARD_DISTANCE_M,
             },
+            mirrored: matches!(sensor_model, SensorModel::Paj7025),
             frame_id: 0,
             timestamp_us: 0,
             next_frame_ms: 0,
@@ -69,7 +72,7 @@ impl ImageSession {
             }
             self.frame_id = self.frame_id.wrapping_add(1);
             self.timestamp_us = time_ms.wrapping_mul(1000) as u32;
-            self.next_frame_ms = time_ms.saturating_add(1000 / u64::from(self.config.fps));
+            self.next_frame_ms = time_ms.saturating_add(self.config.period_ms());
             render_checkerboard(
                 &mut self.pixels,
                 self.frame_id,
@@ -77,6 +80,9 @@ impl ImageSession {
                 self.height,
                 self.board_distance_m,
             );
+            if self.mirrored {
+                self.mirror();
+            }
             self.offset = 0;
         }
 
@@ -109,6 +115,24 @@ impl ImageSession {
             }
         }
         true
+    }
+
+    /// Mirrors the picture like the two sensors in a tracker with PAJ7025 cameras do.
+    fn mirror(&mut self) {
+        match self.config.camera {
+            // The rows from the last to the first.
+            Port::Nf => {
+                self.pixels.reverse();
+                self.reverse_rows();
+            }
+            Port::Wf => self.reverse_rows(),
+        }
+    }
+
+    fn reverse_rows(&mut self) {
+        for row in self.pixels.chunks_exact_mut(usize::from(self.width)) {
+            row.reverse();
+        }
     }
 }
 

@@ -1,19 +1,20 @@
-//! Code shared by the donger firmware for the atslite boards with PAG766x
-//! sensors: COBS framing (`packet`), CDC-ACM serial helpers (`usb`), a re-export of
-//! odyssey-protocol and, with the `atslite` feature, nRF5340 USB device setup with WinUSB
-//! support (`usb_device`).
+//! Code shared by the firmware of all trackers: the state of the USB connection
+//! (`usb_connection`), the hosts that said `Hello` (`links`) and the report streams they turned on
+//! (`streams`). The `settings` feature adds the store for the settings (`settings_worker`), and the
+//! `atslite` feature adds nRF5340 USB device setup with WinUSB support (`usb_device`).
 
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 #![cfg_attr(
-    feature = "atslite",
+    feature = "settings",
     expect(
         unsafe_code,
-        reason = "USB serial descriptor conversion uses a checked ASCII-hex buffer"
+        reason = "the linker script names the flash area for the settings"
     )
 )]
 
-pub mod packet;
-pub mod usb;
+pub mod links;
+pub mod streams;
+pub mod usb_connection;
 
 #[cfg(feature = "atslite")]
 pub mod usb_device;
@@ -21,7 +22,12 @@ pub mod usb_device;
 #[cfg(feature = "settings")]
 pub mod settings_worker;
 
-pub use odyssey_protocol;
+/// Writes the USB serial number of a tracker, which has the first six bytes of its chip's id, to
+/// `buf`. The bootloaders of the ATS Lites show the same one.
+pub fn serial_number(device_id: [u8; 8], buf: &mut [u8; 12]) -> &str {
+    let [a, b, c, d, e, f, ..] = device_id;
+    better_dfu::serial_number([a, b, c, d, e, f], better_dfu::Digits::Lowercase, buf)
+}
 
 /// Expands to a zeroed `&'static mut [u8; $size]` backed by a `ConstStaticCell`.
 /// Each expansion site owns one buffer and panics if evaluated a second time.

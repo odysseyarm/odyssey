@@ -8,7 +8,8 @@ use embassy_time::{Duration, Timer, with_timeout};
 /// [`crate::power::pmic_setup`]), so the button feels the same with and without USB.
 const FULL_PRESS: Duration = Duration::from_millis(304);
 
-/// Powers off after a full press, once the button is released.
+/// Powers off after a full press, once the button is released. If the PMIC fails then, the unit
+/// stays on and the next press tries again.
 ///
 /// The press that woke the unit can still be held when this starts. It is ignored until its
 /// release, or a long wake press would switch the unit straight back off.
@@ -25,16 +26,17 @@ where
     Delay: embedded_hal_async::delay::DelayNs,
 {
     btn.wait_for_high().await;
-    wait_for_full_press(&mut btn).await;
-    defmt::info!("Full press detected - powering off");
-    leds.lock_and_set_state(crate::pmic_leds::LedState::TurningOff)
-        .await;
-    // Let the user see the turning-off animation.
-    Timer::after_millis(1000).await;
-    // Power off only after release.
-    btn.wait_for_high().await;
-    let _ = crate::power::handle_long_press_power_off(pmic).await;
-    loop {}
+    loop {
+        wait_for_full_press(&mut btn).await;
+        defmt::info!("Full press detected - powering off");
+        let _hold = leds.hold(crate::pmic_leds::LedState::TurningOff);
+        // Let the user see the turning-off animation.
+        Timer::after_millis(1000).await;
+        // Power off only after release.
+        btn.wait_for_high().await;
+        let Err(error) = crate::power::handle_long_press_power_off(pmic).await;
+        defmt::error!("Power-off failed: {:?}", defmt::Debug2Format(&error));
+    }
 }
 
 /// Returns once the button has been held for [`FULL_PRESS`] without a break. Contact bounce

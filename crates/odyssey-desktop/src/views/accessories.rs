@@ -29,7 +29,7 @@ use odyssey_hub_server::firmware;
 use status_chip::status_chip;
 
 use crate::components::ui::{ButtonKind, button, card, card_title, page};
-use crate::hub::{Hub, HubHandle, marker_present};
+use crate::hub::{Hub, HubHandle, MarkerUpdate, marker_present};
 use crate::runtime;
 use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
@@ -208,8 +208,6 @@ pub(crate) struct AccessoriesView {
     edit_pending: bool,
     enrolling: Option<[u8; 6]>,
     resetting: Option<[u8; 6]>,
-    marker_ota_busy: Option<[u8; 6]>,
-    marker_ota_result: Option<([u8; 6], Result<String, String>)>,
     marker_bundled: Option<FirmwareVersion>,
     /// Paired accessories whose settings are open.
     open_settings: HashSet<[u8; 6]>,
@@ -272,8 +270,6 @@ impl AccessoriesView {
             edit_pending: false,
             enrolling: None,
             resetting: None,
-            marker_ota_busy: None,
-            marker_ota_result: None,
             marker_bundled: None,
             open_settings: HashSet::new(),
             selects: HashMap::new(),
@@ -283,13 +279,17 @@ impl AccessoriesView {
     }
 
     fn publish(&mut self, map: AccessoryMap, cx: &mut Context<'_, Self>) {
-        self.infos = map
+        let infos: AccessoryInfoMap = map
             .iter()
             .map(|(id, (info, _))| (*id, info.clone()))
             .collect();
+        // A change that went through means the failure the message described is over. An accessory
+        // that connects or leaves says nothing about it.
+        if self.infos != infos {
+            self.infos = infos;
+            self.edit_error = None;
+        }
         self.known = map;
-        // A fresh canonical map means the failure the message described is over.
-        self.edit_error = None;
         cx.notify();
     }
 
@@ -425,6 +425,7 @@ impl AccessoriesView {
         let mac = format_address(id);
         let connected = self.is_connected(id);
         let radio = radios::find_radio(radios, &info.radio);
+        let marker_update = self.hub.read(cx).marker_update.clone();
         let connection = radio.and_then(|radio| {
             radio
                 .connections
@@ -575,11 +576,12 @@ impl AccessoriesView {
         if marker {
             let ota_enabled =
                 radio.is_some_and(|radio| radio.available && radio.accessory_supported);
-            if update_available || self.marker_ota_busy == Some(id) {
+            let updating = marker_update.as_ref().and_then(MarkerUpdate::running);
+            if update_available || updating == Some(id) {
                 actions = actions.child(
                     button(
                         row_id("marker-ota"),
-                        if self.marker_ota_busy == Some(id) {
+                        if updating == Some(id) {
                             "Updating…"
                         } else {
                             "Update firmware over Bluetooth"
@@ -588,8 +590,10 @@ impl AccessoriesView {
                         p,
                     )
                     .small()
-                    .disabled(!ota_enabled || self.marker_ota_busy.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| this.update_marker_ota(id, cx))),
+                    .disabled(!ota_enabled || updating.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.hub.update(cx, |hub, cx| hub.update_marker(id, cx));
+                    })),
                 );
             }
             settings_actions = settings_actions.child(
@@ -621,8 +625,8 @@ impl AccessoriesView {
                         .child(format!("Firmware {installed}")),
                 );
             }
-            if let Some((result_id, result)) = &self.marker_ota_result
-                && *result_id == id
+            if let Some(update) = marker_update.filter(|update| update.board == id)
+                && let Some(result) = &update.result
             {
                 controls = controls.child(
                     div()
@@ -677,12 +681,12 @@ impl AccessoriesView {
             )
             .child(badges)
             .when_some(connection.and_then(|connection| connection.error.as_ref()), |row, error| {
-                let summary = if marker && *state == AccessoryConnectionState::Failed {
-                    error.into()
-                } else {
-                    radios::radio_error_summary(&info.radio, error).into_owned()
-                };
-                row.child(div().text_sm().text_color(p.danger).child(summary))
+                row.child(
+                    div()
+                        .text_sm()
+                        .text_color(p.danger)
+                        .child(error_summary(info, *state, error)),
+                )
             })
             .when(marker && update_available && connection.is_none_or(|link| link.error.is_none()), |row| {
                 row.child(div().text_sm().text_color(p.warning_ink).child("Marker board firmware update available."))
@@ -952,9 +956,45 @@ fn marker_bundled_version() -> Option<FirmwareVersion> {
     firmware::read_marker_ota(&entry.version, entry.files.get("app")?).ok()?;
     entry.version.parse().ok()
 }
+
+fn error_summary(info: &AccessoryInfo, state: AccessoryConnectionState, error: &str) -> String {
+    match (state, info.ty) {
+        // The hub words these for the user, and they can ask for an update.
+        (AccessoryConnectionState::Failed, AccessoryType::MarkerControlBoard) => error.into(),
+        (AccessoryConnectionState::Failed, _) => radios::connect_error_summary(error),
+        _ => radios::radio_error_summary(&info.radio, error).into_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shot_sensor_that_is_off_does_not_blame_the_radio() {
+        let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
+        info.radio = AccessoryRadio::Dongle { id: "A".into() };
+        let error = "accessory not discovered on selected dongle";
+        assert_eq!(
+            error_summary(&info, AccessoryConnectionState::Failed, error),
+            format!(
+                "Make sure the accessory is turned on and within range. Odyssey keeps trying to connect. ({error})"
+            ),
+        );
+        assert_eq!(
+            error_summary(
+                &info,
+                AccessoryConnectionState::RadioUnavailable,
+                "no reply"
+            ),
+            "Odyssey couldn't use this dongle. Unplug it, then plug it back in. (no reply)",
+        );
+        info.ty = AccessoryType::MarkerControlBoard;
+        assert_eq!(
+            error_summary(&info, AccessoryConnectionState::Failed, "Update it"),
+            "Update it",
+        );
+    }
 
     fn discovered_radio(id: &str, name: &str) -> AccessoryRadioInfo {
         AccessoryRadioInfo {

@@ -1,11 +1,10 @@
 //! The shot delay setting of the zero window, read from and written to the tracker through the
 //! hub.
 
-use std::time::Duration;
-
 use gpui::component::input::Input;
 use gpui::{Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
+use super::ANSWER_TIMEOUT;
 use super::device_controls::DeviceControls;
 use super::device_state::MAX_SHOT_DELAY_MS;
 use crate::components::ui::{ButtonKind, button};
@@ -60,7 +59,7 @@ impl DeviceControls {
         apply: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.pending = true;
+        self.settings_pending = true;
         self.delay_error = None;
         self.delay_notice = Some("Updating shot delay…");
         cx.notify();
@@ -68,14 +67,14 @@ impl DeviceControls {
         let done = runtime::spawn(async move {
             tokio::select! {
                 () = disconnected.cancelled() => Err("The tracker disconnected. Reconnect it to continue.".to_owned()),
-                result = tokio::time::timeout(Duration::from_secs(10), command) => result.unwrap_or_else(|_| Err("The tracker didn't answer within 10 seconds. Make sure it's turned on and nearby, then select Reload shot delay.".to_owned())),
+                result = tokio::time::timeout(ANSWER_TIMEOUT, command) => result.unwrap_or_else(|_| Err(format!("The tracker didn't answer within {} seconds. Make sure it's turned on and nearby, then select Reload shot delay.", ANSWER_TIMEOUT.as_secs()))),
             }
         });
         let controls = cx.entity();
         cx.spawn(async move |_, cx| {
             let result = done.await.unwrap_or_else(|error| Err(error.to_string()));
             controls.update(cx, |controls, cx| {
-                controls.pending = false;
+                controls.settings_pending = false;
                 controls.delay_notice = None;
                 match result {
                     Ok(value) => apply(controls, value, cx),
@@ -91,7 +90,7 @@ impl DeviceControls {
     }
 
     pub(super) fn load_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.state.pending.is_some() {
+        if self.busy() {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -120,7 +119,7 @@ impl DeviceControls {
     }
 
     fn set_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.state.pending.is_some() || self.state.armed {
+        if self.busy() || self.state.armed {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -146,7 +145,7 @@ impl DeviceControls {
     }
 
     fn reset_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.state.pending.is_some() || self.state.armed {
+        if self.busy() || self.state.armed {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -174,7 +173,7 @@ impl DeviceControls {
     }
 
     fn set_and_save_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.state.pending.is_some() || self.state.armed {
+        if self.busy() || self.state.armed {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -205,8 +204,7 @@ impl DeviceControls {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let busy =
-            self.pending || self.state.pending.is_some() || self.state.armed || !self.connected;
+        let busy = self.busy() || self.state.armed || !self.connected;
         div()
             .flex()
             .flex_col()

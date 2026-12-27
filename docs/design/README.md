@@ -171,29 +171,8 @@ for live messages so they never move controls or take keyboard focus.
 Show the next action from the player's point of view. Draw the screen and
 tracker with the same silhouettes and line weight from step to step. For the
 pistol and the ATS, see [Drawing the pistol and the ATS](#drawing-the-pistol-and-the-ats). Pair the
-picture with a short instruction. For a left tilt, show the top of the tracker
-leaning left and label it “25° left”. Keep the label visible at the end of
-the animation so the player can look away and come back.
-
-Use the dark palette for full-screen manual calibration. Put the instructions
-opposite the target. Keep the center dot and measurement lines fixed. Never
-animate the black-and-white pattern the depth camera reads.
-
-On the placement screen, use numbers for the edges printed on the back of
-each marker. Show the same edge on the front view beside the off-center light.
-Flip the example once and leave both views visible. When the player switches
-from **Top and bottom** to **Top and sides**, keep the top guides still and
-move the other three to their destinations. Keep **Freeform** visible beside
-both presets so the player can adjust either layout.
-
-The ring shows how long the tracker has stayed steady. Reset the ring on
-movement or marker loss, but keep the dots for completed holds. Confirm each
-hold at the target before showing the next one. A check measures error.
-Only **Save** writes the result.
-
-Check the first and last targets from across the room. Try a wrong tilt,
-cover a marker halfway through a hold, and repeat with reduced motion.
-The player should see what to correct without returning to the computer.
+picture with a short instruction. Never animate the black-and-white pattern
+the depth camera reads.
 
 ## Drawing the pistol and the ATS
 

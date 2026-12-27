@@ -70,12 +70,13 @@ fn connections<'a>(
     list
 }
 
-fn trackers_summary(paired: usize, connected: usize) -> String {
-    match paired {
-        0 => "No trackers paired".into(),
-        1 if connected == 1 => "1 paired tracker, connected".into(),
-        1 => "1 paired tracker, not connected".into(),
-        _ => format!("{connected} of {paired} paired trackers connected"),
+fn tracker_summary(dongle: &DongleInfo) -> &'static str {
+    if dongle.bonded_devices.is_empty() {
+        "No tracker paired"
+    } else if dongle.connected_devices.is_empty() {
+        "Tracker not connected"
+    } else {
+        "Tracker connected"
     }
 }
 
@@ -126,8 +127,8 @@ impl DevicesView {
             .into_any_element()
     }
 
-    /// The trackers paired with a dongle, and whether each is connected.
-    fn paired_trackers(&self, dongle: &DongleInfo, p: &Palette, cx: &Context<'_, Self>) -> Div {
+    /// The tracker paired with a dongle, and whether it is connected.
+    fn paired_tracker(&self, dongle: &DongleInfo, p: &Palette, cx: &Context<'_, Self>) -> Div {
         let hub = self.hub.read(cx);
         let mut list = div().flex().flex_col().gap_1();
         for address in &dongle.bonded_devices {
@@ -261,7 +262,7 @@ impl DevicesView {
             );
         let muted = |text: String| div().text_sm().text_color(p.fg_muted).child(text);
 
-        // One line says what it carries. The trackers, the pairing buttons and the rest are in its
+        // One line says what it carries. The tracker, the pairing buttons and the rest are in its
         // details, and anything to act on shows below the line.
         let mut facts: Vec<String> = Vec::new();
         let mut problems: Vec<String> = Vec::new();
@@ -277,14 +278,7 @@ impl DevicesView {
             problems.push(message.into());
         }
         if let Some(dongle) = working {
-            facts.push(trackers_summary(
-                dongle.bonded_devices.len(),
-                dongle
-                    .bonded_devices
-                    .iter()
-                    .filter(|address| dongle.connected_devices.contains(address))
-                    .count(),
-            ));
+            facts.push(tracker_summary(dongle).into());
         }
         match connection.info {
             Some(info) => {
@@ -329,7 +323,7 @@ impl DevicesView {
                 .children(
                     working
                         .filter(|dongle| !dongle.bonded_devices.is_empty())
-                        .map(|dongle| self.paired_trackers(dongle, p, cx)),
+                        .map(|dongle| self.paired_tracker(dongle, p, cx)),
                 )
                 .child(self.pair_buttons(connection, &stable_id, working.is_some(), p, cx))
                 .children(working.map(|dongle| {
@@ -435,10 +429,13 @@ mod tests {
     }
 
     #[test]
-    fn a_dongles_line_counts_its_trackers() {
-        assert_eq!(trackers_summary(0, 0), "No trackers paired");
-        assert_eq!(trackers_summary(1, 0), "1 paired tracker, not connected");
-        assert_eq!(trackers_summary(3, 2), "2 of 3 paired trackers connected");
+    fn a_dongles_line_says_whether_its_tracker_is_connected() {
+        let mut dongle = dongle("A");
+        assert_eq!(tracker_summary(&dongle), "No tracker paired");
+        dongle.bonded_devices = vec![[1; 6]];
+        assert_eq!(tracker_summary(&dongle), "Tracker not connected");
+        dongle.connected_devices = vec![[1; 6]];
+        assert_eq!(tracker_summary(&dongle), "Tracker connected");
     }
 
     #[test]

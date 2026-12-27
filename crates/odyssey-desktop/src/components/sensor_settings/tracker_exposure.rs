@@ -5,53 +5,56 @@ use futures::StreamExt as _;
 use gpui::Div;
 use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply, TrackingExposurePreset};
+use odyssey_protocol::pag7665::{EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain};
 
 use super::registers::{NEAR_FIELD_PORT, Register, Registers};
 use crate::components::ui;
 use crate::theme::Palette;
 
-const EXPOSURE: Register = Register::new(0x00, 0x67);
-const GAIN: Register = Register::new(0x00, 0x68);
-/// Register 0x68 accepts 1 to 8, and the sensor amplifies by 4x the value (PixArt, by email).
-pub(super) const PAG_GAIN_RANGE: core::ops::RangeInclusive<u8> = 1..=8;
-
-// The exposure register holds 100us units in its low 7 bits and the
-// "LED always on" flag in bit 7.
-const EXPOSURE_UNIT_US: u16 = 100;
-const EXPOSURE_UNITS_MASK: u8 = 0x7F;
-const LED_ALWAYS_ON_FLAG: u8 = 0x80;
-
-// The exposure register's 7 bits of 100us units make 12700us the ceiling.
-// Anything finer than 100us is truncated by the device.
-pub(super) const PAG_MAX_EXPOSURE_US: u16 = 12_700;
-
-/// The sensor exposes 1000 µs for a register value of 0, the same as for 10 (PixArt, by email).
-const EXPOSURE_ZERO_US: u16 = 1000;
+const EXPOSURE: Register = Register::new(0x00, EXPOSURE_REGISTER);
+const GAIN: Register = Register::new(0x00, GAIN_REGISTER);
 
 const GROUPS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExposureGain {
-    pub(crate) exposure_us: u16,
-    pub(crate) gain: u8,
+    pub(crate) exposure: Exposure,
+    pub(crate) gain: Gain,
+}
+
+impl ExposureGain {
+    /// `None` if no tracker can use what the hub sent.
+    fn from_preset(preset: &TrackingExposurePreset) -> Option<Self> {
+        Some(Self {
+            exposure: Exposure::from_exact_micros(preset.exposure_us.try_into().ok()?)?,
+            gain: Gain::new(preset.gain.try_into().ok()?)?,
+        })
+    }
+}
+
+impl From<ExposureGain> for TrackingExposurePreset {
+    fn from(values: ExposureGain) -> Self {
+        Self {
+            exposure_us: values.exposure.micros().into(),
+            gain: values.gain.get().into(),
+        }
+    }
 }
 
 pub(crate) async fn read_live_exposure(client: &DeviceClient) -> eros::Result<ExposureGain> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
-    let exposure_us = decode_exposure_us(registers.read(EXPOSURE).await?);
+    let exposure = Exposure::from_register(registers.read(EXPOSURE).await?);
     let gain = registers.read(GAIN).await?;
-    if !PAG_GAIN_RANGE.contains(&gain) {
-        eros::bail!("Invalid camera gain: {gain}");
-    }
-    Ok(ExposureGain { exposure_us, gain })
+    let gain = Gain::new(gain).ok_or_else(|| eros::error!("Invalid camera gain: {gain}"))?;
+    Ok(ExposureGain { exposure, gain })
 }
 
 async fn write_tracker_exposure(client: &DeviceClient, values: ExposureGain) -> eros::Result<()> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
     registers
-        .write(EXPOSURE, encode_exposure(values.exposure_us))
+        .write(EXPOSURE, values.exposure.register())
         .await?;
-    registers.write(GAIN, values.gain).await?;
+    registers.write(GAIN, values.gain.get()).await?;
     Ok(())
 }
 
@@ -135,17 +138,13 @@ impl ExposureSource {
     pub(super) async fn save_own(
         &self,
         device: &DeviceClient,
-        preset: TrackingExposurePreset,
+        values: ExposureGain,
     ) -> eros::Result<()> {
         if self.from_groups {
-            device.set_tracker_exposure(preset).await?;
+            device.set_tracker_exposure(values.into()).await?;
             return Ok(());
         }
         // Older firmware takes them only through its registers, and keeps them only in flash.
-        let values = ExposureGain {
-            exposure_us: preset.exposure_us.try_into()?,
-            gain: preset.gain.try_into()?,
-        };
         write_tracker_exposure(device, values).await?;
         device.flash_settings().await?;
         Ok(())
@@ -169,31 +168,11 @@ pub(super) async fn exposure_source(client: &DeviceClient) -> eros::Result<Expos
             .map(|group| SourceGroup {
                 id: group.id,
                 name: group.name.clone(),
-                preset: group.preset.as_ref().and_then(|preset| {
-                    Some(ExposureGain {
-                        exposure_us: preset.exposure_us.try_into().ok()?,
-                        gain: preset.gain.try_into().ok()?,
-                    })
-                }),
+                preset: group.preset.as_ref().and_then(ExposureGain::from_preset),
             }),
         from_groups: reply.presets_supported,
         auto: auto.is_some(),
     })
-}
-
-fn decode_exposure_us(raw: u8) -> u16 {
-    match raw & EXPOSURE_UNITS_MASK {
-        0 => EXPOSURE_ZERO_US,
-        units => u16::from(units) * EXPOSURE_UNIT_US,
-    }
-}
-
-/// Exposure register value for `exposure_us`, with the LED forced on. Below 100 µs it is the
-/// shortest exposure, 100 µs, because the register's 0 means 1000 µs.
-fn encode_exposure(exposure_us: u16) -> u8 {
-    let units = (exposure_us / EXPOSURE_UNIT_US).clamp(1, EXPOSURE_UNITS_MASK.into());
-    // Clamped to 7 bits, so the conversion can't fail.
-    u8::try_from(units).unwrap_or(EXPOSURE_UNITS_MASK) | LED_ALWAYS_ON_FLAG
 }
 
 #[cfg(test)]
@@ -217,16 +196,10 @@ mod tests {
             assert_eq!(exposure_mode(&reply(supported, saved), auto), shown);
         }
 
-        let (own, bay) = (
-            ExposureGain {
-                exposure_us: 4000,
-                gain: 4,
-            },
-            ExposureGain {
-                exposure_us: 800,
-                gain: 2,
-            },
-        );
+        let values = |exposure_us, gain| {
+            ExposureGain::from_preset(&TrackingExposurePreset { exposure_us, gain }).unwrap()
+        };
+        let (own, bay) = (values(4000, 4), values(800, 2));
         let source = |mode, preset, from_groups, auto| ExposureSource {
             mode,
             live: own,
@@ -266,17 +239,16 @@ mod tests {
     }
 
     #[test]
-    fn exposure_is_bounded_and_encoded_in_100us_units() {
-        for (exposure_us, encoded, decoded_us) in [
-            (0, 0x81, 100),
-            (99, 0x81, 100),
-            (100, 0x81, 100),
-            (12_700, 0xFF, 12_700),
-        ] {
-            assert_eq!(encode_exposure(exposure_us), encoded);
-            assert_eq!(decode_exposure_us(encoded), decoded_us);
-            assert_eq!(decode_exposure_us(encoded & 0x7F), decoded_us);
+    fn a_shared_exposure_that_no_tracker_can_use_counts_as_none() {
+        for (exposure_us, gain) in [(4050, 4), (0, 4), (70_000, 4), (4000, 0), (4000, 9)] {
+            let preset = TrackingExposurePreset { exposure_us, gain };
+            assert_eq!(ExposureGain::from_preset(&preset), None);
         }
-        assert_eq!(decode_exposure_us(0x80), 1000, "register 0 exposes 1000 µs");
+        let preset = TrackingExposurePreset {
+            exposure_us: 12_700,
+            gain: 8,
+        };
+        let values = ExposureGain::from_preset(&preset).unwrap();
+        assert_eq!(TrackingExposurePreset::from(values), preset);
     }
 }

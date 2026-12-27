@@ -4,7 +4,7 @@
 use legacy_common::odyssey_protocol::v1::{HostMsg, UnitMsg};
 
 use crate::ble::l2cap_bridge::{
-    L2capControlRxChannel, L2capControlTxChannel, L2capDataRxChannel, L2capDataTxChannel, channels,
+    L2capControlRxChannel, L2capControlTxChannel, L2capDataRxChannel, L2capDataTxQueue, channels,
 };
 
 #[derive(Debug)]
@@ -37,7 +37,7 @@ pub enum L2capRxWrapper {
 #[derive(Debug)]
 pub enum L2capTxWrapper {
     Control(&'static L2capControlTxChannel),
-    Data(&'static L2capDataTxChannel),
+    Data(&'static L2capDataTxQueue),
 }
 
 impl legacy_common::platform::L2capChannels for AtsliteL2capChannels {
@@ -81,7 +81,7 @@ impl legacy_common::platform::L2capSender for L2capTxWrapper {
         async move {
             match self {
                 L2capTxWrapper::Control(ch) => ch.send(msg).await,
-                L2capTxWrapper::Data(ch) => ch.send(msg).await,
+                L2capTxWrapper::Data(queue) => queue.push(msg),
             }
         }
     }
@@ -89,7 +89,10 @@ impl legacy_common::platform::L2capSender for L2capTxWrapper {
     fn try_send(&self, msg: UnitMsg) -> Result<(), ()> {
         match self {
             L2capTxWrapper::Control(ch) => ch.try_send(msg).map_err(|_| ()),
-            L2capTxWrapper::Data(ch) => ch.try_send(msg).map_err(|_| ()),
+            L2capTxWrapper::Data(queue) => {
+                queue.push(msg);
+                Ok(())
+            }
         }
     }
 }

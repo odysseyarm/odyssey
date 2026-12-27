@@ -9,8 +9,8 @@
 //! The policy is read from places only an administrator can write. **Any of them can
 //! turn offline mode on and none can turn it off.** A stale file cannot undo a
 //! registry setting or the other way round, and the environment can only tighten it.
-//! A policy file that cannot be read or understood also turns offline mode on
-//! ([`Policy::issues`] says why), since an administrator who wrote one wanted it
+//! A registry value or a policy file that cannot be read or understood also turns offline
+//! mode on ([`Policy::issues`] says why), since an administrator who wrote one wanted it
 //! enforced.
 //!
 //! Sources, in the order they are consulted for the firmware folder:
@@ -20,9 +20,10 @@
 //! 2. On Windows, the registry (`HKLM\SOFTWARE\Policies\OdysseyArm\Odyssey`, then
 //!    `HKLM\SOFTWARE\OdysseyArm\Odyssey`): `OfflineMode` (DWORD) and `FirmwarePackDir`
 //!    (string). Group Policy and Intune deploy these.
-//! 3. The machine-wide policy file, on every platform ([`policy_file_path`]). It is
-//!    JSON5, so it can carry comments: `{ "offline": true, "firmware_pack_dir": "D:\\pack" }`.
+//! 3. The machine-wide policy file, on every platform. It is JSON5, so it can carry
+//!    comments: `{ "offline": true, "firmware_pack_dir": "D:\\pack" }`.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -47,6 +48,23 @@ struct Source {
     issue: Option<String>,
 }
 
+impl Source {
+    /// Turns offline mode on for a policy that is there but can't be used, because whoever wrote it
+    /// meant it to be enforced.
+    fn distrust(&mut self, problem: &str) {
+        self.offline = true;
+        self.issue
+            .get_or_insert_with(|| format!("{problem}; offline mode is on until it is fixed"));
+    }
+
+    /// A source of which nothing can be used.
+    fn unusable(problem: &str) -> Self {
+        let mut source = Self::default();
+        source.distrust(problem);
+        source
+    }
+}
+
 /// The shape of the policy file. Unknown fields are ignored so a newer file still
 /// works with an older Odyssey.
 #[derive(Debug, Default, Deserialize)]
@@ -56,8 +74,7 @@ struct FileContents {
     firmware_pack_dir: Option<PathBuf>,
 }
 
-/// Reads one policy file's text. Text that is not valid policy turns offline mode
-/// on, because whoever wrote the file meant it to be enforced.
+/// Reads one policy file's text.
 fn source_from_text(origin: &str, text: &str) -> Source {
     match json5::from_str::<FileContents>(text) {
         Ok(contents) => Source {
@@ -67,13 +84,7 @@ fn source_from_text(origin: &str, text: &str) -> Source {
                 .filter(|p| !p.as_os_str().is_empty()),
             issue: None,
         },
-        Err(e) => Source {
-            offline: true,
-            firmware_pack_dir: None,
-            issue: Some(format!(
-                "{origin} could not be understood ({e}); offline mode is on until it is fixed"
-            )),
-        },
+        Err(e) => Source::unusable(&format!("{origin} could not be understood ({e})")),
     }
 }
 
@@ -81,15 +92,35 @@ fn source_from_file(path: &Path) -> Option<Source> {
     let origin = path.display().to_string();
     match std::fs::read_to_string(path) {
         Ok(text) => Some(source_from_text(&origin, &text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => Some(Source {
-            offline: true,
-            firmware_pack_dir: None,
-            issue: Some(format!(
-                "{origin} could not be read ({e}); offline mode is on until it is fixed"
-            )),
-        }),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => Some(Source::unusable(&format!(
+            "{origin} could not be read ({e})"
+        ))),
     }
+}
+
+/// Reads the two values of a registry key. One that is missing says nothing.
+#[cfg(any(windows, test))]
+fn source_from_registry(
+    key: &str,
+    offline: &std::io::Result<u32>,
+    firmware_pack_dir: std::io::Result<String>,
+) -> Source {
+    let mut source = Source::default();
+    match offline {
+        Ok(value) => source.offline = *value != 0,
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        // Windows describes a value of another type as a blocked file type, which helps nobody.
+        Err(_) => source.distrust(&format!(r"{key}\OfflineMode is not a readable DWORD")),
+    }
+    match firmware_pack_dir {
+        Ok(dir) => {
+            source.firmware_pack_dir = Some(dir).filter(|d| !d.is_empty()).map(PathBuf::from);
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) => source.distrust(&format!(r"{key}\FirmwarePackDir is not a readable string")),
+    }
+    source
 }
 
 /// Combines sources, highest priority first. Offline if any source says so. The
@@ -124,9 +155,10 @@ fn environment_source(get: impl Fn(&str) -> Option<String>) -> Source {
     }
 }
 
-/// Where the machine-wide policy file is: a place a standard user cannot write.
-pub fn policy_file_path() -> PathBuf {
-    machine_dir().join("policy.json")
+/// Where the machine-wide policy file is: a place a standard user cannot write. `None` if Windows
+/// doesn't know the folder.
+fn policy_file_path() -> Option<PathBuf> {
+    Some(machine_dir()?.join("policy.json"))
 }
 
 /// The firmware Odyssey was built with, installed beside the executable. Used when
@@ -143,16 +175,25 @@ pub fn default_firmware_pack_dir() -> PathBuf {
     }
 }
 
-fn machine_dir() -> PathBuf {
-    if cfg!(windows) {
-        let base = std::env::var_os("ProgramData")
-            .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
-        base.join("OdysseyArm").join("Odyssey")
-    } else if cfg!(target_os = "macos") {
-        PathBuf::from("/Library/Application Support/OdysseyArm/Odyssey")
+/// Asks Windows for the folder. The `ProgramData` variable can be changed by whoever starts Odyssey,
+/// which would hide the policy.
+#[cfg(windows)]
+fn machine_dir() -> Option<PathBuf> {
+    let base = known_folders::get_known_folder_path(known_folders::KnownFolder::ProgramData)?;
+    Some(base.join("OdysseyArm").join("Odyssey"))
+}
+
+#[cfg(not(windows))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Windows has to look the folder up"
+)]
+fn machine_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(if cfg!(target_os = "macos") {
+        "/Library/Application Support/OdysseyArm/Odyssey"
     } else {
-        PathBuf::from("/etc/odyssey")
-    }
+        "/etc/odyssey"
+    }))
 }
 
 /// What Group Policy, Intune or the installer wrote under HKLM.
@@ -168,18 +209,16 @@ fn registry_sources() -> Vec<Source> {
     ]
     .into_iter()
     .filter_map(|path| {
-        let key = hklm
-            .open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY)
-            .ok()?;
-        Some(Source {
-            offline: key.get_value::<u32, _>("OfflineMode").is_ok_and(|v| v != 0),
-            firmware_pack_dir: key
-                .get_value::<String, _>("FirmwarePackDir")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
-            issue: None,
-        })
+        let name = format!(r"HKLM\{path}");
+        match hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) {
+            Ok(key) => Some(source_from_registry(
+                &name,
+                &key.get_value("OfflineMode"),
+                key.get_value("FirmwarePackDir"),
+            )),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => Some(Source::unusable(&format!("{name} could not be read ({e})"))),
+        }
     })
     .collect()
 }
@@ -197,7 +236,12 @@ fn load() -> Policy {
     if let Some(extra) = env("ODYSSEY_POLICY_FILE").filter(|v| !v.is_empty()) {
         sources.extend(source_from_file(Path::new(&extra)));
     }
-    sources.extend(source_from_file(&policy_file_path()));
+    match policy_file_path() {
+        Some(path) => sources.extend(source_from_file(&path)),
+        None => sources.push(Source::unusable(
+            "Windows did not say where the folder of the policy file is",
+        )),
+    }
 
     let policy = merge(sources);
     for issue in &policy.issues {
@@ -334,12 +378,12 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_just_no_policy_and_an_unreadable_one_fails_closed() {
-        let dir = std::env::temp_dir().join(format!("odyssey-policy-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
         assert_eq!(source_from_file(&dir.join("nope.json")), None);
 
         // A directory where the file should be cannot be read as one.
-        let unreadable = source_from_file(&dir).unwrap();
+        let unreadable = source_from_file(dir).unwrap();
         assert!(unreadable.offline);
         assert!(unreadable.issue.is_some());
 
@@ -352,5 +396,35 @@ mod tests {
     fn an_empty_folder_name_means_not_named() {
         let policy = merge([file(r#"{"firmware_pack_dir": ""}"#)]);
         assert_eq!(policy.firmware_pack_dir, None);
+        let source = source_from_registry("key", &Ok(1), Ok(String::new()));
+        assert_eq!(source.firmware_pack_dir, None);
+    }
+
+    #[test]
+    fn a_registry_value_that_is_missing_is_no_policy_and_an_unreadable_one_fails_closed() {
+        fn missing<T>() -> std::io::Result<T> {
+            Err(ErrorKind::NotFound.into())
+        }
+        // What a value of another type gives, such as the text "1".
+        fn unreadable<T>() -> std::io::Result<T> {
+            Err(std::io::Error::other("wrong type"))
+        }
+        let pack = || Ok(r"D:\pack".to_string());
+
+        assert_eq!(
+            source_from_registry("key", &missing(), missing()),
+            Source::default()
+        );
+        assert!(!source_from_registry("key", &Ok(0), missing()).offline);
+        assert!(source_from_registry("key", &Ok(1), missing()).offline);
+
+        let source = source_from_registry("key", &unreadable(), pack());
+        assert!(source.offline);
+        assert!(source.issue.unwrap().contains(r"key\OfflineMode"));
+        assert_eq!(source.firmware_pack_dir, Some(PathBuf::from(r"D:\pack")));
+
+        let source = source_from_registry("key", &Ok(0), unreadable());
+        assert!(source.offline);
+        assert!(source.issue.unwrap().contains(r"key\FirmwarePackDir"));
     }
 }

@@ -4,7 +4,6 @@
 
 pub mod battery_model;
 pub mod imu;
-pub mod init;
 pub mod lsm;
 pub mod pins;
 pub mod sensors;
@@ -32,13 +31,3 @@ bind_interrupts!(pub struct Irqs {
         gpio::InterruptHandler<peripherals::P0_05>,
         gpio::InterruptHandler<peripherals::P0_04>;
 });
-
-/// Expands to a zeroed `&'static mut [u8; $size]` buffer. Each expansion site can take it once.
-#[macro_export]
-macro_rules! static_byte_buffer {
-    ($size:expr) => {{
-        static BUFFER: static_cell::ConstStaticCell<[u8; $size]> =
-            static_cell::ConstStaticCell::new([0u8; $size]);
-        BUFFER.take()
-    }};
-}

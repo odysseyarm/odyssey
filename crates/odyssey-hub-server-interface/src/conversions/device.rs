@@ -108,7 +108,7 @@ fn availability_from_wire(value: Availability) -> CommonAvailability {
 
 /// Reads a version string. Text this client cannot read, such as a release channel added later,
 /// is an unknown version.
-fn version_from_wire(text: Option<&str>) -> common::firmware_version::FirmwareVersion {
+pub fn version_from_wire(text: Option<&str>) -> common::firmware_version::FirmwareVersion {
     text.and_then(|text| text.parse().ok()).unwrap_or_default()
 }
 

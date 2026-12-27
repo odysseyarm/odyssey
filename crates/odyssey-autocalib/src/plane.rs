@@ -442,6 +442,30 @@ pub fn apply_homography(h: &Matrix3<f64>, p: Point2<f64>) -> Option<Point2<f64>>
     (point.x.is_finite() && point.y.is_finite()).then_some(point)
 }
 
+/// Offset between the center of the ellipse that a circle images to under `h` and the image of
+/// the circle's center. `None` when the circle does not image to an ellipse.
+///
+/// Perspective foreshortens the far half of a circle seen obliquely more than its near half. So
+/// the ellipse center, which is where a centroid lands, is not the image of the circle's center.
+/// The ellipse center is the pole of the line at infinity with respect to the projected conic.
+/// With `M` mapping the unit circle to the image, that pole is
+/// `M diag(1, 1, -1) M^T (0, 0, 1)^T`.
+pub(crate) fn circle_center_bias(
+    h: &Matrix3<f64>,
+    center: Point2<f64>,
+    radius: f64,
+) -> Option<Vector2<f64>> {
+    let m = h * Matrix3::new(radius, 0.0, center.x, 0.0, radius, center.y, 0.0, 0.0, 1.0);
+    let bottom = m.row(2).transpose();
+    let pole = m * Matrix3::from_diagonal(&Vector3::new(1.0, 1.0, -1.0)) * bottom;
+    // With the pole at infinity, the image has no center.
+    if pole.z.abs() < HOMOGENEOUS_EPSILON {
+        return None;
+    }
+    let ellipse_center = Point2::new(pole.x / pole.z, pole.y / pole.z);
+    Some(ellipse_center - apply_homography(h, center)?)
+}
+
 /// Hartley normalization: translates the centroid to the origin and scales the
 /// mean distance to `sqrt(2)`, which keeps the DLT well conditioned.
 fn normalization(points: &[Point2<f64>]) -> Option<Matrix3<f64>> {

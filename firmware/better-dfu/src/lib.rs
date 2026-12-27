@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 mod fmt;
 
+#[cfg(any(feature = "dfu", feature = "application"))]
 pub mod consts;
 
 #[cfg(feature = "dfu")]
@@ -15,6 +16,9 @@ pub mod application;
 #[cfg(all(feature = "application", not(feature = "dfu")))]
 pub use self::application::*;
 
+mod serial;
+pub use self::serial::{Digits, serial_number};
+
 /// Schedules a system reset after DETACH or manifestation.
 ///
 /// Implementations must let the USB status stage run before resetting.
@@ -22,18 +26,6 @@ pub use self::application::*;
 pub trait Reset {
     /// Resets the device.
     fn sys_reset(&self);
-}
-
-/// Resets the device as soon as [`Reset::sys_reset`] is called.
-#[cfg(feature = "esp32c3-hal")]
-pub struct ResetImmediate;
-
-#[cfg(feature = "esp32c3-hal")]
-impl Reset for ResetImmediate {
-    fn sys_reset(&self) {
-        esp32c3_hal::reset::software_reset();
-        loop {}
-    }
 }
 
 /// Milliseconds between a reset request and the reset.

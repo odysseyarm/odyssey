@@ -125,7 +125,11 @@ pub(crate) fn device_firmware_update(
         FirmwareUpdateState::BootloaderUnknown => div()
             .text_xs()
             .text_color(p.warning_ink)
-            .child(state.status_text())
+            .child(if manager.dfu_report_fails(device_uuid) {
+                "Couldn't read what's installed on this tracker. Make sure the USB cable is pushed in firmly. Odyssey keeps trying."
+            } else {
+                state.status_text()
+            })
             .into_any_element(),
         FirmwareUpdateState::IncompatibleBootloader => div()
             .flex()

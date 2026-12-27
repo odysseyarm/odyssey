@@ -18,31 +18,35 @@ pub(super) struct PairingState {
     pub(super) status: String,
     pub(super) pairing: bool,
     pub(super) command_pending: bool,
+    /// The user stopped the pairing, so it ends without a tracker. The report of that can come
+    /// before or after the answer to the cancel.
+    cancelled: bool,
 }
 
-/// The status line for a finished pairing.
+/// The status line for a finished pairing: `Ok` with the tracker, or `Err` with why there is none.
 pub(super) fn result_status(
     success: bool,
     paired_address: [u8; 6],
     paired_name: &str,
     error: &str,
-) -> String {
+) -> Result<String, String> {
     if !success {
-        return format!(
+        return Err(format!(
             "Couldn't pair. Make sure the tracker is within range of the dongle, then select Pair again. ({error})"
-        );
+        ));
     }
     let label = if paired_name.is_empty() {
         format_address(paired_address)
     } else {
         format!("{paired_name} ({})", format_address(paired_address))
     };
-    format!("Paired with {label}. Unplug the dongle, then plug it back in.")
+    Ok(format!("Paired with {label}"))
 }
 
 impl PairingState {
     pub(super) fn started(&mut self) {
         self.pairing = true;
+        self.cancelled = false;
         self.status =
             "Pairing… Keep the tracker within range of the dongle. This can take up to 2 minutes."
                 .into();
@@ -53,6 +57,18 @@ impl PairingState {
             "Couldn't start pairing. Make sure the tracker is turned on and the dongle is plugged in, then select Pair again. ({error})"
         ));
         self.pairing = false;
+    }
+
+    pub(super) fn cancelling(&mut self) {
+        self.cancelled = true;
+        self.status = "Cancelling pairing…".into();
+    }
+
+    pub(super) fn cancel_failed(&mut self, error: impl std::fmt::Display) {
+        self.cancelled = false;
+        self.error(format_args!(
+            "Couldn't cancel pairing. To try again, select Cancel pairing. ({error})"
+        ));
     }
 
     pub(super) fn cancelled(&mut self) {
@@ -73,9 +89,12 @@ impl PairingState {
         self.status = message.into();
     }
 
-    pub(super) fn finished(&mut self, status: String) {
+    pub(super) fn finished(&mut self, result: Result<String, String>) {
         self.pairing = false;
-        self.status = status;
+        match result {
+            Err(_) if self.cancelled => self.cancelled(),
+            Ok(status) | Err(status) => self.status = status,
+        }
     }
 }
 
@@ -105,7 +124,7 @@ impl PairTarget {
 
     pub(super) fn clear_label(&self) -> &'static str {
         match self {
-            Self::Dongle(_) => "Forget all trackers",
+            Self::Dongle(_) => "Forget tracker",
             Self::Device(_) => "Forget all pairings",
         }
     }
@@ -114,7 +133,7 @@ impl PairTarget {
     pub(super) fn clear_prompt(&self) -> &'static str {
         match self {
             Self::Dongle(_) => {
-                "Forget all trackers paired with this dongle? After this, you'll need to pair any tracker you want to use with this dongle."
+                "Forget the tracker paired with this dongle? After this, you'll need to pair it again to use it with this dongle."
             }
             Self::Device(_) => {
                 "Forget all computers and dongles paired with this tracker? After this, you'll need to pair the tracker again to use it with any of them."
@@ -124,7 +143,7 @@ impl PairTarget {
 
     pub(super) fn cleared_message(&self) -> &'static str {
         match self {
-            Self::Dongle(_) => "All trackers forgotten",
+            Self::Dongle(_) => "Tracker forgotten",
             Self::Device(_) => "All pairings forgotten",
         }
     }
@@ -160,7 +179,7 @@ impl PairTarget {
     }
 
     /// The status line for `event` if it reports this target's pairing result.
-    pub(super) fn result_of(&self, event: &Event) -> Option<String> {
+    pub(super) fn result_of(&self, event: &Event) -> Option<Result<String, String>> {
         match (self, event) {
             (
                 Self::Dongle(id),
@@ -208,5 +227,33 @@ mod tests {
         assert!(state.pairing);
         state.finished(result_status(true, [1; 6], "Tracker", ""));
         assert!(!state.pairing);
+        assert_eq!(state.status, "Paired with Tracker (01:01:01:01:01:01)");
+    }
+
+    #[test]
+    fn a_cancelled_pairing_did_not_fail_whatever_is_heard_first() {
+        let ended = || result_status(false, [0; 6], "", "Pairing cancelled");
+        for report_first in [true, false] {
+            let mut state = PairingState::default();
+            state.started();
+            state.cancelling();
+            if report_first {
+                state.finished(ended());
+                state.cancelled();
+            } else {
+                state.cancelled();
+                state.finished(ended());
+            }
+            assert_eq!(state.status, "Pairing cancelled");
+            assert!(!state.pairing);
+
+            state.started();
+            state.finished(result_status(false, [0; 6], "", "Pairing timed out"));
+            assert!(
+                state.status.starts_with("Couldn't pair"),
+                "{}",
+                state.status
+            );
+        }
     }
 }

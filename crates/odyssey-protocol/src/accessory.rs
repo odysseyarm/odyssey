@@ -15,6 +15,14 @@ pub const ACCESSORY_CAPACITY: usize = 3;
 ///
 /// Since: Odyssey Desktop 0.7.4.
 pub const TOTAL_CAPACITY: usize = crate::v1::MAX_DEVICES + ACCESSORY_CAPACITY;
+/// Maximum number of marker boards a dongle stays paired with. Pairing another one fails with
+/// [`Error::BondStorage`] until one of them is removed.
+///
+/// The dongle's stored record has this many places. With another number it no longer decodes, and
+/// the dongle forgets its boards.
+///
+/// Since: Unreleased.
+pub const BOND_CAPACITY: usize = 6;
 /// Largest accessory notification payload, in bytes.
 ///
 /// Since: Odyssey Desktop 0.7.4.
@@ -142,6 +150,23 @@ pub enum Command {
         address: [u8; 6],
         mode: crate::marker_control::Mode,
     },
+}
+
+impl Command {
+    /// Whether a dongle takes this command from a host of another protocol version. These are
+    /// the commands that a host needs to update a marker board that is already enrolled.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn allowed_for_update(&self) -> bool {
+        match self {
+            Self::Capabilities() | Self::Scan { .. } | Self::Disconnect { .. } => true,
+            Self::Connect {
+                profile, enroll, ..
+            } => matches!(profile, Profile::MarkerControlBoard) && !*enroll,
+            Self::MarkerDemand { .. } | Self::MarkerMode { .. } => false,
+        }
+    }
 }
 
 /// Successful result of an accessory [`Command`].

@@ -6,6 +6,7 @@
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
 use odyssey_hub_common::device::EventsTransport;
+use odyssey_protocol::ProductId;
 use odyssey_protocol::image::{ImageFrame, ImageStatusCode, ImageStreamConfig};
 use odyssey_usb::image::ImageStream;
 use tonic::Status;
@@ -73,7 +74,20 @@ fn image_error(error: odyssey_usb::Error) -> Status {
     }
 }
 
+/// Whether the sensor of this product stays in image mode until it restarts.
+fn needs_reboot_after_images(product_id: u16) -> bool {
+    matches!(
+        ProductId::from_u16(product_id),
+        Some(ProductId::AtsVm | ProductId::AtsLite)
+    )
+}
+
 impl DeviceHandler {
+    /// Whether the camera sends images, or a tracker still needs a reboot after it did.
+    pub(super) fn is_in_image_mode(&self) -> bool {
+        self.image_session.is_some() || self.image_reboot_required
+    }
+
     #[expect(
         clippy::result_large_err,
         reason = "image RPC replies carry tonic::Status; boxing would add an allocation"
@@ -100,14 +114,14 @@ impl DeviceHandler {
                 "Legacy image mode requires reboot/power-cycle and reconnect.",
             ));
         }
-        if !(1..=15).contains(&config.fps) {
+        if !ImageStreamConfig::FPS.contains(&config.fps) {
             return Err(Status::invalid_argument(
                 "image FPS must be between 1 and 15",
             ));
         }
         if self.device.events_transport != EventsTransport::Wired
             || !self.device.events_connected
-            || !self.device.control
+            || self.connections.control_device.is_none()
         {
             return Err(Status::failed_precondition(
                 "image capture requires connected USB events transport",
@@ -122,7 +136,7 @@ impl DeviceHandler {
             .ok_or_else(|| Status::failed_precondition("USB events endpoint is unavailable"))?;
         // Firmware owns marker/image interleaving. Keep IMU, impact and battery
         // subscriptions alive rather than disabling every sensor for diagnostics.
-        if self.stream_timers.paused {
+        if self.stream_timers.is_paused() {
             self.on_streams_resume_due().await;
         }
         let result =
@@ -130,7 +144,7 @@ impl DeviceHandler {
         let stream = match result {
             Ok(Ok(stream)) => stream,
             result => {
-                self.image_reboot_required = matches!(self.device.product_id, 0x520f | 0x5210)
+                self.image_reboot_required = needs_reboot_after_images(self.device.product_id)
                     && !matches!(
                         &result,
                         Ok(Err(odyssey_usb::Error::ImageUnsupported
@@ -146,7 +160,7 @@ impl DeviceHandler {
                 });
             }
         };
-        self.image_reboot_required = matches!(self.device.product_id, 0x520f | 0x5210);
+        self.image_reboot_required = needs_reboot_after_images(self.device.product_id);
         let (delivery, response) = ImageDelivery::channel();
         self.image_session = Some(ImageSession {
             stream,

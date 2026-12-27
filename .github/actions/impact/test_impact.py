@@ -59,13 +59,14 @@ ROOT = Path(__file__).parents[3]
 # `./file` and `${./.}/file`: how the Nix code names a file it imports or reads.
 NIX_REFERENCE = re.compile(r"(?:\$\{\./\.\}|(?<![\w.])\.)/([\w./-]+)")
 
-# Nix files that only the desktop packages use. Pull requests evaluate those packages and
+# Nix files that only the desktop packages and developer tools use. Pull requests evaluate those packages and
 # do not build them, so no suite but `desktop` can catch a mistake there.
 DESKTOP_NIX = {
     "nix/appimage.nix",
     "nix/desktop-deps.nix",
     "nix/desktop-nixos.nix",
     "nix/desktop-windows.nix",
+    "nix/tools-linux.nix",
 }
 
 

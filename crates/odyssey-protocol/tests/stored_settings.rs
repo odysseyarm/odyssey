@@ -1,11 +1,11 @@
-//! Settings saved before `ImuConfig` existed must keep decoding, with the default report rate.
+//! Settings saved while they still held the IMU report rate must keep decoding without it.
 
 #![cfg(feature = "minicbor")]
 
 use minicbor::{Decode, Encode};
-use odyssey_protocol::{AccelConfig, ImuConfig};
+use odyssey_protocol::AccelConfig;
 
-/// `AccelConfig` as firmware saved it before the report rate moved to `ImuConfig`.
+/// `AccelConfig` as firmware saved it while it held the report rate.
 #[derive(Encode)]
 struct SavedAccelConfig {
     #[n(0)]
@@ -24,25 +24,30 @@ struct SavedAccelConfig {
     s_z: f32,
 }
 
-/// The settings as saved before the `imu_config` field existed.
+/// The report rate as nightly firmware saved it, after every other setting.
+#[derive(Encode)]
+struct SavedImuConfig {
+    #[n(0)]
+    report_hz: u16,
+}
+
 #[derive(Encode)]
 struct SavedSettings {
     #[n(0)]
     accel_config: SavedAccelConfig,
+    #[n(1)]
+    imu_config: SavedImuConfig,
 }
 
-/// Mirrors how the firmware `GeneralSettings` carries the two configs.
-#[derive(Encode, Decode)]
+/// Mirrors how the firmware `GeneralSettings` carries the calibration.
+#[derive(Decode)]
 struct Settings {
     #[n(0)]
     accel_config: AccelConfig,
-    #[n(1)]
-    #[cbor(default)]
-    imu_config: ImuConfig,
 }
 
 #[test]
-fn old_format_settings_decode_with_the_default_report_rate() {
+fn settings_saved_with_a_report_rate_decode_without_it() {
     let saved = SavedSettings {
         accel_config: SavedAccelConfig {
             accel_odr: 400,
@@ -53,28 +58,22 @@ fn old_format_settings_decode_with_the_default_report_rate() {
             s_y: 1.2,
             s_z: 1.3,
         },
+        imu_config: SavedImuConfig { report_hz: 400 },
     };
-    let bytes = minicbor::to_vec(saved).expect("encodes");
-    let settings: Settings = minicbor::decode(&bytes).expect("old bytes decode");
-    assert_eq!(settings.imu_config, ImuConfig::default());
-    assert_eq!(settings.accel_config.b_x, 0.5);
-    assert_eq!(settings.accel_config.b_z, 2.5);
-    assert_eq!(settings.accel_config.s_x, 1.1);
-    assert_eq!(settings.accel_config.s_z, 1.3);
-}
-
-#[test]
-fn settings_in_the_current_format_round_trip() {
-    let settings = Settings {
-        accel_config: AccelConfig {
-            b_x: 0.5,
-            s_z: 1.3,
-            ..AccelConfig::default()
-        },
-        imu_config: ImuConfig { report_hz: 400 },
+    // Whatever the flash holds next must stay untouched.
+    let bytes = minicbor::to_vec((saved, 7_u8)).expect("encodes");
+    let (settings, next): (Settings, u8) = minicbor::decode(&bytes).expect("old bytes decode");
+    let expected = AccelConfig {
+        b_x: 0.5,
+        b_y: 1.5,
+        b_z: 2.5,
+        s_x: 1.1,
+        s_y: 1.2,
+        s_z: 1.3,
     };
-    let bytes = minicbor::to_vec(&settings).expect("encodes");
-    let decoded: Settings = minicbor::decode(&bytes).expect("current bytes decode");
-    assert_eq!(decoded.imu_config, settings.imu_config);
-    assert_eq!(decoded.accel_config, settings.accel_config);
+    assert_eq!(settings.accel_config, expected);
+    assert_eq!(next, 7);
+    let bytes = minicbor::to_vec(expected).expect("encodes");
+    let decoded: AccelConfig = minicbor::decode(&bytes).expect("current bytes decode");
+    assert_eq!(decoded, expected);
 }

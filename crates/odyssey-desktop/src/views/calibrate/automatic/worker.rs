@@ -39,8 +39,8 @@ pub(crate) use backend::{Backend, DEMO_DIAGONAL_IN, ListError, OpenRequest, demo
 pub(crate) use command::{Command, Mode};
 use engine::Engine;
 pub(crate) use event::{Event, SavedAttempt, SessionEvent};
-pub(crate) use failure::{Failure, FailureKind};
-pub(crate) use frame::{Finished, MarkerFrame, PreviewFrame};
+pub(crate) use failure::{Failure, FailureKind, NextStep};
+pub(crate) use frame::{Finished, MarkerFrame, Outcome, PreviewFrame};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Handle to the camera thread. Dropping it stops the camera and the thread.
@@ -85,6 +85,18 @@ impl Worker {
             in_flight,
             cancellation,
         }
+    }
+
+    /// A worker without a thread, and the commands it gets.
+    #[cfg(all(test, feature = "ui-automation"))]
+    pub(crate) fn without_thread() -> (Self, mpsc::Receiver<Command>) {
+        let (commands, receiver) = mpsc::channel();
+        let worker = Self {
+            commands,
+            in_flight: Arc::default(),
+            cancellation: Arc::default(),
+        };
+        (worker, receiver)
     }
 
     /// Queues a command, or returns it if the camera thread has stopped.

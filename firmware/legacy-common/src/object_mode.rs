@@ -1,14 +1,16 @@
 //! Object mode for the legacy boards: tracking with the two PAJ7025 sensors, IMU reports, and
 //! request handling over USB bulk and BLE.
 //!
-//! Bulk request assembly survives BLE preemption. A sensor or control error that ends tracking
-//! cancels the background loops. Entering PAJ7025 image mode cancels tracking and releases the
-//! register SPI for good. A stop or disconnect then ends reception, and only a reboot or power
-//! cycle restores tracking.
-//!
+//! A sensor or control error that ends tracking cancels the background loops. Entering PAJ7025
+//! image mode cancels tracking and releases the register SPI for good. A stop or disconnect then
+//! ends reception, and only a reboot or power cycle restores tracking.
+
+use core::cell::{Cell, RefCell};
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use donger_common::links;
+use donger_common::streams::StreamInfos;
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::spim::Error;
@@ -19,31 +21,33 @@ use embassy_usb::driver::EndpointError;
 use embedded_hal_bus::spi::DeviceError;
 use nalgebra::Vector3;
 use paj7025::Paj7025Error;
+use report_queue::ReportQueue;
 
 use crate::Paj;
-use crate::control::{Control, requests};
+use crate::control::Control;
 use crate::fodtrigger::FodTrigger;
 use crate::image_mode::{ImageHandoff, ImageStart};
 use crate::odyssey_protocol::control::device::TransportMode;
-use crate::odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
+use crate::odyssey_protocol::image::{
+    ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
+};
 use crate::odyssey_protocol::v1::frame::{WriteError, Writer, pack_queued};
-use crate::odyssey_protocol::v1::rpc::ERROR_KEY;
+use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
 use crate::odyssey_protocol::v1::{
-    ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request,
-    Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
+    Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request, Response,
+    UNIT_USB_RX, UnitMsg,
 };
-use crate::odyssey_protocol::{self, BatteryReport, ReadRegisterResponse};
+use crate::odyssey_protocol::{self, BatteryReport, ImuBatcher, ReadRegisterResponse};
 use crate::platform::{
-    Imu, ImuInterrupt, ImuReporter, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
+    Imu, ImuInterrupt, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
 };
-use crate::settings::{PajsSettings, Settings};
+use crate::settings::{PajsSettings, Settings, paj_exposure_us, store_and_reset};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
-
-mod transport;
 
 type Channel<T, const N: usize> = embassy_sync::channel::Channel<NoopRawMutex, T, N>;
 type Sender<'a, T, const N: usize> = embassy_sync::channel::Sender<'a, NoopRawMutex, T, N>;
 type Receiver<'a, T, const N: usize> = embassy_sync::channel::Receiver<'a, NoopRawMutex, T, N>;
+type Reports = ReportQueue<NoopRawMutex, 64>;
 
 /// Everything object mode needs from the board.
 #[expect(
@@ -82,19 +86,18 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
 ///
 /// Returns the sensor error that ended tracking.
 pub async fn object_mode<'a, P: Platform>(
-    pid: u16,
     mut ctx: ObjectModeContext<'a, '_, P>,
 ) -> Result<ImageHandoff<P::L2capChannels>, Paj7025Error<DeviceError<Error, Infallible>>> {
     defmt::info!("Entering Object Mode on {}", P::NAME);
     let mut pkt_rcv = RequestReader::new(&mut ctx.usb_rcv);
-    let pkt_channel = Channel::<UnitMsg, 64>::new();
+    let reports = Reports::new();
     let reply_channel = Channel::<(UnitMsg, u32), 4>::new();
-    let stream_infos = StreamInfos::new();
+    let stream_infos = StreamInfos::without_spots();
     let impact_settings = ImpactSettings::new(&ctx.settings.general);
     let near = ctx.paj7025r2;
     let wide = ctx.paj7025r3;
     let mut control = Control {
-        pid,
+        pid: P::PRODUCT as u16,
         device_id: P::device_id(),
         firmware_version_string: ctx.firmware_version_string,
         capabilities: P::CAPABILITIES,
@@ -106,10 +109,9 @@ pub async fn object_mode<'a, P: Platform>(
         forward: P::forward_control,
         set_pending_ship_flag: P::set_pending_ship_flag,
         ota: P::OTA,
-        usb_negotiated: None,
-        ble_negotiated: None,
     };
 
+    let near_exposure_us = Cell::new(None);
     let a = usb_rcv_loop::<P>(
         near,
         wide,
@@ -120,26 +122,39 @@ pub async fn object_mode<'a, P: Platform>(
         &mut control,
         &ctx.l2cap_channels,
         &impact_settings,
-        P::round_report_hz,
+        &near_exposure_us,
     );
     let b = usb_snd_loop(
         &mut ctx.usb_snd,
-        pkt_channel.receiver(),
+        &reports,
         reply_channel.receiver(),
         ctx.usb_configured,
         &ctx.l2cap_channels,
         ctx.data_mode,
     );
+    let motion_clock = odyssey_protocol::MotionClock::default();
+    let motion = RefCell::default();
     let c = imu_loop::<P>(
         &mut ctx.imu,
         &mut ctx.imu_int,
-        pkt_channel.sender(),
+        &motion_clock,
+        &motion,
+        &reports,
         &stream_infos,
         &impact_settings,
     );
-    let d = obj_loop(near, wide, ctx.fod, pkt_channel.sender(), &stream_infos);
+    let d = obj_loop(
+        near,
+        wide,
+        ctx.fod,
+        &motion_clock,
+        &near_exposure_us,
+        &motion,
+        &reports,
+        &stream_infos,
+    );
     let e = battery_loop(
-        pkt_channel.sender(),
+        &reports,
         &stream_infos,
         ctx.battery_soc,
         ctx.battery_charging,
@@ -183,7 +198,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     control: &mut Control,
     l2cap_channels: &P::L2capChannels,
     impact_settings: &ImpactSettings,
-    round_report_hz: fn(u16) -> u16,
+    near_exposure_us: &Cell<Option<u32>>,
 ) -> Result<ImageStart, Paj7025Error<DeviceError<Error, Infallible>>> {
     // A cancelled USB read loses the packets the driver already copied, so the reader runs for
     // the whole loop and hands requests over through `inbox`, with the connection they arrived in.
@@ -193,7 +208,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
             match pkt_rcv.wait_for_transfer().await {
                 Ok(transfer) => {
                     let generation = usb::generation();
-                    for request in requests(transfer) {
+                    for request in tracker_requests(transfer) {
                         inbox.send((request, generation)).await;
                     }
                 }
@@ -267,6 +282,8 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                     .bank_1_sync_updated_flag()
                                     .write_async(|x| x.set_value(1))
                                     .await?;
+                                // The register may have been the exposure.
+                                near_exposure_us.set(None);
                                 Ok(Response::Ok)
                             }
                             Request::ReadRegister(register) => {
@@ -293,7 +310,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                 event = match command {
                                     ImageCommand::Renew { .. } => None,
                                     ImageCommand::Start { generation, config }
-                                        if !(1..=15).contains(&config.fps) =>
+                                        if !ImageStreamConfig::FPS.contains(&config.fps) =>
                                     {
                                         Some(image_status(
                                             generation,
@@ -324,23 +341,9 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                 };
                                 Ok(Response::Ok)
                             }
-                            Request::WriteConfig(mut value) => {
-                                // Round the report rate to the nearest rate this platform's
-                                // sensor supports.
-                                if let ConfigValue::Imu(imu) = &mut value {
-                                    imu.report_hz = round_report_hz(imu.report_hz);
-                                }
+                            Request::WriteConfig(value) => {
                                 control.settings.general.set_general_config(&value);
-                                // imu_loop reads the impact settings through atomics.
-                                match value {
-                                    ConfigValue::ImpactThreshold(v) => {
-                                        impact_settings.set_threshold(v);
-                                    }
-                                    ConfigValue::SuppressMs(v) => {
-                                        impact_settings.set_suppress_ms(v)
-                                    }
-                                    _ => {}
-                                }
+                                impact_settings.set(&control.settings.general);
                                 Ok(Response::Ok)
                             }
                             Request::FlashSettings => {
@@ -388,9 +391,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                 }
             }
             if reset_after_reply {
-                embassy_time::Timer::after_millis(100).await;
-                P::settings_wait_settled(embassy_time::Duration::from_millis(500)).await;
-                cortex_m::peripheral::SCB::sys_reset();
+                store_and_reset::<P>(embassy_time::Duration::from_millis(100)).await;
             }
         }
     };
@@ -406,7 +407,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
 /// without waiting for a stalled transfer.
 async fn usb_snd_loop<L: L2capChannels>(
     usb_snd: &mut UsbTx,
-    reports: Receiver<'_, UnitMsg, 64>,
+    reports: &Reports,
     usb_replies: Receiver<'_, (UnitMsg, u32), 4>,
     usb_configured: UsbConfigHandle,
     l2cap_channels: &L,
@@ -431,10 +432,9 @@ async fn usb_snd_loop<L: L2capChannels>(
                 Some(report) => report,
                 None => reports.receive().await,
             };
-            match transport::queued_transport(&msg, data_mode(), usb::is_active()) {
-                Some(TransportMode::Usb) => {
-                    let merge = matches!(&msg, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_));
-                    let queued = || merge.then(|| reports.try_receive().ok()).flatten();
+            match report_link(data_mode(), l2cap_channels.session_generation()) {
+                Some(Link::Usb { .. }) => {
+                    let queued = || reports.try_receive();
                     let (used, unsent) =
                         match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
                             Ok(packed) => packed,
@@ -453,7 +453,7 @@ async fn usb_snd_loop<L: L2capChannels>(
                     )
                     .await;
                 }
-                Some(TransportMode::Ble) => {
+                Some(Link::Ble { .. }) => {
                     let _ = l2cap_channels.data_tx().try_send(msg);
                 }
                 None => {}
@@ -463,6 +463,20 @@ async fn usb_snd_loop<L: L2capChannels>(
     match select(control, data).await {
         Either::First(never) | Either::Second(never) => never,
     }
+}
+
+/// Returns the link that reports go to, or `None` while its host has not said a compatible `Hello`.
+/// The streams stay on when a host leaves, and the next one may not know their format.
+fn report_link(mode: TransportMode, ble_session: u32) -> Option<Link> {
+    let link = match mode {
+        TransportMode::Usb => Link::Usb {
+            generation: usb::generation(),
+        },
+        TransportMode::Ble => Link::Ble {
+            session: ble_session,
+        },
+    };
+    links::is_negotiated(link).then_some(link)
 }
 
 async fn write_usb<E: core::fmt::Debug>(
@@ -484,7 +498,7 @@ async fn write_usb<E: core::fmt::Debug>(
 }
 
 async fn battery_loop(
-    pkt_snd: Sender<'_, UnitMsg, 64>,
+    reports: &Reports,
     stream_infos: &StreamInfos,
     battery_soc: &'static AtomicU8,
     battery_charging: &'static AtomicBool,
@@ -494,10 +508,7 @@ async fn battery_loop(
         if stream_infos.battery.enabled() {
             let percent = battery_soc.load(Ordering::Relaxed);
             let charging = battery_charging.load(Ordering::Relaxed);
-            let msg = UnitMsg::BatteryReport(BatteryReport { percent, charging });
-            if pkt_snd.try_send(msg).is_err() {
-                defmt::warn!("[object_mode] Battery channel full, dropping packet");
-            }
+            reports.push(UnitMsg::BatteryReport(BatteryReport { percent, charging }));
         }
     }
 }
@@ -505,7 +516,9 @@ async fn battery_loop(
 async fn imu_loop<P: Platform>(
     imu: &mut P::Imu,
     imu_int: &mut P::ImuInterrupt,
-    pkt_snd: Sender<'_, UnitMsg, 64>,
+    motion_clock: &odyssey_protocol::MotionClock,
+    motion: &RefCell<ImuBatcher>,
+    reports: &Reports,
     stream_infos: &StreamInfos,
     impact_settings: &ImpactSettings,
 ) {
@@ -514,7 +527,6 @@ async fn imu_loop<P: Platform>(
 
     // Last impact time, for the suppression window.
     let mut last_impact_ts_micros: Option<u32> = None;
-    let mut reporter = P::ImuReporter::default();
 
     loop {
         if !imu.has_pending_data() {
@@ -523,9 +535,9 @@ async fn imu_loop<P: Platform>(
 
         let imu_data = match imu.read_data().await {
             Ok(data) => data,
-            Err(_error) => {
-                defmt::error!("Failed to read IMU data");
-                reporter = P::ImuReporter::default();
+            Err(error) => {
+                defmt::error!("Failed to read IMU data: {:?}", error);
+                motion.replace(ImuBatcher::default());
                 continue;
             }
         };
@@ -533,6 +545,8 @@ async fn imu_loop<P: Platform>(
         let acc = imu_data.accel;
         let gyr = imu_data.gyro;
         let ts_micros = imu_data.timestamp_micros;
+        let read_at = embassy_time::Instant::now().as_micros() as u32;
+        motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
         let acc_transformed = P::transform_accel(acc);
         let gyr_transformed = P::transform_gyro(gyr);
@@ -547,13 +561,11 @@ async fn imu_loop<P: Platform>(
         let gz = (gyr_transformed[2] as f32 / P::GYRO_LSB_PER_DPS) * DEG_TO_RAD;
 
         let gyro = Vector3::new(gx, gy, gz);
-        if let Some(report) =
-            reporter.push(ts_micros, accel, gyro, crate::settings::imu_report_hz())
+        let batch = motion.borrow_mut().push(ts_micros, accel, gyro);
+        if let Some(batch) = batch
             && stream_infos.imu.enabled()
         {
-            if pkt_snd.try_send(UnitMsg::ImuReport(report)).is_err() {
-                defmt::warn!("Failed to send IMU data due to full channel");
-            }
+            reports.push(UnitMsg::ImuBatch(batch));
         }
 
         // Impact threshold is in m/s^2.
@@ -573,12 +585,9 @@ async fn imu_loop<P: Platform>(
 
                 if should_send {
                     last_impact_ts_micros = Some(ts_micros);
-                    let msg = UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
+                    reports.push(UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
                         timestamp: ts_micros,
-                    });
-                    if pkt_snd.try_send(msg).is_err() {
-                        defmt::warn!("Failed to send impact report due to full channel");
-                    }
+                    }));
                 }
             }
         }
@@ -589,7 +598,11 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
     r2: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     mut trigger: FodTrigger<'_, T>,
-    pkt_snd: Sender<'_, UnitMsg, 64>,
+    motion_clock: &odyssey_protocol::MotionClock,
+    // Read from the sensor when it is `None`.
+    near_exposure_us: &Cell<Option<u32>>,
+    motion: &RefCell<ImuBatcher>,
+    reports: &Reports,
     stream_infos: &StreamInfos,
 ) -> Result<Infallible, Paj7025Error<DeviceError<Error, Infallible>>> {
     // TODO: starting the trigger freezes everything when used with the raw USB driver.
@@ -597,7 +610,15 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
 
     loop {
         if stream_infos.marker.enabled() {
-            trigger.wait_tick().await;
+            let exposure_us = if let Some(exposure_us) = near_exposure_us.get() {
+                exposure_us
+            } else {
+                let exposure_us = paj_exposure_us(&mut *r2.lock().await).await?;
+                near_exposure_us.set(Some(exposure_us));
+                exposure_us
+            };
+            let exposed_at = trigger.wait_frame().await.as_micros() as u32;
+            let taken_at = exposed_at.wrapping_add(exposure_us / 2);
 
             let mut objs = [[paj7025::types::ObjectFormat1::DEFAULT; 16]; 2];
 
@@ -610,6 +631,7 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
 
             let msg = UnitMsg::LegacyCombinedMarkersReport(
                 odyssey_protocol::legacy::CombinedMarkersReport {
+                    timestamp: motion_clock.at(taken_at).unwrap_or(taken_at),
                     nf_points: objs[0].map(|o| {
                         if o.cx().value() == 4095 && o.cy().value() == 4095 {
                             nalgebra::Point2::origin()
@@ -626,10 +648,14 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
                     }),
                 },
             );
-            let r = pkt_snd.try_send(msg);
-            if r.is_err() {
-                defmt::warn!("Failed to send marker data due to full channel");
+            // Nothing awaits between the two, so the report writer finds both and packs the frame
+            // with the motion up to it.
+            if stream_infos.imu.enabled()
+                && let Some(batch) = motion.borrow_mut().take()
+            {
+                reports.push(UnitMsg::ImuBatch(batch));
             }
+            reports.push(msg);
         } else {
             embassy_time::Timer::after_millis(50).await;
         }
@@ -725,70 +751,11 @@ impl From<EndpointError> for TransferError {
     }
 }
 
-/// Enable flag of one report stream.
-#[derive(Default)]
-struct StreamInfo {
-    enable: AtomicBool,
-}
-
-impl StreamInfo {
-    fn enabled(&self) -> bool {
-        self.enable.load(Ordering::Acquire)
-    }
-
-    fn set_enable(&self, enable: bool) {
-        self.enable.store(enable, Ordering::Release);
-    }
-}
-
-#[derive(Default)]
-struct StreamInfos {
-    imu: StreamInfo,
-    impact: StreamInfo,
-    marker: StreamInfo,
-    battery: StreamInfo,
-}
-
-impl StreamInfos {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn disable_all(&self) {
-        self.imu.enable.store(false, Ordering::Relaxed);
-        self.impact.enable.store(false, Ordering::Relaxed);
-        self.marker.enable.store(false, Ordering::Relaxed);
-        self.battery.enable.store(false, Ordering::Relaxed);
-    }
-
-    fn update(&self, update: StreamUpdate) -> Result<(), ControlError> {
-        defmt::info!("StreamUpdate: {:?}", update);
-        let enable = match update.action {
-            StreamAction::DisableAll => {
-                self.disable_all();
-                return Ok(());
-            }
-            StreamAction::Enable => true,
-            StreamAction::Disable => false,
-            StreamAction::Unknown(_) => return Err(ControlError::Unsupported),
-        };
-        let stream = match update.stream {
-            Stream::Markers => &self.marker,
-            Stream::Imu => &self.imu,
-            Stream::Impact => &self.impact,
-            Stream::Battery => &self.battery,
-            Stream::Spots => return Err(ControlError::Unsupported),
-            Stream::Unknown(_) => return Err(ControlError::Unsupported),
-        };
-        stream.set_enable(enable);
-        Ok(())
-    }
-}
-
 fn image_status(generation: u32, status: ImageStatusCode) -> UnitMsg {
     UnitMsg::ImageStatus(ImageStatus { generation, status })
 }
 
+/// The general settings that `imu_loop` needs while the request loop may change them.
 struct ImpactSettings {
     threshold: AtomicU8,
     suppress_ms: AtomicU8,
@@ -810,11 +777,31 @@ impl ImpactSettings {
         self.suppress_ms.load(Ordering::Relaxed)
     }
 
-    fn set_threshold(&self, val: u8) {
-        self.threshold.store(val, Ordering::Relaxed);
+    fn set(&self, settings: &crate::settings::GeneralSettings) {
+        self.threshold
+            .store(settings.impact_threshold, Ordering::Relaxed);
+        self.suppress_ms
+            .store(settings.suppress_ms, Ordering::Relaxed);
     }
+}
 
-    fn set_suppress_ms(&self, val: u8) {
-        self.suppress_ms.store(val, Ordering::Relaxed);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_go_only_to_a_host_that_said_hello_in_this_session() {
+        assert_eq!(report_link(TransportMode::Ble, 7), None);
+        links::set_hello(Link::Ble { session: 7 }, true);
+        assert_eq!(
+            report_link(TransportMode::Ble, 7),
+            Some(Link::Ble { session: 7 })
+        );
+        // Another host connects while the streams are still on.
+        assert_eq!(report_link(TransportMode::Ble, 8), None);
+        links::set_hello(Link::Ble { session: 8 }, false);
+        assert_eq!(report_link(TransportMode::Ble, 8), None);
+        // The Bluetooth host is still there, but reports go to USB now.
+        assert_eq!(report_link(TransportMode::Usb, 7), None);
     }
 }

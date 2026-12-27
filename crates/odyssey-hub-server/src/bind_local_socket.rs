@@ -15,14 +15,13 @@ use interprocess::os::windows::{
     local_socket::ListenerOptionsExt,
     security_descriptor::{AsSecurityDescriptorMutExt, SecurityDescriptor},
 };
+use odyssey_hub_server_interface::{SOCKET_NAME, SOCKET_PATH};
 use tokio::sync::mpsc;
 
 use crate::{LocalSocketStream, Message, ServerError};
 
 /// How long a listener may keep retrying to reclaim a stale socket name.
 const RECLAIM_MAX_SPIN_TIME: Duration = Duration::from_millis(500);
-
-const NAMESPACED_NAME: &str = "@odyhub.sock";
 
 /// Whether a hub owns the socket.
 #[cfg(not(windows))]
@@ -63,16 +62,16 @@ pub(crate) async fn bind_local_socket(
     ServerError,
 > {
     let name = if GenericNamespaced::is_supported() {
-        NAMESPACED_NAME
+        SOCKET_NAME
             .to_ns_name::<GenericNamespaced>()
             .map_err(|error| report_error(error, app_sender))?
     } else {
-        "/tmp/odyhub.sock"
+        SOCKET_PATH
             .to_fs_name::<GenericFilePath>()
             .map_err(|error| report_error(error, app_sender))?
     };
 
-    if has_owner(&name, NAMESPACED_NAME).await {
+    if has_owner(&name, SOCKET_NAME).await {
         let _ = app_sender.send(Message::ServerInit(Err(std::io::Error::new(
             std::io::ErrorKind::AddrInUse,
             "Another instance is already running",

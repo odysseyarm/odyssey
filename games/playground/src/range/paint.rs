@@ -8,10 +8,10 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 
-use super::rules::{PAPER, RINGS, RINGS_AT, from_figure, from_ring};
+use super::rules::{INCH, PAPER, RINGS, RINGS_AT, from_figure, from_ring};
 use crate::mips::{sampler, with_mips};
 
-const INCHES: f32 = 1.0 / 0.0254;
+const INCHES: f32 = 1.0 / INCH;
 /// Pixels along each edge of a face of the sky. It must be a power of two.
 const SKY_FACE: u32 = 512;
 /// The sun in the photograph is far brighter than this. The sun of the scene lights it instead,

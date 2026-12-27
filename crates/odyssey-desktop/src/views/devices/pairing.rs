@@ -120,6 +120,10 @@ impl DevicesView {
                 ))
             })
             .collect();
+        let replaces = hub
+            .dongles
+            .iter()
+            .any(|dongle| !dongle.bonded_devices.is_empty());
         let step = |text: &'static str| div().text_sm().text_color(p.fg).child(text);
         let missing = |text: &'static str| div().text_sm().text_color(p.fg_muted).child(text);
         let mut steps = card(p)
@@ -144,6 +148,11 @@ impl DevicesView {
             .child(step("2. Start pairing on the dongle."));
         if dongles.is_empty() {
             steps = steps.child(missing("No dongle found."));
+        }
+        if replaces {
+            steps = steps.child(missing(
+                "A dongle works with one tracker. The tracker you pair replaces the one it has.",
+            ));
         }
         for (name, controls) in dongles {
             steps = steps.child(target(name, &controls, p, cx));

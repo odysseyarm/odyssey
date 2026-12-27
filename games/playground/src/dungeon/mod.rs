@@ -3,6 +3,7 @@
 mod effects;
 mod group;
 mod hurtbox;
+mod look;
 mod props;
 mod rooms;
 mod rules;
@@ -31,6 +32,7 @@ use bevy::tasks::ComputeTaskPool;
 use bevy::ui::UiSystems;
 use bevy::world_serialization::WorldInstanceReady;
 use hurtbox::Hurtbox;
+use look::{FLOOR, LANTERN, NIGHT};
 use rooms::{Lives, Passed};
 use rules::{Event, Part};
 use run::Aimed;
@@ -40,21 +42,16 @@ use sounds::{Bank, EARS};
 use crate::flashlight::{self, Flashlights};
 use crate::game::Screen;
 use crate::mips;
-use crate::players::{Hub, LATEST, Mouse, Shooter, Shot, playing_aims};
+use crate::players::{Hub, LATEST, Mouse, Shot, playing_aims};
 use crate::range::look_at;
 use crate::scene::{self, Kit};
 use crate::settings::Settings;
 use crate::sound::Sound;
 use crate::trace::Frame;
 use crate::ui::Popup;
-use crate::window::{Eye, screen_point};
+use crate::window::{Eye, aspect};
 
 const LAYER: usize = 2;
-/// Meters below the center of the screen.
-const FLOOR: f32 = -1.35;
-/// About a third of the brightness of the indoor range at night.
-const NIGHT: f32 = 8.0;
-const LANTERN: f32 = 20_000.0;
 /// Distance of the far wall of a room from the glass.
 const BACK: f32 = 12.0;
 static FILES: [(&str, &[u8]); 11] = [
@@ -282,7 +279,6 @@ impl Plugin for DungeonPlugin {
             .add_message::<Happened>()
             .add_message::<Passed>()
             .add_systems(OnEnter(Screen::Dungeon), enter)
-            .add_systems(OnExit(Screen::Dungeon), leave)
             .add_systems(
                 Update,
                 (
@@ -329,11 +325,9 @@ fn enter(
     mut frame: ResMut<Frame>,
     mut ambient: ResMut<GlobalAmbientLight>,
 ) {
-    // The ray tracer knows only the lagoon.
-    frame.wipe = 0.0;
     let (camera, mut view) = camera.into_inner();
     view.clear_color = ClearColorConfig::Custom(Color::BLACK);
-    scene::enter_room(&mut commands.entity(camera), LAYER);
+    scene::enter_room(&mut commands.entity(camera), &mut frame, LAYER);
     commands.entity(camera).insert(SpatialListener::new(EARS));
     *ambient = GlobalAmbientLight {
         brightness: NIGHT,
@@ -349,7 +343,7 @@ fn enter(
         commands.spawn((
             DespawnOnExit(Screen::Dungeon),
             AudioPlayer::new(bank.air(site)),
-            PlaybackSettings::LOOP.with_volume(Volume::Linear(settings.volume as f32 / 100.0)),
+            PlaybackSettings::LOOP.with_volume(Volume::Linear(settings.loudness())),
         ));
         for (name, drums) in [
             (format!("music_{site}"), false),
@@ -382,7 +376,7 @@ fn score(
 ) {
     /// Levels change by this much in a second.
     const SPEED: f32 = 0.7;
-    let loud = settings.volume as f32 * settings.music as f32 / 10_000.0;
+    let loud = settings.loudness() * settings.music as f32 / 100.0;
     let tense = run.tense();
     for (mut music, mut sink) in &mut layers {
         let goal = if tense || !music.drums { 1.0 } else { 0.0 };
@@ -390,18 +384,6 @@ fn score(
         music.level += (goal - music.level).clamp(-step, step);
         sink.set_volume(Volume::Linear(music.level * loud));
     }
-}
-
-fn leave(
-    mut commands: Commands,
-    camera: Single<(Entity, &mut Camera), With<Camera3d>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
-) {
-    let (camera, mut view) = camera.into_inner();
-    view.clear_color = ClearColorConfig::Default;
-    scene::leave_room(&mut commands.entity(camera));
-    commands.entity(camera).remove::<SpatialListener>();
-    *ambient = scene::ambient();
 }
 
 fn build(
@@ -416,7 +398,7 @@ fn build(
     mut sharpened: Local<bool>,
 ) {
     let loaded = |(_, model): &(_, Handle<Gltf>)| assets.is_loaded_with_dependencies(model);
-    let built = places.iter().any(|(_, place)| place.0 == run.room);
+    let built = places.iter().any(|(_, place)| place.0 == run.room.number);
     if built || !models.0.iter().all(loaded) {
         return;
     }
@@ -435,7 +417,7 @@ fn build(
     }
     let place = commands.spawn((
         DespawnOnExit(Screen::Dungeon),
-        Place(run.room),
+        Place(run.room.number),
         Transform::from_xyz(0.0, FLOOR, 0.0),
         Visibility::default(),
     ));
@@ -617,7 +599,7 @@ impl Sight<'_, '_> {
     /// The points on the glass and at the end of the line, and what was there `ago` seconds before
     /// now.
     fn along(&mut self, aim: Vec2, ago: f32) -> (Vec3, Vec3, Option<Target>) {
-        let aspect = self.window.width() / self.window.height().max(1.0);
+        let aspect = aspect(&self.window);
         let walls = &self.walls;
         let solid = |entity: Entity| walls.contains(entity);
         let (glass, end, _) = look_at(&mut self.rays, &self.eye, aim, aspect, &solid);
@@ -656,9 +638,9 @@ fn play(
     mut happened: MessageWriter<Happened>,
     mut passed: MessageWriter<Passed>,
 ) {
-    let built = places.iter().any(|place| place.0 == run.room);
+    let built = places.iter().any(|place| place.0 == run.room.number);
     let stands = !bodies.is_empty() && bodies.iter().all(|body| body.player.is_some());
-    if !built || !(run.started || stands) {
+    if !built || !(run.room.started || stands) {
         shots.clear();
         return;
     }
@@ -676,36 +658,30 @@ fn play(
         shots.clear();
         return;
     }
-    if let Some(fight) = &mut run.fight {
-        for event in fight.advance(time.delta_secs(), players) {
+    let Run { fight, group, .. } = &mut *run;
+    if let Some(fight) = fight {
+        for event in fight.advance(group, time.delta_secs(), players) {
             happened.write(Happened { event, shot: None });
         }
     }
-    for shot in shots.read() {
-        if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
-            continue;
-        }
+    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
         let (glass, end, target) = sight.along(shot.aim, shot.ago);
         scene::spawn_tracers(
             &mut commands,
             &kit,
             &mut materials,
-            scene::Flight {
-                from: shot.from,
-                eye: sight.eye.in_scene(),
-                color: hub.color(shot.shooter),
-                range: Some((sight.eye.unit, LAYER)),
-            },
+            scene::Flight::in_room(shot, &sight.eye, hub.color(shot.shooter), LAYER),
             &[scene::straight(glass, end)],
         );
         sounds.write(Sound::Shot);
         let at = Some((shot.aim, end));
-        if let Some(fight) = &mut run.fight {
+        let Run { fight, group, .. } = &mut *run;
+        if let Some(fight) = fight {
             let part = match target {
                 Some(Target::Jailer(part)) => Some(part),
                 _ => None,
             };
-            for event in fight.shoot(shot.shooter, part, shot.ago) {
+            for event in fight.shoot(group, shot.shooter, part, shot.ago) {
                 happened.write(Happened { event, shot: at });
             }
         } else {
@@ -731,20 +707,29 @@ fn remember(time: Res<Time>, mut trails: Query<(&GlobalTransform, &mut Trail)>) 
     }
 }
 
-/// A sound at a place in the room, which ends when the players leave.
-fn placed(source: Handle<AudioSource>, at: Vec3, seconds: f32, volume: f32) -> impl Bundle {
-    (
-        DespawnOnExit(Screen::Dungeon),
-        sounds::placed(source, at, seconds, volume),
-    )
+/// Plays sounds at places in the room, which end when the players leave.
+#[derive(SystemParam)]
+struct Speaker<'w> {
+    bank: Res<'w, Bank>,
+    settings: Res<'w, Settings>,
+    time: Res<'w, Time>,
+}
+
+impl Speaker<'_> {
+    fn play(&self, commands: &mut Commands, sound: &str, at: Vec3) {
+        let (now, volume) = (self.time.elapsed_secs(), self.settings.loudness());
+        commands.spawn((
+            DespawnOnExit(Screen::Dungeon),
+            sounds::placed(self.bank.get(sound), at, now, volume),
+        ));
+    }
 }
 
 fn react(
     mut commands: Commands,
     mut happened: MessageReader<Happened>,
-    bank: Res<Bank>,
+    speaker: Speaker,
     hub: Res<Hub>,
-    settings: Res<Settings>,
     jailer: Single<(&Body, &GlobalTransform), With<Jailer>>,
     places: Query<&GlobalTransform>,
     children: Query<&Children>,
@@ -753,7 +738,6 @@ fn react(
     mut next: ResMut<NextState<Screen>>,
 ) {
     let (jailer, place) = *jailer;
-    let volume = settings.volume as f32 / 100.0;
     for Happened { event, shot } in happened.read() {
         let (aim, at) = shot.unwrap_or((Vec2::splat(0.5), place.translation() + Vec3::Y * 1.5));
         let sound = match event {
@@ -768,7 +752,7 @@ fn react(
             _ => None,
         };
         if let Some(sound) = sound {
-            commands.spawn(placed(bank.get(sound), at, 1.0, volume));
+            speaker.play(&mut commands, sound, at);
         }
         // The joint leaves the skeleton. A clip would pull it back, because every clip holds every
         // joint.
@@ -901,13 +885,10 @@ fn act(
 
 fn speak(
     mut commands: Commands,
-    bank: Res<Bank>,
-    settings: Res<Settings>,
-    time: Res<Time>,
+    speaker: Speaker,
     mut bodies: Query<(&mut Body, &Pose, &GlobalTransform)>,
     players: Query<&AnimationPlayer>,
 ) {
-    let volume = settings.volume as f32 / 100.0;
     for (mut body, pose, at) in &mut bodies {
         let playing = body.player.and_then(|player| {
             let clip = body.clips.get(pose.clip)?;
@@ -917,12 +898,7 @@ fn speak(
         let (from, now) = (body.heard, playing.seek_time());
         body.heard = now;
         for sound in sounds::cues(body.model, pose.clip, from, now) {
-            commands.spawn(placed(
-                bank.get(sound),
-                at.translation() + Vec3::Y,
-                time.elapsed_secs(),
-                volume,
-            ));
+            speaker.play(&mut commands, sound, at.translation() + Vec3::Y);
         }
     }
 }
@@ -967,17 +943,10 @@ fn shine(
         &mut lights,
         eye,
         ends,
-        run.group().beam(),
+        run.group.beam(),
         LAYER,
         Screen::Dungeon,
     );
-}
-
-/// The point on the glass through which the eye sees `at`.
-fn on_glass(eye: &Eye, at: Vec3) -> Vec3 {
-    let from = eye.in_scene();
-    let line = at - from;
-    from + line * (from.z / -line.z)
 }
 
 /// Shows the state of the run in the nodes that `ui` made.
@@ -1007,12 +976,12 @@ fn show(
         });
         threats.push((sum / f32::max(count, 1.0), left));
     }
-    let aspect = window.width() / window.height().max(1.0);
+    let aspect = aspect(&window);
     for (mark, mut node, mut visibility) in marks {
         let threat = threats.get(mark.0);
         if let Some((at, _)) = threat {
             // An attacker beside the screen still shows on which side it is.
-            let at = screen_point(on_glass(&eye, *at), aspect);
+            let at = eye.sees(*at, aspect);
             let at = at.clamp(Vec2::splat(0.05), Vec2::splat(0.95));
             (node.left, node.top) = (percent(at.x * 100.0), percent(at.y * 100.0));
         }
@@ -1039,11 +1008,63 @@ fn show(
         });
     }
     for mut edge in edges {
-        *edge = BorderColor::from(crate::theme::DANGER_INK.with_alpha(run.group().wound));
+        *edge = BorderColor::from(crate::theme::DANGER_INK.with_alpha(run.group.wound));
     }
-    let built = places.iter().any(|place| place.0 == run.room);
+    let built = places.iter().any(|place| place.0 == run.room.number);
     for mut shade in shades {
         let dark = if built { run.shade() } else { 1.0 };
         shade.0 = Color::BLACK.with_alpha(dark);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce as _;
+
+    use super::sounds::tests::json;
+    use super::*;
+
+    #[test]
+    fn the_jailer_has_every_part_that_the_code_names() {
+        let model = json("jailer");
+        let nodes = model["nodes"].as_array().unwrap();
+        for name in ["lock_0", "lock_1", "lock_2", "cage", "glow", "lantern"] {
+            assert!(nodes.iter().any(|node| node["name"] == name), "{name}");
+        }
+        let mut missing = vec![Part::Cage, Part::Head, Part::Key, Part::Lantern, Part::Body];
+        missing.extend([0, 1, 2].map(Part::Lock));
+        for extras in nodes.iter().filter_map(|node| node.get("extras")) {
+            let hurtbox = Hurtbox::read(&extras.to_string()).unwrap();
+            let (name, part) = (hurtbox.part.as_str(), Part::named(&hurtbox.part));
+            // Every name that `Part` doesn't know is the body.
+            let body = matches!(name, "body" | "arm" | "leg");
+            assert_eq!(part == Part::Body, body, "{name}");
+            missing.retain(|other| *other != part);
+        }
+        assert_eq!(missing, []);
+    }
+
+    #[test]
+    fn a_sound_that_repeats_changes_its_speed_a_little() {
+        let mut world = World::new();
+        let bank = Bank::new(Bank::compute(), &mut Assets::default());
+        world.insert_resource(bank);
+        world.insert_resource(Settings::default());
+        world.init_resource::<Time>();
+        let hit = |mut commands: Commands, speaker: Speaker| {
+            speaker.play(&mut commands, "stone_hit", Vec3::ZERO);
+        };
+        for _ in 0..100 {
+            let mut time = world.resource_mut::<Time>();
+            time.advance_by(Duration::from_millis(170));
+            world.run_system_once(hit).unwrap();
+        }
+        let mut playing = world.query::<&PlaybackSettings>();
+        let mut speeds: Vec<_> = playing.iter(&world).map(|sound| sound.speed).collect();
+        let few = 0.94..=1.06;
+        assert!(speeds.iter().all(|speed| few.contains(speed)), "{speeds:?}");
+        speeds.sort_by(f32::total_cmp);
+        speeds.dedup();
+        assert!(speeds.len() > 50, "{speeds:?}");
     }
 }

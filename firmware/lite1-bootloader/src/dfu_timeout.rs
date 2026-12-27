@@ -21,8 +21,6 @@ mod tests {
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
 
-    use better_boot::valid_vectors;
-
     use super::abandoned_entry;
 
     #[test]
@@ -42,26 +40,5 @@ mod tests {
             pin!(abandoned_entry(ready(()), &flag)).poll(&mut context),
             Poll::Pending
         );
-    }
-
-    #[test]
-    fn resume_requires_ram_stack_and_thumb_entry_inside_selected_bank() {
-        for (sp, reset, expected) in [
-            (0x2008_0000, 0x10001, true),
-            (0x2000_0000, 0x1ffff, true),
-            (0x1fff_fff8, 0x10001, false),
-            (0x2008_0008, 0x10001, false),
-            (0x2000_0004, 0x10001, false),
-            (0x2008_0000, 0x10000, false),
-            (0x2008_0000, 0x0ffff, false),
-            (0x2008_0000, 0x20001, false),
-            (u32::MAX, u32::MAX, false),
-        ] {
-            assert_eq!(
-                valid_vectors(0x10000..0x20000, sp, reset),
-                expected,
-                "sp={sp:#x}, reset={reset:#x}"
-            );
-        }
     }
 }

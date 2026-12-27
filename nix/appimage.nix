@@ -28,9 +28,8 @@ let
   notices = common.desktopNotices;
   imageName = "Odyssey-${version}-x86_64.AppImage";
 
-  # The desktop app only: no opencv (nothing in its dependency graph links it),
-  # plus freetype, which the GPUI text stack links directly.
-  libs = (lib.filter (p: lib.getName p != "opencv") nativeLibraries) ++ [ pkgs.freetype ];
+  # The GPUI text stack links freetype directly.
+  libs = nativeLibraries ++ [ pkgs.freetype ];
   # zigbuild links against a glibc 2.39 baseline (zig's version stubs), not
   # nixpkgs' glibc, so the binary binds only symbols a 2.39 host exports.
   backend = zigBackend "2.39" "x86_64-unknown-linux-gnu";

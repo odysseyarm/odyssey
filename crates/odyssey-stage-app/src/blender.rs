@@ -110,8 +110,7 @@ pub(crate) async fn import_scene(
     State(app): State<Arc<App>>,
     Json(scene): Json<SceneDescription>,
 ) -> Result<Json<StageReply>, ApiError> {
-    let mut stage = app.compiled().stage().clone();
-    stage.display = Display::from_scene(&scene)?;
-    let compiled = app.set_stage(&stage)?;
+    let display = Display::from_scene(&scene)?;
+    let compiled = app.edit_stage(|stage| stage.display = display)?;
     Ok(Json(stage_reply(&compiled)?))
 }

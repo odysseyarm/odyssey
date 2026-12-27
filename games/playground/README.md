@@ -77,6 +77,9 @@ nix develop ../..#games --command cargo run -- --odyssey-screen 1
 
 The two games share their settings file, and the last change wins.
 
+Trackers also work with **Full screen** off, except on Wayland, which doesn't tell the game
+where its window is.
+
 ## Shoot on the range
 
 The bars at the bottom of the screen hold every control. A shot, a click, or the key
@@ -91,11 +94,12 @@ shown on the button works each one.
 | Day, Night | F6 | Turns the lights off at night. Each tracker then has a flashlight. |
 | True size | T | Draws the range from the player's eye, so that a target looks as large as a real one at that distance. |
 | Crosshairs | F3 | Shows the crosshairs. |
-| Zero target | F4 | Shows a target at the center of the screen. |
+| Zero target | F4 | Shows a target at the center of the window. |
 | Clear | F2 | Removes the holes. |
 | Hide | F1 | Hides the controls. |
 
-**Zero** waits 3 seconds, and then zeroes that tracker at the center of the screen.
+**Zero** waits 3 seconds, and then zeroes that tracker at the center of the window. Several
+trackers can be zeroed at the same time.
 **Undo zero** goes back to the tracker's saved zero, or removes the zero if none is saved.
 The period key fires a test shot.
 

@@ -62,11 +62,10 @@ pub const NO_CAMERA: CameraCalibrationParams = CameraCalibrationParams {
 ///
 /// Since: Unreleased.
 pub mod pag7665 {
-    /// Exposure register: 4000 µs with the LED always on. Bit 7 is `LED_Always_ON`, bits 6:0 are
-    /// the exposure time in 100 µs.
+    /// Exposure register: 4000 µs.
     ///
     /// Since: Unreleased.
-    pub const EXPOSURE: u8 = 0x80 | 0x28;
+    pub const EXPOSURE: u8 = crate::pag7665::Exposure::from_steps(40).register();
     /// Analog gain register: 16x.
     ///
     /// Since: Unreleased.

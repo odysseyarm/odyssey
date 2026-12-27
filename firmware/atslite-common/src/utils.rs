@@ -1,5 +1,5 @@
-//! nRF5340 helpers: the FICR device ID, GPIO wake-up sense, and the `battery_model_inc!` macro
-//! that builds an `nrf_fuel_gauge` battery model from the parameters of a `battery_model.inc`.
+//! nRF5340 helpers: the FICR device ID, and the `battery_model_inc!` macro that builds an
+//! `nrf_fuel_gauge` battery model from the parameters of a `battery_model.inc`.
 
 pub fn device_id() -> [u8; 8] {
     let ficr = embassy_nrf::pac::FICR;
@@ -8,25 +8,6 @@ pub fn device_id() -> [u8; 8] {
     let [a, b, c, d] = low.to_le_bytes();
     let [e, f, g, h] = high.to_le_bytes();
     [a, b, c, d, e, f, g, h]
-}
-
-pub fn set_pin_sense(
-    port: &embassy_nrf::gpio::Port,
-    idx: u8,
-    sense: embassy_nrf::pac::gpio::vals::Sense,
-) {
-    use embassy_nrf::pac;
-    let n = idx as usize;
-    match port {
-        embassy_nrf::gpio::Port::Port0 => pac::P0.pin_cnf(n).modify(|w| {
-            w.set_dir(pac::gpio::vals::Dir::Input);
-            w.set_input(pac::gpio::vals::Input::Connect);
-            w.set_pull(pac::gpio::vals::Pull::Pullup);
-            w.set_drive(pac::gpio::vals::Drive::S0s1);
-            w.set_sense(sense)
-        }),
-        embassy_nrf::gpio::Port::Port1 => pac::P1.pin_cnf(n).modify(|w| w.set_sense(sense)),
-    }
 }
 
 #[macro_export]

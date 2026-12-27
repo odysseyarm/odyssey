@@ -23,43 +23,113 @@ This shared target is not tuned for direct USB throughput.
 A sparse marker report records which slots are occupied, as a bitmask, and the
 integer coordinates of those slots. The host rejects a report whose mask and
 point count disagree. Firmware sends whichever form, dense or sparse, encodes
-shorter. An IMU batch keeps each report's timestamp, duration, and float values.
-The [report types](../../crates/odyssey-protocol/src/reports.rs) define how the
-host expands each form, and the batch limit.
+shorter. The [report types](../../crates/odyssey-protocol/src/reports.rs) define
+how the host expands each form.
 
-ATS Lite 1, legacy ATS Lite, and VM batch queued IMU reports on direct USB.
-Both ATS Lite models also batch them over Bluetooth. The writer does not wait
-for more samples before it sends the first report. It joins adjacent IMU
-reports up to the batch count and byte limits. The first report that cannot
-join starts the next transfer. Marker, impact, and battery reports each use
-their own transfer.
+The hub can only use a camera frame once it has the motion up to that frame. So a
+tracker sends each frame together with the motion since its last message, in one
+transfer. Motion that no frame takes along goes out once it fills a message.
 
-The host expands compact forms before
+If the link falls behind, reports wait in a queue. The writer then fills each
+transfer with as many of them as fit, in order, and never waits for more. Batches
+of motion that follow each other directly become one batch, up to twelve samples.
+The first report that does not fit starts the next transfer.
+
+When that queue is full, the tracker drops the oldest camera frame or motion in it,
+so the hub gets the present sooner once the link recovers. It never drops an impact
+for them. Over Bluetooth the [queue](../../firmware/report-queue/src/lib.rs) holds
+six frames with their motion, 33 ms at 180 frames a second. The radio holds a few
+more packets behind it, which it cannot take back.
+
+The host expands sparse markers before
 [stream dispatch](../../crates/odyssey-usb/src/device/vm_device/streams.rs).
 The tracker uses the measurement times from the device, not the time between
 arrivals, so a burst of received messages does not compress their measurement
 intervals. Packing cannot restore a report that was dropped before
 transmission.
 
-The reporting rate is configurable, but a configured rate does not guarantee
-capacity. Queueing, serialization, retransmissions, and controller scheduling
-still add delay. To find sustainable rates and end-to-end latency, measure on
-hardware with all supported connections and competing traffic present.
+### Motion samples
+
+Trackers send every sample of their IMU. A message holds up to twelve samples. It
+goes out with the next camera frame, or as soon as it is full.
+
+| Tracker | IMU | Samples a second | Time that a full message covers |
+|---|---|---|---|
+| ATS Lite1 | ICM-42688-P or LSM6DSV320X | 1000 | 12 ms |
+| Legacy ATS Lite | ICM-42688-P | 1000 | 12 ms |
+| ATS VM | BMI270 | 800 | 15 ms |
+
+[`ImuBatch`](../../crates/odyssey-protocol/src/imu_batch.rs) gives the time of its
+last sample and the time that all samples cover. The samples split that time
+evenly. A sample that arrives late starts a new batch.
+
+A sample holds six 16-bit fixed-point values. The unit and the step are part of
+the type, and `ImuBatch::reports` converts them to m/s² and rad/s.
+
+| Value | Range | Step | Type |
+|---|---|---|---|
+| Acceleration | ±16 g | 1/2048 g | `I5F11` |
+| Rotation rate | ±2048 °/s | 1/16 °/s | `I12F4` |
+
+The firmware rounds each value and adds the rounding error to the next sample.
+The errors cancel when the hub sums the samples, so they do not add up to drift.
+Without that, a rate that sits between two steps would be off by the same amount
+in every sample.
+
+The hub sums the samples between two camera frames before it updates the tracking
+filter. The filter therefore does not run at 1 kHz. Its single-precision
+covariance cannot hold the noise that one millisecond adds.
+
+### Camera frames
+
+A marker report carries the middle of the frame's exposure, on the clock of the
+motion sensor. The hub corrects the pose at that time and then applies the
+motion since then again, so late frames do not pull the aim back. The motion that
+comes with a frame normally reaches past the time of the frame. If it does not,
+the frame waits for the next motion. If motion stops coming, the hub keeps using
+frames and estimates the motion between them for up to 100 ms.
+
+`VmDevice::stream_reports` gives the hub the reports of one transfer together and
+in order. Motion and the frame after it thus make one tracking event for apps, and
+not a second one for the same time once the frame has corrected the aim.
+
+The cameras do not share the motion sensor's clock. The firmware notes when it
+reads each motion sample, and [`MotionClock`](../../crates/odyssey-protocol/src/motion_clock.rs)
+converts from the chip's clock.
+
+| Tracker | How the firmware knows the time of a frame |
+|---|---|
+| ATS VM, legacy ATS Lite | It triggers the exposure itself. |
+| ATS Lite1 | From the camera's interrupt, less half the exposure and the delay between the exposure and the interrupt. |
+
+The delay on ATS Lite1 has not been measured. The datasheets put it between 2.7 ms,
+the time that the camera needs to hand over an image, and one frame interval. The
+firmware uses 4.1 ms, the middle. The aim leads or trails a moving tracker by the
+difference to the real delay.
+
+Queueing, serialization, retransmissions, and controller scheduling add delay. To
+find the end-to-end latency, measure on hardware with all supported connections and
+competing traffic present.
 
 ## Encoded byte budgets
 
 The software fixtures in the [compact report tests](../../crates/odyssey-protocol/tests/compact_reports.rs)
-check these encoded sizes. The IMU fixture uses a timestamp of 1,000,000 µs and
-a duration of 10,000 µs. The tests fix the marker coordinates and occupied
-slots. The unit column includes transfer framing, and the relay column also
+check these encoded sizes. The single IMU report uses a timestamp of
+1,000,000 µs and a duration of 10,000 µs. The batches and the marker reports use
+the longest timestamp.
+A value takes one byte near zero, two from 1/32 g or 4 °/s, and three from 4 g or
+512 °/s. The tests fix the marker coordinates and occupied slots. The unit column includes transfer framing, and the relay column also
 includes the dongle envelope.
 
 | Fixture | Unit transfer (bytes) | Relayed transfer (bytes) |
 |---|---|---|
 | One IMU report | 31 | 41 |
-| Eight IMU reports in one batch | 236 | 248 |
-| Dense markers | 50 | 60 |
-| Four occupied sparse markers | 21 | 31 |
+| Twelve IMU samples, slow motion under 1 g on each axis | 118 | 128 |
+| Twelve IMU samples at the longest encoding | 227 | 239 |
+| Dense markers | 55 | 65 |
+| Four occupied sparse markers | 26 | 36 |
+| Six IMU samples in slow motion, with four occupied sparse markers | 90 | 100 |
+| Six IMU samples at the longest encoding, with four occupied sparse markers | 144 | 156 |
 
 These sizes exclude USB and BLE link-layer overhead. Sensor transfers carry no
 RPC header. The control header (7 bytes on a request or reply, 6 on an event; see

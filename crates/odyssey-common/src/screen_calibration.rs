@@ -15,6 +15,29 @@ pub const MAX_SCREEN_ID: u8 = 5;
 /// Number of markers in the pattern shown on a screen.
 pub const MARKER_PATTERN_LEN: usize = 6;
 
+/// The usual marker places, three along the top edge of the picture and three along the bottom
+/// one, as fractions of its width and height from the top left.
+///
+/// They are in the order that the tracker needs in [`ScreenCalibration::object_points`].
+///
+/// Since: Unreleased.
+pub const EDGE_MARKERS: [[f64; 2]; MARKER_PATTERN_LEN] = [
+    [0.2, 1.0],
+    [0.2, 0.0],
+    [0.8, 0.0],
+    [0.5, 0.0],
+    [0.5, 1.0],
+    [0.8, 1.0],
+];
+
+/// The name of the file that holds the calibration of screen `id`.
+///
+/// Since: Unreleased.
+#[cfg(feature = "std")]
+pub fn screen_file_name(id: u8) -> String {
+    format!("screen_{id}.json")
+}
+
 /// How hard the markers behind a screen are driven. The tracker's exposure depends on it: the
 /// high-power markers are many times brighter than the low-power ones at the same distance.
 ///
@@ -212,12 +235,37 @@ fn as_f64<F: num::ToPrimitive + Copy>(value: F) -> f64 {
     value.to_f64().unwrap_or(f64::NAN)
 }
 
+/// Corners of the picture on a screen, in meters.
+///
+/// Since: Unreleased.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenCorners<F: Scalar> {
+    pub top_left: Point2<F>,
+    pub top_right: Point2<F>,
+    pub bottom_left: Point2<F>,
+    pub bottom_right: Point2<F>,
+}
+
+impl<F: Scalar> ScreenCorners<F> {
+    /// All four, for code that treats them alike.
+    ///
+    /// Since: Unreleased.
+    pub fn points(self) -> [Point2<F>; 4] {
+        [
+            self.top_left,
+            self.top_right,
+            self.bottom_left,
+            self.bottom_right,
+        ]
+    }
+}
+
 impl<F: Float + FromPrimitive + Scalar + RealField> ScreenCalibration<F> {
-    /// Top-left, top-right, bottom-left and bottom-right corners.
+    /// Where the corners of the picture are.
     ///
     /// Returns `None` for a singular homography, non-finite corners, or a
     /// projective horizon crossing the unit square.
-    pub fn bounds(&self) -> Option<[Point2<F>; 4]> {
+    pub fn bounds(&self) -> Option<ScreenCorners<F>> {
         let zero = <F as num::Zero>::zero();
         let one = <F as num::One>::one();
         let inv_homography = self.homography.try_inverse()?;
@@ -243,7 +291,13 @@ impl<F: Float + FromPrimitive + Scalar + RealField> ScreenCalibration<F> {
                 return None;
             }
         }
-        Some(corners)
+        let [top_left, top_right, bottom_left, bottom_right] = corners;
+        Some(ScreenCorners {
+            top_left,
+            top_right,
+            bottom_left,
+            bottom_right,
+        })
     }
 
     /// Width and height of the display in meters, or `None` when it has no [`Self::bounds`]. Opposite
@@ -251,7 +305,12 @@ impl<F: Float + FromPrimitive + Scalar + RealField> ScreenCalibration<F> {
     ///
     /// Since: Unreleased.
     pub fn picture_size(&self) -> Option<(F, F)> {
-        let [top_left, top_right, bottom_left, bottom_right] = self.bounds()?;
+        let ScreenCorners {
+            top_left,
+            top_right,
+            bottom_left,
+            bottom_right,
+        } = self.bounds()?;
         let half = <F as FromPrimitive>::from_f32(0.5)?;
         Some((
             ((top_right - top_left).norm() + (bottom_right - bottom_left).norm()) * half,
@@ -344,12 +403,12 @@ mod tests {
         calibration.homography = Matrix3::new(0.5, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 1.0);
         assert_eq!(
             calibration.bounds().unwrap(),
-            [
-                Point2::new(0.0, 0.0),
-                Point2::new(2.0, 0.0),
-                Point2::new(0.0, 4.0),
-                Point2::new(2.0, 4.0),
-            ]
+            ScreenCorners {
+                top_left: Point2::new(0.0, 0.0),
+                top_right: Point2::new(2.0, 0.0),
+                bottom_left: Point2::new(0.0, 4.0),
+                bottom_right: Point2::new(2.0, 4.0),
+            }
         );
     }
 

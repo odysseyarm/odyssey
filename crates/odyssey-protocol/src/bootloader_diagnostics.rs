@@ -5,6 +5,8 @@
 //! alternate-setting names 5 to 7 (app bank, `NET`, `BOOTLOADER <version>`). The two strings
 //! here follow at 8 and 9. Application firmware does not serve them, and indices 5 and 6 mean
 //! something else there (see [`crate::usb_diagnostics`]).
+//!
+//! Since: Unreleased.
 
 /// USB string descriptor with the version of the net core stage2 last installed or last saw
 /// running, in the firmware version string format. Empty means unknown, so a host reinstalls.

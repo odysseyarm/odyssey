@@ -1,9 +1,7 @@
 target
 target_ci
 target_ci_stable
-Cargo.lock
 third_party
-/Cargo.toml
 out/
 
 # editor artifacts
@@ -11,6 +9,6 @@ out/
 .neoconf.json
 *.vim
 **/.idea
+.claude/settings.local.json
 
-memory.kdl
 dist/

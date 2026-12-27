@@ -15,9 +15,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use odyssey_sim::{Command, Target};
 use odyssey_stage::display::Display;
-use odyssey_stage::pattern::{Button, PATTERN_NAMES, Pattern};
+use odyssey_stage::pattern::{Button, PATTERNS, Pattern};
 use odyssey_stage::radio::ENVIRONMENTS;
-use odyssey_stage::{DISPLAY_PRESET_NAMES, Stage, display_preset};
+use odyssey_stage::{DISPLAY_PRESETS, Stage};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
@@ -146,14 +146,10 @@ pub(crate) fn stage_reply(compiled: &odyssey_stage::Compiled) -> Result<StageRep
 
 async fn state(State(app): Shared) -> Result<Json<StateReply>, ApiError> {
     let presets = Presets {
-        displays: DISPLAY_PRESET_NAMES
-            .iter()
-            .filter_map(|name| display_preset(name).map(|display| (*name, display)))
-            .collect(),
-        patterns: PATTERN_NAMES
-            .iter()
-            .filter_map(|name| Pattern::named(name).map(|pattern| (*name, pattern)))
-            .collect(),
+        displays: DISPLAY_PRESETS
+            .map(|(name, preset)| (name, preset()))
+            .into(),
+        patterns: PATTERNS.map(|(name, pattern)| (name, pattern())).into(),
         environments: ENVIRONMENTS.iter().copied().collect(),
     };
     Ok(Json(StateReply {
@@ -167,7 +163,7 @@ async fn put_stage(
     State(app): Shared,
     Json(stage): Json<Stage>,
 ) -> Result<Json<StageReply>, ApiError> {
-    let compiled = app.set_stage(&stage)?;
+    let compiled = app.edit_stage(|current| *current = stage)?;
     Ok(Json(stage_reply(&compiled)?))
 }
 
@@ -208,14 +204,10 @@ async fn press(
         .hub_devices()
         .find(|(_, bound)| bound.id == request.device);
     if let Some((unit, _)) = bound {
-        let command = match request.button {
-            Button::Trigger => Command::Shot,
-            Button::Pair => Command::Pair { timeout_ms: 30_000 },
-        };
         let mut simulator = app.sim.lock().await;
         let target = simulator.target(unit);
         simulator
-            .execute(target, command)
+            .execute(target, request.button.command())
             .await
             .map_err(ApiError::BadRequest)?;
     }
@@ -264,9 +256,8 @@ async fn adopt_hub_display(State(app): Shared) -> Result<Json<StageReply>, ApiEr
         .iter()
         .min_by_key(|screen| screen.id)
         .ok_or_else(|| ApiError::BadRequest("the hub has no calibrated screen".to_owned()))?;
-    let mut stage = app.compiled().stage().clone();
-    stage.display = Display::from_screen(screen, true)?;
-    let compiled = app.set_stage(&stage)?;
+    let display = Display::from_screen(screen, true)?;
+    let compiled = app.edit_stage(|stage| stage.display = display)?;
     Ok(Json(stage_reply(&compiled)?))
 }
 

@@ -8,13 +8,16 @@
 //! hints (`MARKER_HINT`) naming the spots it matched to the marker pattern. The module docs of
 //! `odyssey_cv::exposure` describe the whole loop.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::cell::{Cell, RefCell};
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use donger_common::streams::StreamInfos;
 use donger_common::usb_device;
 pub use donger_common::usb_device::UsbConfigHandle;
 use donger_common::usb_device::UsbTx;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::usb::{Endpoint, In, Out};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{NoopRawMutex, ThreadModeRawMutex};
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
@@ -28,11 +31,18 @@ use odyssey_protocol::image::{
     ImageStatusCode, ImageStreamConfig,
 };
 use odyssey_protocol::marker_hint::MarkerHint;
-use odyssey_protocol::v1::rpc::ERROR_KEY;
-use odyssey_protocol::v1::{
-    Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
+use odyssey_protocol::pag7665::{
+    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure,
+    FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
 };
-use odyssey_protocol::{BatteryReport, List, Port, ReadRegisterResponse, SpotFeature, SpotsReport};
+use odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
+use odyssey_protocol::v1::{Error, HostMsg, Request, Response, UNIT_USB_RX, UnitMsg};
+use odyssey_protocol::{
+    BatteryReport, ImuBatcher, List, MotionClock, Port, ReadRegisterResponse, SpotFeature,
+    SpotsReport,
+};
+use pag7665qn::regs;
+use report_queue::ReportQueue;
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
 use crate::device_control::{self, Origin};
@@ -40,12 +50,13 @@ use crate::packing::PACKING_TARGET;
 use crate::settings::PagSettings;
 
 mod image_state;
-use image_state::ImageOwnership;
+use image_state::{ImageOwnership, ImageSession};
 
 type Channel<T, const N: usize> = embassy_sync::channel::Channel<ThreadModeRawMutex, T, N>;
 type Sender<'a, T, const N: usize> = embassy_sync::channel::Sender<'a, ThreadModeRawMutex, T, N>;
 type Receiver<'a, T, const N: usize> =
     embassy_sync::channel::Receiver<'a, ThreadModeRawMutex, T, N>;
+type Reports = ReportQueue<ThreadModeRawMutex, 64>;
 
 /// USB requests read but not handled yet. USB is read in its own loop so a multi-packet bulk
 /// OUT transfer is never cancelled half-way when a BLE request wins the race.
@@ -71,32 +82,39 @@ const IMAGE_HEIGHT: u16 = 240;
 const IMAGE_PIXELS: usize = IMAGE_WIDTH as usize * IMAGE_HEIGHT as usize;
 const IMAGE_QUEUE: usize = 2;
 // Registers saved before an image session and restored after it: the live settings, flashed
-// or not, including ROI and sensor-size selection. The meaning of SENSOR_SIZE_SEL (0x12) is not
+// or not, including ROI and sensor-size selection. The meaning of SENSOR_SIZE_SEL is not
 // documented in this repository, so it is restored verbatim instead of set to a guessed 320×240
 // selector.
 const IMAGE_SAVED_REGISTERS: [u8; 18] = [
-    0x67, 0x68, 0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x23, 0x24, 0x77, 0x78, 0x13, 0x12, 0x72, 0x73, 0x74,
-    0x75, 0x76,
+    EXPOSURE_REGISTER,
+    GAIN_REGISTER,
+    LIGHT_THRESHOLD_REGISTER,
+    AREA_MIN_REGISTERS[0],
+    AREA_MIN_REGISTERS[1],
+    AREA_MAX_REGISTERS[0],
+    AREA_MAX_REGISTERS[1],
+    regs::CIRCLE_R_LB,
+    regs::CIRCLE_R_UB,
+    regs::CIRCLE_K_LB,
+    regs::CIRCLE_K_UB,
+    FRAME_RATE_REGISTER,
+    regs::SENSOR_SIZE_SEL,
+    regs::ROI_CTRL,
+    regs::ROI_X0_LO,
+    regs::ROI_Y0,
+    regs::ROI_X1_LO,
+    regs::ROI_Y1,
 ];
 
-/// PAG exposure register (bank 0): bit 7 is LED_Always_ON, bits 6:0 are exposure in 100 µs.
-const EXPOSURE_REGISTER: u8 = 0x67;
-const EXPOSURE_LED_ALWAYS_ON: u8 = 0x80;
-/// PAG analog gain register (bank 0).
-const GAIN_REGISTER: u8 = 0x68;
-/// PAG frame rate register (bank 0), in frames per second.
-const FRAME_RATE_REGISTER: u8 = 0x13;
-const LIGHT_THRESHOLD_REGISTER: u8 = 0x6d;
-const AREA_MAX_HIGH_REGISTER: u8 = 0x71;
+/// How long a restart waits for the camera after an image session. A camera that answers needs well
+/// under a second.
+const IMAGE_RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Latest register 0x67 and 0x68 values the user configured (stored settings, then host
-/// writes). The adaptive controller drifts the live registers away from them, so FlashSettings
-/// persists these values instead of reading the registers back.
-static USER_EXPOSURE: AtomicU8 = AtomicU8::new(0);
-static USER_GAIN: AtomicU8 = AtomicU8::new(0);
-/// Latest frame rate the user configured. It caps the exposure the controller may climb to.
-static USER_FRAME_RATE: AtomicU8 = AtomicU8::new(0);
-static USER_DETECTION: [AtomicU8; 5] = [const { AtomicU8::new(0) }; 5];
+/// What the user configured: the stored settings, then what a host wrote. The adaptive controller
+/// drifts the live exposure and gain away from it, so FlashSettings persists these two instead of
+/// reading the registers back.
+static USER: Mutex<ThreadModeRawMutex, Cell<UserExposure>> =
+    Mutex::new(Cell::new(UserExposure::ZERO));
 static RESET_EXPOSURE: AtomicBool = AtomicBool::new(false);
 
 /// Newest hub hint with the time it arrived. Hints are only useful fresh, so a newer one
@@ -158,67 +176,14 @@ impl ImageState {
             restore_complete: Signal::new(),
         }
     }
-}
 
-/// Enable flag of one report stream.
-#[derive(Default)]
-struct StreamInfo {
-    enable: AtomicBool,
-}
-
-impl StreamInfo {
-    fn enabled(&self) -> bool {
-        self.enable.load(Ordering::Acquire)
-    }
-
-    fn set_enable(&self, enable: bool) {
-        self.enable.store(enable, Ordering::Release);
-    }
-}
-
-#[derive(Default)]
-struct StreamInfos {
-    imu: StreamInfo,
-    impact: StreamInfo,
-    marker: StreamInfo,
-    spots: StreamInfo,
-    battery: StreamInfo,
-}
-
-impl StreamInfos {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn disable_all(&self) {
-        self.imu.enable.store(false, Ordering::Relaxed);
-        self.impact.enable.store(false, Ordering::Relaxed);
-        self.marker.enable.store(false, Ordering::Relaxed);
-        self.spots.enable.store(false, Ordering::Relaxed);
-        self.battery.enable.store(false, Ordering::Relaxed);
-    }
-
-    fn update(&self, update: StreamUpdate) -> Result<(), Error> {
-        defmt::info!("StreamUpdate: {:?}", update);
-        let enable = match update.action {
-            StreamAction::DisableAll => {
-                self.disable_all();
-                return Ok(());
-            }
-            StreamAction::Enable => true,
-            StreamAction::Disable => false,
-            StreamAction::Unknown(_) => return Err(Error::Unsupported),
-        };
-        let stream = match update.stream {
-            Stream::Spots => &self.spots,
-            Stream::Markers => &self.marker,
-            Stream::Imu => &self.imu,
-            Stream::Impact => &self.impact,
-            Stream::Battery => &self.battery,
-            Stream::Unknown(_) => return Err(Error::Unsupported),
-        };
-        stream.set_enable(enable);
-        Ok(())
+    /// Ends one attempt to give the sensor its settings back. Settings can be written again, and a
+    /// pending reset goes on, only after one that worked.
+    fn restored(&self, ok: bool) {
+        self.ownership.finish_restore(ok);
+        if ok {
+            self.restore_complete.signal(());
+        }
     }
 }
 
@@ -266,6 +231,11 @@ pub trait ImuSensor {
     fn has_pending_data(&self) -> bool {
         false
     }
+
+    /// How much later motion shows in the samples than their timestamps say, in microseconds.
+    fn latency_us(&self) -> u32 {
+        0
+    }
 }
 
 #[expect(
@@ -300,18 +270,18 @@ pub trait PagInterrupt {
 
 /// Reads the persisted PAG settings back from the sensor's bank 0 registers.
 async fn read_pag_settings<P: PagSensor>(pag: &mut P) -> Result<PagSettings, P::Error> {
-    let exposure = pag.read_register(0, 0x67).await?;
-    let gain = pag.read_register(0, 0x68).await?;
-    let light_threshold = pag.read_register(0, 0x6D).await?;
-    let area_min_lo = pag.read_register(0, 0x6E).await?;
-    let area_min_hi = pag.read_register(0, 0x6F).await?;
-    let area_max_lo = pag.read_register(0, 0x70).await?;
-    let area_max_hi = pag.read_register(0, 0x71).await?;
-    let circle_r_min = pag.read_register(0, 0x23).await?;
-    let circle_r_max = pag.read_register(0, 0x24).await?;
-    let circle_k_min = pag.read_register(0, 0x77).await?;
-    let circle_k_max = pag.read_register(0, 0x78).await?;
-    let frame_rate = pag.read_register(0, 0x13).await?;
+    let exposure = pag.read_register(0, EXPOSURE_REGISTER).await?;
+    let gain = pag.read_register(0, GAIN_REGISTER).await?;
+    let light_threshold = pag.read_register(0, LIGHT_THRESHOLD_REGISTER).await?;
+    let area_min_lo = pag.read_register(0, AREA_MIN_REGISTERS[0]).await?;
+    let area_min_hi = pag.read_register(0, AREA_MIN_REGISTERS[1]).await?;
+    let area_max_lo = pag.read_register(0, AREA_MAX_REGISTERS[0]).await?;
+    let area_max_hi = pag.read_register(0, AREA_MAX_REGISTERS[1]).await?;
+    let circle_r_min = pag.read_register(0, regs::CIRCLE_R_LB).await?;
+    let circle_r_max = pag.read_register(0, regs::CIRCLE_R_UB).await?;
+    let circle_k_min = pag.read_register(0, regs::CIRCLE_K_LB).await?;
+    let circle_k_max = pag.read_register(0, regs::CIRCLE_K_UB).await?;
+    let frame_rate = pag.read_register(0, FRAME_RATE_REGISTER).await?;
 
     Ok(PagSettings {
         exposure,
@@ -367,37 +337,16 @@ where
 
     // Message queues live in statics: built as locals they inflate main's poll frame enough
     // to overflow the startup stack once task spawns stack on top of it.
-    static REPORTS: Channel<UnitMsg, 64> = Channel::new();
+    static REPORTS: Reports = Reports::new();
     static USB_REQUESTS: Channel<UsbRequest, USB_REQUEST_QUEUE> = Channel::new();
     static IMAGE_REQUESTS: Channel<ImageRequest, 2> = Channel::new();
     static IMAGE_DATA: Channel<UnitMsg, IMAGE_QUEUE> = Channel::new();
     let (usb_requests, usb_replies, image_requests, image_data) =
         (&USB_REQUESTS, &USB_REPLIES, &IMAGE_REQUESTS, &IMAGE_DATA);
     let image_state = ImageState::new();
-    let stream_infos = StreamInfos::new();
-    let (exposure, gain, frame_rate, threshold, area_min, area_max) =
-        crate::settings::with_settings(|s| {
-            let pag = &s.pag;
-            (
-                pag.exposure,
-                pag.gain,
-                pag.frame_rate,
-                pag.light_threshold,
-                pag.area_min,
-                pag.area_max,
-            )
-        });
-    USER_EXPOSURE.store(exposure, Ordering::Relaxed);
-    USER_GAIN.store(gain, Ordering::Relaxed);
-    USER_FRAME_RATE.store(frame_rate, Ordering::Relaxed);
-    let [min_lo, min_hi] = area_min.to_le_bytes();
-    let [max_lo, max_hi] = area_max.to_le_bytes();
-    for (register, value) in USER_DETECTION
-        .iter()
-        .zip([threshold, min_lo, min_hi, max_lo, max_hi])
-    {
-        register.store(value, Ordering::Relaxed);
-    }
+    let stream_infos = StreamInfos::default();
+    let user = crate::settings::with_settings(|s| UserExposure::from_settings(&s.pag));
+    USER.lock(|cell| cell.set(user));
 
     let l2cap = l2cap_bridge::channels();
 
@@ -415,17 +364,23 @@ where
         ctx.usb_configured,
     );
 
+    let motion_clock = MotionClock::default();
+    let motion = RefCell::default();
     let imu_task = imu_loop(
         &mut ctx.imu,
         &mut ctx.imu_int,
-        REPORTS.sender(),
+        &motion_clock,
+        &motion,
+        &REPORTS,
         &stream_infos,
     );
 
     let obj_task = obj_loop(
         ctx.pag,
         &mut ctx.pag_int,
-        REPORTS.sender(),
+        &motion_clock,
+        &motion,
+        &REPORTS,
         &stream_infos,
         image_requests.receiver(),
         usb_replies.sender(),
@@ -435,7 +390,7 @@ where
     );
 
     let stream_task = stream_loop(
-        REPORTS.receiver(),
+        &REPORTS,
         usb_replies.receiver(),
         image_data.receiver(),
         &image_state,
@@ -444,7 +399,7 @@ where
         ctx.usb_configured,
     );
 
-    let battery_task = battery_loop(REPORTS.sender(), &stream_infos);
+    let battery_task = battery_loop(&REPORTS, &stream_infos);
 
     let mut usb_read_task = core::pin::pin!(usb_read_task);
     let mut recv_task = core::pin::pin!(recv_task);
@@ -489,7 +444,7 @@ async fn usb_read_loop<const N: usize>(
                 if generation != usb_configured.generation() {
                     continue;
                 }
-                for request in device_control::requests(&usb_buf[..n]) {
+                for request in tracker_requests(&usb_buf[..n]) {
                     match request {
                         Ok(msg) => requests.send(UsbRequest { msg, generation }).await,
                         Err(id) => try_send_usb_reply(
@@ -515,27 +470,29 @@ async fn usb_read_loop<const N: usize>(
     }
 }
 
-/// Queues `msg` for the transport a request arrived on. Returns `false` when the queue is full.
-/// With `blocking`, a BLE message waits for room instead.
+/// Queues `msg` for the transport and the connection a request arrived on. Returns `false` when
+/// the queue is full. With `blocking`, a BLE message waits for room instead.
 async fn reply<const R: usize>(
     msg: UnitMsg,
-    request_transport: TransportMode,
-    usb_generation: u32,
-    ble_session: u32,
+    origin: Origin,
     blocking: bool,
     usb_replies: Sender<'_, UsbReply, R>,
     l2cap: &L2capChannels,
 ) -> bool {
-    match atslite_transport::reply_transport(request_transport, usb_device::is_active()) {
+    match origin {
+        Origin::UsbBulk { .. }
+            if atslite_transport::reply_transport(TransportMode::Usb, usb_device::is_active())
+                .is_none() =>
+        {
+            defmt::debug!("[object_mode] USB went away before the reply, dropping it");
+            true
+        }
         // stream_loop owns the USB IN endpoint. try_send keeps a USB host that stopped reading
         // from stalling the BLE requests behind it.
-        Some(TransportMode::Usb) => usb_replies
-            .try_send(UsbReply {
-                msg,
-                generation: usb_generation,
-            })
-            .is_ok(),
-        Some(TransportMode::Ble) if ble_session == l2cap_bridge::session_generation() => {
+        Origin::UsbBulk { generation } => {
+            usb_replies.try_send(UsbReply { msg, generation }).is_ok()
+        }
+        Origin::Ble { session } if session == Some(l2cap_bridge::session_generation()) => {
             if blocking {
                 l2cap.control_tx.send(msg).await;
                 true
@@ -543,14 +500,10 @@ async fn reply<const R: usize>(
                 l2cap.try_send(msg).is_ok()
             }
         }
-        Some(TransportMode::Ble) => {
+        Origin::Ble { .. } => {
             // The handler awaited sensor I/O across a disconnect. Its reply belongs to the old
             // session, even if another central has already reconnected.
             defmt::debug!("[object_mode] BLE session changed before reply, dropping it");
-            true
-        }
-        None => {
-            defmt::debug!("[object_mode] USB went away before the reply, dropping it");
             true
         }
     }
@@ -570,34 +523,26 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
     usb_configured: UsbConfigHandle,
 ) {
     loop {
-        let (request_transport, msg, usb_generation) = match select3(
+        let (origin, msg) = match select3(
             usb_requests.receive(),
             l2cap.control_rx.receive(),
             l2cap.data_rx.receive(),
         )
         .await
         {
-            Either3::First(request) => (TransportMode::Usb, request.msg, request.generation),
-            Either3::Second(msg) | Either3::Third(msg) => (TransportMode::Ble, msg, 0),
-        };
-        if request_transport == TransportMode::Usb && usb_generation != usb_configured.generation()
-        {
-            continue;
-        }
-        let ble_session = match request_transport {
-            TransportMode::Usb => 0,
-            TransportMode::Ble => l2cap_bridge::session_generation(),
+            Either3::First(UsbRequest { msg, generation }) => {
+                if generation != usb_configured.generation() {
+                    continue;
+                }
+                (Origin::UsbBulk { generation }, msg)
+            }
+            Either3::Second(msg) | Either3::Third(msg) => {
+                let session = Some(l2cap_bridge::session_generation());
+                (Origin::Ble { session }, msg)
+            }
         };
         let HostMsg::Request { id, body } = msg;
         let key = body.key();
-        let origin = match request_transport {
-            TransportMode::Usb => Origin::UsbBulk {
-                generation: usb_generation,
-            },
-            TransportMode::Ble => Origin::Ble {
-                session: Some(ble_session),
-            },
-        };
 
         let mut reset_after_reply = false;
         // A status that follows the response, for commands whose outcome is an event.
@@ -605,8 +550,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
         // `None` when another task answers.
         let result: Option<Result<Response, Error>> = if !matches!(&body, Request::Hello(_))
             && !device_control::is_negotiated(origin)
-            && !(matches!(&body, Request::Ota(_) | Request::NrfDfu(_))
-                && device_control::ota_ready(origin))
+            && !(body.allowed_for_update() && device_control::ota_ready(origin))
         {
             Some(Err(Error::Unsupported))
         } else {
@@ -644,8 +588,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     }
                 }
                 Request::SetTrackingExposure(pair) => {
-                    if pair.exposure == 0 || pair.exposure > 127 || pair.gain == 0 || pair.gain > 8
-                    {
+                    if !pair.is_valid() {
                         Some(Err(Error::InvalidArgument))
                     } else if !image_state.ownership.settings_writable() {
                         Some(Err(Error::Busy))
@@ -654,22 +597,23 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         if !image_state.ownership.settings_writable() {
                             Some(Err(Error::Busy))
                         } else {
-                            let latest = user_setting();
                             let setting = Setting {
                                 exposure: pair.exposure,
                                 gain: pair.gain,
                             };
-                            let limits = latest.limits();
+                            let limits = user_setting().limits();
                             let accepted = ExposureController::new(setting, limits).setting();
                             if accepted != setting {
                                 Some(Err(Error::InvalidArgument))
                             } else {
                                 match write_setting(&mut *sensor, setting).await {
                                     Ok(()) => {
-                                        let configured = (latest.exposure & EXPOSURE_LED_ALWAYS_ON)
-                                            | pair.exposure;
-                                        USER_EXPOSURE.store(configured, Ordering::Relaxed);
-                                        USER_GAIN.store(pair.gain, Ordering::Relaxed);
+                                        let configured =
+                                            Exposure::from_steps(pair.exposure).register();
+                                        update_user_setting(|user| {
+                                            user.exposure = configured;
+                                            user.gain = pair.gain;
+                                        });
                                         crate::settings::with_settings(|s| {
                                             s.pag.exposure = configured;
                                             s.pag.gain = pair.gain;
@@ -697,33 +641,23 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 Request::WriteRegister(register) if register.port != Port::Nf => {
                     Some(Err(Error::InvalidArgument))
                 }
-                Request::WriteRegister(register) => {
+                Request::WriteRegister(mut register) => {
+                    if (register.bank, register.address) == (0, EXPOSURE_REGISTER) {
+                        register.data = Exposure::from_register(register.data).register();
+                    }
                     let mut pag = pag.lock().await;
                     // The ownership state may have changed while this request waited on the
                     // sensor mutex. Never ACK a write that cleanup would subsequently overwrite.
                     if !image_state.ownership.settings_writable() {
                         Some(Err(Error::Busy))
                     } else {
-                        match pag
-                            .write_register(register.bank, register.address, register.data)
-                            .await
-                        {
+                        let write = (register.bank, register.address, register.data);
+                        match write_in_idle(&mut *pag, &[write]).await {
                             Ok(()) => {
-                                let user = match (register.bank, register.address) {
-                                    (0, EXPOSURE_REGISTER) => Some(&USER_EXPOSURE),
-                                    (0, GAIN_REGISTER) => Some(&USER_GAIN),
-                                    (0, FRAME_RATE_REGISTER) => Some(&USER_FRAME_RATE),
-                                    (
-                                        0,
-                                        address @ LIGHT_THRESHOLD_REGISTER..=AREA_MAX_HIGH_REGISTER,
-                                    ) => Some(
-                                        &USER_DETECTION
-                                            [usize::from(address - LIGHT_THRESHOLD_REGISTER)],
-                                    ),
-                                    _ => None,
-                                };
-                                if let Some(user) = user {
-                                    user.store(register.data, Ordering::Relaxed);
+                                if register.bank == 0 {
+                                    update_user_setting(|user| {
+                                        user.set_register(register.address, register.data);
+                                    });
                                 }
                                 Some(Ok(Response::Ok))
                             }
@@ -736,11 +670,12 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 }
 
                 Request::ReadRegister(register)
-                    if register.port == Port::Wf && register.bank == 0xff =>
+                    if register.port == Port::Wf && register.bank == CONFIGURED_BANK =>
                 {
+                    let user = user_setting();
                     let data = match register.address {
-                        EXPOSURE_REGISTER => Some(USER_EXPOSURE.load(Ordering::Relaxed)),
-                        GAIN_REGISTER => Some(USER_GAIN.load(Ordering::Relaxed)),
+                        EXPOSURE_REGISTER => Some(user.exposure),
+                        GAIN_REGISTER => Some(user.gain),
                         _ => None,
                     };
                     Some(match data {
@@ -780,25 +715,37 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         | ImageCommand::Stop { generation }
                         | ImageCommand::Renew { generation } => generation,
                     };
-                    let usb = request_transport == TransportMode::Usb;
-                    event = match command {
-                        ImageCommand::Renew { .. } => {
-                            if usb {
-                                let _ = image_requests.try_send(ImageRequest {
-                                    command,
-                                    usb_generation,
-                                });
-                            }
+                    event = match (command, origin) {
+                        (
+                            ImageCommand::Renew { .. },
+                            Origin::UsbBulk {
+                                generation: usb_generation,
+                            },
+                        ) => {
+                            let _ = image_requests.try_send(ImageRequest {
+                                command,
+                                usb_generation,
+                            });
                             None
                         }
-                        _ if !usb => Some(image_status(generation, ImageStatusCode::UsbRequired)),
-                        ImageCommand::Start { config, .. } if config.camera != Port::Nf => {
+                        (ImageCommand::Renew { .. }, Origin::Ble { .. }) => None,
+                        (_, Origin::Ble { .. }) => {
+                            Some(image_status(generation, ImageStatusCode::UsbRequired))
+                        }
+                        (ImageCommand::Start { config, .. }, _) if config.camera != Port::Nf => {
                             Some(image_status(generation, ImageStatusCode::UnsupportedCamera))
                         }
-                        ImageCommand::Start { config, .. } if !(1..=15).contains(&config.fps) => {
+                        (ImageCommand::Start { config, .. }, _)
+                            if !ImageStreamConfig::FPS.contains(&config.fps) =>
+                        {
                             Some(image_status(generation, ImageStatusCode::CaptureError))
                         }
-                        _ => image_requests
+                        (
+                            _,
+                            Origin::UsbBulk {
+                                generation: usb_generation,
+                            },
+                        ) => image_requests
                             .try_send(ImageRequest {
                                 command,
                                 usb_generation,
@@ -828,7 +775,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     }
                     Response::Ota(status)
                 })),
-                Request::NrfDfu(step) if request_transport == TransportMode::Usb => ota
+                Request::NrfDfu(step) if matches!(origin, Origin::UsbBulk { .. }) => ota
                     .nrf_dfu(&step)
                     .await
                     .map(|reply| reply.map(Response::NrfDfu))
@@ -846,27 +793,30 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         read_pag_settings(&mut *pag).await
                     };
 
-                    crate::settings::with_settings(|settings| {
-                        if let Ok(mut pag_settings) = pag_settings {
-                            pag_settings.exposure = USER_EXPOSURE.load(Ordering::Relaxed);
-                            pag_settings.gain = USER_GAIN.load(Ordering::Relaxed);
-                            pag_settings.auto_exposure = settings.pag.auto_exposure;
-                            settings.pag = pag_settings;
-                            settings.pag_write();
-                        } else {
-                            defmt::error!(
-                                "[object_mode] Failed to read PAG settings, saving general only"
-                            );
-                        }
+                    let result = crate::settings::with_settings(|settings| {
                         settings.general_write();
+                        let mut pag_settings = pag_settings?;
+                        let user = user_setting();
+                        pag_settings.exposure = user.exposure;
+                        pag_settings.gain = user.gain;
+                        pag_settings.auto_exposure = settings.pag.auto_exposure;
+                        settings.pag = pag_settings;
+                        settings.pag_write();
+                        Ok(Response::Ok)
                     });
-                    defmt::info!("[object_mode] Settings queued for flash");
-                    Some(Ok(Response::Ok))
+                    match &result {
+                        Ok(_) => defmt::info!("[object_mode] Settings queued for flash"),
+                        Err(e) => defmt::error!(
+                            "[object_mode] PAG settings not read, so only the general ones are saved: {:?}",
+                            e
+                        ),
+                    }
+                    Some(result.map_err(|_: P::Error| Error::Failed))
                 }
 
                 request => {
-                    device_control::try_send_forwarded(id, request, origin);
-                    None
+                    let forwarded = device_control::try_send_forwarded(id, request, origin);
+                    (!forwarded).then_some(Err(Error::Busy))
                 }
             }
         };
@@ -875,51 +825,36 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
             .map(|result| UnitMsg::Response { id, key, result })
             .into_iter()
             .chain(event);
-        let mut queued = true;
         for msg in responses {
-            queued = reply(
-                msg,
-                request_transport,
-                usb_generation,
-                ble_session,
-                reset_after_reply,
-                usb_replies,
-                l2cap,
-            )
-            .await;
-            if !queued {
-                defmt::warn!(
-                    "[object_mode] Dropped {:?} reply - queue full",
-                    request_transport
-                );
+            if !reply(msg, origin, reset_after_reply, usb_replies, l2cap).await {
+                defmt::warn!("[object_mode] Dropped reply to {} - queue full", origin);
                 break;
             }
         }
-        if reset_after_reply && queued {
-            while !image_state.ownership.settings_writable() {
-                image_state.restore_complete.wait().await;
-            }
-            Timer::after_millis(100).await;
-            crate::settings::settings_wait_settled(Duration::from_millis(500)).await;
-            cortex_m::peripheral::SCB::sys_reset();
+        // The update is already handed to the bootloader, so not even a lost answer may keep the old
+        // firmware running.
+        if reset_after_reply {
+            // An image session that just ended gives the camera its mode back first. A camera that
+            // stopped answering never gets there, and a restart is what may help it.
+            let restored = async {
+                while !image_state.ownership.settings_writable() {
+                    image_state.restore_complete.wait().await;
+                }
+            };
+            let _ = with_timeout(IMAGE_RESTORE_TIMEOUT, restored).await;
+            crate::settings::store_and_reset(Duration::from_millis(100)).await;
         }
     }
 }
 
 /// Sends a battery report once a second while the battery stream is enabled.
-async fn battery_loop<const N: usize>(
-    pkt_snd: Sender<'_, UnitMsg, N>,
-    stream_infos: &StreamInfos,
-) -> ! {
+async fn battery_loop(reports: &Reports, stream_infos: &StreamInfos) -> ! {
     loop {
         Timer::after_secs(1).await;
         if stream_infos.battery.enabled() {
             let percent = crate::power_state::SOC_PERCENT.load(Ordering::Relaxed);
             let charging = crate::power_state::VBUS_PRESENT.load(Ordering::Relaxed);
-            let msg = UnitMsg::BatteryReport(BatteryReport { percent, charging });
-            if pkt_snd.try_send(msg).is_err() {
-                defmt::warn!("[battery_loop] channel full, dropping packet");
-            }
+            reports.push(UnitMsg::BatteryReport(BatteryReport { percent, charging }));
         }
     }
 }
@@ -929,8 +864,8 @@ async fn battery_loop<const N: usize>(
 /// progress is abandoned the moment USB goes away, so reports move to BLE without waiting for
 /// a stalled transfer. Each bulk IN endpoint has its own writer, so a report that the host
 /// does not read cannot hold back a reply.
-async fn stream_loop<const N: usize, const R: usize>(
-    reports: Receiver<'_, UnitMsg, N>,
+async fn stream_loop<const R: usize>(
+    reports: &Reports,
     usb_replies: Receiver<'_, UsbReply, R>,
     image_data: Receiver<'_, UnitMsg, IMAGE_QUEUE>,
     image_state: &ImageState,
@@ -982,13 +917,14 @@ async fn control_loop<const R: usize>(
                     let UnitMsg::ImageChunk(chunk) = &pkt else {
                         continue;
                     };
-                    if !image_state
-                        .ownership
-                        .accepts(chunk.generation, usb_configured.generation())
-                    {
+                    let session = ImageSession {
+                        generation: chunk.generation,
+                        usb_generation: usb_configured.generation(),
+                    };
+                    if !image_state.ownership.accepts(session) {
                         continue;
                     }
-                    (pkt, image_state.ownership.usb_generation(), true)
+                    (pkt, session.usb_generation, true)
                 }
             };
         if atslite_transport::reply_transport(TransportMode::Usb, usb_device::is_active()).is_none()
@@ -1014,8 +950,8 @@ async fn control_loop<const R: usize>(
 }
 
 /// Writes reports on the data endpoint, or queues them for BLE while no USB host is active.
-async fn report_loop<const N: usize>(
-    reports: Receiver<'_, UnitMsg, N>,
+async fn report_loop(
+    reports: &Reports,
     image_state: &ImageState,
     l2cap: &L2capChannels,
     endpoint: &mut Endpoint<'static, In>,
@@ -1034,10 +970,9 @@ async fn report_loop<const N: usize>(
                 if !device_control::is_negotiated(Origin::UsbBulk { generation }) {
                     continue;
                 }
-                let merge = matches!(&pkt, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_));
                 held_report = write_usb(
                     pkt,
-                    || merge.then(|| reports.try_receive().ok()).flatten(),
+                    || reports.try_receive(),
                     &mut buf,
                     endpoint,
                     generation,
@@ -1054,9 +989,7 @@ async fn report_loop<const N: usize>(
                 if !device_control::is_negotiated(origin) {
                     continue;
                 }
-                if l2cap.try_send(pkt).is_err() {
-                    defmt::warn!("[stream_loop] Dropped packet - L2CAP queue full");
-                }
+                l2cap.data_tx.push(pkt);
             }
         }
     }
@@ -1110,15 +1043,16 @@ async fn write_usb(
     unsent
 }
 
-/// Streams accel/gyro reports and raises impact reports when acceleration crosses the threshold.
-async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
+/// Streams every IMU sample and raises impact reports when acceleration crosses the threshold.
+async fn imu_loop<I: ImuSensor, II: ImuInterrupt>(
     imu: &mut I,
     imu_int: &mut II,
-    pkt_snd: Sender<'_, UnitMsg, N>,
+    motion_clock: &MotionClock,
+    motion: &RefCell<ImuBatcher>,
+    reports: &Reports,
     stream_infos: &StreamInfos,
 ) {
     let mut last_impact_ts_micros: Option<u32> = None;
-    let mut integrator = odyssey_cv::imu::Integrator::default();
 
     loop {
         if !imu.has_pending_data() {
@@ -1129,7 +1063,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
             Ok(data) => data,
             Err(e) => {
                 defmt::error!("[object_mode] IMU read failed: {:?}", e);
-                integrator = odyssey_cv::imu::Integrator::default();
+                motion.replace(ImuBatcher::default());
                 continue;
             }
         };
@@ -1137,20 +1071,15 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         let accel = Vector3::from(imu_data.accel);
         let gyro = Vector3::from(imu_data.gyro);
         let ts_micros = imu_data.timestamp_micros;
+        // Frames get the timestamp of the samples that show the same moment.
+        let read_at = Instant::now().as_micros() as u32;
+        motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
-        let report_hz = crate::settings::with_settings(|s| s.general.imu_config.report_hz);
-        if let Some(motion) = integrator.push(ts_micros, accel, gyro, report_hz)
+        let batch = motion.borrow_mut().push(ts_micros, accel, gyro);
+        if let Some(batch) = batch
             && stream_infos.imu.enabled()
         {
-            let msg = UnitMsg::ImuReport(odyssey_protocol::ImuReport {
-                timestamp: ts_micros,
-                duration_us: motion.duration_us,
-                accel: motion.accel,
-                gyro: motion.gyro,
-            });
-            if pkt_snd.try_send(msg).is_err() {
-                defmt::warn!("[object_mode] IMU channel full, dropping packet");
-            }
+            reports.push(UnitMsg::ImuBatch(batch));
         }
 
         // The threshold is in m/s². Impacts closer together than suppress_ms are dropped.
@@ -1170,12 +1099,9 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
 
                 if should_send {
                     last_impact_ts_micros = Some(ts_micros);
-                    let msg = UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
+                    reports.push(UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
                         timestamp: ts_micros,
-                    });
-                    if pkt_snd.try_send(msg).is_err() {
-                        defmt::warn!("[object_mode] Impact channel full, dropping packet");
-                    }
+                    }));
                 }
             }
         }
@@ -1187,10 +1113,12 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
 /// Image transitions, capture and cleanup never block USB receive or the IMU loop. No PAG mutex
 /// guard is held across USB delivery. Outside image sessions, marker reports carry every
 /// detected centroid.
-async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
+async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     pag_int: &mut PI,
-    pkt_snd: Sender<'_, UnitMsg, N>,
+    motion_clock: &MotionClock,
+    motion: &RefCell<ImuBatcher>,
+    reports: &Reports,
     stream_infos: &StreamInfos,
     image_requests: Receiver<'_, ImageRequest, 2>,
     usb_replies: Sender<'_, UsbReply, USB_REPLY_QUEUE>,
@@ -1215,10 +1143,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
             restore_pending = restore_image_settings(pag, &saved_image_settings)
                 .await
                 .is_err();
-            image_state.ownership.finish_restore(!restore_pending);
-            if !restore_pending {
-                image_state.restore_complete.signal(());
-            }
+            image_state.restored(!restore_pending);
         }
         let request = match select(image_requests.receive(), async {
             if (stream_infos.marker.enabled() || stream_infos.spots.enabled()) && !restore_pending {
@@ -1232,6 +1157,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
             Either::First(request) => Some(request),
             Either::Second(_) => None,
         };
+        let ready_at = Instant::now().as_micros() as u32;
         if let Some(request) = request {
             if !request.belongs_to(usb_configured.generation()) || !usb_device::is_active() {
                 continue;
@@ -1262,9 +1188,11 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                     image_state.abort.reset();
                     image_data.clear();
                     image_state.restore_complete.reset();
-                    image_state
-                        .ownership
-                        .begin(generation, request.usb_generation);
+                    let session = ImageSession {
+                        generation,
+                        usb_generation: request.usb_generation,
+                    };
+                    image_state.ownership.begin(session);
                     let snapshot = async {
                         let mut sensor = pag.lock().await;
                         for (index, register) in IMAGE_SAVED_REGISTERS.iter().enumerate() {
@@ -1276,8 +1204,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                     .await;
                     if let Err(e) = snapshot {
                         image_state.ownership.finish_capture();
-                        image_state.ownership.finish_restore(true);
-                        image_state.restore_complete.signal(());
+                        image_state.restored(true);
                         defmt::error!("[image] Cannot snapshot live settings: {:?}", e);
                         let _ = usb_replies
                             .try_send(image_status(generation, ImageStatusCode::CaptureError));
@@ -1287,8 +1214,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                         pag,
                         image,
                         &mut frame_id,
-                        generation,
-                        request.usb_generation,
+                        session,
                         config,
                         image_requests,
                         usb_replies,
@@ -1301,15 +1227,12 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                     image_data.clear();
                     let restored = restore_image_settings(pag, &saved_image_settings).await;
                     restore_pending = restored.is_err();
-                    image_state.ownership.finish_restore(!restore_pending);
-                    if !restore_pending {
-                        image_state.restore_complete.signal(());
-                    }
+                    image_state.restored(!restore_pending);
                     if let Err(e) = &restored {
                         defmt::error!("[obj_loop] Failed to restore Object: {:?}", e);
                     }
                     match end {
-                        ImageEnd::Stop { generation } => {
+                        ImageEnd::Stop => {
                             let status = if restored.is_ok() {
                                 ImageStatusCode::Stopped
                             } else {
@@ -1365,7 +1288,10 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                 let mut spots = [NO_SPOT; 16];
                 let count = usize::from(count).min(spots.len());
                 // Entries past `count` still hold objects of earlier frames.
-                send_markers(pkt_snd, stream_infos, &objs[..count]);
+                let exposure_us = u32::from(exposure.setting().exposure) * 100;
+                let taken_at = ready_at.wrapping_sub(OBJECT_READY_DELAY_US + exposure_us / 2);
+                let timestamp = motion_clock.at(taken_at).unwrap_or(taken_at);
+                send_markers(reports, stream_infos, motion, timestamp, &objs[..count]);
                 for (spot, obj) in spots.iter_mut().zip(&objs[..count]) {
                     *spot = Spot {
                         x: obj.x(),
@@ -1392,7 +1318,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                         gain: setting.gain,
                         spots: List(features),
                     };
-                    let _ = pkt_snd.try_send(UnitMsg::SpotsReport(report));
+                    reports.push(UnitMsg::SpotsReport(report));
                 }
                 let hint = MARKER_HINT.try_take();
                 let adaptive = auto_exposure_enabled();
@@ -1437,6 +1363,14 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     }
 }
 
+/// From the end of a frame's exposure to the interrupt that reports its objects, in microseconds.
+///
+/// TODO: Measure this on a Lite1. The datasheets only bound it, and this is the middle. It takes
+/// at least 2.7 ms, because the sensor hands its 320x240 bytes to the PAG7665QN over 4 bits at
+/// 56.5 MHz. It takes at most a frame interval, 5.6 ms at 180 fps, going by the PAG7665QN
+/// firmware datasheet, figure 20.
+const OBJECT_READY_DELAY_US: u32 = 4_100;
+
 /// How often the tracking loop logs its spot summary; every frame would flood RTT at 180 fps.
 const SPOT_SUMMARY_MS: u32 = 500;
 
@@ -1452,41 +1386,86 @@ fn now_ms() -> u32 {
     Instant::now().as_millis() as u32
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The registers that set exposure and gain, and those the adaptive controller has to respect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct UserExposure {
     exposure: u8,
     gain: u8,
+    /// It caps the exposure the controller may climb to.
     frame_rate: u8,
-    detection: [u8; 5],
+    light_threshold: u8,
+    area_min: [u8; 2],
+    area_max: [u8; 2],
 }
 
 impl UserExposure {
+    const ZERO: Self = Self {
+        exposure: 0,
+        gain: 0,
+        frame_rate: 0,
+        light_threshold: 0,
+        area_min: [0; 2],
+        area_max: [0; 2],
+    };
+
+    fn from_settings(pag: &PagSettings) -> Self {
+        Self {
+            exposure: pag.exposure,
+            gain: pag.gain,
+            frame_rate: pag.frame_rate,
+            light_threshold: pag.light_threshold,
+            area_min: pag.area_min.to_le_bytes(),
+            area_max: pag.area_max.to_le_bytes(),
+        }
+    }
+
+    /// Takes over what a host wrote to a register of bank 0. Other registers don't matter here.
+    fn set_register(&mut self, address: u8, data: u8) {
+        match address {
+            EXPOSURE_REGISTER => self.exposure = data,
+            GAIN_REGISTER => self.gain = data,
+            FRAME_RATE_REGISTER => self.frame_rate = data,
+            LIGHT_THRESHOLD_REGISTER => self.light_threshold = data,
+            _ => {
+                let area_min = AREA_MIN_REGISTERS.iter().zip(&mut self.area_min);
+                let area_max = AREA_MAX_REGISTERS.iter().zip(&mut self.area_max);
+                for (register, byte) in area_min.chain(area_max) {
+                    if *register == address {
+                        *byte = data;
+                    }
+                }
+            }
+        }
+    }
+
     fn start(self) -> Setting {
         Setting {
-            exposure: self.exposure & !EXPOSURE_LED_ALWAYS_ON,
+            exposure: Exposure::from_register(self.exposure).steps(),
             gain: self.gain,
         }
     }
 
     fn limits(self) -> Limits {
-        let [threshold, min_lo, min_hi, max_lo, max_hi] = self.detection;
         Limits::new(
             self.start(),
             self.frame_rate,
-            u16::from_le_bytes([min_lo, min_hi]),
-            u16::from_le_bytes([max_lo, max_hi]),
-            threshold,
+            u16::from_le_bytes(self.area_min),
+            u16::from_le_bytes(self.area_max),
+            self.light_threshold,
         )
     }
 }
 
 fn user_setting() -> UserExposure {
-    UserExposure {
-        exposure: USER_EXPOSURE.load(Ordering::Relaxed),
-        gain: USER_GAIN.load(Ordering::Relaxed),
-        frame_rate: USER_FRAME_RATE.load(Ordering::Relaxed),
-        detection: core::array::from_fn(|i| USER_DETECTION[i].load(Ordering::Relaxed)),
-    }
+    USER.lock(Cell::get)
+}
+
+fn update_user_setting(change: impl FnOnce(&mut UserExposure)) {
+    USER.lock(|cell| {
+        let mut user = cell.get();
+        change(&mut user);
+        cell.set(user);
+    });
 }
 
 fn auto_exposure_enabled() -> bool {
@@ -1494,21 +1473,36 @@ fn auto_exposure_enabled() -> bool {
 }
 
 /// Writes an exposure and gain setting to the PAG.
-///
-/// Registers only accept writes in Idle, so this costs the sensor a frame gap. The Object
-/// restore runs even when a write fails.
 async fn write_setting<P: PagSensor>(sensor: &mut P, setting: Setting) -> Result<(), P::Error> {
-    let live = sensor.read_register(0, EXPOSURE_REGISTER).await?;
-    let exposure = (live & EXPOSURE_LED_ALWAYS_ON) | setting.exposure;
-    if live == exposure && sensor.read_register(0, GAIN_REGISTER).await? == setting.gain {
+    let exposure = Exposure::from_steps(setting.exposure).register();
+    let writes = [
+        (0, EXPOSURE_REGISTER, exposure),
+        (0, GAIN_REGISTER, setting.gain),
+    ];
+    write_in_idle(sensor, &writes).await
+}
+
+/// Writes registers, each given as its bank, its address and the value.
+///
+/// The PAG only takes settings in Idle, so this costs the sensor a frame gap, unless the
+/// registers have the values already. The Object restore runs even when a write fails.
+async fn write_in_idle<P: PagSensor>(
+    sensor: &mut P,
+    writes: &[(u8, u8, u8)],
+) -> Result<(), P::Error> {
+    let mut same = true;
+    for &(bank, address, data) in writes {
+        same = same && sensor.read_register(bank, address).await? == data;
+    }
+    if same {
         return Ok(());
     }
     let write = async {
         sensor.switch_to_idle().await?;
-        sensor
-            .write_register(0, EXPOSURE_REGISTER, exposure)
-            .await?;
-        sensor.write_register(0, GAIN_REGISTER, setting.gain).await
+        for &(bank, address, data) in writes {
+            sensor.write_register(bank, address, data).await?;
+        }
+        Ok(())
     }
     .await;
     let object = sensor.restore_object().await;
@@ -1537,18 +1531,27 @@ async fn restore_image_settings<P: PagSensor>(
     object
 }
 
-fn send_markers<const N: usize>(
-    reports: Sender<'_, UnitMsg, N>,
+/// Queues a frame's markers right after the motion up to them. The report writer cannot run in
+/// between, because nothing here awaits, so it finds both and packs them into one transfer.
+fn send_markers(
+    reports: &Reports,
     streams: &StreamInfos,
+    motion: &RefCell<ImuBatcher>,
+    timestamp: u32,
     objs: &[pag7665qn::types::Object],
 ) {
     if streams.marker.enabled() {
+        if streams.imu.enabled()
+            && let Some(batch) = motion.borrow_mut().take()
+        {
+            reports.push(UnitMsg::ImuBatch(batch));
+        }
         let mut points = [nalgebra::Point2::origin(); 16];
         for (point, obj) in points.iter_mut().zip(objs) {
             *point = nalgebra::Point2::new(obj.x(), obj.y());
         }
-        let report = odyssey_protocol::MarkersReport { points };
-        let _ = reports.try_send(report.into());
+        let report = odyssey_protocol::MarkersReport { timestamp, points };
+        reports.push(report.into());
     }
 }
 
@@ -1557,7 +1560,7 @@ fn image_status(generation: u32, status: ImageStatusCode) -> UnitMsg {
 }
 
 enum ImageEnd {
-    Stop { generation: u32 },
+    Stop,
     Disconnected,
     LeaseExpired,
     CaptureError,
@@ -1567,8 +1570,7 @@ enum ImageEnd {
 /// backpressured.
 async fn image_wait<F: Future>(
     future: F,
-    generation: u32,
-    usb_generation: u32,
+    session: ImageSession,
     lease: &mut Instant,
     requests: Receiver<'_, ImageRequest, 2>,
     replies: UsbReplies<'_, USB_REPLY_QUEUE>,
@@ -1577,7 +1579,7 @@ async fn image_wait<F: Future>(
 ) -> Result<F::Output, ImageEnd> {
     let mut future = core::pin::pin!(future);
     loop {
-        if usb.generation() != usb_generation || !usb_device::is_active() {
+        if usb.generation() != session.usb_generation || !usb_device::is_active() {
             return Err(ImageEnd::Disconnected);
         }
         // Check the epoch cancellation first. A brief deconfigure/reconfigure must win over
@@ -1587,7 +1589,7 @@ async fn image_wait<F: Future>(
         match select3(
             select3(
                 state.abort.wait(),
-                usb.wait_until_generation_changes(usb_generation),
+                usb.wait_until_generation_changes(session.usb_generation),
                 Timer::at(*lease),
             ),
             requests.receive(),
@@ -1599,21 +1601,21 @@ async fn image_wait<F: Future>(
             Either3::First(Either3::Second(())) => return Err(ImageEnd::Disconnected),
             Either3::First(Either3::Third(())) => return Err(ImageEnd::LeaseExpired),
             Either3::Second(request) => {
-                if !request.belongs_to(usb_generation) {
+                if !request.belongs_to(session.usb_generation) {
                     continue;
                 }
                 match request.command {
                     ImageCommand::Renew {
                         generation: renewed,
                     } => {
-                        if renewed == generation {
+                        if renewed == session.generation {
                             *lease = Instant::now() + Duration::from_millis(IMAGE_LEASE_TIMEOUT_MS);
                         }
                     }
                     ImageCommand::Stop {
                         generation: stopped,
-                    } if stopped == generation => {
-                        return Err(ImageEnd::Stop { generation });
+                    } if stopped == session.generation => {
+                        return Err(ImageEnd::Stop);
                     }
                     ImageCommand::Stop {
                         generation: stopped,
@@ -1637,8 +1639,7 @@ async fn image_session<P: PagSensor>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     image: &mut [u8; IMAGE_PIXELS],
     frame_id: &mut u32,
-    generation: u32,
-    usb_generation: u32,
+    session: ImageSession,
     config: ImageStreamConfig,
     requests: Receiver<'_, ImageRequest, 2>,
     replies: UsbReplies<'_, USB_REPLY_QUEUE>,
@@ -1646,17 +1647,17 @@ async fn image_session<P: PagSensor>(
     state: &ImageState,
     usb: UsbConfigHandle,
 ) -> ImageEnd {
-    let period = Duration::from_millis(1000 / u64::from(config.fps));
+    let period = Duration::from_millis(config.period_ms());
     let mut lease = Instant::now() + Duration::from_millis(IMAGE_LEASE_TIMEOUT_MS);
     if let Err(e) = pag.lock().await.switch_to_image().await {
         defmt::error!("[image] Image transition failed: {:?}", e);
         return ImageEnd::CaptureError;
     }
-    if usb.generation() != usb_generation || !usb_device::is_active() {
+    if usb.generation() != session.usb_generation || !usb_device::is_active() {
         return ImageEnd::Disconnected;
     }
     if replies
-        .try_send(image_status(generation, ImageStatusCode::Started))
+        .try_send(image_status(session.generation, ImageStatusCode::Started))
         .is_err()
     {
         return ImageEnd::CaptureError;
@@ -1676,8 +1677,7 @@ async fn image_session<P: PagSensor>(
             }
             if let Err(end) = image_wait(
                 Timer::after_millis(5),
-                generation,
-                usb_generation,
+                session,
                 &mut lease,
                 requests,
                 replies,
@@ -1692,7 +1692,7 @@ async fn image_session<P: PagSensor>(
         *frame_id = frame_id.wrapping_add(1);
         for (index, pixels) in image.chunks(IMAGE_CHUNK_CAPACITY).enumerate() {
             let mut chunk = ImageChunk {
-                generation,
+                generation: session.generation,
                 frame_id: *frame_id,
                 timestamp_us,
                 objects_timestamp_us: 0,
@@ -1710,8 +1710,7 @@ async fn image_session<P: PagSensor>(
                     Duration::from_millis(500),
                     data.send(UnitMsg::ImageChunk(chunk)),
                 ),
-                generation,
-                usb_generation,
+                session,
                 &mut lease,
                 requests,
                 replies,
@@ -1727,8 +1726,7 @@ async fn image_session<P: PagSensor>(
         }
         if let Err(end) = image_wait(
             Timer::at(frame_start + period),
-            generation,
-            usb_generation,
+            session,
             &mut lease,
             requests,
             replies,
@@ -1739,5 +1737,38 @@ async fn image_session<P: PagSensor>(
         {
             return end;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_written_register_changes_the_setting_that_is_stored_under_it() {
+        let mut stored = PagSettings::default();
+        let mut user = UserExposure::from_settings(&stored);
+        for (address, data) in [
+            (EXPOSURE_REGISTER, 1),
+            (GAIN_REGISTER, 2),
+            (FRAME_RATE_REGISTER, 3),
+            (LIGHT_THRESHOLD_REGISTER, 4),
+            (AREA_MIN_REGISTERS[0], 5),
+            (AREA_MIN_REGISTERS[1], 6),
+            (AREA_MAX_REGISTERS[0], 7),
+            (AREA_MAX_REGISTERS[1], 8),
+        ] {
+            user.set_register(address, data);
+        }
+        stored.exposure = 1;
+        stored.gain = 2;
+        stored.frame_rate = 3;
+        stored.light_threshold = 4;
+        stored.area_min = 0x0605;
+        stored.area_max = 0x0807;
+        assert_eq!(user, UserExposure::from_settings(&stored));
+
+        user.set_register(0x23, 9);
+        assert_eq!(user, UserExposure::from_settings(&stored));
     }
 }

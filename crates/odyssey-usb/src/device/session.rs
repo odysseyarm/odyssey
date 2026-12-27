@@ -1,5 +1,7 @@
 //! What a connection attempt found out before and while it said hello.
 
+use std::cmp::Ordering;
+
 use odyssey_protocol::v1::Hello;
 use odyssey_protocol::{DATA_SCHEMA_HASH, USB_INTERFACE_PROTOCOL};
 
@@ -53,44 +55,43 @@ impl<D> Session<D> {
     }
 }
 
-/// What a `bInterfaceProtocol` byte says about the device behind it.
-pub(super) enum InterfaceGeneration {
-    /// Speaks this protocol: open it and send `Hello`.
-    Current,
-    /// Fielded firmware: expose it for USB DFU only.
-    BelowFloor,
-    /// A newer generation: tell the user to update Desktop.
-    Newer,
-}
-
-pub(super) fn interface_generation(interface_protocol: u8) -> InterfaceGeneration {
+/// The session for a USB device of another generation, as its `bInterfaceProtocol` byte says.
+/// Such a device must not be sent any message. `None` for a device of this generation.
+pub(super) fn refuse_generation<D>(interface_protocol: u8) -> Option<Session<D>> {
     match interface_protocol.cmp(&USB_INTERFACE_PROTOCOL) {
-        std::cmp::Ordering::Equal => InterfaceGeneration::Current,
-        std::cmp::Ordering::Less => InterfaceGeneration::BelowFloor,
-        std::cmp::Ordering::Greater => InterfaceGeneration::Newer,
+        Ordering::Equal => None,
+        Ordering::Less => Some(Session::UpdateRequired),
+        Ordering::Greater => Some(Session::DesktopUpdateRequired),
     }
 }
 
+/// How a peer gets new firmware, which decides what is left of the link to an older one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Updates {
+    /// Through USB DFU, without this link.
+    Dfu,
+    /// Over this link, if the peer has the updater.
+    OverLink,
+    /// The same, and the link carries nothing else, also for a peer of this protocol version.
+    OverLinkOnly,
+}
+
 /// The session for a peer that answered `Hello`.
-pub(super) fn judge<D>(device: D, hello: Hello, allow_ota: bool) -> Session<D> {
-    match hello.protocol_compatibility() {
-        std::cmp::Ordering::Equal => Session::Ready {
-            device,
-            hello: Box::new(hello),
-        },
-        std::cmp::Ordering::Greater => Session::DesktopUpdateRequired,
-        std::cmp::Ordering::Less
-            if allow_ota && hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION =>
-        {
-            Session::UpdateOnly {
-                device,
-                hello: Box::new(hello),
+pub(super) fn judge<D>(device: D, hello: Hello, updates: Updates) -> Session<D> {
+    let has_updater = hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION;
+    let hello = Box::new(hello);
+    match (hello.protocol_compatibility(), updates) {
+        (Ordering::Greater, _) => Session::DesktopUpdateRequired,
+        (Ordering::Equal, Updates::Dfu | Updates::OverLink) => Session::Ready { device, hello },
+        (Ordering::Less, Updates::Dfu) => Session::DfuOnly { hello },
+        (Ordering::Equal, Updates::OverLinkOnly)
+        | (Ordering::Less, Updates::OverLink | Updates::OverLinkOnly) => {
+            if has_updater {
+                Session::UpdateOnly { device, hello }
+            } else {
+                Session::UpdateRequired
             }
         }
-        std::cmp::Ordering::Less if !allow_ota => Session::DfuOnly {
-            hello: Box::new(hello),
-        },
-        std::cmp::Ordering::Less => Session::UpdateRequired,
     }
 }
 
@@ -108,7 +109,7 @@ pub struct SchemaMismatch {
 /// Only a peer in this build's protocol family is compared.
 #[must_use]
 pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
-    (hello.protocol_compatibility() == std::cmp::Ordering::Equal
+    (hello.protocol_compatibility() == Ordering::Equal
         && hello.data_schema_hash != DATA_SCHEMA_HASH)
         .then_some(SchemaMismatch {
             unit: hello.data_schema_hash,
@@ -143,55 +144,53 @@ mod tests {
     #[test]
     fn interface_protocol_selects_the_generation() {
         assert!(matches!(
-            interface_generation(0),
-            InterfaceGeneration::BelowFloor
+            refuse_generation::<()>(0),
+            Some(Session::UpdateRequired)
         ));
+        assert!(refuse_generation::<()>(USB_INTERFACE_PROTOCOL).is_none());
         assert!(matches!(
-            interface_generation(USB_INTERFACE_PROTOCOL),
-            InterfaceGeneration::Current
-        ));
-        assert!(matches!(
-            interface_generation(USB_INTERFACE_PROTOCOL + 1),
-            InterfaceGeneration::Newer
+            refuse_generation::<()>(USB_INTERFACE_PROTOCOL + 1),
+            Some(Session::DesktopUpdateRequired)
         ));
     }
 
     #[test]
-    fn newer_patch_enters_ready_in_the_same_family() {
-        let mut patch = DEVICE_PROTOCOL;
-        patch[2] += 1;
-        assert!(matches!(
-            judge((), hello(patch, DATA_SCHEMA_HASH), true),
-            Session::Ready { .. }
-        ));
-    }
-
-    #[test]
-    fn disjoint_families_keep_update_diagnosis() {
-        assert!(matches!(
-            judge((), hello([1, 0, 0], DATA_SCHEMA_HASH), true),
-            Session::DesktopUpdateRequired
-        ));
-        assert!(matches!(
-            judge((), hello([0, 5, 9], DATA_SCHEMA_HASH), true),
-            Session::UpdateRequired
-        ));
-    }
-
-    #[test]
-    fn older_radio_peer_keeps_only_its_supported_updater() {
-        let mut peer = hello([0, 5, 9], DATA_SCHEMA_HASH);
-        peer.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
-        assert!(matches!(
-            judge((), peer.clone(), true),
-            Session::UpdateOnly { .. }
-        ));
-        assert!(matches!(
-            judge((), peer.clone(), false),
-            Session::DfuOnly { hello } if hello.protocol == peer.protocol
-        ));
-        peer.ota_revision += 1;
-        assert!(matches!(judge((), peer, true), Session::UpdateRequired));
+    fn protocol_updater_and_link_decide_the_session() {
+        const UPDATER: u8 = odyssey_protocol::OTA_PROTOCOL_REVISION;
+        let current = DEVICE_PROTOCOL;
+        let newer_patch = [current[0], current[1], current[2] + 1];
+        let older = [0, 5, 9];
+        let newer = [1, 0, 0];
+        for (updates, protocol, ota_revision, expected) in [
+            (Updates::Dfu, current, 0, "ready"),
+            (Updates::Dfu, newer_patch, UPDATER, "ready"),
+            (Updates::Dfu, older, 0, "DFU only"),
+            (Updates::Dfu, older, UPDATER, "DFU only"),
+            (Updates::Dfu, newer, UPDATER, "Desktop update"),
+            (Updates::OverLink, current, 0, "ready"),
+            (Updates::OverLink, newer_patch, UPDATER, "ready"),
+            (Updates::OverLink, older, 0, "update required"),
+            (Updates::OverLink, older, UPDATER, "update only"),
+            (Updates::OverLink, older, UPDATER + 1, "update required"),
+            (Updates::OverLink, newer, UPDATER, "Desktop update"),
+            (Updates::OverLinkOnly, current, 0, "update required"),
+            (Updates::OverLinkOnly, current, UPDATER, "update only"),
+            (Updates::OverLinkOnly, older, 0, "update required"),
+            (Updates::OverLinkOnly, older, UPDATER, "update only"),
+            (Updates::OverLinkOnly, newer, UPDATER, "Desktop update"),
+        ] {
+            let mut peer = hello(protocol, DATA_SCHEMA_HASH);
+            peer.ota_revision = ota_revision;
+            let (session, found) = match judge((), peer.clone(), updates) {
+                Session::Ready { hello, .. } => ("ready", Some(hello)),
+                Session::UpdateOnly { hello, .. } => ("update only", Some(hello)),
+                Session::DfuOnly { hello } => ("DFU only", Some(hello)),
+                Session::UpdateRequired => ("update required", None),
+                Session::DesktopUpdateRequired => ("Desktop update", None),
+            };
+            assert_eq!(session, expected, "{updates:?} {protocol:?} {ota_revision}");
+            assert!(found.is_none_or(|hello| *hello == peer));
+        }
     }
 
     #[test]

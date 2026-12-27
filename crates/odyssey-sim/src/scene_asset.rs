@@ -36,9 +36,29 @@ pub enum AssetError {
     Identity(&'static str),
 }
 
+/// What a node stands for, from its `odyssey_kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeKind {
+    Screen,
+    Marker,
+    Camera,
+}
+
+impl NodeKind {
+    /// `None` for a node that is part of the environment.
+    fn of(extras: &Value) -> Option<Self> {
+        match extras.get("odyssey_kind")?.as_str()? {
+            "screen" => Some(Self::Screen),
+            "marker" => Some(Self::Marker),
+            "camera" => Some(Self::Camera),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct TaggedNode {
-    kind: String,
+    kind: NodeKind,
     extras: Value,
     origin_world_m: [f64; 3],
     screen_vertices: Vec<([f64; 3], [f64; 2])>,
@@ -243,20 +263,17 @@ impl SceneAsset {
                 }
                 asset.embedded_scene = Some(scene);
             }
-            let kind = extras.get("odyssey_kind").and_then(Value::as_str);
-            let tagged = kind.is_some_and(|kind| matches!(kind, "screen" | "marker" | "camera"));
-            let excluded = inherited_tag || tagged;
-            let screen_owner = if let Some(kind) =
-                kind.filter(|kind| matches!(*kind, "screen" | "marker" | "camera"))
-            {
+            let kind = NodeKind::of(&extras);
+            let excluded = inherited_tag || kind.is_some();
+            let screen_owner = if let Some(kind) = kind {
                 let index = asset.tagged.len();
                 asset.tagged.push(TaggedNode {
-                    kind: kind.into(),
+                    kind,
                     extras: extras.clone(),
                     origin_world_m: transform_point(&transform, [0.0; 3])?,
                     screen_vertices: Vec::new(),
                 });
-                (kind == "screen").then_some(index)
+                (kind == NodeKind::Screen).then_some(index)
             } else {
                 inherited_screen
             };
@@ -370,12 +387,7 @@ impl SceneAsset {
             && (embedded.cameras != scene.cameras
                 || embedded.screens.len() != scene.screens.len()
                 || !embedded.screens.iter().zip(&scene.screens).all(|(a, b)| {
-                    a.id == b.id
-                        && a.marker_ids == b.marker_ids
-                        && a.calibration.surface == b.calibration.surface
-                        && a.calibration.rotation == b.calibration.rotation
-                        && a.calibration.homography == b.calibration.homography
-                        && a.calibration.object_points == b.calibration.object_points
+                    a.id == b.id && a.marker_ids == b.marker_ids && a.calibration == b.calibration
                 }))
         {
             return Err(AssetError::Identity(
@@ -384,8 +396,8 @@ impl SceneAsset {
         }
         let mut identities = std::collections::HashSet::new();
         for tagged in &self.tagged {
-            match tagged.kind.as_str() {
-                "screen" => {
+            match tagged.kind {
+                NodeKind::Screen => {
                     let id = tagged
                         .extras
                         .get("screen_id")
@@ -427,7 +439,7 @@ impl SceneAsset {
                         ));
                     }
                 }
-                "marker" => {
+                NodeKind::Marker => {
                     let id = tagged
                         .extras
                         .get("marker_id")
@@ -463,7 +475,7 @@ impl SceneAsset {
                         ));
                     }
                 }
-                "camera" => {
+                NodeKind::Camera => {
                     let id = tagged
                         .extras
                         .get("camera_id")
@@ -475,7 +487,6 @@ impl SceneAsset {
                         return Err(AssetError::Identity("unknown or duplicate camera_id"));
                     }
                 }
-                _ => unreachable!(),
             }
         }
         Ok(())

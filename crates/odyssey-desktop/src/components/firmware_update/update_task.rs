@@ -40,7 +40,7 @@ use odyssey_hub_common::device::{
 };
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::ota::{
-    self as host_ota, Expected, Images, LinkMtu, OtaError, OtaTransport, VerifiedImage,
+    self as host_ota, Expected, Images, OtaError, OtaTransport, VerifiedImage,
 };
 use odyssey_hub_server::firmware::{self, FirmwareManifest};
 use odyssey_protocol::ota::Image;
@@ -268,9 +268,14 @@ async fn run_firmware_update(
             "Couldn't read the installed firmware version. Make sure the USB cable is pushed in firmly, then try again."
         );
     }
+    let unit = firmware::UsbUnit {
+        uuid: device.uuid,
+        vid,
+        app_pid: pid,
+    };
     let dfu_report = if in_bootloader {
         Some(
-            firmware::read_dfu_report_for_device(&device.uuid, vid, pid)
+            unit.dfu_report()
                 .await
                 .map_err(|error| eros::error!("Couldn't read the version of update mode. Make sure the USB cable is pushed in firmly, then try again. ({error})"))?,
         )
@@ -399,15 +404,7 @@ async fn run_firmware_update(
     if over_ota {
         let client = client
             .ok_or_else(|| eros::error!("Odyssey isn't ready yet. Wait a moment and try again."))?;
-        return run_ota(
-            manager,
-            client,
-            device,
-            &device_type,
-            firmware_entry,
-            &downloads,
-        )
-        .await;
+        return run_ota(manager, client, device, firmware_entry, &downloads).await;
     }
 
     // Stage2 refuses the net core and the bootloader while stage1 has not confirmed the
@@ -436,11 +433,11 @@ async fn run_firmware_update(
             }
             firmware::UpdateStep::VerifyNetCore if netcore_deferred => {}
             firmware::UpdateStep::VerifyNetCore => {
-                let image = downloads.netcore.as_ref().ok_or_else(|| {
-                    eros::error!("The Bluetooth firmware wasn't installed. Leave it plugged in and try again.")
-                })?;
+                // A resumed update that wrote the net core before has no image of it here.
+                let version =
+                    published_version.context("The update names no Bluetooth firmware version")?;
                 session.set_state(FirmwareUpdateState::VerifyingNetCore);
-                wait_for_netcore_version(manager, session.uuid, &image.version).await?;
+                wait_for_netcore_version(manager, session.uuid, version).await?;
             }
             firmware::UpdateStep::WriteApplication => {
                 session
@@ -468,15 +465,7 @@ async fn run_firmware_update(
             .context("The tracker disconnected before confirming the update.")?;
         if netcore_deferred {
             session.set_state(FirmwareUpdateState::FinishingNetCore);
-            return run_ota(
-                manager,
-                client,
-                app,
-                &device_type,
-                firmware_entry,
-                &downloads,
-            )
-            .await;
+            return run_ota(manager, client, app, firmware_entry, &downloads).await;
         }
         session.set_state(FirmwareUpdateState::Verifying);
         let mut transport = HubOtaTransport {
@@ -522,7 +511,6 @@ async fn run_ota(
     manager: &FirmwareUpdateManager,
     client: Client,
     device: Device,
-    device_type: &str,
     entry: &firmware::FirmwareEntry,
     downloads: &Downloads,
 ) -> eros::Result<()> {
@@ -568,10 +556,8 @@ async fn run_ota(
     };
     let sent = host_ota::send(
         &mut transport,
-        LinkMtu::Packet,
         entry,
         Images {
-            device_type,
             application: application("app"),
             app_a: application("app-a"),
             app_b: application("app-b"),
@@ -744,9 +730,10 @@ impl DfuSession<'_> {
         )
         .await?;
 
-        let (slot_name, slot_file, alt) =
-            firmware::determine_target_slot_for_device(&self.uuid, self.vid, self.pid)
-                .context("Failed to determine target slot")?;
+        let (slot_name, slot_file, alt) = self
+            .unit()
+            .target_slot()
+            .context("Failed to determine target slot")?;
 
         tracing::info!(
             "Target slot: {} (alt {}), firmware file: {}",

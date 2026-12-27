@@ -1,6 +1,6 @@
 //! Synthetic engineering regressions, not physical captures or hardware accuracy specifications.
 
-use nalgebra::{Quaternion, UnitQuaternion, Vector3};
+use nalgebra::{UnitQuaternion, Vector3};
 use odyssey_sim::dataset::{
     SCENE_SCHEMA_VERSION, SceneCamera, SceneCoordinateBasis, SceneDescription, SceneFrame,
     ScenePose, SceneScreen,
@@ -148,16 +148,37 @@ pub fn builtin_scenarios() -> Vec<Trace> {
         ),
     ]
     .into_iter()
-    .map(|(name, trajectory)| generate(name, trajectory))
+    .map(|(name, trajectory)| generate(name, trajectory, Display::CalibrationPlane))
     .collect()
 }
 
-const SURFACE_CASES: [&str; 4] = [
-    "calibration-plane",
-    "projective-plane",
-    "wavy-grid",
-    "nonlinear-projector-grid",
-];
+/// What shape the display has that the tracker looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Display {
+    /// As the calibration has it.
+    CalibrationPlane,
+    ProjectivePlane,
+    WavyGrid,
+    NonlinearProjectorGrid,
+}
+
+impl Display {
+    const ALL: [Self; 4] = [
+        Self::CalibrationPlane,
+        Self::ProjectivePlane,
+        Self::WavyGrid,
+        Self::NonlinearProjectorGrid,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::CalibrationPlane => "calibration-plane",
+            Self::ProjectivePlane => "projective-plane",
+            Self::WavyGrid => "wavy-grid",
+            Self::NonlinearProjectorGrid => "nonlinear-projector-grid",
+        }
+    }
+}
 
 /// Authored display-mapping cases.
 ///
@@ -167,15 +188,16 @@ const SURFACE_CASES: [&str; 4] = [
 /// # Panics
 /// Panics if authored synthetic geometry cannot be constructed or projected.
 pub fn surface_cases() -> Vec<Trace> {
-    SURFACE_CASES
+    Display::ALL
         .into_iter()
-        .map(|name| {
-            let trajectory = if name == "wavy-grid" {
+        .map(|display| {
+            let name = display.name();
+            let trajectory = if display == Display::WavyGrid {
                 Trajectory::OffAxis
             } else {
                 Trajectory::Stationary([0.32, 0.37])
             };
-            let mut trace = generate(name, trajectory);
+            let mut trace = generate(name, trajectory, display);
             trace.provenance.description = format!(
                 "Deterministic {name} display case; mesh-derived truth, markers on the surface, measured surface in the tracker calibration, no physical capture."
             );
@@ -203,76 +225,79 @@ pub fn scene_cases() -> Vec<(String, SceneDescription)> {
         .collect()
 }
 
-/// Shapes the display for the named surface case. Any other name keeps the plane.
-fn apply_display(name: &str, screen: &mut SceneScreen) {
-    if name == "projective-plane" {
-        let unit_to_screen = nalgebra::Matrix3::new(
-            WIDTH_M, 0.08, -0.04, 0.03, HEIGHT_M, -0.02, 0.22, -0.08, 1.0,
-        );
-        screen.calibration.homography =
-            unit_to_screen.try_inverse().expect("projective fit").cast();
-    } else if name.ends_with("grid") {
-        let columns = 9;
-        let rows = 7;
-        let nonlinear = name == "nonlinear-projector-grid";
-        let mut positions_m = Vec::with_capacity((columns * rows) as usize);
-        for row in 0..rows {
-            for column in 0..columns {
-                let u = f64::from(column) / f64::from(columns - 1);
-                let v = f64::from(row) / f64::from(rows - 1);
-                let tau = std::f64::consts::TAU;
-                let pi = std::f64::consts::PI;
-                positions_m.push([
-                    WIDTH_M
-                        * (u + if nonlinear {
-                            0.12 * (tau * u).sin()
-                        } else {
-                            0.0
-                        }),
-                    HEIGHT_M
-                        * (v + if nonlinear {
-                            0.08 * (tau * v).sin()
-                        } else {
-                            0.0
-                        }),
-                    if nonlinear {
-                        0.0
+fn apply_display(display: Display, screen: &mut SceneScreen) {
+    let nonlinear = match display {
+        Display::CalibrationPlane => return,
+        Display::ProjectivePlane => {
+            let unit_to_screen = nalgebra::Matrix3::new(
+                WIDTH_M, 0.08, -0.04, 0.03, HEIGHT_M, -0.02, 0.22, -0.08, 1.0,
+            );
+            screen.calibration.homography =
+                unit_to_screen.try_inverse().expect("projective fit").cast();
+            return;
+        }
+        Display::WavyGrid => false,
+        Display::NonlinearProjectorGrid => true,
+    };
+    let columns = 9;
+    let rows = 7;
+    let mut positions_m = Vec::with_capacity((columns * rows) as usize);
+    for row in 0..rows {
+        for column in 0..columns {
+            let u = f64::from(column) / f64::from(columns - 1);
+            let v = f64::from(row) / f64::from(rows - 1);
+            let tau = std::f64::consts::TAU;
+            let pi = std::f64::consts::PI;
+            positions_m.push([
+                WIDTH_M
+                    * (u + if nonlinear {
+                        0.12 * (tau * u).sin()
                     } else {
-                        0.12 * (pi * u).sin() * (pi * v).sin()
-                    },
-                ]);
-            }
+                        0.0
+                    }),
+                HEIGHT_M
+                    * (v + if nonlinear {
+                        0.08 * (tau * v).sin()
+                    } else {
+                        0.0
+                    }),
+                if nonlinear {
+                    0.0
+                } else {
+                    0.12 * (pi * u).sin() * (pi * v).sin()
+                },
+            ]);
         }
-        // Markers are drawn at their planar-fit UVs, so they land where the surface puts them.
-        let homography = screen.calibration.homography.cast::<f64>();
-        screen.calibration.surface = Some(odyssey_common::ScreenSurface {
-            columns,
-            rows,
-            positions_m,
-        });
-        let on_surface = {
-            let geometry = screen.geometry().expect("authored grid");
-            screen.calibration.object_points.map(|p| {
-                let uv = homography * Vector3::new(f64::from(p.x), f64::from(p.y), 1.0);
-                let world = geometry
-                    .point_at_uv([uv.x / uv.z, uv.y / uv.z])
-                    .expect("marker UV inside display");
-                geometry.world_to_screen(world).map(|v| v as f32)
-            })
-        };
-        for (point, measured) in screen.calibration.object_points.iter_mut().zip(on_surface) {
-            *point = measured.into();
-        }
+    }
+    // Markers are drawn at their planar-fit UVs, so they land where the surface puts them.
+    let homography = screen.calibration.homography.cast::<f64>();
+    screen.calibration.surface = Some(odyssey_common::ScreenSurface {
+        columns,
+        rows,
+        positions_m,
+    });
+    let on_surface = {
+        let geometry = screen.geometry().expect("authored grid");
+        screen.calibration.object_points.map(|p| {
+            let uv = homography * Vector3::new(f64::from(p.x), f64::from(p.y), 1.0);
+            let world = geometry
+                .point_at_uv([uv.x / uv.z, uv.y / uv.z])
+                .expect("marker UV inside display");
+            geometry.world_to_screen(world).map(|v| v as f32)
+        })
+    };
+    for (point, measured) in screen.calibration.object_points.iter_mut().zip(on_surface) {
+        *point = measured.into();
     }
 }
 
-fn generate(name: &str, trajectory: Trajectory) -> Trace {
+fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
     let mut screen = SceneScreen {
         id: 0,
         calibration: odyssey_sim::synthetic_screen_calibration(),
         marker_ids: std::array::from_fn(|index| format!("screen-0-marker-{index}")),
     };
-    apply_display(name, &mut screen);
+    apply_display(display, &mut screen);
     let calibration = screen.calibration.clone();
     let gravity_event = match trajectory {
         Trajectory::GravityMismatch(event) => Some(event),
@@ -351,7 +376,9 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
             .collect();
         // Wire axes become negated xzy. Rotate proper acceleration into camera coordinates first.
         let proper_acceleration = camera_from_imu.inverse_transform_vector(
-            &orientation(&pose).inverse_transform_vector(&(Vector3::from(acceleration) - gravity)),
+            &pose
+                .rotation()
+                .inverse_transform_vector(&(Vector3::from(acceleration) - gravity)),
         );
         let mut accel = [
             -proper_acceleration.x as f32,
@@ -364,7 +391,7 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         ) && elapsed_us > previous_elapsed_us
         {
             let (previous_pose, _) = camera_pose(trajectory, previous_elapsed_us);
-            let rotation = orientation(&previous_pose).inverse() * orientation(&pose);
+            let rotation = previous_pose.rotation().inverse() * pose.rotation();
             let rate = camera_from_imu.inverse_transform_vector(
                 &(rotation.scaled_axis() / ((elapsed_us - previous_elapsed_us) as f64 * 1e-6)),
             );
@@ -433,8 +460,9 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
                 *value += bias;
             }
         }
-        // The 100 ms fixture exceeds the tracker's 10-degree attitude uncertainty gate.
-        let confidence_restart = missing_frames == 10 && index == 70;
+        // The 100 ms fixture exceeds the tracker's 10-degree attitude uncertainty gate, unless
+        // frames keep correcting it.
+        let confidence_restart = missing_frames == 10 && index == 70 && !live_optics;
         let imu_valid = !(unavailable
             || (is_loss && index == 20)
             || (reset_recovery && index == 50)
@@ -475,7 +503,10 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         samples.push(Sample {
             elapsed_us,
             source_id: SOURCE_ID.into(),
-            input: Input::Markers { points },
+            input: Input::Markers {
+                timestamp: Some(timestamp_origin.wrapping_add(elapsed_us as u32)),
+                points,
+            },
             truth: (!unavailable && !unjudged).then_some(truth),
             expectation: (!unjudged).then_some(!unavailable),
             score,
@@ -500,7 +531,7 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         sources: vec![Source {
             id: SOURCE_ID.into(),
             device_uuid: [0x53, 0x59, 0x4e, 0, 0, 1],
-            clock_basis: "Synthetic arrival microseconds from trace start; sensor IMU microseconds use separate stated offset (1000, or 4294901760 in wrap scenario), modulo 2^32; equal-time array order is IMU then optics. Optical reports have no sensor timestamp.".into(),
+            clock_basis: "Synthetic arrival microseconds from trace start; sensor IMU microseconds use separate stated offset (1000, or 4294901760 in wrap scenario), modulo 2^32; equal-time array order is IMU then optics. Optical reports use the IMU's clock.".into(),
             settings,
         }],
         screens: vec![Screen { id: 0, calibration }],
@@ -597,14 +628,9 @@ fn camera_pose(trajectory: Trajectory, elapsed_us: u64) -> (ScenePose, [f64; 3])
     (pose, acceleration)
 }
 
-fn orientation(pose: &ScenePose) -> UnitQuaternion<f64> {
-    let [x, y, z, w] = pose.orientation_xyzw;
-    UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z))
-}
-
 fn truth_from_pose(screen: &SceneScreen, pose: &ScenePose) -> Truth {
     let [x, y, z] = pose.position_m;
-    let forward: [f64; 3] = orientation(pose).transform_vector(&Vector3::z()).into();
+    let forward: [f64; 3] = pose.rotation().transform_vector(&Vector3::z()).into();
     let hit = screen
         .geometry()
         .expect("authored screen")
@@ -646,6 +672,8 @@ impl Perturbation {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_common::{MarkerPower, ScreenCalibration};
+
     use super::*;
     use crate::tracking_regression::{AccuracyStatus, evaluate, replay};
 
@@ -719,7 +747,7 @@ mod tests {
             assert!(report.passed, "{}: {:?}", trace.name, report.violations);
             assert_eq!(
                 report.capture.outputs[recovered].tracking.is_some(),
-                !trace.name.starts_with("imu-gap-100ms"),
+                trace.name != "imu-gap-100ms-confidence-recovery",
                 "{}",
                 trace.name,
             );
@@ -785,10 +813,10 @@ mod tests {
         let scene = loss.scene.as_ref().expect("renderer labels");
         assert_eq!(scene.frames[60].visible_marker_ids.len(), 6);
         assert!(
-            matches!(loss.samples[121].input, Input::Markers { points } if points == [[0; 2]; 16])
+            matches!(loss.samples[121].input, Input::Markers { points, .. } if points == [[0; 2]; 16])
         );
         assert!(
-            matches!(loss.samples[161].input, Input::Markers { points } if points != [[0; 2]; 16])
+            matches!(loss.samples[161].input, Input::Markers { points, .. } if points != [[0; 2]; 16])
         );
         let noisy = traces
             .iter()
@@ -881,14 +909,19 @@ mod tests {
         assert_eq!(invalid.validate(), Err(DatasetError::Camera));
     }
 
+    fn is_grid(display: Display) -> bool {
+        matches!(display, Display::WavyGrid | Display::NonlinearProjectorGrid)
+    }
+
     #[test]
     fn authored_grid_cases_expose_planar_fit_error_without_relaxing_production_limits() {
-        let cases = scene_cases();
-        for (name, scene) in cases {
+        for (display, (name, scene)) in Display::ALL.into_iter().zip(scene_cases()) {
             scene.validate().expect("valid authored scene");
             let screen = &scene.screens[0];
             let frame = &scene.frames[0];
-            let direction = orientation(&frame.camera_to_world)
+            let direction = frame
+                .camera_to_world
+                .rotation()
                 .transform_vector(&Vector3::z())
                 .into();
             let hit = screen
@@ -898,7 +931,12 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(frame.truth.aimpoint, hit.uv);
-            if name.ends_with("grid") {
+            assert_eq!(
+                screen.calibration.surface.is_some(),
+                is_grid(display),
+                "{name}"
+            );
+            if is_grid(display) {
                 let mut planar = screen.clone();
                 planar.calibration.surface = None;
                 let fit = planar
@@ -919,10 +957,10 @@ mod tests {
 
     #[tokio::test]
     async fn tracker_maps_aim_through_measured_display_surface() {
-        for trace in surface_cases() {
+        for (display, trace) in Display::ALL.into_iter().zip(surface_cases()) {
             let report = replay(&trace).await.expect("valid surface trace");
             assert!(report.passed, "{}: {:?}", trace.name, report.violations);
-            if !trace.name.ends_with("grid") {
+            if !is_grid(display) {
                 continue;
             }
             // Same observations and truth, but the tracker only knows the planar fit.
@@ -939,7 +977,7 @@ mod tests {
                 "{}: surface {measured}, planar {fitted}",
                 trace.name
             );
-            if trace.name == "nonlinear-projector-grid" {
+            if display == Display::NonlinearProjectorGrid {
                 assert!(!planar.passed, "planar fit must miss the default aim limit");
             }
         }
@@ -947,30 +985,31 @@ mod tests {
 
     #[test]
     fn scene_and_tracker_calibration_disagreement_is_rejected() {
-        let mut trace = builtin_scenarios().remove(0);
-        trace.validate().expect("canonical calibration shared");
-        trace.scene.as_mut().unwrap().screens[0]
-            .calibration
-            .homography[(0, 0)] *= 1.1;
-        assert!(
-            trace
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("calibrations must match")
-        );
-        let mut trace = builtin_scenarios().remove(0);
-        trace.scene.as_mut().unwrap().screens[0]
-            .calibration
-            .object_points[0]
-            .x += 0.001;
-        assert!(
-            trace
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("calibrations must match")
-        );
+        let changes: [fn(&mut ScreenCalibration<f32>); 3] = [
+            |screen| screen.homography[(0, 0)] *= 1.1,
+            |screen| screen.object_points[0].x += 0.001,
+            |screen| screen.marker_power = MarkerPower::High,
+        ];
+        let mut trace = surface_cases()
+            .into_iter()
+            .find(|trace| trace.screens[0].calibration.surface.is_some())
+            .expect("a display with a measured surface");
+        trace
+            .validate()
+            .expect("the scene and the tracker share one calibration");
+        trace.screens[0].calibration.surface = None;
+        trace
+            .validate()
+            .expect("the tracker may not know the surface");
+        for (index, change) in changes.into_iter().enumerate() {
+            let mut trace = trace.clone();
+            change(&mut trace.scene.as_mut().unwrap().screens[0].calibration);
+            let refused = trace.validate().unwrap_err().to_string();
+            assert!(
+                refused.contains("calibrations must match"),
+                "change {index}: {refused}"
+            );
+        }
     }
 
     #[test]
@@ -1025,9 +1064,13 @@ mod tests {
         reason = "Keep synthetic occlusion geometry at its existing coordinates"
     )]
     fn relabel_hides_marker_behind_another_display_not_coplanar_endpoints() {
-        let mut scene = generate("occlusion-label-test", Trajectory::Stationary([0.32, 0.37]))
-            .scene
-            .unwrap();
+        let mut scene = generate(
+            "occlusion-label-test",
+            Trajectory::Stationary([0.32, 0.37]),
+            Display::CalibrationPlane,
+        )
+        .scene
+        .unwrap();
         scene.relabel().unwrap();
         let marker_id = scene.screens[0].marker_ids[0].clone();
         assert!(scene.frames[0].visible_marker_ids.contains(&marker_id));

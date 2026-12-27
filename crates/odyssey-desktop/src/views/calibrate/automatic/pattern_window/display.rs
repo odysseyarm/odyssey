@@ -1,6 +1,6 @@
 //! Opening the pattern window and keeping it tied to the wizard.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,51 +20,48 @@ const PLACEMENT_CHECK_DELAY: Duration = Duration::from_millis(800);
 /// An open pattern window. [`PatternDisplay::close`] closes it; a window the
 /// wizard did not close reports itself lost through the wizard's event channel.
 pub(crate) struct PatternDisplay {
-    window: Rc<Cell<Option<WindowHandle<PatternView>>>>,
-    pending: Rc<Cell<Option<PatternMode>>>,
+    window: Rc<RefCell<PatternWindow>>,
     wizard_closed: Rc<Cell<bool>>,
 }
 
+/// The window, which opens a moment after it was asked for.
+enum PatternWindow {
+    /// What to show once it is open, if that changed meanwhile.
+    Opening(Option<PatternMode>),
+    Open(WindowHandle<PatternView>),
+}
+
 impl PatternDisplay {
-    pub(crate) fn marker_positions(
-        &self,
-        gap_m: f64,
-        cx: &mut App,
-    ) -> Option<super::guide::Placement> {
-        self.window
-            .get()?
-            .update(cx, |view, window, _| {
-                view.guide.as_ref()?.positions(window, gap_m)
-            })
-            .ok()
-            .flatten()
+    fn open_window(&self) -> Option<WindowHandle<PatternView>> {
+        match *self.window.borrow() {
+            PatternWindow::Opening(_) => None,
+            PatternWindow::Open(window) => Some(window),
+        }
     }
 
-    /// Puts the markers at `ticks`, such as where a saved calibration has them.
-    pub(crate) fn place_markers(&self, ticks: [[f64; 2]; 6], size_m: [f64; 2], cx: &mut App) {
-        if let Some(window) = self.window.get() {
-            let _ = window.update(cx, |view, window, cx| {
-                view.guide = Some(Box::new(super::guide::Guide::placed(ticks, size_m, window)));
+    /// Changes the picture now, or as soon as the window is open.
+    pub(crate) fn show(&self, mode: PatternMode, cx: &mut App) {
+        if let PatternWindow::Opening(next) = &mut *self.window.borrow_mut() {
+            *next = Some(mode);
+            return;
+        }
+        if let Some(window) = self.open_window() {
+            let _ = window.update(cx, |view, _, cx| {
+                view.set_mode(mode);
                 cx.notify();
             });
         }
     }
 
-    pub(crate) fn show(&self, mode: PatternMode, cx: &mut App) {
-        let Some(window) = self.window.get() else {
-            self.pending.set(Some(mode));
-            return;
-        };
-        let _ = window.update(cx, |view, _, cx| {
-            view.set_mode(mode);
-            cx.notify();
-        });
+    /// Becomes true when the wizard closes the window.
+    pub(super) fn closed(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.wizard_closed)
     }
 
     /// Closes the window without reporting it lost.
     pub(crate) fn close(self, cx: &mut App) {
         self.wizard_closed.set(true);
-        if let Some(window) = self.window.get() {
+        if let Some(window) = self.open_window() {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -102,10 +99,8 @@ pub(crate) fn open(
             })
         }
     });
-    let window = Rc::new(Cell::new(None));
-    let pending = Rc::new(Cell::new(None));
-    let handle = Rc::clone(&window);
-    let mode = Rc::clone(&pending);
+    let window = Rc::new(RefCell::new(PatternWindow::Opening(None)));
+    let opened = Rc::clone(&window);
 
     // Fullscreen is a request. If the window manager put the window on
     // another display anyway, the wizard must not go on with the camera
@@ -126,8 +121,7 @@ pub(crate) fn open(
             let _ = window.update(cx, |_, window, _| window.remove_window());
             return;
         }
-        handle.set(Some(window));
-        if let Some(mode) = mode.take() {
+        if let PatternWindow::Opening(Some(mode)) = opened.replace(PatternWindow::Open(window)) {
             let _ = window.update(cx, |view, _, cx| {
                 view.set_mode(mode);
                 cx.notify();
@@ -157,7 +151,38 @@ pub(crate) fn open(
 
     Some(PatternDisplay {
         window,
-        pending,
         wizard_closed,
     })
+}
+
+#[cfg(all(test, feature = "ui-automation"))]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_picture_that_is_asked_for_before_the_window_opens_is_shown(cx: &mut TestAppContext) {
+        crate::test_app::start(cx);
+        let (events, _lost) = tokio::sync::mpsc::unbounded_channel();
+        let display = cx.update(|cx| {
+            let on = cx.primary_display().expect("the test display").id();
+            open(
+                on,
+                (1600, 900),
+                Pattern::new(16.0 / 9.0),
+                PatternMode::Black,
+                events,
+                cx,
+            )
+            .expect("the test display is attached")
+        });
+        assert!(display.open_window().is_none());
+        cx.update(|cx| display.show(PatternMode::Pattern, cx));
+        cx.run_until_parked();
+        let window = display.open_window().expect("it is open now");
+        let shown = window.read_with(cx, |view, _| view.mode.clone());
+        assert_eq!(shown.expect("test window open"), PatternMode::Pattern);
+        cx.update(|cx| display.close(cx));
+    }
 }

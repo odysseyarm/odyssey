@@ -18,6 +18,7 @@ use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
+use marker_link::{CLOSE_TIMEOUT, CONNECT_TIMEOUT, RETRY_PAUSE, SECURITY_TIMEOUT};
 use odyssey_protocol::accessory::Error;
 use odyssey_protocol::control::{BondEntry, ble_address};
 use odyssey_protocol::marker_control::{
@@ -40,8 +41,6 @@ use crate::{
 const DONGLE_ADDRESS: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xc0];
 const STRANGER_ADDRESS: [u8; 6] = [0x03, 0x00, 0x00, 0x00, 0x00, 0xc0];
 const DONGLE_IRK: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
-/// dongle-fw's limit on one connect attempt.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Trackers that never answer.
 const ABSENT_TRACKERS: [[u8; 6]; 2] = [
     [0x11, 0x00, 0x00, 0x00, 0x00, 0xc0],
@@ -49,8 +48,6 @@ const ABSENT_TRACKERS: [[u8; 6]; 2] = [
 ];
 /// One attempt that times out and one scan, with some margin.
 const FIND_TIMEOUT: Duration = Duration::from_secs(13);
-/// dongle-fw's limit on securing a marker.
-const SECURITY_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A link whose board reset without disconnecting ends at trouble-host's 8 s supervision timeout.
 const LINK_LAPSE: Duration = Duration::from_secs(9);
@@ -215,8 +212,7 @@ pub(crate) async fn run_busy(transport: &UnixTransport) {
                 let turn = radio.turn(false).await;
                 let _ = connect(stack, Address::random(address)).await;
                 drop(turn);
-                // dongle-fw's pause between attempts.
-                Timer::after(Duration::from_secs(5)).await;
+                Timer::after(RETRY_PAUSE).await;
             }
         };
         let board = async {
@@ -342,7 +338,7 @@ async fn connect<'s, C: Controller>(
     let config = ConnectConfig {
         connect_params: RequestedConnParams {
             min_connection_interval: Duration::from_millis(30),
-            max_connection_interval: Duration::from_millis(50),
+            max_connection_interval: Duration::from_millis(30),
             ..Default::default()
         },
         scan_config: ScanConfig {
@@ -366,25 +362,12 @@ async fn link<C: Controller, T>(
     let board = Address::random(ble_address(MARKER_SERIAL));
     let conn = connect(stack, board).await?;
     let result = operate(stack, &conn, known, operation).await;
-    // dongle-fw waits this long and then gives the slot up either way.
-    let _ = with_timeout(Duration::from_secs(3), marker_link::close(&conn)).await;
+    // dongle-fw gives the slot up either way.
+    let _ = with_timeout(CLOSE_TIMEOUT, marker_link::close(&conn)).await;
 
-    while let Some(identity) = stack.with_bond_information(|bonds| {
-        bonds
-            .iter()
-            .find(|bond| bond.identity.addr.addr == board.addr)
-            .map(|bond| bond.identity)
-    }) {
-        stack
-            .remove_bond_information(identity)
-            .map_err(|_| Error::BondStorage)?;
-    }
     let enrolled = result.as_ref().ok().and_then(|(bond, _)| bond.as_ref());
-    if let Some(bond) = enrolled.or(known) {
-        stack
-            .add_bond_information(marker_link::bond_information(bond))
-            .map_err(|_| Error::BondStorage)?;
-    }
+    marker_link::restore_bond(stack, board.addr, enrolled.or(known))
+        .map_err(|_| Error::BondStorage)?;
     result
 }
 

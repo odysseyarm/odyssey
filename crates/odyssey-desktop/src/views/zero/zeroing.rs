@@ -1,8 +1,6 @@
 //! Zero operations for the selected tracker: taking the sample from the moment of the shot,
 //! sending the command, and waiting for the hub to report the result.
 
-use std::time::Duration;
-
 use futures::StreamExt as _;
 use gpui::{Context, Entity, Task};
 use odyssey_hub_client::client::Client;
@@ -13,10 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::device_state::{Failure, Operation};
 use super::history::closest_sample;
-use super::{ZERO_TARGET, ZeroView};
+use super::{ANSWER_TIMEOUT, ZERO_TARGET, ZeroView};
 use crate::hub::Hub;
-
-const ZERO_RESULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) async fn run_operation(
     client: Client,
@@ -24,10 +20,11 @@ pub(super) async fn run_operation(
     operation: Operation,
     sample: Option<TrackingEvent>,
     origin: Option<[f32; 2]>,
+    unsaved: bool,
     disconnected: CancellationToken,
 ) -> Result<(), Failure> {
     let mut dispatched = false;
-    let result = tokio::time::timeout(ZERO_RESULT_TIMEOUT, async {
+    let result = tokio::time::timeout(ANSWER_TIMEOUT, async {
         let mut events = client.subscribe_events().await.map_err(|error| error.to_string())?;
         let tracker = client.device(device.clone());
         // RPC success only means queued. Subscribe first so a fast result cannot be lost.
@@ -61,20 +58,41 @@ pub(super) async fn run_operation(
     match result {
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Failure {
-            message: match operation {
-                Operation::Apply => "Couldn't zero. Make sure the tracker can see the screen's markers, then zero again.",
-                Operation::Save => "Couldn't save the zero. Stay on this screen and select Try again.",
-                Operation::Reset => "Couldn't go back to the saved zero. Make sure the tracker is connected, then select Try again.",
-                Operation::Undo => "Couldn't put the zero back. Zero again, or select Go back to saved zero.",
-                Operation::Clear => "Couldn't remove the zero. Make sure the tracker is connected, then select Try again.",
-            }.to_owned(),
+            message: refused(operation, unsaved).to_owned(),
             unknown: false,
         }),
-        Ok(Err(message)) => Err(Failure { message, unknown: dispatched }),
-        Err(_) => Err(Failure {
-            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.".to_owned(),
+        Ok(Err(message)) => Err(Failure {
+            message,
             unknown: dispatched,
         }),
+        Err(_) => Err(Failure {
+            message: format!(
+                "The tracker didn't answer within {} seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.",
+                ANSWER_TIMEOUT.as_secs()
+            ),
+            unknown: dispatched,
+        }),
+    }
+}
+
+/// What to do when the hub says that `operation` didn't work. **Go back to saved zero** is only
+/// there while the zero in use is `unsaved`.
+fn refused(operation: Operation, unsaved: bool) -> &'static str {
+    match operation {
+        Operation::Apply => {
+            "Couldn't zero. Make sure the tracker can see the screen's markers, then zero again."
+        }
+        Operation::Save => "Couldn't save the zero. Stay on this screen and select Try again.",
+        Operation::Reset => {
+            "Couldn't go back to the saved zero. Make sure the tracker is connected, then select Try again."
+        }
+        Operation::Undo if unsaved => {
+            "Couldn't put the zero back. Zero again, or select Go back to saved zero."
+        }
+        Operation::Undo => "Couldn't put the zero back. Zero again.",
+        Operation::Clear => {
+            "Couldn't remove the zero. Make sure the tracker is connected, then select Try again."
+        }
     }
 }
 
@@ -126,7 +144,7 @@ impl ZeroView {
             && let Some(controls) = self.controls.get(&device.uuid).cloned()
         {
             controls.update(cx, |controls, cx| {
-                controls.state.arm(controls.ready && !controls.pending);
+                controls.state.arm(controls.ready);
                 cx.notify();
             });
         }
@@ -159,6 +177,14 @@ pub(super) fn zero_on_impact(hub: &Entity<Hub>, cx: &mut Context<ZeroView>) -> T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_undo_names_only_a_button_that_is_there() {
+        for unsaved in [true, false] {
+            let message = refused(Operation::Undo, unsaved);
+            assert_eq!(message.contains("Go back to saved zero"), unsaved);
+        }
+    }
 
     #[test]
     fn queue_acceptance_cannot_stand_in_for_device_result() {
