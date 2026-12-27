@@ -1,7 +1,7 @@
 [package]
 edition = "2024"
 name = "legacy-vm-bootloader"
-version = "0.1.1"
+version = "0.2.0"
 
 description = "Bootloader for nRF chips"
 license = "MIT OR Apache-2.0"
@@ -66,7 +66,8 @@ embassy-boot = "0.7.0"
 cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
 embassy-sync = "0.8.0"
 cortex-m-rt = "0.7.5"
-better-dfu = { path = "../better-dfu", features = ["dfu", "cortex-m"] }
+better-dfu = { path = "../better-dfu", features = ["dfu", "integrity", "cortex-m"] }
+firmware-image = { path = "../firmware-image" }
 embassy-usb = { version = "0.6.0", default-features = false, features = ["device"] }
 embassy-futures = "0.1.2"
 # `block_on` runs this bootloader without embassy-executor, whose timer queue

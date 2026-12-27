@@ -24,6 +24,7 @@ pub enum Component {
     Lite1SecureApp = 9,
     Lite1SecureNetCore = 10,
     Lite1SecureBootloader = 11,
+    LegacyVmApp = 12,
 }
 
 /// Image metadata: product role, payload length and SHA-256.
@@ -69,6 +70,7 @@ mod tests {
             (Component::Lite1SecureApp, 9),
             (Component::Lite1SecureNetCore, 10),
             (Component::Lite1SecureBootloader, 11),
+            (Component::LegacyVmApp, 12),
         ];
         for (component, id) in ids {
             assert_eq!(message(component, 0, &[0; 32])[18], id, "{component:?}");

@@ -1,5 +1,6 @@
 //! Bootloader for the legacy VM: lets `embassy-boot` swap in a pending update, serves USB DFU
-//! after the application requests a DFU detach, and otherwise jumps to the application.
+//! after the application requests a DFU detach, and otherwise jumps to the application. DFU takes
+//! only the legacy VM's own application image.
 
 #![expect(
     unsafe_code,
@@ -47,6 +48,7 @@ fn main() -> ! {
 
     let config = embassy_boot::BootLoaderConfig::from_linkerfile_blocking(&flash, &flash, &flash);
     let active_offset = config.active.offset();
+    let active_size = config.active.size();
 
     let mut aligned_buf = embassy_boot::AlignedBuffer([0; PAGE_SIZE]);
     let mut boot = embassy_boot::BootLoader::new(config);
@@ -60,6 +62,8 @@ fn main() -> ! {
         let mut config = embassy_usb::Config::new(0x1915, 0x521F);
         config.manufacturer = Some("Odyssey Arm");
         config.product = Some("USB-DFU Bootloader");
+        // The dongle's factory bootloader has this product id too. Odyssey tells the two apart by
+        // this number, which is not the hardware address that a dongle has here.
         config.serial_number = Some("1235678");
         config.device_release = BOOTLOADER_BCD_DEVICE;
 
@@ -72,11 +76,12 @@ fn main() -> ! {
         let mut bos_descriptor = [0; 256];
         let mut msos_descriptor = [0; 256];
         let mut control_buf = [0; 4096];
-        let mut state = Control::<_, _, 4096>::new(
+        let mut state = Control::<_, _, 4096>::new_single_bank(
             updater,
             DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
             ResetDeferred,
-            false, // active_bank_is_a, irrelevant for a single-bank layout
+            active_size as usize,
+            firmware_image::Component::LegacyVmApp,
         );
         state.set_firmware_version(env!("CARGO_PKG_VERSION"));
         let mut builder = Builder::new(

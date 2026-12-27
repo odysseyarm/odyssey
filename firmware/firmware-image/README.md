@@ -34,7 +34,7 @@ offset 512. The payload starts at offset 512, and the program is linked for
 that address. On every boot, stage1 checks the stage2 slot and stage2 checks
 the application slots.
 
-Legacy ATS Lite and marker slots store the payload alone. Their header is
+Legacy ATS Lite, legacy VM and marker slots store the payload alone. Their header is
 checked during the USB download.
 
 ## Manufacturing record
