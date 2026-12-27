@@ -85,23 +85,26 @@ impl Dongle {
 
     pub(crate) fn set_plugged(&mut self, plugged: bool) {
         if self.plugged != plugged {
-            self.usb_generation = self.usb_generation.wrapping_add(1);
-            self.negotiated = false;
+            self.plugged = plugged;
+            self.reenumerate();
         }
-        self.plugged = plugged;
         if !plugged {
-            self.disconnect_mux();
             self.pairing_deadline = None;
         }
+    }
+
+    /// Ends the USB connection, so the host has to open the dongle again.
+    fn reenumerate(&mut self) {
+        self.usb_generation = self.usb_generation.wrapping_add(1);
+        self.negotiated = false;
+        self.disconnect_mux();
     }
 
     /// A dongle with another descriptor is another firmware, so the host must reopen it.
     pub(crate) fn set_interface_protocol(&mut self, protocol: u8) {
         if self.interface_protocol != protocol {
             self.interface_protocol = protocol;
-            self.usb_generation = self.usb_generation.wrapping_add(1);
-            self.negotiated = false;
-            self.disconnect_mux();
+            self.reenumerate();
         }
     }
 

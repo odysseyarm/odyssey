@@ -324,22 +324,23 @@ impl Unit {
 
     pub(crate) fn set_plugged(&mut self, plugged: bool) {
         if self.plugged != plugged {
-            self.usb_generation = self.usb_generation.wrapping_add(1);
-            self.usb_negotiated = false;
+            self.plugged = plugged;
+            self.reenumerate();
         }
-        self.plugged = plugged;
-        if !plugged {
-            self.disconnect_usb();
-        }
+    }
+
+    /// Ends the USB connection, so the host has to open the unit again.
+    fn reenumerate(&mut self) {
+        self.usb_generation = self.usb_generation.wrapping_add(1);
+        self.usb_negotiated = false;
+        self.disconnect_usb();
     }
 
     /// A unit with another descriptor is another firmware, so the host must reopen it.
     pub(crate) fn set_interface_protocol(&mut self, protocol: u8) {
         if self.interface_protocol != protocol {
             self.interface_protocol = protocol;
-            self.usb_generation = self.usb_generation.wrapping_add(1);
-            self.usb_negotiated = false;
-            self.disconnect_usb();
+            self.reenumerate();
         }
     }
 
@@ -1040,10 +1041,7 @@ impl Unit {
         self.reports.clear();
         self.image_mode_generation = None;
         self.pairing_deadline = None;
-        // The manager sees a new USB generation and opens the unit again.
-        self.disconnect_usb();
-        self.usb_negotiated = false;
-        self.usb_generation = self.usb_generation.wrapping_add(1);
+        self.reenumerate();
         self.ble_resume = now_ms.saturating_add(BLE_RECONNECT_MS);
     }
 
