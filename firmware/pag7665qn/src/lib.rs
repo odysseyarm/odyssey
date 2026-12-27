@@ -19,7 +19,7 @@ pub mod types;
 
 use mode::{Mode, ModeT};
 use spi::Pag7665QnSpi;
-use types::{CircleParams, IntOStatus, Roi};
+use types::{CircleParams, IntOStatus};
 
 /// Polls, 1 ms apart, before a sensor-controlled mode or report-buffer handshake times out.
 const HANDSHAKE_POLLS: usize = 100;
@@ -340,135 +340,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
             .await
             .map_err(Error::InterfaceError)
     }
-
-    /// Reads SENSOR_FRAME_RATE (0x13).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn sensor_fps(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let mut value = [0];
-        self.read(regs::SENSOR_FRAME_RATE, &mut value).await?;
-        Ok(value[0])
-    }
-
-    /// Returns `(led_always_on, exposure_us)` from SENSOR_EXPO (0x67): bit 7 is the
-    /// LED-always-on flag, bits 6:0 the exposure time in 100 µs steps.
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn sensor_exposure_us(
-        &mut self,
-    ) -> Result<(bool, u16), Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let value = self.read_byte(regs::SENSOR_EXPO).await?;
-        let led_always_on = value & (1 << 7) != 0;
-        let exposure_us = u16::from(value & !(1 << 7)) * 100;
-        Ok((led_always_on, exposure_us))
-    }
-
-    /// Reads the analog gain (SENSOR_GAIN, 0x68).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn sensor_gain(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        self.read_byte(regs::SENSOR_GAIN).await
-    }
-
-    /// Reads the object area lower bound (0x6E-0x6F, little-endian).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn area_lower_bound(
-        &mut self,
-    ) -> Result<u16, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let mut value = 0u16;
-        self.read(regs::OBJ_AREA_LB_LO, bytes_of_mut(&mut value))
-            .await?;
-        Ok(value)
-    }
-
-    /// Reads the object area upper bound (0x70-0x71, little-endian).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn area_upper_bound(
-        &mut self,
-    ) -> Result<u16, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let mut value = 0u16;
-        self.read(regs::OBJ_AREA_UB_LO, bytes_of_mut(&mut value))
-            .await?;
-        Ok(value)
-    }
-
-    /// Reads OBJ_LIGHT_THRD (0x6D).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn light_threshold(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        self.read_byte(regs::OBJ_LIGHT_THRD).await
-    }
-
-    /// Reads the circle detection ratio bounds (0x23, 0x24, 0x77, 0x78).
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn circle_params(
-        &mut self,
-    ) -> Result<CircleParams, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let r_lb = self.read_byte(regs::CIRCLE_R_LB).await?;
-        let r_ub = self.read_byte(regs::CIRCLE_R_UB).await?;
-        let k_lb = self.read_byte(regs::CIRCLE_K_LB).await?;
-        let k_ub = self.read_byte(regs::CIRCLE_K_UB).await?;
-        Ok(CircleParams {
-            r_lower_bound: r_lb,
-            r_upper_bound: r_ub,
-            k_lower_bound: k_lb,
-            k_upper_bound: k_ub,
-        })
-    }
-
-    /// Reads the ROI registers (0x72-0x76) and reassembles the 9-bit X coordinates.
-    ///
-    /// # Errors
-    /// Returns an interface error if register access fails.
-    pub async fn roi(&mut self) -> Result<Roi, Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x00).await?;
-        let ctrl = self.read_byte(regs::ROI_CTRL).await?;
-        let x0_lo = self.read_byte(regs::ROI_X0_LO).await?;
-        let y0 = self.read_byte(regs::ROI_Y0).await?;
-        let x1_lo = self.read_byte(regs::ROI_X1_LO).await?;
-        let y1 = self.read_byte(regs::ROI_Y1).await?;
-
-        let enabled = ctrl & 1 != 0;
-        let x0 = u16::from(x0_lo) | (u16::from((ctrl >> 4) & 1) << 8);
-        let x1 = u16::from(x1_lo) | (u16::from((ctrl >> 5) & 1) << 8);
-
-        Ok(Roi {
-            enabled,
-            x0,
-            y0,
-            x1,
-            y1,
-        })
-    }
-
-    /// Writes 0xFF to SW_RESET in bank 0x06 and waits 1 ms. All registers are cleared.
-    ///
-    /// # Errors
-    /// Returns an interface error if the reset write fails.
-    pub async fn software_reset(&mut self) -> Result<(), Error<I::Error, Infallible, Infallible>> {
-        self._set_bank(0x06).await?;
-        self.write(regs::bank6::SW_RESET, &[0xFF]).await?;
-        self.timer.delay_ms(1).await;
-        self.bank = 0; // The reset leaves the device in bank 0x00.
-        Ok(())
-    }
 }
 
 impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
@@ -599,31 +470,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
             .await?;
         self.write(regs::CIRCLE_K_UB, &[params.k_upper_bound])
             .await?;
-        Ok(())
-    }
-
-    /// Writes the ROI registers (0x72-0x76). Bit 8 of each X coordinate goes into ROI_CTRL. The
-    /// sensor must be idle.
-    ///
-    /// # Errors
-    ///
-    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
-    /// access fails.
-    pub async fn set_roi(&mut self, roi: Roi) -> Result<(), Error<I::Error, Infallible, M::Error>> {
-        self.mode.is_idle().map_err(Error::ModeError)?;
-        self._set_bank(0x00).await?;
-
-        let ctrl = (roi.enabled as u8)
-            | (((roi.x0 >> 8) as u8 & 1) << 4)
-            | (((roi.x1 >> 8) as u8 & 1) << 5);
-
-        self.write(regs::ROI_CTRL, &[ctrl]).await?;
-        self.write(regs::ROI_X0_LO, &[(roi.x0 & 0xFF) as u8])
-            .await?;
-        self.write(regs::ROI_Y0, &[roi.y0]).await?;
-        self.write(regs::ROI_X1_LO, &[(roi.x1 & 0xFF) as u8])
-            .await?;
-        self.write(regs::ROI_Y1, &[roi.y1]).await?;
         Ok(())
     }
 }
