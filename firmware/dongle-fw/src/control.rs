@@ -13,8 +13,12 @@ pub(crate) struct Command {
     pub(crate) bytes: Vec<u8, EP0_TRANSFER>,
 }
 
-pub(crate) static COMMANDS: Channel<ThreadModeRawMutex, Command, 4> = Channel::new();
-static RESPONSES: Channel<ThreadModeRawMutex, (u32, DongleToHost), 4> = Channel::new();
+/// One request runs at a time, and one that writes flash takes a while. Meanwhile the host may have
+/// as many accessory requests waiting as it may send, and some for the dongle itself.
+const QUEUE: usize = odyssey_protocol::accessory::MAX_PENDING_REQUESTS + 4;
+
+pub(crate) static COMMANDS: Channel<ThreadModeRawMutex, Command, QUEUE> = Channel::new();
+static RESPONSES: Channel<ThreadModeRawMutex, (u32, DongleToHost), QUEUE> = Channel::new();
 
 /// Queues the response to an EP0 request for the host's next 0x31 read. Drops it when the queue
 /// is full.
