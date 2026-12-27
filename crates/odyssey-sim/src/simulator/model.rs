@@ -1018,10 +1018,19 @@ mod tests {
             .unwrap();
 
         host.accessory(demand).0.unwrap();
+        let auto = AccessoryCommand::MarkerMode {
+            address: BOARD,
+            mode: Mode::Auto,
+        };
+        host.accessory(auto).0.unwrap();
         host.run(Command::Advance { millis: 5990 });
-        assert!(lit(&host));
+        assert!(lit(&host), "setting the same mode again changes nothing");
         host.run(Command::Advance { millis: 10 });
         assert!(!lit(&host), "an unrenewed demand expires");
+
+        host.accessory(demand).0.unwrap();
+        host.run(Command::MarkerPairing { uuid: BOARD });
+        assert!(!lit(&host), "opening the pairing window drops the demand");
 
         for (mode, expected) in [(Mode::On, true), (Mode::Off, false)] {
             let set = AccessoryCommand::MarkerMode {
