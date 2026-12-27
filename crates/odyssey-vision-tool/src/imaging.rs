@@ -12,8 +12,9 @@ use odyssey_lens_calibration::{
     MonoCalibration, Observation, Pattern, Sensor, StereoCalibration, Target, detect, load_image,
     save_image, solve_mono, solve_stereo,
 };
-use odyssey_protocol::Port;
 use odyssey_protocol::image::{ImageFrame, ImageStreamConfig};
+use odyssey_protocol::legacy::CombinedMarkersReport;
+use odyssey_protocol::{MarkersReport, Port};
 use odyssey_usb::device::VmDevice;
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
@@ -362,7 +363,7 @@ impl ImageWindow {
         ui: &mut egui::Ui,
         device: Option<&VmDevice>,
         two_cameras: bool,
-        scale: (f64, f64),
+        synthetic: bool,
         config_busy: bool,
     ) -> Option<ApplyCalibration> {
         let mut apply = None;
@@ -623,7 +624,7 @@ impl ImageWindow {
         ui.add_enabled_ui(fitted && self.job.is_none(), |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Export calibration JSON…").clicked() {
-                    self.export_calibration(scale, &target);
+                    self.export_calibration(synthetic, &target);
                 }
                 if ui
                     .add_enabled(
@@ -632,7 +633,7 @@ impl ImageWindow {
                     )
                     .clicked()
                 {
-                    apply = self.apply(scale, &target, false);
+                    apply = self.apply(synthetic, &target, false);
                 }
                 if ui
                     .add_enabled(
@@ -641,7 +642,7 @@ impl ImageWindow {
                     )
                     .clicked()
                 {
-                    apply = self.apply(scale, &target, true);
+                    apply = self.apply(synthetic, &target, true);
                 }
             });
         });
@@ -783,24 +784,17 @@ impl ImageWindow {
             )?))
         }));
     }
-    fn apply(
-        &mut self,
-        scale: (f64, f64),
-        target: &Target,
-        flash: bool,
-    ) -> Option<ApplyCalibration> {
+    fn apply(&mut self, synthetic: bool, target: &Target, flash: bool) -> Option<ApplyCalibration> {
+        // The scale comes from the fit, because fits outlive the connection to their tracker.
+        let mono = |fit: &Option<MonoCalibration>| {
+            fit.as_ref()
+                .map(|r| r.json(report_units_per_px(r.sensor, synthetic), target))
+                .transpose()
+        };
         let json = (|| -> Result<ApplyCalibration> {
             Ok(ApplyCalibration {
-                nf: self
-                    .mono_nf
-                    .as_ref()
-                    .map(|r| r.json(scale, target))
-                    .transpose()?,
-                wf: self
-                    .mono_wf
-                    .as_ref()
-                    .map(|r| r.json(scale, target))
-                    .transpose()?,
+                nf: mono(&self.mono_nf)?,
+                wf: mono(&self.mono_wf)?,
                 stereo: self.stereo.as_ref().map(|r| r.json(target)).transpose()?,
                 flash,
             })
@@ -813,8 +807,8 @@ impl ImageWindow {
             }
         }
     }
-    fn export_calibration(&mut self, scale: (f64, f64), target: &Target) {
-        let Some(data) = self.apply(scale, target, false) else {
+    fn export_calibration(&mut self, synthetic: bool, target: &Target) {
+        let Some(data) = self.apply(synthetic, target, false) else {
             return;
         };
         self.begin_job();
@@ -927,6 +921,24 @@ fn sensor(camera: Port, two_cameras: bool) -> Sensor {
         (Port::Nf, true) => Sensor::Paj7025NearField,
         (Port::Wf, true) => Sensor::Paj7025WideField,
         (_, false) => Sensor::Pag7665,
+    }
+}
+
+/// Units per native pixel, across and down, that `sensor` reports marker positions in.
+fn report_units_per_px(sensor: Sensor, synthetic: bool) -> (f64, f64) {
+    match sensor {
+        Sensor::Pag7665 => (MarkersReport::UNITS_PER_PX, MarkersReport::UNITS_PER_PX),
+        Sensor::Paj7025NearField | Sensor::Paj7025WideField => {
+            if synthetic {
+                // The simulator spreads the 98 pixels over a 640x480 grid.
+                (640.0 / 98.0, 480.0 / 98.0)
+            } else {
+                (
+                    CombinedMarkersReport::UNITS_PER_PX,
+                    CombinedMarkersReport::UNITS_PER_PX,
+                )
+            }
+        }
     }
 }
 
@@ -1073,5 +1085,57 @@ async fn image_worker(
 async fn cancelled(cancel: &AtomicBool) {
     while !cancel.load(Ordering::Relaxed) {
         tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_protocol::defaults;
+
+    use super::*;
+
+    fn fit(sensor: Sensor, focal: f64, center: f64) -> MonoCalibration {
+        MonoCalibration {
+            sensor,
+            matrix: [focal, 0.0, center, 0.0, focal, center, 0.0, 0.0, 1.0],
+            distortion: [0.0; 5],
+            rms: 0.1,
+            view_errors: vec![0.1; 3],
+        }
+    }
+
+    /// Focal length and center, across, as the tools that read the file see them.
+    fn focal_and_center(json: Option<String>) -> [f64; 2] {
+        let camera = odyssey_common::get_intrinsics_from_opencv_camera_calibration_json::<f64>(
+            json.expect("a fit is exported").as_bytes(),
+        )
+        .expect("Odyssey reads its own calibrations");
+        [camera.p[(0, 0)], camera.p[(0, 2)]]
+    }
+
+    #[test]
+    fn a_calibration_is_in_the_units_that_its_sensor_reports() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut window = ImageWindow::new(runtime.handle().clone(), egui::Context::default());
+        let target = Target::default();
+        let close = |[focal, center]: [f64; 2], [expected_focal, expected_center]: [f64; 2]| {
+            assert!((focal - expected_focal).abs() < 0.01, "{focal}");
+            assert!((center - expected_center).abs() < 0.01, "{center}");
+        };
+
+        // No tracker is connected: the window keeps its fits when the tracker reboots.
+        window.mono_nf = Some(fit(Sensor::Paj7025NearField, 97.0, 48.5));
+        window.mono_wf = Some(fit(Sensor::Paj7025WideField, 48.5, 48.5));
+        let legacy = window.apply(false, &target, false).unwrap();
+        close(focal_and_center(legacy.nf), [4094.0, 2047.0]);
+        close(focal_and_center(legacy.wf), [2047.0, 2047.0]);
+
+        // The simulator gives this sensor the same units as a real tracker.
+        let [focal, _, center, ..] = defaults::PAG7665_CAMERA.camera_matrix.map(f64::from);
+        window.mono_nf = Some(fit(Sensor::Pag7665, focal / 64.0, center / 64.0));
+        for synthetic in [false, true] {
+            let modern = window.apply(synthetic, &target, false).unwrap();
+            close(focal_and_center(modern.nf), [focal, center]);
+        }
     }
 }

@@ -689,12 +689,13 @@ impl eframe::App for VisionTool {
                 // Keep calibration in the main surface: immediate native child viewports
                 // stop receiving UI passes when Wayland withholds the occluded parent's frames.
                 let device = self.config.device();
-                let (two_cameras, scale) = self.config.image_capabilities();
+                let two_cameras = self.config.two_cameras();
+                let synthetic = self.config.is_synthetic();
                 let busy = self.config.busy() || self.modes.recording;
                 let action = egui::ScrollArea::vertical()
                     .show(ui, |ui| {
                         self.imaging
-                            .show(ui, device.as_ref(), two_cameras, scale, busy)
+                            .show(ui, device.as_ref(), two_cameras, synthetic, busy)
                     })
                     .inner;
                 if let Some(action) = action {

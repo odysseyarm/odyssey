@@ -164,22 +164,12 @@ impl ConfigWindow {
         std::mem::take(&mut self.capture_requested)
     }
 
-    /// Camera availability and the native-image to tracking coordinate scale.
-    pub(crate) fn image_capabilities(&self) -> (bool, (f64, f64)) {
-        if self.synthetic {
-            return if matches!(
-                self.general.product(),
-                Some(ProductId::AtsVm | ProductId::AtsLite)
-            ) {
-                (true, (640.0 / 98.0, 480.0 / 98.0))
-            } else {
-                (false, (2.0, 2.0))
-            };
-        }
-        match self.general.product() {
-            Some(ProductId::AtsVm | ProductId::AtsLite) => (true, (4094.0 / 97.0, 4094.0 / 97.0)),
-            _ => (false, (64.0, 64.0)),
-        }
+    /// Whether the selected tracker has the two PAJ7025 cameras.
+    pub(crate) fn two_cameras(&self) -> bool {
+        matches!(
+            self.general.product(),
+            Some(ProductId::AtsVm | ProductId::AtsLite)
+        )
     }
 
     pub(crate) fn is_synthetic(&self) -> bool {
