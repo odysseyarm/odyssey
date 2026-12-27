@@ -147,10 +147,6 @@ pub struct TrackerGroups {
     /// The group's exposure and gain that replaced `own`. A tracker that stayed on still has them.
     #[serde(default)]
     pub replaced_by: Option<ScreenExposurePreset>,
-    /// What the tracker had before a calibration changed it, until that is put back. A tracker that
-    /// disconnected in between and stayed on still has the calibration's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before_calibration: Option<ScreenExposurePreset>,
     /// An exposure and gain that were sent to the tracker and not confirmed. It may have taken
     /// them all the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,7 +183,6 @@ impl TrackerGroups {
             exposure: ExposureMode::default(),
             own: None,
             replaced_by: None,
-            before_calibration: None,
             unconfirmed: None,
             old_presets: None,
         }
@@ -205,15 +200,12 @@ impl TrackerGroups {
     /// Takes in that the tracker now has this exposure of a group, or its own.
     pub fn note_replaced_by(&mut self, group: Option<ScreenExposurePreset>) {
         self.replaced_by = group;
-        self.before_calibration = None;
         self.unconfirmed = None;
     }
 
     /// Whether the tracker can have an exposure that isn't its own.
     pub const fn is_replaced(&self) -> bool {
-        self.replaced_by.is_some()
-            || self.before_calibration.is_some()
-            || self.unconfirmed.is_some()
+        self.replaced_by.is_some() || self.unconfirmed.is_some()
     }
 }
 

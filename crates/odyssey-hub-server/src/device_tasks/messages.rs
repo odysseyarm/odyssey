@@ -90,21 +90,6 @@ pub(crate) enum DeviceTaskMessage {
         enabled: bool,
         reply: Reply<()>,
     },
-    /// Lets a calibration change the exposure until [`Self::ReleaseExposure`]. Answers with
-    /// the setting the tracker has now.
-    HoldExposure {
-        reply: Reply<odyssey_hub_common::config::ScreenExposurePreset>,
-    },
-    /// Writes exposure and gain while a hold is open.
-    SetHeldExposure {
-        preset: odyssey_hub_common::config::ScreenExposurePreset,
-        reply: Reply<()>,
-    },
-    /// Puts back the exposure a [`Self::HoldExposure`] replaced.
-    ReleaseExposure {
-        reply: Reply<()>,
-    },
-    SubscribeAims(Reply<watch::Receiver<super::tracking::AimView>>),
     SubscribeScreenGroups(Reply<watch::Receiver<odyssey_hub_server_interface::ScreenGroupsReply>>),
     /// Brings the tracker in line with its group. Its screens have to be checked again.
     FollowScreenGroup {
@@ -117,13 +102,6 @@ pub(crate) enum DeviceTaskMessage {
     },
     SetExposureMode {
         mode: odyssey_hub_common::config::ExposureMode,
-        reply: Reply<()>,
-    },
-    SaveAimCalibration {
-        screen_id: u8,
-        screen: Box<odyssey_common::ScreenCalibration<f32>>,
-        /// `None` keeps the tracker's current zero.
-        zero: Option<nalgebra::Isometry3<f32>>,
         reply: Reply<()>,
     },
     /// The live sight origin in meters, `None` while the default is assumed.
@@ -298,15 +276,10 @@ impl DeviceTaskMessage {
             | Self::SaveZero
             | Self::GetAutoExposure { .. }
             | Self::SetAutoExposure { .. }
-            | Self::HoldExposure { .. }
-            | Self::SetHeldExposure { .. }
-            | Self::ReleaseExposure { .. }
-            | Self::SubscribeAims(_)
             | Self::SubscribeScreenGroups(_)
             | Self::FollowScreenGroup { .. }
             | Self::SetOwnExposure { .. }
             | Self::SetExposureMode { .. }
-            | Self::SaveAimCalibration { .. }
             | Self::GetSightOffset(_)
             | Self::WriteVendor(..)
             | Self::MarkerHint(_)

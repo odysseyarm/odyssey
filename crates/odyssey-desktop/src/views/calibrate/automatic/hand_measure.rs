@@ -1,10 +1,9 @@
 //! The "measure the size by hand" helper: a tape measure on a line the screen
 //! draws, or a credit card against a frame it draws.
 //!
-//! [`HandMeasure`] owns the helper's state and its pattern window, so the
-//! automatic wizard and the manual calibration share one implementation. A host
-//! holds the entity, opens it for a display, shows it beside its own size
-//! question and reacts to [`HandMeasureEvent`]. The controls are drawn here; the
+//! [`HandMeasure`] owns the helper's state and its pattern window. A host holds
+//! the entity, opens it for a display, shows it beside its own size question and
+//! reacts to [`HandMeasureEvent`]. The controls are drawn here; the
 //! line or frame is shown by the pattern window on the monitor being measured
 //! (see `PatternMode::Ruler` and `Card`).
 
@@ -336,7 +335,6 @@ impl HandMeasure {
     /// keyboard, or the window lost.
     fn on_pattern_event(&mut self, event: PatternEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event {
-            PatternEvent::Capture | PatternEvent::Brightness(_) => {}
             PatternEvent::Nudge(steps) => self.nudge_card(steps, cx),
             PatternEvent::Lost(loss) => self.on_lost(loss, cx),
         }

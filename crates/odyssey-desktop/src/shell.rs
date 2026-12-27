@@ -30,7 +30,6 @@ use crate::theme::{self, ActivePalette, Palette, RADIUS};
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::CalibrateAutomaticView;
 use crate::views::calibrate::automatic::wizard::{Stage, Wizard};
-use crate::views::calibrate::manual::ManualView;
 use crate::workspace::{Workspace, WorkspaceHandle};
 use crate::{cli, runtime, tray, views, window_visibility};
 
@@ -70,7 +69,6 @@ struct Shell {
     view: AnyView,
     corruption: Entity<ConfigCorruptionModal>,
     wizard: Option<Entity<Wizard>>,
-    manual: Option<Entity<ManualView>>,
     calibration: Option<AnyView>,
     /// The page to open once leaving the calibration is confirmed, while the prompt shows.
     pending_page: Option<Page>,
@@ -112,7 +110,6 @@ impl Shell {
             view,
             corruption: cx.global::<CorruptionModal>().0.clone(),
             wizard: None,
-            manual: None,
             calibration: None,
             pending_page: None,
             leave_focus: cx.focus_handle(),
@@ -228,20 +225,12 @@ impl Shell {
                 .wizard
                 .as_ref()
                 .is_some_and(|wizard| !matches!(wizard.read(cx).stage, Stage::Setup | Stage::Saved))
-            || self
-                .manual
-                .as_ref()
-                .is_some_and(|manual| manual.read(cx).in_progress())
     }
 
     fn saving_calibration(&self, cx: &App) -> bool {
         self.wizard
             .as_ref()
             .is_some_and(|wizard| wizard.read(cx).saving)
-            || self
-                .manual
-                .as_ref()
-                .is_some_and(|manual| manual.read(cx).saving())
     }
 
     /// Shows the leave prompt, which goes to `page` when it is confirmed.
@@ -298,7 +287,6 @@ impl Shell {
         if let Some(wizard) = self.wizard.take() {
             wizard.update(cx, Wizard::back_to_setup);
         }
-        self.manual = None;
         if self.calibration.take().is_some() {
             let workspace = cx.global::<WorkspaceHandle>().0.clone();
             workspace.update(cx, Workspace::refresh_calibrations);
@@ -325,22 +313,6 @@ impl Shell {
                 .into(),
         );
         self.wizard = Some(wizard);
-        cx.notify();
-    }
-
-    fn begin_manual_calibration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.calibration.is_some() {
-            return;
-        }
-        self.wizard = None;
-        let manual = cx.new(|cx| ManualView::new(window, cx));
-        cx.observe_in(&manual, window, |this, _, window, cx| {
-            this.leave_when_done(window, cx);
-            cx.notify();
-        })
-        .detach();
-        self.calibration = Some(manual.clone().into());
-        self.manual = Some(manual);
         cx.notify();
     }
 
@@ -744,14 +716,6 @@ pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
         shell.update(cx, |shell, cx| shell.begin_calibration(args, window, cx));
     });
 }
-/// Opens manual calibration: the screen and one tracker.
-pub(crate) fn show_manual_calibration(cx: &mut App) {
-    with_main(cx, move |shell, window, cx| {
-        shell.update(cx, |shell, cx| {
-            shell.begin_manual_calibration(window, cx);
-        });
-    });
-}
 
 pub(crate) fn finish_calibration(cx: &mut App) {
     if let Some((window, shell)) = open_main_window(cx) {
@@ -1106,16 +1070,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn leaving_a_manual_calibration_that_is_saving_asks_first(cx: &mut TestAppContext) {
+    fn leaving_a_calibration_that_is_saving_asks_first(cx: &mut TestAppContext) {
         let (window, shell) = open_shell(cx, empty_page);
         cx.update_window(window, |_, window, cx| {
-            shell.update(cx, |shell, cx| shell.begin_manual_calibration(window, cx));
-            let manual = shell.read(cx).manual.clone().expect("calibration started");
-            manual.update(cx, |manual, cx| manual.set_saving(true, cx));
+            let wizard = calibrate(&shell, Stage::Setup, window, cx);
+            wizard.update(cx, |wizard, _| wizard.saving = true);
             shell.update(cx, |shell, cx| shell.navigate(Page::Home, window, cx));
             assert!(shell.read(cx).pending_page.is_some());
             assert!(shell.read(cx).calibration.is_some());
-            manual.update(cx, |manual, cx| manual.set_saving(false, cx));
+            wizard.update(cx, |wizard, cx| {
+                wizard.saving = false;
+                cx.notify();
+            });
         })
         .expect("test window open");
         cx.run_until_parked();

@@ -3,12 +3,10 @@
 //!
 //! The submodules split the work: attaching and detaching links (`connection_changes`),
 //! commands that act on the unit (`commands`), the sensor streams (`sensor_control`),
-//! zeroing (`zero_offset`), the exposure of the unit's screen group (`screen_groups`), of a
-//! calibration (`calibration_exposure`) or chosen by the unit (`auto_exposure`), and image
-//! capture (`images`).
+//! zeroing (`zero_offset`), the exposure of the unit's screen group (`screen_groups`) or chosen
+//! by the unit (`auto_exposure`), and image capture (`images`).
 
 mod auto_exposure;
-mod calibration_exposure;
 mod commands;
 mod connection_changes;
 mod images;
@@ -98,8 +96,6 @@ pub(super) struct DeviceHandler {
     cable_in_use: Arc<AtomicBool>,
     tracker: DeviceTracker,
     screen_groups: screen_groups::ScreenGroups,
-    /// Set while a calibration controls the exposure.
-    held_exposure: Option<calibration_exposure::HeldExposure>,
     sensors: SensorStreams,
     stream_timers: StreamRestartTimers,
     image_session: Option<images::ImageSession>,
@@ -194,7 +190,6 @@ impl DeviceHandler {
             tracker,
             sensors,
             screen_groups,
-            held_exposure: None,
             stream_timers: StreamRestartTimers::new(),
             image_session: None,
             image_reboot_required: false,
@@ -362,28 +357,6 @@ impl DeviceHandler {
                     odyssey_hub_common::config::ExposureMode::Fixed
                 };
                 let _ = reply.send(self.set_exposure_mode(mode).await);
-            }
-            DeviceTaskMessage::HoldExposure { reply } => {
-                let _ = reply.send(self.hold_calibration_exposure().await);
-            }
-            DeviceTaskMessage::SetHeldExposure { preset, reply } => {
-                let _ = reply.send(self.set_held_exposure(preset).await);
-            }
-            DeviceTaskMessage::ReleaseExposure { reply } => {
-                self.release_calibration_exposure().await;
-                let _ = reply.send(Ok(()));
-            }
-            DeviceTaskMessage::SubscribeAims(reply) => {
-                let _ = reply.send(Ok(self.tracker.subscribe_aims()));
-            }
-            DeviceTaskMessage::SaveAimCalibration {
-                screen_id,
-                screen,
-                zero,
-                reply,
-            } => {
-                let result = self.on_save_aim_calibration(screen_id, screen, zero).await;
-                let _ = reply.send(result);
             }
             DeviceTaskMessage::GetSightOffset(reply) => {
                 let _ = reply.send(Ok(self.on_get_sight_offset().await));

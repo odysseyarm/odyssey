@@ -952,45 +952,18 @@ async fn zero_scenarios() {
         .lock()
         .await
         .insert(other, unsaved);
-    let screen = odyssey_sim::synthetic_screen_calibration();
     let fitted = Isometry3::translation(0.021, -0.076, 0.);
-    let commands = harness.commands.clone();
-    let save = |screen, zero| {
-        let (reply, answer) = oneshot::channel();
-        let command = DeviceTaskMessage::SaveAimCalibration {
-            screen_id: 1,
-            screen: Box::new(screen),
-            zero,
-            reply,
-        };
-        let sender = commands.clone();
-        async move {
-            sender.send(command).await.unwrap();
-            tokio::time::timeout(WAIT, answer).await.unwrap().unwrap()
-        }
-    };
-    let dir = odyssey_hub_common::config::screens_dir().unwrap();
-    let blocked = dir.join(odyssey_hub_common::config::screen_file_name(1));
-    std::fs::create_dir_all(&blocked).unwrap();
-    save(screen.clone(), Some(fitted))
+    odyssey_hub_common::config::device_offset_save_async(UUID, Some(fitted))
         .await
-        .expect_err("a directory blocks the screen file");
-    assert!(harness.context.screen_calibrations.load().is_empty());
-    assert_eq!(offset(&harness).await, None);
-    std::fs::remove_dir(&blocked).unwrap();
-    save(screen.clone(), Some(fitted)).await.unwrap();
-    assert_eq!(offset(&harness).await, Some(fitted));
-    assert_eq!(harness.context.device_offsets.lock().await[&other], unsaved);
-    let disk = odyssey_hub_common::config::device_offsets_async()
-        .await
-        .into_value();
-    assert_eq!(disk, HashMap::from([(UUID, fitted), (other, saved)]));
-    let reloaded = odyssey_hub_common::config::screen_calibrations_async().await;
-    assert_eq!(reloaded.calibrations.as_slice(), &[(1, screen.clone())]);
-    assert_eq!(
-        **harness.context.screen_calibrations.load(),
-        reloaded.calibrations
-    );
+        .unwrap();
+    harness.send(DeviceTaskMessage::ResetZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::ZeroResult(true)
+    ));
+    let mut screens = Calibrations::new();
+    screens.push((1, odyssey_sim::synthetic_screen_calibration()));
+    harness.context.screen_calibrations.store(Arc::new(screens));
 
     let pose = odyssey_hub_common::events::Pose {
         rotation: nalgebra::Matrix3::identity(),
@@ -1018,21 +991,6 @@ async fn zero_scenarios() {
     let adjusted = offset(&harness).await.unwrap();
     assert_eq!(adjusted.translation, fitted.translation);
     assert!(adjusted.rotation.angle() > 0.01);
-
-    let mut replacement = screen;
-    replacement.object_points[0].x += 0.01;
-    save(replacement.clone(), None).await.unwrap();
-    assert_eq!(offset(&harness).await, Some(adjusted));
-    let disk = odyssey_hub_common::config::device_offsets_async()
-        .await
-        .into_value();
-    assert_eq!(disk, HashMap::from([(UUID, fitted), (other, saved)]));
-    let reloaded = odyssey_hub_common::config::screen_calibrations_async().await;
-    assert_eq!(reloaded.calibrations.as_slice(), &[(1, replacement)]);
-    assert_eq!(
-        **harness.context.screen_calibrations.load(),
-        reloaded.calibrations
-    );
 
     // A boresighted tracker has an offset of zero, which is a measurement like any other.
     for translation in [Some(Translation3::identity()), None] {
@@ -2090,102 +2048,5 @@ mod bonds {
             bond_requests(&mut link).as_slice(),
             [Request::RemoveBond(bond)] if bond.addr == [1, 2, 3, 4, 5, 6]
         ));
-    }
-}
-
-mod calibration_exposure {
-    use odyssey_hub_common::config::ScreenExposurePreset;
-
-    use super::*;
-
-    fn exposure_writes(link: &mut FakeLink) -> Vec<Request> {
-        link.requests()
-            .into_iter()
-            .filter(|request| {
-                matches!(
-                    request,
-                    Request::SetTrackingExposure(_) | Request::SetAutoExposure(_)
-                )
-            })
-            .collect()
-    }
-
-    fn handler(link: &FakeLink) -> Harness {
-        start_handler_with_links(
-            Device {
-                events_connected: true,
-                ..device(true)
-            },
-            None,
-            Some(link.device.clone()),
-            Some(link.device.clone()),
-        )
-    }
-
-    async fn hold(harness: &Harness) -> Result<ScreenExposurePreset, String> {
-        let (reply, answer) = oneshot::channel();
-        harness
-            .send(DeviceTaskMessage::HoldExposure { reply })
-            .await;
-        answer.await.expect("handler replies")
-    }
-
-    async fn set(harness: &Harness, exposure_us: u16, gain: u8) -> Result<(), String> {
-        let (reply, answer) = oneshot::channel();
-        harness
-            .send(DeviceTaskMessage::SetHeldExposure {
-                preset: ScreenExposurePreset { exposure_us, gain },
-                reply,
-            })
-            .await;
-        answer.await.expect("handler replies")
-    }
-
-    #[tokio::test]
-    async fn a_hold_reads_the_setting_without_writing_and_release_restores_after_a_change() {
-        let mut link = FakeLink::new();
-        let harness = handler(&link);
-        let start = hold(&harness).await.expect("held");
-        assert_eq!((start.exposure_us, start.gain), (100, 5));
-        assert!(exposure_writes(&mut link).is_empty());
-        set(&harness, 400, 4).await.expect("written");
-        let (reply, answer) = oneshot::channel();
-        harness
-            .send(DeviceTaskMessage::ReleaseExposure { reply })
-            .await;
-        answer.await.unwrap().expect("released");
-        let writes = exposure_writes(&mut link);
-        assert!(
-            matches!(
-                writes.as_slice(),
-                [
-                    Request::SetTrackingExposure(TrackingExposure {
-                        exposure: 4,
-                        gain: 4
-                    }),
-                    Request::SetTrackingExposure(TrackingExposure {
-                        exposure: 1,
-                        gain: 5
-                    }),
-                    Request::SetAutoExposure(true),
-                ]
-            ),
-            "{writes:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn releasing_an_untouched_hold_writes_nothing_and_writes_need_a_hold() {
-        let mut link = FakeLink::new();
-        let harness = handler(&link);
-        set(&harness, 400, 4).await.expect_err("no hold yet");
-        hold(&harness).await.expect("held");
-        hold(&harness).await.expect_err("one hold at a time");
-        let (reply, answer) = oneshot::channel();
-        harness
-            .send(DeviceTaskMessage::ReleaseExposure { reply })
-            .await;
-        answer.await.unwrap().expect("released");
-        assert!(exposure_writes(&mut link).is_empty());
     }
 }

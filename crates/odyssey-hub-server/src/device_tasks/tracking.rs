@@ -44,7 +44,7 @@ use odyssey_protocol::MarkersReport;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_usb::device::GeneralSettings;
 use opencv_ros_camera::RosOpenCvIntrinsics;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tracing::{info, trace};
 
 use super::context::{Calibrations, DeviceTaskContext};
@@ -81,20 +81,6 @@ const STANDARD_GRAVITY: f32 = 9.806_65;
 /// How far from [`STANDARD_GRAVITY`] the accelerometer can be while it shows the tilt. More than
 /// this is a jolt or a swing.
 const STEADY_ACCEL: f32 = 0.05 * STANDARD_GRAVITY;
-
-/// What an aim subscriber sees of one marker report.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct AimView {
-    /// The six undistorted marker rays divided by z, when the report holds exactly six spots.
-    pub(crate) rays: Option<[Point2<f32>; MARKERS]>,
-    /// The reported spots, in 0..1 of the image width and height with the origin at the top left.
-    pub(crate) visible: ArrayVec<Point2<f32>, { Self::MAX_VISIBLE }>,
-}
-
-impl AimView {
-    /// The sensor reports at most this many spots in one frame.
-    pub(crate) const MAX_VISIBLE: usize = 16;
-}
 
 /// Optics of one unit: both cameras and the transform between them.
 #[derive(Debug)]
@@ -199,7 +185,6 @@ pub(super) struct DeviceTracker {
     marker_brightness: u32,
     screen_scope: ScreenScope,
     corrected_screen: Option<u8>,
-    aim_frames: watch::Sender<AimView>,
     /// The frames that gave a pose, for a zero that is taken from one of them. The newest is last.
     seen_frames: VecDeque<SeenFrame>,
     zero_anchor: Option<ZeroAnchor>,
@@ -261,9 +246,6 @@ impl FromIterator<u8> for ScreenSet {
         )
     }
 }
-
-#[cfg(all(test, feature = "sim"))]
-mod manual_tests;
 
 /// One near-field frame as reported, with the filter's match and the gravity direction.
 #[derive(Debug, Clone)]
@@ -428,7 +410,6 @@ impl DeviceTracker {
             marker_brightness: 0,
             screen_scope: ScreenScope::Automatic,
             corrected_screen: None,
-            aim_frames: watch::Sender::new(AimView::default()),
             seen_frames: VecDeque::new(),
             zero_anchor: None,
             pending_zero: None,
@@ -511,7 +492,6 @@ impl DeviceTracker {
 
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
         self.has_cameras = true;
-        let _ = self.aim_frames.send(AimView::default());
         self.cameras = cameras;
         self.refinement = NearFieldRefinement::default();
     }
@@ -522,48 +502,6 @@ impl DeviceTracker {
             Some(accepted) => &accepted.near_field,
             None => &self.cameras.near_field,
         }
-    }
-
-    pub(super) fn subscribe_aims(&self) -> watch::Receiver<AimView> {
-        self.aim_frames.subscribe()
-    }
-
-    fn publish_aim(&self, points: &[Point2<f32>], near: &[Marker]) {
-        let camera = &self.cameras.near_field;
-        let focal = camera.p.m11.min(camera.p.m22);
-        let rays = if points.len() == MARKERS && focal.is_finite() && focal > 1.0 {
-            let unrefined;
-            let rays = if self.refinement.accepted.is_none() {
-                near
-            } else {
-                unrefined = build_markers_from_points(points, camera, None);
-                &unrefined
-            };
-            (rays.len() == MARKERS
-                && rays
-                    .iter()
-                    .all(|r| r.position.iter().all(|v| v.is_finite())))
-            .then(|| std::array::from_fn(|i| rays[i].position))
-        } else {
-            None
-        };
-        // The sensor's image center is half the grid, so twice the principal point is its size.
-        let (width, height) = (2.0 * camera.p.m13, 2.0 * camera.p.m23);
-        let visible = if width > 1.0 && height > 1.0 {
-            points
-                .iter()
-                .take(AimView::MAX_VISIBLE)
-                .map(|p| Point2::new(p.x / width, p.y / height))
-                .collect()
-        } else {
-            ArrayVec::new()
-        };
-        let _ = self.aim_frames.send(AimView { rays, visible });
-    }
-
-    pub(super) fn reset_after_calibration(&mut self) {
-        self.take_zero();
-        self.reset_tracking();
     }
 
     fn reset_tracking(&mut self) {
@@ -580,7 +518,6 @@ impl DeviceTracker {
         self.screen_scope = scope;
         self.corrected_screen = None;
         self.reset_tracking();
-        self.aim_frames.send_replace(AimView::default());
         self.marker_brightness = 0;
     }
 
@@ -949,9 +886,6 @@ impl DeviceTracker {
         calibrations: &Calibrations,
     ) -> ArrayVec<[u16; 2], MARKERS> {
         let near_markers = build_markers_from_points(near_points, self.near_field(), None);
-        if !self.aim_frames.is_closed() {
-            self.publish_aim(near_points, &near_markers);
-        }
         let gravity = self.gravity_at(timestamp);
         let Some(observed) = self.timeline.observe_markers(
             timestamp,
@@ -1689,6 +1623,59 @@ mod tests {
             detected_points(&points),
             vec![Point2::new(5.0, 0.0), Point2::new(0.0, 7.0)]
         );
+    }
+
+    #[test]
+    fn a_zero_from_the_client_pose_rotates_the_sight_origin_with_the_tracker() {
+        let screens = edge_calibrations();
+        let mut filter = FoveatedAimpointState::new();
+        let target = Point2::new(0.7, 0.4);
+        let zero = Isometry3::from_parts(
+            Translation3::new(0.019, -0.081, 0.0),
+            UnitQuaternion::from_scaled_axis(Vector3::new(0.018, 0.012, 0.0)),
+        );
+        for roll in [-0.55, 0.0, 0.55] {
+            let orientation = UnitQuaternion::from_euler_angles(0.15, -0.1, roll);
+            let on_screen = screens[0].1.point_at_uv(target).unwrap().coords;
+            filter.filter.orientation = orientation;
+            filter.filter.position =
+                (on_screen - orientation * (zero * Point3::new(0., 0., 2.5)).coords).into();
+            let (rotation, translation, aim) =
+                ats_helpers::get_raycast_aimpoint(&filter, &screens[0].1, Some(zero));
+            assert!((aim.unwrap().0 - target).norm() < 1e-5);
+            let pose = transform_pose_for_client(*rotation.matrix(), translation.vector);
+            let aim_pose = sight_pose(*rotation.matrix(), translation.vector, Some(zero));
+            let line = (client_axis_flip() * on_screen - aim_pose.translation).normalize();
+            assert!(
+                (line + aim_pose.rotation.column(2)).norm() < 1e-5,
+                "the sight line misses the aimpoint at roll {roll}"
+            );
+            let start = client_axis_flip() * zero.translation.vector;
+            assert!(
+                (aim_pose.translation - pose.translation - pose.rotation * start).norm() < 1e-5
+            );
+            let bare = sight_pose(*rotation.matrix(), translation.vector, None);
+            assert_eq!(
+                (bare.rotation, bare.translation),
+                (pose.rotation, pose.translation)
+            );
+            let event = TrackingEvent {
+                timestamp: 0,
+                screen_id: 0,
+                pose,
+                aim_pose,
+                distance: 2.5,
+                aimpoint: target.coords,
+            };
+            let fitted = calculate_zero_offset_from_tracking_event(
+                zero.translation,
+                target,
+                &screens,
+                &event,
+            )
+            .unwrap();
+            assert!(fitted.angle_to(&zero.rotation) < 1e-5);
+        }
     }
 
     /// The calibration wizard's edge pattern on a 55 inch screen (see `tests/marker_order.rs`).

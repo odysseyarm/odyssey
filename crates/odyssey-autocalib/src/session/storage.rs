@@ -172,7 +172,6 @@ pub fn save_correction(
 }
 
 /// Keeps the calibration `correction` is about to replace, without writing the new one.
-/// Manual calibration uses this with an empty `moved`.
 ///
 /// # Errors
 ///

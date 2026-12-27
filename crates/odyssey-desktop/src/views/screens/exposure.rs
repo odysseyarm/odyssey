@@ -7,7 +7,9 @@ use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::pag7665::Exposure;
 
 use super::ScreensView;
-use crate::components::sensor_settings::{exposure_rows, parse_exposure_gain, read_live_exposure};
+use crate::components::sensor_settings::{
+    exposure_rows, parse_exposure_gain, read_live_exposure, stepped,
+};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::runtime;
 use crate::screen_groups::ScreenGroups;
@@ -66,13 +68,10 @@ impl ScreensView {
 
     /// Moves the typed exposure and gain `step` rungs along the brightness scale.
     fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::views::calibrate::manual::brightness::{LADDER, nearest};
         let exposure = self.exposure.read(cx).value().trim().parse::<u16>();
         let gain = self.gain.read(cx).value().trim().parse::<u8>();
-        let next = nearest(exposure.unwrap_or(DEFAULTS.0), gain.unwrap_or(DEFAULTS.1))
-            .saturating_add_signed(step)
-            .min(LADDER.len() - 1);
-        let (exposure, gain) = LADDER[next];
+        let typed = (exposure.unwrap_or(DEFAULTS.0), gain.unwrap_or(DEFAULTS.1));
+        let (exposure, gain) = stepped(typed, step);
         self.fill_exposure(exposure.into(), gain.into(), window, cx);
         self.clear_exposure_error(cx);
     }
