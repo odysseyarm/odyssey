@@ -87,7 +87,6 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
 ///
 /// Returns the sensor error that ended tracking.
 pub async fn object_mode<'a, P: Platform>(
-    pid: u16,
     mut ctx: ObjectModeContext<'a, '_, P>,
 ) -> Result<ImageHandoff<P::L2capChannels>, Paj7025Error<DeviceError<Error, Infallible>>> {
     defmt::info!("Entering Object Mode on {}", P::NAME);
@@ -99,7 +98,7 @@ pub async fn object_mode<'a, P: Platform>(
     let near = ctx.paj7025r2;
     let wide = ctx.paj7025r3;
     let mut control = Control {
-        pid,
+        pid: P::PRODUCT as u16,
         device_id: P::device_id(),
         firmware_version_string: ctx.firmware_version_string,
         capabilities: P::CAPABILITIES,

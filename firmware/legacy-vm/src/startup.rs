@@ -9,6 +9,7 @@ use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_time::Timer;
 use legacy_common::fodtrigger::FodTrigger;
 use legacy_common::object_mode::{ObjectModeContext, object_mode};
+use legacy_common::platform::Platform as _;
 use legacy_common::{settings, usb};
 
 use crate::l2cap::VmL2capChannels;
@@ -52,7 +53,7 @@ pub async fn run(spawner: Spawner) -> ! {
     let board = split_board!(p);
     let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
     let (usb_dev, usb_snd, usb_rcv, usb_signal) = usb::usb_device(
-        0x520F,
+        VmPlatform::PRODUCT as u16,
         utils::device_id(),
         utils::FIRMWARE_VERSION,
         odyssey_version::cargo_semver!(),
@@ -175,7 +176,7 @@ pub async fn run(spawner: Spawner) -> ! {
         battery_soc: &BATTERY_SOC,
         battery_charging: &BATTERY_CHARGING,
     };
-    let handoff = match object_mode(0x520F, ctx).await {
+    let handoff = match object_mode(ctx).await {
         Ok(handoff) => handoff,
         Err(error) => {
             defmt::error!(

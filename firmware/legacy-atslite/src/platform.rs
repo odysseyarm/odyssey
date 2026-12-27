@@ -3,8 +3,8 @@
 
 use atslite_common::device_control::Origin;
 use atslite_common::icm_fifo;
-use legacy_common::odyssey_protocol::FirmwareVersion;
 use legacy_common::odyssey_protocol::v1::{Capabilities, Request};
+use legacy_common::odyssey_protocol::{FirmwareVersion, ProductId};
 use legacy_common::platform::Link;
 use legacy_common::settings::SettingsStore;
 
@@ -21,6 +21,7 @@ impl legacy_common::platform::Platform for AtslitePlatform {
     type Timer = embassy_nrf::peripherals::TIMER0;
 
     const NAME: &'static str = "ATSlite (nRF5340)";
+    const PRODUCT: ProductId = ProductId::AtsLite;
     const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
         .union(Capabilities::NETCORE_VERSION)
         .union(Capabilities::AUTO_TRANSPORT)

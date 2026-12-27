@@ -300,7 +300,7 @@ async fn main(spawner: Spawner) {
     defmt::info!("Initializing USB...");
     let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
     let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
-        0x5211, // Lite1 PID
+        lite1::usb::PID,
         FIRMWARE_VERSION,
         odyssey_version::cargo_semver!(),
         usb_product_name,

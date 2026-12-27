@@ -40,6 +40,7 @@ use legacy_atslite::{
 use legacy_atslite_boot_api::BootConfirmation;
 use legacy_common::object_mode::{ObjectModeContext, object_mode};
 use legacy_common::odyssey_protocol::control::device::TransportMode;
+use legacy_common::platform::Platform as _;
 use legacy_common::{Paj, settings, usb};
 use npm1300_rs::{self, NPM1300};
 use static_cell::StaticCell;
@@ -355,7 +356,7 @@ async fn main(spawner: Spawner) {
 
     let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
     let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
-        0x5210, // Atslite PID
+        AtslitePlatform::PRODUCT as u16,
         utils::device_id(),
         FIRMWARE_VERSION,
         odyssey_version::cargo_semver!(),
@@ -414,7 +415,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(
         legacy_atslite::device_control_task::device_control_task(
             FIRMWARE_VERSION_STRING,
-            0x5210,
+            AtslitePlatform::PRODUCT as u16,
             active_transport,
         )
         .unwrap(),
@@ -482,7 +483,7 @@ async fn main(spawner: Spawner) {
     defmt::info!("Initialization complete; entering object mode");
     Phase::Tracking.publish();
     atslite_common::ota::TRACKING_STARTED.signal(());
-    let handoff = match object_mode(0x5210, ctx).await {
+    let handoff = match object_mode(ctx).await {
         Ok(handoff) => handoff,
         Err(e) => {
             atslite_common::ota::BOOT_FAILED.signal(());

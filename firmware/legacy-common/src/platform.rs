@@ -2,8 +2,8 @@
 //! logic here stays board-independent.
 pub use donger_common::links::Link;
 
-use crate::odyssey_protocol::FirmwareVersion;
 use crate::odyssey_protocol::v1::{Capabilities, HostMsg, Request, UnitMsg};
+use crate::odyssey_protocol::{FirmwareVersion, ProductId};
 use crate::settings::SettingsStore;
 
 /// One IMU sample.
@@ -68,6 +68,9 @@ pub trait Platform {
     type Timer: embassy_nrf::timer::Instance;
 
     const NAME: &'static str;
+
+    /// Tells hosts which tracker this is, in the USB descriptors and in answers.
+    const PRODUCT: ProductId;
 
     /// OTA service supplied by this board's library, absent on USB-only boards.
     const OTA: Option<ota_channel::OtaHandle>;
