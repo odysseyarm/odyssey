@@ -538,6 +538,28 @@ async fn advertise<'values, 'server, C: Controller>(
     }
 }
 
+/// A write to the Demand or the Mode characteristic.
+enum Command {
+    Demand(bool),
+    Mode(Mode),
+}
+
+/// Why the peer may not use the board, if so. Only the owner may, over an encrypted link.
+fn refusal(
+    conn: &GattConnection<'_, '_, DefaultPacketPool>,
+    owner: Option<OwnerBond>,
+    current: Option<&OwnerBond>,
+) -> Result<Option<AttErrorCode>, Error> {
+    let encrypted = conn.raw().security_level()?.encrypted();
+    Ok(if !encrypted {
+        Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
+    } else if !owner.is_some_and(|owner| owner.permits(encrypted, current)) {
+        Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
+    } else {
+        None
+    })
+}
+
 async fn session<F: NorFlash, O: NorFlash>(
     server: &Server<'_>,
     conn: &GattConnection<'_, '_, DefaultPacketPool>,
@@ -573,10 +595,8 @@ async fn session<F: NorFlash, O: NorFlash>(
             }
         };
         match event {
-            GattConnectionEvent::Disconnected { .. } => {
-                receiver.abort();
-                OTA_ACTIVE.store(false, Ordering::Release);
-                CHANGED.signal(());
+            // `serve` turns the outputs off and forgets the update.
+            GattConnectionEvent::Disconnected { .. } | GattConnectionEvent::PairingFailed(_) => {
                 return Ok(());
             }
             GattConnectionEvent::Encrypted {
@@ -613,7 +633,6 @@ async fn session<F: NorFlash, O: NorFlash>(
                     _ => return Ok(()),
                 }
             }
-            GattConnectionEvent::PairingFailed(_) => return Ok(()),
             GattConnectionEvent::Gatt { event } => {
                 let mut update = None;
                 let mut ota_action = Action::Continue;
@@ -625,18 +644,7 @@ async fn session<F: NorFlash, O: NorFlash>(
                         if !ota_negotiated {
                             Some(AttErrorCode::VALUE_NOT_ALLOWED)
                         } else {
-                            let encrypted = conn.raw().security_level()?.encrypted();
-                            let current = current_bond();
-                            if !encrypted {
-                                Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
-                            } else if !bonds
-                                .owner()
-                                .is_some_and(|owner| owner.permits(encrypted, current.as_ref()))
-                            {
-                                Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
-                            } else {
-                                None
-                            }
+                            refusal(conn, bonds.owner(), current_bond().as_ref())?
                         }
                     }
                     GattEvent::Write(write) if write.handle() == server.markers.hello.handle => {
@@ -662,8 +670,7 @@ async fn session<F: NorFlash, O: NorFlash>(
                         }
                     }
                     GattEvent::Write(write) => {
-                        let encrypted = conn.raw().security_level()?.encrypted();
-                        let current = current_bond();
+                        let refused = refusal(conn, bonds.owner(), current_bond().as_ref())?;
                         let is_ota = write.handle() == server.markers.ota.handle;
                         let is_ota_cccd = server.markers.ota.cccd_handle == Some(write.handle());
                         let is_command = matches!(
@@ -680,13 +687,8 @@ async fn session<F: NorFlash, O: NorFlash>(
                             negotiated
                         }) {
                             Some(AttErrorCode::VALUE_NOT_ALLOWED)
-                        } else if !encrypted {
-                            Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
-                        } else if !bonds
-                            .owner()
-                            .is_some_and(|owner| owner.permits(encrypted, current.as_ref()))
-                        {
-                            Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
+                        } else if refused.is_some() {
+                            refused
                         } else if is_command != is_data
                             || (!is_command
                                 && !matches!(
@@ -711,11 +713,11 @@ async fn session<F: NorFlash, O: NorFlash>(
                             let parsed = if write.handle() == server.markers.demand.handle {
                                 write
                                     .with_data(|_, data| parse_demand(data))
-                                    .map(|active| (false, u8::from(active)))
+                                    .map(Command::Demand)
                             } else {
                                 write
                                     .with_data(|_, data| Mode::parse(data))
-                                    .map(|mode| (true, mode as u8))
+                                    .map(Command::Mode)
                             };
                             match parsed {
                                 Ok(command) => {
@@ -784,15 +786,12 @@ async fn session<F: NorFlash, O: NorFlash>(
                     }
                     (None, event) => event.accept()?,
                 };
-                if let Some((mode, value)) = update {
-                    state(|s| {
-                        if mode {
-                            s.write_mode(&[value])
-                                .expect("GATT mode command passed validation");
-                        } else {
-                            s.write_demand(&[value], Instant::now().as_millis())
-                                .expect("GATT demand command passed validation");
+                if let Some(command) = update {
+                    state(|s| match command {
+                        Command::Demand(active) => {
+                            s.set_demand(active, Instant::now().as_millis());
                         }
+                        Command::Mode(mode) => s.set_mode(mode),
                     });
                     CHANGED.signal(());
                 }
