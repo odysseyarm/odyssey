@@ -16,6 +16,11 @@ const REPORT_SCHEMA_EXTENSION_LEN: usize = ReportKind::ALL.len() * 4;
 /// Since: Unreleased.
 pub const HELLO_EXTENSIONS_LEN: usize = 32;
 
+const _: () = assert!(
+    2 + REPORT_SCHEMA_EXTENSION_LEN <= HELLO_EXTENSIONS_LEN,
+    "the schema fingerprints of every report have to fit a Hello"
+);
+
 /// The `Hello` that a host sends to open a link, carrying its protocol version.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
