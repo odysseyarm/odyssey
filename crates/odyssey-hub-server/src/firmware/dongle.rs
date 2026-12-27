@@ -19,14 +19,14 @@ mod layout {
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use odyssey_protocol::{ProductId, USB_VENDOR_ID};
 use thiserror::Error;
 
 use self::layout::{APP_ORIGIN, APPLICATION_SIZE, RAM_END, RAM_ORIGIN};
-use super::{FirmwareEntry, FirmwareSourceError};
+use super::{FirmwareEntry, FirmwareSourceError, bootloader_pid};
 
-const VID: u16 = 0x1915;
-const APP_PID: u16 = 0x5212;
-const BOOTLOADER_PID: u16 = 0x5222;
+const APP_PID: u16 = ProductId::Mux as u16;
+const BOOTLOADER_PID: u16 = bootloader_pid(APP_PID);
 const FACTORY_BOOTLOADER_PID: u16 = 0x521f;
 const BOOTLOADER_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,7 +48,7 @@ impl DongleTarget {
 
     fn from_device(device: &nusb::DeviceInfo) -> Option<Self> {
         let id = device.serial_number()?;
-        if device.vendor_id() != VID
+        if device.vendor_id() != USB_VENDOR_ID
             || !is_dongle(device.product_id(), id)
             || device.port_chain().is_empty()
         {
@@ -67,7 +67,7 @@ impl DongleTarget {
         nusb::list_devices()
             .await?
             .find(|info| {
-                info.vendor_id() == VID
+                info.vendor_id() == USB_VENDOR_ID
                     && info.bus_id() == self.bus
                     && info.port_chain() == self.ports
                     && info
@@ -78,7 +78,7 @@ impl DongleTarget {
     }
 }
 
-/// Whether a device with the vendor id [`VID`] is a dongle.
+/// Whether a device with the vendor id [`USB_VENDOR_ID`] is a dongle.
 fn is_dongle(product_id: u16, serial: &str) -> bool {
     match product_id {
         APP_PID | BOOTLOADER_PID => !serial.is_empty(),

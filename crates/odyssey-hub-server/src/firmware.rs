@@ -17,6 +17,7 @@ pub use odyssey_firmware_manifest::{
     installable_by_update,
 };
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_protocol::{ProductId, USB_VENDOR_ID};
 use odyssey_version::legacy_bootloader_version;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
@@ -26,10 +27,10 @@ use crate::policy;
 
 /// The manifest's device type name for each known (VID, PID).
 pub const DEVICE_MAP: &[(u16, u16, &str)] = &[
-    (0x1915, 0x5210, "legacy-atslite1"),
-    (0x1915, 0x5211, "atslite1"),
-    (0x1915, 0x5212, "dongle"),
-    (0x1915, 0x5213, "marker-control-board"),
+    (USB_VENDOR_ID, ProductId::AtsLite as u16, "legacy-atslite1"),
+    (USB_VENDOR_ID, ProductId::AtsPro as u16, "atslite1"),
+    (USB_VENDOR_ID, ProductId::Mux as u16, "dongle"),
+    (USB_VENDOR_ID, 0x5213, "marker-control-board"),
 ];
 
 /// The product id a device enumerates under while its bootloader is running.

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use nusb::hotplug::{HotplugEvent, HotplugWatch};
+use odyssey_protocol::USB_VENDOR_ID;
 use serialport::{SerialPort, SerialPortType};
 
 use super::layout::{
@@ -16,7 +17,7 @@ use super::layout::{
 use super::nordic::{self, Link, Package, Query};
 use super::{
     DongleTarget, DongleUpdateError, DongleUpdateProgress, FACTORY_BOOTLOADER_PID, FirmwareEntry,
-    VID, connected_targets, download_application, enter_bootloader, flash_application, is_dongle,
+    connected_targets, download_application, enter_bootloader, flash_application, is_dongle,
     package, read_asset,
 };
 
@@ -218,7 +219,7 @@ fn serial_port(target: &DongleTarget) -> Result<Option<String>, DongleUpdateErro
             return false;
         }
         matches!(&port.port_type, SerialPortType::UsbPort(info)
-        if info.vid == VID && info.pid == FACTORY_BOOTLOADER_PID
+        if info.vid == USB_VENDOR_ID && info.pid == FACTORY_BOOTLOADER_PID
         && info.location.as_ref().is_some_and(|location| {
             let bus = location.bus_id();
             // nusb pads Linux bus numbers and formats macOS bus numbers in hexadecimal.

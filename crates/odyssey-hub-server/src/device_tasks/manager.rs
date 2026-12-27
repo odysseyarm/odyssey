@@ -23,7 +23,7 @@ use nusb::hotplug::HotplugWatch;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::ProductId;
+use odyssey_protocol::{ProductId, USB_VENDOR_ID};
 use odyssey_usb::device::{MuxDevice, Session};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::sleep;
@@ -52,9 +52,6 @@ async fn read_firmware_identity(info: &nusb::DeviceInfo) -> Option<FirmwareVersi
         .parse()
         .ok()
 }
-
-/// Nordic Semiconductor's USB vendor id, which every Odyssey unit enumerates under.
-const ODYSSEY_USB_VENDOR_ID: u16 = 0x1915;
 
 /// Pause between USB scans. A plug or unplug the OS reports starts a scan at once.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -292,7 +289,7 @@ impl UsbDeviceManager {
         let mut present = PresentUsbDevices::default();
         let mut found_new = false;
         for dev_info in devices {
-            if dev_info.vendor_id() != ODYSSEY_USB_VENDOR_ID {
+            if dev_info.vendor_id() != USB_VENDOR_ID {
                 continue;
             }
             let device_type =
@@ -346,7 +343,7 @@ impl UsbDeviceManager {
         let hubs = std::mem::take(&mut self.hubs);
         for hub in hubs {
             let still_present = devices.iter().any(|device| {
-                device.vendor_id() == ODYSSEY_USB_VENDOR_ID
+                device.vendor_id() == USB_VENDOR_ID
                     && ProductId::from_u16(device.product_id()) == Some(ProductId::Mux)
                     && device.id() == hub.info.id()
             });
