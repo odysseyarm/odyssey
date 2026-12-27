@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use btleplug::api::{Characteristic, Peripheral as _, ValueNotification, WriteType};
+use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, ValueNotification, WriteType};
 use btleplug::platform::Peripheral;
 use futures::{Stream, StreamExt as _};
 use odyssey_hub_common::accessory::{
@@ -26,15 +26,15 @@ use odyssey_protocol::marker_control::{self, Mode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::rpc::HELLO_KEY;
 use odyssey_protocol::v1::{
-    Channel, DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MarkerOtaExchange, Request,
-    Response, UnitMsg,
+    Channel, DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MarkerOtaExchange, MarkerOtaReply,
+    Request, Response, UnitMsg,
 };
 use odyssey_protocol::{FirmwareVersion, List, ota};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{RadioEvent, io, native};
+use super::{RadioEvent, io, native, timed};
 use crate::dongle_list::{DongleList, DongleRequestError};
 
 const CONNECT_ATTEMPTS: usize = 4;
@@ -223,7 +223,7 @@ impl Link {
                 }
                 // Dropping a pending BlueZ Connect leaves it running. Retry completed
                 // failures (e.g. HCI 0x3E), not an in-flight connection.
-                tokio::time::timeout(Duration::from_secs(30), async {
+                timed(Duration::from_secs(30), "Bluetooth connect", async {
                     let mut connected = peripheral.connect().await;
                     for _ in 1..CONNECT_ATTEMPTS {
                         let Err(error) = &connected else { break };
@@ -232,13 +232,15 @@ impl Link {
                     }
                     connected.map_err(|error| error.to_string())
                 })
-                .await
-                .map_err(|_elapsed| "Bluetooth connect timed out".to_string())??;
+                .await?;
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if enroll && info.ty == AccessoryType::MarkerControlBoard {
-                    tokio::time::timeout(ENROLL_TIMEOUT, native::pair(peripheral))
-                        .await
-                        .map_err(|_elapsed| "Bluetooth pairing timed out".to_string())??;
+                    timed(
+                        ENROLL_TIMEOUT,
+                        "Bluetooth pairing",
+                        native::pair(peripheral),
+                    )
+                    .await?;
                 }
                 io(peripheral.discover_services()).await?;
                 let uuid = Uuid::from_bytes(profile(info.ty).characteristic_uuid());
@@ -249,9 +251,7 @@ impl Link {
                     .ok_or_else(|| format!("Accessory characteristic {uuid} unavailable"))?;
                 if info.ty == AccessoryType::MarkerControlBoard {
                     if found.service_uuid != Uuid::from_bytes(marker_control::SERVICE_UUID)
-                        || !found
-                            .properties
-                            .contains(btleplug::api::CharPropFlags::WRITE)
+                        || !found.properties.contains(CharPropFlags::WRITE)
                     {
                         return Err(
                             "Marker demand characteristic does not support acknowledged writes"
@@ -263,23 +263,11 @@ impl Link {
                     } else {
                         Duration::from_secs(1)
                     };
-                    let hello_uuid = Uuid::from_bytes(marker_control::HELLO_UUID);
-                    let hello_characteristic = peripheral
-                        .characteristics()
-                        .into_iter()
-                        .find(|c| {
-                            c.uuid == hello_uuid
-                                && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
-                        })
-                        .ok_or_else(|| {
-                            format!("Marker Hello characteristic {hello_uuid} unavailable")
-                        })?;
+                    let hello_characteristic =
+                        marker_characteristic(peripheral, marker_control::HELLO_UUID, "Hello")?;
                     if !hello_characteristic
                         .properties
-                        .contains(btleplug::api::CharPropFlags::WRITE)
-                        || !hello_characteristic
-                            .properties
-                            .contains(btleplug::api::CharPropFlags::READ)
+                        .contains(CharPropFlags::READ | CharPropFlags::WRITE)
                     {
                         return Err(
                             "Marker Hello characteristic must support read and acknowledged write"
@@ -293,13 +281,12 @@ impl Link {
                     if purpose == LinkPurpose::Update {
                         return Ok(());
                     }
-                    tokio::time::timeout(
+                    timed(
                         timeout,
+                        "Marker secure access",
                         peripheral.write(&found, &[0], WriteType::WithResponse),
                     )
-                    .await
-                    .map_err(|_elapsed| "Marker secure access timed out".to_string())?
-                    .map_err(|e| e.to_string())?;
+                    .await?;
                     *characteristic = Some(found);
                     *demand_open = true;
                 } else {
@@ -404,35 +391,29 @@ impl Link {
     pub(super) async fn marker_window(&self) -> Result<MarkerWindow, String> {
         match self {
             Self::Native { peripheral, .. } => {
-                let uuid = Uuid::from_bytes(marker_control::OTA_UUID);
-                let characteristic = peripheral
-                    .characteristics()
-                    .into_iter()
-                    .find(|c| {
-                        c.uuid == uuid
-                            && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
-                    })
-                    .ok_or_else(|| format!("Marker OTA characteristic {uuid} unavailable"))?;
-                if !characteristic.properties.contains(
-                    btleplug::api::CharPropFlags::WRITE_WITHOUT_RESPONSE
-                        | btleplug::api::CharPropFlags::NOTIFY,
-                ) {
+                let characteristic =
+                    marker_characteristic(peripheral, marker_control::OTA_UUID, "OTA")?;
+                if !characteristic
+                    .properties
+                    .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE | CharPropFlags::NOTIFY)
+                {
                     return Err(
                         "Marker OTA characteristic lacks write-without-response/notify support"
                             .into(),
                     );
                 }
-                tokio::time::timeout(OTA_IO_TIMEOUT, peripheral.subscribe(&characteristic))
-                    .await
-                    .map_err(|_elapsed| {
-                        "Marker OTA notification subscription timed out".to_string()
-                    })?
-                    .map_err(|error| error.to_string())?;
-                let notifications =
-                    tokio::time::timeout(OTA_IO_TIMEOUT, peripheral.notifications())
-                        .await
-                        .map_err(|_elapsed| "Marker OTA notification stream timed out".to_string())?
-                        .map_err(|error| error.to_string())?;
+                timed(
+                    OTA_IO_TIMEOUT,
+                    "Marker OTA notification subscription",
+                    peripheral.subscribe(&characteristic),
+                )
+                .await?;
+                let notifications = timed(
+                    OTA_IO_TIMEOUT,
+                    "Marker OTA notification stream",
+                    peripheral.notifications(),
+                )
+                .await?;
                 Ok(MarkerWindow::Native {
                     peripheral: peripheral.clone(),
                     characteristic,
@@ -459,33 +440,28 @@ impl Link {
         }
         match self {
             Self::Native { peripheral, .. } => {
-                let uuid = Uuid::from_bytes(marker_control::OTA_UUID);
-                let characteristic = peripheral
-                    .characteristics()
-                    .into_iter()
-                    .find(|c| {
-                        c.uuid == uuid
-                            && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
-                    })
-                    .ok_or_else(|| format!("Marker OTA characteristic {uuid} unavailable"))?;
-                if !characteristic.properties.contains(
-                    btleplug::api::CharPropFlags::READ | btleplug::api::CharPropFlags::WRITE,
-                ) {
+                let characteristic =
+                    marker_characteristic(peripheral, marker_control::OTA_UUID, "OTA")?;
+                if !characteristic
+                    .properties
+                    .contains(CharPropFlags::READ | CharPropFlags::WRITE)
+                {
                     return Err(
                         "Marker OTA characteristic lacks acknowledged read/write support".into(),
                     );
                 }
-                tokio::time::timeout(
+                timed(
                     OTA_IO_TIMEOUT,
+                    "Marker OTA write",
                     peripheral.write(&characteristic, frame, WriteType::WithResponse),
                 )
-                .await
-                .map_err(|_elapsed| "Marker OTA write timed out".to_string())?
-                .map_err(|error| error.to_string())?;
-                let status = tokio::time::timeout(OTA_IO_TIMEOUT, peripheral.read(&characteristic))
-                    .await
-                    .map_err(|_elapsed| "Marker OTA status read timed out".to_string())?
-                    .map_err(|error| error.to_string())?;
+                .await?;
+                let status = timed(
+                    OTA_IO_TIMEOUT,
+                    "Marker OTA status read",
+                    peripheral.read(&characteristic),
+                )
+                .await?;
                 status.try_into().map_err(|_length_error| {
                     "Marker OTA returned status with invalid length".to_string()
                 })
@@ -498,19 +474,7 @@ impl Link {
                 firmware_version,
                 ..
             } => {
-                let mut data = List::default();
-                data.0
-                    .extend_from_slice(frame)
-                    .map_err(|_capacity| "Marker OTA frame exceeds transport capacity")?;
-                let reply = list
-                    .marker_ota_exchange(
-                        id,
-                        MarkerOtaExchange {
-                            address: *address,
-                            frame: data,
-                        },
-                    )
-                    .await?;
+                let reply = dongle_ota_exchange(list, id, *address, frame).await?;
                 *ota_frame = clamp_ota_frame(reply.max_frame);
                 *firmware_version = reply.firmware_version;
                 reply
@@ -574,13 +538,12 @@ impl Link {
                 let characteristic = characteristic
                     .as_ref()
                     .ok_or("Marker characteristic unavailable")?;
-                tokio::time::timeout(
+                timed(
                     Duration::from_secs(1),
+                    "Marker demand write",
                     peripheral.write(characteristic, &[u8::from(active)], WriteType::WithResponse),
                 )
                 .await
-                .map_err(|_elapsed| "Marker demand write timed out".to_string())?
-                .map_err(|e| e.to_string())
             }
             Self::Dongle {
                 list, id, address, ..
@@ -601,22 +564,14 @@ impl Link {
     pub(super) async fn marker_mode(&self, mode: Mode) -> Result<(), String> {
         match self {
             Self::Native { peripheral, .. } => {
-                let uuid = Uuid::from_bytes(marker_control::MODE_UUID);
-                let characteristic = peripheral
-                    .characteristics()
-                    .into_iter()
-                    .find(|c| {
-                        c.uuid == uuid
-                            && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
-                    })
-                    .ok_or("Marker mode characteristic unavailable")?;
-                tokio::time::timeout(
+                let characteristic =
+                    marker_characteristic(peripheral, marker_control::MODE_UUID, "mode")?;
+                timed(
                     Duration::from_secs(3),
+                    "Marker mode write",
                     peripheral.write(&characteristic, &[mode as u8], WriteType::WithResponse),
                 )
                 .await
-                .map_err(|_elapsed| "Marker mode write timed out".to_string())?
-                .map_err(|e| e.to_string())
             }
             Self::Dongle {
                 list, id, address, ..
@@ -713,32 +668,19 @@ impl MarkerWindow {
                 peripheral,
                 characteristic,
                 ..
-            } => tokio::time::timeout(
-                OTA_IO_TIMEOUT,
-                peripheral.write(characteristic, frame, WriteType::WithoutResponse),
-            )
-            .await
-            .map_err(|_elapsed| "Marker OTA window write timed out".to_string())?
-            .map_err(|error| error.to_string()),
+            } => {
+                timed(
+                    OTA_IO_TIMEOUT,
+                    "Marker OTA window write",
+                    peripheral.write(characteristic, frame, WriteType::WithoutResponse),
+                )
+                .await
+            }
             Self::Dongle {
                 list, id, address, ..
             } => {
-                let mut data = List::default();
-                data.0
-                    .extend_from_slice(frame)
-                    .map_err(|_capacity| "Marker OTA frame exceeds transport capacity")?;
-                let reply = tokio::time::timeout(
-                    OTA_IO_TIMEOUT,
-                    list.marker_ota_exchange(
-                        id,
-                        MarkerOtaExchange {
-                            address: *address,
-                            frame: data,
-                        },
-                    ),
-                )
-                .await
-                .map_err(|_elapsed| "Marker OTA window write timed out".to_string())??;
+                let exchange = dongle_ota_exchange(list, id, *address, frame);
+                let reply = timed(OTA_IO_TIMEOUT, "Marker OTA window write", exchange).await?;
                 if reply.status.is_some() {
                     return Err("Marker OTA data write returned unexpected status".into());
                 }
@@ -754,7 +696,7 @@ impl MarkerWindow {
                 notifications,
                 ..
             } => {
-                let notification = tokio::time::timeout(OTA_IO_TIMEOUT, async {
+                let notification = timed(OTA_IO_TIMEOUT, "Marker OTA notification", async {
                     loop {
                         let notification = notifications
                             .next()
@@ -765,8 +707,7 @@ impl MarkerWindow {
                         }
                     }
                 })
-                .await
-                .map_err(|_elapsed| "Marker OTA notification timed out".to_string())??;
+                .await?;
                 notification.value.try_into().map_err(|_length_error| {
                     "Marker OTA returned status with invalid length".to_string()
                 })
@@ -774,24 +715,48 @@ impl MarkerWindow {
             Self::Dongle {
                 list, id, address, ..
             } => {
-                let reply = tokio::time::timeout(
-                    OTA_IO_TIMEOUT,
-                    list.marker_ota_exchange(
-                        id,
-                        MarkerOtaExchange {
-                            address: *address,
-                            frame: List::default(),
-                        },
-                    ),
-                )
-                .await
-                .map_err(|_elapsed| "Marker OTA window status timed out".to_string())??;
+                let exchange = dongle_ota_exchange(list, id, *address, &[]);
+                let reply = timed(OTA_IO_TIMEOUT, "Marker OTA window status", exchange).await?;
                 reply
                     .status
                     .ok_or_else(|| "Marker OTA status reply unavailable".to_string())
             }
         }
     }
+}
+
+/// Finds a characteristic of the marker service. `name` says in the error which one is missing.
+fn marker_characteristic(
+    peripheral: &Peripheral,
+    uuid: [u8; 16],
+    name: &str,
+) -> Result<Characteristic, String> {
+    let uuid = Uuid::from_bytes(uuid);
+    let service = Uuid::from_bytes(marker_control::SERVICE_UUID);
+    peripheral
+        .characteristics()
+        .into_iter()
+        .find(|c| c.uuid == uuid && c.service_uuid == service)
+        .ok_or_else(|| format!("Marker {name} characteristic {uuid} unavailable"))
+}
+
+/// Has the dongle pass an OTA frame to the board at `address`. An empty one only asks for the
+/// next status.
+async fn dongle_ota_exchange(
+    list: &DongleList,
+    id: &str,
+    address: [u8; 6],
+    frame: &[u8],
+) -> Result<MarkerOtaReply, String> {
+    let mut data = List::default();
+    data.0
+        .extend_from_slice(frame)
+        .map_err(|_capacity| "Marker OTA frame exceeds transport capacity")?;
+    let request = MarkerOtaExchange {
+        address,
+        frame: data,
+    };
+    list.marker_ota_exchange(id, request).await
 }
 
 /// Waits until the dongle reports that the link to `address` has opened. A failed connect attempt
@@ -840,17 +805,18 @@ async fn negotiate_marker(
             body: Request::Hello(HostHello::CURRENT),
         })
         .map_err(|error| error.to_string())?;
-    tokio::time::timeout(
+    timed(
         timeout,
+        "Marker Hello write",
         peripheral.write(characteristic, writer.finish(), WriteType::WithResponse),
     )
-    .await
-    .map_err(|_elapsed| "Marker Hello write timed out".to_string())?
-    .map_err(|error| error.to_string())?;
-    let response = tokio::time::timeout(timeout, peripheral.read(characteristic))
-        .await
-        .map_err(|_elapsed| "Marker Hello read timed out".to_string())?
-        .map_err(|error| error.to_string())?;
+    .await?;
+    let response = timed(
+        timeout,
+        "Marker Hello read",
+        peripheral.read(characteristic),
+    )
+    .await?;
     parse_marker_hello(&response)
 }
 

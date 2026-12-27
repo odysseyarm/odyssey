@@ -1331,9 +1331,18 @@ impl SessionContext {
 }
 
 async fn io<T>(future: impl Future<Output = Result<T, impl Display>>) -> Result<T, String> {
-    time::timeout(Duration::from_secs(8), future)
+    timed(Duration::from_secs(8), "Bluetooth operation", future).await
+}
+
+/// Waits for `future` for at most `limit`. `what` says in the error what took too long.
+async fn timed<T>(
+    limit: Duration,
+    what: &str,
+    future: impl Future<Output = Result<T, impl Display>>,
+) -> Result<T, String> {
+    time::timeout(limit, future)
         .await
-        .map_err(|_elapsed| "Bluetooth operation timed out".to_string())?
+        .map_err(|_elapsed| format!("{what} timed out"))?
         .map_err(|error| error.to_string())
 }
 
