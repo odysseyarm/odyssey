@@ -23,7 +23,7 @@ use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
 use super::pairing::Pairing;
 use super::retry::{STREAM_CONTROL_ATTEMPT_TIMEOUT, STREAM_CONTROL_ATTEMPTS, resend_schedule};
-use super::session::{InterfaceGeneration, SchemaMismatch, Session, interface_generation, judge};
+use super::session::{SchemaMismatch, Session, Updates, judge, refuse_generation};
 use super::transport::{Incoming, LinkKind, TransferTx, Transport, messages};
 use super::usb_bulk_io::find_vendor_interface;
 use crate::{Error, Result};
@@ -94,7 +94,8 @@ pub(super) struct Core {
     pub(super) tx: TransferTx,
     pub(super) hello: OnceLock<Hello>,
     endpoints: OnceLock<Option<Vec<WireKey>>>,
-    relay_only: bool,
+    /// Whether the link carries nothing but updates, whatever the unit's version is.
+    updates_only: bool,
     streams: streams::Streams,
     /// Where the dispatcher sends image messages while a capture session runs.
     pub(super) images: Mutex<Option<mpsc::Sender<UnitMsg>>>,
@@ -156,7 +157,7 @@ impl Core {
 
     fn check_request(&self, request: &Request) -> Result<()> {
         if self.hello.get().is_some_and(|hello| {
-            (self.relay_only || !hello.protocol_compatibility().is_eq())
+            (self.updates_only || !hello.protocol_compatibility().is_eq())
                 && !request.allowed_for_update()
         }) {
             return Err(Error::UpdateRequired);
@@ -200,7 +201,7 @@ pub struct VmDevice {
 
 impl VmDevice {
     /// Starts the client tasks on `transport`. The peer has not said hello yet.
-    fn start(transport: Transport, relay_only: bool) -> Self {
+    fn start(transport: Transport) -> Self {
         let Transport {
             writer,
             incoming,
@@ -213,7 +214,7 @@ impl VmDevice {
             tx: TransferTx { writer, limit },
             hello: OnceLock::new(),
             endpoints: OnceLock::new(),
-            relay_only,
+            updates_only: kind.updates() == Updates::OverLinkOnly,
             streams: streams::Streams::default(),
             images: Mutex::new(None),
             pairing: Pairing::default(),
@@ -253,9 +254,10 @@ impl VmDevice {
     }
 
     /// Says hello on a fresh link and judges the answer.
-    async fn open(transport: Transport, relay_only: bool) -> Result<Session> {
-        let radio = transport.kind.is_radio();
-        let device = Self::start(transport, relay_only);
+    async fn open(transport: Transport) -> Result<Session> {
+        let kind = transport.kind;
+        let radio = kind.is_radio();
+        let device = Self::start(transport);
         let request = Request::Hello(HostHello::CURRENT);
         let answer = if radio {
             device
@@ -277,7 +279,7 @@ impl VmDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        Ok(judge(device, hello, radio))
+        Ok(judge(device, hello, kind.updates()))
     }
 
     /// Opens a simulated unit over in-process channels of whole transfers, with the descriptor
@@ -295,14 +297,10 @@ impl VmDevice {
         outgoing: mpsc::Sender<Vec<u8>>,
         incoming: mpsc::Receiver<(odyssey_protocol::v1::Channel, Vec<u8>)>,
     ) -> Result<Session> {
-        match interface_generation(interface_protocol) {
-            InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
-            InterfaceGeneration::Newer => {
-                return Ok(Session::DesktopUpdateRequired);
-            }
-            InterfaceGeneration::Current => {}
+        if let Some(refused) = refuse_generation(interface_protocol) {
+            return Ok(refused);
         }
-        Self::open(Transport::from_channels(outgoing, incoming), false).await
+        Self::open(Transport::from_channels(outgoing, incoming)).await
     }
 
     /// A simulated link whose peer already said hello, for tests that play the unit by hand.
@@ -312,7 +310,7 @@ impl VmDevice {
         outgoing: mpsc::Sender<Vec<u8>>,
         incoming: mpsc::Receiver<(odyssey_protocol::v1::Channel, Vec<u8>)>,
     ) -> Self {
-        let device = Self::start(Transport::from_channels(outgoing, incoming), false);
+        let device = Self::start(Transport::from_channels(outgoing, incoming));
         let _ = device.core.hello.set(hello);
         device
     }
@@ -339,16 +337,12 @@ impl VmDevice {
     async fn connect_usb_inner(info: DeviceInfo, usb_mode: UsbModeRequirement) -> Result<Session> {
         let vendor = find_vendor_interface(&info)?;
         // The descriptor tells the generation before anything is sent to the device.
-        match interface_generation(vendor.protocol) {
-            InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
-            InterfaceGeneration::Newer => {
-                return Ok(Session::DesktopUpdateRequired);
-            }
-            InterfaceGeneration::Current => {}
+        if let Some(refused) = refuse_generation(vendor.protocol) {
+            return Ok(refused);
         }
         let dev = info.open().await?;
         let iface = dev.claim_interface(vendor.number).await?;
-        let session = Self::open(Transport::usb(&iface)?, false).await?;
+        let session = Self::open(Transport::usb(&iface)?).await?;
         let Session::Ready { device, .. } = &session else {
             return Ok(session);
         };
@@ -395,18 +389,7 @@ impl VmDevice {
     /// transport errors.
     pub async fn open_via_mux(mux: MuxDevice, unit: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::open_via_mux() for {}", HexAddress(unit));
-        let restricted = !mux.hello().protocol_compatibility().is_eq();
-        let session = Self::open(Transport::relay(mux, unit), restricted).await?;
-        Ok(match session {
-            Session::Ready { device, hello } if restricted => {
-                if hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION {
-                    Session::UpdateOnly { device, hello }
-                } else {
-                    Session::UpdateRequired
-                }
-            }
-            other => other,
-        })
+        Self::open(Transport::relay(mux, unit)).await
     }
 
     /// Opens a link straight to the unit with BLE address `address` over the host's own
@@ -422,7 +405,7 @@ impl VmDevice {
     #[cfg(target_os = "linux")]
     pub async fn connect_via_l2cap(address: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::connect_via_l2cap() to {}", HexAddress(address));
-        Self::open(Transport::l2cap(address).await?, false).await
+        Self::open(Transport::l2cap(address).await?).await
     }
 
     /// What the unit reported in its `Hello`.
@@ -441,7 +424,7 @@ impl VmDevice {
     /// Whether the link can carry normal control and report traffic.
     #[must_use]
     pub fn control_ready(&self) -> bool {
-        !self.core.relay_only && self.hello().protocol_compatibility().is_eq()
+        !self.core.updates_only && self.hello().protocol_compatibility().is_eq()
     }
 
     /// How the unit's data-schema hash compares with this build's. The caller decides what a

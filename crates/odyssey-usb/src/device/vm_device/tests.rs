@@ -284,14 +284,11 @@ async fn any_failed_usb_endpoint_closes_the_link() {
     for (case, control_faults, data_faults, write_fault) in cases {
         let (control, control_in) = fake_in();
         let (data, data_in) = fake_in();
-        let device = VmDevice::start(
-            Transport::bulk(BulkEndpoints {
-                control_in,
-                data_in,
-                out: FakeOut(write_fault),
-            }),
-            false,
-        );
+        let device = VmDevice::start(Transport::bulk(BulkEndpoints {
+            control_in,
+            data_in,
+            out: FakeOut(write_fault),
+        }));
         let request = tokio::spawn({
             let device = device.clone();
             async move { device.read_uuid().await }
@@ -330,7 +327,7 @@ async fn a_bluetooth_link_closes_when_one_of_its_channels_does() {
 
     let open = || {
         let (link, unit) = L2capLink::pair().unwrap();
-        (VmDevice::start(Transport::l2cap_link(link), false), unit)
+        (VmDevice::start(Transport::l2cap_link(link)), unit)
     };
 
     let (device, [control, _data]) = open();
@@ -351,7 +348,7 @@ async fn a_bluetooth_link_closes_when_one_of_its_channels_does() {
 #[tokio::test(start_paused = true)]
 async fn losing_the_dongle_closes_the_links_through_it() {
     let (mux, dongle) = crate::device::mux_device::test_dongle::dongle().await;
-    let device = VmDevice::start(Transport::relay(mux, [8; 6]), false);
+    let device = VmDevice::start(Transport::relay(mux, [8; 6]));
     drop(dongle);
     assert_closed(&device, "the dongle is gone").await;
 }
@@ -712,7 +709,7 @@ fn open_over_radio() -> (tokio::task::JoinHandle<Result<Session>>, Peer) {
         keys: HashMap::new(),
         replies,
     };
-    (tokio::spawn(VmDevice::open(transport, false)), peer)
+    (tokio::spawn(VmDevice::open(transport)), peer)
 }
 
 #[tokio::test(start_paused = true)]

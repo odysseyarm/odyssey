@@ -13,6 +13,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
+use super::session::Updates;
 use crate::{Error, Result};
 
 /// Transfers queued towards the peer before `send` waits.
@@ -26,6 +27,8 @@ pub(super) const INCOMING_CAPACITY: usize = 128;
 pub(super) enum LinkKind {
     Usb,
     Relayed,
+    /// Through a dongle of another protocol version, which relays nothing but updates.
+    RelayedUpdates,
     /// The host's own Bluetooth adapter, straight to the unit.
     #[cfg(target_os = "linux")]
     Ble,
@@ -38,12 +41,21 @@ impl LinkKind {
     /// descriptor to tell it apart and can only be recognised by its silence.
     pub(super) const fn is_radio(self) -> bool {
         match self {
-            Self::Relayed => true,
+            Self::Relayed | Self::RelayedUpdates => true,
             #[cfg(target_os = "linux")]
             Self::Ble => true,
             Self::Usb => false,
             #[cfg(any(test, feature = "sim"))]
             Self::Simulated => false,
+        }
+    }
+
+    /// How the unit on this link gets new firmware.
+    pub(super) const fn updates(self) -> Updates {
+        match self {
+            Self::RelayedUpdates => Updates::OverLinkOnly,
+            _ if self.is_radio() => Updates::OverLink,
+            _ => Updates::Dfu,
         }
     }
 }

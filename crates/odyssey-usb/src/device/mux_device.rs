@@ -23,7 +23,7 @@ use super::mux_accessory::AccessoryDispatcher;
 use super::mux_transport::{MuxTransport, UnitRoutes, lock_routes};
 use super::pairing::Pairing;
 use super::request_table::RequestTable;
-use super::session::{InterfaceGeneration, Session, interface_generation, judge};
+use super::session::{Session, Updates, judge, refuse_generation};
 use super::transport::{Incoming, Interest, TransferTx, Transport, encode, messages};
 use super::usb_bulk_io::find_vendor_interface;
 use crate::{Error, Result};
@@ -108,12 +108,8 @@ impl MuxDevice {
     /// Returns USB open or endpoint errors, or a request error from `Hello`.
     pub async fn connect_usb(info: DeviceInfo) -> Result<Session<Self>> {
         let vendor = find_vendor_interface(&info)?;
-        match interface_generation(vendor.protocol) {
-            InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
-            InterfaceGeneration::Newer => {
-                return Ok(Session::DesktopUpdateRequired);
-            }
-            InterfaceGeneration::Current => {}
+        if let Some(refused) = refuse_generation(vendor.protocol) {
+            return Ok(refused);
         }
         let device = info.open().await?;
         let iface = device.claim_interface(vendor.number).await?;
@@ -131,12 +127,8 @@ impl MuxDevice {
         outgoing: mpsc::Sender<Vec<u8>>,
         incoming: mpsc::Receiver<(Channel, Vec<u8>)>,
     ) -> Result<Session<Self>> {
-        match interface_generation(interface_protocol) {
-            InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
-            InterfaceGeneration::Newer => {
-                return Ok(Session::DesktopUpdateRequired);
-            }
-            InterfaceGeneration::Current => {}
+        if let Some(refused) = refuse_generation(interface_protocol) {
+            return Ok(refused);
         }
         Self::open(
             MuxTransport::from_channels(outgoing, incoming),
@@ -253,7 +245,7 @@ impl MuxDevice {
         }
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        Ok(judge(device, hello, true))
+        Ok(judge(device, hello, Updates::OverLink))
     }
 
     /// What the dongle reported in its `Hello`.
@@ -741,6 +733,7 @@ mod tests {
 
     use super::test_dongle::{dongle, dongle_hello};
     use super::*;
+    use crate::device::transport::LinkKind;
     use crate::device::vm_device::VmDevice;
 
     #[tokio::test]
@@ -846,7 +839,12 @@ mod tests {
             Err(Error::UpdateRequired)
         ));
         assert!(dongle.try_request().is_none());
+        assert_eq!(
+            Transport::relay(device, [9; 6]).kind,
+            LinkKind::RelayedUpdates
+        );
     }
+
     #[tokio::test]
     async fn a_dongle_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
         let (outgoing, requests) = mpsc::channel(8);
