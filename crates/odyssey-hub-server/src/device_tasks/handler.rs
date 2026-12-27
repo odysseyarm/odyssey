@@ -158,7 +158,8 @@ impl DeviceHandler {
                 &context.screen_groups,
             )
             .await;
-        if let Some(basis) = context.zero_bases.lock().await.remove(&uuid) {
+        let basis = context.zero_bases.lock().await.remove(&uuid);
+        if let Some(basis) = basis {
             tracker.put_back_zero(basis);
         }
 
