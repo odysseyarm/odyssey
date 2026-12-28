@@ -75,7 +75,10 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
                 .unwrap_or_default(),
             screen_id: v
                 .screen_id
-                .map(|id| u8::try_from(id).map_err(|_conversion_error| "screen id out of range"))
+                .map(|id| {
+                    id.try_into()
+                        .map_err(|_conversion_error| "screen id out of range")
+                })
                 .transpose()?,
             // An unknown feature is left out. The hub keeps the saved features on an update.
             features: v
@@ -379,6 +382,7 @@ impl TryFrom<crate::MarkerOtaRequest> for ([u8; 6], String) {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_hub_common::config::ScreenId;
     use prost::Message as _;
 
     use super::*;
@@ -518,7 +522,7 @@ mod tests {
             common::accessory::AccessoryType::MarkerControlBoard,
         );
         for screen in [None, Some(0), Some(u8::MAX)] {
-            board.screen_id = screen;
+            board.screen_id = screen.map(ScreenId::new);
             let encoded = AccessoryInfo::from(board.clone());
             assert_eq!(
                 common::accessory::AccessoryInfo::try_from(encoded).unwrap(),

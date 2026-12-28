@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo};
 use bevy::prelude::{ResMut, Resource};
+use odyssey_common::ScreenId;
 use serde::{Deserialize, Serialize};
 
 const APP: AppInfo = AppInfo {
@@ -31,7 +32,7 @@ pub(crate) struct Settings {
     /// The mouse is a player of its own next to the trackers.
     pub(crate) mouse_player: bool,
     /// Screen id the player last chose among several calibrated ones.
-    pub(crate) screen: Option<u8>,
+    pub(crate) screen: Option<ScreenId>,
 }
 
 impl Default for Settings {
@@ -121,7 +122,7 @@ impl Settings {
     }
 
     /// Remembers the screen that the player chose.
-    pub(crate) fn play_on(&mut self, id: u8) {
+    pub(crate) fn play_on(&mut self, id: ScreenId) {
         self.screen = Some(id);
         self.save();
     }

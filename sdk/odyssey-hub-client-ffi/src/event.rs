@@ -119,21 +119,23 @@ impl From<common::events::TrackingEvent> for TrackingEvent {
             pose: e.pose.into(),
             aim_pose: e.aim_pose.into(),
             distance: e.distance,
-            screen_id: e.screen_id,
+            screen_id: e.screen_id.into(),
         }
     }
 }
 
-impl From<TrackingEvent> for common::events::TrackingEvent {
-    fn from(e: TrackingEvent) -> Self {
-        Self {
+impl TryFrom<TrackingEvent> for common::events::TrackingEvent {
+    type Error = std::num::TryFromIntError;
+
+    fn try_from(e: TrackingEvent) -> Result<Self, Self::Error> {
+        Ok(Self {
             timestamp: e.timestamp,
             aimpoint: e.aimpoint.into(),
             pose: e.pose.into(),
             aim_pose: e.aim_pose.into(),
             distance: e.distance,
-            screen_id: e.screen_id,
-        }
+            screen_id: e.screen_id.try_into()?,
+        })
     }
 }
 
@@ -148,7 +150,7 @@ impl From<common::events::ImpactEvent> for ImpactEvent {
 impl From<common::ScreenInfo> for ScreenInfo {
     fn from(s: common::ScreenInfo) -> Self {
         Self {
-            id: s.id,
+            id: s.id.into(),
             bounds: [
                 s.bounds[0].into(),
                 s.bounds[1].into(),

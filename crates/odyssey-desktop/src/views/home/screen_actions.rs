@@ -8,6 +8,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Toggled,
     div, px,
 };
+use odyssey_common::ScreenId;
 use odyssey_hub_common::device::{Availability, Device, DeviceGate, DfuMode};
 
 use super::{HomeEvent, HomeView};
@@ -17,7 +18,7 @@ use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
 use crate::views::device_label::{FEW_TRACKERS, format_address, other_trackers, transport_name};
-use crate::views::look_alikes::{LOOK_ALIKE_REASON, numbered, warning_mark};
+use crate::views::look_alikes::{LOOK_ALIKE_REASON, warning_mark};
 use crate::views::moves::move_card;
 use crate::workspace::{Alignment, Unlinked, Workspace};
 
@@ -103,7 +104,7 @@ fn status_and_action(status: Div, action: Button) -> Div {
 const IF_AIM_IS_OFF: &str = "If your aim is off, calibrate this display.";
 
 /// The chosen display and the calibration of screen `id` have different shapes.
-fn shape_warning(id: u8, advice: &str, p: &Palette) -> Div {
+fn shape_warning(id: ScreenId, advice: &str, p: &Palette) -> Div {
     div().text_sm().text_color(p.warning_ink).child(format!(
         "{} was calibrated on a picture with a different shape from this display. {advice}",
         screen_label(id)
@@ -154,8 +155,8 @@ impl HomeView {
     }
 
     /// The warning when trackers can't tell the selected display's `screen` from another one.
-    fn look_alike_note(&self, screen: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
-        let other = numbered(self.screen_groups.read(cx).looks_like(screen)?);
+    fn look_alike_note(&self, screen: ScreenId, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let other = screen_label(self.screen_groups.read(cx).looks_like(screen)?);
         Some(
             div()
                 .flex()
@@ -367,7 +368,7 @@ impl HomeView {
             };
             answers = answers.child(
                 button(
-                    SharedString::from(format!("use-screen-{id}")),
+                    SharedString::from(format!("use-screen-{}", id.get())),
                     label,
                     kind,
                     p,
@@ -408,7 +409,7 @@ impl HomeView {
             return None;
         }
         let linked = workspace.calibrations.get(&monitor).copied();
-        let others: Vec<u8> = workspace
+        let others: Vec<ScreenId> = workspace
             .saved_calibration_ids
             .iter()
             .copied()
@@ -467,7 +468,7 @@ impl HomeView {
         for id in others {
             row = row.child(
                 button(
-                    SharedString::from(format!("link-screen-{id}")),
+                    SharedString::from(format!("link-screen-{}", id.get())),
                     workspace.screen_name(id, cx),
                     ButtonKind::Secondary,
                     p,

@@ -188,7 +188,7 @@ impl DeviceHandler {
             None => ats_helpers::calculate_zero_offset_quat(
                 translation,
                 target,
-                &screen_calibrations,
+                screen_calibrations.for_cv(),
                 self.tracker.timeline.now(),
             ),
         }

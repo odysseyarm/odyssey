@@ -9,6 +9,7 @@ use std::sync::Arc;
 use futures::stream::BoxStream;
 use nalgebra::Point2;
 use odyssey_hub_common as common;
+use odyssey_hub_common::config::{ScreenGroupChange, ScreenGroupId};
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
     AutoExposureReply, Bond, CancelDonglePairingRequest, CancelPairingRequest,
@@ -83,14 +84,14 @@ impl HubServer {
     /// Has the connected trackers follow a change to the groups that is already made and saved.
     async fn changed_groups(
         &self,
-        group: u32,
-        change: u64,
+        group: ScreenGroupId,
+        change: ScreenGroupChange,
     ) -> Result<ScreenGroupChangeReply, RpcError> {
         self.save_screen_groups().await?;
         let problem = self.follow_groups().await.err();
         Ok(ScreenGroupChangeReply {
-            group,
-            change,
+            group: group.into(),
+            change: change.into(),
             problem: problem.map(|error| error.to_string()),
         })
     }
@@ -152,7 +153,7 @@ impl Internal for HubServer {
         &self,
         request: tonic::Request<MoveAllTrackersRequest>,
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
-        let group = request.into_inner().group;
+        let group = request.into_inner().group.into();
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
@@ -167,14 +168,13 @@ impl Internal for HubServer {
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let request = request.into_inner();
         let trackers = requested_trackers(&request.trackers)?;
+        let group = request.group.into();
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
-            .change(|groups| groups.move_trackers(&trackers, request.group, &screens))
+            .change(|groups| groups.move_trackers(&trackers, group, &screens))
             .map_err(RpcError::ScreenGroup)?;
-        Ok(Response::new(
-            self.changed_groups(request.group, change).await?,
-        ))
+        Ok(Response::new(self.changed_groups(group, change).await?))
     }
 
     async fn choose_screens(
@@ -186,7 +186,11 @@ impl Internal for HubServer {
         let chosen = request
             .screen_ids
             .iter()
-            .map(|id| u8::try_from(*id).map_err(|_error| RpcError::InvalidField("screen_ids")))
+            .map(|id| {
+                (*id)
+                    .try_into()
+                    .map_err(|_error| RpcError::InvalidField("screen_ids"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let (group, change) = self
@@ -248,7 +252,7 @@ impl Internal for HubServer {
         &self,
         request: tonic::Request<RemoveScreenGroupRequest>,
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
-        let id = request.into_inner().id;
+        let id = request.into_inner().id.into();
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
@@ -262,7 +266,7 @@ impl Internal for HubServer {
         request: tonic::Request<UndoScreenGroupChangeRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         self.screen_groups
-            .undo(request.into_inner().change)
+            .undo(request.into_inner().change.into())
             .map_err(RpcError::ScreenGroup)?;
         self.save_screen_groups().await?;
         self.follow_groups().await?;
@@ -314,7 +318,7 @@ impl Internal for HubServer {
         check_exposure(preset).map_err(Status::invalid_argument)?;
         let screens = calibrated_screens(&self.screen_calibrations.load());
         self.screen_groups
-            .edit(|groups| groups.set_exposure(request.group, preset, &screens))
+            .edit(|groups| groups.set_exposure(request.group.into(), preset, &screens))
             .map_err(RpcError::ScreenGroup)?;
         self.save_screen_groups().await?;
         self.follow_groups().await?;

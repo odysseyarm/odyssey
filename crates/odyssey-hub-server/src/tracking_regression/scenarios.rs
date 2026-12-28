@@ -293,7 +293,7 @@ fn apply_display(display: Display, screen: &mut SceneScreen) {
 
 fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
     let mut screen = SceneScreen {
-        id: 0,
+        id: 0.into(),
         calibration: odyssey_sim::synthetic_screen_calibration(),
         marker_ids: std::array::from_fn(|index| format!("screen-0-marker-{index}")),
     };
@@ -534,7 +534,7 @@ fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
             clock_basis: "Synthetic arrival microseconds from trace start; sensor IMU microseconds use separate stated offset (1000, or 4294901760 in wrap scenario), modulo 2^32; equal-time array order is IMU then optics. Optical reports use the IMU's clock.".into(),
             settings,
         }],
-        screens: vec![Screen { id: 0, calibration }],
+        screens: vec![Screen { id: 0.into(), calibration }],
         samples,
         // From 15 ft, marker noise alone gives 43 to 46 mm position RMSE and a 0.015 jump. A
         // tracker whose gravity stays at the stored tilt coasts off through the blackout and
@@ -640,7 +640,7 @@ fn truth_from_pose(screen: &SceneScreen, pose: &ScenePose) -> Truth {
     Truth {
         aimpoint: hit.uv,
         position_m: Some([x, -y, -z]),
-        screen_id: u32::from(screen.id),
+        screen_id: screen.id,
     }
 }
 
@@ -1054,7 +1054,7 @@ mod tests {
         for (frame, (aim, visible)) in scene.frames.iter().zip(labels) {
             assert_eq!(frame.truth.aimpoint, aim);
             assert_eq!(frame.visible_marker_ids, visible);
-            assert_eq!(frame.truth.screen_id, 0);
+            assert_eq!(frame.truth.screen_id.get(), 0);
         }
     }
 
@@ -1082,7 +1082,7 @@ mod tests {
         let origin = scene.frames[0].camera_to_world.position_m;
         let center: [f64; 3] = std::array::from_fn(|i| (origin[i] + marker[i]) * 0.5);
         let mut occluder = scene.screens[0].clone();
-        occluder.id = 1;
+        occluder.id = 1.into();
         occluder.marker_ids = std::array::from_fn(|i| format!("occluder-marker-{i}"));
         for point in &mut occluder.calibration.object_points {
             point.x += 5.0;

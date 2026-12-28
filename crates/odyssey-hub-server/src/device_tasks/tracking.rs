@@ -28,7 +28,7 @@ use nalgebra::{
     UnitQuaternion, UnitVector3, Vector2, Vector3,
 };
 use odyssey_autocalib::session::{Correction, MovedMarker, load_calibration, save_correction};
-use odyssey_common::{MarkerPower, ros_opencv_intrinsics_type_convert};
+use odyssey_common::{MarkerPower, ScreenId, ros_opencv_intrinsics_type_convert};
 use odyssey_cv::dynamic_calibration::{CalibrationEstimator, Intrinsics, MARKERS, Refinement};
 use odyssey_cv::foveated::{
     FoveatedAimpointState, GapNoise, Marker, MarkerMatching,
@@ -184,7 +184,7 @@ pub(super) struct DeviceTracker {
     /// screen's marker power and the distance to its markers. Zero until the filter tracks.
     marker_brightness: u32,
     screen_scope: ScreenScope,
-    corrected_screen: Option<u8>,
+    corrected_screen: Option<ScreenId>,
     /// The frames that gave a pose, for a zero that is taken from one of them. The newest is last.
     seen_frames: VecDeque<SeenFrame>,
     zero_anchor: Option<ZeroAnchor>,
@@ -211,7 +211,7 @@ impl ScreenScope {
                     screens
                         .iter()
                         .filter(|(_, screen)| screen.marker_power == power)
-                        .map(|(id, _)| *id)
+                        .map(|(id, _)| id)
                         .collect::<ScreenSet>()
                 })
                 .find(|set| *set != ScreenSet::default())
@@ -226,24 +226,20 @@ impl ScreenScope {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ScreenSet(u8);
 
-const _: () = assert!(
-    odyssey_common::MAX_SCREEN_ID < 8,
-    "every screen id has a bit"
-);
+const _: () = assert!(ScreenId::COUNT <= 8, "every screen id has a bit");
 
 impl ScreenSet {
-    fn contains(self, id: u8) -> bool {
-        1_u8.checked_shl(id.into())
+    fn contains(self, id: ScreenId) -> bool {
+        1_u8.checked_shl(id.get().into())
             .is_some_and(|bit| self.0 & bit != 0)
     }
 }
 
-impl FromIterator<u8> for ScreenSet {
-    fn from_iter<T: IntoIterator<Item = u8>>(iter: T) -> Self {
-        Self(
-            iter.into_iter()
-                .fold(0, |set, id| set | 1_u8.checked_shl(id.into()).unwrap_or(0)),
-        )
+impl FromIterator<ScreenId> for ScreenSet {
+    fn from_iter<T: IntoIterator<Item = ScreenId>>(iter: T) -> Self {
+        Self(iter.into_iter().fold(0, |set, id| {
+            set | 1_u8.checked_shl(id.get().into()).unwrap_or(0)
+        }))
     }
 }
 
@@ -251,7 +247,7 @@ impl FromIterator<u8> for ScreenSet {
 #[derive(Debug, Clone)]
 struct SeenFrame {
     timestamp: u32,
-    screen_id: u8,
+    screen_id: ScreenId,
     near_points: Vec<Point2<f32>>,
     matched: [Option<usize>; MARKERS],
     gravity: UnitVector3<f32>,
@@ -262,7 +258,7 @@ struct SeenFrame {
 /// target without zeroing again.
 #[derive(Debug)]
 struct ZeroAnchor {
-    screen_id: u8,
+    screen_id: ScreenId,
     frame: SeenFrame,
     pose: Isometry3<f32>,
     /// The pose that `frame` alone gave when the zero was taken. Every later solve is compared with
@@ -367,7 +363,7 @@ fn view_bin(direction: &Vector3<f64>) -> (i32, i32) {
 /// A calibration estimator and the screen whose pattern it models.
 #[derive(Debug)]
 struct ScreenEstimator {
-    screen_id: u8,
+    screen_id: ScreenId,
     estimator: CalibrationEstimator,
 }
 
@@ -387,7 +383,7 @@ struct Poses {
 struct RaycastSolution {
     poses: Option<Poses>,
     aim: Option<Aim>,
-    screen_id: u32,
+    screen_id: ScreenId,
 }
 
 impl DeviceTracker {
@@ -444,7 +440,7 @@ impl DeviceTracker {
             // The tracker has moved since, for one from the recoil of the shot that zeroed it.
             let frame = self.seen_frames.iter().rev().find(|frame| {
                 event.timestamp.wrapping_sub(frame.timestamp) <= MAX_COAST_US
-                    && u32::from(frame.screen_id) == event.screen_id
+                    && frame.screen_id == event.screen_id
             })?;
             (frame.screen_id, tracker_pose(event), frame)
         } else {
@@ -453,7 +449,11 @@ impl DeviceTracker {
                 filter.filter.position.coords.into(),
                 filter.filter.orientation,
             );
-            (filter.screen_id, pose, self.seen_frames.back()?)
+            (
+                ScreenId::new(filter.screen_id),
+                pose,
+                self.seen_frames.back()?,
+            )
         };
         let frame = frame.clone();
         let camera = self.near_field().clone();
@@ -521,14 +521,12 @@ impl DeviceTracker {
         self.marker_brightness = 0;
     }
 
-    pub(super) fn checked_screen(&self) -> Option<u8> {
+    pub(super) fn checked_screen(&self) -> Option<ScreenId> {
         self.corrected_screen
     }
 
-    pub(super) fn confirms_screen(&self, screen_id: u8, screens: &Calibrations) -> bool {
-        let Some((calibration, frame)) =
-            ats_helpers::get_screen_calibration(screens, screen_id).zip(self.seen_frames.back())
-        else {
+    pub(super) fn confirms_screen(&self, screen_id: ScreenId, screens: &Calibrations) -> bool {
+        let Some((calibration, frame)) = screens.get(screen_id).zip(self.seen_frames.back()) else {
             return false;
         };
         let markers = build_markers_from_points(&frame.near_points, self.near_field(), None);
@@ -835,7 +833,7 @@ impl DeviceTracker {
             gyro = ?self.previous_gyro.as_slice(),
             camera = ?[camera.p.m11, camera.p.m22, camera.p.m13, camera.p.m23],
             refined = self.refinement.accepted.is_some(),
-            screens = ?calibrations.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            screens = ?calibrations.iter().map(|(id, _)| id.get()).collect::<Vec<_>>(),
             "Markers in view but no tracking for {:.1} s: {}",
             elapsed.as_secs_f32(),
             unmatched::reason(&points, gravity, self.accel, &calibrations),
@@ -860,13 +858,13 @@ impl DeviceTracker {
             match save_correction(&dir, &corrected, &correction) {
                 Ok(path) => info!(
                     "Saved marker correction for screen {}: {:?} to {}",
-                    correction.screen_id,
+                    correction.screen_id.get(),
                     correction.moved,
                     path.display()
                 ),
                 Err(error) => tracing::warn!(
                     "Could not save marker correction for screen {}: {error}",
-                    correction.screen_id
+                    correction.screen_id.get()
                 ),
             }
         });
@@ -892,7 +890,7 @@ impl DeviceTracker {
             &near_markers,
             wide_markers,
             gravity,
-            calibrations,
+            calibrations.for_cv(),
         ) else {
             return ArrayVec::new();
         };
@@ -900,8 +898,8 @@ impl DeviceTracker {
         if !filter.init() {
             return ArrayVec::new();
         }
-        let screen_id = filter.screen_id;
-        let Some(calibration) = ats_helpers::get_screen_calibration(calibrations, screen_id) else {
+        let screen_id = ScreenId::new(filter.screen_id);
+        let Some(calibration) = calibrations.get(screen_id) else {
             return ArrayVec::new();
         };
         let matched = filter
@@ -950,26 +948,23 @@ impl DeviceTracker {
         drop(offsets);
         let screen_calibrations = context.screen_calibrations.load();
         let followed = self.screen_scope.screens(&screen_calibrations);
-        let screen_id = self.timeline.now().screen_id;
-        if !screen_calibrations
-            .iter()
-            .any(|(id, _)| *id == screen_id && followed.contains(*id))
-        {
+        let screen_id = ScreenId::new(self.timeline.now().screen_id);
+        if screen_calibrations.get(screen_id).is_none() || !followed.contains(screen_id) {
             return RaycastSolution {
                 poses: None,
                 aim: None,
-                screen_id: u32::from(screen_id),
+                screen_id,
             };
         }
         let (pose, aimpoint_and_distance) =
-            ats_helpers::raycast_update(&screen_calibrations, self.timeline.now(), offset);
+            ats_helpers::raycast_update(screen_calibrations.for_cv(), self.timeline.now(), offset);
 
         if pose.is_none() {
             trace!(
                 "raycast_update returned None pose for device {:02x?}. Screen calibrations count: {}, screen_id: {}",
                 device.uuid,
-                screen_calibrations.len(),
-                screen_id
+                screen_calibrations.iter().len(),
+                screen_id.get()
             );
         }
 
@@ -985,7 +980,7 @@ impl DeviceTracker {
                     aimpoint: point.coords,
                     distance,
                 }),
-            screen_id: u32::from(screen_id),
+            screen_id,
         }
     }
 
@@ -1043,12 +1038,12 @@ impl DeviceTracker {
             .is_some_and(|source| Arc::ptr_eq(source, &loaded));
         if !current {
             let followed = self.screen_scope.screens(&loaded);
-            let scoped = (!loaded.iter().all(|(id, _)| followed.contains(*id))).then(|| {
+            let scoped = (!loaded.iter().all(|(id, _)| followed.contains(id))).then(|| {
                 Arc::new(
                     loaded
                         .iter()
                         .filter(|(id, _)| followed.contains(*id))
-                        .cloned()
+                        .map(|(id, screen)| (id, screen.clone()))
                         .collect(),
                 )
             });
@@ -1067,13 +1062,16 @@ impl DeviceTracker {
 
     /// The calibration of a screen with this connection's refined marker positions, if any. A
     /// screen that isn't followed has the server's.
-    fn screen_in_use(&self, screen_id: u8) -> Option<&odyssey_common::ScreenCalibration<f32>> {
+    fn screen_in_use(
+        &self,
+        screen_id: ScreenId,
+    ) -> Option<&odyssey_common::ScreenCalibration<f32>> {
         let refinement = &self.refinement;
         let refined = refinement.accepted.as_ref().map(|it| &it.calibrations);
         [refined, refinement.source.as_ref()]
             .into_iter()
             .flatten()
-            .find_map(|list| ats_helpers::get_screen_calibration(list, screen_id))
+            .find_map(|list| list.get(screen_id))
     }
 
     /// Runs whenever the camera or the marker pattern in use may have changed, also when a
@@ -1099,7 +1097,7 @@ impl DeviceTracker {
     /// once it accepts one. `matched` indexes `near_markers` in pattern order.
     fn feed_estimator(
         &mut self,
-        screen_id: u8,
+        screen_id: ScreenId,
         matched: &[Option<usize>; MARKERS],
         near_markers: &[Marker],
         units_per_px: f64,
@@ -1117,7 +1115,7 @@ impl DeviceTracker {
             // Each estimator starts from the stored pattern, so a later solve checks an
             // earlier correction against the file instead of against itself.
             let stored = self.refinement.source.as_deref().unwrap_or(calibrations);
-            let Some(calibration) = ats_helpers::get_screen_calibration(stored, screen_id) else {
+            let Some(calibration) = stored.get(screen_id) else {
                 return;
             };
             // The camera model is stated in report units, so the estimator's intrinsics and
@@ -1164,7 +1162,7 @@ impl DeviceTracker {
     /// were, so a reconnect starts from the configured values again.
     fn apply_refinement(
         &mut self,
-        screen_id: u8,
+        screen_id: ScreenId,
         refinement: &Refinement,
         calibrations: &Calibrations,
     ) {
@@ -1173,14 +1171,13 @@ impl DeviceTracker {
             return;
         };
         let mut refined = calibrations.clone();
-        for (id, calibration) in &mut refined {
-            if *id == screen_id {
-                calibration.object_points = refinement.markers.map(nalgebra::OPoint::cast);
-            }
+        if let Some(calibration) = refined.get_mut(screen_id) {
+            calibration.object_points = refinement.markers.map(nalgebra::OPoint::cast);
         }
         self.note_moved_markers(screen_id, refinement);
         info!(
-            "Refined near-field optics for screen {screen_id}: focal x{:.4} (sd {:.4}), held-out RMS {:.2} -> {:.2}",
+            "Refined near-field optics for screen {}: focal x{:.4} (sd {:.4}), held-out RMS {:.2} -> {:.2}",
+            screen_id.get(),
             refinement.intrinsics.fx / f64::from(self.near_field().p.m11),
             refinement.focal_sd,
             refinement.rms_before,
@@ -1199,12 +1196,12 @@ impl DeviceTracker {
     /// later solve saw at least [`SAVE_NEW_VIEW_SHARE`] of its frames from directions the earlier
     /// one never did, and the shift stays within [`SAVE_MAX_SHIFT_M`]. A solve that passes the
     /// shift cap and the sd limit becomes the sighting the next solve is checked against.
-    fn note_moved_markers(&mut self, screen_id: u8, refinement: &Refinement) {
+    fn note_moved_markers(&mut self, screen_id: ScreenId, refinement: &Refinement) {
         let Some(stored) = self
             .refinement
             .source
             .as_deref()
-            .and_then(|list| ats_helpers::get_screen_calibration(list, screen_id))
+            .and_then(|list| list.get(screen_id))
         else {
             return;
         };
@@ -1318,7 +1315,7 @@ impl ZeroAnchor {
 /// notice that Odyssey Desktop has saved another one, so the file counts too.
 fn corrects_current(dir: &Path, screens: &Calibrations, correction: &Correction) -> bool {
     let previous = Some(&correction.previous);
-    ats_helpers::get_screen_calibration(screens, correction.screen_id) == previous
+    screens.get(correction.screen_id) == previous
         && load_calibration(dir, correction.screen_id).ok().as_ref() == previous
 }
 
@@ -1386,11 +1383,7 @@ pub(super) fn calculate_zero_offset_from_tracking_event(
     screen_calibrations: &Calibrations,
     te: &TrackingEvent,
 ) -> Option<UnitQuaternion<f32>> {
-    let screen_id = u8::try_from(te.screen_id).ok()?;
-    if screen_id > odyssey_common::MAX_SCREEN_ID {
-        return None;
-    }
-    let screen_calibration = ats_helpers::get_screen_calibration(screen_calibrations, screen_id)?;
+    let screen_calibration = screen_calibrations.get(te.screen_id)?;
     zero_rotation_for_pose(
         &tracker_pose(te),
         screen_calibration,
@@ -1491,6 +1484,13 @@ mod tests {
     use super::*;
     use crate::device_tasks::context::SavedSettings;
 
+    /// The only screen in most of these tests.
+    const SCREEN: ScreenId = ScreenId::new(0);
+
+    fn only_screen(calibrations: &Calibrations) -> &odyssey_common::ScreenCalibration<f32> {
+        calibrations.get(SCREEN).expect("it is calibrated")
+    }
+
     #[test]
     fn only_the_screens_in_scope_are_matched() {
         let screen = |marker_power| odyssey_common::ScreenCalibration {
@@ -1506,22 +1506,25 @@ mod tests {
                 (2, screen(MarkerPower::Low)),
                 (3, screen(MarkerPower::Low)),
             ]
+            .map(|(id, screen)| (ScreenId::new(id), screen))
             .into_iter()
             .collect::<Calibrations>(),
         );
+        let only =
+            |ids: &[u8]| ScreenScope::Screens(ids.iter().copied().map(ScreenId::new).collect());
         let mut tracker = DeviceTracker::new(None);
         for (scope, expected) in [
             (ScreenScope::Automatic, &[2, 3][..]),
-            (ScreenScope::Screens([1].into_iter().collect()), &[1][..]),
+            (only(&[1]), &[1][..]),
             (ScreenScope::Inactive, &[][..]),
-            (ScreenScope::Screens([3, 5].into_iter().collect()), &[3][..]),
+            (only(&[3, 5]), &[3][..]),
         ] {
             tracker.select_screen_scope(scope);
             let active = tracker.calibrations_for_frame(Arc::clone(&screens));
             assert!(
                 active
                     .iter()
-                    .map(|(id, _)| *id)
+                    .map(|(id, _)| id.get())
                     .eq(expected.iter().copied())
             );
         }
@@ -1529,9 +1532,8 @@ mod tests {
 
     #[test]
     fn zeroing_aims_at_measured_surface_instead_of_fitted_plane() {
-        let mut calibrations = Calibrations::new();
-        calibrations.push((
-            0,
+        let calibrations = Calibrations::from_iter([(
+            SCREEN,
             odyssey_common::ScreenCalibration {
                 marker_power: MarkerPower::default(),
                 surface: Some(odyssey_common::ScreenSurface {
@@ -1548,7 +1550,7 @@ mod tests {
                 homography: Matrix3::identity(),
                 object_points: [Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
             },
-        ));
+        )]);
         let pose = Pose {
             rotation: Matrix3::identity(),
             translation: Vector3::new(0.0, 0.0, -1.0),
@@ -1559,7 +1561,7 @@ mod tests {
             pose,
             aim_pose: pose,
             distance: 1.0,
-            screen_id: 0,
+            screen_id: SCREEN,
         };
         let offset = calculate_zero_offset_from_tracking_event(
             Translation3::identity(),
@@ -1573,10 +1575,9 @@ mod tests {
     }
 
     #[test]
-    fn zeroing_does_not_wrap_a_screen_id_into_another_calibration() {
-        let mut calibrations = Calibrations::new();
-        calibrations.push((
-            0,
+    fn zeroing_needs_the_calibration_of_the_screen_in_the_event() {
+        let calibrations = Calibrations::from_iter([(
+            SCREEN,
             odyssey_common::ScreenCalibration {
                 marker_power: MarkerPower::default(),
                 surface: None,
@@ -1584,7 +1585,7 @@ mod tests {
                 homography: Matrix3::identity(),
                 object_points: [Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
             },
-        ));
+        )]);
         let pose = Pose {
             rotation: Matrix3::identity(),
             translation: Vector3::new(0.0, 0.0, -1.0),
@@ -1595,7 +1596,7 @@ mod tests {
             pose,
             aim_pose: pose,
             distance: 1.0,
-            screen_id: 0,
+            screen_id: SCREEN,
         };
         let calculate = |event: &TrackingEvent| {
             calculate_zero_offset_from_tracking_event(
@@ -1606,7 +1607,7 @@ mod tests {
             )
         };
         assert!(calculate(&event).is_some());
-        event.screen_id = 256;
+        event.screen_id = ScreenId::new(1);
         assert!(calculate(&event).is_none());
     }
 
@@ -1636,12 +1637,12 @@ mod tests {
         );
         for roll in [-0.55, 0.0, 0.55] {
             let orientation = UnitQuaternion::from_euler_angles(0.15, -0.1, roll);
-            let on_screen = screens[0].1.point_at_uv(target).unwrap().coords;
+            let on_screen = only_screen(&screens).point_at_uv(target).unwrap().coords;
             filter.filter.orientation = orientation;
             filter.filter.position =
                 (on_screen - orientation * (zero * Point3::new(0., 0., 2.5)).coords).into();
             let (rotation, translation, aim) =
-                ats_helpers::get_raycast_aimpoint(&filter, &screens[0].1, Some(zero));
+                ats_helpers::get_raycast_aimpoint(&filter, only_screen(&screens), Some(zero));
             assert!((aim.unwrap().0 - target).norm() < 1e-5);
             let pose = transform_pose_for_client(*rotation.matrix(), translation.vector);
             let aim_pose = sight_pose(*rotation.matrix(), translation.vector, Some(zero));
@@ -1661,7 +1662,7 @@ mod tests {
             );
             let event = TrackingEvent {
                 timestamp: 0,
-                screen_id: 0,
+                screen_id: SCREEN,
                 pose,
                 aim_pose,
                 distance: 2.5,
@@ -1680,9 +1681,8 @@ mod tests {
 
     /// The calibration wizard's edge pattern on a 55 inch screen (see `tests/marker_order.rs`).
     fn edge_calibrations() -> Arc<Calibrations> {
-        let mut calibrations = Calibrations::new();
-        calibrations.push((
-            0,
+        let calibrations = Calibrations::from_iter([(
+            SCREEN,
             odyssey_common::ScreenCalibration {
                 marker_power: MarkerPower::default(),
                 surface: None,
@@ -1698,7 +1698,7 @@ mod tests {
                 ]
                 .map(|[x, y]| Point3::new(x, y, 0.0)),
             },
-        ));
+        )]);
         Arc::new(calibrations)
     }
 
@@ -1717,7 +1717,7 @@ mod tests {
         let camera_at = Vector3::new(0.6, 0.612, -2.5);
         [3, 0, 5, 1, 4, 2]
             .map(|i| {
-                let at = calibrations[0].1.object_points[i].coords - camera_at;
+                let at = only_screen(calibrations).object_points[i].coords - camera_at;
                 Point2::new(
                     12645.0 * at.x / at.z + 10240.0,
                     12645.0 * at.y / at.z + 7680.0,
@@ -1781,7 +1781,7 @@ mod tests {
     }
 
     fn refinement_moving_marker_4(stored: &Calibrations, solve: &Solve) -> Refinement {
-        let mut markers = stored[0].1.object_points;
+        let mut markers = only_screen(stored).object_points;
         markers[4].x += solve.shift_x;
         Refinement {
             intrinsics: Intrinsics {
@@ -1811,7 +1811,11 @@ mod tests {
             let mut tracker = lite1_tracker();
             tracker.refinement.source = Some(Arc::clone(&stored));
             for solve in solves {
-                tracker.apply_refinement(0, &refinement_moving_marker_4(&stored, solve), &stored);
+                tracker.apply_refinement(
+                    SCREEN,
+                    &refinement_moving_marker_4(&stored, solve),
+                    &stored,
+                );
                 assert!(tracker.refinement.estimator.is_none());
             }
             tracker.refinement.pending_save.take()
@@ -1858,15 +1862,15 @@ mod tests {
         let (corrected, correction) =
             saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, GOOD_SD, 10..20)])
                 .expect("two independent consistent solves save");
-        assert_eq!(correction.screen_id, 0);
-        assert_eq!(correction.previous, stored[0].1);
+        assert_eq!(correction.screen_id, SCREEN);
+        assert_eq!(correction.previous, *only_screen(&stored));
         assert_eq!(correction.moved.len(), 1);
         assert_eq!(correction.moved[0].marker, 4);
         assert!((correction.moved[0].shift_m[0] - 0.0205).abs() < 1e-6);
         for (k, (new, old)) in corrected
             .object_points
             .iter()
-            .zip(&stored[0].1.object_points)
+            .zip(&only_screen(&stored).object_points)
             .enumerate()
         {
             let expected = if k == 4 { 0.0205 } else { 0.0 };
@@ -1887,7 +1891,7 @@ mod tests {
         fn new() -> Self {
             let stored = edge_calibrations();
             let mut truth = (*stored).clone();
-            truth[0].1.object_points[4].x += 0.03;
+            truth.get_mut(SCREEN).unwrap().object_points[4].x += 0.03;
             Self {
                 seen: seen_from_front(&truth),
                 stored,
@@ -1903,7 +1907,7 @@ mod tests {
             let zero = ats_helpers::calculate_zero_offset_quat(
                 Translation3::identity(),
                 self.target,
-                &self.stored,
+                self.stored.for_cv(),
                 tracker.timeline.now(),
             )
             .expect("zero");
@@ -1928,7 +1932,9 @@ mod tests {
                     cx: 10240.0,
                     cy: 7680.0,
                 },
-                markers: self.truth[0].1.object_points.map(nalgebra::OPoint::cast),
+                markers: only_screen(&self.truth)
+                    .object_points
+                    .map(nalgebra::OPoint::cast),
                 focal_sd: 0.0,
                 rms_before: 1.0,
                 rms_after: 0.1,
@@ -1942,7 +1948,7 @@ mod tests {
 
         fn refine(&self, tracker: &mut DeviceTracker, error_m: f64) {
             let list = tracker.calibrations_for_frame(Arc::clone(&self.stored));
-            tracker.apply_refinement(0, &self.refinement(error_m), &list);
+            tracker.apply_refinement(SCREEN, &self.refinement(error_m), &list);
         }
 
         /// How far from the target the tracker aims with this zero.
@@ -1950,7 +1956,7 @@ mod tests {
             let offset = Isometry3::from_parts(Translation3::identity(), zero);
             let aim = ats_helpers::get_raycast_aimpoint(
                 tracker.timeline.now(),
-                &self.truth[0].1,
+                only_screen(&self.truth),
                 Some(offset),
             );
             (aim.2.expect("aims at the screen").0 - self.target).norm()
@@ -1960,15 +1966,15 @@ mod tests {
     #[test]
     fn a_correction_is_dropped_once_another_calibration_is_saved() {
         let stored = edge_calibrations();
-        let (id, previous) = stored[0].clone();
+        let previous = only_screen(&stored).clone();
         let correction = Correction {
-            screen_id: id,
+            screen_id: SCREEN,
             at_unix_ms: 1,
             moved: Vec::new(),
             previous: previous.clone(),
         };
         let dir = tempfile::tempdir().unwrap();
-        let path = save_calibration(dir.path(), id, &previous).unwrap();
+        let path = save_calibration(dir.path(), SCREEN, &previous).unwrap();
         assert!(corrects_current(dir.path(), &stored, &correction));
 
         // Hand edits are allowed, with comments as in the other settings files.
@@ -1978,7 +1984,7 @@ mod tests {
 
         let mut newer = previous;
         newer.marker_power = MarkerPower::High;
-        save_calibration(dir.path(), id, &newer).unwrap();
+        save_calibration(dir.path(), SCREEN, &newer).unwrap();
         assert!(!corrects_current(dir.path(), &stored, &correction));
     }
 
@@ -2037,7 +2043,7 @@ mod tests {
                 pose,
                 aim_pose: pose,
                 distance: 2.5,
-                screen_id: u32::from(filter.screen_id),
+                screen_id: ScreenId::new(filter.screen_id),
             };
             let kicked: Vec<_> = screen
                 .seen
@@ -2075,7 +2081,7 @@ mod tests {
             },
             ..screen.refinement(0.0)
         };
-        tracker.apply_refinement(0, &longer, &screen.truth);
+        tracker.apply_refinement(SCREEN, &longer, &screen.truth);
         let refined = distance(&mut tracker);
         assert!((refined / configured - 1.02).abs() < 1e-3, "{refined}");
 
@@ -2145,7 +2151,7 @@ mod tests {
         let screen = MovedMarker4::new();
         let (mut tracker, _) = screen.zeroed();
         let mut anew = (*screen.truth).clone();
-        anew[0].1.homography.m13 += 0.01;
+        anew.get_mut(SCREEN).unwrap().homography.m13 += 0.01;
         screen.settle(&mut tracker, &Arc::new(anew));
         assert_eq!(tracker.pending_zero, None);
         screen.settle(&mut tracker, &screen.truth);

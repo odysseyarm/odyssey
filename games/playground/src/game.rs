@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, WindowMode};
+use odyssey_common::ScreenId;
 
 use crate::dungeon::{Run, Site};
 use crate::players::{Hub, Shot, Target, View};
@@ -95,7 +96,7 @@ pub(crate) enum Action {
     /// Handled in `range`.
     Range(range::Command),
     /// The screen the game is on, by id.
-    Choose(u8),
+    Choose(ScreenId),
     Quit,
 }
 
@@ -424,7 +425,7 @@ mod tests {
             (Screen::Games, None, true, true),
             (Screen::Range, None, true, false),
             (Screen::Results, None, true, false),
-            (Screen::Range, Some(2), true, true),
+            (Screen::Range, Some(ScreenId::new(2)), true, true),
             // Nobody plays it.
             (Screen::Range, None, false, true),
         ] {
@@ -433,7 +434,7 @@ mod tests {
             show(&mut app, running);
             app.world_mut()
                 .resource_mut::<Hub>()
-                .calibrate(&[0, 1], played_on);
+                .calibrate(&[ScreenId::new(0), ScreenId::new(1)], played_on);
             app.update();
             app.update();
             let shown = app.world().resource::<State<Screen>>().get();

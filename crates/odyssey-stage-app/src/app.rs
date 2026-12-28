@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use odyssey_hub_common::config::screens_label;
 use odyssey_stage::radio::Radio;
 use odyssey_stage::{Binding, Compiled, DeviceKind, LinkReport, Stage};
 use serde::Serialize;
@@ -332,7 +333,12 @@ impl App {
                 .and_then(|device| device.other_screen);
             Some(other.map_or_else(
                 || "no tracking from the hub".to_owned(),
-                |screen| format!("aims at Screen {}, not the one shown here", screen + 1),
+                |screen| {
+                    format!(
+                        "aims at {}, not the one shown here",
+                        screens_label(&[screen])
+                    )
+                },
             ))
         };
         let measured = |device: &odyssey_stage::Device| match &device.binding {
@@ -471,6 +477,7 @@ pub(crate) const fn sim_interval() -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_common::ScreenId;
     use odyssey_stage::display::Imported;
 
     use super::*;
@@ -489,7 +496,7 @@ mod tests {
                 aim_uv: [0.5, 0.5],
                 position_m: [0.0, 0.0, -2.0],
                 distance_m: 2.0,
-                screen_id: 0,
+                screen_id: 0.into(),
                 at,
             }),
             other_screen: None,
@@ -559,6 +566,7 @@ mod tests {
             width_m: 2.0,
             ..screen
         };
+        let (first, second) = (ScreenId::new(1), ScreenId::new(2));
         let own_display = stage.display.clone();
         let mut hub_display = own_display.clone();
         let calibration = stage.compile().unwrap().screen().calibration.clone();
@@ -566,20 +574,20 @@ mod tests {
             calibration,
             rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             origin_m: [0.0, 0.0],
-            hub_screen: Some(2),
+            hub_screen: Some(second),
         });
         // A display of the stage's own stands for the hub's first screen, whatever its number.
         for (display, screen_id, note) in [
-            (&own_display, 1, None),
+            (&own_display, first, None),
             (
                 &own_display,
-                2,
+                second,
                 Some("aims at Screen 3, not the one shown here"),
             ),
-            (&hub_display, 2, None),
+            (&hub_display, second, None),
             (
                 &hub_display,
-                1,
+                first,
                 Some("aims at Screen 2, not the one shown here"),
             ),
         ] {
@@ -601,7 +609,7 @@ mod tests {
                     }),
                     other_screen: None,
                 }],
-                screens: [(1, screen), (2, bigger)].into(),
+                screens: [(first, screen), (second, bigger)].into(),
                 ..HubView::default()
             });
             let app = App::new(&stage, view, None, None).unwrap();

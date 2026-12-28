@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures::stream::BoxStream;
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
@@ -64,8 +64,14 @@ pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Resu
         .ok_or(RpcError::InvalidField(field))
 }
 
+/// The screen a request is about, if the hub tracks it.
+fn requested_screen(id: u32) -> Result<ScreenId, RpcError> {
+    let id = ScreenId::try_from(id).ok().filter(|id| id.is_tracked());
+    id.ok_or(RpcError::InvalidField("screen id"))
+}
+
 /// The corners of a calibrated screen, or `None` if its calibration puts them nowhere.
-fn screen_info(id: u8, calibration: &ScreenCalibration<f32>) -> Option<common::ScreenInfo> {
+fn screen_info(id: ScreenId, calibration: &ScreenCalibration<f32>) -> Option<common::ScreenInfo> {
     let bounds = calibration.bounds()?;
     Some(common::ScreenInfo {
         id,
@@ -82,7 +88,7 @@ fn screen_info(id: u8, calibration: &ScreenCalibration<f32>) -> Option<common::S
 fn screen_list_reply(calibrations: &Calibrations) -> ScreenListReply {
     let screens = calibrations
         .iter()
-        .filter_map(|(id, calibration)| screen_info(*id, calibration));
+        .filter_map(|(id, calibration)| screen_info(id, calibration));
     screens.collect::<Vec<_>>().into()
 }
 
@@ -211,16 +217,11 @@ impl Service for HubServer {
         &self,
         request: tonic::Request<ScreenInfoByIdRequest>,
     ) -> Result<Response<ScreenInfoReply>, Status> {
-        let id = request_byte(
-            request.into_inner().id,
-            odyssey_common::MAX_SCREEN_ID,
-            "screen id",
-        )?;
+        let id = requested_screen(request.into_inner().id)?;
         let calibrations = self.screen_calibrations.load();
-        let (_, calibration) = calibrations
-            .iter()
-            .find(|(screen_id, _)| *screen_id == id)
-            .ok_or_else(|| Status::not_found(format!("screen {id} is not calibrated")))?;
+        let calibration = calibrations
+            .get(id)
+            .ok_or_else(|| Status::not_found(format!("screen {} is not calibrated", id.get())))?;
         let info = screen_info(id, calibration)
             .ok_or_else(|| Status::failed_precondition("screen calibration has invalid bounds"))?;
         Ok(Response::new(info.into()))
@@ -252,10 +253,7 @@ impl Service for HubServer {
         request: tonic::Request<SubscribeEventsRequest>,
     ) -> Result<Response<Self::SubscribeEventsStream>, Status> {
         let req = request.into_inner();
-        let screen_id = req
-            .screen_id
-            .map(|id| request_byte(id, odyssey_common::MAX_SCREEN_ID, "screen id"))
-            .transpose()?;
+        let screen_id = req.screen_id.map(requested_screen).transpose()?;
         let demand = (!req.passive_tracking).then(|| self.marker_demand.acquire(screen_id));
         let mut rx = self.event_sender.subscribe();
         let (tx, out) = mpsc::channel::<Result<Event, Status>>(EVENT_SUBSCRIPTION_BUFFER);
@@ -293,19 +291,15 @@ impl Service for HubServer {
         &self,
         request: tonic::Request<HoldMarkersRequest>,
     ) -> Result<Response<Self::HoldMarkersStream>, Status> {
-        let screen_id = request_byte(
-            request.into_inner().screen_id,
-            odyssey_common::MAX_SCREEN_ID,
-            "screen id",
-        )?;
+        let screen_id = requested_screen(request.into_inner().screen_id)?;
         let demand = self.marker_demand.acquire(Some(screen_id));
-        tracing::info!(screen_id, "Marker demand acquired");
+        tracing::info!(screen_id = screen_id.get(), "Marker demand acquired");
         let (tx, out) = mpsc::channel(1);
         // Detached on purpose: ends by itself when the client goes away.
         tokio::spawn(async move {
             tx.closed().await;
             drop(demand);
-            tracing::info!(screen_id, "Marker demand released");
+            tracing::info!(screen_id = screen_id.get(), "Marker demand released");
         });
         Ok(Response::new(ReceiverStream::new(out)))
     }

@@ -7,6 +7,7 @@
 use std::num::NonZeroU64;
 
 use gpui::Context;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
     AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryType,
 };
@@ -156,7 +157,7 @@ impl AccessoriesView {
     pub(super) fn assign_screen(
         &mut self,
         id: [u8; 6],
-        screen_id: Option<u8>,
+        screen_id: Option<ScreenId>,
         cx: &mut Context<'_, Self>,
     ) {
         self.commit("assign screen", cx, |infos| {

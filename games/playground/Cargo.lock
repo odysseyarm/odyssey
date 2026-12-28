@@ -4626,7 +4626,6 @@ dependencies = [
  "futures",
  "interprocess",
  "nalgebra",
- "odyssey-common",
  "odyssey-hub-common",
  "odyssey-hub-server-interface",
  "odyssey-protocol",

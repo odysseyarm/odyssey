@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::{Resource, Vec2};
 use futures::StreamExt as _;
-use odyssey_common::MAX_SCREEN_ID;
 use odyssey_hub_client::client::{Client, ClientError};
 use odyssey_hub_client::tracking_history::TrackingHistory;
 use odyssey_hub_common::ScreenInfo;
@@ -19,9 +18,6 @@ use odyssey_hub_server_interface::Vector2;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tonic::Code;
-
-/// Number of screen ids.
-pub(crate) const SCREENS: usize = MAX_SCREEN_ID as usize + 1;
 
 pub(crate) type Uuid = [u8; 6];
 

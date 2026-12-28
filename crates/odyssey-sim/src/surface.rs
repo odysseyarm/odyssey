@@ -48,7 +48,7 @@ impl SceneScreen {
     pub fn geometry(&self) -> Result<ScreenGeometry<'_>, SurfaceError> {
         self.calibration.validate()?;
         let points = &self.calibration.object_points;
-        if self.id > odyssey_common::MAX_SCREEN_ID
+        if !self.id.is_tracked()
             || self.marker_ids.iter().enumerate().any(|(i, id)| {
                 id.trim().is_empty() || id.len() > 4096 || self.marker_ids[..i].contains(id)
             })
@@ -179,7 +179,7 @@ mod tests {
         let mut calibration = crate::synthetic_screen_calibration();
         calibration.surface = surface;
         SceneScreen {
-            id: 0,
+            id: 0.into(),
             calibration,
             marker_ids: std::array::from_fn(|i| format!("screen-0-marker-{i}")),
         }

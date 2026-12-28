@@ -34,7 +34,7 @@ impl From<common::events::TrackingEvent> for device_event::TrackingEvent {
             pose: Some(e.pose.into()),
             aim_pose: Some(e.aim_pose.into()),
             distance: e.distance,
-            screen_id: e.screen_id,
+            screen_id: e.screen_id.into(),
         }
     }
 }
@@ -62,7 +62,10 @@ impl TryFrom<device_event::TrackingEvent> for common::events::TrackingEvent {
                 .map_err(|()| "tracking_event.aim_pose")?,
             aimpoint: event.aimpoint.ok_or("tracking_event.aimpoint")?.into(),
             distance: event.distance,
-            screen_id: event.screen_id,
+            screen_id: event
+                .screen_id
+                .try_into()
+                .map_err(|_error| "tracking_event.screen_id")?,
         })
     }
 }

@@ -7,7 +7,9 @@ use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
-use odyssey_hub_server_interface::{ExposureMode, ScreenGroup};
+use odyssey_common::ScreenId;
+use odyssey_hub_common::config::{ExposureMode, ScreenGroupId};
+use odyssey_hub_common::screens::ScreenGroupInfo;
 
 use super::{ScreensEvent, ScreensView};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
@@ -29,7 +31,7 @@ pub(super) struct Tracker {
     pub(super) uuid: [u8; 6],
     name: String,
     /// The last of the card's screens that it aimed at.
-    pub(super) screen: Option<u32>,
+    pub(super) screen: Option<ScreenId>,
     /// Whether it aims at that screen right now.
     pub(super) aiming: bool,
     custom_exposure: bool,
@@ -81,7 +83,7 @@ fn drawing(aiming: bool, p: &Palette) -> Div {
 
 /// These trackers side by side. Selecting one opens its settings on Devices.
 pub(super) fn tracker_row(
-    group: u32,
+    group: ScreenGroupId,
     trackers: &[Tracker],
     p: &Palette,
     cx: &Context<ScreensView>,
@@ -118,7 +120,7 @@ pub(super) fn tracker_row(
         } else {
             name.clone()
         };
-        let id = format!("screen-tracker-{group}-{}", format_address(uuid));
+        let id = format!("screen-tracker-{}-{}", group.get(), format_address(uuid));
         place(ElementId::Name(id.into()), label)
             .child(drawing(tracker.aiming, p))
             .child(
@@ -138,7 +140,7 @@ pub(super) fn tracker_row(
     });
     let more = (hidden > 0).then(|| {
         place(
-            ElementId::from(("screen-more-trackers", group as usize)),
+            ElementId::from(("screen-more-trackers", group.get() as usize)),
             format!("{hidden} more trackers on Devices"),
         )
         .h(px(HEIGHT))
@@ -162,7 +164,7 @@ pub(super) fn tracker_row(
 
 impl ScreensView {
     /// The connected trackers on `group`, in order of name.
-    pub(super) fn trackers_on(&self, group: &ScreenGroup, cx: &Context<Self>) -> Vec<Tracker> {
+    pub(super) fn trackers_on(&self, group: &ScreenGroupInfo, cx: &Context<Self>) -> Vec<Tracker> {
         let groups = self.groups.read(cx);
         let devices = &self.hub.read(cx).devices;
         let mut trackers: Vec<Tracker> = groups
@@ -170,12 +172,12 @@ impl ScreensView {
             .filter_map(|uuid| {
                 let device = devices.iter().find(|device| device.uuid == uuid)?;
                 let sight = self.sights.get(&uuid);
-                let sight = sight.filter(|sight| group.screen_ids.contains(&sight.screen));
+                let sight = sight.filter(|sight| group.screens.contains(&sight.screen));
                 Some(Tracker {
                     uuid,
                     name: crate::views::device_label_in(device, devices),
                     // With one screen there is no other place to be.
-                    screen: match group.screen_ids[..] {
+                    screen: match group.screens[..] {
                         [only] => Some(only),
                         _ => sight.map(|sight| sight.screen),
                     },
@@ -192,11 +194,7 @@ impl ScreensView {
     pub(super) fn tracker_warnings(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let groups = self.groups.read(cx);
         // Without a screen there is nothing to aim at.
-        if groups
-            .groups()
-            .iter()
-            .all(|group| group.screen_ids.is_empty())
-        {
+        if groups.groups().iter().all(|group| group.screens.is_empty()) {
             return Vec::new();
         }
         let devices = &self.hub.read(cx).devices;

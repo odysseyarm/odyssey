@@ -19,6 +19,7 @@ use gpui::{
     Subscription, Window,
 };
 use odyssey_hub_common::accessory::AccessoryRadio;
+use odyssey_hub_common::config::ScreenGroupId;
 
 use self::changes::Notice;
 use self::device_row::ConnectedDeviceRow;
@@ -48,7 +49,7 @@ pub(crate) enum DevicesLink {
     /// One tracker's settings.
     Tracker([u8; 6]),
     /// The trackers that follow one screen group.
-    Group(u32),
+    Group(ScreenGroupId),
 }
 
 /// Where the page asks the shell to go.

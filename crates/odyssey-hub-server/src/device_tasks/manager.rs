@@ -604,6 +604,7 @@ impl UsbDeviceManager {
 
 #[cfg(all(test, feature = "sim"))]
 mod tests {
+    use odyssey_common::ScreenId;
     use odyssey_hub_common::accessory::{
         AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
     };
@@ -957,7 +958,7 @@ mod tests {
         }
 
         /// Puts `board` in pairing mode, pairs it and saves it for `screen`.
-        async fn pair(&self, board: [u8; 6], screen: Option<u8>) -> Result<(), String> {
+        async fn pair(&self, board: [u8; 6], screen: Option<ScreenId>) -> Result<(), String> {
             self.control
                 .execute(Command::MarkerPairing { uuid: board })
                 .await
@@ -990,7 +991,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_simulated_marker_board_pairs_through_the_dongle_and_lights_on_demand() {
-        const SCREEN: u8 = 2;
+        const SCREEN: ScreenId = ScreenId::new(2);
         let board = accessory_uuid(0);
         let dongle = SimulatedDongle::new().await;
         dongle.pair(board, Some(SCREEN)).await.unwrap();

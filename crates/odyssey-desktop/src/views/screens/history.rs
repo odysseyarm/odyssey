@@ -6,6 +6,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use odyssey_autocalib::session::Correction;
+use odyssey_common::ScreenId;
 
 use super::{Part, ScreensView};
 use crate::components::ui::{ButtonKind, button};
@@ -17,7 +18,12 @@ use crate::workspace::Workspace;
 
 impl ScreensView {
     /// The earlier calibrations of a screen while they are open, and what restoring one did.
-    pub(super) fn past(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn past(
+        &self,
+        id: ScreenId,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let open = self.open_histories.contains(&id);
         let notice = self.restore_notice(id, p, cx);
         if !open && notice.is_none() {
@@ -35,7 +41,7 @@ impl ScreensView {
             )
             .children(open.then(|| {
                 button(
-                    ("calibration-history", usize::from(id)),
+                    ("calibration-history", id.index()),
                     "Hide history",
                     ButtonKind::Ghost,
                     p,
@@ -48,7 +54,7 @@ impl ScreensView {
             }));
         Some(
             div()
-                .id(("calibrated-screen", usize::from(id)))
+                .id(("calibrated-screen", id.index()))
                 .anchor_scroll(self.anchor(Part::History(id)))
                 .flex()
                 .flex_col()
@@ -64,7 +70,7 @@ impl ScreensView {
     }
 
     /// Says which earlier calibration was put back, and offers to undo it.
-    fn restore_notice(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+    fn restore_notice(&self, id: ScreenId, p: &Palette, cx: &Context<Self>) -> Option<Div> {
         let workspace = self.workspace.read(cx);
         let restored = workspace
             .restored
@@ -88,7 +94,7 @@ impl ScreensView {
         )
     }
 
-    fn history(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Div {
+    fn history(&self, id: ScreenId, p: &Palette, cx: &Context<Self>) -> Div {
         match self.workspace.read(cx).corrections.get(&id) {
             Some(history) if !history.is_empty() => self.correction_details(history, p, cx),
             _ => div().text_sm().text_color(p.fg_muted).child(
@@ -150,7 +156,7 @@ impl ScreensView {
                     .child(
                         button(
                             (
-                                ElementId::from(("restore-version", usize::from(id))),
+                                ElementId::from(("restore-version", id.index())),
                                 at_unix_ms.to_string(),
                             ),
                             "Restore",

@@ -1,6 +1,7 @@
 //! Whether the selected tracker can zero right now, and what to do when it can't.
 
 use gpui::App;
+use odyssey_common::ScreenId;
 
 use super::{TRACKING_MAX_AGE, ZeroView};
 
@@ -115,7 +116,7 @@ impl ZeroView {
     }
 
     /// Whether tracker `uuid` sees `screen`: `Ready`, `OtherScreen` or `NoMarkers`.
-    fn sight(&self, uuid: [u8; 6], screen: u8, cx: &App) -> Readiness {
+    fn sight(&self, uuid: [u8; 6], screen: ScreenId, cx: &App) -> Readiness {
         let Some((event, _)) = self
             .tracking
             .get(&uuid)
@@ -123,7 +124,7 @@ impl ZeroView {
         else {
             return Readiness::NoMarkers;
         };
-        if event.screen_id != u32::from(screen) {
+        if event.screen_id != screen {
             return Readiness::OtherScreen;
         }
         let finite = event.aimpoint.iter().all(|value| value.is_finite())
@@ -185,11 +186,13 @@ mod tests {
                 check(zero, Readiness::CheckingCalibration, cx);
                 workspace.update(cx, |workspace, _| {
                     workspace.calibration_loading = false;
-                    workspace.saved_calibration_ids = [3].into();
+                    workspace.saved_calibration_ids = vec![ScreenId::new(3)];
                 });
                 check(zero, Readiness::NotCalibrated { others: true }, cx);
                 workspace.update(cx, |workspace, _| {
-                    workspace.calibrations.insert(zero.monitor, 3);
+                    workspace
+                        .calibrations
+                        .insert(zero.monitor, ScreenId::new(3));
                 });
                 check(zero, Readiness::DelayUnknown, cx);
 
@@ -205,7 +208,7 @@ mod tests {
                 let mut event = event_at(1);
                 zero.tracking.insert(uuid, (event, Instant::now()));
                 check(zero, Readiness::OtherScreen, cx);
-                event.screen_id = 3;
+                event.screen_id = ScreenId::new(3);
                 event.aimpoint.x = f32::NAN;
                 zero.tracking.insert(uuid, (event, Instant::now()));
                 check(zero, Readiness::NoMarkers, cx);

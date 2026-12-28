@@ -6,6 +6,10 @@ use interprocess::local_socket::{
     GenericFilePath, GenericNamespaced, Name, NameType as _, ToFsName as _, ToNsName as _,
 };
 use odyssey_hub_common as common;
+use odyssey_hub_common::config::{
+    ExposureMode, ScreenExposurePreset, ScreenGroupChange, ScreenGroupId, ScreenId,
+};
+use odyssey_hub_common::screens::{ScreenGroupChanged, ScreenGroupList, TrackerScreens};
 use odyssey_hub_server_interface as proto;
 /// Re-exported by this client since: Unreleased.
 pub use odyssey_hub_server_interface::SystemPairingResult;
@@ -355,7 +359,7 @@ impl Client {
     pub async fn subscribe_screen_group_list(
         &self,
     ) -> Result<
-        impl futures::Stream<Item = Result<proto::ScreenGroupListReply, RpcError>> + Unpin + use<>,
+        impl futures::Stream<Item = Result<ScreenGroupList, RpcError>> + Unpin + use<>,
         RpcError,
     > {
         let stream = self
@@ -364,7 +368,10 @@ impl Client {
             .subscribe_screen_group_list(proto::EmptyRequest {})
             .await?
             .into_inner();
-        Ok(stream.map(|reply| reply.map_err(Into::into)))
+        Ok(stream.map(|item| {
+            item.map_err(RpcError::from)
+                .and_then(|reply| reply.try_into().map_err(invalid_reply))
+        }))
     }
 
     /// Moves every tracker to `group`, connected or not. New trackers start there too.
@@ -377,14 +384,16 @@ impl Client {
     /// Since: Unreleased.
     pub async fn move_all_trackers(
         &self,
-        group: u32,
-    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
+        group: ScreenGroupId,
+    ) -> Result<ScreenGroupChanged, RpcError> {
         let reply = self
             .internal
             .clone()
-            .move_all_trackers(proto::MoveAllTrackersRequest { group })
+            .move_all_trackers(proto::MoveAllTrackersRequest {
+                group: group.into(),
+            })
             .await?;
-        Ok(reply.into_inner())
+        Ok(reply.into_inner().into())
     }
 
     /// Sets the exposure and gain of every tracker that takes them from this group, now or when it
@@ -398,14 +407,14 @@ impl Client {
     /// Since: Unreleased.
     pub async fn set_group_exposure(
         &self,
-        group: u32,
-        preset: proto::TrackingExposurePreset,
+        group: ScreenGroupId,
+        preset: ScreenExposurePreset,
     ) -> Result<(), RpcError> {
         self.internal
             .clone()
             .set_group_exposure(proto::SetGroupExposureRequest {
-                group,
-                preset: Some(preset),
+                group: group.into(),
+                preset: Some(preset.into()),
             })
             .await?;
         Ok(())
@@ -422,17 +431,17 @@ impl Client {
     pub async fn move_trackers(
         &self,
         trackers: &[[u8; 6]],
-        group: u32,
-    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
+        group: ScreenGroupId,
+    ) -> Result<ScreenGroupChanged, RpcError> {
         let reply = self
             .internal
             .clone()
             .move_trackers(proto::MoveTrackersRequest {
                 trackers: trackers.iter().map(|uuid| uuid.to_vec()).collect(),
-                group,
+                group: group.into(),
             })
             .await?;
-        Ok(reply.into_inner())
+        Ok(reply.into_inner().into())
     }
 
     /// Has some trackers use only `screens`, connected or not. With no screens, they use every
@@ -448,8 +457,8 @@ impl Client {
     pub async fn choose_screens(
         &self,
         trackers: &[[u8; 6]],
-        screens: &[u8],
-    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
+        screens: &[ScreenId],
+    ) -> Result<ScreenGroupChanged, RpcError> {
         let reply = self
             .internal
             .clone()
@@ -458,7 +467,7 @@ impl Client {
                 screen_ids: screens.iter().copied().map(u32::from).collect(),
             })
             .await?;
-        Ok(reply.into_inner())
+        Ok(reply.into_inner().into())
     }
 
     /// Lets the hub decide again where the screens of a group go that someone made. Its trackers
@@ -471,14 +480,14 @@ impl Client {
     /// Since: Unreleased.
     pub async fn remove_screen_group(
         &self,
-        id: u32,
-    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
+        id: ScreenGroupId,
+    ) -> Result<ScreenGroupChanged, RpcError> {
         let reply = self
             .internal
             .clone()
-            .remove_screen_group(proto::RemoveScreenGroupRequest { id })
+            .remove_screen_group(proto::RemoveScreenGroupRequest { id: id.into() })
             .await?;
-        Ok(reply.into_inner())
+        Ok(reply.into_inner().into())
     }
 
     /// Undoes a change to the screen groups. `change` comes from the reply to it.
@@ -489,10 +498,15 @@ impl Client {
     /// save the groups, or a connected tracker didn't follow.
     ///
     /// Since: Unreleased.
-    pub async fn undo_screen_group_change(&self, change: u64) -> Result<(), RpcError> {
+    pub async fn undo_screen_group_change(
+        &self,
+        change: ScreenGroupChange,
+    ) -> Result<(), RpcError> {
         self.internal
             .clone()
-            .undo_screen_group_change(proto::UndoScreenGroupChangeRequest { change })
+            .undo_screen_group_change(proto::UndoScreenGroupChangeRequest {
+                change: change.into(),
+            })
             .await?;
         Ok(())
     }
@@ -594,12 +608,12 @@ impl Client {
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn subscribe_events_for_screen(
         &self,
-        screen_id: u8,
+        screen_id: ScreenId,
     ) -> Result<
         impl futures::Stream<Item = Result<common::events::Event, RpcError>> + Unpin + use<>,
         ClientError,
     > {
-        if screen_id > odyssey_common::MAX_SCREEN_ID {
+        if !screen_id.is_tracked() {
             return Err(tonic::Status::invalid_argument("screen id out of range").into());
         }
         self.subscribe_events_with_demand(false, Some(screen_id))
@@ -611,7 +625,7 @@ impl Client {
     /// # Errors
     /// Returns an error if the screen ID is out of range or the hub RPC fails.
     /// Since: Unreleased.
-    pub async fn hold_markers(&self, screen_id: u8) -> Result<MarkerHold, ClientError> {
+    pub async fn hold_markers(&self, screen_id: ScreenId) -> Result<MarkerHold, ClientError> {
         let stream = self
             .rpc
             .clone()
@@ -626,7 +640,7 @@ impl Client {
     async fn subscribe_events_with_demand(
         &self,
         passive_tracking: bool,
-        screen_id: Option<u8>,
+        screen_id: Option<ScreenId>,
     ) -> Result<
         impl futures::Stream<Item = Result<common::events::Event, RpcError>> + Unpin + use<>,
         ClientError,
@@ -652,7 +666,10 @@ impl Client {
     /// malformed.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    pub async fn get_screen_info_by_id(&self, id: u8) -> Result<common::ScreenInfo, ClientError> {
+    pub async fn get_screen_info_by_id(
+        &self,
+        id: ScreenId,
+    ) -> Result<common::ScreenInfo, ClientError> {
         let reply = self
             .rpc
             .clone()
@@ -1277,7 +1294,7 @@ impl DeviceClient {
     pub async fn subscribe_tracker_screens(
         &self,
     ) -> Result<
-        impl futures::Stream<Item = Result<proto::TrackerScreensReply, RpcError>> + Unpin + use<>,
+        impl futures::Stream<Item = Result<TrackerScreens, RpcError>> + Unpin + use<>,
         RpcError,
     > {
         let stream = self
@@ -1286,7 +1303,10 @@ impl DeviceClient {
             .subscribe_tracker_screens(self.device.clone())
             .await?
             .into_inner();
-        Ok(stream.map(|reply| reply.map_err(Into::into)))
+        Ok(stream.map(|item| {
+            item.map_err(RpcError::from)
+                .and_then(|reply| reply.try_into().map_err(invalid_reply))
+        }))
     }
 
     /// Checks this tracker's screens again from the start, and retries its group's exposure if
@@ -1312,15 +1332,12 @@ impl DeviceClient {
     /// Returns an RPC error if the values are out of range, or the tracker refuses them.
     ///
     /// Since: Unreleased.
-    pub async fn set_tracker_exposure(
-        &self,
-        preset: proto::TrackingExposurePreset,
-    ) -> Result<(), RpcError> {
+    pub async fn set_tracker_exposure(&self, preset: ScreenExposurePreset) -> Result<(), RpcError> {
         self.internal
             .clone()
             .set_tracker_exposure(proto::SetTrackerExposureRequest {
                 device: Some(self.device.clone()),
-                preset: Some(preset),
+                preset: Some(preset.into()),
             })
             .await?;
         Ok(())
@@ -1334,12 +1351,12 @@ impl DeviceClient {
     /// Returns an RPC error if the tracker refuses, such as during a calibration.
     ///
     /// Since: Unreleased.
-    pub async fn set_exposure_mode(&self, mode: proto::ExposureMode) -> Result<(), RpcError> {
+    pub async fn set_exposure_mode(&self, mode: ExposureMode) -> Result<(), RpcError> {
         self.internal
             .clone()
             .set_exposure_mode(proto::SetExposureModeRequest {
                 device: Some(self.device.clone()),
-                mode: mode.into(),
+                mode: proto::ExposureMode::from(mode).into(),
             })
             .await?;
         Ok(())

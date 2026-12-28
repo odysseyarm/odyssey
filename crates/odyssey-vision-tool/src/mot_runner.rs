@@ -34,11 +34,9 @@ const HINT_TIMEOUT: Duration = Duration::from_millis(500);
 /// When the filter last matched enough markers, and the hint it produced.
 type MarkerHintState = Option<(Instant, MarkerHint)>;
 
-/// Screens with a calibration, with room for every [`odyssey_common::MAX_SCREEN_ID`].
-pub type ScreenCalibrations = ArrayVec<
-    (u8, odyssey_common::ScreenCalibration<f32>),
-    { (odyssey_common::MAX_SCREEN_ID + 1) as usize },
->;
+/// Screens with a calibration, with the bare numbers that `odyssey-cv` takes.
+pub type ScreenCalibrations =
+    ArrayVec<(u8, odyssey_common::ScreenCalibration<f32>), { odyssey_common::ScreenId::COUNT }>;
 
 /// The tracking state shared between the UI and the device-stream tasks.
 ///

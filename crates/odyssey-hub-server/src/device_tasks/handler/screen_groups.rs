@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use odyssey_hub_common::config::{
-    ExposureMode, ScreenExposurePreset, ScreenGroup, ScreenGroups as SharedGroups, TrackerGroups,
+    ExposureMode, ScreenExposurePreset, ScreenGroup, ScreenGroupId, ScreenGroups as SharedGroups,
+    TrackerGroups,
 };
 use odyssey_hub_server_interface::tracker_screens_reply::Uses;
 use odyssey_hub_server_interface::{self as wire, TrackerScreensReply};
@@ -52,7 +53,7 @@ pub(super) struct ScreenGroups {
     /// `shared` as it applies to `screens`.
     groups: Vec<ScreenGroup>,
     /// The group the tracker is in. It can be gone or without a screen.
-    group: Option<u32>,
+    group: Option<ScreenGroupId>,
     /// What Odyssey remembers about the tracker. `None` before it first connects.
     saved: Option<TrackerGroups>,
     exposure: GivenExposure,
@@ -67,7 +68,7 @@ fn placed(
     uuid: [u8; 6],
     shared: &SharedGroups,
     screens: &Calibrations,
-) -> (Vec<ScreenGroup>, Option<u32>) {
+) -> (Vec<ScreenGroup>, Option<ScreenGroupId>) {
     let screens = calibrated_screens(screens);
     let settled = shared.settled(&screens);
     let mut groups = settled.resolved(&screens);
@@ -304,7 +305,7 @@ impl ScreenGroups {
                 if group.is_chosen() {
                     Uses::Chosen(wire_group(group))
                 } else {
-                    Uses::Group(group.id)
+                    Uses::Group(group.id.into())
                 }
             }),
             exposure_mode: wire::ExposureMode::from(self.mode).into(),
@@ -773,7 +774,7 @@ async fn send_exposure(device: &VmDevice, request: Request) -> Result<(), Exposu
 
 #[cfg(test)]
 mod tests {
-    use odyssey_common::{MarkerPower, ScreenCalibration};
+    use odyssey_common::{MarkerPower, ScreenCalibration, ScreenId};
 
     use super::*;
 
@@ -787,10 +788,13 @@ mod tests {
             surface: None,
         };
         let scope = |powers: &[MarkerPower]| {
-            let screens = (0..).zip(powers.iter().copied().map(screen)).collect();
+            let screens = ScreenId::all()
+                .zip(powers.iter().copied().map(screen))
+                .collect();
             ScreenGroups::new([0; 6], Arc::default(), Arc::new(screens)).scope()
         };
-        let on = |ids: &[u8]| ScreenScope::Screens(ids.iter().copied().collect());
+        let on =
+            |ids: &[u8]| ScreenScope::Screens(ids.iter().copied().map(ScreenId::new).collect());
         assert_eq!(scope(&[]), ScreenScope::Inactive);
         assert_eq!(scope(&[MarkerPower::Low, MarkerPower::High]), on(&[0]));
         // These have the same markers in the same places.

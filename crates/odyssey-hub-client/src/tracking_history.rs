@@ -91,7 +91,7 @@ mod tests {
             pose,
             aim_pose: pose,
             distance: 0.0,
-            screen_id: 0,
+            screen_id: 0.into(),
         }
     }
 
@@ -100,11 +100,11 @@ mod tests {
         let mut history = TrackingHistory::new(4);
         for (timestamp, screen_id) in [(10, 0), (20, 1), (20, 2), (30, 3)] {
             history.push(TrackingEvent {
-                screen_id,
+                screen_id: screen_id.into(),
                 ..event_at(timestamp)
             });
         }
-        assert_eq!(history.get_closest(19).map(|e| e.screen_id), Some(2));
+        assert_eq!(history.get_closest(19).map(|e| e.screen_id), Some(2.into()));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::num::NonZeroU64;
 
+use odyssey_common::ScreenId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -106,7 +107,7 @@ pub struct AccessoryInfo {
     pub ty: AccessoryType,
     pub assignment: Option<NonZeroU64>,
     #[serde(default)]
-    pub screen_id: Option<u8>,
+    pub screen_id: Option<ScreenId>,
     #[serde(default)]
     pub features: HashSet<AccessoryFeature>,
     #[serde(default)]
@@ -147,7 +148,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(info.radio, AccessoryRadio::System);
-        assert_eq!(info.screen_id, Some(odyssey_common::MAX_SCREEN_ID));
+        assert_eq!(info.screen_id, ScreenId::all().last());
         assert!(info.features.is_empty());
         let mut selected = info;
         selected.radio = AccessoryRadio::Native {

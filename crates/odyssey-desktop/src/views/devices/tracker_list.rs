@@ -10,7 +10,7 @@ use gpui::{
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, px,
 };
-use odyssey_hub_server_interface::ExposureMode;
+use odyssey_hub_common::config::{ExposureMode, ScreenGroupId};
 
 use super::changes::Change;
 use super::entry::{Entry, Filter, exposure_name, shown};
@@ -276,7 +276,7 @@ impl DevicesView {
                     let id = match filter {
                         Filter::All => 0,
                         Filter::Problems => 1,
-                        Filter::Group(id) => id as usize + 2,
+                        Filter::Group(id) => id.get() as usize + 2,
                     };
                     button(
                         ("device-filter", id),
@@ -562,23 +562,23 @@ impl DevicesView {
     fn screen_buttons(
         &self,
         id: &'static str,
-        one: Option<([u8; 6], Option<u32>)>,
+        one: Option<([u8; 6], Option<ScreenGroupId>)>,
         p: &Palette,
         cx: &mut Context<'_, Self>,
     ) -> Vec<ui::Button> {
-        let places: Vec<(u32, String)> = self
+        let places: Vec<(ScreenGroupId, String)> = self
             .groups
             .read(cx)
             .groups()
             .iter()
-            .filter(|group| !group.screen_ids.is_empty())
+            .filter(|group| !group.screens.is_empty())
             .map(|group| (group.id, group.name.clone()))
             .collect();
         places
             .into_iter()
             .map(|(group, name)| {
                 button(
-                    (id, group as usize),
+                    (id, group.get() as usize),
                     name,
                     if one.is_some_and(|(_, now)| now == Some(group)) {
                         ButtonKind::Selected
@@ -686,8 +686,8 @@ impl DevicesView {
         let aims_at: Vec<DisplayId> = groups
             .place(uuid)
             .into_iter()
-            .flat_map(|group| &group.screen_ids)
-            .filter_map(|id| places.display_of_screen(u8::try_from(*id).ok()?, cx))
+            .flat_map(|group| &group.screens)
+            .filter_map(|id| places.display_of_screen(*id, cx))
             .map(|(_, display)| display.id)
             .collect();
         let chosen = places.monitors.read(cx).selected_display();

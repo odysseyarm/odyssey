@@ -37,6 +37,7 @@ use gpui::{Entity, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::Step;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::config::UiState;
 pub(crate) use stage::Stage;
 
@@ -73,12 +74,12 @@ pub(crate) enum CameraList {
 /// Where a saved calibration went.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct SavedInfo {
-    pub screen_id: u8,
+    pub screen_id: ScreenId,
     pub path: String,
     /// The calibration it replaced, which can be put back.
     pub replaced: Option<saving::Replaced>,
     /// The screen the display was linked to before the save.
-    remembered_before: Option<u8>,
+    remembered_before: Option<ScreenId>,
 }
 
 /// The result of a calibration, for the Review and Saved pages.
@@ -88,7 +89,7 @@ pub(crate) struct Review {
     pub use_measured: bool,
     pub saved_to: Option<SavedInfo>,
     /// The screen whose save was just undone.
-    pub undone: Option<u8>,
+    pub undone: Option<ScreenId>,
     pub save_error: Option<String>,
 }
 
@@ -127,9 +128,9 @@ pub(crate) struct Wizard {
     /// The selected monitor, mirrored from `monitors` so getters need no `cx`.
     selected: Option<MonitorInfo>,
     /// The screen linked to the selected monitor, which Setup starts on.
-    remembered_screen: Option<u8>,
+    remembered_screen: Option<ScreenId>,
 
-    pub screen_choice: Option<u8>,
+    pub screen_choice: Option<ScreenId>,
     /// What the settings file held when it was last read or saved. `None` until it is read.
     ui_state: Option<UiState>,
     ui_state_writer: UiStateWriter,

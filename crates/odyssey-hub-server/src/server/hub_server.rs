@@ -350,7 +350,7 @@ mod tests {
     #[tokio::test]
     async fn the_screen_list_follows_the_calibrations() {
         use nalgebra::{Matrix3, Point3, UnitQuaternion};
-        use odyssey_common::{MarkerPower, ScreenCalibration};
+        use odyssey_common::{MarkerPower, ScreenCalibration, ScreenId};
         use odyssey_hub_server_interface::service_server::Service as _;
         use odyssey_hub_server_interface::{
             ScreenListReply, ScreenListRequest, SubscribeScreenListRequest,
@@ -365,7 +365,7 @@ mod tests {
                 homography,
                 object_points: [Point3::origin(); 6],
             };
-            (id, calibration)
+            (ScreenId::new(id), calibration)
         };
         let half = Matrix3::from_diagonal(&[2.0, 2.0, 1.0].into());
         let screens = |reply: ScreenListReply| Vec::<common::ScreenInfo>::try_from(reply).unwrap();
@@ -398,7 +398,9 @@ mod tests {
             .unwrap()
             .into_inner();
         assert_eq!(list, now);
-        let bottom_right = screens(list).into_iter().map(|s| (s.id, s.bounds[3].x));
+        let bottom_right = screens(list)
+            .into_iter()
+            .map(|s| (s.id.get(), s.bounds[3].x));
         assert_eq!(bottom_right.collect::<Vec<_>>(), [(1, 1.0), (4, 0.5)]);
     }
 

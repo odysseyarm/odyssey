@@ -6,13 +6,14 @@ use bevy::prelude::*;
 use bevy::state::state::StateTransitionSystems;
 use bevy::window::{Monitor, OnMonitor, WindowMode};
 use bevy::winit::WINIT_WINDOWS;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::ScreenInfo;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport};
 use odyssey_hub_common::events::{Pose, TrackingEvent};
 use odyssey_protocol::ProductId;
 
 use crate::game::Screen;
-use crate::hub::{Desktop, Link, SCREENS, Update as HubUpdate, Uuid};
+use crate::hub::{Desktop, Link, Update as HubUpdate, Uuid};
 use crate::plates::Sight;
 use crate::range::Range;
 use crate::rules::{Mode, Round};
@@ -68,11 +69,11 @@ pub(crate) enum Shooter {
 /// The screen the game plays on, as far as it is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
-    Screen(u8),
+    Screen(ScreenId),
     /// Several screens are calibrated, and the player has not chosen one.
     Ask,
     /// The screen named by the launch argument, or every screen, is not calibrated.
-    Uncalibrated(Option<u8>),
+    Uncalibrated(Option<ScreenId>),
 }
 
 impl Default for Target {
@@ -84,12 +85,12 @@ impl Default for Target {
 /// Picks a screen from the launch argument, the screen in play, the saved choice and the
 /// calibrations.
 fn target(
-    argument: Option<u8>,
-    held: Option<u8>,
-    saved: Option<u8>,
-    calibrated: [bool; SCREENS],
+    argument: Option<ScreenId>,
+    held: Option<ScreenId>,
+    saved: Option<ScreenId>,
+    calibrated: [bool; ScreenId::COUNT],
 ) -> Target {
-    let ready = |id: u8| calibrated.get(usize::from(id)) == Some(&true);
+    let ready = |id: ScreenId| calibrated.get(id.index()) == Some(&true);
     if let Some(id) = argument {
         return if ready(id) {
             Target::Screen(id)
@@ -100,7 +101,7 @@ fn target(
     if let Some(id) = [held, saved].into_iter().flatten().find(|id| ready(*id)) {
         return Target::Screen(id);
     }
-    let mut ids = (0..)
+    let mut ids = ScreenId::all()
         .zip(calibrated)
         .filter_map(|(id, is)| is.then_some(id));
     match (ids.next(), ids.next()) {
@@ -322,13 +323,13 @@ impl Glass {
 pub(crate) struct Hub {
     pub(crate) desktop: Desktop,
     /// Every screen by id, `None` while it is not calibrated.
-    screens: [Option<Glass>; SCREENS],
+    screens: [Option<Glass>; ScreenId::COUNT],
     pub(crate) target: Target,
     /// The last screen the game played on. It stays in play while it is calibrated, also after
     /// the hub restarts.
-    held: Option<u8>,
+    held: Option<ScreenId>,
     /// The screen that aims and shots count on. `None` also while the player is asked.
-    chosen: Option<u8>,
+    chosen: Option<ScreenId>,
     /// The window's part of the chosen screen.
     pub(crate) glass: Option<Glass>,
     pub(crate) pane: Pane,
@@ -345,15 +346,15 @@ impl Hub {
 
     /// Takes the calibrated screens. Any other screen isn't calibrated.
     fn set_screens(&mut self, infos: &[ScreenInfo]) {
-        self.screens = [None; SCREENS];
+        self.screens = [None; ScreenId::COUNT];
         for info in infos {
-            if let Some(screen) = self.screens.get_mut(usize::from(info.id)) {
+            if let Some(screen) = self.screens.get_mut(info.id.index()) {
                 *screen = Glass::new(info);
             }
         }
     }
 
-    pub(crate) fn calibrated(&self) -> [bool; SCREENS] {
+    pub(crate) fn calibrated(&self) -> [bool; ScreenId::COUNT] {
         self.screens.map(|screen| screen.is_some())
     }
 
@@ -369,9 +370,9 @@ impl Hub {
 
     /// Calibrates the screens `ids` after a game on the screen `held`.
     #[cfg(test)]
-    pub(crate) fn calibrate(&mut self, ids: &[u8], held: Option<u8>) {
+    pub(crate) fn calibrate(&mut self, ids: &[ScreenId], held: Option<ScreenId>) {
         for id in ids {
-            self.screens[usize::from(*id)] = Some(Glass {
+            self.screens[id.index()] = Some(Glass {
                 center: Vec3::ZERO,
                 size: Vec2::ONE,
             });
@@ -380,13 +381,13 @@ impl Hub {
     }
 
     /// Takes the player's choice of screen.
-    pub(crate) fn play_on(&mut self, id: u8) {
+    pub(crate) fn play_on(&mut self, id: ScreenId) {
         self.held = Some(id);
     }
 
     /// Picks the screen again. A change drops every aim, because it was on another screen.
     /// While the player is `asked`, no aim or shot can be trusted.
-    fn retarget(&mut self, argument: Option<u8>, saved: Option<u8>, asked: bool) {
+    fn retarget(&mut self, argument: Option<ScreenId>, saved: Option<ScreenId>, asked: bool) {
         self.target = target(argument, self.held, saved, self.calibrated());
         if let Target::Screen(id) = self.target {
             self.held = Some(id);
@@ -396,12 +397,12 @@ impl Hub {
             _ => None,
         };
         self.glass = chosen
-            .and_then(|id| self.screens[usize::from(id)])
+            .and_then(|id| self.screens[id.index()])
             .map(|glass| glass.within(self.pane));
         if chosen == self.chosen {
             return;
         }
-        info!("playing on screen id {chosen:?}");
+        info!("playing on screen id {:?}", chosen.map(ScreenId::get));
         self.chosen = chosen;
         for tracker in &mut self.trackers {
             tracker.aim = Aim::default();
@@ -409,7 +410,7 @@ impl Hub {
     }
 
     fn on_screen(&self, tracking: &TrackingEvent) -> bool {
-        self.chosen.map(u32::from) == Some(tracking.screen_id)
+        self.chosen == Some(tracking.screen_id)
     }
 
     pub(crate) fn tracker(&mut self, uuid: Uuid) -> Option<&mut Tracker> {
@@ -774,7 +775,7 @@ fn read_hub(
             HubUpdate::Shot(uuid, aimed) => {
                 let shot = hub.shot(uuid, &aimed);
                 let counted = shot.is_some();
-                let screen = aimed.screen_id;
+                let screen = aimed.screen_id.get();
                 debug!("shot from {uuid:02x?} on screen id {screen}, counted: {counted}");
                 if let Some(shot) = shot {
                     shots.write(shot);
@@ -886,7 +887,7 @@ mod tests {
             pose,
             aim_pose,
             distance: 2.2,
-            screen_id: 0,
+            screen_id: 0.into(),
         };
         (latest.aimpoint.x, latest.aimpoint.y) = (0.5, 0.5);
         let mut tracker = Tracker::new([id; 6]);
@@ -902,7 +903,7 @@ mod tests {
         Hub {
             desktop: Desktop::Connected,
             glass: Some(glass),
-            chosen: Some(0),
+            chosen: Some(0.into()),
             trackers,
             ..Hub::default()
         }
@@ -910,33 +911,88 @@ mod tests {
 
     #[test]
     fn the_argument_wins_then_the_screen_in_play_then_the_saved_choice() {
+        let screen = |id: u8| Some(ScreenId::new(id));
         let calibrated = |ids: &[u8]| std::array::from_fn(|id| ids.contains(&(id as u8)));
         for (argument, held, saved, ids, want) in [
             (None, None, None, &[][..], Target::Uncalibrated(None)),
-            (None, Some(0), Some(1), &[], Target::Uncalibrated(None)),
-            (None, None, None, &[1], Target::Screen(1)),
-            (None, None, Some(0), &[5], Target::Screen(5)),
-            (None, None, None, &[0, 1], Target::Ask),
-            (None, None, Some(1), &[0, 1], Target::Screen(1)),
-            (None, None, Some(2), &[0, 1], Target::Ask),
-            (None, None, Some(u8::MAX), &[0, 1], Target::Ask),
-            (None, Some(0), None, &[0, 1], Target::Screen(0)),
-            (None, Some(0), Some(1), &[0, 1], Target::Screen(0)),
-            (None, Some(0), None, &[1], Target::Screen(1)),
-            (None, Some(0), None, &[1, 2], Target::Ask),
-            (None, Some(0), Some(2), &[1, 2], Target::Screen(2)),
-            (Some(1), None, Some(0), &[0, 1], Target::Screen(1)),
-            (Some(1), Some(0), None, &[0, 1], Target::Screen(1)),
-            (Some(1), None, None, &[1], Target::Screen(1)),
-            (Some(1), None, None, &[0], Target::Uncalibrated(Some(1))),
+            (None, screen(0), screen(1), &[], Target::Uncalibrated(None)),
+            (None, None, None, &[1], Target::Screen(ScreenId::new(1))),
             (
-                Some(1),
-                Some(0),
-                Some(0),
-                &[0, 2],
-                Target::Uncalibrated(Some(1)),
+                None,
+                None,
+                screen(0),
+                &[5],
+                Target::Screen(ScreenId::new(5)),
             ),
-            (Some(1), None, None, &[], Target::Uncalibrated(Some(1))),
+            (None, None, None, &[0, 1], Target::Ask),
+            (
+                None,
+                None,
+                screen(1),
+                &[0, 1],
+                Target::Screen(ScreenId::new(1)),
+            ),
+            (None, None, screen(2), &[0, 1], Target::Ask),
+            (None, None, screen(u8::MAX), &[0, 1], Target::Ask),
+            (
+                None,
+                screen(0),
+                None,
+                &[0, 1],
+                Target::Screen(ScreenId::new(0)),
+            ),
+            (
+                None,
+                screen(0),
+                screen(1),
+                &[0, 1],
+                Target::Screen(ScreenId::new(0)),
+            ),
+            (
+                None,
+                screen(0),
+                None,
+                &[1],
+                Target::Screen(ScreenId::new(1)),
+            ),
+            (None, screen(0), None, &[1, 2], Target::Ask),
+            (
+                None,
+                screen(0),
+                screen(2),
+                &[1, 2],
+                Target::Screen(ScreenId::new(2)),
+            ),
+            (
+                screen(1),
+                None,
+                screen(0),
+                &[0, 1],
+                Target::Screen(ScreenId::new(1)),
+            ),
+            (
+                screen(1),
+                screen(0),
+                None,
+                &[0, 1],
+                Target::Screen(ScreenId::new(1)),
+            ),
+            (
+                screen(1),
+                None,
+                None,
+                &[1],
+                Target::Screen(ScreenId::new(1)),
+            ),
+            (screen(1), None, None, &[0], Target::Uncalibrated(screen(1))),
+            (
+                screen(1),
+                screen(0),
+                screen(0),
+                &[0, 2],
+                Target::Uncalibrated(screen(1)),
+            ),
+            (screen(1), None, None, &[], Target::Uncalibrated(screen(1))),
         ] {
             assert_eq!(
                 target(argument, held, saved, calibrated(ids)),
@@ -948,13 +1004,14 @@ mod tests {
 
     #[test]
     fn a_screen_that_leaves_the_list_is_not_calibrated() {
-        let screen = |id| ScreenInfo {
-            id,
+        let screen = |id: u8| ScreenInfo {
+            id: id.into(),
             ..info([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
         };
         let mut hub = Hub::default();
         let calibrated = |hub: &Hub| {
-            let ids = (0..SCREENS).filter(|id| hub.calibrated()[*id]);
+            let screens = ScreenId::all().zip(hub.calibrated());
+            let ids = screens.filter_map(|(id, is)| is.then_some(id.get()));
             ids.collect::<Vec<_>>()
         };
         hub.set_screens(&[screen(1), screen(4)]);
@@ -969,7 +1026,7 @@ mod tests {
         let mut hub = hub(vec![tracker(1)]);
         let ours = hub.trackers[0].aim.latest.unwrap();
         let theirs = TrackingEvent {
-            screen_id: 1,
+            screen_id: 1.into(),
             ..ours
         };
         assert!(hub.shot([1; 6], &theirs).is_none());
@@ -985,7 +1042,7 @@ mod tests {
         let mut hub = hub(vec![tracker(1), tracker(2)]);
         let ours = hub.trackers[1].aim.latest.unwrap();
         let theirs = TrackingEvent {
-            screen_id: 1,
+            screen_id: 1.into(),
             ..ours
         };
         hub.track([2; 6], theirs);

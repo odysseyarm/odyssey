@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
+use odyssey_common::ScreenId;
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::ScreenInfo;
 use odyssey_hub_common::device::Device;
@@ -24,7 +25,7 @@ pub(crate) struct Tracking {
     /// stage coordinates when the stage shows that screen.
     pub(crate) position_m: [f64; 3],
     pub(crate) distance_m: f64,
-    pub(crate) screen_id: u32,
+    pub(crate) screen_id: ScreenId,
     #[serde(skip)]
     pub(crate) at: Instant,
 }
@@ -39,7 +40,7 @@ pub(crate) struct HubDevice {
     pub(crate) events_connected: bool,
     pub(crate) tracking: Option<Tracking>,
     /// The hub screen it aims at when the stage shows another one. It has no tracking then.
-    pub(crate) other_screen: Option<u32>,
+    pub(crate) other_screen: Option<ScreenId>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -52,11 +53,11 @@ pub(crate) struct HubView {
     /// Every calibrated screen by its id. The page gets the first one, which stands for a staged
     /// display that isn't the hub's.
     #[serde(rename = "screen", serialize_with = "first_screen")]
-    pub(crate) screens: BTreeMap<u32, HubScreen>,
+    pub(crate) screens: BTreeMap<ScreenId, HubScreen>,
 }
 
 fn first_screen<S: Serializer>(
-    screens: &BTreeMap<u32, HubScreen>,
+    screens: &BTreeMap<ScreenId, HubScreen>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     screens.values().next().serialize(serializer)
@@ -65,10 +66,8 @@ fn first_screen<S: Serializer>(
 impl HubView {
     /// Takes the tracking of devices that aim at a screen other than the one the stage shows. It
     /// is relative to their screen and would be drawn in the wrong place.
-    pub(crate) fn split_off_other_screens(&mut self, staged: Option<u8>) {
-        let shown = staged
-            .map(u32::from)
-            .or_else(|| self.screens.keys().next().copied());
+    pub(crate) fn split_off_other_screens(&mut self, staged: Option<ScreenId>) {
+        let shown = staged.or_else(|| self.screens.keys().next().copied());
         let Some(shown) = shown else { return };
         for device in &mut self.devices {
             device.other_screen = device
@@ -222,7 +221,7 @@ fn apply_screens(view: &watch::Sender<HubView>, list: &[ScreenInfo]) {
         let height = f64::from((bottom_left - top_left).norm());
         if width > 0.0 && height > 0.0 {
             screens.insert(
-                u32::from(info.id),
+                info.id,
                 HubScreen {
                     width_m: width,
                     height_m: height,

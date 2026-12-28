@@ -6,6 +6,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use gpui::{AppContext as _, Context, Entity, Task};
+use odyssey_common::ScreenId;
 use odyssey_hub_common::config;
 use semver::Version;
 use tokio::sync::watch;
@@ -97,7 +98,7 @@ pub(crate) struct Games {
     pub failures: HashMap<String, (Action, Failure)>,
     pub file: FileStep,
     /// The screen chosen last for each game, by game id.
-    screens: BTreeMap<String, u8>,
+    screens: BTreeMap<String, ScreenId>,
     listing: Option<Task<()>>,
 }
 
@@ -404,7 +405,7 @@ impl Games {
 
     /// The screen `game` starts on: the one chosen for it last if it is still calibrated, or else
     /// the first calibrated one.
-    pub(crate) fn screen_for(&self, game: &str, calibrated: &[u8]) -> Option<u8> {
+    pub(crate) fn screen_for(&self, game: &str, calibrated: &[ScreenId]) -> Option<ScreenId> {
         self.screens
             .get(game)
             .filter(|screen| calibrated.contains(screen))
@@ -412,7 +413,7 @@ impl Games {
             .copied()
     }
 
-    pub(crate) fn choose_screen(&mut self, game: &str, screen: u8, cx: &mut Context<Self>) {
+    pub(crate) fn choose_screen(&mut self, game: &str, screen: ScreenId, cx: &mut Context<Self>) {
         self.screens.insert(game.to_owned(), screen);
         let game = game.to_owned();
         let save = cx.global::<UiStateWriter>().update(move |state| {
@@ -602,8 +603,8 @@ impl Games {
     }
 }
 
-fn screen_arguments(screen: u8, display: Option<&MonitorInfo>) -> Vec<String> {
-    let mut arguments = vec!["--odyssey-screen".to_owned(), screen.to_string()];
+fn screen_arguments(screen: ScreenId, display: Option<&MonitorInfo>) -> Vec<String> {
+    let mut arguments = vec!["--odyssey-screen".to_owned(), screen.get().to_string()];
     if let Some(name) = display.and_then(|display| display.os_name.clone()) {
         arguments.extend(["--odyssey-display".to_owned(), name]);
     }
@@ -636,10 +637,11 @@ mod tests {
             device_path: None,
         };
         let monitors = [monitor(1, "DP-1"), monitor(2, "DP-2")];
-        let links = HashMap::from([(DisplayId::new(1), 0), (DisplayId::new(2), 1)]);
+        let links = HashMap::from([(DisplayId::new(1), 0.into()), (DisplayId::new(2), 1.into())]);
         for (screen, port) in [(0, Some("DP-1")), (1, Some("DP-2")), (2, None)] {
+            let screen = ScreenId::new(screen);
             let display = linked_display(&monitors, &links, screen).map(|(_, display)| display);
-            let mut expected = vec!["--odyssey-screen".to_owned(), screen.to_string()];
+            let mut expected = vec!["--odyssey-screen".to_owned(), screen.get().to_string()];
             if let Some(port) = port {
                 expected.extend(["--odyssey-display".to_owned(), port.to_owned()]);
             }

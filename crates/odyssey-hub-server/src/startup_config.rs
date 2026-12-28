@@ -48,14 +48,19 @@ impl StartupConfig {
         };
         let screen_result = screen_calibrations_async().await;
         for (screen_id, path, error) in &screen_result.corrupted_screens {
-            tracing::error!("Screen {} calibration corrupted: {}", screen_id, error);
+            tracing::error!(
+                "Screen {} calibration corrupted: {}",
+                screen_id.get(),
+                error
+            );
             corruptions.push(corruption_event(
                 ConfigFileType::ScreenCalibration,
                 path,
                 error.clone(),
             ));
         }
-        let screen_calibrations = ScreenCalibrations::new(screen_result.calibrations);
+        let screen_calibrations =
+            ScreenCalibrations::new(screen_result.calibrations.into_iter().collect());
         tracing::info!(
             "Screen calibrations loaded: {:?}",
             screen_calibrations.load()

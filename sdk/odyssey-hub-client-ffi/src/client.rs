@@ -676,7 +676,7 @@ pub unsafe extern "C" fn client_get_screen_info_by_id(
         let Some(client) = client else {
             return callback(userdata, ClientError::NotConnected, dummy);
         };
-        let result = client.get_screen_info_by_id(screen_id).await;
+        let result = client.get_screen_info_by_id(screen_id.into()).await;
         match result {
             Ok(info) => {
                 callback(userdata, ClientError::None, info.into());
@@ -962,7 +962,7 @@ mod tests {
         let mut seen: Vec<u8> = Vec::new();
         for ids in [&[1, 4][..], &[]] {
             let screens = ids.iter().map(|id| common::ScreenInfo {
-                id: *id,
+                id: (*id).into(),
                 ..Default::default()
             });
             let userdata = UserObj {

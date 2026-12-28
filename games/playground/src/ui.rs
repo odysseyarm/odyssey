@@ -6,13 +6,14 @@ use std::borrow::Cow;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::device::DeviceGate;
 
 use crate::dungeon::{
     ROOMS, Run, Shade, Site, Strength, THREATS, ThreatMark, ThreatRing, Trough, Wound,
 };
 use crate::game::{Action, Screen};
-use crate::hub::{Desktop, SCREENS};
+use crate::hub::Desktop;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
 use crate::players::{Hub, Mouse, ReadInput, Shooter, Shot, Target, Tracker, Zero, aims};
 use crate::range::{Command, Hits, Place, Range, Targets};
@@ -273,7 +274,7 @@ struct Layout {
     placed: bool,
     /// Somebody can play.
     played: bool,
-    screens: [bool; SCREENS],
+    screens: [bool; ScreenId::COUNT],
     trackers: Vec<(String, bool, DeviceGate)>,
     players: Vec<Shooter>,
     /// Empty outside a round of Steady.
@@ -666,8 +667,8 @@ fn players(hub: &Hub, settings: &Settings, scores: &[Score]) -> Vec<Shooter> {
 }
 
 /// The name Odyssey Desktop gives a screen id.
-fn screen_label(id: u8) -> String {
-    format!("Screen {}", id + 1)
+fn screen_label(id: ScreenId) -> String {
+    format!("Screen {}", u32::from(id) + 1)
 }
 
 /// What keeps the trackers from playing, or `None` when one can. The screen comes before the
@@ -1166,7 +1167,7 @@ fn choose(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
                 ..row(2.0)
             })
             .with_children(|bar| {
-                for (id, calibrated) in (0..).zip(hub.calibrated()) {
+                for (id, calibrated) in ScreenId::all().zip(hub.calibrated()) {
                     if calibrated {
                         let current = hub.target == Target::Screen(id);
                         ui.button(bar, &screen_label(id), Action::Choose(id), current);

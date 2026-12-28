@@ -3,6 +3,7 @@
 use gpui::component::Disableable as _;
 use gpui::component::checkbox::Checkbox;
 use gpui::{Context, Div, ParentElement as _, SharedString, Styled as _, div};
+use odyssey_common::ScreenId;
 use odyssey_hub_common::config::screens_label;
 
 use super::DevicesView;
@@ -15,7 +16,7 @@ use crate::views::calibrate::automatic::screens::screen_label;
 pub(super) struct Draft {
     /// The tracker they are for. `None` for the ticked trackers.
     from: Option<[u8; 6]>,
-    screens: Vec<u8>,
+    screens: Vec<ScreenId>,
 }
 
 impl DevicesView {
@@ -30,7 +31,7 @@ impl DevicesView {
         cx: &mut Context<'_, Self>,
     ) -> Option<Div> {
         let groups = self.groups.read(cx);
-        let screens: Vec<u8> = groups.screens()?.into_iter().map(|(id, _)| id).collect();
+        let screens: Vec<ScreenId> = groups.screens()?.into_iter().map(|(id, _)| id).collect();
         if screens.len() < 2 {
             return None;
         }
@@ -42,14 +43,14 @@ impl DevicesView {
         let current = one.and_then(|uuid| groups.place(uuid));
         let draft = self.draft.as_ref().filter(|draft| draft.from == one);
         let picked = draft
-            .map(|draft| &draft.screens)
-            .or(saved.as_ref().filter(|saved| !saved.is_empty()));
+            .map(|draft| &*draft.screens)
+            .or(saved.filter(|saved| !saved.is_empty()));
         // Choosing starts with what one tracker uses now.
-        let start: Vec<u8> = saved
-            .clone()
+        let start: Vec<ScreenId> = saved
             .filter(|saved| !saved.is_empty())
-            .or_else(|| current.map(crate::screen_groups::screens_of))
-            .unwrap_or_default();
+            .or_else(|| current.map(|group| &*group.screens))
+            .unwrap_or_default()
+            .to_vec();
         let kind = |selected| {
             if selected {
                 ButtonKind::Selected
@@ -90,7 +91,7 @@ impl DevicesView {
             .children(places)
             .children(automatic)
             .child(choose);
-        let Some(picked) = picked.cloned() else {
+        let Some(picked) = picked else {
             let now = current.map(|group| format!("Uses {}.", group.name));
             return Some(
                 div()
@@ -105,18 +106,18 @@ impl DevicesView {
             .iter()
             .map(|id| {
                 let ticked = picked.contains(id);
-                let refusal = (!ticked).then(|| groups.refusal(*id, &picked)).flatten();
-                self.screen_tick(*id, one, &picked, refusal, p, cx)
+                let refusal = (!ticked).then(|| groups.refusal(*id, picked)).flatten();
+                self.screen_tick(*id, one, picked, refusal, p, cx)
             })
             .collect();
-        let unsaved = draft.is_some() && saved.as_ref() != Some(&picked);
+        let unsaved = draft.is_some() && saved != Some(picked);
         let apply = unsaved.then(|| {
             let label = if picked.is_empty() {
                 "Choose at least one screen".to_owned()
             } else {
-                format!("Use {}", screens_label(&picked))
+                format!("Use {}", screens_label(picked))
             };
-            let chosen = picked.clone();
+            let chosen = picked.to_vec();
             div().flex().child(
                 button("screens-use", label, ButtonKind::Primary, p)
                     .small()
@@ -160,15 +161,15 @@ impl DevicesView {
     /// A screen to tick, or why it can't be used with the ticked ones.
     fn screen_tick(
         &self,
-        id: u8,
+        id: ScreenId,
         one: Option<[u8; 6]>,
-        picked: &[u8],
+        picked: &[ScreenId],
         refusal: Option<String>,
         p: &Palette,
         cx: &Context<'_, Self>,
     ) -> Div {
         let picked = picked.to_vec();
-        let tick = Checkbox::new(SharedString::from(format!("use-screen-{id}")))
+        let tick = Checkbox::new(SharedString::from(format!("use-screen-{}", id.get())))
             .label(screen_label(id))
             .checked(picked.contains(&id))
             .disabled(self.changing || refusal.is_some())
