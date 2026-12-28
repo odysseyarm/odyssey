@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{
     Arrangement, CalibratedScreens, ConfigError, ScreenGroup, ScreenGroupError, ScreenGroups,
@@ -13,7 +12,7 @@ use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::{LookAlike, calibrated_screens, look_alikes};
-use crate::screen_watch::{Calibrations, POLL_INTERVAL};
+use crate::screen_watch::{Calibrations, ScreenCalibrations};
 
 /// The one writer of the saved screen groups. Clones share the same groups.
 ///
@@ -126,23 +125,24 @@ impl ScreenGroupStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Keeps the groups in line with the calibrated screens, until `cancel` fires. Calibrations are swapped
-    /// without a signal, so this looks as often as the hub looks at their files.
+    /// Keeps the groups in line with the calibrated screens, until `cancel` fires.
     pub(crate) async fn keep_up_with(
         self,
-        calibrations: Arc<ArcSwap<Calibrations>>,
+        calibrations: ScreenCalibrations,
         cancel: CancellationToken,
     ) {
+        let mut calibrations = calibrations.subscribe();
         let mut seen = None;
         loop {
-            let screens = calibrated_screens(&calibrations.load());
+            let current = Arc::clone(&calibrations.borrow_and_update());
+            let screens = calibrated_screens(&current);
             if seen.as_ref() != Some(&screens) {
                 self.keep_up(&screens).await;
                 seen = Some(screens);
             }
             tokio::select! {
                 () = cancel.cancelled() => return,
-                () = tokio::time::sleep(POLL_INTERVAL) => {}
+                changed = calibrations.changed() => if changed.is_err() { return; },
             }
         }
     }
@@ -339,6 +339,33 @@ mod tests {
             .unwrap();
         assert_eq!(changes.borrow_and_update().start(), Some(SECOND));
         store.save().await.expect("memory only");
+    }
+
+    #[tokio::test]
+    async fn a_new_calibration_gets_a_group_without_a_wait() {
+        let (store, calibrations) = (ScreenGroupStore::default(), ScreenCalibrations::default());
+        let mut changes = store.subscribe();
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(
+            store
+                .clone()
+                .keep_up_with(calibrations.clone(), cancel.clone()),
+        );
+        let screen = ScreenCalibration {
+            marker_power: MarkerPower::Low,
+            surface: None,
+            rotation: nalgebra::UnitQuaternion::identity(),
+            homography: nalgebra::Matrix3::identity(),
+            object_points: [nalgebra::Point3::origin(); 6],
+        };
+        calibrations.store(Arc::new([(2, screen)].into_iter().collect()));
+        let grouped = changes.wait_for(|groups| groups.arrangement() != Arrangement::default());
+        tokio::time::timeout(std::time::Duration::from_secs(5), grouped)
+            .await
+            .expect("the groups follow the calibration")
+            .unwrap();
+        cancel.cancel();
+        task.await.unwrap();
     }
 
     #[tokio::test]

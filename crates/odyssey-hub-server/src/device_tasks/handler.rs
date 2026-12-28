@@ -145,7 +145,7 @@ impl DeviceHandler {
         let mut screen_groups = screen_groups::ScreenGroups::new(
             uuid,
             context.screen_groups.current(),
-            context.screen_calibrations.load_full(),
+            context.screen_calibrations.load(),
         );
         screen_groups
             .restore(

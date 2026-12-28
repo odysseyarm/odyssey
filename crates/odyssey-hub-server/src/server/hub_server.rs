@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
@@ -20,7 +19,7 @@ use crate::device_list::DeviceList;
 use crate::device_tasks::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage};
 use crate::dongle_list::DongleList;
 use crate::screen_group_store::ScreenGroupStore;
-use crate::screen_watch::Calibrations;
+use crate::screen_watch::ScreenCalibrations;
 
 /// The gRPC service and the hub state it shares with the device tasks.
 #[derive(Clone)]
@@ -35,7 +34,7 @@ pub(crate) struct HubServer {
     /// Fires on every device list change (connect, disconnect, update).
     pub device_list_change_sender: watch::Sender<()>,
 
-    pub screen_calibrations: Arc<ArcSwap<Calibrations>>,
+    pub screen_calibrations: ScreenCalibrations,
     pub screen_groups: ScreenGroupStore,
 
     pub shot_delays: ShotDelays,
@@ -228,7 +227,7 @@ mod tests {
             event_sender: broadcast::channel(1).0,
             marker_demand: crate::accessories::MarkerDemand::default(),
             device_list_change_sender: watch::Sender::default(),
-            screen_calibrations: Arc::new(ArcSwap::from_pointee(Calibrations::default())),
+            screen_calibrations: ScreenCalibrations::default(),
             screen_groups: ScreenGroupStore::default(),
             shot_delays: ShotDelays::default(),
             accessory_map: watch::Sender::default(),
