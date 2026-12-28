@@ -9798,6 +9798,7 @@ dependencies = [
  "odyssey-hub-client",
  "odyssey-hub-common",
  "odyssey-hub-server",
+ "odyssey-phone-capture",
  "odyssey-protocol",
  "odyssey-sim",
  "odyssey-usb",

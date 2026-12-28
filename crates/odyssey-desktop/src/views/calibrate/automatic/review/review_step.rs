@@ -9,10 +9,8 @@ use gpui::{
 };
 use odyssey_autocalib::session::{EdgeCheck, SizeCheck, SizeSource};
 
-use super::notices::{
-    demo_notice, disagreement_notice, overscan_notice, replaces_notice, save_error, undone_notice,
-    using_measured_notice,
-};
+use super::notices::{disagreement_notice, overscan_notice, save_notices, using_measured_notice};
+use super::phone_review::phone_review;
 use super::result_overlay::{outline_color, result_overlay};
 use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{Icon, Tone, status_banner};
@@ -23,7 +21,7 @@ use crate::views::calibrate::automatic::kind::source_label;
 use crate::views::calibrate::automatic::quality::{Verdict, assess};
 use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::calibrate::automatic::ui::{act, details, fact, step_page};
-use crate::views::calibrate::automatic::wizard::Wizard;
+use crate::views::calibrate::automatic::wizard::{Found, Wizard};
 
 fn tone(verdict: Verdict) -> Tone {
     match verdict {
@@ -77,8 +75,62 @@ fn review_footer(
     }
 }
 
-fn stat_card(p: &Palette) -> Div {
-    card(p).p_4()
+/// The picture's size and where it came from.
+pub(super) fn size_card(
+    p: &Palette,
+    size_m: [f64; 2],
+    diagonal_in: f64,
+    source: &'static str,
+) -> Div {
+    card(p)
+        .p_4()
+        .child(div().text_sm().text_color(p.fg_muted).child("Screen size"))
+        .child(
+            div()
+                .text_2xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg_strong)
+                .child(format!("{diagonal_in:.1} inches")),
+        )
+        .child(div().text_sm().text_color(p.fg_muted).child(format!(
+            "{:.0} × {:.0} cm",
+            size_m[0] * 100.0,
+            size_m[1] * 100.0
+        )))
+        .child(
+            div()
+                .mt_1()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.fg)
+                .child(source),
+        )
+}
+
+/// The screen and the display the calibration is for.
+pub(super) fn saved_as_card(p: &Palette, state: &Wizard) -> Div {
+    card(p)
+        .p_4()
+        .child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child("Will be saved as"),
+        )
+        .child(
+            div()
+                .text_2xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg_strong)
+                .child(screen_label(state.screen_id())),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child(state.selected_monitor_name().to_owned()),
+        )
 }
 
 pub(in crate::views::calibrate::automatic) fn review_step(
@@ -92,17 +144,19 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     let Some(review) = &state.review else {
         return div();
     };
-    let finished = &review.finished;
-    let outcome = review.outcome();
+    let result = match &review.found {
+        Found::Camera(result) => result,
+        Found::Phone(result) => return phone_review(p, wizard, review, result, details_open, cx),
+    };
+    let finished = &result.finished;
+    let outcome = result.outcome();
     let quality = assess(&outcome.measures);
     let disagreement = outcome.size_check.filter(SizeCheck::disagrees);
     let can_use_measured = finished.measured.is_some();
     let source = source_label(outcome.size_source, finished.size_origin);
     let (glyph, title) = headline(quality.verdict);
     let poor = quality.verdict == Verdict::Poor;
-    let screen = screen_label(state.screen_id());
     let saving = state.saving;
-    let monitor = state.selected_monitor_name().to_owned();
     let camera_sized_and_cropped = outcome.size_source == SizeSource::Measured
         && matches!(outcome.edges, EdgeCheck::Cropped { .. });
 
@@ -123,7 +177,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     if camera_sized_and_cropped {
         content.push(overscan_notice(p));
     }
-    if review.use_measured && can_use_measured {
+    if result.use_measured && can_use_measured {
         content.push(using_measured_notice(p, wizard, cx));
     }
 
@@ -145,66 +199,12 @@ pub(in crate::views::calibrate::automatic) fn review_step(
             .grid()
             .grid_cols(2)
             .gap_3()
-            .child(
-                stat_card(p)
-                    .child(div().text_sm().text_color(p.fg_muted).child("Screen size"))
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_strong)
-                            .child(format!("{:.1} inches", outcome.diagonal_in)),
-                    )
-                    .child(div().text_sm().text_color(p.fg_muted).child(format!(
-                        "{:.0} × {:.0} cm",
-                        outcome.size_m[0] * 100.0,
-                        outcome.size_m[1] * 100.0
-                    )))
-                    .child(
-                        div()
-                            .mt_1()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.fg)
-                            .child(source),
-                    ),
-            )
-            .child(
-                stat_card(p)
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(p.fg_muted)
-                            .child("Will be saved as"),
-                    )
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_strong)
-                            .child(screen.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .text_color(p.fg_muted)
-                            .child(monitor),
-                    ),
-            )
+            .child(size_card(p, outcome.size_m, outcome.diagonal_in, source))
+            .child(saved_as_card(p, state))
             .into_any_element(),
     );
 
-    if !state.can_save() {
-        content.push(demo_notice(p));
-    } else if let Some(undone) = review.undone {
-        content.push(undone_notice(p, undone).into_any_element());
-    } else if state.replaces(cx) {
-        content.push(replaces_notice(p, state.screen_id()).into_any_element());
-    }
-    if let Some(error) = review.save_error.as_deref() {
-        content.push(save_error(p, error).into_any_element());
-    }
+    content.extend(save_notices(p, state, review, cx));
 
     let mut facts: Vec<AnyElement> = quality
         .checks

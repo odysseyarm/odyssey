@@ -11,7 +11,9 @@ use odyssey_autocalib::pattern::Pattern;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::mode::{CARD_BIG_STEPS, PatternEvent, PatternLoss, PatternMode};
-use super::pictures::{Scale, card_picture, countdown, pattern_picture, ruler_picture};
+use super::pictures::{
+    Scale, card_picture, countdown, pattern_picture, phone_picture, ruler_picture,
+};
 use crate::theme;
 
 pub(crate) struct PatternView {
@@ -93,6 +95,7 @@ impl Render for PatternView {
         let hint = theme::palette(cx).fg_faint;
         let picture = match self.mode {
             PatternMode::Pattern => pattern_picture(Rc::clone(&self.pattern)),
+            PatternMode::Phone { ref url } => phone_picture(scale, &self.pattern, url),
             PatternMode::Black => div().into_any_element(),
             PatternMode::Ruler {
                 line_px,

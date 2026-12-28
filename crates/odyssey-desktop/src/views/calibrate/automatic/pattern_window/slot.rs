@@ -60,11 +60,15 @@ impl<V: 'static> PatternSlot<V> {
         let Some(aspect) = monitor.aspect() else {
             return false;
         };
+        let pattern = match mode {
+            PatternMode::Phone { .. } => Pattern::with_code(aspect),
+            _ => Pattern::new(aspect),
+        };
         let (events, mut received) = unbounded_channel();
         let Some(window) = display::open(
             monitor.id,
             (monitor.key.width, monitor.key.height),
-            Pattern::new(aspect),
+            pattern,
             mode,
             events,
             cx,

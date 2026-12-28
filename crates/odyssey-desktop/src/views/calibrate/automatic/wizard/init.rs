@@ -19,6 +19,7 @@ use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{HandMeasure, HandMeasureEvent};
 use crate::views::calibrate::automatic::kind::Finding;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::pattern_window::PatternSlot;
 use crate::views::calibrate::automatic::settings::SizeField;
 use crate::views::calibrate::automatic::worker::{
@@ -96,6 +97,9 @@ impl Wizard {
             screen_choice: args.screen_id,
             ui_state: None,
             ui_state_writer: cx.global::<UiStateWriter>().clone(),
+            method_choice: demo.then_some(Method::DepthCamera),
+            networks: Vec::new(),
+            phone: None,
             cameras: CameraList::Searching,
             camera_choice: args.camera.clone(),
             size_text: args.diagonal_in.map_or_default(|d| d.to_string()),

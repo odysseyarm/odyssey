@@ -7,6 +7,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Changed
 
+- Calibration first asks whether to use a phone or a depth camera. The phone is chosen unless a depth camera is plugged in.
 - Trackers send every sample of their motion sensor to the app instead of 100 averages a second. ATS Lites take 1000 a second, and ATS VMs now take 800. The aim of an ATS VM trails less, because its sensor no longer smooths motion so much. It can also need a higher impact threshold. Trackers, dongles and marker boards need the firmware that comes with this version. Until you update one, Odyssey offers its update and nothing else.
 - The aim is steadier and trails less while you move a tracker, because Odyssey knows when each camera frame was taken. Every tracking event that apps get now carries the tracker's time. Before, those that followed a camera frame had the time 0. Motion and the camera frame that comes with it now make one tracking event instead of two.
 - A dongle works with one tracker and up to three accessories, so that everything the tracker sends fits. Pairing another tracker with a dongle replaces the one it has. To use several trackers at once, use a dongle for each.
@@ -49,6 +50,9 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Calibration works with a phone and no app. Scan the code on the screen, point the phone's camera at it, and follow the directions. The page takes a photo from the middle and from both sides by itself, and the result shows on the computer. They don't have to be on the same network if both have internet. If another light looks like a marker, you choose the six markers on the phone.
+- Phone calibration works without internet too. A phone that opened the page before still has it. Any other phone on the same network can open a page from the computer instead and take the photos with its camera app. The phone's own hotspot or USB connection counts as a network. If nothing connects, the phone shows a code of 20 characters to type in.
+- When you calibrate a screen that already has a calibration, Setup says when to keep it.
 - The sidebar has a new **Games** page for games made for Odyssey trackers. It lists each game, and you can install, update, play, and remove it there. With more than one calibrated screen, you choose which screen each game plays on, and on Windows and Wayland the game opens on that screen's display. On a computer without internet access, **Add from file** installs a game from a zip file you downloaded elsewhere, and Odyssey asks you to confirm a file it can't verify. The full Windows installer adds games from zip files only.
 - A calibration stays with its monitor. On Windows and in a Wayland session, Odyssey recognizes the monitor when you plug it into another port, move it in your system's display settings, or change its resolution, as long as the picture keeps its shape. When it can't tell, Setup asks whether the selected display is one you calibrated before, instead of saying that it isn't calibrated, and the Games page says when a game's screen has no display. On Setup, you can also have the selected display use a screen you already calibrated, without calibrating again, and select **Undo** to put it back.
 - Odyssey sends apps the position and direction of each tracker's zeroed sight line, so games can draw a gun or a tracer where you really aim. Apps need an SDK that reads `aim_pose`.

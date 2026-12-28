@@ -3,7 +3,7 @@
 use gpui::{App, Context};
 use odyssey_autocalib::session::Step;
 
-use super::{AttemptFile, CameraList, Review, Stage, Wizard};
+use super::{AttemptFile, CameraList, CameraResult, Found, Review, Stage, Wizard};
 use crate::hub::HubHandle;
 use crate::views::calibrate::automatic::worker::{
     Command, Event, Failure, FailureKind, ListError, SessionEvent,
@@ -91,7 +91,10 @@ impl Wizard {
                 self.send(Command::Finish, cx);
             }
             SessionEvent::Finished(finished) => {
-                self.review = Some(Review::new(*finished));
+                self.review = Some(Review::new(Found::Camera(CameraResult {
+                    finished,
+                    use_measured: false,
+                })));
                 self.attempt_file = AttemptFile::NotSaved;
                 self.close_pattern(cx);
                 self.set_stage(Stage::Review, cx);

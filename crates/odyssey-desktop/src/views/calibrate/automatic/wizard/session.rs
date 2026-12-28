@@ -7,6 +7,7 @@ use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::session::SessionOptions;
 
 use super::{COUNTDOWN_SECONDS, READY_HOLD, SETTLE_TIMEOUT, Stage, Wizard};
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind, OpenRequest};
 
@@ -64,10 +65,9 @@ impl Wizard {
         self.cancel_flow();
         self.close_pattern(cx);
         self.notes.clear();
-        let covered = self
-            .selected
-            .as_ref()
-            .is_some_and(|display| self.pattern.covers_host(display, cx));
+        self.method_choice = Some(Method::DepthCamera);
+        self.phone = None;
+        let covered = self.pattern_covers_host(cx);
         self.same_monitor = covered;
         self.set_stage(Stage::Position, cx);
         if !covered && !self.open_pattern(PatternMode::Pattern, cx) {

@@ -6,8 +6,9 @@ use odyssey_autocalib::session::Step;
 use super::{AttemptFile, Stage, Wizard};
 use crate::hub::HubHandle;
 use crate::views::calibrate::automatic::hand_measure::HandMeasure;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
-use crate::views::calibrate::automatic::quality::{Verdict, assess};
+use crate::views::calibrate::automatic::quality::Verdict;
 use crate::views::calibrate::automatic::worker::{Command, Failure, NextStep};
 use crate::views::calibrate::marker_light::hold_markers_lit;
 
@@ -29,13 +30,11 @@ impl Wizard {
                 self.preview.is_some().then_some(MainAction::StartCountdown)
             }
             Stage::Position => self.position_ready().then_some(MainAction::MeasureScreen),
-            Stage::Review if !self.saving => {
-                match assess(&self.review.as_ref()?.outcome().measures).verdict {
-                    Verdict::Good => self.can_save().then_some(MainAction::Save),
-                    Verdict::Fair => None,
-                    Verdict::Poor => Some(MainAction::Recalibrate),
-                }
-            }
+            Stage::Review if !self.saving => match self.review.as_ref()?.verdict() {
+                Verdict::Good => self.can_save().then_some(MainAction::Save),
+                Verdict::Fair => None,
+                Verdict::Poor => Some(MainAction::Recalibrate),
+            },
             _ => None,
         }
     }
@@ -61,7 +60,10 @@ impl Wizard {
             self.camera_poll = Some(Self::poll_cameras(cx));
         }
         if stage != Stage::Problem {
-            self.step = stage.step();
+            self.step = match self.method() {
+                Method::Phone => stage.phone_step(),
+                Method::DepthCamera => stage.step(),
+            };
         }
         self.sync_marker_light(cx);
         cx.notify();
@@ -76,7 +78,9 @@ impl Wizard {
         let wanted = !self.demo
             && match self.stage {
                 Stage::Measuring => self.progress == Some(Step::Solving),
-                Stage::Markers | Stage::MeasuringMarkers => true,
+                Stage::Phone | Stage::Markers | Stage::MeasuringMarkers => true,
+                // A photo can be taken again while the result is reviewed.
+                Stage::Review => self.phone.is_some(),
                 _ => false,
             };
         if !wanted {
@@ -112,6 +116,7 @@ impl Wizard {
         self.release_hardware(cx);
         // Ignore anything the stopped session still reports.
         self.session += 1;
+        self.phone = None;
         self.preview = None;
         self.markers = None;
         self.review = None;
@@ -193,8 +198,9 @@ mod tests {
     use gpui::{App, AppContext as _, Entity, TestAppContext, WindowHandle};
     use odyssey_common::{MarkerPower, ScreenId};
     use odyssey_hub_common::config::UiState;
+    use odyssey_phone_capture::{Accuracy, Solved};
 
-    use super::{Stage, Wizard};
+    use super::{MainAction, Stage, Wizard};
     use crate::cli::CalibrateArgs;
     use crate::views::calibrate::automatic::calibrate_automatic::CalibrateAutomaticView;
     use crate::views::calibrate::automatic::hand_measure::HandMeasureEvent;
@@ -470,6 +476,67 @@ mod tests {
             moved.key.x += 100;
             wizard.selected = Some(moved);
             assert_eq!(wizard.reference(), Some(reading));
+        });
+    }
+
+    fn from_phone(error_m: f64) -> Solved {
+        let marker = |x: f64, y: f64| nalgebra::Point3::new(x, y, 0.0);
+        Solved {
+            size_m: [1.6, 0.9],
+            markers_m: [
+                marker(0.0, 0.0),
+                marker(0.8, 0.0),
+                marker(1.6, 0.0),
+                marker(0.0, 0.9),
+                marker(0.8, 0.9),
+                marker(1.6, 0.9),
+            ],
+            accuracy: Some(Accuracy {
+                error_m,
+                rms_px: 0.5,
+                spread_deg: 60.0,
+            }),
+            photo: None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_phone_result_outlives_its_dots(cx: &mut TestAppContext) {
+        let (window, wizard) = open_wizard(cx);
+        for stage in [Stage::Review, Stage::Phone] {
+            // The dots are on another display, so they stay up beside the result.
+            wizard.update(cx, |wizard, cx| {
+                wizard.take_solved(&from_phone(0.001), cx);
+                let url = "https://example.com".into();
+                assert!(wizard.open_pattern(PatternMode::Phone { url }, cx));
+                wizard.set_stage(stage, cx);
+            });
+            cx.run_until_parked();
+            for open in cx.windows() {
+                if open != window.into() {
+                    open.update(cx, |_, window, _| window.remove_window())
+                        .expect("the dots are shown");
+                }
+            }
+            cx.run_until_parked();
+            wizard.read_with(cx, |wizard, _| {
+                assert_eq!(wizard.stage, Stage::Review);
+                assert!(wizard.review.is_some());
+                assert!(!wizard.shows_dots(), "or they couldn't be shown again");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn enter_saves_only_a_good_phone_result(cx: &mut TestAppContext) {
+        let (_window, wizard) = open_wizard(cx);
+        wizard.update(cx, |wizard, cx| {
+            wizard.take_solved(&from_phone(0.001), cx);
+            assert_eq!(wizard.can_save(), wizard.main_action().is_some());
+            wizard.demo = false;
+            assert_eq!(wizard.main_action(), Some(MainAction::Save));
+            wizard.take_solved(&from_phone(0.0035), cx);
+            assert_eq!(wizard.main_action(), None);
         });
     }
 

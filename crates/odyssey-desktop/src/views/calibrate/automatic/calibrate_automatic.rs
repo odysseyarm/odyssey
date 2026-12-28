@@ -1,7 +1,5 @@
 //! The route: the wizard's frame, its header and the step that matches its stage.
 
-use std::sync::Arc;
-
 use gpui::component::tooltip::Tooltip;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
@@ -9,8 +7,9 @@ use gpui::{
     Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
 
+use super::method::Method;
 use super::wizard::{Stage, Wizard};
-use super::{markers, measuring, position, problem, review, setup};
+use super::{markers, measuring, phone, position, problem, review, setup};
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button};
 use crate::components::wizard::{FrameSlot, stepper};
@@ -29,6 +28,7 @@ pub(crate) struct CalibrateAutomaticView {
     wizard: Entity<Wizard>,
     focus: FocusHandle,
     setup: Entity<setup::SetupStep>,
+    phone: Entity<phone::PhoneStep>,
     position: Entity<position::PositionStep>,
     markers: Entity<markers::MarkersStep>,
     opens: Opens,
@@ -47,6 +47,7 @@ impl CalibrateAutomaticView {
         Self {
             focus,
             setup: cx.new(|cx| setup::SetupStep::new(wizard.clone(), window, cx)),
+            phone: cx.new(|cx| phone::PhoneStep::new(wizard.clone(), window, cx)),
             position: cx.new(|cx| position::PositionStep::new(wizard.clone(), cx)),
             markers: cx.new(|cx| markers::MarkersStep::new(wizard.clone(), cx)),
             opens: Opens {
@@ -71,10 +72,10 @@ impl CalibrateAutomaticView {
     fn on_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             // Escape steps back, like the Back button on every step.
-            "escape" => self.wizard.update(cx, |w, cx| {
-                if w.stage != Stage::Saved {
-                    w.back_to_setup(cx);
-                }
+            "escape" => self.wizard.update(cx, |w, cx| match w.stage {
+                Stage::Saved => {}
+                Stage::Phone => w.leave_photos(cx),
+                _ => w.back_to_setup(cx),
             }),
             "enter" if self.armed && self.enter_is_free(window, cx) => {
                 self.wizard.update(cx, |wizard, cx| {
@@ -92,9 +93,19 @@ impl Render for CalibrateAutomaticView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &palette(cx);
         let wizard = self.wizard.clone();
-        let (stage, step, demo, hidden) = {
+        let (stage, step, steps, demo, hidden) = {
             let state = wizard.read(cx);
-            (state.stage, state.step, state.demo, state.is_hidden())
+            let steps: &[&'static str] = match state.method() {
+                Method::Phone => &Stage::PHONE_STEPS,
+                Method::DepthCamera => &Stage::STEPS,
+            };
+            (
+                state.stage,
+                state.step,
+                steps,
+                state.demo,
+                state.is_hidden(),
+            )
         };
         // The pattern covers the wizard while it shows.
         if hidden {
@@ -105,7 +116,7 @@ impl Render for CalibrateAutomaticView {
             .read(cx)
             .review
             .as_ref()
-            .map(|review| Arc::clone(&review.finished.image));
+            .and_then(|review| review.image().cloned());
         self.review_frame.show(review_image.as_ref(), window);
         if stage != self.shown_stage {
             self.shown_stage = stage;
@@ -142,7 +153,7 @@ impl Render for CalibrateAutomaticView {
                     .px_6()
                     .py_6()
                     .child(header(p, &wizard, demo))
-                    .child(stepper(p, &Stage::STEPS, step))
+                    .child(stepper(p, steps, step))
                     .child(stage_view),
             );
         scroll_area("calibrate-automatic-scroll", div().size_full(), area).into_any_element()
@@ -154,6 +165,7 @@ impl CalibrateAutomaticView {
         let wizard = &self.wizard;
         match stage {
             Stage::Setup => self.setup.clone().into_any_element(),
+            Stage::Phone => self.phone.clone().into_any_element(),
             Stage::Position => self.position.clone().into_any_element(),
             Stage::Measuring => measuring::measuring_step(
                 p,

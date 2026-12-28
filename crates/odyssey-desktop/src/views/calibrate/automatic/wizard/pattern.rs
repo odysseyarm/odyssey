@@ -1,8 +1,8 @@
 //! The pattern window the wizard puts on the target monitor.
 
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 
-use super::Wizard;
+use super::{Stage, Wizard};
 use crate::views::calibrate::automatic::hand_measure::WRONG_MONITOR_ADVICE;
 use crate::views::calibrate::automatic::pattern_window::{PatternEvent, PatternLoss, PatternMode};
 
@@ -11,6 +11,13 @@ impl Wizard {
         self.selected
             .as_ref()
             .is_some_and(|monitor| self.pattern.open(monitor, mode, cx))
+    }
+
+    /// Whether the pattern would cover the wizard's own window.
+    pub(super) fn pattern_covers_host(&self, cx: &App) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|display| self.pattern.covers_host(display, cx))
     }
 
     /// Takes the pattern down, and brings the wizard back in front if the pattern covered it.
@@ -35,6 +42,17 @@ impl Wizard {
         let PatternEvent::Lost(loss) = event else {
             return;
         };
+        match self.stage {
+            // The photos are taken. Taking them again shows the pattern again.
+            Stage::Review => return self.close_pattern(cx),
+            Stage::Phone if self.review.is_some() => {
+                self.close_pattern(cx);
+                return self.leave_photos(cx);
+            }
+            // The phone may show a code to type in.
+            Stage::Phone if loss == PatternLoss::Closed => return self.close_pattern(cx),
+            _ => {}
+        }
         tracing::info!("pattern window lost ({loss:?}); stopping the calibration");
         self.back_to_setup(cx);
         self.note(

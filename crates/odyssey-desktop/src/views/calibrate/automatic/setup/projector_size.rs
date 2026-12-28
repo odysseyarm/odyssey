@@ -5,6 +5,7 @@ use gpui::{App, Div, Entity, FontWeight, ParentElement as _, Styled as _, div};
 use super::size_box::SizeBox;
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::SizeOrigin;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::settings::SizeField;
 use crate::views::calibrate::automatic::ui::{act_boxed, segmented};
 use crate::views::calibrate::automatic::wizard::Wizard;
@@ -16,11 +17,24 @@ pub(super) fn projector_size(
     cx: &App,
 ) -> Div {
     let state = wizard.read(cx);
-    let field = state.field();
-    let headline = match state.size_origin() {
-        Some(SizeOrigin::Entered) => "Using the size you entered.",
-        Some(SizeOrigin::Reference) => "Using your tape or card measurement.",
-        Some(SizeOrigin::Panel) | None => "The camera will measure the picture.",
+    let (field, method) = (state.field(), state.method());
+    let headline = match (state.size_origin(), method) {
+        (Some(SizeOrigin::Entered), _) => "Using the size you entered.",
+        (Some(SizeOrigin::Reference), _) => "Using your tape or card measurement.",
+        (Some(SizeOrigin::Panel) | None, Method::Phone) => {
+            "Enter the picture's size, or measure it below."
+        }
+        (Some(SizeOrigin::Panel) | None, Method::DepthCamera) => {
+            "The camera will measure the picture."
+        }
+    };
+    let hint = match method {
+        Method::Phone => {
+            "Photos can't show how big the picture is, so a wrong size makes your aim off."
+        }
+        Method::DepthCamera => {
+            "If you know the picture's size, enter it for a more accurate result."
+        }
     };
     let options = [
         (SizeField::Diagonal, "Diagonal"),
@@ -52,12 +66,7 @@ pub(super) fn projector_size(
                 .text_color(p.fg_strong)
                 .child(headline),
         )
-        .child(
-            div()
-                .text_base()
-                .text_color(p.fg_muted)
-                .child("If you know the picture's size, enter it for a more accurate result."),
-        )
+        .child(div().text_base().text_color(p.fg_muted).child(hint))
         .child(segmented(p, "projector-field", options, 16.0))
         .child(size_box.clone())
 }

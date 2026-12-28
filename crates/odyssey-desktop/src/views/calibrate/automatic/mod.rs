@@ -1,6 +1,6 @@
-//! Automatic calibration: a depth camera measures the screen and the tracker
-//! markers while this app shows a dot pattern, and the result is saved as a
-//! screen calibration.
+//! Automatic calibration: a phone or a depth camera measures the screen and the
+//! tracker markers while this app shows a dot pattern, and the result is saved
+//! as a screen calibration.
 //!
 //! [`open`] starts the guided task in the main workspace. Only the measurement
 //! pattern opens on the selected display. The workspace retains its selections.
@@ -15,7 +15,9 @@ mod illustrations;
 pub(crate) mod kind;
 mod markers;
 mod measuring;
+pub(crate) mod method;
 pub(crate) mod pattern_window;
+mod phone;
 mod position;
 mod problem;
 pub(crate) mod quality;

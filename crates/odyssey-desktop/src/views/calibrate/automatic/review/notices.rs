@@ -13,7 +13,7 @@ use crate::views::calibrate::automatic::kind::SizeOrigin;
 use crate::views::calibrate::automatic::quality::disagreement_message;
 use crate::views::calibrate::automatic::screens::{replaces_note, screen_label};
 use crate::views::calibrate::automatic::ui::{act, info_note, plain_details};
-use crate::views::calibrate::automatic::wizard::Wizard;
+use crate::views::calibrate::automatic::wizard::{Review, Wizard};
 
 /// The camera and the declared size disagree: what that means and what to do.
 pub(super) fn disagreement_notice(
@@ -130,8 +130,29 @@ pub(super) fn using_measured_notice(p: &Palette, wizard: &Entity<Wizard>, cx: &A
     .into_any_element()
 }
 
+/// What saving does or did, or why it isn't possible.
+pub(super) fn save_notices(
+    p: &Palette,
+    state: &Wizard,
+    review: &Review,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let mut notices = Vec::new();
+    if !state.can_save() {
+        notices.push(demo_notice(p));
+    } else if let Some(undone) = review.undone {
+        notices.push(undone_notice(p, undone).into_any_element());
+    } else if state.replaces(cx) {
+        notices.push(replaces_notice(p, state.screen_id()).into_any_element());
+    }
+    if let Some(error) = review.save_error.as_deref() {
+        notices.push(save_error(p, error).into_any_element());
+    }
+    notices
+}
+
 /// Saving replaces a calibration that is already stored for the screen.
-pub(super) fn replaces_notice(p: &Palette, screen: ScreenId) -> Div {
+fn replaces_notice(p: &Palette, screen: ScreenId) -> Div {
     div()
         .text_base()
         .text_color(p.fg_muted)
@@ -139,7 +160,7 @@ pub(super) fn replaces_notice(p: &Palette, screen: ScreenId) -> Div {
 }
 
 /// The demo's calibration is made up.
-pub(super) fn demo_notice(p: &Palette) -> AnyElement {
+fn demo_notice(p: &Palette) -> AnyElement {
     info_note(
         p,
         div().child("This is the demo. Its camera and screen are simulated, so you can't save this calibration."),
@@ -147,7 +168,7 @@ pub(super) fn demo_notice(p: &Palette) -> AnyElement {
 }
 
 /// An undone save left the screen as it was.
-pub(super) fn undone_notice(p: &Palette, screen: ScreenId) -> Div {
+fn undone_notice(p: &Palette, screen: ScreenId) -> Div {
     let text = format!(
         "{} has its earlier calibration back. The new one isn't saved.",
         screen_label(screen)
@@ -155,7 +176,7 @@ pub(super) fn undone_notice(p: &Palette, screen: ScreenId) -> Div {
     div().child(alert(AlertKind::Info, p, div().text_base().child(text)))
 }
 
-pub(super) fn save_error(p: &Palette, error: &str) -> Div {
+fn save_error(p: &Palette, error: &str) -> Div {
     div().child(alert(
         AlertKind::Danger,
         p,

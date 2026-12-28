@@ -14,7 +14,7 @@ use odyssey_hub_server::lock_calibrations_blocking;
 #[cfg(all(test, feature = "sim"))]
 mod tests;
 
-use super::{AttemptFile, SavedInfo, Stage, Wizard};
+use super::{AttemptFile, Found, SavedInfo, Stage, Wizard};
 use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
@@ -172,8 +172,8 @@ impl Wizard {
 
     /// Chooses between the camera's own measurement and the declared size.
     pub(crate) fn set_use_measured(&mut self, use_measured: bool, cx: &mut Context<Self>) {
-        if let Some(review) = &mut self.review {
-            review.use_measured = use_measured;
+        if let Some(Found::Camera(result)) = self.review.as_mut().map(|review| &mut review.found) {
+            result.use_measured = use_measured;
             cx.notify();
         }
     }
@@ -203,7 +203,7 @@ impl Wizard {
         };
         review.save_error = None;
         review.undone = None;
-        let measured = review.outcome().calibration.clone();
+        let measured = review.calibration().clone();
         let screen_id = self.screen_id();
         self.saving = true;
         cx.notify();
@@ -251,6 +251,7 @@ impl Wizard {
                             replaced: written.replaced,
                             remembered_before,
                         });
+                        this.end_phone(cx);
                         this.set_stage(Stage::Saved, cx);
                         this.workspace.update(cx, Workspace::refresh_calibrations);
                     }

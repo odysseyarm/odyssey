@@ -9,9 +9,11 @@
 //! Setup ─▶ Position ─▶ Measuring ─▶ Markers ─▶ MeasuringMarkers ─▶ Review ─▶ Saved
 //!    ▲         ▲            │            │             │              │
 //!    └─────────┴──── Problem (any camera or measurement failure) ◀────┘
+//!
+//! Setup ─▶ Phone ─▶ Review ─▶ Saved
 //! ```
 //!
-//! Position and Markers stream previews; the measuring stages capture bursts.
+//! With a depth camera, Position and Markers stream previews; the measuring stages capture bursts.
 //! Leaving the flow closes the session. A measurement failure may retain an
 //! idle camera for retry, but no countdown task may advance the failed flow.
 //!
@@ -25,25 +27,30 @@ mod init;
 mod markers;
 mod navigation;
 mod pattern;
+mod phone;
 mod saving;
 mod session;
 mod setup_answers;
 mod stage;
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{Entity, Task};
+use gpui::{Entity, RenderImage, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::Step;
-use odyssey_common::ScreenId;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::UiState;
+pub(crate) use phone::{Phone, PhoneResult};
 pub(crate) use stage::Stage;
 
 use super::hand_measure::HandMeasure;
 use super::kind::{DisplayKind, Finding};
+use super::method::{Method, Network};
 use super::pattern_window::PatternSlot;
+use super::quality::{Verdict, assess};
 use super::reference::Reference;
 use super::settings::SizeField;
 use super::worker::{Failure, Finished, MarkerFrame, Outcome, PreviewFrame, SavedAttempt, Worker};
@@ -82,11 +89,28 @@ pub(crate) struct SavedInfo {
     remembered_before: Option<ScreenId>,
 }
 
-/// The result of a calibration, for the Review and Saved pages.
-pub(crate) struct Review {
-    pub finished: Rc<Finished>,
+/// What the depth camera measured.
+pub(crate) struct CameraResult {
+    pub finished: Box<Finished>,
     /// Show the camera's own measurement instead of the declared size.
     pub use_measured: bool,
+}
+
+impl CameraResult {
+    pub(crate) fn outcome(&self) -> &Outcome {
+        self.finished.outcome(self.use_measured)
+    }
+}
+
+/// A calibration, from what measured it.
+pub(crate) enum Found {
+    Camera(CameraResult),
+    Phone(Box<PhoneResult>),
+}
+
+/// The result of a calibration, for the Review and Saved pages.
+pub(crate) struct Review {
+    pub found: Found,
     pub saved_to: Option<SavedInfo>,
     /// The screen whose save was just undone.
     pub undone: Option<ScreenId>,
@@ -94,18 +118,35 @@ pub(crate) struct Review {
 }
 
 impl Review {
-    fn new(finished: Finished) -> Self {
+    fn new(found: Found) -> Self {
         Self {
-            finished: Rc::new(finished),
-            use_measured: false,
+            found,
             saved_to: None,
             undone: None,
             save_error: None,
         }
     }
 
-    pub(crate) fn outcome(&self) -> &Outcome {
-        self.finished.outcome(self.use_measured)
+    pub(crate) fn calibration(&self) -> &ScreenCalibration<f32> {
+        match &self.found {
+            Found::Camera(result) => &result.outcome().calibration,
+            Found::Phone(result) => &result.calibration,
+        }
+    }
+
+    pub(crate) fn verdict(&self) -> Verdict {
+        match &self.found {
+            Found::Camera(result) => assess(&result.outcome().measures).verdict,
+            Found::Phone(result) => result.verdict(),
+        }
+    }
+
+    /// The picture that shows what was found. A typed code has none.
+    pub(crate) fn image(&self) -> Option<&Arc<RenderImage>> {
+        match &self.found {
+            Found::Camera(result) => Some(&result.finished.image),
+            Found::Phone(result) => result.photo.as_ref().map(|photo| &photo.image),
+        }
     }
 }
 
@@ -134,6 +175,12 @@ pub(crate) struct Wizard {
     /// What the settings file held when it was last read or saved. `None` until it is read.
     ui_state: Option<UiState>,
     ui_state_writer: UiStateWriter,
+    /// The answer to "How do you want to calibrate?". Until then [`Wizard::method`] picks one.
+    method_choice: Option<Method>,
+    /// The private networks this computer is on, where a phone can reach it.
+    pub networks: Vec<Network>,
+    /// The connection to the phone, from [`Stage::Phone`] until the review is left.
+    pub phone: Option<Phone>,
     pub cameras: CameraList,
     pub camera_choice: Option<String>,
     /// The size field's text. Blank means "use what the display says, or

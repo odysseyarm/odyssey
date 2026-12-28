@@ -244,10 +244,12 @@ impl HomeView {
                 .children(screen.and_then(|screen| self.look_alike_note(*screen, p, cx)))
                 .children(self.screen_links(p, cx)),
         };
-        card =
-            card.child(div().text_sm().text_color(p.fg_muted).child(
-                "Calibration needs a special depth camera, usually operated by a technician.",
-            ));
+        card = card.child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child("Calibrate with your phone or a depth camera."),
+        );
         if tracking_unavailable {
             card = card.child(
                 div()

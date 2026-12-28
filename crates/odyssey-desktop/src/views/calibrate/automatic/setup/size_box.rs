@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::theme::palette;
 use crate::views::calibrate::automatic::kind::{DisplayKind, Finding};
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::settings::{
     DIAGONAL_RANGE_IN, SizeError, SizeField, WIDTH_RANGE_CM,
 };
@@ -17,6 +18,7 @@ pub(super) struct SizeBox {
     wizard: Entity<Wizard>,
     input: Entity<InputState>,
     synced_text: Option<gpui::SharedString>,
+    placeholder: &'static str,
     /// A half-typed number such as the "4" of 40 is out of range for a moment.
     /// That is reported once the tech leaves the box, not while they type.
     left_box: bool,
@@ -25,7 +27,7 @@ pub(super) struct SizeBox {
 
 impl SizeBox {
     pub(super) fn new(wizard: Entity<Wizard>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
+        let input = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             cx.observe(&wizard, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
@@ -48,6 +50,7 @@ impl SizeBox {
             wizard,
             input,
             synced_text: None,
+            placeholder: "",
             left_box: false,
             _subscriptions: subscriptions,
         }
@@ -86,6 +89,11 @@ impl Render for SizeBox {
                 format!("{} to {}", WIDTH_RANGE_CM.start(), WIDTH_RANGE_CM.end()),
             ),
         };
+        let placeholder = match wizard.method() {
+            // Photos can't measure the size.
+            Method::Phone => "",
+            Method::DepthCamera => "Optional",
+        };
         if self.synced_text.as_deref() != Some(wizard.size_text.as_str()) {
             let text: gpui::SharedString = wizard.size_text.clone().into();
             self.synced_text = Some(text.clone());
@@ -93,6 +101,13 @@ impl Render for SizeBox {
                 self.input
                     .update(cx, |input, cx| input.set_value(text, window, cx));
             }
+        }
+
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder;
+            self.input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+            });
         }
 
         let mut col = div()
