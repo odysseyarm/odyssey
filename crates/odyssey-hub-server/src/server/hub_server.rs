@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
@@ -20,7 +19,7 @@ use crate::device_list::DeviceList;
 use crate::device_tasks::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage};
 use crate::dongle_list::DongleList;
 use crate::screen_group_store::ScreenGroupStore;
-use crate::screen_watch::Calibrations;
+use crate::screen_watch::ScreenCalibrations;
 
 /// The gRPC service and the hub state it shares with the device tasks.
 #[derive(Clone)]
@@ -35,7 +34,7 @@ pub(crate) struct HubServer {
     /// Fires on every device list change (connect, disconnect, update).
     pub device_list_change_sender: watch::Sender<()>,
 
-    pub screen_calibrations: Arc<ArcSwap<Calibrations>>,
+    pub screen_calibrations: ScreenCalibrations,
     pub screen_groups: ScreenGroupStore,
 
     pub shot_delays: ShotDelays,
@@ -228,7 +227,7 @@ mod tests {
             event_sender: broadcast::channel(1).0,
             marker_demand: crate::accessories::MarkerDemand::default(),
             device_list_change_sender: watch::Sender::default(),
-            screen_calibrations: Arc::new(ArcSwap::from_pointee(Calibrations::default())),
+            screen_calibrations: ScreenCalibrations::default(),
             screen_groups: ScreenGroupStore::default(),
             shot_delays: ShotDelays::default(),
             accessory_map: watch::Sender::default(),
@@ -346,6 +345,61 @@ mod tests {
         drop(client);
         cancel.cancel();
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_screen_list_follows_the_calibrations() {
+        use nalgebra::{Matrix3, Point3, UnitQuaternion};
+        use odyssey_common::{MarkerPower, ScreenCalibration};
+        use odyssey_hub_server_interface::service_server::Service as _;
+        use odyssey_hub_server_interface::{
+            ScreenListReply, ScreenListRequest, SubscribeScreenListRequest,
+        };
+        use tonic::Request;
+
+        let screen = |id: u8, homography| {
+            let calibration = ScreenCalibration {
+                marker_power: MarkerPower::default(),
+                surface: None,
+                rotation: UnitQuaternion::identity(),
+                homography,
+                object_points: [Point3::origin(); 6],
+            };
+            (id, calibration)
+        };
+        let half = Matrix3::from_diagonal(&[2.0, 2.0, 1.0].into());
+        let screens = |reply: ScreenListReply| Vec::<common::ScreenInfo>::try_from(reply).unwrap();
+        let server = server();
+        let mut lists = server
+            .subscribe_screen_list(Request::new(SubscribeScreenListRequest {}))
+            .await
+            .unwrap()
+            .into_inner();
+        let first = lists.next().await.unwrap().unwrap();
+        assert!(screens(first).is_empty(), "nothing is calibrated yet");
+
+        // The last one has no corners, so an app can't use it.
+        let calibrations = [
+            screen(1, Matrix3::identity()),
+            screen(4, half),
+            screen(5, Matrix3::zeros()),
+        ];
+        server
+            .screen_calibrations
+            .store(Arc::new(calibrations.into_iter().collect()));
+        let list = tokio::time::timeout(std::time::Duration::from_secs(2), lists.next())
+            .await
+            .expect("a new calibration is announced")
+            .unwrap()
+            .unwrap();
+        let now = server
+            .get_screen_list(Request::new(ScreenListRequest {}))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(list, now);
+        let bottom_right = screens(list).into_iter().map(|s| (s.id, s.bounds[3].x));
+        assert_eq!(bottom_right.collect::<Vec<_>>(), [(1, 1.0), (4, 0.5)]);
     }
 
     #[tokio::test]

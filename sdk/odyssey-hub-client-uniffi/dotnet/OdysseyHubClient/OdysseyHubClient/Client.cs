@@ -140,6 +140,37 @@ namespace OdysseyArm.HubClient
             });
         }
 
+        /// <summary>
+        /// Writes the list of calibrated screens to <paramref name="channelWriter"/>, once at the
+        /// start and again after every calibration. A calibration can leave the corners as they
+        /// were. An error is written, then the channel is completed. It needs the same Odyssey
+        /// Desktop as <see cref="GetScreenList"/>.
+        /// </summary>
+        /// <since>Unreleased.</since>
+        public Task SubscribeScreenList(ChannelWriter<(uniffi.ScreenInfo[]?, uniffi.ClientException?)> channelWriter)
+        {
+            return Task.Run(async () =>
+            {
+                try
+                {
+                    using var stream = await _inner.SubscribeScreenList();
+                    while (true)
+                    {
+                        var screens = await stream.Next();
+                        await channelWriter.WriteAsync((screens, null));
+                    }
+                }
+                catch (uniffi.ClientException error)
+                {
+                    await channelWriter.WriteAsync((null, error));
+                }
+                finally
+                {
+                    channelWriter.TryComplete();
+                }
+            });
+        }
+
         /// <summary>Streams shot-delay updates from device.</summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
         public Task SubscribeShotDelay(uniffi.Device device, ChannelWriter<(ushort?, uniffi.ClientException?)> channelWriter)
@@ -244,6 +275,17 @@ namespace OdysseyArm.HubClient
         public Task<uniffi.ScreenInfo> GetScreenInfoById(byte screenId)
         {
             return _inner.GetScreenInfoById(screenId);
+        }
+
+        /// <summary>
+        /// Every calibrated screen, by ID, with its corners in meters. Odyssey Desktop 0.7.5 and
+        /// earlier don't have this call, so it throws ClientException.RpcFailure with status code
+        /// 12 (UNIMPLEMENTED).
+        /// </summary>
+        /// <since>Unreleased.</since>
+        public Task<uniffi.ScreenInfo[]> GetScreenList()
+        {
+            return _inner.GetScreenList();
         }
 
         /// <summary>

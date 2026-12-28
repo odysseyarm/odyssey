@@ -1,6 +1,6 @@
 use odyssey_hub_common as common;
 
-use crate::{ScreenBounds, ScreenInfoReply, Vector2};
+use crate::{ScreenBounds, ScreenInfoReply, ScreenListReply, Vector2};
 
 impl From<common::ScreenInfo> for ScreenInfoReply {
     fn from(v: common::ScreenInfo) -> Self {
@@ -33,6 +33,22 @@ impl TryFrom<ScreenInfoReply> for common::ScreenInfo {
                     .into(),
             ],
         })
+    }
+}
+
+impl From<Vec<common::ScreenInfo>> for ScreenListReply {
+    fn from(screens: Vec<common::ScreenInfo>) -> Self {
+        Self {
+            screens: screens.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl TryFrom<ScreenListReply> for Vec<common::ScreenInfo> {
+    type Error = &'static str;
+
+    fn try_from(v: ScreenListReply) -> Result<Self, Self::Error> {
+        v.screens.into_iter().map(TryInto::try_into).collect()
     }
 }
 

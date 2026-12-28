@@ -216,14 +216,14 @@ impl Internal for HubServer {
     ) -> Result<Response<Self::SubscribeScreenGroupListStream>, Status> {
         let _ = request;
         let mut groups = self.screen_groups.subscribe();
-        let calibrations = Arc::clone(&self.screen_calibrations);
+        let mut calibrations = self.screen_calibrations.subscribe();
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
             let mut sent = None;
             loop {
                 let (current, screens) = (
                     Arc::clone(&groups.borrow_and_update()),
-                    calibrations.load_full(),
+                    Arc::clone(&calibrations.borrow_and_update()),
                 );
                 // Finding out which marker to move takes a while.
                 let list = tokio::task::spawn_blocking(move || wire_list(&current, &screens));
@@ -234,12 +234,10 @@ impl Internal for HubServer {
                     }
                     sent = Some(list);
                 }
-                // Calibrations are swapped without a signal, so they are looked at as often as
-                // the hub looks at their files.
                 tokio::select! {
                     () = tx.closed() => break,
                     changed = groups.changed() => if changed.is_err() { break; },
-                    () = tokio::time::sleep(crate::screen_watch::POLL_INTERVAL) => {}
+                    changed = calibrations.changed() => if changed.is_err() { break; },
                 }
             }
         });

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use odyssey_common::MAX_SCREEN_ID;
 use odyssey_hub_client::client::Client;
+use odyssey_hub_common::ScreenInfo;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEventKind, Event};
 use odyssey_hub_server::sim::Control;
@@ -16,8 +16,6 @@ use tokio::sync::watch;
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const SIM_POLL: Duration = Duration::from_millis(500);
-/// The hub doesn't say when a screen is calibrated.
-const SCREEN_POLL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Tracking {
@@ -145,6 +143,12 @@ async fn run(view: &watch::Sender<HubView>) -> Result<(), String> {
             .await
             .map_err(|error| error.to_string())?,
     );
+    let mut screens = Box::pin(
+        client
+            .subscribe_screen_list()
+            .await
+            .map_err(|error| error.to_string())?,
+    );
     let mut events = client
         .subscribe_events_passive()
         .await
@@ -154,7 +158,6 @@ async fn run(view: &watch::Sender<HubView>) -> Result<(), String> {
         state.error = None;
     });
     let mut poll = tokio::time::interval(SIM_POLL);
-    let mut screen_poll = tokio::time::interval(SCREEN_POLL);
     let mut simulator = None;
     loop {
         tokio::select! {
@@ -163,7 +166,10 @@ async fn run(view: &watch::Sender<HubView>) -> Result<(), String> {
                 let list = list.map_err(|error| error.to_string())?;
                 apply_list(view, &list);
             }
-            _ = screen_poll.tick() => refresh_screens(&client, view).await,
+            list = screens.next() => {
+                let Some(list) = list else { return Ok(()) };
+                apply_screens(view, &list.map_err(|error| error.to_string())?);
+            }
             event = events.next() => {
                 let Some(event) = event else { return Ok(()) };
                 if let Event::DeviceEvent(event) = event.map_err(|error| error.to_string())? {
@@ -208,19 +214,15 @@ fn apply_list(view: &watch::Sender<HubView>, list: &[Device]) {
     });
 }
 
-async fn refresh_screens(client: &Client, view: &watch::Sender<HubView>) {
+fn apply_screens(view: &watch::Sender<HubView>, list: &[ScreenInfo]) {
     let mut screens = BTreeMap::new();
-    for id in 0..=MAX_SCREEN_ID {
-        // A screen that isn't calibrated is an error.
-        let Ok(info) = client.get_screen_info_by_id(id).await else {
-            continue;
-        };
+    for info in list {
         let [top_left, top_right, bottom_left, _] = info.bounds;
         let width = f64::from((top_right - top_left).norm());
         let height = f64::from((bottom_left - top_left).norm());
         if width > 0.0 && height > 0.0 {
             screens.insert(
-                u32::from(id),
+                u32::from(info.id),
                 HubScreen {
                     width_m: width,
                     height_m: height,

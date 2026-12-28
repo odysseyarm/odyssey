@@ -12,7 +12,7 @@ use crate::dungeon::{
     ROOMS, Run, Shade, Site, Strength, THREATS, ThreatMark, ThreatRing, Trough, Wound,
 };
 use crate::game::{Action, Screen};
-use crate::hub::SCREENS;
+use crate::hub::{Desktop, SCREENS};
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
 use crate::players::{Hub, Mouse, ReadInput, Shooter, Shot, Target, Tracker, Zero, aims};
 use crate::range::{Command, Hits, Place, Range, Targets};
@@ -267,7 +267,7 @@ fn press(
 struct Layout {
     screen: Screen,
     settings: Settings,
-    online: bool,
+    desktop: Desktop,
     target: Target,
     /// The game knows where its window is.
     placed: bool,
@@ -585,7 +585,7 @@ fn rebuild(
         aspect: aspect(&window),
         screen: *screen.get(),
         settings: settings.clone(),
-        online: hub.online,
+        desktop: hub.desktop,
         target: hub.target,
         placed: hub.pane != Pane::Unknown,
         played: !hub.present(&settings).is_empty(),
@@ -673,16 +673,20 @@ fn screen_label(id: u8) -> String {
 /// What keeps the trackers from playing, or `None` when one can. The screen comes before the
 /// tracker, as on Odyssey Desktop's Setup page.
 fn problem(hub: &Hub, settings: &Settings) -> Option<Notice> {
-    let (heading, step): (Cow<'static, str>, Cow<'static, str>) = if !hub.online {
-        (
+    let (heading, step): (Cow<'static, str>, Cow<'static, str>) = match hub.desktop {
+        Desktop::Missing => (
             "Looking for Odyssey Desktop…".into(),
             "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
-        )
-    } else if hub.glass.is_none() {
-        not_calibrated(hub)
-    } else {
-        let (heading, step) = no_tracker(hub)?;
-        (heading.into(), step.into())
+        ),
+        Desktop::Outdated => (
+            "Odyssey Desktop is too old".into(),
+            "Update Odyssey Desktop to use a tracker.".into(),
+        ),
+        Desktop::Connected if hub.glass.is_none() => not_calibrated(hub),
+        Desktop::Connected => {
+            let (heading, step) = no_tracker(hub)?;
+            (heading.into(), step.into())
+        }
     };
     let mouse = if settings.mouse_player {
         "Until then, play with the mouse.".to_owned()
@@ -1133,9 +1137,9 @@ fn picture(card: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub) {
     .with_children(|line| {
         node(line, "Tracker", tracked);
         link(line, tracked, Hop::TrackerToDesktop);
-        node(line, "Odyssey Desktop", hub.online);
-        link(line, hub.online, Hop::DesktopToGame);
-        node(line, "This game", hub.online);
+        node(line, "Odyssey Desktop", hub.online());
+        link(line, hub.online(), Hop::DesktopToGame);
+        node(line, "This game", hub.online());
     });
 }
 
@@ -2044,7 +2048,7 @@ fn animate_link(
 ) {
     let flowing = hub.trackers.iter().any(|tracker| tracker.aimed().is_some());
     for (packet, mut node, mut visibility) in &mut packets {
-        let on = flowing && (packet.link == Hop::TrackerToDesktop || hub.online);
+        let on = flowing && (packet.link == Hop::TrackerToDesktop || hub.online());
         *visibility = if on {
             Visibility::Inherited
         } else {
@@ -2198,10 +2202,11 @@ mod tests {
             center: Vec3::ZERO,
             size: Vec2::ONE,
         };
-        for (online, glass, heading) in [
-            (false, None, "Looking for Odyssey Desktop…"),
-            (true, None, "Screen not calibrated"),
-            (true, Some(glass), "No trackers connected"),
+        for (desktop, glass, heading) in [
+            (Desktop::Missing, None, "Looking for Odyssey Desktop…"),
+            (Desktop::Outdated, None, "Odyssey Desktop is too old"),
+            (Desktop::Connected, None, "Screen not calibrated"),
+            (Desktop::Connected, Some(glass), "No trackers connected"),
         ] {
             for screen in [
                 Screen::Title,
@@ -2212,7 +2217,7 @@ mod tests {
             ] {
                 let mut app = app(screen);
                 let mut hub = app.world_mut().resource_mut::<Hub>();
-                (hub.online, hub.glass) = (online, glass);
+                (hub.desktop, hub.glass) = (desktop, glass);
                 let texts = texts(&mut app);
                 assert!(texts.contains(&heading.to_owned()), "{screen:?}: {texts:?}");
             }

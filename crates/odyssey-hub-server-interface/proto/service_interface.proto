@@ -11,6 +11,8 @@ service Service {
   rpc UpdateAccessoryInfoMap(AccessoryInfoMap) returns (EmptyReply) {}
 
   rpc GetScreenInfoById(ScreenInfoByIdRequest) returns (ScreenInfoReply) {}
+  rpc GetScreenList(ScreenListRequest) returns (ScreenListReply) {}
+  rpc SubscribeScreenList(SubscribeScreenListRequest) returns (stream ScreenListReply) {}
 
   rpc SubscribeEvents(SubscribeEventsRequest) returns (stream Event) {}
   // Keeps the markers of one screen lit until the client drops the stream. The stream carries no messages.
@@ -602,6 +604,13 @@ message ScreenInfoByIdRequest {
 message ScreenInfoReply {
   uint32 id = 1;
   ScreenBounds bounds = 2;
+}
+
+message ScreenListRequest {}
+message SubscribeScreenListRequest {}
+// The calibrated screens, by ID.
+message ScreenListReply {
+  repeated ScreenInfoReply screens = 1;
 }
 
 message WriteVendorRequest {

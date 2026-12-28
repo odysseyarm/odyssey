@@ -786,7 +786,7 @@ impl DeviceTracker {
             Some(_) => frame.timestamp,
             None => self.timeline.timestamp(),
         };
-        let calibrations = self.calibrations_for_frame(context.screen_calibrations.load_full());
+        let calibrations = self.calibrations_for_frame(context.screen_calibrations.load());
         let matched = self.observe_with(
             timestamp,
             &frame.near_points,
@@ -817,7 +817,7 @@ impl DeviceTracker {
         let Some(elapsed) = self.unmatched.record(unmatched, Instant::now()) else {
             return;
         };
-        let calibrations = self.calibrations_for_frame(context.screen_calibrations.load_full());
+        let calibrations = self.calibrations_for_frame(context.screen_calibrations.load());
         if calibrations.is_empty() {
             return;
         }
@@ -851,7 +851,7 @@ impl DeviceTracker {
         let Some(dir) = context.screens_dir.clone() else {
             return;
         };
-        let screens = Arc::clone(&context.screen_calibrations);
+        let screens = context.screen_calibrations.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = crate::screen_watch::lock_calibrations_blocking();
             if !corrects_current(&dir, &screens.load(), &correction) {
@@ -2157,10 +2157,8 @@ mod tests {
         calibrations: Arc<Calibrations>,
     ) -> (Device, DeviceTaskContext, broadcast::Receiver<Event>) {
         let (event_sender, events) = broadcast::channel(8);
-        let saved = SavedSettings {
-            screen_calibrations: Arc::new(arc_swap::ArcSwap::new(calibrations)),
-            ..SavedSettings::default()
-        };
+        let saved = SavedSettings::default();
+        saved.screen_calibrations.store(calibrations);
         let context = DeviceTaskContext::new(mpsc::channel(4).0, event_sender, saved);
         let device = Device {
             uuid: [1; 6],

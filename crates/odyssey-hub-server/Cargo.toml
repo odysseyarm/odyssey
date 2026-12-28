@@ -48,7 +48,6 @@ odyssey-common = { path = "../odyssey-common" }
 arrayvec = { workspace = true }
 serde_json = { workspace = true }
 json5 = "0.4.1"
-arc-swap = "1.7.1"
 interprocess = { workspace = true, features = ["tokio"] }
 btleplug = { workspace = true }
 uuid = { workspace = true }

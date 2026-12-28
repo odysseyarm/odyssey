@@ -398,7 +398,7 @@ impl DeviceHandler {
     fn refresh_screen_groups(&mut self) {
         self.screen_groups.refresh(
             self.context.screen_groups.current(),
-            self.context.screen_calibrations.load_full(),
+            self.context.screen_calibrations.load(),
         );
     }
 

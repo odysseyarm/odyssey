@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use nalgebra::{Isometry3, Point2, Translation3};
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
@@ -24,7 +23,9 @@ use odyssey_usb::device::VmDevice;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::{CALL_TIMEOUT, DeviceConnections, DeviceHandler, DeviceHandlerInit};
-use crate::device_tasks::context::{Calibrations, DeviceTaskContext, SavedSettings};
+use crate::device_tasks::context::{
+    Calibrations, DeviceTaskContext, SavedSettings, ScreenCalibrations,
+};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
 use crate::device_tasks::tracking::ZeroBasis;
@@ -407,7 +408,7 @@ fn start_handler_with_screens(
     let (message_channel, messages) = mpsc::channel(16);
     let (event_sender, events) = broadcast::channel(64);
     let saved = SavedSettings {
-        screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
+        screen_calibrations: ScreenCalibrations::new(screens),
         screen_groups,
         ..SavedSettings::default()
     };

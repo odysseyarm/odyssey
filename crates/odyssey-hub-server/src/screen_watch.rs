@@ -7,13 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use arc_swap::ArcSwap;
 use arrayvec::ArrayVec;
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{
     ScreenCalibrationsResult, screen_calibrations_from_dir_async, screen_file_name,
 };
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::calibrated_screens;
@@ -39,9 +38,32 @@ pub(crate) const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
 
 /// Time between scans. A change has to look identical on two consecutive scans
 /// before it loads, so a write takes between one and two intervals to apply.
-pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) type Calibrations = ArrayVec<(u8, ScreenCalibration<f32>), SLOTS>;
+
+/// The calibrations the hub uses. Clones share them, and a new list replaces the old one whole.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScreenCalibrations(watch::Sender<Arc<Calibrations>>);
+
+impl ScreenCalibrations {
+    pub(crate) fn new(calibrations: Calibrations) -> Self {
+        Self(watch::Sender::new(Arc::new(calibrations)))
+    }
+
+    pub(crate) fn load(&self) -> Arc<Calibrations> {
+        Arc::clone(&self.0.borrow())
+    }
+
+    /// Uses `calibrations` from now on and tells every subscriber.
+    pub(crate) fn store(&self, calibrations: Arc<Calibrations>) {
+        self.0.send_replace(calibrations);
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<Calibrations>> {
+        self.0.subscribe()
+    }
+}
 
 /// What a scan can tell about a file without reading it. `None` means the file
 /// is absent. The inode is part of it because an atomic replace can land inside
@@ -80,18 +102,14 @@ impl ScreenCalibrationWatcher {
     }
 
     /// Polls until `cancel` fires, publishing changes into `target`.
-    pub(crate) async fn run(
-        mut self,
-        target: Arc<ArcSwap<Calibrations>>,
-        cancel: CancellationToken,
-    ) {
+    pub(crate) async fn run(mut self, target: ScreenCalibrations, cancel: CancellationToken) {
         self.run_every(POLL_INTERVAL, target, cancel).await;
     }
 
     async fn run_every(
         &mut self,
         period: Duration,
-        target: Arc<ArcSwap<Calibrations>>,
+        target: ScreenCalibrations,
         cancel: CancellationToken,
     ) {
         let mut interval = tokio::time::interval(period);
@@ -115,7 +133,7 @@ impl ScreenCalibrationWatcher {
     /// The wait for a stable scan covers writers that truncate and then fill a
     /// file. A file that is still unreadable after that never replaces a good
     /// calibration: the previous one stays active until the file parses.
-    async fn poll_once(&mut self, target: &ArcSwap<Calibrations>) -> Option<Reload> {
+    async fn poll_once(&mut self, target: &ScreenCalibrations) -> Option<Reload> {
         let _write_guard = CALIBRATION_WRITE_LOCK.lock().await;
         let current = scan(&self.dir).await;
         if current == self.applied {
@@ -158,9 +176,9 @@ struct Loaded {
 /// Loads the files and publishes the calibrations if they differ from the active ones. The
 /// trackers take every new list for a new calibration, and drop what they learned about the old
 /// one. The caller holds [`CALIBRATION_WRITE_LOCK`].
-async fn load_into(dir: &Path, target: &ArcSwap<Calibrations>) -> Loaded {
+async fn load_into(dir: &Path, target: &ScreenCalibrations) -> Loaded {
     let loaded = screen_calibrations_from_dir_async(dir).await;
-    let active = target.load_full();
+    let active = target.load();
     let (merged, kept_previous) = merge(&active, &loaded);
     let changed = merged != *active;
     if changed {
@@ -292,21 +310,15 @@ mod tests {
 
     /// Starts a watcher over `dir` and an empty published set, the way
     /// `run_server` does with its initial load.
-    async fn start(dir: &Path) -> (ScreenCalibrationWatcher, Arc<ArcSwap<Calibrations>>) {
+    async fn start(dir: &Path) -> (ScreenCalibrationWatcher, ScreenCalibrations) {
         let watcher = ScreenCalibrationWatcher::new(dir.to_owned()).await;
         let loaded = screen_calibrations_from_dir_async(dir).await;
-        (
-            watcher,
-            Arc::new(ArcSwap::from_pointee(loaded.calibrations)),
-        )
+        (watcher, ScreenCalibrations::new(loaded.calibrations))
     }
 
     /// Polls until a change applies. The first differing scan only arms the
     /// debounce, so a change needs exactly two polls.
-    async fn settle(
-        watcher: &mut ScreenCalibrationWatcher,
-        target: &ArcSwap<Calibrations>,
-    ) -> Reload {
+    async fn settle(watcher: &mut ScreenCalibrationWatcher, target: &ScreenCalibrations) -> Reload {
         assert_eq!(
             watcher.poll_once(target).await,
             None,
@@ -371,7 +383,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let screens = dir.path().join("screens");
         let mut watcher = ScreenCalibrationWatcher::new(screens.clone()).await;
-        let target = Arc::new(ArcSwap::from_pointee(Calibrations::new()));
+        let target = ScreenCalibrations::default();
         assert_eq!(watcher.poll_once(&target).await, None);
 
         save(&screens, 1, 4.0);
@@ -425,7 +437,7 @@ mod tests {
         save(dir.path(), 0, 1.0);
         save(dir.path(), 1, 5.0);
         let (mut watcher, target) = start(dir.path()).await;
-        let before = target.load_full();
+        let before = target.load();
 
         write_raw(dir.path(), 0, "not json");
         let reload = settle(&mut watcher, &target).await;
@@ -433,7 +445,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(watcher.poll_once(&target).await, None, "reported again");
         }
-        assert!(Arc::ptr_eq(&before, &target.load_full()));
+        assert!(Arc::ptr_eq(&before, &target.load()));
 
         save(dir.path(), 0, 2.0);
         settle(&mut watcher, &target).await;
@@ -450,10 +462,10 @@ mod tests {
         let saved: Calibrations = [(2, cal(1.0 / 3.0))].into_iter().collect();
         save(dir.path(), 2, 1.0 / 3.0);
         target.store(Arc::new(saved));
-        let before = target.load_full();
+        let before = target.load();
         settle(&mut watcher, &target).await;
 
-        assert!(Arc::ptr_eq(&before, &target.load_full()));
+        assert!(Arc::ptr_eq(&before, &target.load()));
     }
 
     #[tokio::test]
@@ -492,7 +504,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         save(dir.path(), 0, 1.0);
         let (mut watcher, target) = start(dir.path()).await;
-        let before = target.load_full();
+        let before = target.load();
 
         let path = dir.path().join(screen_file_name(0));
         let original = std::fs::read(&path).unwrap();
@@ -511,7 +523,7 @@ mod tests {
         assert_eq!(watcher.poll_once(&target).await, None);
         assert_eq!(watcher.poll_once(&target).await, None);
 
-        assert!(Arc::ptr_eq(&before, &target.load_full()));
+        assert!(Arc::ptr_eq(&before, &target.load()));
     }
 
     #[tokio::test]
@@ -520,7 +532,7 @@ mod tests {
         let (mut watcher, target) = start(dir.path()).await;
         let cancel = CancellationToken::new();
         let task = tokio::spawn({
-            let (target, cancel) = (Arc::clone(&target), cancel.clone());
+            let (target, cancel) = (target.clone(), cancel.clone());
             async move {
                 watcher
                     .run_every(Duration::from_millis(10), target, cancel)
