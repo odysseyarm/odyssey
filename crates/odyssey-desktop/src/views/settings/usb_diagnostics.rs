@@ -149,7 +149,7 @@ impl Render for UsbDiagnostics {
     }
 }
 
-async fn read_diagnostics() -> String {
+pub(super) async fn read_diagnostics() -> String {
     let Ok(Ok(devices)) = timeout(USB_TIMEOUT, nusb::list_devices()).await else {
         return "Couldn't check USB devices. To try again, select Refresh report. If you still can't check USB devices, contact Odyssey support.".into();
     };

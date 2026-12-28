@@ -1,5 +1,7 @@
-//! The Settings page: remote control, USB diagnostics, motion, and the app version.
+//! The Settings page: remote control, USB diagnostics, the file for support, motion, and the app
+//! version.
 
+mod support_file;
 mod usb_diagnostics;
 
 use gpui::component::checkbox::Checkbox;
@@ -8,6 +10,7 @@ use gpui::{
     Render, Styled as _, TestSupportExt as _, Window, div,
 };
 
+use self::support_file::SupportFile;
 use self::usb_diagnostics::UsbDiagnostics;
 use crate::components::ui::{card, card_title, page};
 use crate::theme::palette;
@@ -18,6 +21,7 @@ pub(crate) struct SettingsView {
     usb_diagnostics: Option<Entity<UsbDiagnostics>>,
     /// Another page linked to USB diagnostics, so they come first.
     diagnostics_first: bool,
+    support_file: SupportFile,
 }
 
 impl SettingsView {
@@ -28,6 +32,7 @@ impl SettingsView {
             app_update,
             usb_diagnostics: diagnostics.then(|| cx.new(UsbDiagnostics::new)),
             diagnostics_first: diagnostics,
+            support_file: SupportFile::default(),
         }
     }
 }
@@ -80,6 +85,7 @@ impl Render for SettingsView {
         let mut cards = vec![
             remote.into_any_element(),
             self.usb_diagnostics_card(p, cx),
+            self.support_file_card(p, cx),
             motion.into_any_element(),
             about.into_any_element(),
         ];
