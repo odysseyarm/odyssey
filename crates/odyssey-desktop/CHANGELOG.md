@@ -70,6 +70,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- Tracking starts with one of the six markers covered, turned off or out of the camera's view. This works when only one screen is calibrated, and only while the camera sees nothing else bright, such as a lamp or a reflection. Before, tracking didn't start until all six were in view.
 - Odyssey starts on Windows computers without the Visual C++ runtime. Before, Windows showed an error that `VCRUNTIME140.dll` was not found.
 - Zero tracker uses the right aim for shot delays longer than about 0.7 seconds. Before, Odyssey didn't keep the aim for long enough and took one from too close to the shot.
 - With one screen above another, a tracker now switches between them when you aim from one to the other. Before, it stayed on the first one. When the two are close together, it also takes one for the other much less often.

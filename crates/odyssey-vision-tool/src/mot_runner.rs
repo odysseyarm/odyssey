@@ -409,6 +409,8 @@ fn observe_frame(runner: &mut MotRunner, frame: Frame, time: u32) -> MarkerHintS
         &cv_markers(&wide.markers),
         gravity,
         &runner.screen_calibrations,
+        // It has every calibrated screen.
+        false,
     );
     let matched = if legacy || observed.is_none() {
         ArrayVec::new()
