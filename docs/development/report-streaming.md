@@ -9,6 +9,19 @@ The [device protocol](protocol.md) describes message layout, links, session
 start, and the rules for changing the wire contract. This guide describes relay
 sizing, report packing, measurement time, and encoded sizes.
 
+## Streams of each link
+
+A host switches each kind of report on with `StreamUpdate`. A tracker keeps these
+streams per link, so the hosts on USB and on Bluetooth don't change each other's.
+They end with the USB connection or the Bluetooth session. The tracker measures and
+sends what the host on the link that carries the reports asked for: USB while a USB
+host has it configured, and Bluetooth otherwise. When the cable comes out, the host on Bluetooth
+gets its reports without asking again.
+
+The [firmware](../../firmware/donger-common/src/streams.rs) used to share one set
+between both links. The hub still allows for that: it never stops all streams on a new
+Bluetooth link, and drops a link without switching its streams off one by one.
+
 ## Relay sizing
 
 A relayed payload must fit the dongle's transfer buffer after relay framing.

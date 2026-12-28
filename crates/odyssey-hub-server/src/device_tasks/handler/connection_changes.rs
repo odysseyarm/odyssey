@@ -517,8 +517,8 @@ async fn read_control_transport_mode(
 
 /// Stops a detached link's streams without the per-stream Disable their drop would send.
 ///
-/// A unit that picks its own transport shares one set of subscriptions between its links,
-/// and the link that stays still needs them.
+/// The unit may have firmware that shares one set of subscriptions between its links, and the link
+/// that stays still needs them.
 fn detach_streams(link: &VmDevice, sensors: &mut SensorStreams) {
     link.forget_streams();
     sensors.stop();

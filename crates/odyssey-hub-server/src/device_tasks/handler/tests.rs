@@ -1342,6 +1342,68 @@ async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
     harness.barrier().await;
 }
 
+/// The cable goes to another computer, whose app stops every stream before it is pulled.
+#[tokio::test]
+async fn reports_go_on_over_bluetooth_after_another_computer_stopped_its_own() {
+    use odyssey_sim::{Command, DONGLE_UUID, UNIT_UUID};
+    use tokio_stream::StreamExt as _;
+
+    let simulator = odyssey_sim::Simulator::new();
+    let handle = simulator.handle();
+    let plug = |plugged| handle.execute(Command::UnitUsb { plugged });
+    handle
+        .execute(Command::DongleUsb { plugged: true })
+        .await
+        .unwrap();
+    handle
+        .execute(Command::Pair { timeout_ms: 1000 })
+        .await
+        .unwrap();
+    let dongle = simulator
+        .connect_dongle(DONGLE_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .unwrap();
+    let ble = VmDevice::open_via_mux(dongle, UNIT_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .unwrap();
+    let mut connected = device(false);
+    connected.auto_transport = true;
+    connected.events_connected = true;
+    let mut harness = start_handler_with_links(connected, None, None, Some(ble));
+    harness.barrier().await;
+
+    plug(true).await.unwrap();
+    let usb = simulator
+        .connect_unit_usb(UNIT_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .unwrap();
+    let mut impacts = usb.stream_impact().await.unwrap();
+    // The answer to a request says that the tracker has the ones before it, too.
+    usb.read_uuid().await.unwrap();
+    handle.execute(Command::Shot).await.unwrap();
+    let impact = tokio::time::timeout(WAIT, impacts.next()).await.unwrap();
+    assert!(impact.is_some());
+    usb.clear_all_streams().await.unwrap();
+    // The tracker suppresses an impact that follows the last one too soon.
+    let advance = Command::Advance { millis: 500 };
+    handle.execute(advance).await.unwrap();
+    plug(false).await.unwrap();
+    harness.events = harness.events.resubscribe();
+
+    handle.execute(Command::Shot).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while !matches!(
+            harness.next_device_event().await,
+            DeviceEventKind::ImpactEvent(_)
+        ) {}
+    })
+    .await
+    .expect("the impact arrives over Bluetooth");
+}
+
 /// The unit can still be plugged in, so no scan says that it is gone.
 #[tokio::test]
 async fn a_unit_whose_usb_link_fails_leaves_the_list() {

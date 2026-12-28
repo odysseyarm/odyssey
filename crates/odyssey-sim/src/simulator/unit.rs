@@ -207,8 +207,10 @@ pub(crate) struct Unit {
     persisted_auto_exposure: bool,
     registers: Registers,
     persisted_registers: Registers,
-    /// Enabled report streams.
-    streams: Vec<Stream>,
+    /// Report streams that the host on USB switched on.
+    usb_streams: Vec<Stream>,
+    /// Report streams that the host on BLE switched on.
+    ble_streams: Vec<Stream>,
     /// Reports to send, in order.
     reports: Vec<UnitMsg>,
     last_shot: Option<u64>,
@@ -271,7 +273,8 @@ impl Unit {
             configs,
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
-            streams: Vec::new(),
+            usb_streams: Vec::new(),
+            ble_streams: Vec::new(),
             reports: Vec::new(),
             last_shot: None,
             last_imu: 0,
@@ -330,7 +333,36 @@ impl Unit {
     fn reenumerate(&mut self) {
         self.usb_generation = self.usb_generation.wrapping_add(1);
         self.usb_negotiated = false;
+        self.usb_streams.clear();
         self.disconnect_usb();
+    }
+
+    /// Connects the unit to `dongle` over BLE, or to none, which ends the session of the last one.
+    pub(crate) fn set_link(&mut self, dongle: Option<Uuid>) {
+        if self.link != dongle {
+            self.link = dongle;
+            self.ble_negotiated = false;
+            self.ble_streams.clear();
+        }
+    }
+
+    /// The link that carries the reports: USB when plugged, else that to its dongle.
+    fn report_link(&self) -> Option<Link> {
+        if self.plugged {
+            Some(Link::Usb)
+        } else {
+            self.link.map(|_| Link::Ble)
+        }
+    }
+
+    /// Whether the host that gets the reports switched `stream` on.
+    fn streams(&self, stream: Stream) -> bool {
+        let streams = match self.report_link() {
+            Some(Link::Usb) => &self.usb_streams,
+            Some(Link::Ble) => &self.ble_streams,
+            None => return false,
+        };
+        streams.contains(&stream)
     }
 
     /// A unit with another descriptor is another firmware, so the host must reopen it.
@@ -814,8 +846,12 @@ impl Unit {
                 Response::Ok
             }
             Request::StreamUpdate(update) => {
+                let streams = match link {
+                    Link::Usb => &mut self.usb_streams,
+                    Link::Ble => &mut self.ble_streams,
+                };
                 match update.action {
-                    StreamAction::DisableAll => self.streams.clear(),
+                    StreamAction::DisableAll => streams.clear(),
                     StreamAction::Enable | StreamAction::Disable => {
                         match update.stream {
                             Stream::Unknown(_) => return Err(Error::Unsupported),
@@ -824,9 +860,9 @@ impl Unit {
                             }
                             _ => {}
                         }
-                        self.streams.retain(|stream| *stream != update.stream);
+                        streams.retain(|stream| *stream != update.stream);
                         if update.action == StreamAction::Enable {
-                            self.streams.push(update.stream);
+                            streams.push(update.stream);
                         }
                     }
                     StreamAction::Unknown(_) => return Err(Error::Unsupported),
@@ -1025,7 +1061,6 @@ impl Unit {
             sensor.restart(self.persisted_auto_exposure);
         }
         self.registers = self.persisted_registers.clone();
-        self.streams.clear();
         self.reports.clear();
         self.image_mode_generation = None;
         self.pairing_deadline = None;
@@ -1070,20 +1105,15 @@ impl Unit {
 
     /// Queues a stream report, if the host enabled `stream`.
     fn report(&mut self, message: UnitMsg, stream: Stream) {
-        if self.streams.contains(&stream) {
+        if self.streams(stream) {
             self.reports.push(message);
         }
     }
 
-    /// Sends the queued reports to whichever host holds the unit: USB when plugged, else its
-    /// dongle.
+    /// Sends the queued reports to the host that gets them.
     fn send_reports(&mut self, io: &mut Io<'_>) {
         let reports = std::mem::take(&mut self.reports);
-        let link = if self.plugged {
-            Link::Usb
-        } else if self.link.is_some() {
-            Link::Ble
-        } else {
+        let Some(link) = self.report_link() else {
             return;
         };
         if !self.negotiated(link) {
@@ -1131,12 +1161,13 @@ impl Unit {
             return;
         }
         let camera = self.configs.camera_nf;
+        let spots = self.streams(Stream::Spots);
         let report = match &mut self.sensor {
             Some(sensor) => {
                 let markers =
                     io.world
                         .targets(&self.pose, &camera, self.sensor_model.report_grid());
-                let diagnostic = self.streams.contains(&Stream::Spots).then(|| SpotsReport {
+                let diagnostic = spots.then(|| SpotsReport {
                     exposure: Exposure::from_register(self.registers[&EXPOSURE]).steps(),
                     gain: self.registers[&GAIN],
                     spots: List::default(),
@@ -1172,7 +1203,7 @@ impl Unit {
             ),
         };
         // As in the firmware, a frame goes out with the motion up to it.
-        if self.streams.contains(&Stream::Markers)
+        if self.streams(Stream::Markers)
             && let Some(batch) = self.imu.take()
         {
             self.report(UnitMsg::ImuBatch(batch), Stream::Imu);
@@ -1519,7 +1550,7 @@ mod tests {
             .expect("unnegotiated stream is refused");
         let messages = read_all::<UnitMsg>(&transfer);
         assert!(matches!(answered(&messages), Err(Error::Unsupported)));
-        assert!(!model.units[&UNIT_UUID].streams.contains(&Stream::Imu));
+        assert!(!model.units[&UNIT_UUID].streams(Stream::Imu));
 
         let messages = ask(
             &mut model,

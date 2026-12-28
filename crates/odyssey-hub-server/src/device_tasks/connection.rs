@@ -97,9 +97,11 @@ pub(super) fn radio_device(
 }
 
 /// Whether a new Bluetooth link to a unit still has the streams of a previous session, which have
-/// to be stopped before anything else is read. Old firmware keeps a separate set of streams per
-/// link. Firmware that picks its own transport shares one set between USB and Bluetooth, so a
-/// reset would cut off the reports a plugged-in unit is sending over USB.
+/// to be stopped before anything else is read. Old firmware does.
+///
+/// Firmware that picks its own transport ends them with the session. Its first versions shared one
+/// set between USB and Bluetooth, though, so a reset would cut off the reports that a plugged-in
+/// unit is sending over USB.
 pub(super) fn keeps_streams_per_link(hello: &Hello) -> bool {
     TransportSelection::for_hello(hello) == TransportSelection::Manual
 }
