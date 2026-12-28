@@ -21,7 +21,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     odyssey-cv = {
-      url = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git?ref=feat/start-with-five-markers&rev=ea6b968fd2d7f3fdbb371e1c466a105b2068ebf4";
+      url = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git?ref=main&rev=0b91c11dbe1576259755eeef6e55db73bde76395";
       flake = false;
     };
   };
