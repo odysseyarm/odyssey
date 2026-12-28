@@ -6,7 +6,8 @@
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::v1::{
     BondedDevice, Capabilities, Channel, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest,
-    DongleResponse, DongleToHost, Error, Hello, MAX_DEVICES, PairingError, PairingResult, rpc,
+    DongleResponse, DongleToHost, Error, Hello, HostHello, MAX_DEVICES, PairingError,
+    PairingResult, rpc,
 };
 use odyssey_protocol::{DeviceName, FirmwareVersion, List, ProductId, USB_INTERFACE_PROTOCOL};
 use tokio::sync::mpsc;
@@ -31,6 +32,8 @@ pub(crate) struct Dongle {
     /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
     /// reads no `v1` transfer.
     pub(crate) interface_protocol: u8,
+    /// The protocol version of its firmware.
+    pub(crate) protocol: [u16; 3],
     pub(crate) mux: Option<mpsc::Sender<ToHost>>,
     /// A dongle is paired with one unit at a time.
     pub(crate) bond: Option<Bond>,
@@ -54,6 +57,7 @@ impl Dongle {
             plugged: false,
             usb_generation: 0,
             interface_protocol: USB_INTERFACE_PROTOCOL,
+            protocol: HostHello::TO_DONGLE.protocol,
             mux: None,
             bond: None,
             boards: Vec::new(),
@@ -107,6 +111,14 @@ impl Dongle {
     pub(crate) fn set_interface_protocol(&mut self, protocol: u8) {
         if self.interface_protocol != protocol {
             self.interface_protocol = protocol;
+            self.reenumerate();
+        }
+    }
+
+    /// A dongle with another protocol version is another firmware, so the host must reopen it.
+    pub(crate) fn set_protocol(&mut self, protocol: [u16; 3]) {
+        if self.protocol != protocol {
+            self.protocol = protocol;
             self.reenumerate();
         }
     }
@@ -170,14 +182,16 @@ impl Dongle {
     }
 
     fn hello(&self) -> Hello {
-        Hello::new(
+        let mut hello = Hello::new(
             DeviceKind::Dongle,
             ProductId::Mux as u16,
             self.uuid,
             FIRMWARE,
             Capabilities::BOND_MANAGEMENT | Capabilities::FIRMWARE_IDENTITY,
             DONGLE_RX as u16,
-        )
+        );
+        hello.protocol = self.protocol;
+        hello
     }
 
     /// One request addressed to the dongle itself. `Relay` is the model's to route.
@@ -211,8 +225,9 @@ impl Dongle {
                 Ok(DongleResponse::SupportedEndpoints(supported))
             }
             DongleRequest::Hello(host) => {
-                self.negotiated = host.is_compatible();
-                Ok(DongleResponse::Hello(self.hello()))
+                let hello = self.hello();
+                self.negotiated = hello.accepts(&host);
+                Ok(DongleResponse::Hello(hello))
             }
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(self.devices())),
             DongleRequest::SubscribeDevices => {

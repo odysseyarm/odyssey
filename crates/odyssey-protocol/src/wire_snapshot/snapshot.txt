@@ -10,7 +10,7 @@
 
 Affects trackers, apps and dongles. See docs/development/protocol.md
 
-  DEVICE_PROTOCOL = [0, 10, 0]
+  version::TRACKER = [0, 10, 0]
   USB_INTERFACE_PROTOCOL = 1
   codes of DeviceKind: 0 Tracker, 1 Dongle, 2 MarkerBoard
   codes of Error: 0 Unsupported, 1 InvalidArgument, 2 Busy, 3 Failed
@@ -202,7 +202,7 @@ Affects trackers, apps and dongles. See docs/development/protocol.md
 
 Affects dongles and apps. See docs/development/protocol.md
 
-  DEVICE_PROTOCOL = [0, 10, 0]
+  version::DONGLE = [0, 10, 0]
   USB_INTERFACE_PROTOCOL = 1
   codes of DeviceKind: 0 Tracker, 1 Dongle, 2 MarkerBoard
   codes of Error: 0 Unsupported, 1 InvalidArgument, 2 Busy, 3 Failed
@@ -325,7 +325,7 @@ Affects dongles and apps. See docs/development/protocol.md
 
 Affects marker boards, apps and dongles. See docs/development/protocol.md
 
-  DEVICE_PROTOCOL = [0, 10, 0]
+  version::MARKER_BOARD = [0, 10, 0]
   codes of DeviceKind: 0 Tracker, 1 Dongle, 2 MarkerBoard
   codes of Error: 0 Unsupported, 1 InvalidArgument, 2 Busy, 3 Failed
   a request and its answers

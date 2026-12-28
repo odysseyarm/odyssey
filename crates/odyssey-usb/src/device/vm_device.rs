@@ -34,7 +34,7 @@ mod operations;
 mod registers;
 mod streams;
 #[cfg(test)]
-mod test_peer;
+pub(super) mod test_peer;
 
 pub use streams::{MarkerReport, MotionReport, Report, StreamKind};
 #[cfg(test)]
@@ -280,7 +280,7 @@ impl VmDevice {
         let kind = transport.kind;
         let radio = kind.is_radio();
         let device = Self::start(transport);
-        let request = Request::Hello(HostHello::CURRENT);
+        let request = Request::Hello(HostHello::TO_TRACKER);
         let answer = if radio {
             device
                 .core

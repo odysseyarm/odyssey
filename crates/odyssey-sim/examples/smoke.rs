@@ -8,9 +8,10 @@ use std::time::Duration;
 use eros::Context as _;
 use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageStatusCode, ImageStreamConfig};
 use odyssey_protocol::v1::{
-    BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, Prop, PropId, TransportMode,
+    BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, HostHello, Prop, PropId,
+    TransportMode,
 };
-use odyssey_protocol::{DEVICE_PROTOCOL, Port, USB_INTERFACE_PROTOCOL};
+use odyssey_protocol::{Port, USB_INTERFACE_PROTOCOL};
 use odyssey_sim::{
     Command, DONGLE_UUID, ScenarioStep, SensorModel, Simulator, Target, Transport, UNIT_UUID,
     unit_uuid,
@@ -29,7 +30,7 @@ async fn main() -> eros::Result<()> {
     };
     assert_eq!(hello.kind, DeviceKind::Tracker);
     assert_eq!(hello.serial, UNIT_UUID);
-    assert_eq!(hello.protocol, DEVICE_PROTOCOL);
+    assert_eq!(hello.protocol, HostHello::TO_TRACKER.protocol);
     assert!(!hello.capabilities.contains(Capabilities::OTA));
     let dongle = sim.connect_dongle(DONGLE_UUID).await?.into_device()?;
     assert_eq!(usb.read_uuid().await?, UNIT_UUID);

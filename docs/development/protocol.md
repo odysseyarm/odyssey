@@ -14,7 +14,7 @@ use a shared OTA protocol that can run without a compatible control version.
 | Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
 | Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries one length-prefixed message, or several reports one after the other. A sender never splits a message over two transfers. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
-| Version | Protocol 0.10.0 uses the `v1` wire family. |
+| Version | Trackers, dongles, and marker boards each have their own [protocol version](#protocol-versions). All of them use the `v1` wire family. |
 
 The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
 
@@ -316,7 +316,8 @@ the UUID that identifies the tracker across connections.
 
 1. On USB, the host reads the interface format generation before it sends
    protocol bytes.
-2. The host sends `Request::Hello` with its numeric `[major, minor, patch]` version.
+2. The host sends `Request::Hello` with the `[major, minor, patch]` version that it
+   speaks with this kind of device. A dongle is the host of its marker boards.
 3. The device replies with `Response::Hello`.
 4. The host checks the reply. It then enters `Ready`, keeps the link for
    updates only, or reports why the link cannot be used.
@@ -330,7 +331,7 @@ answers a repeated `Hello` like the first.
 | `kind` | Device type: tracker, dongle, or marker board. |
 | `product_id`, `serial` | USB product ID and hardware UUID. |
 | `firmware_version` | Identity of the running firmware, including its release channel and build details. |
-| `protocol` | Numeric wire protocol version that the device advertises. |
+| `protocol` | Protocol version of the device. It counts for this `kind` only. |
 | `data_schema_hash` | `DATA_SCHEMA_HASH` of the device build. |
 | `capabilities` | One bit per optional feature. |
 | `ota_revision` | OTA wire revision available on the link, or zero when OTA is unavailable. A dongle advertises the revision that its relay supports. |
@@ -353,15 +354,15 @@ and patch are three unsigned Postcard varints.
 For example, Stable `1.2.3` encodes as `01 01 02 03`. A Nightly identity looks
 like `0.1.26-nightly.20261210.t103752.gf6829a8826cc`.
 
-Each peer checks the other's version against its own compatibility family. `v1`
-names the wire format. It does not mean protocol SemVer 1.0.0 or implementation
-maturity.
+Each peer checks that the other's version is in the same compatibility family as
+its own version for this kind of device. `v1` names the wire format. It does not
+mean protocol SemVer 1.0.0 or implementation maturity.
 
 | Check | Required behavior |
 |---|---|
 | USB format generation | Keyed control with structured firmware identities uses format byte 1. For format 0, Desktop skips `Hello` and routes the device to USB update or provisioning. A newer format requires a Desktop update. |
 | Same compatibility family | Allow normal control. Check the report schema hash on tracker streams only. |
-| Different compatibility family | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. Newer tracker firmware reports `DesktopUpdateRequired`. |
+| Different compatibility family | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. For newer firmware it reports `DesktopUpdateRequired`. |
 | Missing relayed or BLE `Hello` | Use USB DFU rather than guessing the protocol, once no `Hello` was answered. This includes marker boards without the Hello characteristic. A tracker's link that closes before the reply is a failed connection to try again, not a missing `Hello`. |
 | Capability bits | Gate optional features even when the versions are compatible. |
 | Same-family data-schema mismatch | Check individual report keys before decoding reports. Control stays available. |
@@ -379,9 +380,20 @@ for each frame. ATS VM and ATS Lite send tag 6. Other compatible reports keep
 streaming under that gate.
 `Hello` has its own key, so changes to other commands do not change it.
 
-[Protocol constants](../../crates/odyssey-protocol/src/version.rs) define the
-numeric wire version separately from the firmware identity. A firmware identity
-can include a development suffix. A wire version cannot.
+### Protocol versions
+
+[`version.rs`](../../crates/odyssey-protocol/src/version.rs) has one version for
+each kind of device. Raise only the version of the devices whose messages change,
+because the other kinds then work without an update. A version is separate from the
+firmware identity and has no development suffix.
+
+Dongles and marker boards don't share a version. A dongle has many more messages
+than a board, and a break in them, such as another `MAX_DEVICES`, doesn't concern
+boards.
+
+If you raise the version of marker boards, also raise the version of dongles. A
+dongle does the session start with its boards itself, so an older one can't use a
+newer board. Its own version makes Desktop ask for the update of the dongle.
 
 ### Version pairs
 
@@ -394,7 +406,7 @@ three components must match.
 | Same family, such as `0.7.0` and `0.7.1`, or `1.2.0` and `1.3.0` | `Ready`. Each endpoint still requires a matching key. |
 | Older device, different family, supported OTA | `UpdateOnly`. Normal commands and sensor streams are unavailable until the firmware update succeeds. |
 | Older device, different family, no supported OTA | `UpdateRequired`. Use USB to update a tracker or dongle. |
-| Newer tracker firmware, different family | `DesktopUpdateRequired`. Update Desktop first. |
+| Newer device, different family | `DesktopUpdateRequired`. Update Desktop first. |
 
 The hub exposes compatibility outcomes through `Device.gate` and the
 `control`, `dfu`, and `events_connected` fields. SDK clients must preserve those
@@ -531,13 +543,13 @@ variants of `UnitMsg`.
 | Add a command | Add its variant and list the endpoint in the [RPC module](../../crates/odyssey-protocol/src/v1/rpc.rs). | The device answers `Error::Unsupported` for that command. Other commands are unaffected. |
 | Change a request or success payload | Update the endpoint schema. Keep the existing endpoint alongside its replacement only if deployed peers still need it. | The old key cannot invoke a handler that expects a different request or reply schema. |
 | Add a variant that carries data to an enum inside an existing command | Treat it as a schema change for every endpoint that uses that type. | The enclosing endpoint key changes even for requests that do not use the new variant. |
-| Change meaning without changing layout | Use a different endpoint path, or bump the compatibility family if normal traffic must stop. | The old keys cannot invoke the incompatible endpoint. |
+| Change meaning without changing layout | Use a different endpoint path, or move the [version](#protocol-versions) of each device that uses the endpoint to a new family if normal traffic must stop. | The old keys cannot invoke the incompatible endpoint. |
 | Retire a command | Remove its endpoint entry and handler. | The device answers `Error::Unsupported` for that command. No other endpoint changes. |
 | Add a value to a code enum such as `Error` or `PropId` | Add the code. | The peer decodes it as `Unknown`. No key changes. |
 | Add an event | Add its variant and list the topic in the [RPC module](../../crates/odyssey-protocol/src/v1/rpc.rs). | The peer skips the unknown key. |
 | Change an event payload | Update the topic schema. | The peer skips the event under its changed key. |
 | Add an optional feature | Add a capability bit and gate the feature on it. | The host leaves the feature off. |
-| Change a report incompatibly | Bump the compatibility family. | Normal traffic stops between those families. If a build changes a report without the version change, `DATA_SCHEMA_HASH` still guards report streams. |
+| Change a report incompatibly | Move the version of trackers to a new family. | Normal traffic stops between those families. If a build changes a report without the version change, `DATA_SCHEMA_HASH` still guards report streams. |
 | Change the bootstrap incompatibly | Change the USB format generation. | The host rejects the device before decoding. |
 
 A compatible patch bump in `0.x` (except `0.0.x`), or a compatible minor or
@@ -552,14 +564,15 @@ limit of `ImuBatch`, and `MAX_DEVICES`, the number of trackers a dongle holds.
 
 The schema hash also does not encode the scale of a fixed-point value. The
 fields of `ImuSample` name their unit, and a field name is part of the schema.
-To change a step size, change the compatibility family.
+To change a step size, move the version of trackers to a new family.
 
 The schema hash also does not encode where a list item ends. If the last field
 of an item moves to the message that holds the list, right behind the list, the
 key stays the same but the bytes change: two items `a b a b` become `a a b`. The
 peers then read wrong values without an error. The same goes for the last field
 of an optional struct, or of the last variant of an enum. Give the moved field
-another name, which changes the key, or change the compatibility family.
+another name, which changes the key, or move the version of each device that uses
+the message to a new family.
 
 Put data that decides whether a device gets an update in `Hello`. The
 `ReadProp` key hashes the whole `Prop` enum, so a device from another
@@ -599,14 +612,15 @@ git diff crates/odyssey-protocol/src/wire_snapshot
 ```
 
 Each hunk of the diff starts with the title of its part, which names the devices
-and apps that it affects. Commit the snapshot once every difference has its
-answer here:
+and apps that it affects. Every part has its own [version](#protocol-versions), so
+a change in two parts can need two new versions. Commit the snapshot once every
+difference has its answer here:
 
 | Difference | Effect on released devices and apps | What to do |
 |---|---|---|
 | New lines only | They refuse the command or skip the event. | Make sure that the new side works without it. |
-| A key or a report fingerprint, with its lines | They refuse that command, or skip that event or report. The rest works. | Make sure that both sides work without it. Otherwise keep the old endpoint next to the new one, or bump the compatibility family. |
-| An example, the size of a list, or a limit, but not the key above it | They read wrong values, or can't read the message. No check stops them. | Undo it, or bump the compatibility family. |
+| A key or a report fingerprint, with its lines | They refuse that command, or skip that event or report. The rest works. | Make sure that both sides work without it. Otherwise keep the old endpoint next to the new one, or move the version of the part to a new family. |
+| An example, the size of a list, or a limit, but not the key above it | They read wrong values, or can't read the message. No check stops them. | Undo it, or move the version of the part to a new family. |
 | The number of a code or a byte | They take it for another one. | Undo it. A new code gets a new number. |
 | Lines that peers of every version use to update | Nobody can update them over this link. | Undo it. |
 
@@ -620,14 +634,23 @@ The [wire tests](../../crates/odyssey-protocol/tests/v1_wire.rs) check the
 framing, the size limits, and what a peer does with bytes that it can't read. The
 [schema evolution test](../../crates/odyssey-protocol/tests/schema_evolution.rs)
 checks that a changed control schema cannot dispatch as an existing command.
+
 Host tests cover decoding, encoding, reconstruction, ordering, and packing
 bounds. They do not run firmware loops, and they do not establish radio
 latency, USB throughput, or update recovery.
 
-A tracking recording's header records the protocol version and data-schema
-hash. A reader accepts only a recording that has the same protocol version
+To show that a new version of trackers leaves dongles and marker boards working,
+run the simulator tests with that version. CI does the same:
+
+```sh
+cargo test --locked --offline -p odyssey-usb -p odyssey-sim -p odyssey-hub-server --lib \
+  --features odyssey-hub-server/sim,odyssey-protocol/next-tracker-protocol
+```
+
+A tracking recording's header records the protocol version of trackers and the
+data-schema hash. A reader accepts only a recording that has the same version
 and the same data-schema hash, because the recorded settings and reports
-have the layout of that protocol version.
+have the layout of that version.
 
 ## Size limits
 
@@ -656,7 +679,7 @@ transfer of 243 bytes in its 18-byte envelope.
 | Message enums and commands | [`v1/tracker.rs`](../../crates/odyssey-protocol/src/v1/tracker.rs), [`v1/dongle.rs`](../../crates/odyssey-protocol/src/v1/dongle.rs) |
 | Keys, control headers, and the endpoint and topic marker types | [`v1/rpc.rs`](../../crates/odyssey-protocol/src/v1/rpc.rs) |
 | Lengths and frame I/O | [`v1/frame.rs`](../../crates/odyssey-protocol/src/v1/frame.rs) |
-| `Hello` and compatibility families | [`v1/hello.rs`](../../crates/odyssey-protocol/src/v1/hello.rs), [`version.rs`](../../crates/odyssey-protocol/src/version.rs) |
+| `Hello` and protocol versions | [`v1/hello.rs`](../../crates/odyssey-protocol/src/v1/hello.rs), [`version.rs`](../../crates/odyssey-protocol/src/version.rs) |
 | Capability bits | [`v1/capabilities.rs`](../../crates/odyssey-protocol/src/v1/capabilities.rs) |
 | Report payloads | [`reports.rs`](../../crates/odyssey-protocol/src/reports.rs) |
 | Size limits | [`v1/limits.rs`](../../crates/odyssey-protocol/src/v1/limits.rs) |

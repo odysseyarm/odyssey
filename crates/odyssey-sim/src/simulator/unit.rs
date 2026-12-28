@@ -20,8 +20,8 @@ use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
     BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, DeviceKind, Error, Hello,
-    HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop, PropId, Request, Response,
-    Stream, StreamAction, TransportMode, UnitMsg,
+    HostHello, HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop, PropId, Request,
+    Response, Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
@@ -189,6 +189,8 @@ pub(crate) struct Unit {
     /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
     /// reads no `v1` transfer and sends none.
     pub(crate) interface_protocol: u8,
+    /// The protocol version of its firmware.
+    pub(crate) protocol: [u16; 3],
     pub(crate) in_range: bool,
     pub(crate) bonded: bool,
     /// The dongle this unit is connected to over BLE.
@@ -254,6 +256,7 @@ impl Unit {
             usb_generation: 0,
             usb_host: Host::default(),
             interface_protocol: USB_INTERFACE_PROTOCOL,
+            protocol: HostHello::TO_TRACKER.protocol,
             in_range: true,
             bonded: false,
             link: None,
@@ -369,6 +372,15 @@ impl Unit {
     pub(crate) fn set_interface_protocol(&mut self, protocol: u8) {
         if self.interface_protocol != protocol {
             self.interface_protocol = protocol;
+            self.reenumerate();
+        }
+    }
+
+    /// A unit with another protocol version is another firmware, so every host must reopen it.
+    pub(crate) fn set_protocol(&mut self, protocol: [u16; 3]) {
+        if self.protocol != protocol {
+            self.protocol = protocol;
+            self.ble_host = Host::default();
             self.reenumerate();
         }
     }
@@ -652,6 +664,7 @@ impl Unit {
             self.capabilities(),
             max_message as u16,
         );
+        hello.protocol = self.protocol;
         hello.netcore_version = NETCORE;
         hello.bootloader_version = BOOTLOADER;
         hello
@@ -765,8 +778,9 @@ impl Unit {
                 Response::SupportedEndpoints(supported)
             }
             Request::Hello(host) => {
-                self.host_mut(link).negotiated = host.is_compatible();
-                Response::Hello(self.hello(link))
+                let hello = self.hello(link);
+                self.host_mut(link).negotiated = hello.accepts(&host);
+                Response::Hello(hello)
             }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
             Request::GetTransportMode
@@ -1231,10 +1245,10 @@ fn timestamp(now_ms: u64) -> u32 {
 mod tests {
     use odyssey_protocol::marker_hint::MarkerHint;
     use odyssey_protocol::v1::{
-        BondRecord, BondRef, ConfigId, ConfigValue, HostHello, OtaRequest, PairingStart,
-        StreamUpdate, TrackingExposure, Vendor, VendorData,
+        BondRecord, BondRef, ConfigId, ConfigValue, OtaRequest, PairingStart, StreamUpdate,
+        TrackingExposure, Vendor, VendorData,
     };
-    use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MarkersReport, WriteRegister};
+    use odyssey_protocol::{DATA_SCHEMA_HASH, MarkersReport, WriteRegister};
     use tokio::sync::broadcast;
 
     use super::super::model::Model;
@@ -1283,7 +1297,7 @@ mod tests {
             });
         model.unit_transfer(
             UNIT_UUID,
-            &encode_request(1, Request::Hello(HostHello::CURRENT)),
+            &encode_request(1, Request::Hello(HostHello::TO_TRACKER)),
         );
         while transfers.try_recv().is_ok() {}
         let messages = ask(
@@ -1331,7 +1345,7 @@ mod tests {
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.usb = Some(sender);
         for request in [
-            Request::Hello(HostHello::CURRENT),
+            Request::Hello(HostHello::TO_TRACKER),
             enable(Stream::Markers),
             enable(Stream::Imu),
         ] {
@@ -1424,7 +1438,7 @@ mod tests {
         if !model.units[&UNIT_UUID].usb_host.negotiated && !matches!(&request, Request::Hello(_)) {
             model.unit_transfer(
                 UNIT_UUID,
-                &encode_request(1, Request::Hello(HostHello::CURRENT)),
+                &encode_request(1, Request::Hello(HostHello::TO_TRACKER)),
             );
             while transfers.try_recv().is_ok() {}
         }
@@ -1501,14 +1515,14 @@ mod tests {
     #[test]
     fn hello_names_the_protocol_and_claims_no_ota() {
         let (mut model, mut transfers) = unit_on_usb();
-        let request = Request::Hello(HostHello::CURRENT);
+        let request = Request::Hello(HostHello::TO_TRACKER);
         let messages = ask(&mut model, &mut transfers, request);
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
         };
         assert_eq!(hello.kind, DeviceKind::Tracker);
         assert_eq!(hello.serial, UNIT_UUID);
-        assert_eq!(hello.protocol, DEVICE_PROTOCOL);
+        assert_eq!(hello.protocol, HostHello::TO_TRACKER.protocol);
         assert_eq!(hello.data_schema_hash, DATA_SCHEMA_HASH);
         assert_eq!(usize::from(hello.max_message), USB_TRANSFER);
         assert!(hello.capabilities.contains(Capabilities::BOND_MANAGEMENT));
@@ -1528,7 +1542,7 @@ mod tests {
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
         };
-        assert_eq!(hello.protocol, DEVICE_PROTOCOL);
+        assert_eq!(hello.protocol, HostHello::TO_TRACKER.protocol);
 
         model.unit_transfer(UNIT_UUID, &encode_request(1, Request::GetTransportMode));
         let transfer = transfers
@@ -1557,12 +1571,12 @@ mod tests {
         let messages = ask(
             &mut model,
             &mut transfers,
-            Request::Hello(HostHello::CURRENT),
+            Request::Hello(HostHello::TO_TRACKER),
         );
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
         };
-        assert_eq!(hello.protocol, DEVICE_PROTOCOL);
+        assert_eq!(hello.protocol, HostHello::TO_TRACKER.protocol);
         let messages = ask(&mut model, &mut transfers, Request::GetTransportMode);
         assert!(matches!(
             answered(&messages),
@@ -1599,7 +1613,7 @@ mod tests {
         model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
         model.unit_transfer(
             UNIT_UUID,
-            &encode_request(1, Request::Hello(HostHello::CURRENT)),
+            &encode_request(1, Request::Hello(HostHello::TO_TRACKER)),
         );
         model.tick(2000);
         silent.try_recv().unwrap_err();
@@ -1821,7 +1835,7 @@ mod tests {
         };
         let requests = vec![
             Request::SupportedEndpoints,
-            Request::Hello(HostHello::CURRENT),
+            Request::Hello(HostHello::TO_TRACKER),
             Request::ReadProp(PropId::Uuid),
             Request::ReadConfig(ConfigId::SuppressMs),
             Request::WriteConfig(ConfigValue::SuppressMs(1)),

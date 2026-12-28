@@ -367,8 +367,8 @@ fn an_unknown_reply_key_keeps_its_id_and_the_next_reply_reads() {
 fn the_update_path_keys_are_pinned() {
     assert_eq!(
         [
-            Request::Hello(HostHello::CURRENT).key(),
-            DongleRequest::Hello(HostHello::CURRENT).key(),
+            Request::Hello(HostHello::TO_TRACKER).key(),
+            DongleRequest::Hello(HostHello::TO_DONGLE).key(),
             Request::Ota(List::default()).key(),
             ERROR_KEY,
         ],
@@ -392,7 +392,7 @@ fn the_update_path_keys_are_pinned() {
     writer
         .push(&HostToDongle::Request {
             id: 1,
-            body: DongleRequest::Hello(HostHello::CURRENT),
+            body: DongleRequest::Hello(HostHello::TO_DONGLE),
         })
         .expect("fits");
     let (ota_transfer, dongle_transfer) = writer.finish().split_at(ota_len);
@@ -407,11 +407,11 @@ fn marker_bootstrap_requires_exactly_one_hello_at_sequence_one() {
     let mut writer = Writer::new(&mut buffer, 64);
     let request = HostMsg::Request {
         id: 1,
-        body: Request::Hello(HostHello::CURRENT),
+        body: Request::Hello(HostHello::TO_MARKER_BOARD),
     };
     writer.push(&request).expect("fits");
     let hello = writer.finish();
-    assert_eq!(marker_host_hello(hello), Some(HostHello::CURRENT));
+    assert_eq!(marker_host_hello(hello), Some(HostHello::TO_MARKER_BOARD));
     assert!(marker_host_hello(&hello[..hello.len() - 1]).is_none());
     assert!(marker_host_hello(&[hello, hello].concat()).is_none());
     for other in [
@@ -864,7 +864,7 @@ fn an_out_of_date_dongle_keeps_discovery_and_marker_board_updates() {
     };
     for (allowed, request) in [
         (true, DongleRequest::SupportedEndpoints),
-        (true, DongleRequest::Hello(HostHello::CURRENT)),
+        (true, DongleRequest::Hello(HostHello::TO_DONGLE)),
         (true, DongleRequest::ListDevices),
         (true, DongleRequest::SubscribeDevices),
         (true, DongleRequest::UnsubscribeDevices),
@@ -922,7 +922,7 @@ fn only_hello_and_ota_reach_a_tracker_through_an_out_of_date_dongle() {
         }
         writer.finish().to_vec()
     };
-    let hello = Request::Hello(HostHello::CURRENT);
+    let hello = Request::Hello(HostHello::TO_TRACKER);
     let ota = Request::Ota(List::default());
     assert!(is_update_transfer(&transfer(std::slice::from_ref(&hello))));
     assert!(is_update_transfer(&transfer(&[hello, ota.clone()])));

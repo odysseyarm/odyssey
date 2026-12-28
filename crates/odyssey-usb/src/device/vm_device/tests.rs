@@ -18,7 +18,7 @@ async fn open(interface_protocol: u8, hello: Hello) -> (Result<Session>, Peer) {
     if interface_protocol == odyssey_protocol::USB_INTERFACE_PROTOCOL {
         let (id, body) = peer.request().await;
         assert!(
-            matches!(body, Request::Hello(host) if host == HostHello::CURRENT),
+            matches!(body, Request::Hello(host) if host == HostHello::TO_TRACKER),
             "the first message is Hello"
         );
         assert_ne!(id, 0);

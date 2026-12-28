@@ -235,7 +235,7 @@ impl MuxDevice {
             _lifetime: Arc::new(cancel.drop_guard()),
         };
         let hello = match device
-            .request(DongleRequest::Hello(HostHello::CURRENT))
+            .request(DongleRequest::Hello(HostHello::TO_DONGLE))
             .await?
         {
             DongleResponse::Hello(hello) => hello,
@@ -743,6 +743,7 @@ mod tests {
     use super::*;
     use crate::device::transport::LinkKind;
     use crate::device::vm_device::VmDevice;
+    use crate::device::vm_device::test_peer::hello as unit_hello;
 
     #[tokio::test]
     async fn the_interface_protocol_decides_before_any_message_is_sent() {
@@ -1117,9 +1118,6 @@ mod tests {
             panic!("expected a relayed transfer");
         };
         assert_eq!((relayed, channel), (unit, Channel::Control));
-        let mut unit_hello = dongle_hello();
-        unit_hello.kind = odyssey_protocol::v1::DeviceKind::Tracker;
-        unit_hello.max_message = 251;
         // The relayed bytes are a transfer of the unit's own protocol.
         let Some(Item::Message(HostMsg::Request {
             id,
@@ -1132,7 +1130,7 @@ mod tests {
             &odyssey_protocol::v1::UnitMsg::Response {
                 id,
                 key: HELLO_KEY,
-                result: Ok(odyssey_protocol::v1::Response::Hello(unit_hello)),
+                result: Ok(odyssey_protocol::v1::Response::Hello(unit_hello(251))),
             },
             251,
         )
@@ -1172,8 +1170,7 @@ mod tests {
         else {
             panic!("expected tracker Hello request");
         };
-        let mut hello = dongle_hello();
-        hello.kind = odyssey_protocol::v1::DeviceKind::Tracker;
+        let mut hello = unit_hello(251);
         hello.protocol = [0, 5, 0];
         hello.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
         let answer = encode(

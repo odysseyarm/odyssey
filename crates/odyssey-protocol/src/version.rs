@@ -1,16 +1,34 @@
 use core::cmp::Ordering;
 
-/// Wire protocol version as three numeric components: `[major, minor, patch]`.
-///
-/// Versions have no development suffix. Before protocol 1.0, a minor version bump may break
-/// compatibility, and so may a patch bump for 0.0.x. Peers in the same compatibility family use
-/// the same session and report formats. Individual control endpoints carry their own schema keys.
-///
-/// Since: Unreleased.
-pub const DEVICE_PROTOCOL: [u16; 3] = [0, 10, 0];
+use crate::v1::DeviceKind;
 
-pub(crate) fn protocol_compatibility(peer: [u16; 3]) -> Ordering {
-    protocol_family(peer).cmp(&protocol_family(DEVICE_PROTOCOL))
+// The protocol version of each kind of device, as `[major, minor, patch]`. Raise the one whose
+// messages change: the other kinds keep working without an update.
+//
+// Dongles and marker boards don't share one, because the messages of a dongle change more often.
+// A board has only `Hello`, a few bytes that switch its light, and the update.
+
+/// With the feature, tests show that dongles and marker boards work with an app and trackers that
+/// have the next version.
+pub(crate) const TRACKER: [u16; 3] = [0, 10 + cfg!(feature = "next-tracker-protocol") as u16, 0];
+pub(crate) const DONGLE: [u16; 3] = [0, 10, 0];
+/// Raise [`DONGLE`] with it. A dongle sends the `Hello` to its boards itself, so an older one can't
+/// use a newer board.
+pub(crate) const MARKER_BOARD: [u16; 3] = [0, 10, 0];
+
+/// The version that this build speaks with a kind of device, if it knows that kind.
+pub(crate) const fn protocol_for(kind: DeviceKind) -> Option<[u16; 3]> {
+    match kind {
+        DeviceKind::Tracker => Some(TRACKER),
+        DeviceKind::Dongle => Some(DONGLE),
+        DeviceKind::MarkerBoard => Some(MARKER_BOARD),
+        DeviceKind::Unknown(_) => None,
+    }
+}
+
+/// Compares the compatibility families of two versions.
+pub(crate) fn compare_families(a: [u16; 3], b: [u16; 3]) -> Ordering {
+    protocol_family(a).cmp(&protocol_family(b))
 }
 
 const fn protocol_family(version: [u16; 3]) -> [u16; 3] {
@@ -46,7 +64,7 @@ pub const MARKER_PAIRING_STATE_REVISION: u8 = 1;
 
 #[cfg(test)]
 mod tests {
-    use super::protocol_family;
+    use super::compare_families;
 
     #[test]
     fn protocol_families_follow_semver_boundaries() {
@@ -59,11 +77,7 @@ mod tests {
             ([1, 2, 3], [0, 9, 9], false),
             ([1, 2, 3], [2, 0, 0], false),
         ] {
-            assert_eq!(
-                protocol_family(a) == protocol_family(b),
-                compatible,
-                "{a:?} vs {b:?}"
-            );
+            assert_eq!(compare_families(a, b).is_eq(), compatible, "{a:?} vs {b:?}");
         }
     }
 }

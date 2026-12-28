@@ -30,6 +30,8 @@ std = ["nalgebra/std", "odyssey-common/std", "serde?/std"]
 device = []
 pyo3 = ["dep:pyo3", "std"]
 schema = ["serde"]
+# For tests only: this build and its trackers speak the next, incompatible protocol version.
+next-tracker-protocol = []
 serde = [
     "dep:serde",
     "dep:serde_bytes",

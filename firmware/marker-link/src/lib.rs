@@ -270,7 +270,7 @@ pub async fn negotiate<C: Controller, P: PacketPool, const MAX: usize>(
     writer
         .push(&HostMsg::Request {
             id: 1,
-            body: Request::Hello(HostHello::CURRENT),
+            body: Request::Hello(HostHello::TO_MARKER_BOARD),
         })
         .map_err(|_| Error::Gatt)?;
     client

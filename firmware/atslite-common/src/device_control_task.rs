@@ -178,7 +178,7 @@ async fn handle_request(
         }
         Request::Hello(host) => {
             let hello = hello(origin, product_id, firmware_version_string);
-            device_control::set_negotiated(origin, host.is_compatible());
+            device_control::set_negotiated(origin, hello.accepts(&host));
             respond(origin, id, key, Ok(Response::Hello(hello)), false).await;
         }
 

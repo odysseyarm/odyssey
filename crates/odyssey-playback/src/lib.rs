@@ -2,7 +2,7 @@
 //!
 //! A recording is a header, the postcard-encoded [`GeneralSettings`] of the unit, and then
 //! `(timestamp, report)` records until the end of the file. The header is [`MAGIC`], the
-//! [`DEVICE_PROTOCOL`] and the [`DATA_SCHEMA_HASH`] of the build that wrote it, so a build whose
+//! [`TRACKER_PROTOCOL`] and the [`DATA_SCHEMA_HASH`] of the build that wrote it, so a build whose
 //! report layout differs refuses the file instead of decoding garbage. Each record is the arrival
 //! time as a little-endian `u128` in Unix milliseconds followed by one protocol-1 [`UnitMsg`]
 //! report framed by [`odyssey_protocol::v1::frame`].
@@ -10,14 +10,17 @@
 use std::path::Path;
 use std::{fs, io};
 
+use odyssey_protocol::DATA_SCHEMA_HASH;
 use odyssey_protocol::v1::frame::{Item, Reader, WriteError, Writer};
-use odyssey_protocol::v1::{Channel, MAX_MESSAGE, UnitMsg};
-use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL};
+use odyssey_protocol::v1::{Channel, HostHello, MAX_MESSAGE, UnitMsg};
 use odyssey_usb::device::GeneralSettings;
 use postcard::take_from_bytes;
 
 /// First bytes of every recording.
 pub const MAGIC: [u8; 8] = *b"ODYREC\0\x01";
+
+/// The protocol version that this build speaks with trackers.
+pub const TRACKER_PROTOCOL: [u16; 3] = HostHello::TO_TRACKER.protocol;
 
 const TIMESTAMP_LEN: usize = size_of::<u128>();
 const PROTOCOL_LEN: usize = size_of::<[u16; 3]>();
@@ -39,7 +42,7 @@ pub enum Error {
     ProtocolMismatch {
         /// Protocol in the header.
         found: [u16; 3],
-        /// [`DEVICE_PROTOCOL`].
+        /// [`TRACKER_PROTOCOL`].
         expected: [u16; 3],
     },
     /// The recording was made by a build whose report schema differs.
@@ -77,7 +80,7 @@ pub fn encode_recording(
 ) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::with_capacity(HEADER_LEN);
     bytes.extend_from_slice(&MAGIC);
-    for part in DEVICE_PROTOCOL {
+    for part in TRACKER_PROTOCOL {
         bytes.extend_from_slice(&part.to_le_bytes());
     }
     bytes.extend_from_slice(&DATA_SCHEMA_HASH);
@@ -104,10 +107,10 @@ pub fn decode_recording(data: &[u8]) -> Result<Recording, Error> {
         .split_first_chunk::<PROTOCOL_LEN>()
         .ok_or(Error::Truncated)?;
     let found = [0, 2, 4].map(|at| u16::from_le_bytes([protocol[at], protocol[at + 1]]));
-    if found != DEVICE_PROTOCOL {
+    if found != TRACKER_PROTOCOL {
         return Err(Error::ProtocolMismatch {
             found,
-            expected: DEVICE_PROTOCOL,
+            expected: TRACKER_PROTOCOL,
         });
     }
     let (hash, data) = data
@@ -218,8 +221,8 @@ mod tests {
         let Err(Error::ProtocolMismatch { found, expected }) = decode_recording(&bytes) else {
             panic!("expected a protocol mismatch");
         };
-        assert_eq!(expected, DEVICE_PROTOCOL);
-        assert_ne!(found, DEVICE_PROTOCOL);
+        assert_eq!(expected, TRACKER_PROTOCOL);
+        assert_ne!(found, TRACKER_PROTOCOL);
     }
 
     #[test]

@@ -1,14 +1,13 @@
 //! Messages and framing for the protocol between a host and Odyssey trackers, dongles, and
 //! marker boards.
 //!
-//! This version of the crate speaks protocol 0.10.0 in the Postcard wire family `v1`. A protocol
-//! version has three numeric components and no development suffix. `v1` is the name of the wire
-//! family, not protocol `SemVer` 1.0.0. Before protocol 1.0, a minor version bump may break
-//! compatibility.
+//! Trackers, dongles, and marker boards each have their own protocol version, which their
+//! [`v1::Hello`] tells. It has three numeric components and no development suffix. Before
+//! protocol 1.0, a minor version bump may break compatibility. `v1` is the name of the Postcard
+//! wire family that all of them use, not protocol `SemVer` 1.0.0.
 //!
 //! - [`v1`] defines the wire family, [`v1::frame`] the framing, and [`v1::rpc`] the key that
 //!   identifies each control endpoint by its path and both payload schemas.
-//! - [`DEVICE_PROTOCOL`] is the version of the session and report contract.
 //! - [`control`], [`wire`], [`legacy`], [`AccelConfig`], and [`GyroConfig`] are the types
 //!   that firmware stores in flash. The `From` impls in [`v1`] convert them to and from
 //!   wire types, so a change to a wire type cannot corrupt stored settings.
@@ -78,6 +77,5 @@ pub use reports::{
     SpotFeature, SpotsReport,
 };
 pub use version::{
-    DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MARKER_PAIRING_STATE_REVISION, OTA_PROTOCOL_REVISION,
-    USB_INTERFACE_PROTOCOL,
+    DATA_SCHEMA_HASH, MARKER_PAIRING_STATE_REVISION, OTA_PROTOCOL_REVISION, USB_INTERFACE_PROTOCOL,
 };

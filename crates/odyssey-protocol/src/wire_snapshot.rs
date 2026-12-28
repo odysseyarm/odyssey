@@ -39,8 +39,8 @@ use crate::v1::{
     WireKey,
 };
 use crate::{
-    DATA_SCHEMA_HASH, DEVICE_PROTOCOL, FirmwareVersion, List, MARKER_PAIRING_STATE_REVISION,
-    OTA_PROTOCOL_REVISION, USB_INTERFACE_PROTOCOL, ota,
+    DATA_SCHEMA_HASH, FirmwareVersion, List, MARKER_PAIRING_STATE_REVISION, OTA_PROTOCOL_REVISION,
+    USB_INTERFACE_PROTOCOL, ota, version,
 };
 
 // Git shows the nearest line above a hunk that starts with a letter, so only the title of each
@@ -71,6 +71,10 @@ macro_rules! numbers {
 }
 
 #[test]
+#[cfg_attr(
+    feature = "next-tracker-protocol",
+    ignore = "the snapshot has the current version of trackers"
+)]
 fn released_peers_still_read_the_wire() {
     let mut out = String::from(HEADER);
     tracker(&mut out);
@@ -93,7 +97,7 @@ fn tracker(out: &mut String) {
         out,
         "\nAffects trackers, apps and dongles. See docs/development/protocol.md\n"
     );
-    numbers!(out, DEVICE_PROTOCOL, USB_INTERFACE_PROTOCOL);
+    numbers!(out, version::TRACKER, USB_INTERFACE_PROTOCOL);
     codes(
         out,
         &[
@@ -162,7 +166,7 @@ fn dongle(out: &mut String) {
         out,
         "\nAffects dongles and apps. See docs/development/protocol.md\n"
     );
-    numbers!(out, DEVICE_PROTOCOL, USB_INTERFACE_PROTOCOL);
+    numbers!(out, version::DONGLE, USB_INTERFACE_PROTOCOL);
     codes(out, &["DeviceKind", "Error", "PairingError"]);
     dongle_endpoints::snapshot(out);
     dongle_topics::snapshot(out);
@@ -211,7 +215,7 @@ fn marker_board(out: &mut String) {
         out,
         "\nAffects marker boards, apps and dongles. See docs/development/protocol.md\n"
     );
-    numbers!(out, DEVICE_PROTOCOL);
+    numbers!(out, version::MARKER_BOARD);
     codes(out, &["DeviceKind", "Error"]);
     framing(out);
     endpoint::<tracker_endpoints::HelloEp>(out);

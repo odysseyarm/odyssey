@@ -133,7 +133,7 @@ A hardware stress run is required before release. Linker bounds enforce the flas
 
 ## Host protocol
 
-The dongle speaks numeric wire protocol `0.10.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte is versioned separately from the wire protocol's semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
+The dongle speaks numeric wire protocol `0.10.0`. Dongles have [their own version](../../docs/development/protocol.md#protocol-versions), so a change to the protocol of trackers alone leaves it as it is. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte is versioned separately from the wire protocol's semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
 
 Two links carry `HostToDongle`:
 
@@ -326,6 +326,6 @@ When you work with the dongle, you might encounter the following issues.
 
 ## See also
 
-- `crates/odyssey-protocol`: postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`). The wire protocol version is numeric `0.10.0`.
+- `crates/odyssey-protocol`: postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`). The protocol version of dongles is numeric `0.10.0`.
 - [trouble-host](https://github.com/embassy-rs/trouble): Embassy BLE host stack
 - [nrf-sdc](https://github.com/alexmoon/nrf-sdc): Nordic SoftDevice Controller bindings
