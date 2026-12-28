@@ -52,7 +52,7 @@ const RANGE_LOWEST: f32 = -1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
-    /// The mouse plays alone, and A and D lean.
+    /// No tracker plays, and A and D lean.
     Keyboard,
     Tracker(Uuid),
     /// A window can only be right for one pair of eyes, so it stays still for a group.
@@ -126,6 +126,13 @@ pub(crate) struct Shot {
     pub(crate) from: Option<Vec3>,
     /// Seconds from the trigger break until the report of it. A moving target has moved since.
     pub(crate) ago: f32,
+}
+
+impl Shot {
+    /// Whether it belongs to someone who plays. The mouse also clicks menus without playing.
+    pub(crate) fn counts(&self, settings: &Settings) -> bool {
+        self.shooter != Shooter::Mouse || settings.mouse_player
+    }
 }
 
 /// Longest delay between a shot and its report that is believed, in seconds.
@@ -341,6 +348,23 @@ impl Hub {
         self.screens.iter().flatten().count() > 1
     }
 
+    /// Whether the game has played on a screen since it started.
+    pub(crate) const fn had_screen(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Calibrates the screens `ids` after a game on the screen `held`.
+    #[cfg(test)]
+    pub(crate) fn calibrate(&mut self, ids: &[u8], held: Option<u8>) {
+        for id in ids {
+            self.screens[usize::from(*id)] = Some(Glass {
+                center: Vec3::ZERO,
+                size: Vec2::ONE,
+            });
+        }
+        self.held = held;
+    }
+
     /// Takes the player's choice of screen.
     pub(crate) fn play_on(&mut self, id: u8) {
         self.held = Some(id);
@@ -432,22 +456,13 @@ impl Hub {
     }
 
     /// The trackers that play on this screen. One that has aimed at another screen for a while
-    /// plays over there.
+    /// plays over there. No aim or shot counts while the game has no screen, or while nobody knows
+    /// where on it the window is.
     fn here(&self) -> impl Iterator<Item = &Tracker> {
-        let trackers = self.trackers.iter().filter(|_| self.pane != Pane::Unknown);
+        let playable = self.chosen.is_some() && self.pane != Pane::Unknown;
+        let trackers = self.trackers.iter().filter(move |_| playable);
         trackers
             .filter(|tracker| tracker.ready() && (!tracker.aim.elsewhere || tracker.aim.stays()))
-    }
-
-    /// The mouse always works menus. In a game it is a player of its own if the setting says so,
-    /// or if there is no tracker to play with.
-    pub(crate) fn mouse_plays(&self, settings: &Settings) -> bool {
-        settings.mouse_player || self.here().next().is_none()
-    }
-
-    /// Whether a shot belongs to someone who plays. The mouse clicks menus without playing.
-    pub(crate) fn counts(&self, shot: &Shot, settings: &Settings) -> bool {
-        shot.shooter != Shooter::Mouse || self.mouse_plays(settings)
     }
 
     /// The camera and the choice of targets both follow this. It depends on who plays here,
@@ -465,9 +480,11 @@ impl Hub {
         }
     }
 
+    /// Everyone who can play now. The mouse is a player only if the setting says so, also when
+    /// nobody else can play.
     pub(crate) fn present(&self, settings: &Settings) -> Vec<Shooter> {
         let trackers = self.here().map(|t| Shooter::Tracker(t.uuid));
-        let mouse = self.mouse_plays(settings).then_some(Shooter::Mouse);
+        let mouse = settings.mouse_player.then_some(Shooter::Mouse);
         trackers.chain(mouse).collect()
     }
 
@@ -609,7 +626,7 @@ pub(crate) fn aims(hub: &Hub, mouse: &Mouse, mouse_plays: bool) -> Vec<(Shooter,
 
 /// The current aims of the people who play now.
 pub(crate) fn playing_aims(hub: &Hub, mouse: &Mouse, settings: &Settings) -> Vec<(Shooter, Vec2)> {
-    let mouse_plays = hub.mouse_plays(settings);
+    let mouse_plays = settings.mouse_player;
     let mut aims = aims(hub, mouse, mouse_plays);
     aims.retain(|(shooter, _)| *shooter != Shooter::Mouse || mouse_plays);
     aims
@@ -955,17 +972,23 @@ mod tests {
         let mut blocked = tracker(1);
         blocked.gate = DeviceGate::UpdateRequired;
         let mut hub = hub(vec![blocked]);
-        assert_eq!(hub.present(&settings), [Shooter::Mouse]);
+        assert_eq!(hub.present(&settings), []);
         assert_eq!(hub.view(&settings), View::Keyboard);
         hub.trackers.push(tracker(2));
         assert_eq!(hub.present(&settings), [Shooter::Tracker([2; 6])]);
         assert_eq!(hub.view(&settings), View::Tracker([2; 6]));
         // Nobody knows where in the window it aims.
         hub.pane = Pane::Unknown;
-        assert_eq!(hub.present(&settings), [Shooter::Mouse]);
+        assert_eq!(hub.present(&settings), []);
         let aimed = hub.trackers[1].aim.latest.unwrap();
         assert!(hub.shot([2; 6], &aimed).is_none());
         assert_eq!(hub.trackers[1].shots, 0);
+        hub.pane = Pane::Whole;
+        assert_eq!(hub.present(&settings), [Shooter::Tracker([2; 6])]);
+        // The screen isn't calibrated, or the player is asked which one it is.
+        hub.chosen = None;
+        assert_eq!(hub.present(&settings), []);
+        assert_eq!(hub.view(&settings), View::Keyboard);
     }
 
     #[test]
@@ -975,12 +998,11 @@ mod tests {
             mouse_player: true,
             ..alone.clone()
         };
-        for (trackers, settings, clicks) in [
-            (vec![], &alone, true),
-            (vec![tracker(1)], &alone, false),
-            (vec![tracker(1)], &joined, true),
-        ] {
-            let hub = hub(trackers);
+        for (settings, clicks) in [(&alone, false), (&joined, true)] {
+            for trackers in [vec![], vec![tracker(1)]] {
+                let present = hub(trackers).present(settings);
+                assert_eq!(present.contains(&Shooter::Mouse), clicks, "{present:?}");
+            }
             for (shooter, counts) in [(Shooter::Mouse, clicks), (Shooter::Tracker([1; 6]), true)] {
                 let shot = Shot {
                     shooter,
@@ -988,7 +1010,7 @@ mod tests {
                     from: None,
                     ago: 0.0,
                 };
-                assert_eq!(hub.counts(&shot, settings), counts, "{shooter:?}");
+                assert_eq!(shot.counts(settings), counts, "{shooter:?}");
             }
         }
     }

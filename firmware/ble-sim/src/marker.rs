@@ -19,7 +19,7 @@ use odyssey_protocol::marker_control::OutputState;
 
 use crate::bsim::unix::UnixTransport;
 use crate::flash::RamFlash;
-use crate::{BOND_CLEAR_SECS, POWER_OFF_SECS, POWER_ON_SECS, controller};
+use crate::{BOND_CLEAR_SECS, POWER_OFF_SECS, POWER_ON_SECS, REENROLL_SECS, controller};
 
 /// The owner-bond partition is two 4 KiB pages.
 const BOND_FLASH: usize = 8192;
@@ -128,12 +128,16 @@ async fn hardware() -> End {
     }
 }
 
-/// Holds the button for 10 s once, as `main.rs` handles `ButtonAction::Clear`.
+/// Holds the button for 10 s and later for 3 s, as `main.rs` handles `ButtonAction::Clear` and
+/// `ButtonAction::Enroll`.
 async fn button() -> Infallible {
     Timer::at(Instant::from_secs(BOND_CLEAR_SECS)).await;
     link::clear_bonds().await;
     log::info!("[marker] bond cleared");
     Timer::after(CLEAR_FLASHES).await;
+    link::open_enrollment();
+    log::info!("[marker] enrollment open");
+    Timer::at(Instant::from_secs(REENROLL_SECS)).await;
     link::open_enrollment();
     log::info!("[marker] enrollment open");
     std::future::pending().await

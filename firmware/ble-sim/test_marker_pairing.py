@@ -42,6 +42,7 @@ async def test_marker_board_lifecycle(
         "update confirmed",
         "cleared bond refused",
         "enrolled again",
+        "enrolled while still bonded",
         "PASS",
     ):
         await dongle.wait_log(rf"\[dongle\] {step}", timeout=_STEP_TIMEOUT)

@@ -39,3 +39,5 @@ This file records user-visible changes in each release. The format follows [Keep
 - If turning off fails, the tracker keeps working and you can press the button again. Before, it froze for up to a minute and then restarted.
 - When Bluetooth breaks off while the tracker is disconnecting, it answers again right away. Before, it could stay silent for six seconds, and the app asked for a USB cable.
 - Pairing a tracker again with a dongle that still knows it works. Before, the tracker did not notice that the dongle was back, and dropped the connection when the time to pair ran out.
+- After the computer sleeps and wakes up, the tracker goes on where it was. Before, it could stay silent and refuse every command until you plugged it in again.
+- A tracker whose camera is broken still starts, so you can update it, read its USB diagnostics and turn it off. Before, it restarted endlessly and never showed up on USB.

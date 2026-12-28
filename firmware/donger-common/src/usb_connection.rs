@@ -20,11 +20,12 @@ static USB: Connection = Connection::new();
 /// and the bus is not suspended. False until the device has been built
 /// and a host has enumerated it.
 pub fn is_active() -> bool {
-    USB.status().active
+    USB.status().active()
 }
 
-/// Counts USB connections. It changes on each active-to-inactive USB boundary, including a reset
-/// or suspend that completes before a task next looks.
+/// Counts USB connections. It changes whenever one ends, also when the next one is up before a task
+/// looks again. A connection outlasts a suspend: the host keeps the device's address and
+/// configuration, and its programs go on where they were.
 pub fn generation() -> u32 {
     USB.status().generation
 }
@@ -39,25 +40,24 @@ impl UsbConfigHandle {
         generation()
     }
 
-    /// Waits for a connection boundary even if USB is already configured again.
-    pub async fn wait_until_generation_changes(&self, generation: u32) {
-        USB.wait_until(|status| status.generation != generation)
+    /// Returns as soon as connection `generation` is over or suspended, immediately if it already
+    /// is.
+    pub async fn wait_until_lost(&self, generation: u32) {
+        USB.wait_until(|status| !status.active() || status.generation != generation)
             .await;
     }
 
     /// Returns once a host has configured the device and the bus is awake,
     /// immediately if that is already the case.
     pub async fn wait_until_active(&self) {
-        USB.wait_until(|status| status.active).await;
+        USB.wait_until(|status| status.active()).await;
     }
 
     /// Returns as soon as the device is unplugged, reset, deconfigured or
     /// suspended, immediately if it already is. It doesn't miss a connection that ends while the
     /// task is busy, even if the next one is up by then.
     pub async fn wait_until_inactive(&self) {
-        let start = generation();
-        USB.wait_until(|status| !status.active || status.generation != start)
-            .await;
+        self.wait_until_lost(generation()).await;
     }
 }
 
@@ -87,7 +87,7 @@ impl ConnectionHandler {
     }
 
     fn publish(&self) {
-        USB.set_active(self.configured && !self.suspended);
+        USB.set(self.configured, self.suspended);
     }
 }
 
@@ -129,11 +129,18 @@ impl embassy_usb::Handler for ConnectionHandler {
 }
 
 /// The generation is part of the state, so a reset followed by reconfiguration cannot disappear
-/// between polls. Generations identify connection boundaries, not host sessions.
+/// between polls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Status {
-    active: bool,
+    configured: bool,
+    suspended: bool,
     generation: u32,
+}
+
+impl Status {
+    const fn active(self) -> bool {
+        self.configured && !self.suspended
+    }
 }
 
 struct Connection(Mutex<CriticalSectionRawMutex, RefCell<State>>);
@@ -147,7 +154,8 @@ impl Connection {
     const fn new() -> Self {
         Self(Mutex::new(RefCell::new(State {
             status: Status {
-                active: false,
+                configured: false,
+                suspended: false,
                 generation: 0,
             },
             waiting: MultiWakerRegistration::new(),
@@ -158,17 +166,20 @@ impl Connection {
         self.0.lock(|state| state.borrow().status)
     }
 
-    fn set_active(&self, active: bool) {
+    fn set(&self, configured: bool, suspended: bool) {
         self.0.lock(|state| {
             let mut state = state.borrow_mut();
-            if state.status.active == active {
-                return;
+            let before = state.status;
+            let ended = before.configured && !configured;
+            let status = Status {
+                configured,
+                suspended,
+                generation: before.generation.wrapping_add(ended.into()),
+            };
+            if status != before {
+                state.status = status;
+                state.waiting.wake();
             }
-            if !active {
-                state.status.generation = state.status.generation.wrapping_add(1);
-            }
-            state.status.active = active;
-            state.waiting.wake();
         });
     }
 
@@ -200,44 +211,50 @@ mod tests {
     #[test]
     fn brief_disconnect_remains_observable_after_reconfiguration() {
         let usb = Connection::new();
-        usb.set_active(true);
+        usb.set(true, false);
         let original = usb.status();
-        usb.set_active(false);
-        usb.set_active(true);
-        assert!(usb.status().active);
+        usb.set(false, false);
+        usb.set(true, false);
+        assert!(usb.status().active());
+        assert_eq!(usb.status().generation, original.generation + 1);
+    }
+
+    #[test]
+    fn a_connection_outlasts_a_suspend() {
+        let usb = Connection::new();
+        usb.set(true, false);
+        let original = usb.status();
+        usb.set(true, true);
+        assert!(!usb.status().active());
+        usb.set(true, false);
+        assert_eq!(usb.status(), original);
+        // A reset ends it, also from a suspend.
+        usb.set(true, true);
+        usb.set(false, false);
         assert_eq!(usb.status().generation, original.generation + 1);
     }
 
     #[test]
     fn duplicate_events_do_not_invalidate_the_connection() {
         let usb = Connection::new();
-        usb.set_active(true);
+        usb.set(true, false);
         let original = usb.status();
-        usb.set_active(true);
+        usb.set(true, false);
         assert_eq!(usb.status(), original);
-        usb.set_active(false);
+        usb.set(false, false);
         let disconnected = usb.status();
-        usb.set_active(false);
+        usb.set(false, false);
         assert_eq!(usb.status(), disconnected);
     }
 
     #[test]
     fn the_generation_wraps_without_panicking() {
         let usb = Connection::new();
-        usb.0.lock(|state| {
-            state.borrow_mut().status = Status {
-                active: true,
-                generation: u32::MAX,
-            };
-        });
-        usb.set_active(false);
-        assert_eq!(
-            usb.status(),
-            Status {
-                active: false,
-                generation: 0
-            }
-        );
+        usb.0
+            .lock(|state| state.borrow_mut().status.generation = u32::MAX);
+        usb.set(true, false);
+        usb.set(false, false);
+        assert_eq!(usb.status().generation, 0);
     }
 
     #[derive(Default)]
@@ -257,7 +274,7 @@ mod tests {
             .collect();
         let mut waits: Vec<_> = tasks
             .iter()
-            .map(|_| Box::pin(usb.wait_until(|status| status.active)))
+            .map(|_| Box::pin(usb.wait_until(|status| status.active())))
             .collect();
         for (task, wait) in tasks.iter().zip(&mut waits) {
             let waker = task.clone().into();
@@ -267,7 +284,7 @@ mod tests {
                     .is_pending()
             );
         }
-        usb.set_active(true);
+        usb.set(true, false);
         for (task, wait) in tasks.iter().zip(&mut waits) {
             assert!(task.0.load(Ordering::Relaxed));
             let waker = task.clone().into();
@@ -287,10 +304,10 @@ mod tests {
         let mut cx = Context::from_waker(&waker);
         let mut next = pin!(usb.wait_until(|status| status.generation != 0));
         assert!(next.as_mut().poll(&mut cx).is_pending());
-        usb.set_active(true);
+        usb.set(true, false);
         assert!(next.as_mut().poll(&mut cx).is_pending());
-        usb.set_active(false);
-        usb.set_active(true);
+        usb.set(false, false);
+        usb.set(true, false);
         assert!(next.as_mut().poll(&mut cx).is_ready());
     }
 }

@@ -16,8 +16,6 @@ use odyssey_protocol::marker_control;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-#[cfg(target_os = "linux")]
-use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
 
 use super::transport::{NEARBY_TIMEOUT, PairingWindows, cache_discovery, profile, unix_time_ms};
@@ -371,32 +369,19 @@ fn advertised_pairing_window(service_data: &HashMap<Uuid, Vec<u8>>) -> Option<u8
 #[cfg(target_os = "linux")]
 pub(super) async fn forget_bond(peripheral: &Peripheral) -> Result<(), String> {
     let session = bluez().await?;
-    let path = peripheral.id().to_string();
+    let id = peripheral.id().to_string();
     let present = || async {
         Ok::<_, String>(
             io(session.get_devices())
                 .await?
                 .into_iter()
-                .find(|device| device.id.to_string() == path),
+                .find(|device| device.id.to_string() == id),
         )
     };
-    if !present().await?.is_some_and(|device| device.paired) {
+    let Some(device) = present().await?.filter(|device| device.paired) else {
         return Ok(());
-    }
-    let adapter = path
-        .rsplit_once('/')
-        .map(|(adapter, _)| adapter.to_owned())
-        .ok_or_else(|| format!("Unexpected BlueZ device path {path}"))?;
-    let (resource, connection) =
-        dbus_tokio::connection::new_system_sync().map_err(|e| e.to_string())?;
-    // Closes the connection when this ends, also when enrollment is canceled.
-    let _resource = AbortOnDropHandle::new(tokio::spawn(resource));
-    dbus::nonblock::Proxy::new("org.bluez", adapter, Duration::from_secs(5), connection)
-        .method_call::<(), _, _, _>(
-            "org.bluez.Adapter1",
-            "RemoveDevice",
-            (dbus::Path::new(path.as_str())?,),
-        )
+    };
+    native_ble::remove_device(&device.id)
         .await
         .map_err(|e| e.to_string())?;
     // The marker advertises during enrollment, so scanning recreates the device object.

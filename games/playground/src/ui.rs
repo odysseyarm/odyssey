@@ -271,6 +271,8 @@ struct Layout {
     target: Target,
     /// The game knows where its window is.
     placed: bool,
+    /// Somebody can play.
+    played: bool,
     screens: [bool; SCREENS],
     trackers: Vec<(String, bool, DeviceGate)>,
     players: Vec<Shooter>,
@@ -586,6 +588,7 @@ fn rebuild(
         online: hub.online,
         target: hub.target,
         placed: hub.pane != Pane::Unknown,
+        played: !hub.present(&settings).is_empty(),
         screens: hub.calibrated(),
         trackers: hub
             .trackers
@@ -616,9 +619,9 @@ fn rebuild(
             },
         ))
         .with_children(|root| match layout.screen {
-            Screen::Title => title(root, &mut ui, &hub),
-            Screen::Games => games(root, &mut ui),
-            Screen::Connection => connection(root, &mut ui, &hub),
+            Screen::Title => title(root, &mut ui, &hub, &settings),
+            Screen::Games => games(root, &mut ui, problem(&hub, &settings)),
+            Screen::Connection => connection(root, &mut ui, &hub, &settings),
             Screen::Settings => options(root, &mut ui, &settings, supported.0),
             Screen::Playing if steady.is_some() => plates(root, &ui, &hub, &layout),
             Screen::Playing => hud(root, &ui, &hub, &layout.players),
@@ -640,6 +643,13 @@ fn rebuild(
             }
             Screen::Quit => quit(root, &mut ui),
             Screen::Choose => choose(root, &mut ui, &hub),
+        })
+        .with_children(|root| {
+            // The range has it beside its controls.
+            let shows = layout.screen.traits().plays && layout.screen != Screen::Range;
+            if let Some(notice) = nobody(&hub, &settings).filter(|_| shows) {
+                notice.show_over_game(root, &ui);
+            }
         });
     *built = Some(layout);
 }
@@ -660,37 +670,90 @@ fn screen_label(id: u8) -> String {
     format!("Screen {}", id + 1)
 }
 
-/// What keeps the trackers from playing, or `None` when one can. A heading and a step. The screen
-/// comes before the tracker, as on Odyssey Desktop's Setup page.
-fn problem(hub: &Hub) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
-    if !hub.online {
-        Some((
+/// What keeps the trackers from playing, or `None` when one can. The screen comes before the
+/// tracker, as on Odyssey Desktop's Setup page.
+fn problem(hub: &Hub, settings: &Settings) -> Option<Notice> {
+    let (heading, step): (Cow<'static, str>, Cow<'static, str>) = if !hub.online {
+        (
             "Looking for Odyssey Desktop…".into(),
             "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
-        ))
+        )
     } else if hub.glass.is_none() {
-        Some(not_calibrated(hub))
+        not_calibrated(hub)
     } else {
-        no_tracker(hub).map(|(why, step)| (why.into(), step.into()))
+        let (heading, step) = no_tracker(hub)?;
+        (heading.into(), step.into())
+    };
+    let mouse = if settings.mouse_player {
+        "Until then, play with the mouse.".to_owned()
+    } else {
+        let setting = Setting::MousePlayer.label();
+        format!("Or turn on {setting} in the settings.")
+    };
+    Some(Notice {
+        heading,
+        step: format!("{step} {mouse}").into(),
+    })
+}
+
+/// Why nobody can play the game that runs, or `None` while someone can.
+fn nobody(hub: &Hub, settings: &Settings) -> Option<Notice> {
+    let elsewhere = || Notice {
+        heading: "Aiming at another screen".into(),
+        step: "Aim at this screen to play.".into(),
+    };
+    hub.present(settings)
+        .is_empty()
+        .then(|| problem(hub, settings).unwrap_or_else(elsewhere))
+}
+
+/// A heading, and what to do about it.
+struct Notice {
+    heading: Cow<'static, str>,
+    step: Cow<'static, str>,
+}
+
+impl Notice {
+    fn show(self, parent: &mut ChildSpawnerCommands, ui: &Builder, size: f32) {
+        parent.spawn(ui.text(self.heading, size, theme::FG_STRONG, true));
+        parent.spawn(ui.text(self.step, size, theme::FG_MUTED, false));
+    }
+
+    /// Shows it over a game, under the countdown.
+    fn show_over_game(self, root: &mut ChildSpawnerCommands, ui: &Builder) {
+        root.spawn(Node {
+            position_type: PositionType::Absolute,
+            left: percent(0),
+            width: percent(100),
+            top: percent(56),
+            justify_content: JustifyContent::Center,
+            ..default()
+        })
+        .with_children(|middle| {
+            let card = Node {
+                max_width: vh(90.0),
+                ..column(1.0)
+            };
+            middle
+                .spawn(panel(card))
+                .with_children(|card| self.show(card, ui, theme::BODY));
+        });
     }
 }
 
 /// What keeps every tracker from playing, or `None` when one can. A heading and a step.
 fn no_tracker(hub: &Hub) -> Option<(&'static str, &'static str)> {
     if hub.trackers.is_empty() {
-        Some((
-            "No trackers connected",
-            "Turn on a tracker, or plug it in. Until then, play with the mouse.",
-        ))
+        Some(("No trackers connected", "Turn on a tracker, or plug it in."))
     } else if !hub.trackers.iter().any(Tracker::ready) {
         Some((
             "Tracker needs attention",
-            "Open Odyssey Desktop to see what to do. Until then, play with the mouse.",
+            "Open Odyssey Desktop to see what to do.",
         ))
     } else if hub.pane == Pane::Unknown {
         Some((
             "Trackers need full screen",
-            "Turn on Full screen in the settings. Until then, play with the mouse.",
+            "Turn on Full screen in the settings.",
         ))
     } else {
         None
@@ -703,13 +766,13 @@ fn not_calibrated(hub: &Hub) -> (Cow<'static, str>, Cow<'static, str>) {
     let Target::Uncalibrated(Some(id)) = hub.target else {
         return (
             "Screen not calibrated".into(),
-            "Calibrate this screen in Odyssey Desktop, then come back.".into(),
+            "Calibrate this screen in Odyssey Desktop.".into(),
         );
     };
     let name = screen_label(id);
     (
         format!("{name} not calibrated").into(),
-        format!("Calibrate {name} in Odyssey Desktop, then come back.").into(),
+        format!("Calibrate {name} in Odyssey Desktop.").into(),
     )
 }
 
@@ -725,7 +788,7 @@ fn dot(color: Color) -> impl Bundle {
     )
 }
 
-fn title(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
+fn title(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, settings: &Settings) {
     root.spawn(Node {
         justify_content: JustifyContent::Center,
         ..column(2.4)
@@ -746,9 +809,9 @@ fn title(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
         ui.button(left, "Settings", Action::Open(Screen::Settings), false);
         ui.button(left, "Quit", Action::Open(Screen::Quit), false);
     });
-    let (label, color) = problem(hub).map_or_else(
+    let (label, color) = problem(hub, settings).map_or_else(
         || ("Connected".into(), theme::SUCCESS_INK),
-        |(why, _)| (why, theme::WARNING_INK),
+        |problem| (problem.heading, theme::WARNING_INK),
     );
     root.spawn(self::label(Node {
         align_self: AlignSelf::FlexStart,
@@ -761,14 +824,33 @@ fn title(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
 }
 
 /// Every game as a card. The whole card is the button, so it is easy to hit from a distance.
-fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
+fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder, problem: Option<Notice>) {
     root.spawn(panel(Node {
         width: percent(100),
         justify_content: JustifyContent::SpaceBetween,
         ..column(2.0)
     }))
     .with_children(|page| {
-        page.spawn(ui.text("Choose a game", theme::TITLE, theme::FG_STRONG, true));
+        page.spawn(Node {
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            ..row(3.0)
+        })
+        .with_children(|top| {
+            top.spawn((
+                ui.text("Choose a game", theme::TITLE, theme::FG_STRONG, true),
+                TextLayout::no_wrap(),
+            ));
+            // Beside the title, because the cards take the rest of the height.
+            if let Some(problem) = problem {
+                let beside = Node {
+                    max_width: vh(80.0),
+                    ..column(0.2)
+                };
+                top.spawn(beside)
+                    .with_children(|side| problem.show(side, ui, theme::CAPTION));
+            }
+        });
         page.spawn(Node {
             display: Display::Grid,
             grid_template_columns: RepeatedGridTrack::flex(3, 1.0),
@@ -923,7 +1005,7 @@ fn shotgun_hud(
     });
 }
 
-fn connection(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
+fn connection(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, settings: &Settings) {
     root.spawn(Node {
         width: percent(100),
         justify_content: JustifyContent::SpaceBetween,
@@ -937,14 +1019,12 @@ fn connection(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
         .with_children(|card| {
             card.spawn(ui.text("Connection", theme::TITLE, theme::FG_STRONG, true));
             picture(card, ui, hub);
-            let (label, step) = problem(hub).unwrap_or_else(|| {
-                (
-                    "Ready to play".into(),
-                    "Aim at the screen. Your tracker in the water turns with it.".into(),
-                )
-            });
-            card.spawn(ui.text(label, theme::BODY, theme::FG_STRONG, true));
-            card.spawn(ui.text(step, theme::BODY, theme::FG_MUTED, false));
+            problem(hub, settings)
+                .unwrap_or_else(|| Notice {
+                    heading: "Ready to play".into(),
+                    step: "Aim at the screen. Your tracker in the water turns with it.".into(),
+                })
+                .show(card, ui, theme::BODY);
         });
         page.spawn(Node {
             flex_wrap: FlexWrap::Wrap,
@@ -1611,9 +1691,8 @@ fn range_controls(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, 
         ..column(1.6)
     }))
     .with_children(|panel| {
-        if let Some((heading, step)) = problem(hub) {
-            panel.spawn(ui.text(heading, theme::CAPTION, theme::FG_STRONG, true));
-            panel.spawn(ui.text(step, theme::CAPTION, theme::FG_MUTED, false));
+        if let Some(problem) = problem(hub, &layout.settings) {
+            problem.show(panel, ui, theme::CAPTION);
         }
         for shooter in &layout.players {
             panel.spawn(column(0.6)).with_children(|card| {
@@ -1884,7 +1963,7 @@ fn place_crosshairs(
     mut crosshairs: Query<(Entity, &Crosshair, &mut Node)>,
 ) {
     let playing = screen.traits().plays;
-    let mouse_plays = hub.mouse_plays(&settings);
+    let mouse_plays = settings.mouse_player;
     let mut aims = aims(&hub, &mouse, playing && mouse_plays);
     aims.retain(|(shooter, _)| {
         (settings.crosshairs || !playing) && (*shooter != Shooter::Mouse || !playing || mouse_plays)
@@ -2057,6 +2136,7 @@ mod tests {
     fn every_game_shows_its_own_texts() {
         fn shown(screen: Screen, game: impl Resource) -> String {
             let mut app = app(screen);
+            app.world_mut().resource_mut::<Settings>().mouse_player = true;
             app.insert_resource(game);
             let mut texts = texts(&mut app);
             texts.retain(|text| !text.is_empty());
@@ -2123,7 +2203,13 @@ mod tests {
             (true, None, "Screen not calibrated"),
             (true, Some(glass), "No trackers connected"),
         ] {
-            for screen in [Screen::Title, Screen::Connection, Screen::Range] {
+            for screen in [
+                Screen::Title,
+                Screen::Games,
+                Screen::Connection,
+                Screen::Range,
+                Screen::Shotgun,
+            ] {
                 let mut app = app(screen);
                 let mut hub = app.world_mut().resource_mut::<Hub>();
                 (hub.online, hub.glass) = (online, glass);
@@ -2134,12 +2220,26 @@ mod tests {
     }
 
     #[test]
+    fn a_game_says_why_nobody_can_play_until_the_mouse_is_a_player() {
+        for mouse_player in [false, true] {
+            let mut app = app(Screen::Shotgun);
+            app.world_mut().resource_mut::<Settings>().mouse_player = mouse_player;
+            app.insert_resource(Clays::new(1));
+            let texts = texts(&mut app);
+            let looking = texts.contains(&"Looking for Odyssey Desktop…".to_owned());
+            assert_eq!(looking, !mouse_player, "{texts:?}");
+            assert_eq!(texts.contains(&"Mouse".to_owned()), mouse_player);
+        }
+    }
+
+    #[test]
     fn the_range_lists_only_who_is_there() {
         let gone = Shooter::Tracker([1; 6]);
         let mut round = Round::new(Mode::Skim, 1, RULES);
         Score::of(&mut round.scores, gone);
         for (screen, listed) in [(Screen::Playing, true), (Screen::Range, false)] {
             let mut app = app(screen);
+            app.world_mut().resource_mut::<Settings>().mouse_player = true;
             app.insert_resource(round.clone());
             let texts = texts(&mut app);
             assert!(texts.contains(&"Mouse".to_owned()), "{texts:?}");

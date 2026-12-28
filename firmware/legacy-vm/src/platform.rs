@@ -9,8 +9,8 @@ use crate::l2cap::VmL2capChannels;
 pub struct VmPlatform;
 
 impl legacy_common::platform::Platform for VmPlatform {
-    type Imu = VmImu;
-    type ImuInterrupt = VmImuInterrupt;
+    type Imu = Option<VmImu>;
+    type ImuInterrupt = Option<VmImuInterrupt>;
     type L2capChannels = VmL2capChannels;
     type Timer = embassy_nrf::peripherals::TIMER1;
 
