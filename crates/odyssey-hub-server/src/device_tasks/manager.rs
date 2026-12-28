@@ -10,6 +10,8 @@
 mod bootloader_devices;
 mod direct_usb;
 mod probes;
+#[cfg(all(test, feature = "sim"))]
+mod random_commands;
 #[cfg(target_os = "linux")]
 mod system_bluetooth;
 

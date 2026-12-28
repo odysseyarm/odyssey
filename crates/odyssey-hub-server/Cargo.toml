@@ -76,6 +76,7 @@ memory-spec = "0.3"
 
 [dev-dependencies]
 expect-test = "1.5"
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "thread_rng"] }
 heapless = { workspace = true }
 odyssey-usb = { workspace = true, features = ["sim"] }
 odyssey-usb-power = { workspace = true }
