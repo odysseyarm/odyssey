@@ -121,7 +121,7 @@ pub(super) fn no_network_note(p: &Palette, wizard: &Entity<Wizard>, cx: &App) ->
             "This computer isn't on a network, so your phone will show a code to type in at the end. To skip that, connect the computer to Wi-Fi or to your phone's hotspot."
         }
         DisplayKind::Projector => {
-            "This computer isn't on a network, so your phone can't send it the result. Connect the computer to Wi-Fi or to your phone's hotspot."
+            "This computer isn't on a network, so your phone can't send it the result. Connect the computer to Wi-Fi or to your phone's hotspot. Or take the photos with your phone's camera app and copy them to this computer."
         }
     };
     let muted = || div().text_base().text_color(p.fg_muted);

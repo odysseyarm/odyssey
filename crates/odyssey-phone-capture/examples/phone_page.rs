@@ -38,6 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reach = Reach {
         addresses: addresses.subscribe(),
         drop_box: arguments.next(),
+        files: mpsc::channel(1).1,
     };
     let (events, mut received) = mpsc::channel(16);
     let server = tokio::spawn(run(screen, reach, events));
@@ -46,6 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::Ready { url, local_urls } => println!("open {url}\nor {local_urls:?}"),
             Event::Opened => println!("a phone opened the page"),
             Event::Photo(report) => println!("{report:?}"),
+            Event::Checked(checked) => println!("{checked:?}"),
             Event::Refused(problem) => println!("no calibration: {problem}"),
             Event::Solved(solved) => {
                 if let Some(accuracy) = solved.accuracy {

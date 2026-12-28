@@ -1,4 +1,3 @@
-use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use nalgebra::{Matrix3, Rotation3, Vector2, Vector3};
 use odyssey_autocalib::pattern::{Pattern, Picture};
@@ -8,7 +7,7 @@ use super::*;
 
 /// A 65 inch TV with three markers above and three below, in meters.
 pub(crate) const SIZE_M: [f64; 2] = [1.44, 0.81];
-const MARKERS: [[f64; 2]; 6] = [
+pub(crate) const MARKERS: [[f64; 2]; 6] = [
     [0.27, -0.032],
     [0.73, -0.045],
     [1.16, -0.030],
@@ -48,7 +47,7 @@ pub(crate) fn target() -> Target {
 
 /// A photo of the screen and `markers` from `side` degrees to the right, as the page sends it.
 /// The screen enlarges the picture by `zoom` and cuts off the rest.
-fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
+pub(crate) fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
     let image = image_of(side, markers, zoom, [0.0; 2], 1.0);
     let mut jpeg = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg, 92)
@@ -158,7 +157,7 @@ pub(crate) fn photo(side: f64) -> Vec<u8> {
     photo_of(side, &MARKERS, 1.0)
 }
 
-fn assert_near_the_markers(solved: &Solved) {
+pub(crate) fn assert_near_the_markers(solved: &Solved) {
     for marker in &solved.markers_m {
         let error = MARKERS
             .iter()

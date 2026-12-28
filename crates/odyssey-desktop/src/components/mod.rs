@@ -4,6 +4,7 @@ pub(crate) mod firmware_update;
 pub(crate) mod image_viewer;
 pub(crate) mod marker_power;
 pub(crate) mod page;
+pub(crate) mod qr;
 pub(crate) mod screen_picker;
 pub(crate) mod screen_picture;
 pub(crate) mod scroll;

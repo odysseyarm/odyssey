@@ -1,8 +1,10 @@
-//! Calibrating with a phone: the page it opens, and what comes back from it.
+//! Calibrating with a phone: the page it opens, and what comes back from it. Or the photos from
+//! its camera app, once they are on this computer.
 //!
 //! The phone can connect until the result is saved, so that a photo can be taken again.
 
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +14,9 @@ use odyssey_autocalib::phone::max_error_m;
 use odyssey_autocalib::solve::SolveError;
 use odyssey_common::ScreenCalibration;
 use odyssey_phone_capture::code::CodeError;
-use odyssey_phone_capture::{Accuracy, Event, Reach, Report, Screen, Solved, Target};
+use odyssey_phone_capture::{
+    Accuracy, Checked, Event, Reach, Report, Screen, Solved, Target, Unusable,
+};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -37,7 +41,22 @@ pub(crate) struct Phone {
     pub reports: [Option<Report>; 3],
     /// Why three good photos give no calibration, or why no phone can connect.
     pub problem: Option<SharedString>,
+    pub files: Files,
+    /// The files from the last choice that can't be used.
+    pub unusable: Vec<Unusable>,
+    /// Why three good photos from this computer give no calibration.
+    pub files_problem: Option<SharedString>,
+    chosen: mpsc::Sender<Vec<PathBuf>>,
     _events: Task<()>,
+}
+
+/// What happens with photos that are on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Files {
+    Idle,
+    /// The system's dialog is open.
+    Choosing,
+    Checking,
 }
 
 /// A calibration from a phone and what the review shows about it.
@@ -50,6 +69,8 @@ pub(crate) struct PhoneResult {
     pub size_origin: Option<SizeOrigin>,
     /// Unknown for a typed code.
     pub accuracy: Option<Accuracy>,
+    /// Whether the photos were chosen on this computer. No page on the phone has them then.
+    pub from_files: bool,
 }
 
 /// The part of a photo around the screen, with the positions of what was found in it, in pixels.
@@ -72,6 +93,7 @@ impl PhoneResult {
             size_m: solved.size_m,
             size_origin,
             accuracy: solved.accuracy,
+            from_files: false,
         }
     }
 
@@ -243,10 +265,12 @@ impl Wizard {
         let target = screen.target();
         let (events, mut received) = mpsc::channel(16);
         let (joined, addresses) = watch::channel(addresses_of(&self.networks));
+        let (chosen, files) = mpsc::channel(1);
         runtime::spawn(watch_networks(joined));
         let reach = Reach {
             addresses,
             drop_box: drop_box(),
+            files,
         };
         let server = AbortOnDropHandle::new(runtime::spawn(odyssey_phone_capture::run(
             screen, reach, events,
@@ -280,6 +304,10 @@ impl Wizard {
             opened: false,
             reports: [None, None, None],
             problem: None,
+            files: Files::Idle,
+            unusable: Vec::new(),
+            files_problem: None,
+            chosen,
             _events: events,
         });
         self.set_stage(Stage::Phone, cx);
@@ -304,6 +332,55 @@ impl Wizard {
         }
     }
 
+    /// Asks for photos from the phone's camera app that are on this computer now.
+    pub(crate) fn choose_photos(&mut self, cx: &mut Context<Self>) {
+        let Some(phone) = self.phone.as_mut().filter(|p| p.files == Files::Idle) else {
+            return;
+        };
+        phone.files = Files::Choosing;
+        cx.notify();
+        let session = self.session;
+        let dialog = runtime::spawn(async {
+            rfd::AsyncFileDialog::new()
+                // Some systems tell capital letters apart. HEIC can't be read, but a person who
+                // has such photos should learn why.
+                .add_filter(
+                    "Photos",
+                    &["jpg", "jpeg", "heic", "heif", "JPG", "JPEG", "HEIC", "HEIF"],
+                )
+                .pick_files()
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let files = dialog.await.ok().flatten().unwrap_or_default();
+            let paths = files.iter().map(|file| file.path().to_path_buf()).collect();
+            let _ = this.update(cx, |this, cx| {
+                if this.session != session {
+                    return;
+                }
+                if let Some(phone) = &mut this.phone {
+                    phone.files = Files::Idle;
+                }
+                this.check_photos(paths, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Measures the screen from the photos at `paths`.
+    pub(crate) fn check_photos(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(phone) = self.phone.as_mut().filter(|p| p.files == Files::Idle) else {
+            return;
+        };
+        if !paths.is_empty() && phone.chosen.try_send(paths).is_ok() {
+            phone.files = Files::Checking;
+            phone.unusable.clear();
+            phone.files_problem = None;
+            cx.notify();
+        }
+    }
+
     /// Takes the code that the phone shows when it can't reach this computer.
     ///
     /// # Errors
@@ -312,15 +389,27 @@ impl Wizard {
     pub(crate) fn use_code(&mut self, code: &str, cx: &mut Context<Self>) -> Result<(), CodeError> {
         if let Some(phone) = &self.phone {
             let solved = Solved::from_code(phone.target, code)?;
-            self.take_solved(&solved, cx);
+            self.take_solved(&solved, false, cx);
         }
         Ok(())
     }
 
-    pub(super) fn take_solved(&mut self, solved: &Solved, cx: &mut Context<Self>) {
+    pub(super) fn take_solved(
+        &mut self,
+        solved: &Solved,
+        from_files: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // A result that is being saved, or was saved, stays as it is.
+        if self.saving || self.stage == Stage::Saved {
+            return;
+        }
         let origin = self.size_plan().and_then(|plan| plan.origin);
-        let result = Box::new(PhoneResult::new(solved, origin));
-        self.review = Some(Review::new(Found::Phone(result)));
+        let result = PhoneResult {
+            from_files,
+            ..PhoneResult::new(solved, origin)
+        };
+        self.review = Some(Review::new(Found::Phone(Box::new(result))));
         self.show_phone_result(cx);
     }
 
@@ -385,17 +474,31 @@ impl Wizard {
             Event::Opened => phone.opened = true,
             Event::Photo(report) => {
                 phone.problem = None;
+                phone.files_problem = None;
                 let place = report.place as usize;
                 phone.reports[place] = Some(report);
             }
-            Event::Refused(problem) => phone.problem = Some(problem.into()),
-            Event::Solved(solved) => {
-                // A result that is being saved, or was saved, stays as it is.
-                if self.saving || self.stage == Stage::Saved {
-                    return;
+            Event::Checked(Checked {
+                photos,
+                unusable,
+                problem,
+                solved,
+            }) => {
+                phone.files = Files::Idle;
+                phone.unusable = unusable;
+                phone.files_problem = problem.map(Into::into);
+                phone.problem = None;
+                phone.reports = [None, None, None];
+                for report in photos {
+                    let place = report.place as usize;
+                    phone.reports[place] = Some(report);
                 }
-                self.take_solved(&solved, cx);
+                if let Some(solved) = solved {
+                    self.take_solved(&solved, true, cx);
+                }
             }
+            Event::Refused(problem) => phone.problem = Some(problem.into()),
+            Event::Solved(solved) => self.take_solved(&solved, false, cx),
         }
         cx.notify();
     }

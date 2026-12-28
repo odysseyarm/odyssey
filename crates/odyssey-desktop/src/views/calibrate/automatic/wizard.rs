@@ -44,7 +44,7 @@ use odyssey_autocalib::session::Step;
 use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::UiState;
 use phone::picture_of;
-pub(crate) use phone::{Phone, PhoneResult};
+pub(crate) use phone::{Files, Phone, PhoneResult};
 pub(crate) use stage::Stage;
 
 use super::hand_measure::HandMeasure;

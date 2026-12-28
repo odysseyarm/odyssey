@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div,
 };
 mod web;
 use tokio::sync::{mpsc, oneshot};
 use web::{Choice, Setup};
 
+use crate::components::qr::qr_code;
 use crate::components::ui::{self, ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::workspace::WorkspaceHandle;
@@ -373,29 +374,6 @@ fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
     Reply::Done
 }
 
-fn qr(url: &str) -> impl IntoElement {
-    use gpui::{Bounds, canvas, fill, point, rgb, size};
-    let code = qrcodegen::QrCode::encode_text(url, qrcodegen::QrCodeEcc::Medium)
-        .expect("IPv4 URL fits QR code");
-    let side = px(4.0 * (code.size() + 8) as f32);
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            window.paint_quad(fill(bounds, rgb(0x00ff_ffff)));
-            for y in 0..code.size() {
-                for x in 0..code.size() {
-                    if code.get_module(x, y) {
-                        let at = bounds.origin
-                            + point(px(4.0 * (x + 4) as f32), px(4.0 * (y + 4) as f32));
-                        window.paint_quad(fill(Bounds::new(at, size(px(4.0), px(4.0))), rgb(0)));
-                    }
-                }
-            }
-        },
-    )
-    .size(side)
-}
-
 impl Render for Remote {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &crate::theme::palette(cx);
@@ -457,19 +435,24 @@ impl Render for Remote {
         };
         card = card.children(self.error.clone());
         card = card.child(
-            div().flex().gap_4().items_center().child(qr(url)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(url.clone())
-                    .child("Certificate SHA-256")
-                    .children(fingerprint.as_bytes().chunks(48).map(|line| {
-                        div()
-                            .text_xs()
-                            .child(String::from_utf8_lossy(line).into_owned())
-                    })),
-            ),
+            div()
+                .flex()
+                .gap_4()
+                .items_center()
+                .child(qr_code(url))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(url.clone())
+                        .child("Certificate SHA-256")
+                        .children(fingerprint.as_bytes().chunks(48).map(|line| {
+                            div()
+                                .text_xs()
+                                .child(String::from_utf8_lossy(line).into_owned())
+                        })),
+                ),
         );
         if let Some(invite) = &self.invite {
             if let Some(client) = &invite.pending {

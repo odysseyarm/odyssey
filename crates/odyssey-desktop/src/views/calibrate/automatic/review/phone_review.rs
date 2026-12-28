@@ -27,7 +27,11 @@ pub(super) fn phone_review(
     let state = wizard.read(cx);
     let verdict = result.verdict();
     let saving = state.saving;
-    let check = "Check that every numbered circle is on a marker. If one is on something else, cover that light and take the photos again, or choose the markers yourself on your phone.";
+    let check = if result.from_files {
+        "Check that every numbered circle is on a marker. If one is on something else, cover that light and take the photos again."
+    } else {
+        "Check that every numbered circle is on a marker. If one is on something else, cover that light and take the photos again, or choose the markers yourself on your phone."
+    };
     let banner = if result.photo.is_none() {
         status_banner(
             p,
