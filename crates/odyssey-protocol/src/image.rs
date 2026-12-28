@@ -57,7 +57,7 @@ pub const IMAGE_LEASE_RENEW_INTERVAL_MS: u64 = 1000;
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageStreamConfig {
     pub camera: Port,
@@ -88,7 +88,7 @@ impl ImageStreamConfig {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObjectFeature {
     pub id: u8,
@@ -107,7 +107,7 @@ pub struct ObjectFeature {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageCommand {
     /// Starts a capture under `generation`.
@@ -132,7 +132,7 @@ pub enum ImageCommand {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(eq, eq_int))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(eq, eq_int, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageStatusCode {
     /// Wire baseline: device protocol 0.1.6.
@@ -175,7 +175,7 @@ pub enum ImageStatusCode {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageStatus {
     pub generation: u32,
@@ -192,7 +192,7 @@ pub struct ImageStatus {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageChunk {
     pub generation: u32,
@@ -214,7 +214,7 @@ pub struct ImageChunk {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageObject {
     pub generation: u32,

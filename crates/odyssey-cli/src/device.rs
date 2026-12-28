@@ -4,6 +4,7 @@ use clap::Subcommand;
 use eros::Context as _;
 use odyssey_protocol::v1::{Capabilities, TransportMode};
 use odyssey_usb::device::VmDevice;
+use odyssey_usb::find::UsbDevice;
 
 use crate::usb_discovery::{
     format_bd_addr, list_nordic_devices, list_vm_usb_devices, product_name,
@@ -59,10 +60,11 @@ pub(crate) enum DeviceCommands {
 }
 
 // Firmware picks USB or BLE itself, so the reported mode never excludes a device.
-async fn list_devices() -> eros::Result<Vec<nusb::DeviceInfo>> {
+async fn list_devices() -> eros::Result<Vec<UsbDevice>> {
     let mut devices = Vec::new();
-    for info in list_vm_usb_devices()? {
-        match VmDevice::probe_transport_mode(&info).await {
+    for device in list_vm_usb_devices()? {
+        let info = device.info();
+        match VmDevice::probe_transport_mode(info).await {
             Ok(mode) => {
                 if !matches!(mode, TransportMode::Usb) {
                     eprintln!(
@@ -72,7 +74,7 @@ async fn list_devices() -> eros::Result<Vec<nusb::DeviceInfo>> {
                         mode
                     );
                 }
-                devices.push(info);
+                devices.push(device);
             }
             Err(e) => {
                 eprintln!(
@@ -112,7 +114,7 @@ async fn connect_to_device(device_index: Option<usize>) -> eros::Result<VmDevice
         devices[0].clone()
     };
 
-    VmDevice::connect_usb_any_mode(device_info)
+    VmDevice::connect_usb_any_mode(device_info.into_info())
         .await
         .context("Failed to connect to device")?
         .into_device()
@@ -141,7 +143,7 @@ async fn cmd_list_devices() -> eros::Result<()> {
         }
     } else {
         println!("Found {} USB device(s):", all_usb_devices.len());
-        for (i, info) in all_usb_devices.iter().enumerate() {
+        for (i, info) in all_usb_devices.iter().map(UsbDevice::info).enumerate() {
             println!(
                 "  [{}] VID:0x{:04X} PID:0x{:04X} - {}",
                 i,

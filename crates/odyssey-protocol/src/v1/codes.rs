@@ -1,7 +1,7 @@
 //! Numeric codes that travel as varint `u16` values: device kinds, errors, property and
 //! configuration ids, transport modes, pairing errors, and stream controls.
 
-code_enum! {
+code_enums! {
     /// Kind of device that sends a [`Hello`](super::Hello).
     ///
     /// Since: Unreleased.
@@ -10,9 +10,7 @@ code_enum! {
         Dongle = 1,
         MarkerBoard = 2,
     }
-}
 
-code_enum! {
     /// Reason a request failed. Every refusal, from any endpoint, carries this type.
     ///
     /// Since: Unreleased.
@@ -28,9 +26,7 @@ code_enum! {
         /// write failed or the bond store is full.
         Failed = 3,
     }
-}
 
-code_enum! {
     /// Property a [`Request::ReadProp`](super::Request::ReadProp) reads.
     ///
     /// Since: Unreleased.
@@ -42,9 +38,7 @@ code_enum! {
         BootloaderVersion = 4,
         FirmwareVersion = 5,
     }
-}
 
-code_enum! {
     /// Configuration a [`Request::ReadConfig`](super::Request::ReadConfig) reads.
     ///
     /// Since: Unreleased.
@@ -57,9 +51,7 @@ code_enum! {
         CameraWf = 5,
         StereoIso = 6,
     }
-}
 
-code_enum! {
     /// Link a tracker streams over.
     ///
     /// Since: Unreleased.
@@ -67,9 +59,7 @@ code_enum! {
         Usb = 0,
         Ble = 1,
     }
-}
 
-code_enum! {
     /// Reason pairing ended without a bond.
     ///
     /// Since: Unreleased.
@@ -80,9 +70,7 @@ code_enum! {
         /// Every bond slot is in use. Remove a bond before pairing another host.
         BondsFull = 3,
     }
-}
 
-code_enum! {
     /// Report stream that a [`StreamUpdate`](super::StreamUpdate) enables or disables.
     ///
     /// `Markers` covers every marker report form: dense, sparse, and the legacy two-sensor form.
@@ -97,9 +85,7 @@ code_enum! {
         /// Object mode diagnostics on trackers that support them.
         Spots = 4,
     }
-}
 
-code_enum! {
     /// Whether a [`StreamUpdate`](super::StreamUpdate) enables or disables its stream.
     ///
     /// Since: Unreleased.

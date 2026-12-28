@@ -37,6 +37,17 @@ pub(super) enum LinkKind {
 }
 
 impl LinkKind {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Usb => "USB",
+            Self::Relayed | Self::RelayedUpdates => "a dongle",
+            #[cfg(target_os = "linux")]
+            Self::Ble => "this computer's Bluetooth",
+            #[cfg(any(test, feature = "sim"))]
+            Self::Simulated => "a simulated cable",
+        }
+    }
+
     /// Whether the unit is reached over a radio, where a peer without this wire format has no
     /// descriptor to tell it apart and can only be recognised by its silence.
     pub(super) const fn is_radio(self) -> bool {

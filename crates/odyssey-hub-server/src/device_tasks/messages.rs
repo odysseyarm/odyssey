@@ -7,15 +7,62 @@ use nalgebra::{Point2, Translation3};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
+use odyssey_usb::Refusal;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::transport_selection::TransportSelection;
+use crate::device_list::Finder;
 
-/// Answer channel of a request: the value, or the reason it failed, as text for the RPC reply.
-pub(crate) type Reply<T> = oneshot::Sender<Result<T, String>>;
+/// Answer channel of a request: the value, or why it failed.
+pub(crate) type Reply<T> = oneshot::Sender<Result<T, TaskError>>;
+
+/// Why a task didn't do what it was asked. The text goes to people, and clients tell the variants
+/// apart, except for [`Self::Other`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum TaskError {
+    /// The unit has no link that carries the request.
+    #[error("{0}")]
+    NotConnected(String),
+    #[error(
+        "This tracker uses the shared exposure. Change it on Screens, or give the tracker a custom one."
+    )]
+    SharedExposure,
+    #[error("{0}")]
+    Other(String),
+}
+
+impl TaskError {
+    pub(crate) fn not_connected(message: impl Into<String>) -> Self {
+        Self::NotConnected(message.into())
+    }
+}
+
+impl From<String> for TaskError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for TaskError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_owned())
+    }
+}
+
+impl From<odyssey_usb::Error> for TaskError {
+    fn from(error: odyssey_usb::Error) -> Self {
+        let message = error.to_string();
+        match error {
+            odyssey_usb::Error::Closed => Self::NotConnected(message),
+            _ => Self::Other(message),
+        }
+    }
+}
+
 /// Answer channel of a dongle accessory request. The error stays typed so callers can tell a
 /// passing failure from one that retrying cannot fix.
 pub(crate) type AccessoryReply<T> = oneshot::Sender<odyssey_usb::Result<T>>;
@@ -69,7 +116,7 @@ pub(super) fn pairing_failure(error: PairingError) -> &'static str {
 /// Commands for one device's handler task.
 #[derive(Debug)]
 pub(crate) enum DeviceTaskMessage {
-    ResetZero,
+    ResetZero(Reply<ZeroOutcome>),
     /// Capture on the unit's USB events endpoint, under its handler's ownership.
     /// Each `renewals` item extends the device lease. Its end stops capture.
     StartImages {
@@ -80,7 +127,7 @@ pub(crate) enum DeviceTaskMessage {
     Reboot {
         reply: Reply<()>,
     },
-    SaveZero,
+    SaveZero(Reply<ZeroOutcome>),
     /// Whether the experimental auto exposure is on.
     GetAutoExposure {
         reply: Reply<bool>,
@@ -121,14 +168,17 @@ pub(crate) enum DeviceTaskMessage {
         crc: u32,
         reply: Reply<()>,
     },
-    Zero(
-        Option<Translation3<f32>>,
-        Point2<f32>,
-        Option<TrackingEvent>,
-    ),
-    ClearZero,
+    Zero {
+        /// Where the sight line starts on the tracker, or `None` to keep it.
+        translation: Option<Translation3<f32>>,
+        target: Point2<f32>,
+        /// What the user aimed with, or `None` for the tracker's own state.
+        tracking_event: Option<TrackingEvent>,
+        reply: Reply<ZeroOutcome>,
+    },
+    ClearZero(Reply<ZeroOutcome>),
     /// Puts back the zero that the last `ResetZero` or `ClearZero` replaced.
-    UndoZeroChange,
+    UndoZeroChange(Reply<ZeroOutcome>),
     /// Read a sensor register.
     ReadRegister {
         port: Port,
@@ -267,10 +317,10 @@ impl DeviceTaskMessage {
             | Self::SetTransportMode { .. }
             | Self::AddControlDevice { .. }
             | Self::RemoveControlDevice => ImageConflict::EndsImages,
-            Self::ResetZero
+            Self::ResetZero(_)
             | Self::StartImages { .. }
             | Self::Reboot { .. }
-            | Self::SaveZero
+            | Self::SaveZero(_)
             | Self::GetAutoExposure { .. }
             | Self::SubscribeTrackerScreens(_)
             | Self::FollowScreenGroup { .. }
@@ -279,9 +329,9 @@ impl DeviceTaskMessage {
             | Self::GetSightOffset(_)
             | Self::WriteVendor(..)
             | Self::MarkerHint(_)
-            | Self::Zero(..)
-            | Self::ClearZero
-            | Self::UndoZeroChange
+            | Self::Zero { .. }
+            | Self::ClearZero(_)
+            | Self::UndoZeroChange(_)
             | Self::StartPairing { .. }
             | Self::CancelPairing { .. }
             | Self::SetNetCoreVersion(_)
@@ -300,23 +350,17 @@ impl DeviceTaskMessage {
     pub(super) fn refuse_settings(self, reason: &str) {
         match self {
             Self::ReadRegister { reply, .. } | Self::ReadConfig { reply, .. } => {
-                let _ = reply.send(Err(reason.to_owned()));
+                let _ = reply.send(Err(reason.into()));
             }
             Self::WriteRegister { reply, .. }
             | Self::WriteConfig { reply, .. }
             | Self::FlashSettings { reply } => {
-                let _ = reply.send(Err(reason.to_owned()));
+                let _ = reply.send(Err(reason.into()));
             }
             // Whoever waits for a reply gets an error once it is dropped here.
             _ => {}
         }
     }
-}
-
-/// The channels that reach a device's handler task.
-pub(crate) struct DeviceChannels {
-    /// `None` for a control-only device. A reconnect without one keeps the listed channel.
-    pub commands: Option<mpsc::Sender<DeviceTaskMessage>>,
 }
 
 /// Commands for a dongle's hub manager task.
@@ -363,6 +407,8 @@ pub(crate) enum DongleState {
     /// The firmware's minimum supported wire-protocol version exceeds this Desktop build's
     /// maximum supported wire-protocol version; nothing is sent to it.
     DesktopUpdateRequired,
+    /// The system doesn't let the hub open it.
+    Refused(Refusal),
 }
 
 /// A dongle as the dongle list shows it.
@@ -384,10 +430,16 @@ pub(crate) struct DongleInfo {
 
 /// Messages emitted by `device_tasks` to the rest of the system.
 pub(crate) enum Message {
-    Connect(Device, DeviceChannels),
+    /// A handler serves the device and takes commands for it here.
+    Connect(Device, mpsc::Sender<DeviceTaskMessage>),
+    /// The handler of the device ended.
     Disconnect(Device),
     /// Device metadata changed (e.g. capabilities).
     UpdateDevice(Device),
+    /// A device was found that gets no handler.
+    Found(Finder, Device),
+    /// A device that was [`Self::Found`] is gone.
+    Lost(Finder, [u8; 6]),
     /// Only the name of the device with this UUID changed.
     UpdateName([u8; 6], String),
     DongleConnect(DongleInfo, mpsc::Sender<DongleTaskMessage>),

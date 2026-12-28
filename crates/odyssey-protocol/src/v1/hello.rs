@@ -6,7 +6,7 @@ use core::cmp::Ordering;
 use odyssey_protocol_macros::protocol_type;
 
 use super::{Capabilities, DeviceKind, ReportKind};
-use crate::{FirmwareVersion, List};
+use crate::{FirmwareVersion, List, version};
 
 const REPORT_SCHEMA_EXTENSION_TAG: u8 = 1;
 const REPORT_SCHEMA_EXTENSION_LEN: usize = ReportKind::ALL.len() * 4;
@@ -25,21 +25,31 @@ const _: () = assert!(
 #[protocol_type(no_cbor)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostHello {
-    /// Numeric wire protocol version of the host.
+    /// Protocol version that the host speaks with this kind of device, as `[major, minor, patch]`.
     pub protocol: [u16; 3],
 }
 
 impl HostHello {
-    /// The `Hello` that this build sends.
-    pub const CURRENT: Self = Self {
-        protocol: crate::DEVICE_PROTOCOL,
+    /// The `Hello` that this build sends to a tracker.
+    ///
+    /// Since: Unreleased.
+    pub const TO_TRACKER: Self = Self {
+        protocol: version::TRACKER,
     };
 
-    /// Returns `true` if the host can use this build's normal control and sensor streams.
-    #[must_use]
-    pub fn is_compatible(&self) -> bool {
-        crate::version::protocol_compatibility(self.protocol).is_eq()
-    }
+    /// The `Hello` that this build sends to a dongle.
+    ///
+    /// Since: Unreleased.
+    pub const TO_DONGLE: Self = Self {
+        protocol: version::DONGLE,
+    };
+
+    /// The `Hello` that this build sends to a marker board, also when this build is a dongle.
+    ///
+    /// Since: Unreleased.
+    pub const TO_MARKER_BOARD: Self = Self {
+        protocol: version::MARKER_BOARD,
+    };
 }
 
 /// Identity and limits of a unit, dongle, or marker board, sent in answer to [`HostHello`].
@@ -58,7 +68,11 @@ pub struct Hello {
     pub serial: [u8; 6],
     /// Complete firmware identity, including build channel and dirty state.
     pub firmware_version: FirmwareVersion,
-    /// Numeric wire protocol version of the device.
+    /// Protocol version of the device, as `[major, minor, patch]`. Each [`DeviceKind`] has its
+    /// own, so compare it only with [`Self::protocol_compatibility`] or [`Self::accepts`].
+    ///
+    /// Before 1.0, a minor version bump may break compatibility, and so may a patch bump for
+    /// 0.0.x. Versions that don't break it form a compatibility family.
     pub protocol: [u16; 3],
     /// [`crate::DATA_SCHEMA_HASH`] of the sender's build.
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
@@ -80,6 +94,9 @@ pub struct Hello {
 
 impl Hello {
     /// Creates this build's `Hello`, with unknown bootloader and network-core versions.
+    ///
+    /// # Panics
+    /// Panics if `kind` is [`DeviceKind::Unknown`].
     #[must_use]
     pub fn new(
         kind: DeviceKind,
@@ -94,7 +111,7 @@ impl Hello {
             product_id,
             serial,
             firmware_version,
-            protocol: crate::DEVICE_PROTOCOL,
+            protocol: version::protocol_for(kind).expect("a device knows its own kind"),
             data_schema_hash: crate::DATA_SCHEMA_HASH,
             capabilities,
             ota_revision: if capabilities.contains(Capabilities::OTA) {
@@ -134,13 +151,25 @@ impl Hello {
         value[start..start + 4] == crate::schema::report_schema_fingerprint(kind)
     }
 
-    /// Compares the device's compatibility family with this build's family.
+    /// Compares the device's compatibility family with the one that this build speaks with its
+    /// kind of device.
     ///
     /// Returns `Ordering::Equal` if they match, `Ordering::Less` if the device's family is older,
-    /// or `Ordering::Greater` if it is newer.
+    /// or `Ordering::Greater` if it is newer or this build doesn't know the kind.
     #[must_use]
     pub fn protocol_compatibility(&self) -> Ordering {
-        crate::version::protocol_compatibility(self.protocol)
+        version::protocol_for(self.kind).map_or(Ordering::Greater, |ours| {
+            version::compare_families(self.protocol, ours)
+        })
+    }
+
+    /// Returns `true` if the device that sends this `Hello` answers `host` with more than its
+    /// updater.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn accepts(&self, host: &HostHello) -> bool {
+        version::compare_families(host.protocol, self.protocol).is_eq()
     }
 
     /// Returns the `[major, minor, patch]` of [`Self::firmware_version`], or zeros when it is
@@ -181,16 +210,52 @@ impl Hello {
 mod tests {
     use super::*;
 
-    #[test]
-    fn changed_report_does_not_disable_compatible_neighbors() {
-        let mut peer = Hello::new(
-            DeviceKind::Tracker,
+    fn hello(kind: DeviceKind) -> Hello {
+        Hello::new(
+            kind,
             0,
             [0; 6],
             FirmwareVersion::Unknown,
             Capabilities::default(),
             512,
-        );
+        )
+    }
+
+    #[test]
+    fn released_devices_work_until_their_own_version_changes() {
+        let next_trackers = cfg!(feature = "next-tracker-protocol");
+        for (kind, released, host, works) in [
+            (
+                DeviceKind::Tracker,
+                [0, 10, 0],
+                HostHello::TO_TRACKER,
+                !next_trackers,
+            ),
+            (DeviceKind::Dongle, [0, 10, 0], HostHello::TO_DONGLE, true),
+            (
+                DeviceKind::MarkerBoard,
+                [0, 10, 0],
+                HostHello::TO_MARKER_BOARD,
+                true,
+            ),
+        ] {
+            let mut device = hello(kind);
+            device.protocol = released;
+            assert_eq!(device.protocol_compatibility().is_eq(), works, "{kind:?}");
+            assert_eq!(device.accepts(&host), works, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_kind_that_this_build_does_not_know_is_newer() {
+        let mut device = hello(DeviceKind::Dongle);
+        device.kind = DeviceKind::Unknown(9);
+        assert_eq!(device.protocol_compatibility(), Ordering::Greater);
+    }
+
+    #[test]
+    fn changed_report_does_not_disable_compatible_neighbors() {
+        let mut peer = hello(DeviceKind::Tracker);
         peer.data_schema_hash[0] ^= 1;
         peer.extensions.0[2 + 4] ^= 1;
         assert!(peer.supports_report(ReportKind::Markers));

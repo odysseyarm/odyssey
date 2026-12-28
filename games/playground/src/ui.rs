@@ -7,13 +7,13 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use odyssey_common::ScreenId;
+use odyssey_hub_client::session::Desktop;
 use odyssey_hub_common::device::DeviceGate;
 
 use crate::dungeon::{
     ROOMS, Run, Shade, Site, Strength, THREATS, ThreatMark, ThreatRing, Trough, Wound,
 };
 use crate::game::{Action, Screen};
-use crate::hub::Desktop;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
 use crate::players::{Hub, Mouse, ReadInput, Shooter, Shot, Target, Tracker, Zero, aims};
 use crate::range::{Command, Hits, Place, Range, Targets};
@@ -675,11 +675,11 @@ fn screen_label(id: ScreenId) -> String {
 /// tracker, as on Odyssey Desktop's Setup page.
 fn problem(hub: &Hub, settings: &Settings) -> Option<Notice> {
     let (heading, step): (Cow<'static, str>, Cow<'static, str>) = match hub.desktop {
-        Desktop::Missing => (
+        Desktop::NotRunning => (
             "Looking for Odyssey Desktop…".into(),
             "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
         ),
-        Desktop::Outdated => (
+        Desktop::TooOld => (
             "Odyssey Desktop is too old".into(),
             "Update Odyssey Desktop to use a tracker.".into(),
         ),
@@ -2204,8 +2204,8 @@ mod tests {
             size: Vec2::ONE,
         };
         for (desktop, glass, heading) in [
-            (Desktop::Missing, None, "Looking for Odyssey Desktop…"),
-            (Desktop::Outdated, None, "Odyssey Desktop is too old"),
+            (Desktop::NotRunning, None, "Looking for Odyssey Desktop…"),
+            (Desktop::TooOld, None, "Odyssey Desktop is too old"),
             (Desktop::Connected, None, "Screen not calibrated"),
             (Desktop::Connected, Some(glass), "No trackers connected"),
         ] {

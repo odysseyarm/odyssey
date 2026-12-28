@@ -2,9 +2,11 @@
 //! generated types and `odyssey-hub-common`.
 
 mod conversions;
+mod failure;
 mod proto;
 
 pub use conversions::{camera_from_wire, camera_to_wire, version_from_wire};
+pub use failure::{failure_reason, status_with_reason};
 pub use proto::*;
 
 /// The name of the socket that the hub listens on. On Windows it is a pipe under `\\.\pipe\`.

@@ -5,7 +5,40 @@ use odyssey_hub_client::client::RpcError;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
-use crate::ffi_common::{Device, Event, ScreenInfo};
+use crate::ffi_common::{Device, Event, ScreenInfo, ZeroOutcome};
+
+/// Why a call failed, for the cases that an app can act on.
+///
+/// Since: Unreleased.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureReason {
+    /// Odyssey Desktop isn't running, or closed before it answered. Connect again with a new
+    /// client.
+    DesktopNotRunning,
+    /// This Odyssey Desktop is too old for the call. Ask the user to update it.
+    DesktopTooOld,
+    /// The device isn't in the device list, or left it before the call was done.
+    DeviceGone,
+    /// The device is in the list, but has no connection right now that the call can use.
+    DeviceNotConnected,
+    /// The device uses the exposure that its screens share, which the call would change. Give the
+    /// device an exposure of its own in Odyssey Desktop first.
+    SharedExposure,
+}
+
+impl From<odyssey_hub_client::client::FailureReason> for FailureReason {
+    fn from(reason: odyssey_hub_client::client::FailureReason) -> Self {
+        use odyssey_hub_client::client::FailureReason as Hub;
+
+        match reason {
+            Hub::HubNotRunning => Self::DesktopNotRunning,
+            Hub::HubTooOld => Self::DesktopTooOld,
+            Hub::DeviceGone => Self::DeviceGone,
+            Hub::DeviceNotConnected => Self::DeviceNotConnected,
+            Hub::SharedExposure => Self::SharedExposure,
+        }
+    }
+}
 
 /// A gRPC failure, with the original typed status kept as its error source.
 ///
@@ -15,6 +48,7 @@ use crate::ffi_common::{Device, Event, ScreenInfo};
 pub struct RpcFailure {
     #[source]
     source: tonic::Status,
+    reason: Option<FailureReason>,
 }
 
 #[uniffi::export]
@@ -31,6 +65,15 @@ impl RpcFailure {
     /// Since: UniFFI SDK 0.3.0.
     pub fn code(&self) -> u32 {
         self.source.code() as u32
+    }
+
+    /// Returns why the call failed, or nothing if all an app can do is show the message.
+    ///
+    /// Odyssey Desktop 0.7.5 and older only give `DesktopNotRunning` and `DesktopTooOld`.
+    ///
+    /// Since: Unreleased.
+    pub fn reason(&self) -> Option<FailureReason> {
+        self.reason
     }
 }
 
@@ -103,6 +146,7 @@ impl From<RpcError> for ClientError {
     fn from(error: RpcError) -> Self {
         Self::RpcFailure {
             source: Arc::new(RpcFailure {
+                reason: error.reason().map(Into::into),
                 source: error.into_status(),
             }),
         }
@@ -569,7 +613,7 @@ impl Client {
 
     /// Restores the saved zero of `device`, or removes its zero if none is saved.
     ///
-    /// The outcome arrives as a `ZeroResult` device event.
+    /// Returns how it ended. Every connected app also gets a `ZeroResult` device event.
     ///
     /// # Errors
     ///
@@ -578,15 +622,16 @@ impl Client {
     ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
-    pub async fn reset_zero(&self, device: Device) -> Result<(), ClientError> {
+    pub async fn reset_zero(&self, device: Device) -> Result<ZeroOutcome, ClientError> {
         self.until_closed(self.device(device).await?.reset_zero())
             .await
+            .map(Into::into)
     }
 
     /// Zeroes `device` so that its aimpoint lands on `target`.
     ///
-    /// `translation` is where the sight line starts relative to the tracker, in meters. The
-    /// outcome arrives as a `ZeroResult` device event.
+    /// `translation` is where the sight line starts relative to the tracker, in meters. Returns
+    /// how it ended. Every connected app also gets a `ZeroResult` device event.
     ///
     /// # Errors
     ///
@@ -600,7 +645,7 @@ impl Client {
         device: Device,
         translation: crate::funny::Vector3f32,
         target: crate::funny::Vector2f32,
-    ) -> Result<(), ClientError> {
+    ) -> Result<ZeroOutcome, ClientError> {
         let translation = odyssey_hub_server_interface::Vector3 {
             x: translation.x,
             y: translation.y,
@@ -613,17 +658,20 @@ impl Client {
 
         self.until_closed(self.device(device).await?.zero(translation, target, None))
             .await
+            .map(Into::into)
     }
+
     /// Zeroes `device` so that its aimpoint lands on `target`, keeping its sight offset.
     ///
     /// The hub changes only the angle of the zero. With `tracking_event`, it uses that event's
     /// pose, such as the one your app checked the aim with. Without it, it uses the device's
-    /// current tracking. The outcome arrives as a `ZeroResult` device event.
+    /// current tracking. Returns how it ended. Every connected app also gets a `ZeroResult`
+    /// device event.
     ///
     /// This call uses a hub service that has no compatibility promise, so a release of Odyssey
-    /// Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it. A hub without it
-    /// returns `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`) and sends no
-    /// `ZeroResult`. Call `zero` in that case, which replaces the sight offset.
+    /// Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it. Without it, the
+    /// call fails with `DesktopTooOld` as the reason. Call `zero` in that case, which replaces the
+    /// sight offset.
     ///
     /// # Errors
     ///
@@ -637,7 +685,7 @@ impl Client {
         device: Device,
         target: crate::funny::Vector2f32,
         tracking_event: Option<crate::ffi_common::TrackingEvent>,
-    ) -> Result<(), ClientError> {
+    ) -> Result<ZeroOutcome, ClientError> {
         let target = odyssey_hub_server_interface::Vector2 {
             x: target.x,
             y: target.y,
@@ -645,11 +693,12 @@ impl Client {
         let tracking_event = tracking_event.map(TryInto::try_into).transpose()?;
         self.until_closed(self.device(device).await?.rezero(target, tracking_event))
             .await
+            .map(Into::into)
     }
 
     /// Saves the current zero of `device` so that it survives restarts.
     ///
-    /// The outcome arrives as a `SaveZeroResult` device event.
+    /// Returns how it ended. Every connected app also gets a `SaveZeroResult` device event.
     ///
     /// # Errors
     ///
@@ -658,9 +707,10 @@ impl Client {
     ///
     /// Since: UniFFI SDK 0.4.2.
     #[uniffi::method]
-    pub async fn save_zero(&self, device: Device) -> Result<(), ClientError> {
+    pub async fn save_zero(&self, device: Device) -> Result<ZeroOutcome, ClientError> {
         self.until_closed(self.device(device).await?.save_zero())
             .await
+            .map(Into::into)
     }
 
     /// Sets the shot delay of `device` back to the default and returns it, in milliseconds.
@@ -742,7 +792,7 @@ impl Client {
     ///
     /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
     /// connection failure. Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with
-    /// `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`).
+    /// `DesktopTooOld` as the reason.
     ///
     /// Since: Unreleased.
     #[uniffi::method]
@@ -759,7 +809,7 @@ impl Client {
     ///
     /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
     /// connection failure. Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with
-    /// `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`).
+    /// `DesktopTooOld` as the reason.
     ///
     /// Since: Unreleased.
     #[uniffi::method]
@@ -898,6 +948,15 @@ mod tests {
             }
             assert!(matches!(stream.next().await, Err(ClientError::StreamEnd)));
         });
+    }
+
+    #[test]
+    fn a_failure_says_what_an_app_can_do() {
+        let missing_call = RpcError::from(tonic::Status::unimplemented(""));
+        let ClientError::RpcFailure { source } = missing_call.into() else {
+            panic!("the hub answered");
+        };
+        assert_eq!(source.reason(), Some(FailureReason::DesktopTooOld));
     }
 
     #[test]

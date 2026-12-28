@@ -12,6 +12,7 @@ mod device_handles;
 mod handler;
 mod hub_manager;
 pub(crate) mod image_stream;
+mod link_health;
 mod manager;
 mod marker_hint_sender;
 mod messages;
@@ -32,5 +33,5 @@ pub(crate) use manager::Simulation;
 pub(crate) use manager::device_tasks;
 pub(crate) use messages::{
     AccessoryReply, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals,
-    Message, SystemPairingOutcome,
+    Message, Reply, SystemPairingOutcome, TaskError,
 };

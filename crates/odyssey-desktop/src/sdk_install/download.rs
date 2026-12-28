@@ -141,9 +141,9 @@ fn verify(bytes: &[u8], expected: &str) -> Result<()> {
 fn extract(archive: &[u8], files: &[String], dest: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(Cursor::new(archive)).context("not a zip archive")?;
     let mut index = std::collections::HashMap::new();
-    for i in 0..zip.len() {
-        let name = zip.name_for_index(i).unwrap_or_default().replace('\\', "/");
-        index.insert(name, i);
+    for (i, name) in zip.file_names().enumerate() {
+        let name = name.context("reading a name in the zip archive")?;
+        index.insert(name.replace('\\', "/"), i);
     }
 
     let missing: Vec<&str> = files

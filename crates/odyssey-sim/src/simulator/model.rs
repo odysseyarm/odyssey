@@ -327,6 +327,15 @@ impl Model {
                     dongle.set_interface_protocol(protocol);
                 }
             }
+            Command::UnitProtocol { protocol } => {
+                self.on_unit(target, |unit, _| unit.set_protocol(protocol))?;
+            }
+            Command::DongleProtocol { protocol } => {
+                let uuid = self.dongle_id(target)?;
+                if let Some(dongle) = self.dongles.get_mut(&uuid) {
+                    dongle.set_protocol(protocol);
+                }
+            }
             Command::BleRange { in_range } => {
                 self.on_unit(target, |unit, _| unit.in_range = in_range)?;
             }
@@ -578,10 +587,6 @@ mod tests {
         messages
     }
 
-    fn host_hello() -> HostHello {
-        HostHello::CURRENT
-    }
-
     #[tokio::test]
     async fn nested_relay_routes_control_and_sensor_data_by_identity() {
         use odyssey_usb::device::{MuxDevice, VmConnectionInfo};
@@ -698,7 +703,7 @@ mod tests {
     fn the_dongle_answers_hello_as_a_dongle() {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
-        let hello = dongle_request(1, DongleRequest::Hello(host_hello()));
+        let hello = dongle_request(1, DongleRequest::Hello(HostHello::TO_DONGLE));
         model.mux_transfer(DONGLE_UUID, &hello);
         let messages = from_dongle(&mut transfers);
         let [
@@ -714,7 +719,7 @@ mod tests {
         assert_eq!(*key, odyssey_protocol::v1::rpc::DONGLE_HELLO_KEY);
         assert_eq!(hello.kind, DeviceKind::Dongle);
         assert_eq!(hello.serial, DONGLE_UUID);
-        assert_eq!(hello.protocol, odyssey_protocol::DEVICE_PROTOCOL);
+        assert_eq!(hello.protocol, HostHello::TO_DONGLE.protocol);
         assert_eq!(usize::from(hello.max_message), DONGLE_RX);
         assert!(hello.firmware_version.known().is_some());
     }
@@ -723,7 +728,7 @@ mod tests {
     fn dongle_advertises_its_family_but_refuses_control_until_compatible() {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
-        let [major, minor, _] = odyssey_protocol::DEVICE_PROTOCOL;
+        let [major, minor, _] = HostHello::TO_DONGLE.protocol;
         for protocol in [[major, minor - 1, 9], [major, minor + 1, 0]] {
             let request = DongleRequest::Hello(HostHello { protocol });
             model.mux_transfer(DONGLE_UUID, &dongle_request(1, request));
@@ -733,7 +738,7 @@ mod tests {
                     key: odyssey_protocol::v1::rpc::DONGLE_HELLO_KEY,
                     result: Ok(DongleResponse::Hello(hello)),
                     ..
-                }] if hello.protocol == odyssey_protocol::DEVICE_PROTOCOL
+                }] if hello.protocol == HostHello::TO_DONGLE.protocol
             ));
             assert!(!model.dongles[&DONGLE_UUID].negotiated);
 
@@ -749,7 +754,7 @@ mod tests {
 
         model.mux_transfer(
             DONGLE_UUID,
-            &dongle_request(3, DongleRequest::Hello(host_hello())),
+            &dongle_request(3, DongleRequest::Hello(HostHello::TO_DONGLE)),
         );
         assert!(matches!(
             from_dongle(&mut transfers).as_slice(),
@@ -775,7 +780,7 @@ mod tests {
         let mut transfers = plugged_dongle(&mut model);
         model.mux_transfer(
             DONGLE_UUID,
-            &dongle_request(1, DongleRequest::Hello(host_hello())),
+            &dongle_request(1, DongleRequest::Hello(HostHello::TO_DONGLE)),
         );
         from_dongle(&mut transfers);
         model.mux_transfer(DONGLE_UUID, &dongle_request(2, DongleRequest::ListDevices));
@@ -815,7 +820,7 @@ mod tests {
         // Re-enumeration dropped the endpoint, so a host that claims it anyway hears nothing.
         let (sender, mut silent) = mpsc::channel(8);
         model.dongles.get_mut(&DONGLE_UUID).unwrap().mux = Some(sender);
-        let hello = dongle_request(1, DongleRequest::Hello(host_hello()));
+        let hello = dongle_request(1, DongleRequest::Hello(HostHello::TO_DONGLE));
         model.mux_transfer(DONGLE_UUID, &hello);
         silent.try_recv().unwrap_err();
     }
@@ -894,7 +899,7 @@ mod tests {
             let mut model = model();
             let transfers = plugged_dongle(&mut model);
             let mut host = Self { model, transfers };
-            host.request(DongleRequest::Hello(host_hello()));
+            host.request(DongleRequest::Hello(HostHello::TO_DONGLE));
             host
         }
 
@@ -1300,11 +1305,11 @@ mod tests {
         let mut transfers = plugged_dongle(&mut model);
         model.mux_transfer(
             DONGLE_UUID,
-            &dongle_request(1, DongleRequest::Hello(host_hello())),
+            &dongle_request(1, DongleRequest::Hello(HostHello::TO_DONGLE)),
         );
         from_dongle(&mut transfers);
 
-        let hello = relay_to_unit(1, Request::Hello(host_hello()));
+        let hello = relay_to_unit(1, Request::Hello(HostHello::TO_TRACKER));
         model.mux_transfer(DONGLE_UUID, &hello);
         let messages = relayed(&mut transfers);
         let [
@@ -1390,7 +1395,7 @@ mod tests {
         );
         model.mux_transfer(
             DONGLE_UUID,
-            &dongle_request(1, DongleRequest::Hello(host_hello())),
+            &dongle_request(1, DongleRequest::Hello(HostHello::TO_DONGLE)),
         );
         let switch = |action| {
             Request::StreamUpdate(StreamUpdate {
@@ -1398,7 +1403,7 @@ mod tests {
                 action,
             })
         };
-        let hello = relay_to_unit(1, Request::Hello(host_hello()));
+        let hello = relay_to_unit(1, Request::Hello(HostHello::TO_TRACKER));
         model.mux_transfer(DONGLE_UUID, &hello);
         let enable = relay_to_unit(2, switch(StreamAction::Enable));
         model.mux_transfer(DONGLE_UUID, &enable);
@@ -1432,7 +1437,7 @@ mod tests {
         let ask = |model: &mut Model, request| {
             model.unit_transfer(UNIT_UUID, &encode_request(1, request));
         };
-        ask(&mut model, Request::Hello(host_hello()));
+        ask(&mut model, Request::Hello(HostHello::TO_TRACKER));
         assert_eq!(over_usb(&mut model, &mut usb), 0, "USB asked for nothing");
         assert!(over_ble(&mut model, &mut dongle) > 0);
         ask(&mut model, switch(StreamAction::Enable));
@@ -1459,10 +1464,10 @@ mod tests {
         let mut transfers = plugged_dongle(&mut model);
         model.mux_transfer(
             DONGLE_UUID,
-            &dongle_request(1, DongleRequest::Hello(host_hello())),
+            &dongle_request(1, DongleRequest::Hello(HostHello::TO_DONGLE)),
         );
         from_dongle(&mut transfers);
-        let hello = relay_to_unit(1, Request::Hello(host_hello()));
+        let hello = relay_to_unit(1, Request::Hello(HostHello::TO_TRACKER));
         model.mux_transfer(DONGLE_UUID, &hello);
         assert!(from_dongle(&mut transfers).is_empty());
         assert!(matches!(reported.try_recv(), Ok(SimError::Unsupported(_))));
@@ -1594,7 +1599,7 @@ mod tests {
         unit.plugged = true;
         unit.usb = Some(sender);
         unit.ble_host.negotiated = true;
-        ask(&mut model, 1, Request::Hello(host_hello()));
+        ask(&mut model, 1, Request::Hello(HostHello::TO_TRACKER));
         ask(&mut model, 2, Request::Reboot);
         let _ = (from_dongle(&mut transfers), usb.try_recv());
 
@@ -1634,7 +1639,10 @@ mod tests {
             Command::UnitUsb { plugged: true },
         );
         model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
-        model.unit_transfer(UNIT_UUID, &encode_request(1, Request::Hello(host_hello())));
+        model.unit_transfer(
+            UNIT_UUID,
+            &encode_request(1, Request::Hello(HostHello::TO_TRACKER)),
+        );
         let enable = Request::StreamUpdate(StreamUpdate {
             stream: Stream::Imu,
             action: StreamAction::Enable,

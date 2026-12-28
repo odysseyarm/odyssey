@@ -49,6 +49,11 @@ pub enum DongleState {
     UpdateRequired,
     /// The dongle speaks a newer protocol than this version of Odyssey Desktop.
     DesktopUpdateRequired,
+    /// The user may not open the dongle. This happens on Linux without the udev rules for Odyssey
+    /// devices.
+    NoUsbPermission,
+    /// Another program uses the dongle.
+    UsbInUse,
     /// The hub reports a state this client does not recognize.
     Unknown,
 }
@@ -58,6 +63,8 @@ fn dongle_state(state: i32) -> DongleState {
         Ok(proto::DongleState::Ready) => DongleState::Ready,
         Ok(proto::DongleState::UpdateRequired) => DongleState::UpdateRequired,
         Ok(proto::DongleState::DesktopUpdateRequired) => DongleState::DesktopUpdateRequired,
+        Ok(proto::DongleState::NoUsbPermission) => DongleState::NoUsbPermission,
+        Ok(proto::DongleState::UsbInUse) => DongleState::UsbInUse,
         Err(_unknown) => DongleState::Unknown,
     }
 }

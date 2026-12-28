@@ -4,7 +4,7 @@ use odyssey_protocol_macros::protocol_type;
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AccelConfig {
     /// Bias per axis, in m/s².
@@ -17,7 +17,7 @@ pub struct AccelConfig {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GyroConfig {
     /// Bias per axis, in rad/s.
@@ -28,7 +28,7 @@ pub struct GyroConfig {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraConfig {
     /// OpenCV `K`, row-major.
@@ -41,7 +41,7 @@ pub struct CameraConfig {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StereoConfig {
     /// Rotation matrix, row-major.
@@ -55,7 +55,7 @@ pub struct StereoConfig {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ConfigValue {
     /// Impact detection threshold, in m/s².

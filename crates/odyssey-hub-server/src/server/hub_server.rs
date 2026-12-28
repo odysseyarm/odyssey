@@ -7,12 +7,13 @@ use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
 use odyssey_hub_server_interface::{DeviceListReply, Dongle, DongleListReply, FirmwareVersion};
+use odyssey_usb::Refusal;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::WatchStream;
 use tonic::Status;
 
-use super::rpc_error::RpcError;
+use super::rpc_error::{RpcError, Task};
 use super::shot_delays::ShotDelays;
 use super::task_sender::TaskSender;
 use crate::device_list::DeviceList;
@@ -66,9 +67,9 @@ impl HubServer {
     ) -> Result<TaskSender<DeviceTaskMessage>, RpcError> {
         let Some(sender) = self.device_list.task_sender(uuid) else {
             tracing::warn!("{rpc}: device {uuid:02x?} not found in device list");
-            return Err(RpcError::NotFound { task: "device" });
+            return Err(RpcError::NotFound(Task::Device));
         };
-        Ok(TaskSender::new("device", sender))
+        Ok(TaskSender::new(Task::Device, sender))
     }
 
     /// The command channel of a listed dongle's task.
@@ -76,8 +77,8 @@ impl HubServer {
         let sender = self
             .dongle_list
             .task_sender(id)
-            .ok_or(RpcError::NotFound { task: "dongle" })?;
-        Ok(TaskSender::new("dongle", sender))
+            .ok_or(RpcError::NotFound(Task::Dongle))?;
+        Ok(TaskSender::new(Task::Dongle, sender))
     }
 
     pub(super) fn device_list_reply(&self) -> DeviceListReply {
@@ -119,7 +120,7 @@ impl HubServer {
         accessories: AccessoryInfoMap,
     ) -> Result<(), RpcError> {
         save_accessory_info(&accessories).await.map_err(|error| {
-            RpcError::TaskFailed(format!("failed to save accessory info map: {error}"))
+            RpcError::Failed(format!("failed to save accessory info map: {error}"))
         })?;
         self.merge_accessory_info(accessories.clone());
         self.accessory_info_sender.send_replace(accessories);
@@ -177,6 +178,8 @@ fn wire_state(state: DongleState) -> odyssey_hub_server_interface::DongleState {
         DongleState::Ready => Wire::Ready,
         DongleState::UpdateRequired => Wire::UpdateRequired,
         DongleState::DesktopUpdateRequired => Wire::DesktopUpdateRequired,
+        DongleState::Refused(Refusal::NoPermission) => Wire::NoUsbPermission,
+        DongleState::Refused(Refusal::InUse) => Wire::UsbInUse,
     }
 }
 
@@ -514,6 +517,43 @@ mod tests {
         assert_eq!(error.code(), Code::InvalidArgument);
     }
 
+    #[tokio::test]
+    async fn a_zero_call_answers_with_what_came_of_it() {
+        use odyssey_hub_common::zero::ZeroOutcome;
+        use odyssey_hub_server_interface::Device;
+        use odyssey_hub_server_interface::internal_server::Internal as _;
+        use odyssey_hub_server_interface::service_server::Service as _;
+        use tonic::Request;
+
+        let full = ZeroOutcome::NotSaved("the disk is full".to_owned());
+        let server = server();
+        let tracker = crate::device_list::tests::device(1);
+        let device = Device {
+            uuid: tracker.uuid.to_vec(),
+            ..Default::default()
+        };
+        let (commands, mut tracker_task) = mpsc::channel(4);
+        server.device_list.serve(tracker, commands);
+        let answer = full.clone();
+        tokio::spawn(async move {
+            while let Some(command) = tracker_task.recv().await {
+                let (reply, outcome) = match command {
+                    DeviceTaskMessage::SaveZero(reply) => (reply, answer.clone()),
+                    DeviceTaskMessage::UndoZeroChange(reply) => {
+                        (reply, ZeroOutcome::NothingToPutBack)
+                    }
+                    other => panic!("nobody sent {other:?}"),
+                };
+                reply.send(Ok(outcome)).expect("the call waits for it");
+            }
+        });
+        let saved = server.save_zero(Request::new(device.clone())).await;
+        assert_eq!(ZeroOutcome::from(saved.unwrap().into_inner()), full);
+        let undone = server.undo_zero_change(Request::new(device)).await;
+        let undone = ZeroOutcome::from(undone.unwrap().into_inner());
+        assert_eq!(undone, ZeroOutcome::NothingToPutBack);
+    }
+
     /// A tracker's task can be seconds behind with its messages. A delay sent through them would
     /// then replace the one that was set after it.
     #[tokio::test]
@@ -526,7 +566,7 @@ mod tests {
         let tracker = crate::device_list::tests::device(1);
         let uuid = tracker.uuid;
         let (commands, mut tracker_task) = mpsc::channel(4);
-        server.device_list.upsert(tracker, Some(commands));
+        server.device_list.serve(tracker, commands);
         for delay_ms in [10, 20] {
             server
                 .set_shot_delay(Request::new(SetShotDelayRequest {
@@ -781,6 +821,8 @@ mod tests {
         let reply = dongle_list_reply_from(&[
             dongle(DongleState::UpdateRequired),
             dongle(DongleState::DesktopUpdateRequired),
+            dongle(DongleState::Refused(Refusal::NoPermission)),
+            dongle(DongleState::Refused(Refusal::InUse)),
         ]);
 
         let states: Vec<i32> = reply.dongle_list.iter().map(|d| d.state).collect();
@@ -789,6 +831,8 @@ mod tests {
             [
                 odyssey_hub_server_interface::DongleState::UpdateRequired as i32,
                 odyssey_hub_server_interface::DongleState::DesktopUpdateRequired as i32,
+                odyssey_hub_server_interface::DongleState::NoUsbPermission as i32,
+                odyssey_hub_server_interface::DongleState::UsbInUse as i32,
             ]
         );
     }

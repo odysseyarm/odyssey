@@ -3,12 +3,13 @@ use std::time::Duration;
 use backon::{ConstantBuilder, Retryable as _};
 use nusb::MaybeFuture as _;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_usb::find::{Kind, UsbDevice, bootloader_id};
 
 use super::dfu_download::{self, Detach};
 use super::{
-    DfuError, DfuMetadata, DfuReport, NETCORE_ALT_LABEL, bootloader_pid, determine_target_slot,
-    find_alt_for_slot, find_device_by_uuid, find_dfu_interface, lists_dfu_mode,
-    read_bootloader_release, read_optional_descriptor, shows_dfu_mode, transfer_uses_header,
+    DfuError, DfuMetadata, DfuReport, NETCORE_ALT_LABEL, determine_target_slot, find_alt_for_slot,
+    find_device_by_uuid, find_dfu_interface, read_bootloader_release, read_optional_descriptor,
+    shows_dfu_mode, transfer_uses_header,
 };
 
 /// A unit that is updated over USB, in its application or its bootloader.
@@ -28,7 +29,7 @@ impl UsbUnit {
     ///
     /// # Errors
     /// Returns [`DfuError`] if it cannot be found by UUID.
-    pub fn find_application(&self) -> Result<nusb::DeviceInfo, DfuError> {
+    pub fn find_application(&self) -> Result<UsbDevice, DfuError> {
         find_device_by_uuid(&self.uuid, self.vid, self.app_pid)
     }
 
@@ -36,8 +37,8 @@ impl UsbUnit {
     ///
     /// # Errors
     /// Returns [`DfuError`] if the bootloader cannot be found by UUID.
-    pub fn find_bootloader(&self) -> Result<nusb::DeviceInfo, DfuError> {
-        match find_device_by_uuid(&self.uuid, self.vid, bootloader_pid(self.app_pid)) {
+    pub fn find_bootloader(&self) -> Result<UsbDevice, DfuError> {
+        match find_device_by_uuid(&self.uuid, self.vid, bootloader_id(self.app_pid)) {
             Ok(info) => Ok(info),
             // Bootloaders that predate their own product id enumerate under the
             // application's id instead.
@@ -47,7 +48,7 @@ impl UsbUnit {
 
     /// Opens the unit while it runs its bootloader, and finds its DFU interface.
     fn open_bootloader(&self) -> Result<(nusb::Device, u8), DfuError> {
-        let device = self.find_bootloader()?.open().wait()?;
+        let device = self.find_bootloader()?.info().open().wait()?;
         let interface_num = find_dfu_interface(&device)?;
         Ok((device, interface_num))
     }
@@ -55,8 +56,10 @@ impl UsbUnit {
     /// Whether the unit is connected and running its application. `false` when it is absent,
     /// cannot be opened, or exposes the DFU-mode interface.
     pub fn is_in_app_mode(&self) -> bool {
-        self.find_application().is_ok_and(|info| {
-            info.open()
+        self.find_application().is_ok_and(|found| {
+            found
+                .info()
+                .open()
                 .wait()
                 .is_ok_and(|device| !shows_dfu_mode(&device))
         })
@@ -67,7 +70,7 @@ impl UsbUnit {
     /// Only DFU-mode interfaces count. Applications expose a runtime DFU interface too.
     pub fn is_in_dfu_mode(&self) -> bool {
         self.find_bootloader()
-            .is_ok_and(|info| lists_dfu_mode(&info))
+            .is_ok_and(|found| found.kind() == Kind::Bootloader)
     }
 
     /// [`determine_target_slot`] for the unit while it runs its bootloader.
@@ -109,7 +112,7 @@ impl UsbUnit {
     /// Returns [`DfuError`] when the unit is missing, reports unknown legacy counter, or lacks a
     /// readable modern `SemVer`.
     pub async fn bootloader_release(&self) -> Result<Option<semver::Version>, DfuError> {
-        read_bootloader_release(&self.find_bootloader()?).await
+        read_bootloader_release(self.find_bootloader()?.info()).await
     }
 
     /// Reads what the stage2 bootloader reports in DFU mode.
@@ -120,8 +123,9 @@ impl UsbUnit {
     pub async fn dfu_report(&self) -> Result<DfuReport, DfuError> {
         use odyssey_protocol::bootloader_diagnostics::{DFU_REASON_INDEX, NETCORE_VERSION_INDEX};
 
-        let info = self.find_bootloader()?;
-        let bootloader = read_bootloader_release(&info).await?;
+        let found = self.find_bootloader()?;
+        let info = found.info();
+        let bootloader = read_bootloader_release(info).await?;
         let bcd_device = info.device_version();
         // Counter-identified and unversioned bootloaders predate the diagnostic descriptors.
         if bcd_device & 0xF000 == 0xF000 || bcd_device == 0x0010 {
@@ -153,7 +157,7 @@ impl UsbUnit {
     /// Returns [`DfuError`] if the unit cannot be found, opened, or claimed, if its DFU interface
     /// cannot be opened, or if detach fails without subsequent DFU-mode enumeration.
     pub async fn detach(&self) -> Result<(), DfuError> {
-        let device = self.find_application()?.open().wait()?;
+        let device = self.find_application()?.info().open().wait()?;
 
         let interface_num = find_dfu_interface(&device)?;
         let interface = device.claim_interface(interface_num).wait()?;

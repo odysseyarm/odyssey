@@ -26,7 +26,9 @@ use crate::components::ui::{Button, ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
 use crate::theme::{MOTION_STATUS_PULSE, Palette};
-use crate::views::device_label::{can_pair, format_address, gate_message, transport_name};
+use crate::views::device_label::{
+    can_pair, format_address, gate_message, linux_guide_button, transport_name,
+};
 
 /// The firmware version shown for a device until it reports its own.
 const UNKNOWN_FIRMWARE_VERSION: [u32; 3] = [0, 0, 0];
@@ -429,6 +431,9 @@ impl ConnectedDeviceRow {
             gate_message(device.gate).filter(|_| device.gate != DeviceGate::UpdateRequired)
         {
             row = row.child(div().text_xs().text_color(p.warning_ink).child(message));
+        }
+        if device.gate == DeviceGate::NoUsbPermission {
+            row = row.child(div().flex().child(linux_guide_button("linux-guide", p)));
         }
         if let Some((percent, charging)) = battery {
             row = row.child(

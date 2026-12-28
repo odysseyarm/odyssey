@@ -9,6 +9,13 @@ same computer. Guides and examples are at https://odysseyarm.com/developers/.
 This library supports .NET Standard 2.0 and 2.1 and .NET 8, so it also works in
 Unity and in the .NET version of Godot.
 
+## Games
+
+`Session` is for apps with a loop. It connects in the background, and again
+whenever Odyssey Desktop restarts. Call `Update` once per frame, then read the
+devices, the screens, where each device is aimed, and the shots. Use it from one
+thread at a time, and dispose it like a client.
+
 ## Errors
 
 Every native operation reports errors as `ClientException`:

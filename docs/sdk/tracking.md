@@ -52,8 +52,8 @@ moved since. [Scoring shots](./shots.md) shows how to find where it was aimed.
 
 | Event | Meaning |
 |---|---|
-| `ZeroResult(bool)` | Reply to a request to [zero](./zeroing.md) a device, reset its zero, or clear it: whether it worked. |
-| `SaveZeroResult(bool)` | Reply to a request to save a zero: whether it was saved. |
+| `ZeroResult(bool)` | An app [zeroed](./zeroing.md) the device, reset its zero, or removed it: whether it worked. |
+| `SaveZeroResult(bool)` | An app saved the device's zero: whether it worked. |
 | `ImuEvent` | Raw motion: `accel` in m/s² and `gyro`, in the device's sensor axes, and the device `timestamp`. `euler_angles` is not filled in. |
 | `BatteryEvent` | `percent` charged, and whether it is `charging`. |
 | `StateChanged` | A snapshot of the tracker's state after a change, such as losing or regaining its tracking connection. Replace any cached state with this snapshot. |
@@ -80,9 +80,9 @@ a pose.
 `subscribe_screen_list()` gives you the same list at once, and again after every
 calibration, so your app notices when someone calibrates a screen while it runs.
 
-Both need an Odyssey Desktop newer than 0.7.5. An older one fails the call with
-gRPC status 12 (`UNIMPLEMENTED`). It has `get_screen_info_by_id(id)`, which
-returns one screen, or an error if that screen isn't calibrated.
+Both need an Odyssey Desktop newer than 0.7.5. An older one fails the call, with
+`DesktopTooOld` as the [reason](./errors.md). It has `get_screen_info_by_id(id)`,
+which returns one screen, or an error if that screen isn't calibrated.
 
 ## Marker illumination
 

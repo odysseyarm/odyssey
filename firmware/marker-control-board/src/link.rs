@@ -219,7 +219,7 @@ fn hello_transfer(
         Capabilities::OTA,
         max_frame,
     );
-    let compatible = host.is_compatible();
+    let compatible = hello.accepts(&host);
     let mut buf = [0; MAX_MESSAGE + 2];
     let mut writer = Writer::new(&mut buf, MAX_MESSAGE + 2);
     writer
@@ -817,6 +817,19 @@ mod tests {
     use critical_section as _;
 
     use super::*;
+
+    #[test]
+    fn a_host_of_another_protocol_family_gets_hello_but_no_control() {
+        let [major, minor, _] = HostHello::TO_MARKER_BOARD.protocol;
+        let newer = HostHello {
+            protocol: [major, minor + 1, 0],
+        };
+        for (host, accepted) in [(HostHello::TO_MARKER_BOARD, true), (newer, false)] {
+            let (compatible, answer) = hello_transfer([1; 6], host, 64);
+            assert_eq!(compatible, accepted, "{host:?}");
+            assert!(!answer.is_empty());
+        }
+    }
 
     #[test]
     fn legacy_aliases_do_not_deduplicate_and_random_keeps_irk() {

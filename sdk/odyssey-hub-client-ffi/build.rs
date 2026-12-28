@@ -32,9 +32,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn build_c(crate_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let [major, minor, patch] = ["MAJOR", "MINOR", "PATCH"]
+        .map(|part| env::var(format!("CARGO_PKG_VERSION_{part}")).unwrap_or_default());
+    let version = format!(
+        "\n/** The version of this header, for `rt_init`. */\n\
+         #define OHC_VERSION (({major} << 16) | ({minor} << 8) | {patch})"
+    );
+
+    let export = cbindgen::ExportConfig {
+        // cbindgen's name for `AccessoryType::ALL` in `odyssey-hub-common`, whose enum isn't the
+        // one in the header.
+        exclude: vec!["ALLAccessoryType".to_owned()],
+        ..Default::default()
+    };
+
     let config = cbindgen::Config {
         language: cbindgen::Language::C,
         cpp_compat: true,
+        after_includes: Some(version.clone()),
+        export: export.clone(),
         enumeration: cbindgen::EnumConfig {
             prefix_with_name: true,
             rename_variants: cbindgen::RenameRule::ScreamingSnakeCase,
@@ -62,27 +78,8 @@ fn build_c(crate_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
         macro_expansion: cbindgen::MacroExpansionConfig { bitflags: true },
-        header: Some(
-            indoc::indoc! {"
-                #if 0
-                ''' '
-                #endif
-
-                #ifdef __cplusplus
-                template <typename T>
-                using MaybeUninit = T;
-                #endif
-
-                #if 0
-                ' '''
-                #endif
-            "}
-            .to_string(),
-        ),
-        export: cbindgen::ExportConfig {
-            exclude: vec![String::from("MaybeUninit")],
-            ..Default::default()
-        },
+        after_includes: Some(version),
+        export,
         ..Default::default()
     };
 

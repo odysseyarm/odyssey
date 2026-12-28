@@ -155,7 +155,7 @@ pub(crate) fn open(
     })
 }
 
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
 

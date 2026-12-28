@@ -50,7 +50,10 @@ fn member(
     name: &str,
     maximum: u64,
 ) -> Result<Vec<u8>, DongleUpdateError> {
-    let count = archive.file_names().filter(|entry| *entry == name).count();
+    let count = archive
+        .file_names_raw()
+        .filter(|entry| *entry == name.as_bytes())
+        .count();
     if count != 1 {
         return Err(DongleUpdateError::InvalidPackage(
             "missing or duplicated package member",

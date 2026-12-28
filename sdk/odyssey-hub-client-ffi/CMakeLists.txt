@@ -69,7 +69,7 @@ configure_package_config_file(${CMAKE_CURRENT_SOURCE_DIR}/Config.cmake.in
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/odyssey_hub_clientConfigVersion.cmake
     VERSION ${OHC_SDK_VERSION}
-    COMPATIBILITY SameMajorVersion
+    COMPATIBILITY SameMinorVersion
 )
 
 install(FILES

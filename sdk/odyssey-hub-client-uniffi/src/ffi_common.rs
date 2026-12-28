@@ -74,6 +74,38 @@ pub enum Event {
     DonglePairingResult(DonglePairingResult),
 }
 
+/// How a change to a device's zero ended.
+///
+/// Since: Unreleased.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum ZeroOutcome {
+    Done,
+    /// Nobody knows where the device is, because its camera doesn't see the markers of a
+    /// calibrated screen. Its zero is as before.
+    NoAim,
+    /// The zero stays in use, but only until Odyssey Desktop closes. `problem` says why.
+    NotSaved {
+        problem: String,
+    },
+    /// Odyssey Desktop took the request and didn't say how it ended. Versions up to 0.7.5 only
+    /// send a `ZeroResult` or `SaveZeroResult` event.
+    Unknown,
+}
+
+impl From<common::zero::ZeroOutcome> for ZeroOutcome {
+    fn from(outcome: common::zero::ZeroOutcome) -> Self {
+        use common::zero::ZeroOutcome as Hub;
+
+        match outcome {
+            Hub::Done => Self::Done,
+            Hub::NoAim => Self::NoAim,
+            Hub::NotSaved(problem) => Self::NotSaved { problem },
+            // The SDK has no call that puts back a zero.
+            Hub::NothingToPutBack | Hub::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// The outcome of pairing a device with a dongle.
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
@@ -451,16 +483,19 @@ impl From<common::device::Device> for Device {
     }
 }
 
+pub(crate) fn uuid(bytes: Vec<u8>) -> Result<[u8; 6], crate::client::ClientError> {
+    bytes
+        .try_into()
+        .map_err(|_length| crate::client::ClientError::InvalidArgument {
+            message: "device UUID must contain exactly 6 bytes".to_string(),
+        })
+}
+
 impl TryFrom<Device> for common::device::Device {
     type Error = crate::client::ClientError;
 
     fn try_from(device: Device) -> Result<Self, Self::Error> {
-        let uuid = device
-            .uuid
-            .try_into()
-            .map_err(|_length| Self::Error::InvalidArgument {
-                message: "device UUID must contain exactly 6 bytes".to_string(),
-            })?;
+        let uuid = uuid(device.uuid)?;
         let firmware_version = device
             .firmware_version
             .map(|version| {

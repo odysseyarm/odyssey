@@ -88,7 +88,7 @@ embedded-io = "0.7"
 embedded-io-async = "0.7"
 
 # Power management
-npm1300-rs = { git = "https://github.com/a6b6f64a/npm1300-rs" }
+npm1300-rs = { git = "https://github.com/thermigo/npm1300-rs", rev = "24ff7ca1985471a563f47c67eae9d0c4c54b4e5c" }
 nrf-fuel-gauge = { git = "https://github.com/a6b6f64a/nrf-fuel-gauge" }
 nrfxlib-sys = { git = "https://github.com/a6b6f64a/nrfxlib-sys", features = ["nrf_fuel_gauge", "nrf5340"] }
 
@@ -106,7 +106,7 @@ trouble-host = { git = "https://github.com/embassy-rs/trouble.git", rev = "da44b
 bt-hci = { version = "0.11", default-features = false, features = ["defmt"] }
 bt-hci-transport = { version = "0.1", features = ["defmt"] }
 tracker-link = { path = "../tracker-link", features = ["defmt"] }
-icmsg = { git = "https://github.com/0e4ef622/icmsg-rs" }
+icmsg = "0.1.0"
 
 # Protocol
 odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false, features = ["minicbor", "serde-no-std", "device", "defmt"] }

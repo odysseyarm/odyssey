@@ -4,8 +4,6 @@
 //! Writes parse every field first, and a save flashes the settings only after every register
 //! write succeeded.
 
-use std::fmt::Display;
-
 use odyssey_hub_client::client::{Client, DeviceClient};
 use odyssey_hub_common::device::Device;
 use odyssey_protocol::paj7025;
@@ -14,7 +12,7 @@ use super::field_issue::{FieldIssue, invalid_status};
 use super::general_config::{
     GeneralValues, IMPACT_THRESHOLD_CONFIG, SUPPRESS_CONFIG, general_parse, write_general_config,
 };
-use super::op_status::{OpStatus, rpc_failure};
+use super::op_status::{NoHub, OpStatus, rpc_failure};
 use super::pag_state::{
     PagState, PagValues, pag_apply_to_device, pag_load_defaults, pag_load_from_device, pag_parse,
 };
@@ -97,13 +95,13 @@ fn record_failure(
     failure: &mut Option<OpStatus>,
     log_context: &str,
     action: &str,
-    error: &dyn Display,
+    error: &eros::ErrorUnion,
 ) {
     tracing::error!("{log_context}: {error:#}");
     failure.get_or_insert(rpc_failure(action, error));
 }
 
-fn write_failure(log_context: &str, action: &str, error: &dyn Display) -> OpStatus {
+fn write_failure(log_context: &str, action: &str, error: &eros::ErrorUnion) -> OpStatus {
     tracing::error!("{log_context}: {error:#}");
     rpc_failure(action, error)
 }
@@ -365,7 +363,7 @@ async fn read_general(
             failure,
             "reading impact threshold",
             "read the impact threshold",
-            &"not connected to the hub",
+            &NoHub.into(),
         );
         return fields;
     };
@@ -375,7 +373,7 @@ async fn read_general(
             failure,
             "reading impact threshold",
             "read the impact threshold",
-            &error,
+            &error.into(),
         ),
     }
     match client.read_config(SUPPRESS_CONFIG).await {
@@ -384,7 +382,7 @@ async fn read_general(
             failure,
             "reading suppress time",
             "read the minimum impact gap",
-            &error,
+            &error.into(),
         ),
     }
     fields
@@ -394,7 +392,7 @@ async fn read_sensors(
     client: Option<&DeviceClient>,
     sensors: SensorFamily,
 ) -> eros::Result<SensorFields> {
-    let client = client.ok_or_else(|| eros::error!("not connected to the hub"))?;
+    let client = client.ok_or(NoHub)?;
     match sensors {
         SensorFamily::Paj => {
             let near_field = paj_load_from_device(client, NEAR_FIELD_PORT).await;
@@ -418,8 +416,7 @@ pub(super) async fn write_to_device(job: WriteJob) -> OpStatus {
 }
 
 async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
-    let not_connected =
-        |log_context, action| write_failure(log_context, action, &"not connected to the hub");
+    let not_connected = |log_context, action| write_failure(log_context, action, &NoHub.into());
     let client = job
         .client
         .ok_or_else(|| not_connected("writing general config", "change the general settings"))?
@@ -444,10 +441,13 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
             "Trying new settings. To go back to the saved settings, turn the tracker off and back on.".into(),
         ));
     }
-    client
-        .flash_settings()
-        .await
-        .map_err(|error| write_failure("flashing settings", "save the tracker settings", &error))?;
+    client.flash_settings().await.map_err(|error| {
+        write_failure(
+            "flashing settings",
+            "save the tracker settings",
+            &error.into(),
+        )
+    })?;
     Ok(OpStatus::Done("Tracker settings saved".into()))
 }
 

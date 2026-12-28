@@ -13,8 +13,9 @@ workspace = true
 nalgebra = "0.35"
 odyssey-hub-common = { workspace = true }
 odyssey-protocol = { path = "../odyssey-protocol", default-features = false, features = ["std"] }
-prost = "0.12.4"
-tonic = { workspace = true, features = ["prost"] }
+prost = "0.14"
+tonic = { workspace = true }
+tonic-prost = "0.14"
 
 [build-dependencies]
-tonic-build = "0.11.0"
+tonic-prost-build = "0.14"

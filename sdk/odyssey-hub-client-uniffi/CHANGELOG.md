@@ -7,7 +7,11 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
-- `get_screen_list` (`GetScreenList` in C#) returns every calibrated screen with its corners, and `subscribe_screen_list` (`SubscribeScreenList` in C#) also tells your app when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. An older one fails the call with gRPC status 12 (`UNIMPLEMENTED`), so call `get_screen_info_by_id` for each screen instead.
+- `Session` is for apps with a loop, such as games. It connects in the background, and again whenever Odyssey Desktop restarts. Call `update` (`Update` in C#) once per frame, then read the devices, the screens and where each device is aimed. `next_event` (`NextEvent` in C#) gives you each shot with the aim from the moment the trigger broke. It needs an Odyssey Desktop newer than 0.7.5.
+- `get_screen_list` (`GetScreenList` in C#) returns every calibrated screen with its corners, and `subscribe_screen_list` (`SubscribeScreenList` in C#) also tells your app when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. With an older one the calls fail, so call `get_screen_info_by_id` for each screen instead.
+- `DeviceGate` has two new values. `NO_USB_PERMISSION` (`NoUsbPermission` in C#) means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` (`UsbInUse` in C#) that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all.
+- `RpcFailure` has `reason` (`Reason` in C#), which returns a `FailureReason` when your app can do something about the failure: `DesktopNotRunning`, `DesktopTooOld`, `DeviceGone`, `DeviceNotConnected` or `SharedExposure`. Before, your app had to know that gRPC status 12 means that Odyssey Desktop is too old, and the others only had a text. The Errors page of the SDK docs says what to do about each.
+- `zero`, `rezero`, `save_zero` and `reset_zero` (`Zero`, `Rezero`, `SaveZero` and `ResetZero` in C#) return a `ZeroOutcome`: `Done`, `NoAim` when the device can't see a calibrated screen, or `NotSaved` with the reason. Before, they returned nothing, and your app had to wait for the `ZeroResult` or `SaveZeroResult` event. The events still arrive. Odyssey Desktop 0.7.5 and earlier only send the event, and the calls return `Unknown` with them.
 
 ### Fixed
 

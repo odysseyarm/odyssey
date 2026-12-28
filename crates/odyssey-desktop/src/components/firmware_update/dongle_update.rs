@@ -20,7 +20,7 @@ use super::update_state::FirmwareUpdateState;
 use crate::components::ui::{ButtonKind, button};
 use crate::runtime;
 use crate::theme::Palette;
-use crate::views::dongle_message;
+use crate::views::{dongle_message, linux_guide_button};
 
 #[derive(Clone)]
 pub(super) struct VersionSnapshot {
@@ -84,7 +84,7 @@ impl FirmwareUpdateManager {
 pub(super) fn watch_dongles(manager: FirmwareUpdateManager) {
     runtime::spawn(async move {
         let discovery: eros::Result<()> = async {
-            let mut watch = nusb::watch_devices()?;
+            let mut watch = odyssey_usb::find::watch()?;
             loop {
                 let targets = firmware::dongle::connected_targets().await?;
                 manager.dongles.lock().targets = targets;
@@ -246,12 +246,19 @@ pub(crate) fn dongle_updates(
         }) else {
             if let Some(message) = message {
                 shown.push(DongleUpdate {
-                    id: target.id,
                     content: div()
-                        .text_sm()
-                        .text_color(p.warning_ink)
-                        .child(message)
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_2()
+                        .child(div().text_sm().text_color(p.warning_ink).child(message))
+                        .children(
+                            (dongle_state == DongleState::NoUsbPermission).then(|| {
+                                linux_guide_button(format!("linux-guide-{}", target.id), p)
+                            }),
+                        )
                         .into_any_element(),
+                    id: target.id,
                 });
             }
             continue;

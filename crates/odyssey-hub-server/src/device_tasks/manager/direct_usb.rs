@@ -5,22 +5,23 @@ use std::sync::atomic::Ordering;
 
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::ProductId;
 use odyssey_protocol::v1::{Hello, Prop, PropId, TransportMode};
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
-use tracing::{debug, info, warn};
+use odyssey_usb::find::{DFU_CLASS, UsbDevice};
+use tracing::{Instrument as _, Span, debug, info, warn};
 
 use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id, warn_if_slow};
+use crate::device_list::Finder;
 use crate::device_tasks::connection::{
     Connection, Unserved, classify, firmware_identity, schema_gate,
 };
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::handler::DeviceConnections;
-use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
+use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::netcore_probe::{ProbeLink, spawn_bootloader_probe, spawn_netcore_probe};
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::device_tasks::usb_probe::read_transport_mode;
-use crate::firmware::DFU_CLASS;
+use crate::log_spans;
 
 /// Discovery metadata independent of the USB enumerator.
 pub(super) struct DirectUsbMetadata {
@@ -105,42 +106,45 @@ pub(super) enum Probed {
     },
     /// A unit that answered but is not served.
     Unserved {
-        info: nusb::DeviceInfo,
+        device: UsbDevice,
         unserved: Unserved,
         hello: Option<Box<Hello>>,
         descriptor_identity: Option<FirmwareVersion>,
     },
     Unconnectable {
-        info: nusb::DeviceInfo,
+        device: UsbDevice,
         error: odyssey_usb::Error,
     },
     MarkerControlBoard {
-        info: nusb::DeviceInfo,
+        board: UsbDevice,
         firmware_identity: Option<FirmwareVersion>,
     },
 }
 
 /// Connects and reads the transport mode. The connection is kept for the unit's handler.
-async fn probe_unit(info: nusb::DeviceInfo) -> Probed {
-    let descriptor_identity = read_firmware_identity(&info).await;
+async fn probe_unit(device: UsbDevice) -> Probed {
+    let info = device.info();
+    let descriptor_identity = read_firmware_identity(info).await;
     let connected = VmConnectionInfo::DirectUsb(info.clone()).open(None).await;
     match classify(connected) {
-        Ok(Connection::Ready { device, hello }) => {
-            let metadata = DirectUsbMetadata::from_usb(&info);
-            let unit =
-                ProbedUsbDevice::read(device, *hello, metadata.dfu, descriptor_identity).await;
+        Ok(Connection::Ready {
+            device: unit,
+            hello,
+        }) => {
+            let metadata = DirectUsbMetadata::from_usb(info);
+            let unit = ProbedUsbDevice::read(unit, *hello, metadata.dfu, descriptor_identity).await;
             Probed::Unit {
                 metadata,
                 unit: Box::new(unit),
             }
         }
         Ok(Connection::Unserved(unserved, hello)) => Probed::Unserved {
-            info,
+            device,
             unserved,
             hello,
             descriptor_identity,
         },
-        Err(error) => Probed::Unconnectable { info, error },
+        Err(error) => Probed::Unconnectable { device, error },
     }
 }
 
@@ -166,13 +170,15 @@ impl UsbDeviceManager {
     /// Starts opening a unit unless it is served or listed. Returns whether it was just plugged in.
     pub(super) fn on_direct_usb_device(
         &mut self,
-        dev_info: &nusb::DeviceInfo,
-        product_id: ProductId,
+        device: &UsbDevice,
         present: &mut PresentUsbDevices,
     ) -> bool {
-        let direct_usb_id = usb_id(dev_info);
+        let direct_usb_id = usb_id(device);
         present.direct_usb_ids.insert(direct_usb_id.clone());
-        debug!("Found direct USB device {product_id:?}, checking if already connected");
+        debug!(
+            "Found direct USB device {:?}, checking if already connected",
+            device.product()
+        );
         if self.handler_holds_usb(&direct_usb_id) {
             return false;
         }
@@ -184,20 +190,35 @@ impl UsbDeviceManager {
         }
 
         let name = format!("USB device {direct_usb_id}");
-        let info = dev_info.clone();
-        self.probes.start(&direct_usb_id, async move {
-            warn_if_slow(&name, probe_unit(info)).await
-        })
+        let device = device.clone();
+        let span = device.uuid().map_or_else(Span::none, log_spans::device);
+        let probe = async move { warn_if_slow(&name, probe_unit(device)).await };
+        self.probes.start(&direct_usb_id, probe.instrument(span))
     }
 
     /// Registers what a probe found on a USB device that is still there.
     pub(super) async fn on_probed(&mut self, usb_id: String, probed: Probed) {
+        let refused = matches!(
+            &probed,
+            Probed::Unconnectable {
+                error: odyssey_usb::Error::Refused(_),
+                ..
+            }
+        );
+        self.register_probed(&usb_id, probed).await;
+        if !refused {
+            self.on_usb_device_opened(&usb_id).await;
+        }
+    }
+
+    async fn register_probed(&mut self, usb_id: &str, probed: Probed) {
         match probed {
             Probed::Unit { metadata, unit } => {
-                self.register_direct_usb(usb_id, metadata, *unit).await;
+                self.register_direct_usb(usb_id.to_owned(), metadata, *unit)
+                    .await;
             }
             Probed::Unserved {
-                info,
+                device,
                 unserved,
                 hello,
                 descriptor_identity,
@@ -205,29 +226,29 @@ impl UsbDeviceManager {
                 let Some(uuid) = hello
                     .as_ref()
                     .map(|h| h.serial)
-                    .or_else(|| self.bootloader_uuid(&info))
+                    .or_else(|| self.bootloader_uuid(&device))
                 else {
                     warn!("USB device {usb_id} is {unserved:?} but has no usable serial");
                     return;
                 };
                 let entry = unserved_usb_device(
-                    &DirectUsbMetadata::from_usb(&info),
+                    &DirectUsbMetadata::from_usb(device.info()),
                     uuid,
                     descriptor_identity,
                     unserved,
                     hello.as_deref(),
                 );
-                self.register_unserved(usb_id, entry).await;
+                self.register_unserved(usb_id.to_owned(), entry).await;
             }
-            Probed::Unconnectable { info, error } => {
-                self.on_unconnectable_usb_device(&info, &usb_id, &error)
+            Probed::Unconnectable { device, error } => {
+                self.on_unconnectable_usb_device(&device, usb_id, &error)
                     .await;
             }
             Probed::MarkerControlBoard {
-                info,
+                board,
                 firmware_identity,
             } => {
-                self.on_marker_control_board_read(&info, &usb_id, firmware_identity)
+                self.on_marker_control_board_read(&board, usb_id, firmware_identity)
                     .await;
             }
         }
@@ -262,7 +283,7 @@ impl UsbDeviceManager {
                 return;
             }
         };
-        let Some(product_id) = ProductId::from_u16(hello.product_id) else {
+        let Some(product_id) = odyssey_protocol::ProductId::from_u16(hello.product_id) else {
             return;
         };
         let probed = ProbedUsbDevice::read(connection, *hello, false, None).await;
@@ -344,7 +365,7 @@ impl UsbDeviceManager {
         );
         self.dfu_devices.insert(direct_usb_id, entry.clone());
         self.context
-            .send_message(Message::Connect(entry, DeviceChannels { commands: None }))
+            .send_message(Message::Found(Finder::Cable, entry))
             .await;
     }
 
@@ -479,6 +500,7 @@ fn unserved_usb_device(
 mod tests {
     use std::time::Duration;
 
+    use odyssey_protocol::ProductId;
     use odyssey_sim::{Command, SensorModel, Simulator};
     use tokio::sync::{broadcast, mpsc};
 

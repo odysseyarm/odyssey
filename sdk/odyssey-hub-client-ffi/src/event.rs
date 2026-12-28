@@ -1,12 +1,58 @@
+use std::ffi::c_char;
+
 use odyssey_hub_common as common;
 
 use crate::funny::{Matrix3f32, Matrix3x1f32, Vector2f32, Vector3f32};
+use crate::text::Texts;
 
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[repr(C)]
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "C gets one by pointer, and a box has no layout that C knows"
+)]
 pub enum Event {
     DeviceEvent(DeviceEvent),
+    /// A dongle finished pairing with a device.
+    ///
+    /// Since: Unreleased.
+    DonglePairingResult(DonglePairingResult),
+}
+
+/// How pairing a device with a dongle ended.
+///
+/// Since: Unreleased.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DonglePairingResult {
+    pub dongle_id: *const c_char,
+    pub result: PairingResult,
+}
+
+/// How pairing a device ended. The texts are lent until the callback returns.
+///
+/// Since: Unreleased.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PairingResult {
+    pub success: bool,
+    /// All zero unless it worked.
+    pub paired_address: [u8; 6],
+    /// Empty unless it worked.
+    pub paired_name: *const c_char,
+    /// Why it failed, for people. Empty if it worked.
+    pub error: *const c_char,
+}
+
+/// The battery level of a device.
+///
+/// Since: Unreleased.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct BatteryEvent {
+    pub percent: u8,
+    pub charging: bool,
 }
 
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -37,7 +83,7 @@ pub struct Pose {
 
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct TrackingEvent {
     pub timestamp: u32,
     pub aimpoint: Vector2f32,
@@ -80,6 +126,10 @@ pub enum DeviceEventKind {
     ///
     /// Since: FFI SDK 0.1.2.
     StateChanged,
+    /// Since: Unreleased.
+    PairingResult(PairingResult),
+    /// Since: Unreleased.
+    BatteryEvent(BatteryEvent),
 }
 
 impl From<common::events::ImuEvent> for ImuEvent {
@@ -161,57 +211,89 @@ impl From<common::ScreenInfo> for ScreenInfo {
     }
 }
 
-/// Events not represented by this ABI are skipped, never relabeled as another
-/// event kind. In particular, dongle pairing notifications are not device events.
-impl TryFrom<common::events::Event> for Event {
-    type Error = ();
+impl Event {
+    /// The texts of the event are in `texts`.
+    pub(crate) fn new(event: common::events::Event, texts: &mut Texts) -> Self {
+        use common::events::{DeviceEvent as Reported, DeviceEventKind as Kind, Event as Hub};
 
-    fn try_from(event: common::events::Event) -> Result<Self, Self::Error> {
+        let mut pairing = |success, paired_address, paired_name, error| PairingResult {
+            success,
+            paired_address,
+            paired_name: texts.lend(paired_name),
+            error: texts.lend(error),
+        };
         match event {
-            common::events::Event::DeviceEvent(common::events::DeviceEvent(device, kind)) => {
+            Hub::DeviceEvent(Reported(device, kind)) => {
                 let kind = match kind {
-                    common::events::DeviceEventKind::ImuEvent(e) => {
-                        DeviceEventKind::ImuEvent(e.into())
-                    }
-                    common::events::DeviceEventKind::TrackingEvent(e) => {
-                        DeviceEventKind::TrackingEvent(e.into())
-                    }
-                    common::events::DeviceEventKind::ImpactEvent(e) => {
-                        DeviceEventKind::ImpactEvent(e.into())
-                    }
-                    common::events::DeviceEventKind::ZeroResult(b) => {
-                        DeviceEventKind::ZeroResult(b)
-                    }
-                    common::events::DeviceEventKind::SaveZeroResult(b) => {
-                        DeviceEventKind::SaveZeroResult(b)
-                    }
-                    common::events::DeviceEventKind::StateChanged => DeviceEventKind::StateChanged,
-                    common::events::DeviceEventKind::PairingResult { .. }
-                    | common::events::DeviceEventKind::BatteryEvent(_) => return Err(()),
+                    Kind::ImuEvent(event) => DeviceEventKind::ImuEvent(event.into()),
+                    Kind::TrackingEvent(event) => DeviceEventKind::TrackingEvent(event.into()),
+                    Kind::ImpactEvent(event) => DeviceEventKind::ImpactEvent(event.into()),
+                    Kind::ZeroResult(done) => DeviceEventKind::ZeroResult(done),
+                    Kind::SaveZeroResult(done) => DeviceEventKind::SaveZeroResult(done),
+                    Kind::StateChanged => DeviceEventKind::StateChanged,
+                    Kind::PairingResult {
+                        success,
+                        paired_address,
+                        paired_name,
+                        error,
+                    } => DeviceEventKind::PairingResult(pairing(
+                        success,
+                        paired_address,
+                        paired_name,
+                        error,
+                    )),
+                    Kind::BatteryEvent(event) => DeviceEventKind::BatteryEvent(BatteryEvent {
+                        percent: event.percent,
+                        charging: event.charging,
+                    }),
                 };
-                Ok(Self::DeviceEvent(DeviceEvent {
+                Self::DeviceEvent(DeviceEvent {
                     device: device.into(),
                     kind,
-                }))
+                })
             }
-            common::events::Event::DonglePairingResult { .. } => Err(()),
+            Hub::DonglePairingResult {
+                dongle_id,
+                success,
+                paired_address,
+                paired_name,
+                error,
+            } => {
+                let result = pairing(success, paired_address, paired_name, error);
+                Self::DonglePairingResult(DonglePairingResult {
+                    dongle_id: texts.lend(dongle_id),
+                    result,
+                })
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CStr;
+
     use super::*;
 
     #[test]
-    fn unrepresented_dongle_events_are_rejected_without_panicking() {
+    fn a_pairing_lends_its_texts() {
         let event = common::events::Event::DonglePairingResult {
-            dongle_id: "dongle".to_string(),
-            success: true,
-            paired_address: [1, 2, 3, 4, 5, 6],
-            paired_name: "device".to_string(),
-            error: String::new(),
+            dongle_id: "dongle".to_owned(),
+            success: false,
+            paired_address: [0; 6],
+            paired_name: String::new(),
+            // A C string would end at the NUL.
+            error: "No tracker\0 answered".to_owned(),
         };
-        Event::try_from(event).expect_err("dongle pairing results have no native event");
+        let mut texts = Texts::default();
+        let Event::DonglePairingResult(pairing) = Event::new(event, &mut texts) else {
+            panic!("the event keeps its kind");
+        };
+        // SAFETY: `texts` holds the text.
+        let text = |text| unsafe { CStr::from_ptr(text) }.to_str();
+        assert_eq!(text(pairing.dongle_id), Ok("dongle"));
+        assert_eq!(text(pairing.result.paired_name), Ok(""));
+        assert_eq!(text(pairing.result.error), Ok("No tracker answered"));
+        assert!(!pairing.result.success);
     }
 }

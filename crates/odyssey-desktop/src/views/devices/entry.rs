@@ -46,6 +46,8 @@ const fn gate_problem(gate: DeviceGate) -> Option<&'static str> {
         DeviceGate::DesktopUpdateRequired | DeviceGate::Unknown => "Needs a newer Odyssey app",
         DeviceGate::ConnectOverUsb => "Connect it by USB",
         DeviceGate::SchemaMismatch => "Doesn't match this Odyssey app",
+        DeviceGate::NoUsbPermission => "Needs USB permission",
+        DeviceGate::UsbInUse => "Used by another program",
     })
 }
 

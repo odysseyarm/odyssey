@@ -138,7 +138,7 @@ impl ZeroView {
     }
 }
 
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod tests {
     use std::time::Instant;
 

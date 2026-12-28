@@ -15,6 +15,11 @@ A host switches each kind of report on with `StreamUpdate`. A tracker keeps thes
 streams per link, so the hosts on USB and on Bluetooth don't change each other's.
 They end with the USB connection or the Bluetooth session.
 
+A dongle keeps its Bluetooth session when the computer goes to sleep or Odyssey is
+closed. So it ends the session itself once the computer has taken no report for 10
+seconds, and connects again without streams. A tracker without streams turns itself
+off after [15 minutes](../../firmware/tracker-link/src/unused.rs).
+
 The tracker measures and sends for one host at a time. USB gets the reports once its
 host has switched a stream on, and keeps them until the cable comes out. Otherwise
 Bluetooth gets them. So a tracker can charge from a computer while another one plays
@@ -58,8 +63,19 @@ The first report that does not fit starts the next transfer.
 When that queue is full, the tracker drops the oldest camera frame or motion in it,
 so the hub gets the present sooner once the link recovers. It never drops an impact
 for them. Over Bluetooth the [queue](../../firmware/report-queue/src/lib.rs) holds
-six frames with their motion, 33 ms at 180 frames a second. The radio holds a few
-more packets behind it, which it cannot take back.
+six frames with their motion, 33 ms at 180 frames a second. The radio holds up to
+six more packets behind it, which it cannot take back.
+
+A dongle and a tracker talk every 2.5 ms, so a frame waits at most that long for its
+turn when nothing is ahead of it and no accessory is due. With older firmware on one
+of the two, they talk every 7.5 ms. A shorter interval does not make the queue
+shorter, because it is there for the time in which nothing gets through. The
+[dongle's README](../../firmware/dongle-fw/README.md#radio-time) explains how the
+links share the radio.
+
+The host also keeps the newest reports when a part of the hub reads them too
+slowly. It holds up to 128 transfers for each reader, drops the oldest, and logs
+how many were lost once the reader has caught up.
 
 The host expands sparse markers before
 [stream dispatch](../../crates/odyssey-usb/src/device/vm_device/streams.rs).
@@ -125,7 +141,9 @@ converts from the chip's clock.
 The delay on ATS Lite1 has not been measured. The datasheets put it between 2.7 ms,
 the time that the camera needs to hand over an image, and one frame interval. The
 firmware uses 4.1 ms, the middle. The aim leads or trails a moving tracker by the
-difference to the real delay.
+difference to the real delay. The constant should come from a recording instead:
+[Measure the camera delay](../tools/tracking-regression.md#measure-the-camera-delay)
+describes how to get it.
 
 Queueing, serialization, retransmissions, and controller scheduling add delay. To
 find the end-to-end latency, measure on hardware with all supported connections and

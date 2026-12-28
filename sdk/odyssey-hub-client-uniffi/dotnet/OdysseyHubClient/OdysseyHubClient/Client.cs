@@ -206,38 +206,43 @@ namespace OdysseyArm.HubClient
             return _inner.WriteVendor(device, tag, data);
         }
 
-        /// <summary>Resets device zeroing.</summary>
+        /// <summary>
+        /// Goes back to the device's saved zero, or removes its zero if none is saved, and returns
+        /// how it ended.
+        /// </summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task ResetZero(uniffi.Device device)
+        public Task<uniffi.ZeroOutcome> ResetZero(uniffi.Device device)
         {
             return _inner.ResetZero(device);
         }
 
-        /// <summary>Sets device zeroing offset and target.</summary>
+        /// <summary>
+        /// Zeroes against target and returns how it ended. translation is where the sight line
+        /// starts relative to the tracker, in meters.
+        /// </summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task Zero(uniffi.Device device, uniffi.Vector3f32 translation, uniffi.Vector2f32 target)
+        public Task<uniffi.ZeroOutcome> Zero(uniffi.Device device, uniffi.Vector3f32 translation, uniffi.Vector2f32 target)
         {
             return _inner.Zero(device, translation, target);
         }
 
         /// <summary>
-        /// Zeroes against target, keeping the device's sight offset. trackingEvent is the aim to
-        /// use; null means the device's current tracking. A hub without this call, such as
+        /// Zeroes against target, keeping the device's sight offset, and returns how it ended.
+        /// trackingEvent is the aim to use; null means the device's current tracking. A hub without this call, such as
         /// Odyssey Desktop 0.7.5 or earlier, throws ClientException.RpcFailure with status code
         /// 12 (UNIMPLEMENTED), and Zero is the fallback.
         /// </summary>
         /// <since>UniFFI SDK 0.4.2.</since>
-        public Task Rezero(uniffi.Device device, uniffi.Vector2f32 target, uniffi.TrackingEvent? trackingEvent = null)
+        public Task<uniffi.ZeroOutcome> Rezero(uniffi.Device device, uniffi.Vector2f32 target, uniffi.TrackingEvent? trackingEvent = null)
         {
             return _inner.Rezero(device, target, trackingEvent);
         }
 
         /// <summary>
-        /// Saves the device's zero so that it survives restarts. The outcome arrives as a
-        /// SaveZeroResult device event.
+        /// Saves the device's zero so that it survives restarts, and returns how it ended.
         /// </summary>
         /// <since>UniFFI SDK 0.4.2.</since>
-        public Task SaveZero(uniffi.Device device)
+        public Task<uniffi.ZeroOutcome> SaveZero(uniffi.Device device)
         {
             return _inner.SaveZero(device);
         }

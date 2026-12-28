@@ -93,8 +93,8 @@ To use the zip with `find_package`, as the samples do, install it first with
 `cmake --install build --prefix <folder>`, and set `CMAKE_PREFIX_PATH` to that
 folder.
 
-Then include `ohc.hpp` in your code. For the `TrackingHistory` wrapper, also
-include `ohc_extras.hpp`.
+Then include `ohc.hpp` in your code. For the `Session` and `TrackingHistory`
+classes, also include `ohc_extras.hpp`.
 
 **Rust**
 
@@ -115,7 +115,7 @@ To build them, make sure the Protocol Buffers compiler, `protoc`, is on your
 <!-- /tabs -->
 
 > [!WARNING]
-> In Unity, dispose the client in `OnDestroy`. If a call is still running when
+> In Unity, dispose the client or the session in `OnDestroy`. If a call is still running when
 > Unity reloads its scripts, it calls back into unloaded code and crashes the
 > Editor.
 

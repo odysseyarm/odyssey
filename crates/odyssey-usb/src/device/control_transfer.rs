@@ -16,7 +16,7 @@ use odyssey_protocol::link::{EP0_RECV, EP0_SEND};
 use odyssey_protocol::v1::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error};
+use tracing::{Instrument as _, debug, error};
 
 use super::transport::{Incoming, Interest};
 
@@ -50,27 +50,30 @@ pub(super) fn spawn_ep0(
     interest: Arc<Interest>,
     cancel: CancellationToken,
 ) {
-    tokio::spawn(async move {
-        let index = u16::from(iface.interface_number());
-        loop {
-            let result = tokio::select! {
-                biased;
-                () = cancel.cancelled() => break,
-                () = incoming.closed() => break,
-                result = step(&iface, index, &mut outgoing, &incoming, &interest) => result,
-            };
-            match result {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(e) => {
-                    error!("ep0 transfer failed: {e}");
-                    break;
+    tokio::spawn(
+        async move {
+            let index = u16::from(iface.interface_number());
+            loop {
+                let result = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    () = incoming.closed() => break,
+                    result = step(&iface, index, &mut outgoing, &incoming, &interest) => result,
+                };
+                match result {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) => {
+                        error!("ep0 transfer failed: {e}");
+                        break;
+                    }
                 }
             }
+            cancel.cancel();
+            debug!("ep0 task exits");
         }
-        cancel.cancel();
-        debug!("ep0 task exits");
-    });
+        .in_current_span(),
+    );
 }
 
 /// Sends one queued transfer, or polls for a while if someone waits, or sleeps until either

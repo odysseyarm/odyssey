@@ -13,10 +13,12 @@ project(odyssey-hub-client LANGUAGES C CXX)
 
 find_package(odyssey_hub_client CONFIG REQUIRED)
 
-add_executable(odyssey-hub-client src/odyssey-hub-client.cpp src/odyssey-hub-client.hpp)
-set_target_properties(odyssey-hub-client PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-
-target_link_libraries(odyssey-hub-client PRIVATE ohc)
+# `session` is for apps with a loop, such as games. `odyssey-hub-client` uses callbacks.
+foreach(sample session odyssey-hub-client)
+  add_executable(${sample} src/${sample}.cpp)
+  set_target_properties(${sample} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+  target_link_libraries(${sample} PRIVATE ohc)
+endforeach()
 
 # Windows looks for the DLL beside the executable.
 get_target_property(OHC_TYPE ohc TYPE)

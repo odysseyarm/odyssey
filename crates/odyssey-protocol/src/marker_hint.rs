@@ -47,7 +47,7 @@ pub const MIN_INTERVAL: Duration = Duration::from_millis(100);
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MarkerHint {
     /// Entries past `len` are zero.

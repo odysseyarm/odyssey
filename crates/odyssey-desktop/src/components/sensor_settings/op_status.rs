@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
-use odyssey_hub_common::config::SHARED_EXPOSURE_REFUSED;
+use odyssey_hub_client::client::{ClientError, FailureReason, RpcError};
 
 use crate::theme::Palette;
 
@@ -25,33 +25,58 @@ pub(super) enum OpStatus {
     },
 }
 
-/// Turns a transport or RPC failure into something a customer can act on.
-///
-/// Register access needs an active events connection. A USB control interface
-/// alone does not imply that sensor data is connected.
-pub(super) fn rpc_failure(context: &str, err: &dyn std::fmt::Display) -> OpStatus {
-    let raw = format!("{err:#}");
-    if raw.contains(SHARED_EXPOSURE_REFUSED) {
-        return OpStatus::Failed {
-            summary: "The frame rate can't change while the exposure is shared. Choose Custom under Exposure mode, then try again.".into(),
-            detail: None,
-        };
+/// The hub inside this program isn't up yet.
+#[derive(Debug)]
+pub(super) struct NoHub;
+
+impl std::fmt::Display for NoHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not connected to the hub")
     }
-    let summary = if raw.contains("events transport not connected") {
-        "Odyssey isn't getting camera data from the tracker. Check the USB cable or Bluetooth \
-         connection, then try again."
-            .to_string()
-    } else if raw.contains("not connected to the hub") || raw.contains("transport error") {
-        "Odyssey isn't ready yet. Wait a moment and try again.".to_string()
-    } else if raw.contains("device not found") {
-        "Odyssey lost its connection to the tracker. Make sure it's turned on, then try again."
-            .to_string()
+}
+
+impl std::error::Error for NoHub {}
+
+/// Turns a failure into something a customer can act on.
+pub(super) fn rpc_failure(context: &str, error: &eros::ErrorUnion) -> OpStatus {
+    let reason = if error.is_inner::<NoHub>() {
+        Some(FailureReason::HubNotRunning)
+    } else if let Some(error) = error.downcast_inner_ref::<ClientError>() {
+        error.reason()
     } else {
-        format!("Couldn't {context}. Try again.")
+        error
+            .downcast_inner_ref::<RpcError>()
+            .and_then(RpcError::reason)
+    };
+    failure(context, reason, format!("{error:#}"))
+}
+
+fn failure(context: &str, reason: Option<FailureReason>, detail: String) -> OpStatus {
+    let summary = match reason {
+        Some(FailureReason::SharedExposure) => {
+            return OpStatus::Failed {
+                summary: "The frame rate can't change while the exposure is shared. Choose Custom under Exposure mode, then try again.".into(),
+                detail: None,
+            };
+        }
+        Some(FailureReason::DeviceNotConnected) => {
+            "Odyssey can't reach the tracker right now. Check the USB cable or Bluetooth \
+             connection, then try again."
+                .to_owned()
+        }
+        Some(FailureReason::HubNotRunning) => {
+            "Odyssey isn't ready yet. Wait a moment and try again.".to_owned()
+        }
+        Some(FailureReason::DeviceGone) => {
+            "Odyssey lost its connection to the tracker. Make sure it's turned on, then try again."
+                .to_owned()
+        }
+        // The hub is part of this program.
+        Some(FailureReason::HubTooOld) | None => format!("Couldn't {context}. Try again."),
     };
     OpStatus::Failed {
         summary,
-        detail: Some(raw),
+        detail: Some(detail),
     }
 }
 
@@ -121,13 +146,36 @@ pub(super) fn status_line(
 mod tests {
     use super::*;
 
+    fn summary(status: OpStatus) -> String {
+        match status {
+            OpStatus::Failed { summary, .. } => summary,
+            _ => panic!("it is a failure"),
+        }
+    }
+
     #[test]
-    fn a_shared_exposure_explains_why_the_frame_rate_stays() {
-        let refused = eros::error!("The hub refused: {SHARED_EXPOSURE_REFUSED}");
-        let OpStatus::Failed { summary, .. } = rpc_failure("change the camera settings", &refused)
-        else {
-            panic!("a refusal is a failure");
-        };
-        assert!(summary.contains("frame rate"), "{summary}");
+    fn the_reason_decides_what_the_user_reads() {
+        for (reason, advice) in [
+            (FailureReason::SharedExposure, "Choose Custom"),
+            (FailureReason::DeviceNotConnected, "USB cable"),
+            (FailureReason::DeviceGone, "turned on"),
+            (FailureReason::HubNotRunning, "Wait a moment"),
+        ] {
+            let read = summary(failure("save", Some(reason), "any text".into()));
+            assert!(read.contains(advice), "{reason:?}: {read}");
+        }
+        let read = summary(failure("save", None, "device not found".into()));
+        assert_eq!(read, "Couldn't save. Try again.");
+    }
+
+    #[test]
+    fn the_reason_is_found_in_every_error_of_a_panel() {
+        let dropped = std::io::Error::other("the task ended");
+        assert_eq!(
+            summary(rpc_failure("save", &eros::ErrorUnion::from(dropped))),
+            "Couldn't save. Try again."
+        );
+        let early = summary(rpc_failure("save", &eros::ErrorUnion::from(NoHub)));
+        assert!(early.contains("isn't ready yet"), "{early}");
     }
 }

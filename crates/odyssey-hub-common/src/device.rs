@@ -54,6 +54,11 @@ pub enum DeviceGate {
     SchemaMismatch,
     /// The hub reported a gate this client does not recognize.
     Unknown,
+    /// The device is plugged in over USB, but the user may not open it. This happens on Linux
+    /// without the udev rules for Odyssey devices.
+    NoUsbPermission,
+    /// The device is plugged in over USB, but another program uses it.
+    UsbInUse,
 }
 /// Whether the hub knows a device supports a feature.
 #[repr(u8)]

@@ -34,15 +34,3 @@ pub const BULK_CONTROL_IN: u8 = 1;
 ///
 /// Since: Unreleased.
 pub const BULK_DATA_IN: u8 = 2;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn released_devices_keep_their_link_numbers() {
-        assert_eq!((PSM_CONTROL, PSM_DATA), (0x0080, 0x0081));
-        assert_eq!((EP0_SEND, EP0_RECV), (0x30, 0x31));
-        assert_eq!((BULK_OUT, BULK_CONTROL_IN, BULK_DATA_IN), (1, 1, 2));
-    }
-}

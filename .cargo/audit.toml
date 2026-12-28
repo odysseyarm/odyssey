@@ -1,0 +1,14 @@
+# Known problems in libraries that Odyssey ships with anyway. `.github/workflows/advisories.yml`
+# checks all lock files every day and fails on any other. Remove an entry when its library is
+# updated. Firmware has its own list, in firmware/.cargo/audit.toml.
+[advisories]
+ignore = [
+    # nalgebra 0.21 comes with the cv crate in odyssey-cv. The problem is in its serde feature,
+    # which is off.
+    "RUSTSEC-2021-0070",
+    # ruzstd comes with Bevy, which unpacks only the textures that ship with the app.
+    "RUSTSEC-2026-0344",
+    # zbus comes with GPUI. Another program of the same user could cut Desktop off from D-Bus, and
+    # with it from the tray and the file dialogs.
+    "RUSTSEC-2026-0724",
+]

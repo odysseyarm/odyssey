@@ -27,11 +27,11 @@ const GRAVITY_TURN_RAD: f64 = 7.0 * core::f64::consts::PI / 180.0;
 /// The gravity-mismatch scenes stand 15 ft back and see through the ATS Lite1's PAG7665QN:
 /// 320 by 240 pixels with a 197 px focal length, reported in 1/64 px units.
 const GRAVITY_DISTANCE_M: f64 = 4.57;
-const PAG_GRID: [u32; 2] = [320 * 64, 240 * 64];
-const PAG_FOCAL: f64 = 197.4 * 64.0;
+pub(super) const PAG_GRID: [u32; 2] = [320 * 64, 240 * 64];
+pub(super) const PAG_FOCAL: f64 = 197.4 * 64.0;
 /// Marker centroid noise on each axis, as the half-width of a uniform draw in report units:
 /// 0.11 px standard deviation, from a measured calibration's 0.157 px reprojection error.
-const PAG_CENTROID_NOISE: f64 = 0.11 * 64.0 * 1.732;
+pub(super) const PAG_CENTROID_NOISE: f64 = 0.11 * 64.0 * 1.732;
 
 #[derive(Clone, Copy)]
 enum Trajectory {
@@ -47,6 +47,8 @@ enum Trajectory {
         live_optics: bool,
     },
     OffAxis,
+    /// So close, and rolled a little, that marker 1 is out of the picture.
+    Close,
     /// The tracker stands 15 ft back, turns across the screen, holds, and then meets the event.
     /// In the gravity events, true gravity is [`GRAVITY_TILT_RAD`] off the stored screen tilt.
     GravityMismatch(GravityEvent),
@@ -69,6 +71,21 @@ enum GravityEvent {
     },
 }
 
+/// What the camera sees besides the markers in its view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Obstacle {
+    None,
+    /// Something is in front of marker [`COVERED_MARKER`].
+    Cover,
+    /// `Cover`, and a lamp beside the screen until frame [`LAMP_FRAMES`]. The five markers and the
+    /// lamp could be six markers, so tracking must not start.
+    CoverAndLamp,
+}
+
+const COVERED_MARKER: usize = 4;
+const LAMP_FRAMES: usize = 30;
+const LAMP_PX: [u16; 2] = [560, 120];
+
 /// Accelerometer offset on the wire axes, in m/s². MEMS accelerometers start a few tens of mg
 /// off; 0.1 m/s² is about 10 mg.
 const ACCEL_BIAS: [f32; 3] = [0.1, 0.0, 0.1];
@@ -82,7 +99,7 @@ const START_PITCH_RAD: f64 = 4.0 * core::f64::consts::PI / 180.0;
 /// # Panics
 /// Panics if authored synthetic geometry cannot be constructed or projected.
 pub fn builtin_scenarios() -> Vec<Trace> {
-    [
+    let all_markers = [
         ("stationary-center", Trajectory::Stationary([0.5, 0.5])),
         ("stationary-left", Trajectory::Stationary([0.08, 0.5])),
         ("stationary-right", Trajectory::Stationary([0.92, 0.5])),
@@ -146,10 +163,29 @@ pub fn builtin_scenarios() -> Vec<Trace> {
             "imu-misaligned-start-low",
             Trajectory::GravityMismatch(GravityEvent::Misaligned { start_high: false }),
         ),
-    ]
-    .into_iter()
-    .map(|(name, trajectory)| generate(name, trajectory, Display::CalibrationPlane))
-    .collect()
+    ];
+    let five_markers = [
+        ("marker-out-of-view", Trajectory::Close, Obstacle::None),
+        ("marker-covered", Trajectory::Motion, Obstacle::Cover),
+        (
+            "marker-covered-recoil",
+            Trajectory::GravityMismatch(GravityEvent::Recoil),
+            Obstacle::Cover,
+        ),
+        (
+            "marker-covered-and-lamp",
+            Trajectory::Stationary([0.5, 0.5]),
+            Obstacle::CoverAndLamp,
+        ),
+    ];
+    all_markers
+        .into_iter()
+        .map(|(name, trajectory)| (name, trajectory, Obstacle::None))
+        .chain(five_markers)
+        .map(|(name, trajectory, obstacle)| {
+            generate(name, trajectory, obstacle, Display::CalibrationPlane)
+        })
+        .collect()
 }
 
 /// What shape the display has that the tracker looks at.
@@ -197,7 +233,7 @@ pub fn surface_cases() -> Vec<Trace> {
             } else {
                 Trajectory::Stationary([0.32, 0.37])
             };
-            let mut trace = generate(name, trajectory, display);
+            let mut trace = generate(name, trajectory, Obstacle::None, display);
             trace.provenance.description = format!(
                 "Deterministic {name} display case; mesh-derived truth, markers on the surface, measured surface in the tracker calibration, no physical capture."
             );
@@ -291,7 +327,7 @@ fn apply_display(display: Display, screen: &mut SceneScreen) {
     }
 }
 
-fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
+fn generate(name: &str, trajectory: Trajectory, obstacle: Obstacle, display: Display) -> Trace {
     let mut screen = SceneScreen {
         id: 0.into(),
         calibration: odyssey_sim::synthetic_screen_calibration(),
@@ -344,6 +380,8 @@ fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
         camera_model_wf: optics,
         ..GeneralSettings::default()
     };
+    // Without one of the markers, a second frame has to agree.
+    let frames_to_start = if obstacle == Obstacle::None { 1 } else { 2 };
     let mut frames = Vec::with_capacity(frame_count);
     let mut samples = Vec::with_capacity(frame_count * 2);
     let mut elapsed_us = 0_u64;
@@ -366,7 +404,10 @@ fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
         }
         let (pose, acceleration) = camera_pose(trajectory, elapsed_us);
         let truth = truth_from_pose(&screen, &pose);
-        let projected = project(&screen, &camera, &pose);
+        let mut projected = project(&screen, &camera, &pose);
+        if obstacle != Obstacle::None {
+            projected[COVERED_MARKER] = None;
+        }
         let visible_marker_ids = screen
             .marker_ids
             .iter()
@@ -421,15 +462,20 @@ fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
         let gravity_blackout =
             gravity_event == Some(GravityEvent::Blackout) && (500..650).contains(&index);
         let recoil = gravity_event == Some(GravityEvent::Recoil) && index == 500;
-        let unavailable = initial_blackout || reset_blackout;
-        let dropped = unavailable || gravity_blackout || (is_loss && (60..80).contains(&index));
-        // Coasting through a long blackout and the frame of a recoil reset are not what the
+        let restarting = gravity_event == Some(GravityEvent::Recoil)
+            && (500..500 + frames_to_start).contains(&index);
+        let has_lamp = obstacle == Obstacle::CoverAndLamp;
+        let start_after_lamp = LAMP_FRAMES + frames_to_start - 1;
+        let blackout = initial_blackout || reset_blackout;
+        let unavailable = blackout || (has_lamp && index < start_after_lamp);
+        let dropped = blackout || gravity_blackout || (is_loss && (60..80).contains(&index));
+        // Coasting through a long blackout and the frames of a recoil reset are not what the
         // gravity scenes measure.
-        let unjudged = gravity_blackout || recoil;
+        let unjudged = gravity_blackout || restarting;
         let score = if gravity_event.is_some() {
             index >= 100
         } else {
-            is_loss || index >= 20
+            is_loss || has_lamp || index >= 20
         };
         if reset_recovery && index == 40 {
             samples.push(Sample {
@@ -466,6 +512,7 @@ fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
         let imu_valid = !(unavailable
             || (is_loss && index == 20)
             || (reset_recovery && index == 50)
+            || (has_lamp && index == start_after_lamp)
             || confidence_restart);
         if !missing_imu {
             samples.push(Sample {
@@ -499,6 +546,9 @@ fn generate(name: &str, trajectory: Trajectory, display: Display) -> Trace {
                     *output = [pixel[0].round() as u16, pixel[1].round() as u16];
                 }
             }
+        }
+        if has_lamp && index < LAMP_FRAMES {
+            points[screen.marker_ids.len()] = LAMP_PX;
         }
         samples.push(Sample {
             elapsed_us,
@@ -599,6 +649,10 @@ fn camera_pose(trajectory: Trajectory, elapsed_us: u64) -> (ScenePose, [f64; 3])
     if matches!(trajectory, Trajectory::OffAxis) {
         pose.position_m = [0.18, HEIGHT_M * 0.37, -2.0];
         pose.orientation_xyzw = [0.0, 0.09_f64.sin(), 0.0, 0.09_f64.cos()];
+    }
+    if matches!(trajectory, Trajectory::Close) {
+        pose.position_m = [0.82, HEIGHT_M * 0.5, -0.9];
+        pose.orientation_xyzw = [0.0, 0.0, 0.05_f64.sin(), 0.05_f64.cos()];
     }
     if matches!(trajectory, Trajectory::GravityMismatch(_)) {
         // Turns in place over one second, from 2 s to 3 s, with a smooth start and stop.
@@ -788,6 +842,26 @@ mod tests {
                 .expect("position accuracy measured")
                 > 0.4
         );
+    }
+
+    #[test]
+    fn the_scenes_with_a_marker_missing_show_five() {
+        let traces = builtin_scenarios();
+        let missing: Vec<_> = traces
+            .iter()
+            .filter(|trace| trace.name.starts_with("marker-"))
+            .collect();
+        assert_eq!(missing.len(), 4);
+        for trace in missing {
+            let frames = &trace.scene.as_ref().expect("scene").frames;
+            assert!(
+                frames
+                    .iter()
+                    .all(|frame| frame.visible_marker_ids.len() == 5),
+                "{}",
+                trace.name
+            );
+        }
     }
 
     #[test]
@@ -1067,6 +1141,7 @@ mod tests {
         let mut scene = generate(
             "occlusion-label-test",
             Trajectory::Stationary([0.32, 0.37]),
+            Obstacle::None,
             Display::CalibrationPlane,
         )
         .scene

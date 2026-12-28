@@ -1,7 +1,12 @@
-//! How the app names a device or a Bluetooth address.
+//! How the app names a device or a Bluetooth address, and what it says about a device that needs
+//! something.
 
+use gpui::ElementId;
 use odyssey_hub_client::client::DongleState;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
+
+use crate::components::ui::{Button, ButtonKind, button};
+use crate::theme::Palette;
 
 const PRODUCT_ID_ATS_VM: u16 = 0x520F;
 const PRODUCT_ID_ATS_LITE: u16 = 0x5210;
@@ -144,7 +149,24 @@ fn gate_mark(gate: DeviceGate) -> Option<&'static str> {
         DeviceGate::DesktopUpdateRequired | DeviceGate::Unknown => Some("update the Odyssey app"),
         DeviceGate::ConnectOverUsb => Some("plug in USB to update"),
         DeviceGate::SchemaMismatch => Some("needs update"),
+        DeviceGate::NoUsbPermission => Some("needs USB permission"),
+        DeviceGate::UsbInUse => Some("used by another program"),
     }
+}
+
+/// For a device or dongle that the user may not open.
+pub(crate) const NO_USB_PERMISSION: &str = "Linux doesn't let the Odyssey app open this device. Install the USB rules from the Linux install guide, then unplug the device and plug it back in.";
+/// For a device or dongle that another program has open.
+pub(crate) const USB_IN_USE: &str =
+    "Another program is using this device. Close that program, and the device connects by itself.";
+
+/// Opens the guide that [`NO_USB_PERMISSION`] sends people to.
+pub(crate) fn linux_guide_button(id: impl Into<ElementId>, p: &Palette) -> Button {
+    const GUIDE: &str =
+        "https://github.com/odysseyarm/odyssey/blob/master/docs/install/linux.md#usb-access";
+    button(id, "Open install guide", ButtonKind::Secondary, p)
+        .small()
+        .on_click(|_, _, cx| cx.open_url(GUIDE))
 }
 
 pub(crate) fn gate_message(gate: DeviceGate) -> Option<&'static str> {
@@ -163,6 +185,8 @@ pub(crate) fn gate_message(gate: DeviceGate) -> Option<&'static str> {
             "This device and the Odyssey app are on different versions, so tracking is off. Update the device's firmware or the Odyssey app so both are on the same release."
         }
         DeviceGate::Unknown => "Update the Odyssey app to use this device.",
+        DeviceGate::NoUsbPermission => NO_USB_PERMISSION,
+        DeviceGate::UsbInUse => USB_IN_USE,
     })
 }
 
@@ -176,6 +200,8 @@ pub(crate) fn dongle_message(state: DongleState) -> Option<&'static str> {
             "This dongle's firmware is newer than this version of the Odyssey app. Update the Odyssey app to use it."
         }
         DongleState::Unknown => "Update the Odyssey app to use this dongle.",
+        DongleState::NoUsbPermission => NO_USB_PERMISSION,
+        DongleState::UsbInUse => USB_IN_USE,
     })
 }
 

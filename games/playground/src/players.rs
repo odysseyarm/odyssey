@@ -7,13 +7,13 @@ use bevy::state::state::StateTransitionSystems;
 use bevy::window::{Monitor, OnMonitor, WindowMode};
 use bevy::winit::WINIT_WINDOWS;
 use odyssey_common::ScreenId;
+use odyssey_hub_client::session::{Desktop, Session, SessionEvent};
 use odyssey_hub_common::ScreenInfo;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport};
 use odyssey_hub_common::events::{Pose, TrackingEvent};
 use odyssey_protocol::ProductId;
 
 use crate::game::Screen;
-use crate::hub::{Desktop, Link, Update as HubUpdate, Uuid};
 use crate::plates::Sight;
 use crate::range::Range;
 use crate::rules::{Mode, Round};
@@ -50,6 +50,12 @@ const RANGE_EYE: Vec3 = Vec3::new(0.0, 0.08, 1.1);
 const RANGE_UNIT: f32 = 0.75;
 /// Lowest eye in a range, in meters from the center of the screen. The floor is below it.
 const RANGE_LOWEST: f32 = -1.0;
+
+pub(crate) type Uuid = [u8; 6];
+
+/// The connection to Odyssey Desktop.
+#[derive(Resource)]
+pub(crate) struct Link(pub(crate) Session);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
@@ -342,6 +348,36 @@ pub(crate) struct Hub {
 impl Hub {
     pub(crate) fn online(&self) -> bool {
         self.desktop == Desktop::Connected
+    }
+
+    /// Starts over when Odyssey Desktop comes or goes. Players keep their seats.
+    fn follow(&mut self, desktop: Desktop) {
+        if self.desktop != desktop {
+            *self = Self {
+                desktop,
+                held: self.held,
+                pane: self.pane,
+                players: std::mem::take(&mut self.players),
+                ..default()
+            };
+        }
+    }
+
+    /// Takes the trackers from the connected devices.
+    fn set_devices(&mut self, devices: &[Device]) {
+        let listed = |uuid| devices.iter().any(|d| d.uuid == uuid && is_tracker(d));
+        self.trackers.retain(|tracker| listed(tracker.uuid));
+        for device in devices.iter().filter(|device| is_tracker(device)) {
+            self.seat_player(device.uuid, device.name());
+            let known = self.trackers.iter().position(|t| t.uuid == device.uuid);
+            let index = known.unwrap_or_else(|| {
+                self.trackers.push(Tracker::new(device.uuid));
+                self.trackers.len() - 1
+            });
+            let tracker = &mut self.trackers[index];
+            tracker.wireless = device.events_transport == EventsTransport::Bluetooth;
+            tracker.gate = device.gate;
+        }
     }
 
     /// Takes the calibrated screens. Any other screen isn't calibrated.
@@ -719,7 +755,7 @@ fn place_window(
 }
 
 fn read_hub(
-    link: Option<Res<Link>>,
+    mut link: Option<ResMut<Link>>,
     time: Res<Time>,
     arguments: Res<Arguments>,
     settings: Res<Settings>,
@@ -727,6 +763,11 @@ fn read_hub(
     mut hub: ResMut<Hub>,
     mut shots: MessageWriter<Shot>,
 ) {
+    if let Some(Link(session)) = link.as_deref_mut() {
+        session.update();
+        hub.follow(session.desktop());
+        hub.set_screens(session.screens());
+    }
     let asked = *screen.get() == Screen::Choose;
     hub.retarget(arguments.screen, settings.screen, asked);
     let seconds = time.delta_secs();
@@ -737,50 +778,28 @@ fn read_hub(
             *since += seconds;
         }
     }
-    for update in link.iter().flat_map(|link| link.drain()) {
-        match update {
-            HubUpdate::Desktop(Desktop::Connected) => hub.desktop = Desktop::Connected,
-            HubUpdate::Desktop(desktop @ (Desktop::Missing | Desktop::Outdated)) => {
-                let players = std::mem::take(&mut hub.players);
-                *hub = Hub {
-                    desktop,
-                    held: hub.held,
-                    pane: hub.pane,
-                    players,
-                    ..default()
-                };
-            }
-            HubUpdate::Screens(infos) => {
-                hub.set_screens(&infos);
-                hub.retarget(arguments.screen, settings.screen, asked);
-            }
-            HubUpdate::Devices(mut devices) => {
-                devices.retain(is_tracker);
-                hub.trackers
-                    .retain(|t| devices.iter().any(|device| device.uuid == t.uuid));
-                for device in devices {
-                    hub.seat_player(device.uuid, device.name());
-                    let known = hub.trackers.iter().position(|t| t.uuid == device.uuid);
-                    let index = known.unwrap_or_else(|| {
-                        hub.trackers.push(Tracker::new(device.uuid));
-                        hub.trackers.len() - 1
-                    });
-                    let tracker = &mut hub.trackers[index];
-                    tracker.wireless = device.events_transport == EventsTransport::Bluetooth;
-                    tracker.gate = device.gate;
-                }
-            }
-            HubUpdate::Zeroed(uuid, worked) => hub.zeroed(uuid, worked),
-            HubUpdate::Tracking(uuid, tracking) => hub.track(uuid, tracking),
-            HubUpdate::Shot(uuid, aimed) => {
-                let shot = hub.shot(uuid, &aimed);
+    let Some(Link(session)) = link.as_deref_mut() else {
+        return;
+    };
+    hub.set_devices(session.devices());
+    for device in session.devices() {
+        for tracking in session.new_aims(device.uuid) {
+            hub.track(device.uuid, *tracking);
+        }
+    }
+    while let Some(event) = session.next_event() {
+        match event {
+            SessionEvent::Shot { device, aim } => {
+                let shot = aim.and_then(|aimed| hub.shot(device, &aimed));
+                let screen = aim.map(|aimed| aimed.screen_id.get());
                 let counted = shot.is_some();
-                let screen = aimed.screen_id.get();
-                debug!("shot from {uuid:02x?} on screen id {screen}, counted: {counted}");
+                debug!("shot from {device:02x?} on screen id {screen:?}, counted: {counted}");
                 if let Some(shot) = shot {
                     shots.write(shot);
                 }
             }
+            SessionEvent::Zeroed { device, worked } => hub.zeroed(device, worked),
+            SessionEvent::ZeroSaved { .. } | SessionEvent::Battery { .. } => {}
         }
     }
 }
@@ -1019,6 +1038,18 @@ mod tests {
         // A newer hub could have more screens than the game knows.
         hub.set_screens(&[screen(4), screen(200)]);
         assert_eq!(calibrated(&hub), [4]);
+    }
+
+    #[test]
+    fn players_keep_their_seats_while_desktop_restarts() {
+        let mut hub = hub(vec![tracker(1)]);
+        hub.seat_player([1; 6], "Left");
+        hub.held = Some(0.into());
+        hub.follow(Desktop::NotRunning);
+        assert!(hub.trackers.is_empty() && hub.glass.is_none() && !hub.online());
+        hub.follow(Desktop::Connected);
+        assert!(hub.online() && hub.had_screen());
+        assert_eq!(hub.name(Shooter::Tracker([1; 6])), "Left");
     }
 
     #[test]

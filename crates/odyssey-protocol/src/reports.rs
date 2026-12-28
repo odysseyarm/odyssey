@@ -15,7 +15,7 @@ use crate::v1::{AccelConfig, GyroConfig};
 /// Since: Odyssey Desktop 0.7.5.
 #[protocol_type(no_cbor)]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkersReport {
     /// The middle of the frame's exposure, in microseconds on the clock of
@@ -45,7 +45,7 @@ impl MarkersReport {
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(from_py_object))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseMarkersReport {
     /// As in [`MarkersReport::timestamp`].
@@ -152,7 +152,7 @@ pub struct SpotsReport {
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(from_py_object))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ImuReport {
     pub timestamp: u32,
@@ -168,7 +168,7 @@ pub struct ImuReport {
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImpactReport {
     pub timestamp: u32,
@@ -179,7 +179,7 @@ pub struct ImpactReport {
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BatteryReport {
     pub percent: u8,

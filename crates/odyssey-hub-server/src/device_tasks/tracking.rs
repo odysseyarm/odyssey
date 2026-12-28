@@ -71,7 +71,7 @@ const IMU_GAP_NOISE: GapNoise = GapNoise {
 const MAX_MOTION_US: u32 = 15_000;
 
 /// Without motion for this long, the attitude is too uncertain to coast on.
-const MAX_COAST_US: u32 = 100_000;
+pub(super) const MAX_COAST_US: u32 = 100_000;
 
 /// How long ago the pose of a zero can be: the longest shot delay, and the way to an app and back.
 const MAX_ZERO_AGE_US: u32 = 1_500_000;
@@ -306,6 +306,7 @@ impl ZeroBasis {
 struct NearFieldRefinement {
     /// The server's list this state was built against, compared by pointer.
     source: Option<Arc<Calibrations>>,
+    /// The screens that the tracker follows, `None` if it follows all of [`Self::source`].
     scoped: Option<Arc<Calibrations>>,
     accepted: Option<AcceptedRefinement>,
     /// Collects frames until it can solve. Dropped after each accepted refinement and replaced
@@ -802,8 +803,8 @@ impl DeviceTracker {
         }
     }
 
-    /// Logs what the matcher got when a full pattern is in view and the filter has no pose, so a
-    /// log is enough to repeat the match offline.
+    /// Logs what the matcher got when enough markers to start are in view and the filter has no
+    /// pose, so a log is enough to repeat the match offline.
     fn log_unmatched(
         &mut self,
         device: &Device,
@@ -811,7 +812,8 @@ impl DeviceTracker {
         near_points: &[Point2<f32>],
         context: &DeviceTaskContext,
     ) {
-        let unmatched = near_points.len() >= MARKERS && !self.timeline.at_frame().init();
+        // One marker can be missing.
+        let unmatched = near_points.len() >= MARKERS - 1 && !self.timeline.at_frame().init();
         let Some(elapsed) = self.unmatched.record(unmatched, Instant::now()) else {
             return;
         };
@@ -820,10 +822,7 @@ impl DeviceTracker {
             return;
         }
         let camera = self.near_field();
-        let points = build_markers_from_points(near_points, camera, None)
-            .iter()
-            .map(|marker| marker.position)
-            .collect();
+        let markers = build_markers_from_points(near_points, camera, None);
         let gravity = self.gravity_at(timestamp);
         tracing::warn!(
             uuid = ?device.uuid,
@@ -836,7 +835,13 @@ impl DeviceTracker {
             screens = ?calibrations.iter().map(|(id, _)| id.get()).collect::<Vec<_>>(),
             "Markers in view but no tracking for {:.1} s: {}",
             elapsed.as_secs_f32(),
-            unmatched::reason(&points, gravity, self.accel, &calibrations),
+            unmatched::reason(
+                &markers,
+                gravity,
+                self.accel,
+                &calibrations,
+                self.sees_other_screens()
+            ),
         );
     }
 
@@ -891,6 +896,7 @@ impl DeviceTracker {
             wide_markers,
             gravity,
             calibrations.for_cv(),
+            self.sees_other_screens(),
         ) else {
             return ArrayVec::new();
         };
@@ -928,6 +934,33 @@ impl DeviceTracker {
             calibrations,
         );
         matched_report_points(&matched, near_points)
+    }
+
+    /// How far each marker of a frame at `timestamp` is from where the filter expects it, in the
+    /// picture at a distance of 1. `None` unless the filter has a pose at that time.
+    #[cfg(feature = "tracking-regression")]
+    pub(super) fn marker_errors(
+        &self,
+        timestamp: u32,
+        near_points: [Point2<u16>; 16],
+    ) -> Option<[Option<Vector2<f32>>; MARKERS]> {
+        let state = self.timeline.now();
+        if !state.init() || self.timeline.timestamp() != timestamp {
+            return None;
+        }
+        let screen = self.screen_in_use(ScreenId::new(state.screen_id))?;
+        let near_points = detected_points(&near_points);
+        let markers = build_markers_from_points(&near_points, self.near_field(), None);
+        let matched = state.match_markers_from_eskf(&markers, &[], &screen.object_points);
+        let pose = Isometry3::from_parts(
+            state.filter.position.coords.into(),
+            state.filter.orientation,
+        );
+        Some(std::array::from_fn(|marker| {
+            let expected = pose.inverse_transform_point(&screen.object_points[marker]);
+            let seen = markers[matched.nf[marker]?].position;
+            Some(seen.coords - expected.xy().coords / expected.z)
+        }))
     }
 
     /// Solves pose and aimpoint from the current filter state, applying the device's stored
@@ -1058,6 +1091,12 @@ impl DeviceTracker {
             Some(accepted) => Arc::clone(&accepted.calibrations),
             None => self.refinement.scoped.clone().unwrap_or(loaded),
         }
+    }
+
+    /// Whether the camera can also see markers of calibrated screens that the tracker doesn't
+    /// follow, such as those of another group.
+    const fn sees_other_screens(&self) -> bool {
+        self.refinement.scoped.is_some()
     }
 
     /// The calibration of a screen with this connection's refined marker positions, if any. A
@@ -1472,6 +1511,8 @@ fn refined_near_field(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use odyssey_autocalib::session::save_calibration;
     use odyssey_hub_common::device::{
         DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
@@ -1749,17 +1790,98 @@ mod tests {
         let calibrations = edge_calibrations();
         let tracker = lite1_tracker();
         let seen = seen_from_front(&calibrations);
-        let points = build_markers_from_points(&seen, tracker.near_field(), None)
-            .iter()
-            .map(|marker| marker.position)
-            .collect();
+        let markers = build_markers_from_points(&seen, tracker.near_field(), None);
         let level = gravity_in_sensor_frame(&Rotation3::identity());
         let tilted = gravity_in_sensor_frame(&Rotation3::from_axis_angle(&Vector3::y_axis(), 0.5));
         let (still, falling) = (Vector3::new(0.0, 0.0, 9.8), Vector3::zeros());
-        let reason = |gravity, accel| unmatched::reason(&points, gravity, accel, &calibrations);
-        assert!(reason(level, still).contains("tracking did not start"));
-        assert!(reason(tilted, still).contains("filtered tilt is wrong"));
-        assert!(reason(tilted, falling).contains("fit no screen"));
+        for missing in [0, 1] {
+            let markers = &markers[missing..];
+            let reason =
+                |gravity, accel| unmatched::reason(markers, gravity, accel, &calibrations, false);
+            assert!(reason(level, still).contains("tracking did not start"));
+            assert!(reason(tilted, still).contains("filtered tilt is wrong"));
+            assert!(reason(tilted, falling).contains("fit no screen"));
+        }
+        let screen = only_screen(&calibrations);
+        let two = [0, 1].map(|id| (ScreenId::new(id), screen.clone()));
+        for (calibrations, other_screens) in
+            [(&two.into_iter().collect(), false), (&*calibrations, true)]
+        {
+            let reason =
+                unmatched::reason(&markers[1..], level, still, calibrations, other_screens);
+            assert!(reason.contains("one marker is missing"), "{reason}");
+        }
+    }
+
+    /// Whether tracking starts on `own` when the camera sees `seen`.
+    fn starts(own: ScreenId, calibrated: Calibrations, seen: &[Point2<f32>]) -> bool {
+        let mut tracker = lite1_tracker();
+        tracker.select_screen_scope(ScreenScope::Screens([own].into_iter().collect()));
+        let followed = tracker.calibrations_for_frame(Arc::new(calibrated));
+        for timestamp in [0, 5_555, 11_110] {
+            let units = MarkersReport::UNITS_PER_PX;
+            tracker.observe_with(timestamp, seen, &[], units, &followed);
+        }
+        tracker.timeline.now().init()
+    }
+
+    /// A tracker only looks for the screens of its group, but its camera also sees the others.
+    #[test]
+    fn five_markers_of_a_screen_in_another_group_do_not_start_tracking() {
+        let shown = edge_calibrations();
+        let own_id = ScreenId::new(SCREEN.get() + 1);
+        let mut own = only_screen(&shown).clone();
+        own.object_points[0].x += 0.3;
+        // Without the marker that differs. It is the second one that `seen_from_front` lists.
+        let mut seen = seen_from_front(&shown);
+        seen.remove(1);
+        let alone = Calibrations::from_iter([(own_id, own.clone())]);
+        assert!(starts(own_id, alone, &seen));
+        let both = [(SCREEN, only_screen(&shown).clone()), (own_id, own)];
+        assert!(!starts(own_id, both.into_iter().collect(), &seen));
+    }
+
+    /// The hub doesn't know the screens of another computer, so `MARKERS.md` asks for this.
+    #[test]
+    fn two_different_markers_tell_a_screen_from_an_unknown_one() {
+        let shown = edge_calibrations();
+        let mut own = only_screen(&shown).clone();
+        own.object_points[0].x += 0.2;
+        own.object_points[3].x -= 0.2;
+        for missing in 0..MARKERS {
+            let mut seen = seen_from_front(&shown);
+            seen.remove(missing);
+            let alone = Calibrations::from_iter([(SCREEN, own.clone())]);
+            assert!(!starts(SCREEN, alone, &seen), "without {missing}");
+        }
+    }
+
+    #[tokio::test]
+    async fn five_markers_that_do_not_start_tracking_are_logged() {
+        let calibrations = edge_calibrations();
+        let mut points = seen_points(&calibrations);
+        let (device, context, _events) = connected(calibrations);
+        points[0] = Point2::origin();
+        for (points, is_logged) in [(points, true), ([Point2::origin(); 16], false)] {
+            let mut tracker = lite1_tracker();
+            // On its side, so the markers don't fit.
+            let motion = DeviceStreamEvent::Imu(
+                ImuReport {
+                    timestamp: 10_000,
+                    duration_us: 10_000,
+                    accel: Vector3::new(9.81, 0.0, 0.0),
+                    gyro: Vector3::zeros(),
+                }
+                .into(),
+            );
+            let timestamp = 6_000;
+            let frame = DeviceStreamEvent::Markers(MarkersReport { timestamp, points });
+            tracker
+                .handle_reports(&device, vec![motion, frame], &context)
+                .await;
+            let later = Instant::now() + Duration::from_secs(1);
+            assert_eq!(tracker.unmatched.record(true, later).is_some(), is_logged);
+        }
     }
 
     /// An sd that passes the limit with room to spare.

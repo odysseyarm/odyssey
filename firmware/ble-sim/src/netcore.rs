@@ -13,7 +13,8 @@ use bt_hci::cmd::le::{
     LeLongTermKeyRequestReply, LeReadBufferSize, LeReadFilterAcceptListSize,
     LeReadLocalSupportedFeatures, LeRemoveDeviceFromResolvingList, LeSetAddrResolutionEnable,
     LeSetAdvData, LeSetAdvEnable, LeSetAdvParams, LeSetDataLength, LeSetEventMask,
-    LeSetPrivacyMode, LeSetRandomAddr, LeSetResolvablePrivateAddrTimeout, LeSetScanResponseData,
+    LeSetHostFeatureV2, LeSetPrivacyMode, LeSetRandomAddr, LeSetResolvablePrivateAddrTimeout,
+    LeSetScanResponseData,
 };
 use bt_hci::cmd::link_control::Disconnect;
 use bt_hci::cmd::{Opcode, OpcodeGroup};
@@ -104,6 +105,7 @@ impl Link {
                     HostBufferSize,
                     ReadBdAddr,
                     LeSetEventMask,
+                    LeSetHostFeatureV2,
                     LeSetRandomAddr,
                     LeReadBufferSize,
                     LeReadLocalSupportedFeatures,

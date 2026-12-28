@@ -3,7 +3,7 @@
 //! It accepts only private IPv4 peers and requests for its own host and origin, gives each paired
 //! device a token in a cookie, and forwards every request to the UI side as a `Request`.
 
-use std::io::{Cursor, ErrorKind};
+use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +23,8 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::ring;
+use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 const MAX_BODY_BYTES: usize = 4 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -122,7 +124,7 @@ fn concerns_one_connection(error: ErrorKind) -> bool {
 
 fn load_tls(ip: Ipv4Addr) -> Result<(Arc<ServerConfig>, String), String> {
     let (cert_bytes, key_bytes) = super::identity::load(ip)?;
-    let certs = rustls_pemfile::certs(&mut Cursor::new(cert_bytes))
+    let certs = CertificateDer::pem_slice_iter(&cert_bytes)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|err| format!("cannot parse remote certificate PEM: {err}"))?;
     let leaf = certs
@@ -133,9 +135,12 @@ fn load_tls(ip: Ipv4Addr) -> Result<(Arc<ServerConfig>, String), String> {
         .map(|byte| format!("{byte:02X}"))
         .collect::<Vec<_>>()
         .join(":");
-    let key = rustls_pemfile::private_key(&mut Cursor::new(key_bytes))
-        .map_err(|err| format!("cannot parse remote private key PEM: {err}"))?
-        .ok_or_else(|| "remote private key PEM contains no private key".to_owned())?;
+    let key = PrivateKeyDer::from_pem_slice(&key_bytes)
+        .map_err(|err| format!("cannot parse remote private key PEM: {err}"))?;
+    #[expect(
+        deprecated,
+        reason = "aws-lc-rs has post-quantum algorithms, but it is C code that has to build for every system"
+    )]
     let provider = Arc::new(ring::default_provider());
     let config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

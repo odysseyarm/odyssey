@@ -172,7 +172,7 @@ impl Wizard {
         }
     }
 }
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 impl Wizard {
     /// Navigation tests need no startup I/O that could wake GPUI from Tokio.
     pub(crate) fn stop_startup_io(&mut self) {
@@ -186,7 +186,7 @@ impl Wizard {
     }
 }
 
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod tests {
     use std::rc::Rc;
 

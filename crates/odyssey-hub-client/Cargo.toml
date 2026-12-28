@@ -15,11 +15,15 @@ nalgebra = "0.35"
 odyssey-hub-server-interface = { workspace = true }
 odyssey-hub-common = { workspace = true }
 odyssey-protocol = { path = "../odyssey-protocol", default-features = false, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tonic = { workspace = true }
-tower = "0.4.13"
+tower = { version = "0.5", features = ["util"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 thiserror = "2.0.17"
 interprocess = { workspace = true, features = ["tokio"] }
 futures = "0.3.31"
+
+[dev-dependencies]
+tonic-prost = "0.14"

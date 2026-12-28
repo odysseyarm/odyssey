@@ -128,7 +128,10 @@ fn run_session(
     assert_eq!(saved.path, bundle_path);
     assert_eq!(saved.bytes, std::fs::metadata(&bundle_path).unwrap().len());
     let zip = zip::ZipArchive::new(std::fs::File::open(&bundle_path).unwrap()).unwrap();
-    let names: Vec<_> = zip.file_names().map(str::to_owned).collect();
+    let names: Vec<_> = zip
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
     assert!(names.iter().any(|n| n == "summary.txt"), "{names:?}");
     assert!(names.iter().any(|n| n == "calibration.log"), "{names:?}");
     if matches!(outcome, Some(Ended::Finished(_))) {

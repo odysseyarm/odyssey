@@ -1,19 +1,18 @@
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
-use super::rpc_error::RpcError;
-
-/// Where a task reports the outcome of a command: the value, or why it failed.
-pub(super) type TaskReply<T> = oneshot::Sender<Result<T, String>>;
+use super::rpc_error::{RpcError, Task};
+use crate::device_tasks::Reply;
 
 /// The command channel of one device task or dongle task.
 pub(super) struct TaskSender<Message> {
-    /// "device" or "dongle", for error messages.
-    task: &'static str,
+    /// For error messages.
+    task: Task,
     sender: mpsc::Sender<Message>,
 }
 
 impl<Message> TaskSender<Message> {
-    pub(super) fn new(task: &'static str, sender: mpsc::Sender<Message>) -> Self {
+    pub(super) fn new(task: Task, sender: mpsc::Sender<Message>) -> Self {
         Self { task, sender }
     }
 
@@ -21,20 +20,20 @@ impl<Message> TaskSender<Message> {
     /// waits for the task's answer. Waits for room in the channel if it is full.
     pub(super) async fn request<T>(
         &self,
-        command: impl FnOnce(TaskReply<T>) -> Message,
+        command: impl FnOnce(Reply<T>) -> Message,
     ) -> Result<T, RpcError> {
         let (reply, answer) = oneshot::channel();
         let task = self.task;
         self.sender.send(command(reply)).await.map_err(|cause| {
             tracing::debug!("{task} task closed its command channel: {cause}");
-            RpcError::TaskUnavailable { task }
+            RpcError::TaskEnded(task)
         })?;
         match answer.await {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(message)) => Err(RpcError::TaskFailed(message)),
+            Ok(Err(error)) => Err(RpcError::TaskFailed(task, error)),
             Err(cause) => {
                 tracing::debug!("{task} task dropped its reply: {cause}");
-                Err(RpcError::ReplyDropped { task })
+                Err(RpcError::ReplyDropped(task))
             }
         }
     }
@@ -44,7 +43,10 @@ impl<Message> TaskSender<Message> {
         let task = self.task;
         self.sender.try_send(command).map_err(|cause| {
             tracing::debug!("{task} task rejected a command: {cause}");
-            RpcError::TaskUnavailable { task }
+            match cause {
+                TrySendError::Full(_) => RpcError::TaskBusy(task),
+                TrySendError::Closed(_) => RpcError::TaskEnded(task),
+            }
         })
     }
 }

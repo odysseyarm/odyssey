@@ -17,7 +17,7 @@ use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, Sp
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, trace, warn};
+use tracing::{Instrument as _, debug, trace, warn};
 
 use super::control_transfer::{QUICK_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
 use super::hex_address::HexAddress;
@@ -34,7 +34,7 @@ mod operations;
 mod registers;
 mod streams;
 #[cfg(test)]
-mod test_peer;
+pub(super) mod test_peer;
 
 pub use streams::{MarkerReport, MotionReport, Report, StreamKind};
 #[cfg(test)]
@@ -95,8 +95,7 @@ pub(super) struct Core {
     pub(super) tx: TransferTx,
     pub(super) hello: OnceLock<Hello>,
     endpoints: OnceLock<Option<Vec<WireKey>>>,
-    /// Whether the link carries nothing but updates, whatever the unit's version is.
-    updates_only: bool,
+    kind: LinkKind,
     streams: streams::Streams,
     /// Where the dispatcher sends image messages while a capture session runs.
     pub(super) images: Mutex<Option<mpsc::Sender<UnitMsg>>>,
@@ -105,6 +104,11 @@ pub(super) struct Core {
 }
 
 impl Core {
+    /// Whether the link carries nothing but updates, whatever the unit's version is.
+    fn updates_only(&self) -> bool {
+        self.kind.updates() == Updates::OverLinkOnly
+    }
+
     /// The sender, limited to what the peer announced it accepts.
     fn sender(&self) -> TransferTx {
         match self.hello.get() {
@@ -149,7 +153,7 @@ impl Core {
 
     fn check_request(&self, request: &Request) -> Result<()> {
         if self.hello.get().is_some_and(|hello| {
-            (self.updates_only || !hello.protocol_compatibility().is_eq())
+            (self.updates_only() || !hello.protocol_compatibility().is_eq())
                 && !request.allowed_for_update()
         }) {
             return Err(Error::UpdateRequired);
@@ -229,7 +233,7 @@ impl VmDevice {
             tx: TransferTx { writer, limit },
             hello: OnceLock::new(),
             endpoints: OnceLock::new(),
-            updates_only: kind.updates() == Updates::OverLinkOnly,
+            kind,
             streams: streams::Streams::default(),
             images: Mutex::new(None),
             pairing: Pairing::default(),
@@ -246,18 +250,21 @@ impl VmDevice {
         let (image_requests, image_receiver) = mpsc::channel(1);
         let dispatcher_core = Arc::clone(&core);
         let image_core = Arc::clone(&core);
-        tokio::spawn(async move {
-            // One supervised lifetime: image cleanup is awaited, never spawned from Drop or
-            // detached from the dispatcher.
-            tokio::join!(
-                async {
-                    run_dispatcher(dispatcher_core, incoming, dispatcher_cancel).await;
-                    image_cancel.cancel();
-                },
-                image_session::supervise(image_core, image_receiver, supervisor_cancel),
-            );
-            dispatcher_link.cancel();
-        });
+        tokio::spawn(
+            async move {
+                // One supervised lifetime: image cleanup is awaited, never spawned from Drop or
+                // detached from the dispatcher.
+                tokio::join!(
+                    async {
+                        run_dispatcher(dispatcher_core, incoming, dispatcher_cancel).await;
+                        image_cancel.cancel();
+                    },
+                    image_session::supervise(image_core, image_receiver, supervisor_cancel),
+                );
+                dispatcher_link.cancel();
+            }
+            .in_current_span(),
+        );
 
         Self {
             core,
@@ -273,7 +280,7 @@ impl VmDevice {
         let kind = transport.kind;
         let radio = kind.is_radio();
         let device = Self::start(transport);
-        let request = Request::Hello(HostHello::CURRENT);
+        let request = Request::Hello(HostHello::TO_TRACKER);
         let answer = if radio {
             device
                 .core
@@ -437,10 +444,16 @@ impl VmDevice {
             .expect("a VmDevice is returned only after the unit answered Hello")
     }
 
+    /// What the link goes over, for a log.
+    #[must_use]
+    pub fn link_name(&self) -> &'static str {
+        self.core.kind.name()
+    }
+
     /// Whether the link can carry normal control and report traffic.
     #[must_use]
     pub fn control_ready(&self) -> bool {
-        !self.core.updates_only && self.hello().protocol_compatibility().is_eq()
+        !self.core.updates_only() && self.hello().protocol_compatibility().is_eq()
     }
 
     /// How the unit's data-schema hash compares with this build's. The caller decides what a

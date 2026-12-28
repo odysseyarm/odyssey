@@ -106,7 +106,6 @@ opt-level = "z"
 codegen-units = 1
 
 [patch.crates-io]
-kdl = { git = "https://github.com/a6b6f64a/kdl-rs", rev = "bb49e5a671f4186046a2acb2df0342e4c0a498ab" }
 embassy-usb = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
 embassy-usb-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
 embassy-nrf = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }

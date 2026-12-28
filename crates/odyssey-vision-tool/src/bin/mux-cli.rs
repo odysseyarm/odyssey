@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use eros::{Context as _, Result};
 use nusb::MaybeFuture as _;
-use odyssey_protocol::USB_VENDOR_ID;
-use odyssey_usb::device::{MuxDevice, ProductId};
+use odyssey_usb::device::MuxDevice;
+use odyssey_usb::find::{self, Kind, UsbDevice};
 
 /// USB endpoints probed by `usb-info` (address of each expected endpoint).
 const BULK_OUT_ENDPOINT: u8 = 0x01;
@@ -56,16 +56,13 @@ enum Commands {
 }
 
 fn list_dongles() -> Result<Vec<nusb::DeviceInfo>> {
-    let devices: Vec<_> = nusb::list_devices()
+    Ok(find::list()
         .wait()
         .context("Failed to list USB devices")?
-        .filter(|info| {
-            info.vendor_id() == USB_VENDOR_ID
-                && ProductId::from_u16(info.product_id()) == Some(ProductId::Mux)
-        })
-        .collect();
-
-    Ok(devices)
+        .into_iter()
+        .filter(|device| device.kind() == Kind::Dongle)
+        .map(UsbDevice::into_info)
+        .collect())
 }
 
 /// The dongle selected by `--device`, or the only one connected.

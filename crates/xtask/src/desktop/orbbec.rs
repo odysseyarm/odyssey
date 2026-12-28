@@ -213,7 +213,8 @@ fn extract(archive: &[u8], files: &[String], dest: &Path) -> eros::Result<Vec<St
     // Archives made on Windows store `\` separators.
     let mut index = HashMap::new();
     for name in zip.file_names() {
-        index.insert(name.replace('\\', "/"), name.to_owned());
+        let name = name.context("reading a name in the SDK archive")?;
+        index.insert(name.replace('\\', "/"), name.into_owned());
     }
     let mut missing = Vec::new();
     for file in files {

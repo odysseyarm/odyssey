@@ -18,8 +18,11 @@ This file records user-visible changes in each release. The format follows [Keep
 - Units with an ICM-42688-P motion sensor (WHO_AM_I 0x47) now use it, as units with the -V (0xDB) already did.
 - A 304 ms press of the power button turns the tracker off, instead of 500 ms. Turning it on takes the same press with or without USB connected.
 - The tracker turns itself off when its battery stays below 3.1 V for 5 seconds without USB power. The light blinks red quickly first.
+- The tracker turns itself off when nobody has used it for 15 minutes and it has no USB power, such as when Odyssey is closed or the computer is asleep. The light blinks red quickly first. Press the button to turn it back on.
 - USB diagnostics show `[ready]` once the tracker has started everything it needs.
+- After a crash, USB diagnostics in Odyssey show the addresses of the code that crashed, so support can find the cause.
 - After a shot, the tracker ignores more shots for 25 ms instead of 100 ms, so fast follow-up shots count. A tracker that already has saved settings keeps its own time until you change it or load the defaults.
+- The tracker and its dongle talk every 2.5 ms instead of every 7.5 ms, so the aim follows sooner. The tracker and the dongle both need this version or later.
 
 ### Fixed
 
@@ -43,3 +46,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Pairing a tracker again with a dongle that still knows it works. Before, the tracker did not notice that the dongle was back, and dropped the connection when the time to pair ran out.
 - After the computer sleeps and wakes up, the tracker goes on where it was. Before, it could stay silent and refuse every command until you plugged it in again.
 - A tracker whose camera is broken still starts, so you can update it, read its USB diagnostics and turn it off. Before, it restarted endlessly and never showed up on USB.
+- The battery level uses the current that the tracker measures at that moment. Before, the tracker read the result too early and could use the one before.

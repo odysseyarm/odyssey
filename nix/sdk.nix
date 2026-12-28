@@ -419,6 +419,8 @@ let
               cmake --build "$build"
               timeout 60 "$build/odyssey-hub-client" | tee "$build.log"
               grep -qi "connect" "$build.log"
+              timeout --preserve-status 2 "$build/session" | tee "$build-session.log"
+              grep -q "Start Odyssey Desktop" "$build-session.log"
             done
           done
         done
@@ -445,8 +447,8 @@ let
         touch $out
       '';
 
-  # Installs the wheel this builder can run, then type-checks and runs the Python sample and the
-  # quickstart program with it. mypy.ini has no ohc_uniffi types, so python-types can't.
+  # Installs the wheel this builder can run, then type-checks and runs the Python samples and the
+  # quickstart programs with it. mypy.ini has no ohc_uniffi types, so python-types can't.
   wheelImport =
     name: wheel:
     pkgs.runCommand name
@@ -465,7 +467,7 @@ let
         export PYTHONPATH="$TMPDIR/site"
         python -c "import ohc_uniffi"
         samples=${../sdk/odyssey-hub-client-uniffi/samples/py}
-        MYPYPATH="$TMPDIR/site" mypy --follow-imports=silent "$samples/odyhubclient/main.py"
+        MYPYPATH="$TMPDIR/site" mypy --follow-imports=silent "$samples"/odyhubclient/*.py
         python "$samples/test_samples.py" ${../docs/sdk/quickstart.md}
         touch $out
       '';
@@ -519,8 +521,8 @@ let
     '';
     installPhase = "true";
   };
-  # The C# package and its test app, built from the pinned packages. The app has no hub to
-  # connect to here, so it only shows that the native library loads and errors arrive.
+  # The C# package, its test app and the session sample, built from the pinned packages. They have
+  # no hub to connect to here, so they only show that the native library loads and errors arrive.
   dotnetClient = pkgs.runCommand "sdk-dotnet-client" { nativeBuildInputs = [ dotnetSdk ]; } ''
     ${dotnetEnv}
     cp -r --no-preserve=mode ${common.source}/sdk/odyssey-hub-client-uniffi/dotnet dotnet
@@ -536,6 +538,12 @@ let
 
     dotnet restore OdysseyHubClient.UnitTest --source ${nugetDeps} -p:NuGetAudit=false -p:UseAppHost=false
     dotnet run --project OdysseyHubClient.UnitTest --no-restore -p:UseAppHost=false
+
+    dotnet restore OdysseyHubClient.Session --source ${nugetDeps} -p:NuGetAudit=false -p:UseAppHost=false
+    dotnet publish OdysseyHubClient.Session -o session --no-restore -p:UseAppHost=false
+    timeout 10 dotnet session/OdysseyArm.HubClient.Session.dll > session.log || true
+    cat session.log
+    grep -q "Start Odyssey Desktop" session.log
     touch $out
   '';
   # nix run .#sdk-dotnet-pack -- [version] from the repository root, after the

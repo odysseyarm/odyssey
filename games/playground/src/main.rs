@@ -8,7 +8,6 @@ mod dice;
 mod dungeon;
 mod flashlight;
 mod game;
-mod hub;
 mod mips;
 mod optics;
 mod plates;
@@ -30,6 +29,7 @@ use bevy::prelude::*;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::window::PresentMode;
 use odyssey_common::ScreenId;
+use odyssey_hub_client::session::Session;
 
 /// The launch arguments Odyssey Desktop passes to a game.
 #[derive(Resource, Debug, Default, PartialEq)]
@@ -89,9 +89,9 @@ fn main() -> AppExit {
         ui::UiPlugin,
         sound::SoundPlugin,
     ));
-    match hub::Link::open() {
-        Ok(link) => {
-            app.insert_resource(link);
+    match Session::new() {
+        Ok(session) => {
+            app.insert_resource(players::Link(session));
         }
         Err(error) => error!("trackers are not available: {error}"),
     }

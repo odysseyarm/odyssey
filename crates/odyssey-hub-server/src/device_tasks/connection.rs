@@ -145,7 +145,7 @@ pub(super) fn markers_supported(hello: &Hello) -> bool {
     let kinds: &[ReportKind] = match ProductId::from_u16(hello.product_id) {
         Some(ProductId::AtsPro) => &[ReportKind::Markers, ReportKind::SparseMarkers],
         Some(ProductId::AtsVm | ProductId::AtsLite) => &[ReportKind::LegacyMarkers],
-        Some(ProductId::Mux) | None => &[
+        Some(ProductId::Mux | ProductId::MarkerBoard) | None => &[
             ReportKind::Markers,
             ReportKind::SparseMarkers,
             ReportKind::LegacyMarkers,
