@@ -98,7 +98,7 @@ odyssey-hub-client = { path = "../../crates/odyssey-hub-client" }
 odyssey-hub-server-interface = { path = "../../crates/odyssey-hub-server-interface" }
 tokio = "1.37.0"
 tokio-util = "0.7.10"
-tonic = "0.11.0"
+tonic = "0.14"
 nalgebra = "0.35"
 uniffi = { version = "0.31.0", features = ["tokio"] }
 thiserror = "2.0.17"

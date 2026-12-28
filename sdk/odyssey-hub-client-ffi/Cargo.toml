@@ -91,7 +91,7 @@ odyssey-hub-client = { path = "../../crates/odyssey-hub-client" }
 odyssey-hub-server-interface = { path = "../../crates/odyssey-hub-server-interface" }
 tokio = "1.37.0"
 tokio-util = "0.7.10"
-tonic = "0.11.0"
+tonic = "0.14"
 nalgebra = "0.35"
 futures-util = "0.3.31"
 parking_lot = "0.12"

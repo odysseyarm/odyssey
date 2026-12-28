@@ -88,10 +88,6 @@ impl DeviceHandler {
         self.image_session.is_some() || self.image_reboot_required
     }
 
-    #[expect(
-        clippy::result_large_err,
-        reason = "image RPC replies carry tonic::Status; boxing would add an allocation"
-    )]
     pub(super) async fn start_image_session(
         &mut self,
         config: ImageStreamConfig,

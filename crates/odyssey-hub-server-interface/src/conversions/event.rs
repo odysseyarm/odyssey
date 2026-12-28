@@ -202,6 +202,7 @@ impl TryFrom<Event> for common::events::Event {
                     device_event::DeviceEventOneof::CapabilitiesChanged(_) => {
                         common::events::DeviceEventKind::StateChanged
                     }
+                    #[expect(deprecated, reason = "a hub from before 0.7 can send it")]
                     device_event::DeviceEventOneof::Packet(_) => return Err(()),
                     device_event::DeviceEventOneof::PairingResult(e) => {
                         common::events::DeviceEventKind::PairingResult {

@@ -1,4 +1,5 @@
 use futures::StreamExt as _;
+use hyper_util::rt::TokioIo;
 use interprocess::local_socket::tokio::prelude::LocalSocketStream;
 #[cfg(not(windows))]
 use interprocess::local_socket::traits::tokio::Stream as _;
@@ -184,7 +185,10 @@ impl Client {
         // Connect eagerly rather than lazily: no RPC works without the socket. The
         // connector dials the local socket and ignores this URI.
         let channel = Endpoint::try_from("http://[::]:50051")?
-            .connect_with_connector(service_fn(move |_: Uri| dial(name.clone())))
+            .connect_with_connector(service_fn(move |_: Uri| {
+                let connection = dial(name.clone());
+                async { connection.await.map(TokioIo::new) }
+            }))
             .await?;
 
         Ok(Self {
@@ -1599,7 +1603,8 @@ impl DeviceClient {
 
 #[cfg(test)]
 mod tests {
-    use tonic::codec::{Codec as _, ProstCodec};
+    use tonic::codec::Codec as _;
+    use tonic_prost::ProstCodec;
 
     use super::*;
 
@@ -1607,7 +1612,7 @@ mod tests {
     async fn a_marker_hold_ends_with_its_stream() {
         let mut hold = MarkerHold(tonic::Streaming::new_request(
             ProstCodec::<proto::EmptyReply, proto::EmptyReply>::default().decoder(),
-            tonic::body::empty_body(),
+            tonic::body::Body::empty(),
             None,
             None,
         ));

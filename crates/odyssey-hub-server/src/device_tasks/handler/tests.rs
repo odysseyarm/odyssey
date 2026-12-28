@@ -1743,10 +1743,6 @@ async fn a_request_that_fails_over_a_pulled_cable_goes_over_ble() {
     );
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "test helper preserves the image RPC's Result<_, Status> contract"
-)]
 async fn request_images(
     harness: &Harness,
 ) -> Result<crate::device_tasks::image_stream::ImageResponseStream, tonic::Status> {
