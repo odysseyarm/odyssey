@@ -7,7 +7,7 @@ pub const USB_VENDOR_ID: u16 = 0x1915;
 
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum ProductId {

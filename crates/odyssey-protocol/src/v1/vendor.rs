@@ -8,7 +8,7 @@ const VENDOR_DATA_CAPACITY: usize = 98;
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VendorData {
     /// Number of bytes of `data` in use. At most [`VendorData::CAPACITY`].
@@ -27,7 +27,7 @@ impl VendorData {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Vendor {
     /// Vendor-defined message kind.

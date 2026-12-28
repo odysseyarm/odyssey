@@ -59,7 +59,7 @@ hex = { workspace = true }
 thiserror = "2.0"
 serialport = { workspace = true, features = ["usbportinfo-location"] }
 crc32fast = "1.5"
-zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 known-folders = "1.4"

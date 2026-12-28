@@ -12,7 +12,7 @@ use opencv_ros_camera::RosOpenCvIntrinsicsPod;
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraCalibrationParams {
     #[cfg_attr(feature = "minicbor", n(0))]
@@ -52,7 +52,7 @@ impl From<RosOpenCvIntrinsicsPod<f32>> for CameraCalibrationParams {
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct StereoCalibrationParams {
     #[cfg_attr(feature = "minicbor", n(0))]

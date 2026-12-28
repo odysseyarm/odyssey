@@ -177,7 +177,7 @@ pub(super) fn unpack(file: &File, dest: &Path, limits: Limits) -> Result<(), Fai
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(invalid)?;
         // Archives made on Windows can store `\` separators.
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name().map_err(invalid)?.replace('\\', "/");
         if entry.is_symlink() {
             return Err(invalid(format!("{name} is a symbolic link")));
         }

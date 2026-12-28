@@ -194,3 +194,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - On Windows, Odyssey no longer crashes when a Bluetooth device nearby sends a broken advertisement, and it sees that a marker board is in pairing mode.
 - On Linux, Odyssey finds trackers and accessories faster over this computer's Bluetooth, because it no longer looks for classic Bluetooth devices, such as headphones, at the same time.
 - A tracker that needs a firmware update stays listed over its dongle after you pull its cable. Before, it could disappear until it connected to the dongle again.
+- Libraries with known security problems are updated: the ones that read zip files, load web addresses and secure the remote control.
