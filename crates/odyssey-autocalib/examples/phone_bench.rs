@@ -1,7 +1,7 @@
 //! Measures phone calibration on simulated photos of random rooms, screens and phones.
 //!
 //! ```text
-//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count] [hide] [projector]
+//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count] [hide] [projector] [pictures=3]
 //! ```
 //!
 //! `set` is `tune` or `judge`. The two never share a room, so limits chosen with one can be
@@ -14,6 +14,9 @@
 //!
 //! `projector` measures projected pictures instead: crooked ones, on screens with waves, from
 //! projectors far away and right below the screen.
+//!
+//! `pictures` is how many are taken from each place, one right after the other. The phone's page
+//! takes three.
 //!
 //! Light is simulated in linear units, where white on the screen is 1, and then goes through
 //! what a phone does to it: blur, exposure, clipping, noise, sharpening and JPEG compression.
@@ -31,7 +34,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use image::{Rgb, RgbImage};
 use nalgebra::{Matrix3, Point2, Point3, Rotation3, Similarity3, Translation3, Vector2, Vector3};
 use odyssey_autocalib::pattern::{EdgeCheck, Pattern, Picture};
-use odyssey_autocalib::phone::{PhoneError, PhoneFit, Photo, Survey, max_error_m, read_photo};
+use odyssey_autocalib::phone::{
+    MarkerLight, PhoneError, PhoneFit, Photo, Survey, max_error_m, read_photo,
+};
 use odyssey_autocalib::plane::{apply_homography, fit_homography};
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
@@ -188,6 +193,32 @@ struct Phone {
     noise: f64,
     sharpen: f64,
     quality: f64,
+}
+
+/// How the phone is held for a photo.
+#[derive(Clone, Copy)]
+struct Held {
+    rotation: Rotation3<f64>,
+    translation: Vector3<f64>,
+    /// How far stabilization moves the image, as a share of the width.
+    shift: Vector2<f64>,
+    focal: f64,
+}
+
+impl Held {
+    /// The same a moment later. The hand moves a little and stabilization with it.
+    fn later(&self, rng: &mut StdRng) -> Self {
+        let mut wobble = |size: f64| rng.random_range(-size..size);
+        let turn = Rotation3::from_euler_angles(wobble(0.005), wobble(0.005), wobble(0.005));
+        let step = Vector3::new(wobble(0.005), wobble(0.005), wobble(0.005));
+        Self {
+            rotation: turn * self.rotation,
+            translation: self.translation + step,
+            // Half of it stays, so that the standard deviation does too.
+            shift: self.shift * 0.5 + normal(rng) * STABILIZED * 0.75_f64.sqrt(),
+            focal: self.focal,
+        }
+    }
 }
 
 struct Shot {
@@ -509,10 +540,8 @@ impl Phone {
         }
     }
 
-    fn shoot(&self, room: &Room, yaw: f64, rng: &mut StdRng) -> Shot {
+    fn hold(&self, room: &Room, yaw: f64, rng: &mut StdRng) -> Held {
         let (width, height) = self.size;
-        let (w, h) = (width as usize, height as usize);
-        let middle = Point3::new(room.size[0] / 2.0, room.size[1] / 2.0, 0.0);
         let mut wobble = |size: f64| rng.random_range(-size..size);
         let turn = Rotation3::from_euler_angles(wobble(0.2), yaw, 0.0);
         // Far enough back for the screen and its markers to fit the photo.
@@ -523,11 +552,26 @@ impl Phone {
             / fill
             + room.size[0] / 2.0 * yaw.sin().abs();
         let roll = Rotation3::from_euler_angles(wobble(0.03), wobble(0.03), wobble(0.09));
-        let rotation = roll * turn;
-        let translation = Vector3::new(0.0, 0.0, distance);
+        Held {
+            rotation: roll * turn,
+            translation: Vector3::new(0.0, 0.0, distance),
+            shift: normal(rng) * STABILIZED,
+            focal: self.focal * (1.0 + normal(rng).x * REFOCUSED),
+        }
+    }
+
+    fn shoot(&self, room: &Room, held: &Held, rng: &mut StdRng) -> Shot {
+        let Held {
+            rotation,
+            translation,
+            shift,
+            focal,
+        } = *held;
+        let (width, height) = self.size;
+        let (w, h) = (width as usize, height as usize);
+        let middle = Point3::new(room.size[0] / 2.0, room.size[1] / 2.0, 0.0);
         let center = Vector2::new(f64::from(width) / 2.0, f64::from(height) / 2.0)
-            + (self.off_center + normal(rng) * STABILIZED) * f64::from(width);
-        let focal = self.focal * (1.0 + normal(rng).x * REFOCUSED);
+            + (self.off_center + shift) * f64::from(width);
         let back = rotation.inverse();
         let camera = middle - back * translation;
         let [k1, k2] = self.distortion;
@@ -778,16 +822,29 @@ struct Tally {
     notes: Vec<String>,
 }
 
-fn run_room(seed: u64, hide: bool, picture: Picture, tally: &mut Tally) {
+/// How the photos of a set are taken.
+#[derive(Clone, Copy)]
+struct Task {
+    /// Whether one marker is hidden in one of the places.
+    hide: bool,
+    picture: Picture,
+    /// Pictures from each place.
+    pictures: u64,
+}
+
+fn run_room(seed: u64, task: Task, tally: &mut Tally) {
+    let Task { hide, picture, .. } = task;
     let mut rng = StdRng::seed_from_u64(seed);
     let room = Room::new(&mut rng, picture);
     let phone = Phone::new(&mut rng);
     let side = rng.random_range(0.35..0.75);
     let mut photos: Vec<Photo> = Vec::new();
+    let mut more: Vec<(usize, Photo)> = Vec::new();
     let mut middle_lights = Vec::new();
     for (shot_number, yaw) in [-side, 0.0, side].into_iter().enumerate() {
         let yaw = yaw + rng.random_range(-0.08..0.08);
-        let shot = phone.shoot(&room, yaw, &mut rng);
+        let held = phone.hold(&room, yaw, &mut rng);
+        let shot = phone.shoot(&room, &held, &mut rng);
         tally.photos += 1;
         if let Ok(folder) = std::env::var("PHONE_BENCH_SAVE") {
             let (w, h) = shot.photo.dimensions();
@@ -811,11 +868,24 @@ fn run_room(seed: u64, hide: bool, picture: Picture, tally: &mut Tally) {
             }
         };
         let near = FOUND_WITHIN * f64::from(phone.size.0.max(phone.size.1));
-        if hide && shot_number as u64 == seed % 3 {
-            let hidden = shot.lights[(seed / 3 % 6) as usize];
-            photo
-                .lights
-                .retain(|l| (l.center - hidden).norm() > 4.0 * near);
+        let hide = |photo: &mut Photo, shot: &Shot| {
+            if hide && shot_number as u64 == seed % 3 {
+                let hidden = shot.lights[(seed / 3 % 6) as usize];
+                let is_other = |l: &MarkerLight| (l.center - hidden).norm() > 4.0 * near;
+                photo.lights.retain(is_other);
+            }
+        };
+        hide(&mut photo, &shot);
+        // The first photo is the same however many follow it.
+        let mut then = StdRng::seed_from_u64(seed ^ ((shot_number as u64 + 1) << 32));
+        let mut held = held;
+        for _ in 1..task.pictures {
+            held = held.later(&mut then);
+            let shot = phone.shoot(&room, &held, &mut then);
+            if let Ok(mut photo) = read_photo(&room.pattern, &shot.photo, room.size[1]) {
+                hide(&mut photo, &shot);
+                more.push((shot_number, photo));
+            }
         }
         tally.screens += 1;
         tally.cropped += usize::from(matches!(photo.edges, EdgeCheck::Cropped { .. }));
@@ -850,7 +920,7 @@ fn run_room(seed: u64, hide: bool, picture: Picture, tally: &mut Tally) {
         tally.refused.push("no screen".into());
         return;
     }
-    let survey = match Survey::new(room.size, picture, &photos) {
+    let survey = match Survey::new(room.size, picture, &photos, &more) {
         Ok(survey) => survey,
         Err(why) => return tally.refuse(seed, &why),
     };
@@ -1041,6 +1111,14 @@ fn main() {
     } else {
         Picture::Flat
     };
+    let pictures = arguments
+        .iter()
+        .find_map(|word| word.strip_prefix("pictures="));
+    let task = Task {
+        hide,
+        picture,
+        pictures: pictures.map_or(3, |n| n.parse().expect("a count")),
+    };
     let next = AtomicU64::new(first);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let tallies: Vec<Tally> = std::thread::scope(|scope| {
@@ -1053,7 +1131,7 @@ fn main() {
                         if seed >= first + count {
                             return tally;
                         }
-                        run_room(seed, hide, picture, &mut tally);
+                        run_room(seed, task, &mut tally);
                     }
                 })
             })

@@ -470,7 +470,7 @@ function onPhone() {
   const ask = (job, details = {}) => new Promise((resolve, reject) => {
     id += 1;
     waiting.set(id, { resolve, reject });
-    worker.postMessage({ id, job, ...details }, details.bitmap ? [details.bitmap] : []);
+    worker.postMessage({ id, job, ...details }, details.pictures ?? []);
   });
 
   let sender;
@@ -494,15 +494,16 @@ function onPhone() {
       if (kept) sender.send(kept);
       return Boolean(kept);
     },
-    look: async (bitmap) => {
-      const { look, taken } = await ask('look', { bitmap });
-      return { look, taken, progress: taken && await heard(taken) };
+    look: (picture) => ask('look', { pictures: [picture] }),
+    take: async (place, pictures) => {
+      const { problem, taken } = await ask('take', { place, pictures });
+      return { problem, taken, progress: taken && await heard(taken) };
     },
-    snap: async (place, bitmap) => {
-      const taken = await ask('photo', { place, bitmap });
+    snap: async (place, pictures) => {
+      const taken = await ask('photo', { place, pictures });
       return { taken, progress: await heard(taken) };
     },
-    photo: async (place, canvas) => heard(await ask('photo', { place, bitmap: await createImageBitmap(canvas) })),
+    photo: async (place, canvas) => heard(await ask('photo', { place, pictures: [await createImageBitmap(canvas)] })),
     choose: async (chosen) => heard(await ask('choose', { chosen })),
     forget: async (place) => heard(await ask('forget', { place })),
   };
@@ -786,30 +787,50 @@ function usePhotos(why) {
   say($('note'), 'warn', why);
 }
 
+// A photo and two more pictures from the same place. The phone's stabilization shifts each a little
+// differently, so together they are more exact than one.
+async function pictures(first) {
+  const all = [first ?? await createImageBitmap(video)];
+  while (watching && all.length < 3) {
+    await pause(300);
+    if (watching) all.push(await createImageBitmap(video));
+  }
+  return all;
+}
+
 async function watch() {
   while (watching) {
     if (busy || document.hidden || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
       await pause(200);
       continue;
     }
-    let seen;
+    let good = false;
     try {
-      seen = await meter.look(await createImageBitmap(video));
+      const { look, picture } = await meter.look(await createImageBitmap(video));
+      toward = look.toward;
+      hint(look.hint);
+      view.style.aspectRatio = `${look.size[0]} / ${look.size[1]}`;
+      outline(view.querySelector('svg'), look, true);
+      mark(look.toward);
+      if (picture && !busy) {
+        setBusy(1);
+        try {
+          const { problem, taken, progress } = await meter.take(look.take, await pictures(picture));
+          if (taken) await took(taken, progress);
+          else hint(problem);
+          good = Boolean(taken);
+        } finally {
+          setBusy(-1);
+        }
+      }
     } catch (error) {
       console.error(error);
       stopCamera();
       usePhotos(meter.lost);
       return;
     }
-    const { look, taken, progress } = seen;
-    toward = look.toward;
-    hint(look.hint);
-    view.style.aspectRatio = `${look.size[0]} / ${look.size[1]}`;
-    outline(view.querySelector('svg'), look, true);
-    mark(look.toward);
-    if (taken) await took(taken, progress);
     // Leaves time to read, and the phone some rest.
-    await pause(taken ? 1000 : 60);
+    await pause(good ? 1000 : 60);
   }
 }
 
@@ -846,7 +867,7 @@ async function shutter() {
   if (!place || !watching) return;
   setBusy(1);
   try {
-    const { taken, progress } = await meter.snap(place, await createImageBitmap(video));
+    const { taken, progress } = await meter.snap(place, await pictures());
     await took(taken, progress);
   } catch (error) {
     console.error(error);

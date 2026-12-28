@@ -55,12 +55,13 @@ Both connections use port 8766 when it is free, TCP for the page and UDP for the
 
 `odyssey_autocalib::phone` finds the dots and the marker lights in each photo and turns three photos into a calibration. It returns an error instead of a doubtful one.
 
+- The page takes three pictures from each place. The phone's stabilization shifts each a little differently, so together they show better where the middle of the lens is. The photos from the camera app are single ones.
 - Photos can't show how big the picture is, so Setup has to know its size: from the display, typed in, or measured by hand. If a TV crops the picture, the page says so.
 - A TV's picture is a flat rectangle, and the solver relies on that. A projector's can be crooked, and its screen can have waves. With **Projector** chosen, the solver works out where each dot is, and the calibration's `surface` holds the shape. Only dots show the shape, so they go closer to the edges there, and the QR code is smaller.
 - When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way.
 - The hub lights the markers while the photos are taken and until the calibration is saved.
 
-To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`, with `projector` at the end for projected pictures.
+To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`, with `projector` at the end for projected pictures and `pictures=1` for single photos.
 
 ## The list of trackers
 

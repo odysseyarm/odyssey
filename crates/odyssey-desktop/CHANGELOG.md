@@ -50,7 +50,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
-- Calibration works with a phone and no app. Scan the code on the screen, point the phone's camera at it, and follow the directions. The page takes a photo from the middle and from both sides by itself, and the result shows on the computer. They don't have to be on the same network if both have internet. If another light looks like a marker, you choose the six markers on the phone.
+- Calibration works with a phone and no app. Scan the code on the screen, point the phone's camera at it, and follow the directions. The page takes the photos from the middle and from both sides by itself, and the result shows on the computer. Hold the phone still for about a second each time. They don't have to be on the same network if both have internet. If another light looks like a marker, you choose the six markers on the phone.
 - With **Projector** chosen, a phone also measures the shape of the picture, and your aim follows it. The picture can be a little crooked, and the screen can have waves. The phone needs a connection for this, because the shape doesn't fit in a code to type in.
 - Phone calibration works without internet too. A phone that opened the page before still has it. Any other phone on the same network can open a page from the computer instead and take the photos with its camera app. The phone's own hotspot or USB connection counts as a network. If nothing connects, the phone shows a code of 20 characters to type in.
 - When you calibrate a screen that already has a calibration, Setup says when to keep it.
