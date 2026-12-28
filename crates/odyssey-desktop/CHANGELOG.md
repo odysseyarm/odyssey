@@ -186,3 +186,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - On Linux, a marker board pairs again with this computer's Bluetooth. Before, it failed every time until you removed the board in the computer's Bluetooth settings.
 - On Linux, **Pair this computer** works for a tracker that the computer still knows, such as after **Forget pairing**. Before, it timed out after 2 minutes, every time.
 - Starting to pair a tracker that is connected to this computer over Bluetooth says to plug it in. Before, it said that pairing failed while the tracker was still waiting for a dongle.
+- A tracker or dongle on a cable reconnects by itself when the computer's sleep or a USB reset ended its connection. Before, it could stay listed without tracking until you plugged it in again.
