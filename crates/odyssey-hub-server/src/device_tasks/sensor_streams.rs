@@ -12,6 +12,7 @@ use tokio::time::{Instant, Sleep, sleep};
 use tracing::{debug, info, warn};
 
 use super::connection::streams_refused;
+use super::link_health::LinkHealth;
 
 /// A stream that has stopped is retried this often.
 pub(super) const STREAMS_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -66,6 +67,8 @@ pub(super) struct SensorStreams {
     /// Whether [`Self::transfers`] should be polled. Cleared when the streams are deliberately
     /// stopped or have all ended, and set again by [`Self::start`].
     running: bool,
+    /// `None` while they are stopped.
+    health: Option<LinkHealth>,
 }
 
 impl SensorStreams {
@@ -73,6 +76,7 @@ impl SensorStreams {
         Self {
             transfers: stream::empty().boxed(),
             running: false,
+            health: None,
         }
     }
 
@@ -110,14 +114,17 @@ impl SensorStreams {
                 .map(|reports| reports.into_iter().filter_map(received_event).collect())
                 .boxed(),
             running: true,
+            health: Some(LinkHealth::new(events_device.link_name())),
         }
     }
 
     /// Starts the streams while they are polled, so that the caller doesn't wait for a unit that
     /// may be out of reach. They end if they don't start.
     pub(super) fn start_when_polled(events_device: VmDevice, uuid: [u8; 6]) -> Self {
+        let health = Some(LinkHealth::new(events_device.link_name()));
         let start = async move { Self::start(&events_device, uuid).await.transfers };
         Self {
+            health,
             transfers: stream::once(start).flatten().boxed(),
             running: true,
         }
@@ -134,7 +141,11 @@ impl SensorStreams {
 
     /// The reports of the next transfer, in the order the unit sent them.
     pub(super) async fn next_transfer(&mut self) -> Option<Vec<DeviceStreamEvent>> {
-        self.transfers.next().await
+        let reports = self.transfers.next().await?;
+        if let Some(health) = &mut self.health {
+            health.received(&reports);
+        }
+        Some(reports)
     }
 }
 

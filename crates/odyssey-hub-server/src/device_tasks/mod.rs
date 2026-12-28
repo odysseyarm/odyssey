@@ -12,6 +12,7 @@ mod device_handles;
 mod handler;
 mod hub_manager;
 pub(crate) mod image_stream;
+mod link_health;
 mod manager;
 mod marker_hint_sender;
 mod messages;

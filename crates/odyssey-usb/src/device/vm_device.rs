@@ -95,8 +95,7 @@ pub(super) struct Core {
     pub(super) tx: TransferTx,
     pub(super) hello: OnceLock<Hello>,
     endpoints: OnceLock<Option<Vec<WireKey>>>,
-    /// Whether the link carries nothing but updates, whatever the unit's version is.
-    updates_only: bool,
+    kind: LinkKind,
     streams: streams::Streams,
     /// Where the dispatcher sends image messages while a capture session runs.
     pub(super) images: Mutex<Option<mpsc::Sender<UnitMsg>>>,
@@ -105,6 +104,11 @@ pub(super) struct Core {
 }
 
 impl Core {
+    /// Whether the link carries nothing but updates, whatever the unit's version is.
+    fn updates_only(&self) -> bool {
+        self.kind.updates() == Updates::OverLinkOnly
+    }
+
     /// The sender, limited to what the peer announced it accepts.
     fn sender(&self) -> TransferTx {
         match self.hello.get() {
@@ -149,7 +153,7 @@ impl Core {
 
     fn check_request(&self, request: &Request) -> Result<()> {
         if self.hello.get().is_some_and(|hello| {
-            (self.updates_only || !hello.protocol_compatibility().is_eq())
+            (self.updates_only() || !hello.protocol_compatibility().is_eq())
                 && !request.allowed_for_update()
         }) {
             return Err(Error::UpdateRequired);
@@ -229,7 +233,7 @@ impl VmDevice {
             tx: TransferTx { writer, limit },
             hello: OnceLock::new(),
             endpoints: OnceLock::new(),
-            updates_only: kind.updates() == Updates::OverLinkOnly,
+            kind,
             streams: streams::Streams::default(),
             images: Mutex::new(None),
             pairing: Pairing::default(),
@@ -440,10 +444,16 @@ impl VmDevice {
             .expect("a VmDevice is returned only after the unit answered Hello")
     }
 
+    /// What the link goes over, for a log.
+    #[must_use]
+    pub fn link_name(&self) -> &'static str {
+        self.core.kind.name()
+    }
+
     /// Whether the link can carry normal control and report traffic.
     #[must_use]
     pub fn control_ready(&self) -> bool {
-        !self.core.updates_only && self.hello().protocol_compatibility().is_eq()
+        !self.core.updates_only() && self.hello().protocol_compatibility().is_eq()
     }
 
     /// How the unit's data-schema hash compares with this build's. The caller decides what a
