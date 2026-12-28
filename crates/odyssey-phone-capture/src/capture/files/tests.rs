@@ -130,21 +130,52 @@ fn files_that_are_no_photos_change_nothing() {
     assert!(checked.unusable[0].problem.contains("up to 12 photos"));
 }
 
-/// Without the page there are no circles to look at and no markers to choose.
 #[test]
-fn advice_works_without_the_page() {
+fn a_person_can_choose_the_markers_here() {
     let mut markers = MARKERS.to_vec();
+    // In the row below the screen, between the first and the second marker from the left.
     markers.push([0.45, 0.845]);
     let files = [("1.jpg", -35.0), ("2.jpg", 0.0), ("3.jpg", 35.0)]
         .map(|(name, side)| (name, photo_of(side, &markers, 1.0)));
     let mut capture = Capture::new(screen());
     let checked = add(&mut capture, &files);
     assert!(checked.solved.is_none());
+    let lights = checked.lights.expect("three good photos");
+    assert!(lights.choose && lights.chosen.is_empty());
+    assert_eq!(lights.places.len(), 7);
     let problem = checked.problem.expect("one light too many");
-    assert!(problem.contains("Turn it off"), "{problem}");
-    // A person at the page can still choose.
-    assert!(capture.choose([0, 1, 2, 3, 5, 6]).is_some());
-    assert_eq!(capture.problem_without_page(), None);
+    assert!(problem.contains("Choose the six markers"), "{problem}");
+
+    // Six that don't work together leave the choice open.
+    let checked = capture.choose_here([0, 1, 2, 3, 5, 5]);
+    assert!(checked.solved.is_none() && checked.problem.is_some());
+    assert!(checked.lights.expect("still asks").choose);
+
+    let checked = capture.choose_here([0, 1, 2, 3, 5, 6]);
+    assert_near_the_markers(&checked.solved.expect("these are the markers"));
+    assert_eq!(checked.problem, None);
+    let lights = checked.lights.expect("to correct the choice");
+    assert!(!lights.choose);
+    assert_eq!(lights.chosen, [0, 1, 2, 3, 5, 6]);
+}
+
+#[test]
+fn says_that_markers_are_missing_without_mentioning_circles() {
+    // One marker is off, and another reflection in each photo makes up for it.
+    let files = [
+        ("1.jpg", -35.0, 0.5),
+        ("2.jpg", 0.0, 0.9),
+        ("3.jpg", 35.0, 1.3),
+    ]
+    .map(|(name, side, x)| {
+        let mut shown = MARKERS.to_vec();
+        shown[2] = [x, -0.04];
+        (name, photo_of(side, &shown, 1.0))
+    });
+    let checked = add(&mut Capture::new(screen()), &files);
+    assert!(checked.solved.is_none() && checked.lights.is_none());
+    let problem = checked.problem.expect("only five stay in place");
+    assert!(problem.contains("turned on"), "{problem}");
 }
 
 /// Exif data that says how to turn a photo.

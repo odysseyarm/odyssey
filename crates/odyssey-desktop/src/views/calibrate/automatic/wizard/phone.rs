@@ -15,7 +15,7 @@ use odyssey_autocalib::solve::SolveError;
 use odyssey_common::ScreenCalibration;
 use odyssey_phone_capture::code::CodeError;
 use odyssey_phone_capture::{
-    Accuracy, Checked, Event, Reach, Report, Screen, Solved, Target, Unusable,
+    Accuracy, Checked, Chosen, Event, Lights, Reach, Report, Screen, Solved, Target, Unusable,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
@@ -23,6 +23,7 @@ use tokio_util::task::AbortOnDropHandle;
 use super::{CameraList, Found, Review, Stage, Wizard};
 use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
+use crate::views::calibrate::automatic::choose_markers::Chooser;
 use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
 use crate::views::calibrate::automatic::method::{Method, Network, networks};
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
@@ -46,7 +47,11 @@ pub(crate) struct Phone {
     pub unusable: Vec<Unusable>,
     /// Why three good photos from this computer give no calibration.
     pub files_problem: Option<SharedString>,
-    chosen: mpsc::Sender<Vec<PathBuf>>,
+    /// What to choose the markers from, once three photos from this computer are good.
+    pub lights: Option<Lights>,
+    /// Open while the person chooses the markers.
+    pub(in crate::views::calibrate::automatic) chooser: Option<Chooser>,
+    chosen: mpsc::Sender<Chosen>,
     _events: Task<()>,
 }
 
@@ -117,7 +122,11 @@ impl PhoneResult {
 impl PhonePhoto {
     fn new(photo: &image::RgbImage, report: &Report) -> Option<Self> {
         let screen = report.screen?;
-        let [x, y, w, h] = area_of(photo.dimensions(), screen.iter().chain(&report.lights));
+        let [x, y, w, h] = area_of(
+            photo.dimensions(),
+            screen.iter().chain(&report.lights),
+            0.04,
+        );
         let shown = image::imageops::crop_imm(photo, x, y, w, h).to_image();
         let (image, width, height) = encode_rgb(&shown, PREVIEW_MAX_WIDTH);
         let pixel = |p: &[f64; 2]| [p[0] - f64::from(x), p[1] - f64::from(y)].map(|v| v as f32);
@@ -133,11 +142,14 @@ impl PhonePhoto {
 }
 
 /// Left, top, width and height of the part of a photo of `size` around `points`, which leaves out
-/// most of the room and makes the markers easier to see.
-fn area_of<'a>(size: (u32, u32), points: impl Iterator<Item = &'a [f64; 2]>) -> [u32; 4] {
-    /// Room around the points, as a share of the photo's width.
-    const MARGIN: f64 = 0.04;
-    let margin = MARGIN * f64::from(size.0);
+/// most of the room and makes the markers easier to see. `margin` is the room around the points
+/// as a share of the photo's longer side.
+pub(in crate::views::calibrate::automatic) fn area_of<'a>(
+    size: (u32, u32),
+    points: impl Iterator<Item = &'a [f64; 2]>,
+    margin: f64,
+) -> [u32; 4] {
+    let margin = margin * f64::from(size.0.max(size.1));
     let mut low = [f64::INFINITY; 2];
     let mut high = [0.0_f64; 2];
     for point in points {
@@ -265,12 +277,12 @@ impl Wizard {
         let target = screen.target();
         let (events, mut received) = mpsc::channel(16);
         let (joined, addresses) = watch::channel(addresses_of(&self.networks));
-        let (chosen, files) = mpsc::channel(1);
+        let (choose, chosen) = mpsc::channel(1);
         runtime::spawn(watch_networks(joined));
         let reach = Reach {
             addresses,
             drop_box: drop_box(),
-            files,
+            chosen,
         };
         let server = AbortOnDropHandle::new(runtime::spawn(odyssey_phone_capture::run(
             screen, reach, events,
@@ -307,7 +319,9 @@ impl Wizard {
             files: Files::Idle,
             unusable: Vec::new(),
             files_problem: None,
-            chosen,
+            lights: None,
+            chooser: None,
+            chosen: choose,
             _events: events,
         });
         self.set_stage(Stage::Phone, cx);
@@ -327,7 +341,8 @@ impl Wizard {
         if !self.shows_dots() {
             self.show_phone_pattern(url, cx);
         }
-        if self.phone.is_some() {
+        if let Some(phone) = &mut self.phone {
+            phone.chooser = None;
             self.set_stage(Stage::Phone, cx);
         }
     }
@@ -373,10 +388,42 @@ impl Wizard {
         let Some(phone) = self.phone.as_mut().filter(|p| p.files == Files::Idle) else {
             return;
         };
-        if !paths.is_empty() && phone.chosen.try_send(paths).is_ok() {
+        if !paths.is_empty() && phone.chosen.try_send(Chosen::Photos(paths)).is_ok() {
             phone.files = Files::Checking;
             phone.unusable.clear();
             phone.files_problem = None;
+            cx.notify();
+        }
+    }
+
+    /// Lets the person choose the markers in the photos from this computer.
+    pub(crate) fn open_chooser(&mut self, cx: &mut Context<Self>) {
+        let Some(phone) = self.phone.as_mut().filter(|_| !self.saving) else {
+            return;
+        };
+        phone.chooser = phone.lights.as_ref().map(Chooser::new);
+        if phone.chooser.is_some() {
+            self.set_stage(Stage::Phone, cx);
+        }
+    }
+
+    pub(crate) fn toggle_light(&mut self, light: usize, cx: &mut Context<Self>) {
+        let phone = self.phone.as_mut().filter(|p| p.files == Files::Idle);
+        if let Some(chooser) = phone.and_then(|phone| phone.chooser.as_mut()) {
+            chooser.toggle(light);
+            cx.notify();
+        }
+    }
+
+    /// Measures the screen with the six lights that are chosen.
+    pub(crate) fn use_markers(&mut self, cx: &mut Context<Self>) {
+        let Some(phone) = self.phone.as_mut().filter(|p| p.files == Files::Idle) else {
+            return;
+        };
+        let markers = phone.chooser.as_ref().and_then(Chooser::markers);
+        let sent = markers.map(|markers| phone.chosen.try_send(Chosen::Markers(markers)));
+        if matches!(sent, Some(Ok(()))) {
+            phone.files = Files::Checking;
             cx.notify();
         }
     }
@@ -417,8 +464,14 @@ impl Wizard {
         self.pattern.window().is_some()
     }
 
-    /// Leaves the photos: for the result there already is, else for Setup.
+    /// Leaves the photos: for the result there already is, else for Setup. Leaves the choice of
+    /// the markers for where it was opened.
     pub(crate) fn leave_photos(&mut self, cx: &mut Context<Self>) {
+        let chooser = self.phone.as_mut().and_then(|phone| phone.chooser.take());
+        if chooser.is_some() && self.review.is_none() {
+            cx.notify();
+            return;
+        }
         if self.review.is_none() {
             self.back_to_setup(cx);
             return;
@@ -482,6 +535,7 @@ impl Wizard {
                 photos,
                 unusable,
                 problem,
+                lights,
                 solved,
             }) => {
                 phone.files = Files::Idle;
@@ -493,8 +547,13 @@ impl Wizard {
                     let place = report.place as usize;
                     phone.reports[place] = Some(report);
                 }
+                let choose = lights.as_ref().is_some_and(|lights| lights.choose);
+                phone.lights = lights;
+                phone.chooser = None;
                 if let Some(solved) = solved {
                     self.take_solved(&solved, true, cx);
+                } else if choose && self.stage == Stage::Phone {
+                    self.open_chooser(cx);
                 }
             }
             Event::Refused(problem) => phone.problem = Some(problem.into()),
@@ -525,8 +584,11 @@ mod tests {
     #[test]
     fn the_review_shows_the_screen_and_stays_inside_the_photo() {
         let screen = [[300.0, 200.0], [700.0, 500.0]];
-        assert_eq!(area_of((1000, 800), screen.iter()), [260, 160, 480, 380]);
+        assert_eq!(
+            area_of((1000, 800), screen.iter(), 0.04),
+            [260, 160, 480, 380]
+        );
         let edge = [[5.0, 10.0], [995.0, 790.0]];
-        assert_eq!(area_of((1000, 800), edge.iter()), [0, 0, 1000, 800]);
+        assert_eq!(area_of((1000, 800), edge.iter(), 0.04), [0, 0, 1000, 800]);
     }
 }

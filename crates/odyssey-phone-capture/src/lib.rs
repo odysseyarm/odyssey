@@ -16,8 +16,8 @@
 //!   Browsers allow no live camera there, so the page opens the phone's camera app, and the
 //!   computer measures. This connection is not encrypted.
 //!
-//! The person can also copy photos from the camera app to this computer and choose them there.
-//! That needs no connection at all.
+//! The person can also copy photos from the camera app to this computer and choose them there
+//! ([`Chosen`]). That needs no connection at all.
 //!
 //! Both pages need the random key in the QR code, so only someone who sees the screen gets in.
 //! Desktop never writes photos to disk. The website gets one only in encrypted form, and only
@@ -51,7 +51,7 @@ mod solved;
 pub mod web;
 
 #[cfg(feature = "server")]
-pub use capture::files::{Checked, Unusable};
+pub use capture::files::{Checked, Chosen, Lights, Unusable};
 pub use capture::{Outcome, Place, Progress, Report};
 pub use live::Look;
 use odyssey_autocalib::pattern::Pattern;
@@ -112,7 +112,7 @@ pub enum Event {
     Opened,
     /// A photo arrived and was checked.
     Photo(Report),
-    /// The photos that the person chose on this computer are checked.
+    /// What the person chose on this computer is checked.
     #[cfg(feature = "server")]
     Checked(Checked),
     /// All three photos are good, but they give no calibration. Says why and what to do.

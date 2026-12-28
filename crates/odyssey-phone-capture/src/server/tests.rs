@@ -47,7 +47,7 @@ pub(crate) fn reach(ip: Ipv4Addr) -> Reach {
     Reach {
         addresses: watch::Sender::new(vec![ip]).subscribe(),
         drop_box: None,
-        files: mpsc::channel(1).1,
+        chosen: mpsc::channel(1).1,
     }
 }
 
@@ -138,7 +138,7 @@ async fn notices_a_network_that_the_computer_joins_or_leaves() {
     let reach = Reach {
         addresses: addresses.subscribe(),
         drop_box: None,
-        files: mpsc::channel(1).1,
+        chosen: mpsc::channel(1).1,
     };
     tokio::spawn(run(screen(), reach, events));
     let mut next = async || {
@@ -171,10 +171,10 @@ async fn notices_a_network_that_the_computer_joins_or_leaves() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn takes_photos_that_were_copied_to_the_computer() {
-    let (files, chosen) = mpsc::channel(1);
+    let (choose, chosen) = mpsc::channel(1);
     let (events, mut received) = mpsc::channel(16);
     let reach = Reach {
-        files: chosen,
+        chosen,
         // No connection is needed.
         addresses: watch::Sender::new(Vec::new()).subscribe(),
         drop_box: None,
@@ -184,19 +184,29 @@ async fn takes_photos_that_were_copied_to_the_computer() {
 
     let photos = [("a.jpg", 35.0), ("b.jpg", 0.0), ("c.jpg", -35.0)];
     let (_folder, paths) = save(&photos.map(|(name, side)| (name, photo(side))));
-    files.send(paths[..1].to_vec()).await.unwrap();
+    let first = Chosen::Photos(paths[..1].to_vec());
+    choose.send(first).await.unwrap();
     let Some(Event::Checked(first)) = received.recv().await else {
         panic!("the photo was not checked");
     };
     assert_eq!((first.photos.len(), first.unusable.len()), (1, 0));
-    files.send(paths[1..].to_vec()).await.unwrap();
+    let others = Chosen::Photos(paths[1..].to_vec());
+    choose.send(others).await.unwrap();
     let Some(Event::Checked(all)) = received.recv().await else {
         panic!("the photos were not checked");
     };
     assert_eq!(all.photos.len(), 3);
     let solved = all.solved.expect("the photos fit together");
     solved.calibration().validate().unwrap();
+
+    let lights = all.lights.expect("there are lights to choose from");
+    let markers = lights.chosen.try_into().expect("six markers");
+    choose.send(Chosen::Markers(markers)).await.unwrap();
+    let Some(Event::Checked(again)) = received.recv().await else {
+        panic!("the markers were not taken");
+    };
+    assert!(again.solved.is_some());
     // Nobody needs it any more once the receiver is gone, even while the sender stays.
     drop(received);
-    files.closed().await;
+    choose.closed().await;
 }

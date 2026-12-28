@@ -43,6 +43,7 @@ use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::Step;
 use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::UiState;
+pub(super) use phone::area_of;
 use phone::picture_of;
 pub(crate) use phone::{Files, Phone, PhoneResult};
 pub(crate) use stage::Stage;

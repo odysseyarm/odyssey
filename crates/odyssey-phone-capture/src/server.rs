@@ -1,7 +1,6 @@
 //! Serves the page and takes the photos and results, on private IPv4 addresses.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +18,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::capture::files::Checked;
+use crate::capture::files::{Checked, Chosen};
 use crate::capture::{Capture, Place};
 #[cfg(feature = "drop-box")]
 use crate::drop_box::{DropBox, collect};
@@ -61,8 +60,8 @@ pub struct Reach {
     /// The page to look for results at, normally [`PAGE_URL`](crate::invite::PAGE_URL). `None` if
     /// this computer must not use the internet.
     pub drop_box: Option<String>,
-    /// Photos that the person chose on this computer. Each time brings an [`Event::Checked`].
-    pub files: mpsc::Receiver<Vec<PathBuf>>,
+    /// What the person chooses on this computer.
+    pub chosen: mpsc::Receiver<Chosen>,
 }
 
 /// Waits for a phone to calibrate `screen`, until the receiver of `events` is dropped.
@@ -74,7 +73,7 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
     let Reach {
         mut addresses,
         drop_box,
-        files,
+        chosen,
     } = reach;
     let drop_box = drop_box.filter(|_| cfg!(feature = "drop-box"));
     // Short enough to type, and far too many to try while the page is open.
@@ -120,7 +119,7 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
 
     // Apart from the others, because the end of `running` waits for the link.
     let mut checking = JoinSet::new();
-    checking.spawn(check_files(app.clone(), files));
+    checking.spawn(take_chosen(app.clone(), chosen));
 
     let mut opened: Vec<SocketAddrV4> = Vec::new();
     loop {
@@ -290,20 +289,24 @@ async fn markers(State(app): State<App>, Json(chosen): Json<[usize; MARKERS]>) -
     work(app, move |capture| (None, capture.choose(chosen))).await
 }
 
-/// Checks the photos that the person chooses on this computer.
-async fn check_files(app: App, mut files: mpsc::Receiver<Vec<PathBuf>>) {
-    while let Some(paths) = files.recv().await {
+/// Measures with the photos and the markers that the person chooses on this computer.
+async fn take_chosen(app: App, mut chosen: mpsc::Receiver<Chosen>) {
+    while let Some(chosen) = chosen.recv().await {
         let mut capture = Arc::clone(&app.capture).lock_owned().await;
-        let done = tokio::task::spawn_blocking(move || capture.add_files(&paths)).await;
+        let done = tokio::task::spawn_blocking(move || match chosen {
+            Chosen::Photos(paths) => capture.add_files(&paths),
+            Chosen::Markers(markers) => capture.choose_here(markers),
+        })
+        .await;
         let checked = match done {
             Ok(checked) => checked,
             Err(error) => {
                 tracing::error!("checking the chosen photos failed: {error}");
+                let checked = app.capture.lock().await.checked(Vec::new(), None);
+                let problem = "Couldn't check the photos. Choose them again.".to_owned();
                 Checked {
-                    photos: app.capture.lock().await.progress().photos,
-                    unusable: Vec::new(),
-                    problem: Some("Couldn't check the photos. Choose them again.".to_owned()),
-                    solved: None,
+                    problem: Some(problem),
+                    ..checked
                 }
             }
         };

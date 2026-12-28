@@ -1,6 +1,7 @@
 //! Photos from the camera app that the person copied to this computer.
 //!
-//! Nobody says where each one was taken from, so the photos have to show it.
+//! Nobody says where each one was taken from, so the photos have to show it. The markers can be
+//! chosen on this computer too, because the page on the phone doesn't have these photos.
 
 use std::fs::File;
 use std::io::{Cursor, Read as _};
@@ -14,7 +15,17 @@ use image::{
 use odyssey_autocalib::phone::{self, PhoneError, Photo};
 
 use super::{Capture, Good, Place, Report};
-use crate::Solved;
+use crate::{MARKERS, Solved};
+
+/// What the person chooses on this computer. Each time brings an
+/// [`Event::Checked`](crate::Event::Checked).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chosen {
+    /// Files with photos of the screen.
+    Photos(Vec<PathBuf>),
+    /// Which of [`Lights::places`] are the markers.
+    Markers([usize; MARKERS]),
+}
 
 /// The most photos to choose at once.
 const MAX_FILES: usize = 12;
@@ -40,8 +51,22 @@ pub struct Checked {
     pub unusable: Vec<Unusable>,
     /// Why three good photos give no calibration and what to do.
     pub problem: Option<String>,
+    /// What to choose the markers from, once three photos are good.
+    pub lights: Option<Lights>,
     /// The calibration, if the photos give one now.
     pub solved: Option<Box<Solved>>,
+}
+
+/// The lights that stay in place near the screen, in the photo from the middle.
+#[derive(Debug, Clone)]
+pub struct Lights {
+    pub photo: Arc<RgbImage>,
+    /// In pixels: top row first, each row from the left.
+    pub places: Vec<[f64; 2]>,
+    /// Which of `places` count as the markers.
+    pub chosen: Vec<usize>,
+    /// Whether choosing the markers is what is left to do.
+    pub choose: bool,
 }
 
 /// Files that can't be used, all for the same reason.
@@ -87,24 +112,38 @@ impl Capture {
             }
         }
         let solved = if is_new { self.solve() } else { None };
-        Checked {
-            photos: self.progress().photos,
-            unusable,
-            problem: self.problem_without_page(),
-            solved: solved.map(Box::new),
-        }
+        self.checked(unusable, solved)
     }
 
-    /// Why three good photos give no calibration, for someone who sees no circles in the photos
-    /// and can't choose the markers.
-    fn problem_without_page(&self) -> Option<String> {
-        match &self.refusal {
-            Some(PhoneError::Markers { .. }) => Some(
+    /// Takes six of [`Lights::places`] as the markers.
+    pub(crate) fn choose_here(&mut self, markers: [usize; MARKERS]) -> Checked {
+        let solved = self.choose(markers);
+        self.checked(Vec::new(), solved)
+    }
+
+    /// What there is now, for someone at this computer.
+    pub(crate) fn checked(&self, unusable: Vec<Unusable>, solved: Option<Solved>) -> Checked {
+        let outcome = self.outcome.as_ref();
+        let problem = match &self.refusal {
+            // The page draws a circle around each light in every photo. Here there are none.
+            Some(PhoneError::Markers { .. }) if outcome.is_some_and(|o| !o.choose) => Some(
                 "Couldn't find the same six markers in all three photos. Make sure they are all turned on and nothing hides them, then take the photos again."
                     .to_owned(),
             ),
-            Some(error) => Some(super::advice(error)),
-            None => self.outcome.as_ref()?.problem.clone(),
+            _ => outcome.and_then(|o| o.problem.clone()),
+        };
+        let lights = outcome.zip(self.good()).map(|(outcome, good)| Lights {
+            photo: Arc::clone(&good[Place::Middle as usize].image),
+            places: outcome.choices.clone(),
+            chosen: outcome.chosen.clone(),
+            choose: outcome.choose,
+        });
+        Checked {
+            photos: self.progress().photos,
+            unusable,
+            problem,
+            lights: lights.filter(|lights| lights.places.len() >= MARKERS),
+            solved: solved.map(Box::new),
         }
     }
 

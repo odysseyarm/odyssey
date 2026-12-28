@@ -2,6 +2,8 @@
 //! each photo turned out, and a box for the code that the phone shows when it can't reach this
 //! computer.
 
+use std::sync::Arc;
+
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, ExternalPaths, FontWeight,
@@ -11,11 +13,12 @@ use gpui::{
 use odyssey_phone_capture::code::{self, CodeError};
 use odyssey_phone_capture::{Picture, Report, Unusable};
 
+use super::choose_markers::choose_markers;
 use super::ui::{act, amber_alert, open_state, plain_details, step_page, working_row};
 use super::wizard::{Files, Found, Phone, Wizard};
 use crate::components::qr::qr_code;
 use crate::components::ui::{ButtonKind, button, card};
-use crate::components::wizard::{Icon, icon};
+use crate::components::wizard::{FrameSlot, Icon, icon};
 use crate::theme::{Palette, palette};
 
 const PLACES: [&str; 3] = ["From the left", "From the middle", "From the right"];
@@ -25,6 +28,7 @@ pub(super) struct PhoneStep {
     code: Entity<InputState>,
     /// What is wrong with the code, until it is changed.
     code_problem: Option<SharedString>,
+    chooser_frame: FrameSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,6 +50,7 @@ impl PhoneStep {
             wizard,
             code,
             code_problem: None,
+            chooser_frame: FrameSlot::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -129,6 +134,15 @@ impl Render for PhoneStep {
         let no_internet = open_state("no-internet", window, cx);
         let wizard = &self.wizard;
         let state = wizard.read(cx);
+        let chooser = state
+            .phone
+            .as_ref()
+            .and_then(|phone| phone.chooser.as_ref());
+        let photo = chooser.map(|chooser| Arc::clone(&chooser.image));
+        self.chooser_frame.show(photo.as_ref(), window);
+        if let Some((phone, chooser)) = state.phone.as_ref().zip(chooser) {
+            return choose_markers(p, wizard, phone, chooser);
+        }
         let mut content: Vec<AnyElement> = Vec::new();
         let mut footer = vec![
             button("back", "Back", ButtonKind::Secondary, p)
@@ -266,14 +280,27 @@ fn from_computer(p: &Palette, wizard: &Entity<Wizard>, phone: &Phone) -> Div {
     let muted = |text: &'static str| div().text_base().text_color(p.fg_muted).child(text);
     let problems = phone.unusable.iter().map(unusable);
     let problems = problems.chain(phone.files_problem.clone());
+    let can_choose = phone.lights.as_ref().is_some_and(|lights| lights.choose);
     let action = if phone.files == Files::Checking {
         working_row(p, "Checking the photos…")
     } else {
-        div().flex().child(
-            button("choose-photos", "Choose photos", ButtonKind::Secondary, p)
-                .disabled(phone.files == Files::Choosing)
-                .on_click(act(wizard, Wizard::choose_photos)),
-        )
+        div()
+            .flex()
+            .gap_3()
+            .child(
+                button("choose-photos", "Choose photos", ButtonKind::Secondary, p)
+                    .disabled(phone.files == Files::Choosing)
+                    .on_click(act(wizard, Wizard::choose_photos)),
+            )
+            .children(can_choose.then(|| {
+                button(
+                    "choose-markers",
+                    "Choose the markers",
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .on_click(act(wizard, Wizard::open_chooser))
+            }))
     };
     card(p)
         .gap_2()

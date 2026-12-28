@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reach = Reach {
         addresses: addresses.subscribe(),
         drop_box: arguments.next(),
-        files: mpsc::channel(1).1,
+        chosen: mpsc::channel(1).1,
     };
     let (events, mut received) = mpsc::channel(16);
     let server = tokio::spawn(run(screen, reach, events));
