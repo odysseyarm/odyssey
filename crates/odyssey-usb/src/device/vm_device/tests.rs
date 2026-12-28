@@ -338,6 +338,39 @@ async fn report_streams_end_once_the_link_closes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reader_that_stalls_loses_the_oldest_reports_and_goes_on_in_order() {
+    const LOST: u32 = 50;
+    const BUFFER: u32 = streams::STREAM_BUFFER as u32;
+
+    let (device, mut peer) = link();
+    let opening = tokio::spawn({
+        let device = device.clone();
+        async move { device.stream_impact().await }
+    });
+    let (id, _) = peer.request().await;
+    peer.ok(id).await;
+    let mut impacts = Box::pin(opening.await.unwrap().unwrap());
+    let send = async |timestamps| {
+        for timestamp in timestamps {
+            let impact = ImpactReport { timestamp };
+            peer.send(&UnitMsg::ImpactReport(impact)).await;
+        }
+        // Time only goes on once the link has handed over everything.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
+    send(0..LOST + BUFFER).await;
+    for timestamp in LOST..LOST + BUFFER {
+        assert_eq!(impacts.next().await.unwrap().timestamp, timestamp);
+    }
+    send(1000..1002).await;
+    drop(peer);
+    for timestamp in 1000..1002 {
+        assert_eq!(impacts.next().await.unwrap().timestamp, timestamp);
+    }
+    assert!(impacts.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn clear_all_streams_resends_until_the_unit_acknowledges() {
     let (device, mut peer) = link();
     let clearing = tokio::spawn({

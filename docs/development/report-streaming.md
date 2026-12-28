@@ -73,6 +73,10 @@ shorter, because it is there for the time in which nothing gets through. The
 [dongle's README](../../firmware/dongle-fw/README.md#radio-time) explains how the
 links share the radio.
 
+The host also keeps the newest reports when a part of the hub reads them too
+slowly. It holds up to 128 transfers for each reader, drops the oldest, and logs
+how many were lost once the reader has caught up.
+
 The host expands sparse markers before
 [stream dispatch](../../crates/odyssey-usb/src/device/vm_device/streams.rs).
 The tracker uses the measurement times from the device, not the time between
