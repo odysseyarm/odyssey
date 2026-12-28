@@ -204,6 +204,15 @@ pub struct AccessoryMapStream {
     closed: CancellationToken,
 }
 
+/// A stream of calibrated screens from `subscribe_screen_list`.
+///
+/// Since: Unreleased.
+#[derive(uniffi::Object)]
+pub struct ScreenListStream {
+    pub inner: SharedStream<Vec<odyssey_hub_common::ScreenInfo>>,
+    closed: CancellationToken,
+}
+
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client").finish_non_exhaustive()
@@ -231,6 +240,12 @@ impl std::fmt::Debug for ShotDelayStream {
 impl std::fmt::Debug for AccessoryMapStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AccessoryMapStream").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ScreenListStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenListStream").finish_non_exhaustive()
     }
 }
 
@@ -270,6 +285,25 @@ impl DeviceListStream {
                 Err(error) => Err(error.into()),
             },
             _ => Err(ClientError::StreamEnd),
+        }
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl ScreenListStream {
+    /// Returns the next list of calibrated screens, waiting until one arrives.
+    ///
+    /// Since: Unreleased.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StreamEnd` when the stream closes, or a typed RPC or connection failure.
+    #[uniffi::method]
+    pub async fn next(&self) -> Result<Vec<ScreenInfo>, ClientError> {
+        match next_until_closed(&self.closed, &self.inner).await {
+            Some(Ok(screens)) => Ok(screens.into_iter().map(Into::into).collect()),
+            Some(Err(error)) => Err(error.into()),
+            None => Err(ClientError::StreamEnd),
         }
     }
 }
@@ -703,6 +737,42 @@ impl Client {
         self.until_closed(self.client().await?.get_screen_info_by_id(screen_id))
             .await
             .map(Into::into)
+    }
+
+    /// Returns every calibrated screen, by ID, with its corners in meters.
+    ///
+    /// # Errors
+    ///
+    /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
+    /// connection failure. Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with
+    /// `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`).
+    ///
+    /// Since: Unreleased.
+    #[uniffi::method]
+    pub async fn get_screen_list(&self) -> Result<Vec<ScreenInfo>, ClientError> {
+        self.until_closed(self.client().await?.get_screen_list())
+            .await
+            .map(|screens| screens.into_iter().map(Into::into).collect())
+    }
+
+    /// Subscribes to the list of calibrated screens, which arrives once at the start and again
+    /// after every calibration. A calibration can leave the corners as they were.
+    ///
+    /// # Errors
+    ///
+    /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
+    /// connection failure. Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with
+    /// `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`).
+    ///
+    /// Since: Unreleased.
+    #[uniffi::method]
+    pub async fn subscribe_screen_list(&self) -> Result<ScreenListStream, ClientError> {
+        let client = self.client().await?;
+        let stream = self.until_closed(client.subscribe_screen_list()).await?;
+        Ok(ScreenListStream {
+            inner: Arc::new(Mutex::new(Box::pin(stream))),
+            closed: self.closed.clone(),
+        })
     }
 
     /// Reads one sensor register on `device`.

@@ -662,6 +662,51 @@ impl Client {
         Ok(reply.try_into().map_err(invalid_reply)?)
     }
 
+    /// Returns every calibrated screen, by ID, with its corners in meters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub RPC fails or the reply is malformed. A hub from before this call
+    /// answers with [`tonic::Code::Unimplemented`].
+    ///
+    /// Since: Unreleased.
+    pub async fn get_screen_list(&self) -> Result<Vec<common::ScreenInfo>, ClientError> {
+        let reply = self
+            .rpc
+            .clone()
+            .get_screen_list(proto::ScreenListRequest {})
+            .await?
+            .into_inner();
+        Ok(reply.try_into().map_err(invalid_reply)?)
+    }
+
+    /// Streams the list of calibrated screens, once at the start and again after every
+    /// calibration. A calibration can leave the corners as they were.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the subscription request fails. A hub from before this call answers with
+    /// [`tonic::Code::Unimplemented`].
+    ///
+    /// Since: Unreleased.
+    pub async fn subscribe_screen_list(
+        &self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<Vec<common::ScreenInfo>, RpcError>> + use<>,
+        ClientError,
+    > {
+        let stream = self
+            .rpc
+            .clone()
+            .subscribe_screen_list(proto::SubscribeScreenListRequest {})
+            .await?
+            .into_inner();
+        Ok(stream.map(|item| {
+            item.map_err(RpcError::from)
+                .and_then(|reply| reply.try_into().map_err(invalid_reply))
+        }))
+    }
+
     /// Replaces the saved accessory settings with `map` and applies them.
     ///
     /// # Errors

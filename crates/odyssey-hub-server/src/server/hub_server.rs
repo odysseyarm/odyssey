@@ -348,6 +348,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_screen_list_follows_the_calibrations() {
+        use nalgebra::{Matrix3, Point3, UnitQuaternion};
+        use odyssey_common::{MarkerPower, ScreenCalibration};
+        use odyssey_hub_server_interface::service_server::Service as _;
+        use odyssey_hub_server_interface::{
+            ScreenListReply, ScreenListRequest, SubscribeScreenListRequest,
+        };
+        use tonic::Request;
+
+        let screen = |id: u8, homography| {
+            let calibration = ScreenCalibration {
+                marker_power: MarkerPower::default(),
+                surface: None,
+                rotation: UnitQuaternion::identity(),
+                homography,
+                object_points: [Point3::origin(); 6],
+            };
+            (id, calibration)
+        };
+        let half = Matrix3::from_diagonal(&[2.0, 2.0, 1.0].into());
+        let screens = |reply: ScreenListReply| Vec::<common::ScreenInfo>::try_from(reply).unwrap();
+        let server = server();
+        let mut lists = server
+            .subscribe_screen_list(Request::new(SubscribeScreenListRequest {}))
+            .await
+            .unwrap()
+            .into_inner();
+        let first = lists.next().await.unwrap().unwrap();
+        assert!(screens(first).is_empty(), "nothing is calibrated yet");
+
+        // The last one has no corners, so an app can't use it.
+        let calibrations = [
+            screen(1, Matrix3::identity()),
+            screen(4, half),
+            screen(5, Matrix3::zeros()),
+        ];
+        server
+            .screen_calibrations
+            .store(Arc::new(calibrations.into_iter().collect()));
+        let list = tokio::time::timeout(std::time::Duration::from_secs(2), lists.next())
+            .await
+            .expect("a new calibration is announced")
+            .unwrap()
+            .unwrap();
+        let now = server
+            .get_screen_list(Request::new(ScreenListRequest {}))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(list, now);
+        let bottom_right = screens(list).into_iter().map(|s| (s.id, s.bounds[3].x));
+        assert_eq!(bottom_right.collect::<Vec<_>>(), [(1, 1.0), (4, 0.5)]);
+    }
+
+    #[tokio::test]
     async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
         use odyssey_hub_server_interface::internal_server::Internal as _;
         use odyssey_hub_server_interface::service_server::Service as _;

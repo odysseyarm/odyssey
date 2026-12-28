@@ -688,6 +688,111 @@ pub unsafe extern "C" fn client_get_screen_info_by_id(
     });
 }
 
+/// Gets the calibrated screens, by ID, and passes their corners, in meters, to `callback`.
+///
+/// The array is borrowed only for the duration of the callback. To keep any screens, copy them
+/// before the callback returns. Do not free the array. An empty list is passed as null.
+///
+/// Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with `RpcFailure`.
+///
+/// # Safety
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
+///
+/// Since: Unreleased.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn client_get_screen_list(
+    handle: *const Handle,
+    client: *mut Client,
+    userdata: UserObj,
+    callback: extern "C" fn(UserObj, ClientError, *mut crate::event::ScreenInfo, usize),
+) {
+    // SAFETY: The API requires `handle` to be a live runtime handle.
+    let handle = unsafe { &*handle };
+    let _guard = handle.tokio_rt.enter();
+    // SAFETY: The API requires `client` to be a live handle not freed concurrently.
+    let client = unsafe { &*client }.snapshot();
+
+    tokio::spawn(async move {
+        let Some(client) = client else {
+            return callback(userdata, ClientError::NotConnected, std::ptr::null_mut(), 0);
+        };
+        match client.get_screen_list().await {
+            Ok(screens) => pass_screens(userdata, callback, screens),
+            Err(error) => callback(userdata, error.into(), std::ptr::null_mut(), 0),
+        }
+    });
+}
+
+/// Streams the list of calibrated screens to `callback`, once at the start and again after every
+/// calibration. A calibration can leave the corners as they were.
+///
+/// The array is borrowed only for the duration of its callback. To keep any screens, copy them
+/// before the callback returns. Do not free the array. An empty list is passed as null.
+///
+/// Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with `RpcFailure`.
+///
+/// # Safety
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
+///
+/// Since: Unreleased.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn client_subscribe_screen_list(
+    handle: *const Handle,
+    client: *mut Client,
+    userdata: UserObj,
+    callback: extern "C" fn(UserObj, ClientError, *mut crate::event::ScreenInfo, usize),
+) {
+    // SAFETY: The API requires `handle` to be a live runtime handle.
+    let handle = unsafe { &*handle };
+    let _guard = handle.tokio_rt.enter();
+    // SAFETY: The API requires `client` to be a live handle not freed concurrently.
+    let (client, end_token) = unsafe { &*client }.subscription_snapshot();
+
+    tokio::spawn(async move {
+        let Some(client) = client else {
+            return callback(userdata, ClientError::NotConnected, std::ptr::null_mut(), 0);
+        };
+        let stream = match client.subscribe_screen_list().await {
+            Ok(stream) => stream,
+            Err(error) => return callback(userdata, error.into(), std::ptr::null_mut(), 0),
+        };
+        let mut stream = std::pin::pin!(stream.take_until(end_token.cancelled_owned()));
+        let end = loop {
+            match stream.next().await {
+                Some(Ok(screens)) => pass_screens(userdata, callback, screens),
+                Some(Err(_)) => break ClientError::RpcFailure,
+                None => break ClientError::StreamEnd,
+            }
+        };
+        callback(userdata, end, std::ptr::null_mut(), 0);
+    });
+}
+
+/// Lends `screens` to `callback`.
+fn pass_screens(
+    userdata: UserObj,
+    callback: extern "C" fn(UserObj, ClientError, *mut crate::event::ScreenInfo, usize),
+    screens: Vec<odyssey_hub_common::ScreenInfo>,
+) {
+    let mut screens: Vec<crate::event::ScreenInfo> = screens.into_iter().map(Into::into).collect();
+    let first = if screens.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        screens.as_mut_ptr()
+    };
+    callback(userdata, ClientError::None, first, screens.len());
+}
+
 /// Streams the device list to `callback`, once at the start and again after every change.
 ///
 /// Each device array is borrowed only for the duration of its callback.
@@ -831,6 +936,41 @@ mod tests {
             client_stop_stream(std::ptr::addr_of!(handle), std::ptr::addr_of_mut!(client));
         };
         assert!(subscription_token.is_cancelled());
+    }
+
+    #[test]
+    fn a_screen_list_is_lent_with_its_length_and_an_empty_one_is_null() {
+        extern "C" fn keep_ids(
+            userdata: UserObj,
+            error: ClientError,
+            screens: *mut crate::event::ScreenInfo,
+            len: usize,
+        ) {
+            assert!(matches!(error, ClientError::None));
+            assert_eq!(screens.is_null(), len == 0);
+            let ids = if len == 0 {
+                Vec::new()
+            } else {
+                // SAFETY: The array holds `len` screens for the duration of the callback.
+                let screens = unsafe { std::slice::from_raw_parts(screens, len) };
+                screens.iter().map(|screen| screen.id).collect()
+            };
+            // SAFETY: The test passes a pointer to its own list, which nothing else uses now.
+            unsafe { *userdata.ptr.cast_mut().cast::<Vec<u8>>() = ids };
+        }
+
+        let mut seen: Vec<u8> = Vec::new();
+        for ids in [&[1, 4][..], &[]] {
+            let screens = ids.iter().map(|id| common::ScreenInfo {
+                id: *id,
+                ..Default::default()
+            });
+            let userdata = UserObj {
+                ptr: std::ptr::addr_of_mut!(seen).cast(),
+            };
+            pass_screens(userdata, keep_ids, screens.collect());
+            assert_eq!(seen, ids);
+        }
     }
 
     #[test]

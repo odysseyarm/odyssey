@@ -5,14 +5,16 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures::stream::BoxStream;
+use odyssey_common::ScreenCalibration;
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
     AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, Device, DeviceListReply,
     DeviceListRequest, EmptyReply, Event, FlashSettingsRequest, GetShotDelayReply,
     HoldMarkersRequest, ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply,
-    ScreenInfoByIdRequest, ScreenInfoReply, SetShotDelayRequest, SubscribeAccessoryMapRequest,
-    SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest,
+    ScreenInfoByIdRequest, ScreenInfoReply, ScreenListReply, ScreenListRequest,
+    SetShotDelayRequest, SubscribeAccessoryMapRequest, SubscribeDeviceListRequest,
+    SubscribeEventsRequest, SubscribeScreenListRequest, SubscribeShotDelayRequest,
     WriteRegisterRequest, WriteVendorRequest, ZeroRequest, camera_from_wire,
 };
 use tokio::sync::{broadcast, mpsc};
@@ -25,6 +27,7 @@ use super::device_uuid::{requested_uuid, uuid_from_bytes};
 use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
 use crate::device_tasks::DeviceTaskMessage;
+use crate::screen_watch::Calibrations;
 
 /// Capacity of the event stream. Tracking events arrive fast, so it is deeper
 /// than the other subscriptions.
@@ -61,10 +64,33 @@ pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Resu
         .ok_or(RpcError::InvalidField(field))
 }
 
+/// The corners of a calibrated screen, or `None` if its calibration puts them nowhere.
+fn screen_info(id: u8, calibration: &ScreenCalibration<f32>) -> Option<common::ScreenInfo> {
+    let bounds = calibration.bounds()?;
+    Some(common::ScreenInfo {
+        id,
+        bounds: [
+            bounds.top_left.coords,
+            bounds.top_right.coords,
+            bounds.bottom_left.coords,
+            bounds.bottom_right.coords,
+        ],
+    })
+}
+
+/// The screens an app can use. One without corners is as good as not calibrated.
+fn screen_list_reply(calibrations: &Calibrations) -> ScreenListReply {
+    let screens = calibrations
+        .iter()
+        .filter_map(|(id, calibration)| screen_info(*id, calibration));
+    screens.collect::<Vec<_>>().into()
+}
+
 #[tonic::async_trait]
 impl Service for HubServer {
     type SubscribeDeviceListStream = BoxStream<'static, Result<DeviceListReply, Status>>;
     type SubscribeAccessoryMapStream = BoxStream<'static, Result<AccessoryMapReply, Status>>;
+    type SubscribeScreenListStream = BoxStream<'static, Result<ScreenListReply, Status>>;
     type SubscribeEventsStream = EventSubscription;
     type HoldMarkersStream = ReceiverStream<Result<EmptyReply, Status>>;
     type SubscribeShotDelayStream = BoxStream<'static, Result<GetShotDelayReply, Status>>;
@@ -195,19 +221,30 @@ impl Service for HubServer {
             .iter()
             .find(|(screen_id, _)| *screen_id == id)
             .ok_or_else(|| Status::not_found(format!("screen {id} is not calibrated")))?;
-        let bounds = calibration
-            .bounds()
+        let info = screen_info(id, calibration)
             .ok_or_else(|| Status::failed_precondition("screen calibration has invalid bounds"))?;
-        let info = common::ScreenInfo {
-            id,
-            bounds: [
-                bounds.top_left.coords,
-                bounds.top_right.coords,
-                bounds.bottom_left.coords,
-                bounds.bottom_right.coords,
-            ],
-        };
         Ok(Response::new(info.into()))
+    }
+
+    async fn get_screen_list(
+        &self,
+        request: tonic::Request<ScreenListRequest>,
+    ) -> Result<Response<ScreenListReply>, Status> {
+        let _ = request;
+        Ok(Response::new(screen_list_reply(
+            &self.screen_calibrations.load(),
+        )))
+    }
+
+    async fn subscribe_screen_list(
+        &self,
+        request: tonic::Request<SubscribeScreenListRequest>,
+    ) -> Result<Response<Self::SubscribeScreenListStream>, Status> {
+        let _ = request;
+        Ok(Response::new(reply_stream(
+            self.screen_calibrations.subscribe(),
+            |calibrations| screen_list_reply(&calibrations),
+        )))
     }
 
     async fn subscribe_events(
