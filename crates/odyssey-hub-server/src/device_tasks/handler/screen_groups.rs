@@ -7,6 +7,7 @@ use std::time::Duration;
 use odyssey_hub_common::config::{
     ExposureMode, ScreenExposurePreset, ScreenGroup, ScreenGroups as SharedGroups, TrackerGroups,
 };
+use odyssey_hub_server_interface::tracker_screens_reply::Uses;
 use odyssey_hub_server_interface::{self as wire, TrackerScreensReply};
 use odyssey_protocol::Port;
 use odyssey_protocol::pag7665::{
@@ -299,7 +300,13 @@ impl ScreenGroups {
             .active()
             .filter(|_| self.scope() != ScreenScope::Inactive);
         let reply = TrackerScreensReply {
-            group: active.map(wire_group),
+            uses: active.map(|group| {
+                if group.is_chosen() {
+                    Uses::Chosen(wire_group(group))
+                } else {
+                    Uses::Group(group.id)
+                }
+            }),
             exposure_mode: wire::ExposureMode::from(self.mode).into(),
             presets_supported: self.supported,
             detected_screens,

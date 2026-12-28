@@ -79,7 +79,7 @@ impl Entry {
                     .then_some("Couldn't read its screen")
             })
             .or_else(|| {
-                (has_screens && reply.is_some_and(|reply| reply.group.is_none()))
+                (has_screens && reply.is_some_and(|reply| reply.uses.is_none()))
                     .then_some("Not aiming at any screen")
             })
             .or_else(|| {

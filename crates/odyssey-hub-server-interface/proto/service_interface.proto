@@ -169,15 +169,17 @@ enum MarkerPower {
 }
 
 message TrackerScreensReply {
-  // The group it uses. Unset when no screen is calibrated, or it couldn't take the group's exposure.
-  optional ScreenGroup group = 1;
-  // The screens someone chose for it. They are then a group that SubscribeScreenGroupList doesn't
-  // have. Empty when it uses every screen of its group.
-  repeated uint32 chosen_screens = 2;
-  repeated uint32 detected_screens = 3;
-  ExposureMode exposure_mode = 4;
-  bool presets_supported = 5; // Whether its firmware can take a group's exposure.
-  optional string apply_error = 6;
+  // Unset when no screen is calibrated, or it couldn't take its group's exposure.
+  oneof uses {
+    uint32 group = 1; // Every screen of this group, which SubscribeScreenGroupList describes.
+    ScreenGroup chosen = 2; // Those of chosen_screens that it can use, as a group of its own.
+  }
+  // The screens someone chose for it. Empty when it uses every screen of its group.
+  repeated uint32 chosen_screens = 3;
+  repeated uint32 detected_screens = 4;
+  ExposureMode exposure_mode = 5;
+  bool presets_supported = 6; // Whether its firmware can take a group's exposure.
+  optional string apply_error = 7;
 }
 
 // Where a tracker takes its exposure and gain from. Every mode keeps the active group.

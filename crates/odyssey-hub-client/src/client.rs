@@ -1221,8 +1221,8 @@ impl DeviceClient {
     /// Streams the screens this tracker uses, which of them its camera has seen, and where it takes
     /// its exposure from. Sends the state at once, and again when it changes for this tracker.
     ///
-    /// Open one for each tracker that you show. For the groups themselves, open
-    /// [`Client::subscribe_screen_group_list`] once.
+    /// Open one for each tracker that you show. It names the tracker's group by its id, and
+    /// [`Client::subscribe_screen_group_list`] describes the groups once for all of them.
     ///
     /// # Errors
     ///

@@ -3,8 +3,12 @@
 
 use futures::StreamExt as _;
 use gpui::Div;
-use odyssey_hub_client::client::DeviceClient;
-use odyssey_hub_server_interface::{ExposureMode, TrackerScreensReply, TrackingExposurePreset};
+use odyssey_hub_client::client::{Client, DeviceClient};
+use odyssey_hub_common::device::Device;
+use odyssey_hub_server_interface::tracker_screens_reply::Uses;
+use odyssey_hub_server_interface::{
+    ExposureMode, ScreenGroup, TrackerScreensReply, TrackingExposurePreset,
+};
 use odyssey_protocol::pag7665::{EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain};
 
 use super::registers::{NEAR_FIELD_PORT, Register, Registers};
@@ -151,20 +155,44 @@ impl ExposureSource {
     }
 }
 
-pub(super) async fn exposure_source(client: &DeviceClient) -> eros::Result<ExposureSource> {
-    let live = read_live_exposure(client).await?;
-    let auto = client.auto_exposure().await.ok();
-    let mut updates = client.subscribe_tracker_screens().await?;
+/// The group with this id. The list can be a moment behind the tracker.
+async fn listed_group(client: &Client, id: u32) -> eros::Result<ScreenGroup> {
+    let mut lists = client.subscribe_screen_group_list().await?;
+    while let Some(list) = lists.next().await {
+        let mut groups = list?.groups.into_iter();
+        if let Some(group) = groups.find(|group| group.id == id) {
+            return Ok(group);
+        }
+    }
+    Err(eros::error!("The hub has no screen group {id}"))
+}
+
+pub(super) async fn exposure_source(
+    client: &Client,
+    device: Device,
+) -> eros::Result<ExposureSource> {
+    let tracker = client.device(device);
+    let live = read_live_exposure(&tracker).await?;
+    let auto = tracker.auto_exposure().await.ok();
+    let mut updates = tracker.subscribe_tracker_screens().await?;
     let reply = tokio::time::timeout(GROUPS_TIMEOUT, updates.next())
         .await?
-        .ok_or_else(|| eros::error!("The hub sent no screen groups"))??;
+        .ok_or_else(|| eros::error!("The hub sent no screens for the tracker"))??;
+    let mode = exposure_mode(&reply, auto);
+    let group = match reply.uses {
+        Some(Uses::Group(id)) => {
+            Some(tokio::time::timeout(GROUPS_TIMEOUT, listed_group(client, id)).await??)
+        }
+        Some(Uses::Chosen(chosen)) => Some(chosen),
+        None => None,
+    };
     Ok(ExposureSource {
-        mode: exposure_mode(&reply, auto),
+        mode,
         live,
-        group: reply.group.as_ref().map(|group| SourceGroup {
+        group: group.map(|group| SourceGroup {
             id: group.id,
-            name: group.name.clone(),
             preset: group.preset.as_ref().and_then(ExposureGain::from_preset),
+            name: group.name,
         }),
         from_groups: reply.presets_supported,
         auto: auto.is_some(),

@@ -118,6 +118,11 @@ impl ScreenGroup {
         self.id >= FIRST_OWN_GROUP || (self.id < FIRST_ADDED_GROUP && self.name.is_empty())
     }
 
+    /// Whether these are the screens that someone chose for one tracker, see [`ScreenGroups::chosen`].
+    pub const fn is_chosen(&self) -> bool {
+        self.id >= CHOSEN_SCREENS
+    }
+
     /// Its name, or the numbers of its screens. Empty when it has neither.
     pub fn label(&self) -> String {
         if self.name.is_empty() {

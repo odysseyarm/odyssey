@@ -6,6 +6,7 @@ use gpui::{Context, Div, IntoElement as _, ParentElement as _, Styled as _, div,
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::screens_label;
 use odyssey_hub_server_interface::ExposureMode;
+use odyssey_hub_server_interface::tracker_screens_reply::Uses;
 
 use super::DevicesView;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
@@ -119,8 +120,7 @@ impl DevicesView {
             .filter(|uuid| {
                 // Choosing the same one again is how to retry an exposure that failed to apply.
                 groups.view(*uuid).is_some_and(|reply| {
-                    reply.group.as_ref().is_none_or(|used| used.id != group)
-                        || reply.apply_error.is_some()
+                    reply.uses != Some(Uses::Group(group)) || reply.apply_error.is_some()
                 })
             })
             .collect();
