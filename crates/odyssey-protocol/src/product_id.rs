@@ -15,10 +15,18 @@ pub enum ProductId {
     AtsLite = 0x5210,
     AtsPro = 0x5211,
     Mux = 0x5212,
+    /// Since: Unreleased.
+    MarkerBoard = 0x5213,
 }
 
 impl ProductId {
-    const ALL: [Self; 4] = [Self::AtsVm, Self::AtsLite, Self::AtsPro, Self::Mux];
+    const ALL: [Self; 5] = [
+        Self::AtsVm,
+        Self::AtsLite,
+        Self::AtsPro,
+        Self::Mux,
+        Self::MarkerBoard,
+    ];
 
     /// Since: Odyssey Desktop 0.6.0.
     pub fn from_u16(value: u16) -> Option<Self> {
@@ -31,7 +39,7 @@ impl ProductId {
     pub fn is_tracker(self) -> bool {
         match self {
             Self::AtsVm | Self::AtsLite | Self::AtsPro => true,
-            Self::Mux => false,
+            Self::Mux | Self::MarkerBoard => false,
         }
     }
 }
@@ -41,9 +49,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_product_but_the_dongle_is_a_tracker() {
-        let trackers = [0x520f, 0x5210, 0x5211, 0x5212]
+    fn dongles_and_marker_boards_are_no_trackers() {
+        let trackers = [0x520f, 0x5210, 0x5211, 0x5212, 0x5213]
             .map(|id| ProductId::from_u16(id).unwrap().is_tracker());
-        assert_eq!(trackers, [true, true, true, false]);
+        assert_eq!(trackers, [true, true, true, false, false]);
     }
 }

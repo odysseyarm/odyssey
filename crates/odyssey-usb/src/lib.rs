@@ -2,6 +2,7 @@
 //! speaks the `odyssey_protocol` wire protocol, re-exported here as `vm`.
 pub mod device;
 mod error;
+pub mod find;
 pub mod image;
 
 pub use error::{Error, Result};

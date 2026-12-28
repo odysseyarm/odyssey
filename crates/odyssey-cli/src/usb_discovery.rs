@@ -2,37 +2,31 @@
 
 use eros::Context as _;
 use nusb::{DeviceInfo, MaybeFuture as _};
+use odyssey_protocol::USB_VENDOR_ID;
+use odyssey_usb::find::{self, Kind, UsbDevice};
 
-/// Nordic Semiconductor's USB vendor id, used by every ATS device.
-pub(crate) const NORDIC_VENDOR_ID: u16 = 0x1915;
-/// USB product id of the mux (dongle).
-const MUX_PRODUCT_ID: u16 = 0x5212;
-/// USB product ids a direct (lite/vm) device may enumerate with.
-const VM_PRODUCT_IDS: [u16; 3] = [0x520F, 0x5210, 0x5211];
+fn list(kind: Kind) -> eros::Result<Vec<UsbDevice>> {
+    let mut devices = find::list().wait().context("Failed to list USB devices")?;
+    devices.retain(|device| device.kind() == kind);
+    Ok(devices)
+}
 
-fn list_usb_devices(keep: impl Fn(&DeviceInfo) -> bool) -> eros::Result<Vec<DeviceInfo>> {
+pub(crate) fn list_muxes() -> eros::Result<Vec<UsbDevice>> {
+    list(Kind::Dongle)
+}
+
+/// Every direct (lite/vm) device, whatever transport mode it is in.
+pub(crate) fn list_vm_usb_devices() -> eros::Result<Vec<UsbDevice>> {
+    list(Kind::Tracker)
+}
+
+/// Every device with our vendor id, which also belongs to boards that aren't ours.
+pub(crate) fn list_nordic_devices() -> eros::Result<Vec<DeviceInfo>> {
     Ok(nusb::list_devices()
         .wait()
         .context("Failed to list USB devices")?
-        .filter(keep)
+        .filter(|info| info.vendor_id() == USB_VENDOR_ID)
         .collect())
-}
-
-pub(crate) fn list_muxes() -> eros::Result<Vec<DeviceInfo>> {
-    list_usb_devices(|info| {
-        info.vendor_id() == NORDIC_VENDOR_ID && info.product_id() == MUX_PRODUCT_ID
-    })
-}
-
-/// Every USB device that looks like a direct (lite/vm) device, whatever mode it is in.
-pub(crate) fn list_vm_usb_devices() -> eros::Result<Vec<DeviceInfo>> {
-    list_usb_devices(|info| {
-        info.vendor_id() == NORDIC_VENDOR_ID && VM_PRODUCT_IDS.contains(&info.product_id())
-    })
-}
-
-pub(crate) fn list_nordic_devices() -> eros::Result<Vec<DeviceInfo>> {
-    list_usb_devices(|info| info.vendor_id() == NORDIC_VENDOR_ID)
 }
 
 pub(crate) fn product_name(info: &DeviceInfo) -> &str {

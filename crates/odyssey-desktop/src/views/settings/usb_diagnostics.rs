@@ -12,10 +12,12 @@ use gpui::{
     ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, div, px,
 };
 use nusb::descriptors::language_id::US_ENGLISH;
+use odyssey_protocol::ProductId;
 use odyssey_protocol::usb_diagnostics::{
     CRASH_INDEX, CRASH_PREFIX, PRODUCT_SERIAL_INDEX, PRODUCT_SERIAL_PREFIX, STARTUP_INDEX,
     STARTUP_PREFIX, VERSION_INDEX,
 };
+use odyssey_usb::find::{self, Kind, uuid_from_serial};
 use tokio::time::timeout;
 
 use super::SettingsView;
@@ -24,7 +26,6 @@ use crate::components::ui::{ButtonKind, button, card, card_title};
 use crate::runtime;
 use crate::theme::{Palette, palette};
 
-const VID: u16 = 0x1915;
 const USB_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl SettingsView {
@@ -151,29 +152,33 @@ impl Render for UsbDiagnostics {
 }
 
 pub(super) async fn read_diagnostics() -> String {
-    let Ok(Ok(devices)) = timeout(USB_TIMEOUT, nusb::list_devices()).await else {
+    let Ok(Ok(devices)) = timeout(USB_TIMEOUT, find::list()).await else {
         return "Couldn't check USB devices. To try again, select Refresh report. If you still can't check USB devices, contact Odyssey support.".into();
     };
     let mut report = String::new();
-    for info in devices {
-        let pid = info.product_id();
-        let (name, serial_len) = match (info.vendor_id(), pid) {
-            (VID, 0x5210) => ("ATS Lite (legacy)", 12),
-            (VID, 0x5211) => ("ATS Lite1", 12),
-            (VID, 0x5212) => ("Odyssey Dongle", 16),
-            (VID, 0x5213) => ("Odyssey Marker Control Board", 12),
-            _ => continue,
+    for found in devices {
+        if found.kind() == Kind::Bootloader {
+            continue;
+        }
+        let name = match found.product() {
+            ProductId::AtsVm => "ATS VM",
+            ProductId::AtsLite => "ATS Lite (legacy)",
+            ProductId::AtsPro => "ATS Lite1",
+            ProductId::Mux => "Odyssey Dongle",
+            ProductId::MarkerBoard => "Odyssey Marker Control Board",
         };
+        let info = found.info();
+        let (vid, pid) = (info.vendor_id(), info.product_id());
         if !report.is_empty() {
             report.push_str("\n\n");
         }
-        let _ = writeln!(report, "{name} (USB {VID:04x}:{pid:04x})");
+        let _ = writeln!(report, "{name} (USB {vid:04x}:{pid:04x})");
         let Ok(Ok(device)) = timeout(USB_TIMEOUT, info.open()).await else {
             report.push_str("Odyssey couldn't read this device. To try again, select Refresh report. If it still doesn't work, ask Odyssey support to check USB permissions.");
             continue;
         };
         let descriptor = device.device_descriptor();
-        if descriptor.vendor_id() != VID || descriptor.product_id() != pid {
+        if descriptor.vendor_id() != vid || descriptor.product_id() != pid {
             report.push_str(
                 "The device changed during the check. To check again, select Refresh report.",
             );
@@ -184,8 +189,7 @@ pub(super) async fn read_diagnostics() -> String {
             None => None,
         };
         let Some(serial) = serial.filter(|serial| {
-            serial.len() == serial_len
-                && serial.bytes().all(|byte| byte.is_ascii_hexdigit())
+            uuid_from_serial(found.product(), serial).is_some()
                 && info
                     .serial_number()
                     .is_none_or(|expected| expected.eq_ignore_ascii_case(serial))
@@ -194,14 +198,18 @@ pub(super) async fn read_diagnostics() -> String {
             continue;
         };
         let descriptors = Descriptors {
-            product_serial: match pid {
-                0x5211 | 0x5213 => read_diagnostic(&device, PRODUCT_SERIAL_INDEX).await,
+            product_serial: match found.product() {
+                ProductId::AtsPro | ProductId::MarkerBoard => {
+                    read_diagnostic(&device, PRODUCT_SERIAL_INDEX).await
+                }
                 _ => None,
             },
             version: read_diagnostic(&device, VERSION_INDEX).await,
             startup: read_diagnostic(&device, STARTUP_INDEX).await,
-            crash: match pid {
-                0x5210 | 0x5211 => read_diagnostic(&device, CRASH_INDEX).await,
+            crash: match found.product() {
+                ProductId::AtsLite | ProductId::AtsPro => {
+                    read_diagnostic(&device, CRASH_INDEX).await
+                }
                 _ => None,
             },
         };

@@ -350,7 +350,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
                 .is_some_and(|version| version >= entry.requires_netcore),
             "install the required net core first"
         );
-        let info = crate::firmware::find_device_by_uuid(&uuid, 0x1915, pid)?;
+        let info = crate::firmware::find_device_by_uuid(&uuid, 0x1915, pid)?.into_info();
         let (hub, socket) =
             device_location_parent(&format_location(&info)).context("missing tracker port")?;
         eros::ensure!(

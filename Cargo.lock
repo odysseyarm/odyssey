@@ -9486,6 +9486,7 @@ dependencies = [
  "odyssey-hub-server",
  "odyssey-protocol",
  "odyssey-sim",
+ "odyssey-usb",
  "odyssey-version",
  "parking_lot",
  "qrcodegen",

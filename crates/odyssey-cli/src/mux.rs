@@ -2,11 +2,11 @@
 
 use clap::Subcommand;
 use eros::Context as _;
-use nusb::DeviceInfo;
 use odyssey_hub_server::firmware;
 use odyssey_hub_server::firmware::dongle::{self, DongleUpdateProgress};
 use odyssey_protocol::v1::{BondedDevice, PairingError};
 use odyssey_usb::device::{MuxDevice, PairingEvent};
+use odyssey_usb::find::UsbDevice;
 
 use crate::usb_discovery::{format_bd_addr, list_muxes, product_name};
 
@@ -37,7 +37,7 @@ pub(crate) enum MuxCommands {
     Provision,
 }
 
-fn select_mux(device_index: Option<usize>) -> eros::Result<DeviceInfo> {
+fn select_mux(device_index: Option<usize>) -> eros::Result<UsbDevice> {
     let devices = list_muxes()?;
 
     if devices.is_empty() {
@@ -64,7 +64,7 @@ fn select_mux(device_index: Option<usize>) -> eros::Result<DeviceInfo> {
 }
 
 async fn connect_to_mux(device_index: Option<usize>) -> eros::Result<MuxDevice> {
-    MuxDevice::connect_usb(select_mux(device_index)?)
+    MuxDevice::connect_usb(select_mux(device_index)?.into_info())
         .await
         .context("Failed to connect to mux")?
         .into_device()
@@ -78,7 +78,7 @@ fn cmd_list_devices() -> eros::Result<()> {
         println!("No muxes found (VID:0x1915 PID:0x5212)");
     } else {
         println!("Available muxes:");
-        for (i, info) in devices.iter().enumerate() {
+        for (i, info) in devices.iter().map(UsbDevice::info).enumerate() {
             println!(
                 "  [{}] VID:0x{:04X} PID:0x{:04X} - {}",
                 i,
@@ -165,7 +165,7 @@ async fn cmd_clear_bonds(device: &MuxDevice) -> eros::Result<()> {
 
 async fn cmd_usb_info(device_index: Option<usize>) -> eros::Result<()> {
     use nusb::transfer::{Bulk, In, Out};
-    let device_info = select_mux(device_index)?;
+    let device_info = select_mux(device_index)?.into_info();
     let dev = device_info.open().await.context("Failed to open device")?;
     println!(
         "Probing interfaces for VID:0x{:04X} PID:0x{:04X}",

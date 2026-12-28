@@ -84,7 +84,7 @@ impl FirmwareUpdateManager {
 pub(super) fn watch_dongles(manager: FirmwareUpdateManager) {
     runtime::spawn(async move {
         let discovery: eros::Result<()> = async {
-            let mut watch = nusb::watch_devices()?;
+            let mut watch = odyssey_usb::find::watch()?;
             loop {
                 let targets = firmware::dongle::connected_targets().await?;
                 manager.dongles.lock().targets = targets;

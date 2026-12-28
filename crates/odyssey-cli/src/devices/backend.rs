@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use eros::Context as _;
 use nusb::MaybeFuture as _;
+use odyssey_protocol::ProductId;
+use odyssey_usb::find::{self, Kind};
 use odyssey_usb_power::topology::{
     device_location_parent, display_safe, format_location, normalize_location,
 };
@@ -219,19 +221,17 @@ pub(super) fn prepare_power_off(
     let port = port
         .map(|physical| usb_port_number(controller, physical).context("Invalid physical USB port"))
         .transpose()?;
-    let targets = nusb::list_devices()
-        .wait()?
-        .filter(|info| {
-            info.vendor_id() == 0x1915
-                && matches!(info.product_id(), 0x520f..=0x5211)
-                && downstream_of(&format_location(info), hub, port)
-        })
-        .collect::<Vec<_>>();
+    let mut targets = find::list().wait()?;
+    targets.retain(|device| {
+        device.kind() == Kind::Tracker && downstream_of(&format_location(device.info()), hub, port)
+    });
     if targets.is_empty() {
         return Ok(());
     }
     eros::ensure!(
-        targets.iter().all(|info| info.product_id() != 0x520f),
+        targets
+            .iter()
+            .all(|device| device.product() != ProductId::AtsVm),
         "ATS VM does not support ship mode; USB power was not cut"
     );
     tokio::runtime::Builder::new_current_thread()
@@ -241,10 +241,12 @@ pub(super) fn prepare_power_off(
             use futures::StreamExt as _;
             use odyssey_usb::device::VmDevice;
 
-            for info in targets {
-                let id = info.id();
-                let mut changes = nusb::watch_devices()?;
-                let device = VmDevice::connect_usb_any_mode(info).await?.into_device()?;
+            for target in targets {
+                let id = target.id();
+                let mut changes = find::watch()?;
+                let device = VmDevice::connect_usb_any_mode(target.into_info())
+                    .await?
+                    .into_device()?;
                 device
                     .power_off()
                     .await
@@ -252,10 +254,7 @@ pub(super) fn prepare_power_off(
                 drop(device);
                 let disappearance: eros::Result<()> = tokio::time::timeout(TIMEOUT, async {
                     loop {
-                        if !nusb::list_devices()
-                            .await?
-                            .any(|current| current.id() == id)
-                        {
+                        if find::list().await?.iter().all(|current| current.id() != id) {
                             return Ok(());
                         }
                         eros::ensure!(changes.next().await.is_some(), "USB device watcher ended");

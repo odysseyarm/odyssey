@@ -19,6 +19,7 @@ pub use odyssey_firmware_manifest::{
 };
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::{ProductId, USB_VENDOR_ID};
+use odyssey_usb::find::{self, DFU_CLASS, DFU_SUBCLASS, UsbDevice, is_dfu_mode};
 use odyssey_version::legacy_bootloader_version;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
@@ -31,26 +32,12 @@ pub const DEVICE_MAP: &[(u16, u16, &str)] = &[
     (USB_VENDOR_ID, ProductId::AtsLite as u16, "legacy-atslite1"),
     (USB_VENDOR_ID, ProductId::AtsPro as u16, "atslite1"),
     (USB_VENDOR_ID, ProductId::Mux as u16, "dongle"),
-    (USB_VENDOR_ID, 0x5213, "marker-control-board"),
+    (
+        USB_VENDOR_ID,
+        ProductId::MarkerBoard as u16,
+        "marker-control-board",
+    ),
 ];
-
-/// What the bootloaders add to the application's product id.
-///
-/// That tells the two modes apart from the device descriptor alone, so bcdDevice can
-/// carry the bootloader's own version while it is in charge. It is an offset because
-/// 0x5210 and 0x5211 already have bit 4 set, so setting the bit would not be
-/// reversible.
-pub(crate) const BOOTLOADER_PID_OFFSET: u16 = 0x10;
-
-/// The product id a device enumerates under while its bootloader is running.
-pub const fn bootloader_pid(app_pid: u16) -> u16 {
-    app_pid + BOOTLOADER_PID_OFFSET
-}
-
-/// The application's product id for a device currently in its bootloader.
-pub const fn app_pid(pid: u16) -> u16 {
-    pid - BOOTLOADER_PID_OFFSET
-}
 
 fn legacy_bootloader_semver(bcd_device: u16) -> Option<semver::Version> {
     if bcd_device & 0xF000 == 0xF000 {
@@ -428,31 +415,6 @@ impl DfuError {
     }
 }
 
-/// DFU interface class/subclass, and the protocol byte that distinguishes the
-/// bootloader from the runtime interface an application also exposes.
-pub const DFU_CLASS: u8 = 0xFE;
-pub const DFU_SUBCLASS: u8 = 0x01;
-const DFU_PROTOCOL_DFU_MODE: u8 = 0x02;
-
-/// Whether an interface says that the bootloader is running.
-///
-/// The class alone says nothing. An application exposes a DFU interface too, the *runtime*
-/// one that takes a detach.
-const fn is_dfu_mode(class: u8, subclass: u8, protocol: u8) -> bool {
-    class == DFU_CLASS && subclass == DFU_SUBCLASS && protocol == DFU_PROTOCOL_DFU_MODE
-}
-
-/// Whether a device is in its bootloader, by what the operating system lists for it.
-pub(crate) fn lists_dfu_mode(info: &nusb::DeviceInfo) -> bool {
-    info.interfaces().any(|interface| {
-        is_dfu_mode(
-            interface.class(),
-            interface.subclass(),
-            interface.protocol(),
-        )
-    })
-}
-
 /// Whether a device that could be opened is in its bootloader.
 fn shows_dfu_mode(device: &nusb::Device) -> bool {
     device.configurations().any(|config| {
@@ -474,30 +436,18 @@ fn shows_dfu_mode(device: &nusb::Device) -> bool {
 /// # Errors
 /// Returns [`DfuError::Usb`] if USB enumeration fails, or
 /// [`DfuError::DeviceNotFound`] if no matching serial is found.
-pub fn find_device_by_uuid(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-) -> Result<nusb::DeviceInfo, DfuError> {
-    let uuid_hex = format!(
-        "{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
-        uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5]
-    );
-    let candidates: Vec<_> = nusb::list_devices()
-        .wait()
-        .map_err(DfuError::Usb)?
-        .filter(|dev| dev.vendor_id() == vid && dev.product_id() == pid)
-        .collect();
-
-    if let Some(dev) = candidates.iter().find(|dev| {
-        dev.serial_number().is_some_and(|s| {
-            let clean: String = s.chars().filter(char::is_ascii_hexdigit).collect();
-            clean.eq_ignore_ascii_case(&uuid_hex)
-        })
-    }) {
-        return Ok(dev.clone());
+pub fn find_device_by_uuid(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<UsbDevice, DfuError> {
+    let mut candidates = find::list().wait()?;
+    candidates.retain(|device| {
+        let info = device.info();
+        info.vendor_id() == vid && info.product_id() == pid
+    });
+    if let Some(found) = candidates
+        .iter()
+        .find(|device| device.uuid().as_ref() == Some(uuid))
+    {
+        return Ok(found.clone());
     }
-
     crate::migration::single_unidentifiable_device(candidates).ok_or(DfuError::DeviceNotFound)
 }
 

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_usb::find::{DFU_CLASS, DFU_SUBCLASS, Kind, UsbDevice};
 use tracing::{info, warn};
 
 use super::direct_usb::Probed;
@@ -11,7 +12,6 @@ use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id}
 use crate::device_list::Finder;
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::messages::Message;
-use crate::firmware::{DFU_CLASS, DFU_SUBCLASS, lists_dfu_mode};
 
 const DFU_PROTOCOL_RUNTIME: u8 = 0x01;
 
@@ -20,7 +20,7 @@ impl UsbDeviceManager {
     /// sitting in its bootloader.
     pub(super) async fn on_unconnectable_usb_device(
         &mut self,
-        dev_info: &nusb::DeviceInfo,
+        device: &UsbDevice,
         direct_usb_id: &str,
         connect_error: &odyssey_usb::Error,
     ) {
@@ -32,30 +32,30 @@ impl UsbDeviceManager {
         {
             return;
         }
-        if !lists_dfu_mode(dev_info) {
+        if device.kind() != Kind::Bootloader {
             return;
         }
-        self.track_dfu_device(dev_info, direct_usb_id, None, None)
+        self.track_dfu_device(device, direct_usb_id, None, None)
             .await;
     }
 
     /// Reads a marker control board's version, unless it is listed already.
     pub(super) fn on_marker_control_board(
         &mut self,
-        dev_info: &nusb::DeviceInfo,
+        board: &UsbDevice,
         present: &mut PresentUsbDevices,
     ) {
-        let usb_id = usb_id(dev_info);
+        let usb_id = usb_id(board);
         if self.dfu_devices.contains_key(&usb_id) {
             present.dfu_ids.insert(usb_id);
             return;
         }
-        if lists_dfu_mode(dev_info) || has_dfu_runtime(dev_info) {
-            let info = dev_info.clone();
+        if board.kind() == Kind::Bootloader || has_dfu_runtime(board.info()) {
+            let board = board.clone();
             self.probes.start(&usb_id, async move {
                 Probed::MarkerControlBoard {
-                    firmware_identity: read_firmware_identity(&info).await,
-                    info,
+                    firmware_identity: read_firmware_identity(board.info()).await,
+                    board,
                 }
             });
         }
@@ -63,29 +63,29 @@ impl UsbDeviceManager {
 
     pub(super) async fn on_marker_control_board_read(
         &mut self,
-        dev_info: &nusb::DeviceInfo,
+        board: &UsbDevice,
         usb_id: &str,
         firmware_identity: Option<FirmwareVersion>,
     ) {
-        let application_version = (!lists_dfu_mode(dev_info)).then(|| {
+        let application_version = (board.kind() != Kind::Bootloader).then(|| {
             firmware_identity
                 .and_then(|version| version.known().map(|version| version.core))
                 .unwrap_or([0; 3])
         });
-        self.track_dfu_device(dev_info, usb_id, application_version, firmware_identity)
+        self.track_dfu_device(board, usb_id, application_version, firmware_identity)
             .await;
     }
 
     /// `None` means bootloader. Runtime-only peripherals report their application version.
     async fn track_dfu_device(
         &mut self,
-        dev_info: &nusb::DeviceInfo,
+        device: &UsbDevice,
         direct_usb_id: &str,
         application_version: Option<[u32; 3]>,
         firmware_identity: Option<FirmwareVersion>,
     ) {
-        let pid = dev_info.product_id();
-        let Some(uuid) = self.bootloader_uuid(dev_info) else {
+        let pid = device.info().product_id();
+        let Some(uuid) = self.bootloader_uuid(device) else {
             warn!(
                 "DFU device PID 0x{:04x} reports no usable serial and was not seen before — cannot surface for update",
                 pid
@@ -114,12 +114,8 @@ impl UsbDeviceManager {
             firmware_version: application_version.unwrap_or([0, 0, 0]),
             events_transport: EventsTransport::Wired,
             events_connected: false,
-            product_id: if application_version.is_some() {
-                pid
-            } else {
-                crate::firmware::app_pid(pid)
-            },
-            name: Device::name_bytes(dev_info.product_string().unwrap_or("")),
+            product_id: device.product() as u16,
+            name: Device::name_bytes(device.info().product_string().unwrap_or("")),
             netcore_known: false,
             netcore_version: FirmwareVersion::default(),
             bootloader_version: FirmwareVersion::default(),
@@ -134,10 +130,8 @@ impl UsbDeviceManager {
     }
 
     /// The UUID a bootloader goes by. The serial number encodes it in both modes.
-    pub(super) fn bootloader_uuid(&self, dev_info: &nusb::DeviceInfo) -> Option<DeviceAddress> {
-        use crate::device_tasks::usb_probe::uuid_from_usb_serial;
-
-        if let Some(uuid) = uuid_from_usb_serial(dev_info.serial_number()) {
+    pub(super) fn bootloader_uuid(&self, device: &UsbDevice) -> Option<DeviceAddress> {
+        if let Some(uuid) = device.uuid() {
             return Some(uuid);
         }
         // Bootloaders that predate per-device serials cannot identify themselves. Prefer the
@@ -145,14 +139,14 @@ impl UsbDeviceManager {
         // since before the app started has never been seen, so it gets a stand-in instead.
         // That is the only way it reaches the device list and therefore the only way it can
         // be recovered.
-        if !crate::migration::is_placeholder_serial(dev_info.serial_number()) {
+        if !crate::migration::is_placeholder_serial(device.info().serial_number()) {
             return None;
         }
-        let pid = dev_info.product_id();
+        let pid = device.info().product_id();
         self.last_uuid_by_pid
             .get(&pid)
             .copied()
-            .or_else(|| crate::migration::recovery_uuid(dev_info.vendor_id(), pid))
+            .or_else(|| crate::migration::recovery_uuid(pid))
     }
 
     /// Removes DFU-only entries whose USB device is no longer present.
