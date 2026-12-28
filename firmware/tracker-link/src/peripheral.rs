@@ -681,7 +681,7 @@ async fn data_tx_task<'a, C: Controller, P: PacketPool>(
         )
         .await
         {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => crate::unused::host_active(),
             Ok(Err(e)) => {
                 warn!(
                     "[data_tx_task] L2CAP data send failed (dropping transfer): {:?}",
@@ -713,6 +713,7 @@ async fn control_rx_task<'a, C: Controller, P: PacketPool>(
         match channel.receive(stack, &mut rx_buf).await {
             Ok(len) => {
                 info!("[control_rx_task] RX control: {} bytes", len);
+                crate::unused::host_active();
                 for request in tracker_requests(&rx_buf[..len]) {
                     match request {
                         Ok(msg) => rx_queue.send(msg).await,
@@ -739,6 +740,7 @@ async fn data_rx_task<'a, C: Controller, P: PacketPool>(
     loop {
         match channel.receive(stack, &mut rx_buf).await {
             Ok(len) => {
+                crate::unused::host_active();
                 for request in tracker_requests(&rx_buf[..len]) {
                     match request {
                         Ok(msg) => {

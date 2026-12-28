@@ -6,6 +6,7 @@ use core::sync::atomic::Ordering;
 
 use backon::{ConstantBuilder, EmbassySleeper, RetryableWithContext};
 use defmt::{error, info, warn};
+use dongle_link::Unread;
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
@@ -430,6 +431,7 @@ async fn run_connection(
 
     let data_rx_fut = async {
         let mut rx_buf = [0u8; MAX_RELAYED_TRANSFER];
+        let mut unread = Unread::default();
         loop {
             match data_reader.receive(stack, &mut rx_buf).await {
                 Ok(len) => {
@@ -438,18 +440,21 @@ async fn run_connection(
                     else {
                         continue;
                     };
-                    let Some(generation) = crate::usb::configured_generation() else {
-                        continue;
-                    };
-                    if device_packets
-                        .data
-                        .try_send((transfer, generation))
-                        .is_err()
-                    {
-                        let c = DROPPED_DATA_TO_HOST.fetch_add(1, Ordering::AcqRel) + 1;
-                        if c % 64 == 0 {
-                            warn!("Dropped {} data transfers to host (channel full)", c);
+                    let taken = crate::usb::configured_generation().is_some_and(|generation| {
+                        let packet = (transfer, generation);
+                        let queued = device_packets.data.try_send(packet).is_ok();
+                        if !queued {
+                            let c = DROPPED_DATA_TO_HOST.fetch_add(1, Ordering::AcqRel) + 1;
+                            if c % 64 == 0 {
+                                warn!("Dropped {} data transfers to host (channel full)", c);
+                            }
                         }
+                        queued
+                    });
+                    if unread.report(taken, Instant::now()) {
+                        warn!("No computer takes the reports, ending the tracker's session");
+                        shutdown.signal(());
+                        return;
                     }
                 }
                 Err(e) => {

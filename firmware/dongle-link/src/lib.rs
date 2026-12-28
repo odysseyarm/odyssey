@@ -11,7 +11,9 @@ pub mod bonds;
 mod names;
 mod pairing;
 mod radio;
+mod unread;
 
 pub use names::{Name, Names};
 pub use pairing::{Address, Pairing};
 pub use radio::{Due, Radio, Turn};
+pub use unread::{UNREAD_LIMIT, Unread};

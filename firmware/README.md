@@ -123,8 +123,8 @@ unify across applications.
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
 - `tracker-link` is the Bluetooth side of both ATS Lite trackers: advertising, pairing and the
-  message channels. `atslite-common` gives it the stored bonds, so it also runs in the pairing
-  simulation.
+  message channels. It also decides when a tracker that nobody uses turns off. `atslite-common`
+  gives it the stored bonds, so it also runs in the pairing simulation.
 - `atslite-net-core` is the network-core firmware of both ATS Lite trackers. `lite1-net-core` and
   `legacy-atslite-net-core` only add their memory map and version.
 - `hci-commands` runs the Bluetooth commands of the application core on Nordic's controller and
@@ -239,6 +239,13 @@ On both ATS Lites, a 304 ms press of the power button turns the unit on. To turn
 it off, release the button, then press it for another 304 ms. The unit powers
 off when you let go. The PMIC sets the hold time for waking from ship mode, and
 the application uses the same value everywhere else.
+
+A unit without USB power also turns itself off when nobody has used it for 15
+minutes, or when its battery is empty. Its light blinks red quickly for a second
+first. Reports and requests over Bluetooth count as use, and so does a pairing
+that is under way. A connection alone does not. `tracker-link` decides this in
+[`unused.rs`](tracker-link/src/unused.rs), with host tests. The legacy VM can't
+turn itself off.
 
 `wake-lite1` and `off-lite1` power a Lite1 on and off when it sits on a YKUSH3
 port with an SWD probe attached:

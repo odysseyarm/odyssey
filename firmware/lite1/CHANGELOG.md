@@ -18,6 +18,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Units with an ICM-42688-P motion sensor (WHO_AM_I 0x47) now use it, as units with the -V (0xDB) already did.
 - A 304 ms press of the power button turns the tracker off, instead of 500 ms. Turning it on takes the same press with or without USB connected.
 - The tracker turns itself off when its battery stays below 3.1 V for 5 seconds without USB power. The light blinks red quickly first.
+- The tracker turns itself off when nobody has used it for 15 minutes and it has no USB power, such as when Odyssey is closed or the computer is asleep. The light blinks red quickly first. Press the button to turn it back on.
 - USB diagnostics show `[ready]` once the tracker has started everything it needs.
 - After a shot, the tracker ignores more shots for 25 ms instead of 100 ms, so fast follow-up shots count. A tracker that already has saved settings keeps its own time until you change it or load the defaults.
 
