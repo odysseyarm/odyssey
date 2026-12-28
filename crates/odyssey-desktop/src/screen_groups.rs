@@ -12,9 +12,10 @@ use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use odyssey_common::MarkerPower;
 use odyssey_hub_client::client::{DeviceClient, RpcError};
 use odyssey_hub_common::config::screens_label;
+use odyssey_hub_server_interface::tracker_screens_reply::Uses;
 use odyssey_hub_server_interface::{
     self as wire, CalibratedScreen, ExposureMode, LookAlike, ScreenGroup, ScreenGroupChangeReply,
-    ScreenGroupListReply, ScreenGroupsReply, TrackingExposurePreset,
+    ScreenGroupListReply, TrackerScreensReply, TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
 use tokio_util::task::AbortOnDropHandle;
@@ -48,21 +49,17 @@ pub(crate) fn screens_of(group: &ScreenGroup) -> Vec<u8> {
         .collect()
 }
 
-/// The screens a tracker uses: a group, or the ones someone chose for it.
-fn place(reply: &ScreenGroupsReply) -> Option<&ScreenGroup> {
-    let id = reply.active_group?;
-    reply.groups.iter().find(|group| group.id == id)
-}
-
 /// Whether a tracker is on `group`. One with screens that someone chose is on every group that has
 /// one of them.
-fn is_on(reply: &ScreenGroupsReply, group: &ScreenGroup) -> bool {
-    reply.active_group == Some(group.id)
-        || !reply.chosen_screens.is_empty()
-            && place(reply).is_some_and(|place| {
-                let mut screens = place.screen_ids.iter();
-                screens.any(|screen| group.screen_ids.contains(screen))
-            })
+fn is_on(reply: &TrackerScreensReply, group: &ScreenGroup) -> bool {
+    match &reply.uses {
+        Some(Uses::Group(id)) => *id == group.id,
+        Some(Uses::Chosen(chosen)) => {
+            let mut screens = chosen.screen_ids.iter();
+            screens.any(|screen| group.screen_ids.contains(screen))
+        }
+        None => false,
+    }
 }
 
 /// The name someone gave the group. Until then it is called by the numbers of its screens.
@@ -91,7 +88,7 @@ pub(crate) struct ScreenGroups {
 
 /// What one connected tracker says about the groups.
 struct TrackerView {
-    reply: Option<ScreenGroupsReply>,
+    reply: Option<TrackerScreensReply>,
     failed: bool,
     _stream: Task<()>,
 }
@@ -207,7 +204,7 @@ impl ScreenGroups {
     }
 
     /// The selected tracker's view of the groups, while it is connected.
-    pub(crate) fn tracker(&self) -> Option<&ScreenGroupsReply> {
+    pub(crate) fn tracker(&self) -> Option<&TrackerScreensReply> {
         self.view(self.tracker?)
     }
 
@@ -216,16 +213,23 @@ impl ScreenGroups {
         self.tracker
     }
 
-    /// A connected tracker's view of the groups, once the hub has sent it.
-    pub(crate) fn view(&self, uuid: [u8; 6]) -> Option<&ScreenGroupsReply> {
-        self.views.get(&uuid)?.reply.as_ref()
+    /// A connected tracker's view of the groups, once the hub has sent it and the list has its group.
+    pub(crate) fn view(&self, uuid: [u8; 6]) -> Option<&TrackerScreensReply> {
+        self.known(self.views.get(&uuid)?)
+    }
+
+    fn known<'a>(&self, view: &'a TrackerView) -> Option<&'a TrackerScreensReply> {
+        view.reply.as_ref().filter(|reply| match reply.uses {
+            Some(Uses::Group(id)) => self.group(id).is_some(),
+            Some(Uses::Chosen(_)) | None => true,
+        })
     }
 
     /// The connected trackers whose view of the groups is known.
-    pub(crate) fn views(&self) -> impl Iterator<Item = ([u8; 6], &ScreenGroupsReply)> {
+    pub(crate) fn views(&self) -> impl Iterator<Item = ([u8; 6], &TrackerScreensReply)> {
         self.views
             .iter()
-            .filter_map(|(uuid, view)| Some((*uuid, view.reply.as_ref()?)))
+            .filter_map(|(uuid, view)| Some((*uuid, self.known(view)?)))
     }
 
     /// The hub stopped sending a connected tracker's view of the groups.
@@ -269,7 +273,10 @@ impl ScreenGroups {
 
     /// The screens a connected tracker uses: its group, or the ones someone chose for it.
     pub(crate) fn place(&self, uuid: [u8; 6]) -> Option<&ScreenGroup> {
-        place(self.view(uuid)?)
+        match self.view(uuid)?.uses.as_ref()? {
+            Uses::Group(id) => self.group(*id),
+            Uses::Chosen(chosen) => Some(chosen),
+        }
     }
 
     /// The screens someone chose for a connected tracker. Empty when it uses all of its group's.
@@ -381,7 +388,7 @@ impl ScreenGroups {
     fn follow_tracker(uuid: [u8; 6], device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let (_reader, mut receive) =
-                follow(async move { device.subscribe_screen_groups().await });
+                follow(async move { device.subscribe_tracker_screens().await });
             while let Some(reply) = receive.recv().await {
                 let update = this.update(cx, |this, cx| {
                     if let Some(view) = this.views.get_mut(&uuid) {
@@ -474,7 +481,7 @@ impl ScreenGroups {
     pub(crate) fn move_all(&mut self, group: u32, cx: &mut Context<Self>) {
         let moved = self
             .views()
-            .filter(|(_, reply)| reply.active_group != Some(group))
+            .filter(|(_, reply)| reply.uses != Some(Uses::Group(group)))
             .map(|(uuid, _)| uuid)
             .collect();
         if let Some(client) = self.hub.read(cx).client() {
@@ -516,8 +523,11 @@ impl ScreenGroups {
     /// The connected trackers that can't aim at `screen` where they are.
     pub(crate) fn elsewhere(&self, screen: u8) -> Vec<[u8; 6]> {
         self.views()
-            .filter(|(_, reply)| !place(reply).is_some_and(|place| has_screen(place, screen)))
             .map(|(uuid, _)| uuid)
+            .filter(|uuid| {
+                let place = self.place(*uuid);
+                !place.is_some_and(|place| has_screen(place, screen))
+            })
             .collect()
     }
 
@@ -649,21 +659,19 @@ mod tests {
             screen_ids: screen_ids.to_vec(),
             ..ScreenGroup::default()
         };
-        let mut reply = ScreenGroupsReply {
-            active_group: Some(1),
-            groups: vec![group(1, &[0, 1]), group(2, &[2]), group(3, &[4])],
-            ..ScreenGroupsReply::default()
+        let mut reply = TrackerScreensReply {
+            uses: Some(Uses::Group(1)),
+            ..TrackerScreensReply::default()
         };
-        let on = |reply: &ScreenGroupsReply| {
+        let on = |reply: &TrackerScreensReply| {
             let groups = [group(1, &[0, 1]), group(2, &[2]), group(3, &[4])];
             groups.map(|group| is_on(reply, &group))
         };
         assert_eq!(on(&reply), [true, false, false]);
         reply.chosen_screens = vec![1, 2];
-        reply.groups.push(group(99, &[1, 2]));
-        reply.active_group = Some(99);
+        reply.uses = Some(Uses::Chosen(group(99, &[1, 2])));
         assert_eq!(on(&reply), [true, true, false]);
-        reply.active_group = None;
+        reply.uses = None;
         assert_eq!(on(&reply), [false; 3]);
     }
 

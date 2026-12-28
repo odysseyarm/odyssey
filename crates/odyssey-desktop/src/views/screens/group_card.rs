@@ -8,7 +8,7 @@ use gpui::{
     Anchor, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, ScreenGroupsReply};
+use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, TrackerScreensReply};
 
 use super::trackers::{HEIGHT, Tracker, tracker_row};
 use super::{Part, ScreensView};
@@ -57,7 +57,7 @@ impl ScreensView {
     pub(super) fn group_card(
         &self,
         group: &ScreenGroup,
-        reply: Option<&ScreenGroupsReply>,
+        reply: Option<&TrackerScreensReply>,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Div {

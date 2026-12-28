@@ -345,7 +345,7 @@ impl Client {
     }
 
     /// Streams every screen group and calibrated screen, once at the start and again after every
-    /// change. Unlike [`DeviceClient::subscribe_screen_groups`], it needs no tracker.
+    /// change. Unlike [`DeviceClient::subscribe_tracker_screens`], it needs no tracker.
     ///
     /// # Errors
     ///
@@ -1263,42 +1263,27 @@ impl DeviceClient {
             .enabled)
     }
 
-    /// Turns the tracker's experimental auto exposure on or off. Turning it on releases an
-    /// active screen group.
+    /// Streams the screens this tracker uses, which of them its camera has seen, and where it takes
+    /// its exposure from. Sends the state at once, and again when it changes for this tracker.
     ///
-    /// # Errors
-    ///
-    /// Returns an error if the tracker refuses or can't be reached.
-    ///
-    /// Since: Unreleased.
-    pub async fn set_auto_exposure(&self, enabled: bool) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .set_auto_exposure(proto::SetAutoExposureRequest {
-                device: Some(self.device.clone()),
-                enabled,
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Streams screen groups and optical checks for this tracker.
+    /// Open one for each tracker that you show. It names the tracker's group by its id, and
+    /// [`Client::subscribe_screen_group_list`] describes the groups once for all of them.
     ///
     /// # Errors
     ///
     /// Returns an RPC error if the subscription cannot open or is interrupted.
     ///
     /// Since: Unreleased.
-    pub async fn subscribe_screen_groups(
+    pub async fn subscribe_tracker_screens(
         &self,
     ) -> Result<
-        impl futures::Stream<Item = Result<proto::ScreenGroupsReply, RpcError>> + Unpin + use<>,
+        impl futures::Stream<Item = Result<proto::TrackerScreensReply, RpcError>> + Unpin + use<>,
         RpcError,
     > {
         let stream = self
             .internal
             .clone()
-            .subscribe_screen_groups(self.device.clone())
+            .subscribe_tracker_screens(self.device.clone())
             .await?
             .into_inner();
         Ok(stream.map(|reply| reply.map_err(Into::into)))

@@ -7,7 +7,8 @@ use odyssey_hub_common::config::{
     CalibratedScreens, ExposureMode, ScreenExposurePreset, ScreenGroupError, ScreenGroups,
     TrackerGroups,
 };
-use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
+use odyssey_hub_server_interface::tracker_screens_reply::Uses;
+use odyssey_hub_server_interface::{self as wire, TrackerScreensReply};
 use odyssey_protocol::pag7665::{Exposure, FRAME_RATE_REGISTER};
 use tokio::sync::watch;
 
@@ -18,6 +19,7 @@ use super::{
 use crate::device_tasks::handler::screen_groups::EXPOSURE_RETRY_DELAY;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::look_alikes::calibrated_screens;
+use crate::screen_group_store::wire_list;
 
 /// The screens in these tests look alike, so each has a group of its own.
 const FIRST: u32 = 0x1_0000;
@@ -73,7 +75,7 @@ struct Room {
     harness: Harness,
     link: FakeLink,
     store: ScreenGroupStore,
-    groups: watch::Receiver<ScreenGroupsReply>,
+    groups: watch::Receiver<TrackerScreensReply>,
 }
 
 impl Room {
@@ -173,6 +175,14 @@ impl Room {
             .await
     }
 
+    /// The group as clients get it in the list.
+    fn listed(&self, id: u32) -> wire::ScreenGroup {
+        let screens = self.harness.context.screen_calibrations.load();
+        let list = wire_list(&self.store.current(), &screens);
+        let mut groups = list.groups.into_iter();
+        groups.find(|group| group.id == id).expect("it is listed")
+    }
+
     fn edit(
         &self,
         edit: impl FnOnce(&mut ScreenGroups, &CalibratedScreens) -> Result<(), ScreenGroupError>,
@@ -192,7 +202,10 @@ impl Room {
     }
 
     /// Waits until the published groups match.
-    async fn sees(&mut self, matches: impl FnMut(&ScreenGroupsReply) -> bool) -> ScreenGroupsReply {
+    async fn sees(
+        &mut self,
+        matches: impl FnMut(&TrackerScreensReply) -> bool,
+    ) -> TrackerScreensReply {
         tokio::time::timeout(WAIT, self.groups.wait_for(matches))
             .await
             .expect("the groups change in time")
@@ -213,10 +226,15 @@ impl Room {
     }
 }
 
-async fn subscribe(harness: &Harness) -> watch::Receiver<ScreenGroupsReply> {
+/// Whether the tracker uses every screen of `group`.
+fn uses(reply: &TrackerScreensReply, group: u32) -> bool {
+    reply.uses == Some(Uses::Group(group))
+}
+
+async fn subscribe(harness: &Harness) -> watch::Receiver<TrackerScreensReply> {
     let (reply, answer) = oneshot::channel();
     harness
-        .send(DeviceTaskMessage::SubscribeScreenGroups(reply))
+        .send(DeviceTaskMessage::SubscribeTrackerScreens(reply))
         .await;
     tokio::time::timeout(WAIT, answer)
         .await
@@ -232,15 +250,35 @@ async fn two_screens_with_the_same_markers_keep_their_own_exposure() {
     room.set_exposure(FIRST, BRIGHT);
     room.set_exposure(second, DARK);
 
-    for group in [FIRST, second, FIRST] {
+    for (group, name) in [
+        (FIRST, "Screen 1"),
+        (second, "Screen 2"),
+        (FIRST, "Screen 1"),
+    ] {
         room.move_all(group);
         room.follow().await.unwrap();
+        room.sees(|reply| uses(reply, group)).await;
+        assert_eq!(room.listed(group).name, name);
     }
 
     assert_eq!(room.exposures(), [(20, 2), (60, 5), (20, 2)]);
-    let reply = room.sees(|reply| reply.active_group == Some(FIRST)).await;
-    let names: Vec<_> = reply.groups.iter().map(|group| &*group.name).collect();
-    assert_eq!(names, ["Screen 1", "Screen 2", "Screen 3"]);
+}
+
+#[tokio::test]
+async fn only_a_change_to_the_tracker_itself_is_sent_for_it() {
+    let mut room = Room::open(true).await;
+    room.groups.borrow_and_update();
+
+    // The list of groups has these.
+    for (group, exposure) in [(HIGH_POWER, DARK), (FIRST, BRIGHT)] {
+        room.set_exposure(group, exposure);
+        room.follow().await.unwrap();
+        assert!(!room.groups.has_changed().unwrap());
+    }
+
+    room.move_all(HIGH_POWER);
+    room.follow().await.unwrap();
+    assert!(room.groups.has_changed().unwrap());
 }
 
 /// The tracker goes with its screen when that joins another one, and can then aim at both.
@@ -263,9 +301,9 @@ async fn a_tracker_goes_with_its_screen() {
     assert_eq!(room.exposures(), []);
 
     room.set_exposure(second, BRIGHT);
-    let reply = room.sees(|reply| reply.active_group == Some(FIRST)).await;
+    let reply = room.sees(|reply| uses(reply, FIRST)).await;
     assert_eq!(reply.apply_error, None);
-    assert_eq!(reply.groups[0].screen_ids, [0, 1]);
+    assert_eq!(room.listed(FIRST).screen_ids, [0, 1]);
     room.harness.barrier().await;
     assert_eq!(room.exposures(), [(20, 2)]);
 }
@@ -294,11 +332,10 @@ async fn a_tracker_uses_only_the_screens_someone_chose() {
         room.follow().await.unwrap();
         let chosen: Vec<u32> = chosen.iter().copied().map(u32::from).collect();
         let reply = room.sees(|reply| reply.chosen_screens == chosen).await;
-        let group = reply
-            .groups
-            .iter()
-            .find(|group| Some(group.id) == reply.active_group)
-            .expect("the tracker has screens");
+        let group = match reply.uses.expect("the tracker has screens") {
+            Uses::Group(id) => room.listed(id),
+            Uses::Chosen(group) => group,
+        };
         assert_eq!(group.screen_ids, uses);
         assert_eq!(room.exposures(), sent);
     }
@@ -309,7 +346,7 @@ async fn a_tracker_uses_only_the_screens_someone_chose() {
 async fn a_new_tracker_keeps_where_its_exposure_comes_from() {
     let mut room = Room::open(true).await;
     let shown = |mode: wire::ExposureMode| {
-        move |reply: &ScreenGroupsReply| reply.exposure_mode == i32::from(mode)
+        move |reply: &TrackerScreensReply| reply.exposure_mode == i32::from(mode)
     };
 
     let reply = room.sees(shown(wire::ExposureMode::Group)).await;
@@ -332,7 +369,10 @@ async fn a_new_tracker_keeps_where_its_exposure_comes_from() {
     room.take_exposure_from(ExposureMode::Group).await.unwrap();
     let reply = room.sees(shown(wire::ExposureMode::Group)).await;
     assert_eq!(room.exposures(), []);
-    assert!(reply.groups.iter().all(|group| group.preset.is_none()));
+    let Some(Uses::Group(group)) = reply.uses else {
+        panic!("it uses {:?}", reply.uses);
+    };
+    assert_eq!(room.listed(group).preset, None);
 }
 
 /// Auto exposure can be on in a tracker that was set up on another computer.
@@ -362,9 +402,7 @@ async fn a_tracker_follows_its_groups_exposure() {
     room.move_all(HIGH_POWER);
     room.follow().await.unwrap();
     assert_eq!(room.exposures(), [(1, 5)]);
-    let reply = room
-        .sees(|reply| reply.active_group == Some(HIGH_POWER))
-        .await;
+    let reply = room.sees(|reply| uses(reply, HIGH_POWER)).await;
     assert_eq!(reply.apply_error, None);
 }
 
@@ -375,9 +413,7 @@ async fn a_groups_exposure_leaves_older_firmware_alone() {
     room.set_exposure(FIRST, DARK);
     room.follow().await.unwrap();
     room.move_all(HIGH_POWER);
-    let reply = room
-        .sees(|reply| reply.active_group == Some(HIGH_POWER))
-        .await;
+    let reply = room.sees(|reply| uses(reply, HIGH_POWER)).await;
     assert!(!reply.presets_supported);
     assert_eq!(reply.apply_error, None);
     assert_eq!(room.exposures(), []);
@@ -441,7 +477,7 @@ async fn a_tracker_with_its_own_choices_keeps_them() {
 
     room.edit(|groups, screens| groups.move_trackers(&[[9; 6]], HIGH_POWER, screens));
     room.follow().await.unwrap();
-    room.sees(|reply| reply.active_group == Some(FIRST)).await;
+    room.sees(|reply| uses(reply, FIRST)).await;
 
     room.ask(|reply| DeviceTaskMessage::SetOwnExposure {
         preset: DARK,
@@ -453,8 +489,7 @@ async fn a_tracker_with_its_own_choices_keeps_them() {
     room.set_exposure(FIRST + 1, BRIGHT);
     room.move_all(FIRST + 1);
     room.follow().await.unwrap();
-    room.sees(|reply| reply.active_group == Some(FIRST + 1))
-        .await;
+    room.sees(|reply| uses(reply, FIRST + 1)).await;
     assert_eq!(room.exposures(), []);
     let saved = room.store.current();
     let tracker = saved.tracker(super::UUID).unwrap();
@@ -475,7 +510,7 @@ async fn an_exposure_the_tracker_refuses_is_not_sent_again_until_something_chang
     .await;
     room.set_exposure(FIRST, DARK);
     let reply = room.sees(|reply| reply.apply_error.is_some()).await;
-    assert_eq!(reply.active_group, None, "it can't see these markers");
+    assert_eq!(reply.uses, None, "it can't see these markers");
     for _ in 0..5 {
         room.sync().await;
     }
@@ -603,7 +638,7 @@ async fn a_move_stays_when_it_happens_while_the_tracker_answers() {
         .expect_err("nobody knows if it took it");
     room.sync().await;
     assert_eq!(room.saved().group, Some(second));
-    room.sees(|reply| reply.active_group == Some(second)).await;
+    room.sees(|reply| uses(reply, second)).await;
 }
 
 /// Also when the tracker doesn't say again what it supports.

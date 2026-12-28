@@ -17,11 +17,11 @@ use odyssey_hub_server_interface::{
     ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MoveAllTrackersRequest,
     MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
     ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
-    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetDeviceNameRequest,
-    SetGroupExposureRequest, SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
-    StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
-    SystemPairingResult, TrackingExposurePreset, TransportModeReply, UndoScreenGroupChangeRequest,
-    Vector2, WriteConfigRequest, ZeroRequest, camera_from_wire,
+    ScreenGroupListReply, SetDeviceNameRequest, SetGroupExposureRequest, SetTrackerExposureRequest,
+    SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
+    SubscribeDongleListRequest, SystemPairingResult, TrackerScreensReply, TrackingExposurePreset,
+    TransportModeReply, UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroRequest,
+    camera_from_wire,
 };
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::mpsc;
@@ -112,7 +112,7 @@ impl Internal for HubServer {
     type SubscribeDongleListStream = BoxStream<'static, Result<DongleListReply, Status>>;
     type StreamImagesStream = crate::device_tasks::image_stream::ImageResponseStream;
     type SubscribeScreenGroupListStream = ReceiverStream<Result<ScreenGroupListReply, Status>>;
-    type SubscribeScreenGroupsStream = BoxStream<'static, Result<ScreenGroupsReply, Status>>;
+    type SubscribeTrackerScreensStream = BoxStream<'static, Result<TrackerScreensReply, Status>>;
 
     async fn rezero(
         &self,
@@ -134,18 +134,18 @@ impl Internal for HubServer {
         Ok(ok_empty())
     }
 
-    async fn subscribe_screen_groups(
+    async fn subscribe_tracker_screens(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<Self::SubscribeScreenGroupsStream>, Status> {
+    ) -> Result<Response<Self::SubscribeTrackerScreensStream>, Status> {
         let task = self.device_task(
-            "subscribe_screen_groups",
+            "subscribe_tracker_screens",
             requested_uuid(Some(request.into_inner()))?,
         )?;
-        let groups = task
-            .request(DeviceTaskMessage::SubscribeScreenGroups)
+        let screens = task
+            .request(DeviceTaskMessage::SubscribeTrackerScreens)
             .await?;
-        Ok(Response::new(reply_stream(groups, |groups| groups)))
+        Ok(Response::new(reply_stream(screens, |screens| screens)))
     }
 
     async fn move_all_trackers(
@@ -333,20 +333,6 @@ impl Internal for HubServer {
             .request(|reply| DeviceTaskMessage::GetAutoExposure { reply })
             .await?;
         Ok(Response::new(AutoExposureReply { enabled }))
-    }
-
-    async fn set_auto_exposure(
-        &self,
-        request: tonic::Request<SetAutoExposureRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let request = request.into_inner();
-        let task = self.device_task("set_auto_exposure", requested_uuid(request.device)?)?;
-        task.request(|reply| DeviceTaskMessage::SetAutoExposure {
-            enabled: request.enabled,
-            reply,
-        })
-        .await?;
-        Ok(ok_empty())
     }
 
     async fn get_sight_offset(
