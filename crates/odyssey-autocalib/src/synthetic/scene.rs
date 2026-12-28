@@ -3,8 +3,9 @@
 use nalgebra::{Matrix3, Point2, Point3, Rotation3, UnitQuaternion, Vector2, Vector3};
 use odyssey_common::{EDGE_MARKERS, ScreenCalibration};
 
+use super::Projection;
 use crate::camera::{CameraGeometry, Extrinsics, Intrinsics};
-use crate::pattern::Pattern;
+use crate::pattern::{Pattern, Picture};
 use crate::solve::METERS_PER_INCH;
 
 /// Everything that defines the synthetic scene. Fields are public: build one
@@ -13,6 +14,9 @@ use crate::solve::METERS_PER_INCH;
 pub struct SyntheticScene {
     /// Physical width and height of the screen in meters.
     pub screen_size_m: [f64; 2],
+    /// How a projector's picture lies on the screen. A TV has none: its picture is a flat
+    /// rectangle.
+    pub projection: Option<Projection>,
     /// Center of the screen in the world frame.
     pub screen_center_m: Vector3<f64>,
     /// Overscan of the display. The image is scaled up about its center by
@@ -91,6 +95,7 @@ impl Default for SyntheticScene {
         let tilt = Rotation3::from_euler_angles(0.0035, -0.005, 0.0015);
         Self {
             screen_size_m: [aspect * height, height],
+            projection: None,
             screen_center_m: Vector3::new(0.0, 0.0, 2.0),
             screen_yaw_deg: 12.0,
             overscan_fraction: 0.0,
@@ -136,7 +141,8 @@ pub struct Truth {
     /// Width and height of the physical panel: what an EDID reports.
     pub panel_m: [f64; 2],
     /// Markers in the physical screen frame, whose origin is the image's
-    /// top-left corner, in layout order.
+    /// top-left corner, in layout order. With a [`Projection`] it is the corner
+    /// of the rectangle that the picture should be.
     pub markers_m: [Point3<f64>; 6],
 }
 
@@ -189,7 +195,11 @@ impl SyntheticScene {
 
     /// The pattern the screen shows.
     pub fn pattern(&self) -> Pattern {
-        Pattern::with_dot_scale(self.aspect(), self.dot_scale)
+        let picture = match self.projection {
+            Some(_) => Picture::Projected,
+            None => Picture::Flat,
+        };
+        Pattern::without_code(self.aspect(), picture).with_dot_scale(self.dot_scale)
     }
 
     pub(super) fn pose(&self) -> Pose {

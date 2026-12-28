@@ -23,17 +23,29 @@ const FEWEST_TO_COMPARE: usize = 3;
 pub(super) struct MeetingPoint {
     place: Point3<f64>,
     pub(super) lights: Vec<Option<usize>>,
-    /// The light's pixel in each photo that shows it.
+    /// The light's pixel in each photo that shows it. The further photos from
+    /// [`MeetingPoint::look_in`] come last.
     pixels: Vec<Option<Point2<f64>>>,
     /// Mean squared miss in pixels.
     miss: f64,
 }
 
 impl MeetingPoint {
+    /// Looks for the light in a further `photo`, taken by `camera`.
+    pub(super) fn look_in(&mut self, photo: &Photo, camera: &Camera) {
+        let expected = camera.project(&self.place);
+        let miss = |light: &MarkerLight| (light.center - expected).norm();
+        let nearest = photo
+            .lights
+            .iter()
+            .min_by(|a, b| miss(a).total_cmp(&miss(b)));
+        let found = nearest.filter(|light| miss(light) <= LIGHT_MISS * long_side(photo));
+        self.pixels.push(found.map(|light| light.center));
+    }
+
     pub(super) fn marker(&self) -> Marker {
         Marker {
             start: self.place,
-            lights: self.lights.clone(),
             pixels: self.pixels.clone(),
         }
     }

@@ -61,6 +61,18 @@ const PROJECTOR: Shown = Shown {
     },
 };
 
+/// The same, and its lens moves the corners inward by 2 % of the width.
+const BARREL: Shown = Shown {
+    picture: Picture::Projected,
+    place: |x, y| {
+        let [width, height] = SIZE_M;
+        let corner = Vector2::new(width, height) / 2.0;
+        let out = (Vector2::new(x, y) - corner) / corner.norm();
+        let moved = out * (out.norm_squared() * -0.02 * width);
+        (PROJECTOR.place)(x + moved.x, y + moved.y)
+    },
+};
+
 fn solve(size_m: [f64; 2], photos: &[Photo]) -> Result<PhoneFit, PhoneError> {
     super::solve(size_m, Picture::Flat, photos)
 }
@@ -467,4 +479,100 @@ fn a_projected_picture_can_have_another_size_than_the_one_given() {
     let fit = super::solve([1.47, 0.80], Picture::Projected, &photos).unwrap();
     let error = shape_error(&fit, &PROJECTOR);
     assert!(error < 0.004, "{error} m");
+}
+
+/// Two further photos from the place of each of `yaws`, which come from another seed.
+fn more_from(yaws: &[f64], shown: &Shown, seed: u64) -> Vec<(usize, Photo)> {
+    let mut rng = StdRng::seed_from_u64(seed + 1000);
+    (0..yaws.len())
+        .flat_map(|place| [place; 2])
+        .map(|place| (place, PHONE.photo(yaws[place], shown, &MARKERS, &mut rng)))
+        .collect()
+}
+
+#[test]
+fn further_photos_from_the_same_places_make_the_shape_more_exact() {
+    let yaws = [-35.0, 0.0, 35.0];
+    let (mut alone, mut together) = (0.0, 0.0);
+    for seed in 0..12 {
+        let photos = PHONE.photos_of(&PROJECTOR, &yaws, &MARKERS, seed);
+        let fit = super::solve(SIZE_M, Picture::Projected, &photos).unwrap();
+        let more = more_from(&yaws, &PROJECTOR, seed);
+        let survey = Survey::new(SIZE_M, Picture::Projected, &photos, &more).unwrap();
+        let steadier = survey.measure(survey.markers().unwrap()).unwrap();
+        // What it says about photos is only about the first ones.
+        assert_eq!(steadier.lights, fit.lights);
+        alone += shape_error(&fit, &PROJECTOR);
+        together += shape_error(&steadier, &PROJECTOR);
+    }
+    assert!(together < 0.85 * alone, "{together} m, {alone} m without");
+}
+
+#[test]
+fn a_dot_seen_from_one_place_alone_is_not_measured() {
+    let yaws = [-35.0, 0.0, 35.0];
+    let mut photos = PHONE.photos_of(&PROJECTOR, &yaws, &MARKERS, 5);
+    let mut more = more_from(&yaws, &PROJECTOR, 5);
+    let hidden = photos[0].screen.correspondences[7];
+    let elsewhere = photos.iter_mut().enumerate().skip(1);
+    let more_elsewhere = more.iter_mut().map(|(place, photo)| (*place, photo));
+    for (_, photo) in elsewhere.chain(more_elsewhere.filter(|(place, _)| *place != 0)) {
+        photo
+            .screen
+            .correspondences
+            .retain(|c| c.index != hidden.index);
+    }
+    let survey = Survey::new(SIZE_M, Picture::Projected, &photos, &more).unwrap();
+    let measured = survey.fit.measured_dots(&survey.cameras);
+    assert_eq!(measured.len(), photos[0].screen.correspondences.len() - 1);
+    assert!(measured.iter().all(|(uv, _)| *uv != hidden.pattern));
+}
+
+/// The same photo from a phone that is turned by a quarter.
+fn turned(photo: &Photo) -> Photo {
+    let (width, height) = photo.size_px;
+    let mut photo = photo.clone();
+    let turn = |p: &mut Point2<f64>| *p = Point2::new(f64::from(height - 1) - p.y, p.x);
+    for dot in &mut photo.screen.correspondences {
+        turn(&mut dot.pixel);
+    }
+    for light in &mut photo.lights {
+        turn(&mut light.center);
+    }
+    photo.size_px = (height, width);
+    photo
+}
+
+#[test]
+fn a_phone_turned_for_one_of_the_places_measures_as_well() {
+    let yaws = [-35.0, 0.0, 35.0];
+    for seed in 0..5 {
+        let mut photos = PHONE.photos(&yaws, &MARKERS, seed);
+        let mut more = more_from(&yaws, &TV, seed);
+        photos[1] = turned(&photos[1]);
+        for (_, photo) in more.iter_mut().filter(|(place, _)| *place == 1) {
+            *photo = turned(photo);
+        }
+        let survey = Survey::new(SIZE_M, Picture::Flat, &photos, &more).unwrap();
+        let fit = survey.measure(survey.markers().unwrap()).unwrap();
+        assert!(marker_error(&fit) < 1e-3, "{fit:#?}");
+    }
+}
+
+/// The phone's lens bends each photo and the projector's bends the picture. Only the second stays
+/// the same on the screen when the phone moves.
+#[test]
+fn a_bent_picture_is_told_from_a_bent_photo() {
+    for distortion in [[0.0, 0.0], [-0.15, 0.03], [0.15, -0.03]] {
+        let phone = Phone {
+            distortion,
+            ..PHONE
+        };
+        for seed in 0..4 {
+            let photos = phone.photos_of(&BARREL, &[-35.0, 0.0, 35.0], &MARKERS, seed);
+            let fit = super::solve(SIZE_M, Picture::Projected, &photos).unwrap();
+            let error = shape_error(&fit, &BARREL);
+            assert!(error < 0.002, "{distortion:?}: {error} m");
+        }
+    }
 }

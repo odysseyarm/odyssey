@@ -23,11 +23,17 @@ function draw(bitmap, side) {
   return context.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-// Keeps a photo and returns what came out, with the photo as the computer gets it.
-async function add(place, bitmap) {
-  const { data, width } = draw(bitmap, PHOTO_SIDE);
-  const lines = JSON.parse(session.add(place, data, width));
-  draw(bitmap, SENT_SIDE);
+// Keeps a photo and returns what came out, with the photo as the computer gets it. It is the first
+// of `pictures`, and the others were taken right after it.
+async function add(place, pictures) {
+  const drawn = pictures.map((picture) => draw(picture, PHOTO_SIDE));
+  const [{ data, width, height }] = drawn;
+  // The phone may be turned in between.
+  const alike = drawn.filter((picture) => picture.width === width && picture.height === height);
+  const pixels = new Uint8Array(alike.length * data.length);
+  alike.forEach((picture, i) => pixels.set(picture.data, i * data.length));
+  const lines = JSON.parse(session.add(place, pixels, width, height));
+  draw(pictures[0], SENT_SIDE);
   const photo = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
   return { place, lines, photo, ...state() };
 }
@@ -47,21 +53,23 @@ const jobs = {
     session = new Session(invite);
     return { connection: JSON.parse(session.connection()) };
   },
-  // Looks at the live camera, and takes the photo from the same picture when it is good.
-  async look({ bitmap }) {
+  // Looks at the live camera, and gives the picture back if it is good enough for a photo.
+  look({ pictures: [picture] }) {
     const started = performance.now();
-    const { data, width } = draw(bitmap, LOOK_SIDES[detail]);
+    const { data, width } = draw(picture, LOOK_SIDES[detail]);
     const look = JSON.parse(session.look(data, width));
     if (performance.now() - started > MAX_LOOK_MS && detail < LOOK_SIDES.length - 1) detail += 1;
-    if (!look.take) return { look };
-    const taken = await add(look.take, bitmap);
-    const { problem } = taken.progress.photos.find((photo) => photo.place === look.take);
-    if (!problem) return { look, taken };
-    // Not good enough in full detail. The next look tries again.
-    session.forget(look.take);
-    return { look: { ...look, take: null, hint: problem } };
+    return look.take ? { look, picture } : { look };
   },
-  photo: ({ place, bitmap }) => add(place, bitmap),
+  // Takes a photo that looked good. If it isn't in full detail, the next look tries again.
+  async take({ place, pictures }) {
+    const taken = await add(place, pictures);
+    const { problem } = taken.progress.photos.find((photo) => photo.place === place);
+    if (!problem) return { taken };
+    session.forget(place);
+    return { problem };
+  },
+  photo: ({ place, pictures }) => add(place, pictures),
   choose({ chosen }) {
     const lines = JSON.parse(session.choose(Uint32Array.from(chosen)));
     return { lines, ...state() };
@@ -83,11 +91,12 @@ onmessage = ({ data }) => {
   last = last.then(async () => {
     try {
       await ready;
-      postMessage({ id: data.id, answer: await jobs[data.job](data) });
+      const answer = await jobs[data.job](data);
+      postMessage({ id: data.id, answer }, answer.picture ? [answer.picture] : []);
     } catch (error) {
       postMessage({ id: data.id, error: String(error?.message ?? error) });
     } finally {
-      data.bitmap?.close();
+      for (const picture of data.pictures ?? []) picture.close();
     }
   });
 };

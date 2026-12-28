@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use odyssey_autocalib::camera::CaptureSettings;
+use odyssey_autocalib::pattern::Picture;
 use odyssey_autocalib::session::{EdgeCheck, Hint, KnownSize, SessionOptions, SizeSource};
 
 use super::{
@@ -193,6 +194,18 @@ fn a_session_without_a_declared_size_measures_and_releases_the_camera() {
     );
     assert_eq!(f.primary.size_source, SizeSource::Measured);
     assert!(f.measured.is_none() && f.primary.size_check.is_none());
+}
+
+#[test]
+fn a_projector_session_measures_the_shape_of_the_picture() {
+    let options = SessionOptions {
+        picture: Picture::Projected,
+        ..SessionOptions::default()
+    };
+    let Ended::Finished(f) = run_session(demo(), options, None, false) else {
+        panic!("failed")
+    };
+    assert!(f.primary.calibration.surface.is_some());
 }
 
 #[test]

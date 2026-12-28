@@ -2,15 +2,16 @@
 
 use gpui::{App, Context, Window};
 
-use super::{Stage, Wizard};
+use super::{Stage, Wizard, picture_of};
 use crate::views::calibrate::automatic::hand_measure::WRONG_MONITOR_ADVICE;
 use crate::views::calibrate::automatic::pattern_window::{PatternEvent, PatternLoss, PatternMode};
 
 impl Wizard {
     pub(super) fn open_pattern(&mut self, mode: PatternMode, cx: &mut Context<Self>) -> bool {
+        let picture = picture_of(self.kind());
         self.selected
             .as_ref()
-            .is_some_and(|monitor| self.pattern.open(monitor, mode, cx))
+            .is_some_and(|monitor| self.pattern.open(monitor, picture, mode, cx))
     }
 
     /// Whether the pattern would cover the wizard's own window.

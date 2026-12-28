@@ -6,16 +6,17 @@
     reason = "clippy.toml exempts only `#[test]` bodies, not this file's helpers; a failed unwrap is the failure report"
 )]
 
-use nalgebra::{Matrix3, Point2};
+use nalgebra::{Matrix3, Point2, Point3};
 use odyssey_autocalib::camera::{CameraBackend as _, CaptureSettings};
 use odyssey_autocalib::markers::MarkerError;
+use odyssey_autocalib::pattern::Picture;
 use odyssey_autocalib::session::{
     Calibration, EdgeCheck, Hint, KnownSize, MARKER_FRAMES, MarkerHint, Session, SessionError,
     SessionOptions, SizeSource, Step,
 };
 use odyssey_autocalib::solve::SolveError;
-use odyssey_autocalib::synthetic::{SyntheticBackend, SyntheticScene, Truth};
-use odyssey_common::ScreenCorners;
+use odyssey_autocalib::synthetic::{Projection, SyntheticBackend, SyntheticScene, Truth, Wave};
+use odyssey_common::{ScreenCalibration, ScreenCorners};
 
 fn open(scene: &SyntheticScene, settings: &CaptureSettings, options: SessionOptions) -> Session {
     let backend = SyntheticBackend::new(scene.clone());
@@ -843,4 +844,115 @@ fn calibration_export_rejects_singular_maps_nonfinite_markers_and_invalid_rotati
         odyssey_autocalib::solve::build_calibration(&fit, &[Point2::origin(); 6]),
         Err(SolveError::DegeneratePose)
     ));
+}
+
+/// What an ultra short throw projector shows on a screen with waves. Its lens bends the picture by
+/// `bend`, see [`Projection::bent`].
+fn projector(bend: f64) -> SyntheticScene {
+    let [w, h] = [2.2, 2.2 * 9.0 / 16.0];
+    let corners = [
+        [0.012, -0.004],
+        [w - 0.02, 0.01],
+        [w + 0.008, h],
+        [-0.01, h - 0.015],
+    ];
+    let lens = Point3::new(w / 2.0, 1.23 * h, -0.27 * h);
+    let wave = Wave {
+        height_m: 0.003,
+        turns: [8.0, 0.8],
+        start: 0.5,
+    };
+    let projection = Projection::new([w, h], lens, corners.map(Point2::from), vec![wave]).unwrap();
+    SyntheticScene {
+        screen_size_m: [w, h],
+        screen_center_m: nalgebra::Vector3::new(0.0, 0.0, 2.4),
+        projection: Some(projection.bent(bend)),
+        ..SyntheticScene::default()
+    }
+}
+
+const PROJECTED: fn() -> SessionOptions = || SessionOptions {
+    picture: Picture::Projected,
+    ..SessionOptions::default()
+};
+
+/// How far places in the picture are from where they should be to the markers, in meters.
+fn shape_error(cal: &ScreenCalibration<f32>, scene: &SyntheticScene) -> f64 {
+    let (cal, markers_m) = (cal.cast::<f64>(), scene.truth().markers_m);
+    let projection = scene.projection.as_ref().unwrap();
+    let [w, h] = scene.screen_size_m;
+    let shares = [0.05, 0.25, 0.5, 0.75, 0.95];
+    let places = shares.into_iter().flat_map(|u| shares.map(|v| (u, v)));
+    let mut worst: f64 = 0.0;
+    for (u, v) in places {
+        let measured = cal.point_at_uv(Point2::new(u, v)).unwrap();
+        let place = projection.place_of(Point2::new(u * w, v * h)).unwrap();
+        for (got, want) in cal.object_points.iter().zip(&markers_m) {
+            worst = worst.max(((measured - got).norm() - (place - want).norm()).abs());
+        }
+    }
+    worst
+}
+
+#[test]
+fn a_projected_picture_is_measured_as_it_is() {
+    for bend in [0.0, -0.05, 0.05] {
+        let scene = projector(bend);
+        let (cal, ..) = calibrate(&scene, PROJECTED());
+        let measured = cal.calibration;
+        measured.validate().unwrap();
+        assert_eq!(cal.review.dots_used, cal.review.dots_expected);
+        // It must not be taken for a cropped one.
+        assert_eq!(cal.review.edges, EdgeCheck::Unknown);
+        let error = shape_error(&measured, &scene);
+        assert!(error < 0.008, "bend {bend}: {error} m");
+        let flat = ScreenCalibration {
+            surface: None,
+            ..measured
+        };
+        let flat_error = shape_error(&flat, &scene);
+        assert!(
+            flat_error > 1.5 * error,
+            "bend {bend}: {flat_error} m, not {error} m"
+        );
+    }
+}
+
+/// Its dots fit a homography about as well with half of them taken for their neighbors.
+#[test]
+fn a_picture_that_is_bent_too_much_is_refused() {
+    for bend in [-0.07, -0.08] {
+        let mut session = open(&projector(bend), &CaptureSettings::default(), PROJECTED());
+        assert_ne!(session.preview().unwrap().hint, Hint::Ready, "bend {bend}");
+        let error = session.measure_screen(&mut |_| {}).unwrap_err();
+        assert!(
+            matches!(error, SessionError::Solve(SolveError::PatternNotFound(_))),
+            "bend {bend}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_declared_size_only_scales_a_projected_picture() {
+    let scene = projector(-0.01);
+    let measured = calibrate(&scene, PROJECTED()).0.calibration;
+    let options = SessionOptions {
+        known_size: Some(panel_size(&scene)),
+        ..PROJECTED()
+    };
+    let (scaled, ..) = calibrate(&scene, options);
+    assert_eq!(scaled.review.size_source, SizeSource::KnownDimensions);
+    let places = |cal: &ScreenCalibration<f32>| cal.surface.clone().unwrap().positions_m;
+    let (from, to) = (places(&measured), places(&scaled.calibration));
+    let last = from.len() - 1;
+    let scale = to[last][0] / from[last][0];
+    assert!((scale - 1.0).abs() < 0.02, "{scale}");
+    for (from, to) in from.iter().zip(&to) {
+        for axis in 0..2 {
+            assert!(
+                (from[axis] * scale - to[axis]).abs() < 1e-4,
+                "{from:?} {to:?}"
+            );
+        }
+    }
 }

@@ -49,9 +49,10 @@ impl Phone {
         self.capture.look(image)
     }
 
-    /// Checks a photo and keeps it. Returns what to tell the computer.
-    pub fn add(&mut self, place: Place, image: RgbImage) -> Vec<String> {
-        let (report, solved) = self.capture.add_image(place, image, None);
+    /// Checks a photo and keeps it. `more` are pictures from the same place, taken right after
+    /// it. Returns what to tell the computer.
+    pub fn add(&mut self, place: Place, image: RgbImage, more: &[RgbImage]) -> Vec<String> {
+        let (report, solved) = self.capture.add_image(place, image, more, None);
         self.solved = solved;
         let mut lines = vec![Message::Photo { report }.to_line()];
         lines.extend(self.refused());
@@ -120,10 +121,10 @@ mod tests {
         };
         let mut phone = Phone::new(&invite.encode()).unwrap();
         for (place, side) in [(Place::Middle, 0.0), (Place::Left, -35.0)] {
-            assert_eq!(phone.add(place, image(side)).len(), 1);
+            assert_eq!(phone.add(place, image(side), &[]).len(), 1);
             assert_eq!((phone.solved(), phone.code()), (None, None));
         }
-        phone.add(Place::Right, image(35.0));
+        phone.add(Place::Right, image(35.0), &[]);
         let solved = phone.solved.as_ref().unwrap();
         let typed = Solved::from_code(target(), &phone.code().unwrap()).unwrap();
         for (typed, measured) in typed.markers_m.iter().zip(&solved.markers_m) {

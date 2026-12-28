@@ -158,6 +158,16 @@ pub(crate) fn photo(side: f64) -> Vec<u8> {
     photo_of(side, &MARKERS, 1.0)
 }
 
+fn assert_near_the_markers(solved: &Solved) {
+    for marker in &solved.markers_m {
+        let error = MARKERS
+            .iter()
+            .map(|m| (marker.coords - Vector3::new(m[0], m[1], 0.0)).norm())
+            .fold(f64::INFINITY, f64::min);
+        assert!(error < 0.002, "{marker:?} is {error} m off");
+    }
+}
+
 #[test]
 fn three_photos_measure_the_screen() {
     let mut capture = Capture::new(screen());
@@ -171,15 +181,9 @@ fn three_photos_measure_the_screen() {
     assert_eq!(report.problem, None);
     assert_eq!(report.lights.len(), 6);
     let solved = solved.expect("the photos fit together");
+    assert_near_the_markers(&solved);
     let (_, middle) = solved.photo.expect("the photo from the middle");
     assert_eq!((middle.place, middle.lights.len()), (Place::Middle, 6));
-    for marker in &solved.markers_m {
-        let error = MARKERS
-            .iter()
-            .map(|m| (marker.coords - Vector3::new(m[0], m[1], 0.0)).norm())
-            .fold(f64::INFINITY, f64::min);
-        assert!(error < 0.002, "{marker:?} is {error} m off");
-    }
     let progress = capture.progress();
     let result = progress.result.expect("the photos fit together");
     assert_eq!(result.problem, None);
@@ -190,6 +194,30 @@ fn three_photos_measure_the_screen() {
     let (report, solved) = capture.add(Place::Left, Bytes::from_static(b"not a photo"));
     assert!(report.problem.is_some() && solved.is_none());
     assert_eq!(capture.progress().result, None);
+}
+
+#[test]
+fn a_bad_picture_among_the_further_ones_is_left_out() {
+    let mut capture = Capture::new(screen());
+    let mut solved = None;
+    for (place, side) in [
+        (Place::Left, -35.0),
+        (Place::Middle, 0.0),
+        (Place::Right, 35.0),
+    ] {
+        let more = [
+            moved_image(side, [6.0, -4.0], 1.0),
+            RgbImage::new(1600, 1200),
+        ];
+        let (report, result) = capture.add_image(place, image(side), &more, None);
+        assert_eq!(report.problem, None);
+        let good = capture.photos[place as usize]
+            .as_ref()
+            .and_then(|p| p.1.as_ref());
+        assert_eq!(good.map(|good| good.more.len()), Some(1));
+        solved = result;
+    }
+    assert_near_the_markers(&solved.expect("the photos fit together"));
 }
 
 #[test]

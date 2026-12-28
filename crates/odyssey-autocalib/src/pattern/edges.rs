@@ -4,7 +4,7 @@
 use image::RgbImage;
 use nalgebra::{Matrix3, Point2};
 
-use super::{FRAME_THICKNESS_H, LUMA_WEIGHTS, Pattern};
+use super::{FRAME_THICKNESS_H, LUMA_WEIGHTS, Pattern, Picture};
 use crate::camera::Intrinsics;
 use crate::plane::{apply_homography, distort_pixel};
 
@@ -277,12 +277,18 @@ enum SideVerdict {
 /// asks for a ridge. A ridge needs no assumption about what lies outside the
 /// screen: a cropped ring leaves the bezel or wall there, which is flat, and
 /// the test fails however bright the room is.
+///
+/// The ring of a projected picture is not where a homography puts it, because the picture can be
+/// bent. So whether it is cropped is [`EdgeCheck::Unknown`].
 pub fn check_edges(
     pattern: &Pattern,
     image: &RgbImage,
     intrinsics: &Intrinsics,
     unit_to_pixel: &Matrix3<f64>,
 ) -> EdgeCheck {
+    if pattern.picture() == Picture::Projected {
+        return EdgeCheck::Unknown;
+    }
     let view = RingView {
         pattern,
         image,

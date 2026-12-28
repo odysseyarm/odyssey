@@ -78,6 +78,8 @@ pub struct Outcome {
 /// A photo that can be used.
 struct Good {
     photo: Photo,
+    /// What further pictures from the same place show, if they can be used too.
+    more: Vec<Photo>,
     image: Arc<RgbImage>,
     /// The photo as it arrived, if it did.
     #[cfg_attr(
@@ -155,7 +157,7 @@ impl Capture {
     )]
     pub(crate) fn add(&mut self, place: Place, jpeg: Bytes) -> (Report, Option<Solved>) {
         match decode(&jpeg) {
-            Ok(image) => self.add_image(place, image, Some(jpeg)),
+            Ok(image) => self.add_image(place, image, &[], Some(jpeg)),
             Err(error) => {
                 tracing::warn!("a photo from the phone can't be read: {error}");
                 let problem = "Couldn't read this photo. Take it again.".to_owned();
@@ -164,20 +166,26 @@ impl Capture {
         }
     }
 
-    /// Like [`Capture::add`] for a photo that is decoded already.
+    /// Like [`Capture::add`] for a photo that is decoded already. `more` are pictures taken right
+    /// after it, which make the calibration more exact.
     pub(crate) fn add_image(
         &mut self,
         place: Place,
         image: RgbImage,
+        more: &[RgbImage],
         jpeg: Option<Bytes>,
     ) -> (Report, Option<Solved>) {
         let (report, photo) = self.check(place, &image);
-        let image = Arc::new(image);
-        self.keep(
-            place,
-            report,
-            photo.map(|photo| Good { photo, image, jpeg }),
-        )
+        let good = photo.map(|photo| Good {
+            photo,
+            more: more
+                .iter()
+                .filter_map(|image| self.check(place, image).1)
+                .collect(),
+            image: Arc::new(image),
+            jpeg,
+        });
+        self.keep(place, report, good)
     }
 
     fn keep(
@@ -241,13 +249,19 @@ impl Capture {
                 report.lights = lights.map(|l| [l.center.x, l.center.y]).collect();
             }
         }
-        let photos = self.good()?.map(|good| good.photo.clone());
+        let good = self.good()?;
+        let photos = good.map(|good| good.photo.clone());
+        let more: Vec<(usize, Photo)> = good
+            .iter()
+            .enumerate()
+            .flat_map(|(place, good)| good.more.iter().map(move |photo| (place, photo.clone())))
+            .collect();
         if self.screen.whole_picture && is_cropped(&photos) {
             self.outcome = Some(Outcome::problem(CROPPED));
             return None;
         }
         let Target { size_m, picture } = self.screen.target();
-        let survey = match Survey::new(size_m, picture, &photos) {
+        let survey = match Survey::new(size_m, picture, &photos, &more) {
             Ok(survey) => survey,
             Err(error) => {
                 self.refuse(&error);

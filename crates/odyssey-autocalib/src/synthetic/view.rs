@@ -117,13 +117,40 @@ impl View {
         (level * self.brightness).clamp(0.0, 255.0) as u8
     }
 
+    /// How far along `direction` the ray from `origin` (in the color camera's
+    /// frame) meets the screen, with what the screen shows there: the place on
+    /// the panel in meters.
+    fn meet_screen(
+        &self,
+        origin: &Vector3<f64>,
+        direction: &Vector3<f64>,
+    ) -> Option<(f64, Vector2<f64>)> {
+        let t = self.screen.ray_parameter(origin, direction)?;
+        let to_screen = &self.pose.screen_from_camera;
+        let p = to_screen.apply(&(origin + direction * t));
+        let Some(projection) = &self.scene.projection else {
+            return Some((t, p.xy()));
+        };
+        let (from, along) = (to_screen.apply(origin), to_screen.rotation * direction);
+        let p = projection.meet(from.into(), along);
+        let t = (p.coords - from).dot(&along) / along.norm_squared();
+        Some((t, projection.shown_at(p)?.coords))
+    }
+
+    /// Where a place on the panel (meters) is in the screen frame.
+    fn place_of(&self, on_panel: Vector2<f64>) -> Option<Vector3<f64>> {
+        match &self.scene.projection {
+            Some(projection) => Some(projection.place_of(on_panel.into())?.coords),
+            None => Some(on_panel.push(0.0)),
+        }
+    }
+
     /// Screen coordinates (meters) of the color pixel's ray, with the
     /// distance along the ray that reaches it.
     fn color_pixel_on_screen(&self, pixel: Point2<f64>) -> Option<(Vector2<f64>, f64)> {
         let ray = pixel_ray(&self.geometry.color, pixel)?;
-        let t = self.screen.ray_parameter(&Vector3::zeros(), &ray)?;
-        let p = self.pose.screen_from_camera.apply(&(ray * t));
-        Some((Vector2::new(p.x, p.y), t * ray.norm()))
+        let (t, on_panel) = self.meet_screen(&Vector3::zeros(), &ray)?;
+        Some((on_panel, t * ray.norm()))
     }
 
     /// The color image without sensor noise.
@@ -162,14 +189,11 @@ impl View {
             let (a, b) = (corners[i], corners[(i + 1) % 4]);
             for step in 0..OUTLINE_STEPS_PER_EDGE {
                 let f = f64::from(step) / f64::from(OUTLINE_STEPS_PER_EDGE);
-                let p = to_camera.apply(&Vector3::new(
-                    a.0 + (b.0 - a.0) * f,
-                    a.1 + (b.1 - a.1) * f,
-                    0.0,
-                ));
-                if let Some(px) = project(&self.geometry.color, &p) {
-                    outline.push(px);
-                }
+                let on_panel = Vector2::new(a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+                let px = self
+                    .place_of(on_panel)
+                    .and_then(|p| project(&self.geometry.color, &to_camera.apply(&p)));
+                outline.extend(px);
             }
         }
         outline
@@ -218,7 +242,7 @@ impl View {
         let mut lo = Vector2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Vector2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         for p in points {
-            let px = project(intr, &to_camera.apply(&Vector3::new(p.x, p.y, 0.0)))?;
+            let px = project(intr, &to_camera.apply(&self.place_of(*p)?))?;
             lo = lo.inf(&px.coords);
             hi = hi.sup(&px.coords);
         }
@@ -315,18 +339,15 @@ impl View {
     /// to the first surface, or zero for none or a dropout.
     fn ideal_depth(&self, origin: &Vector3<f64>, direction: &Vector3<f64>) -> f64 {
         let [sw, sh] = self.scene.screen_size_m;
-        if let Some(t) = self.screen.ray_parameter(origin, direction) {
-            let p = self
-                .pose
-                .screen_from_camera
-                .apply(&(origin + direction * t));
-            if (0.0..=sw).contains(&p.x) && (0.0..=sh).contains(&p.y) {
-                return if self.in_depth_dropout(p.x / sw, p.y / sh) {
-                    0.0
-                } else {
-                    t
-                };
-            }
+        if let Some((t, p)) = self.meet_screen(origin, direction)
+            && (0.0..=sw).contains(&p.x)
+            && (0.0..=sh).contains(&p.y)
+        {
+            return if self.in_depth_dropout(p.x / sw, p.y / sh) {
+                0.0
+            } else {
+                t
+            };
         }
         self.wall.ray_parameter(origin, direction).unwrap_or(0.0)
     }

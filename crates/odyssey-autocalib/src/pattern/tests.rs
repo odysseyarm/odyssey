@@ -309,7 +309,7 @@ fn outline_centroid(pattern: &Pattern, dot: usize, h: &Matrix3<f64>) -> Point2<f
 
 #[test]
 fn correction_removes_the_centroid_bias_of_noise_free_ellipses() {
-    let pattern = Pattern::with_dot_scale(16.0 / 9.0, 1.4);
+    let pattern = Pattern::new(16.0 / 9.0).with_dot_scale(1.4);
     let h = pose_homography(&pattern, 1.05, 0.3, 1.3);
     let measured: Vec<(usize, Point2<f64>)> = (0..pattern.dots().len())
         .map(|i| (i, outline_centroid(&pattern, i, &h)))
@@ -336,7 +336,7 @@ fn correction_removes_the_centroid_bias_of_noise_free_ellipses() {
 #[test]
 fn bias_grows_with_dot_size_and_obliqueness_and_points_toward_the_near_side() {
     let pattern = Pattern::new(16.0 / 9.0);
-    let big = Pattern::with_dot_scale(16.0 / 9.0, 1.4);
+    let big = Pattern::new(16.0 / 9.0).with_dot_scale(1.4);
     let norm = |p: &Pattern, h: &Matrix3<f64>| center_bias(p, 60, h).unwrap().norm();
     let frontal = pose_homography(&pattern, 0.0, 0.0, 2.0);
     let steep = pose_homography(&pattern, 1.05, 0.0, 2.0);
@@ -366,7 +366,7 @@ fn detection_errors(pattern: &Pattern, h: &Matrix3<f64>) -> (f64, f64, f64) {
 
 #[test]
 fn corrected_centers_beat_centroids_on_a_rendered_steep_pattern() {
-    let pattern = Pattern::with_dot_scale(16.0 / 9.0, 1.4);
+    let pattern = Pattern::new(16.0 / 9.0).with_dot_scale(1.4);
     let h = pose_homography(&pattern, 1.05, 0.3, 1.3);
     let (fixed, raw, n) = detection_errors(&pattern, &h);
     eprintln!(

@@ -15,6 +15,7 @@ use nalgebra::{Matrix3, Point2};
 use crate::camera::Intrinsics;
 use crate::plane::{HomographyFit, apply_homography, distort_pixel, ransac_homography};
 
+mod bend;
 mod bias;
 mod blobs;
 mod edges;
@@ -191,10 +192,11 @@ pub struct Pattern {
 impl Pattern {
     /// For a flat picture. `aspect` is screen width divided by screen height.
     pub fn new(aspect: f64) -> Self {
-        Self::of(aspect, Picture::Flat)
+        Self::without_code(aspect, Picture::Flat)
     }
 
-    fn of(aspect: f64, picture: Picture) -> Self {
+    /// The dots for a depth camera.
+    pub fn without_code(aspect: f64, picture: Picture) -> Self {
         let aspect = if aspect.is_finite() && aspect > 0.0 {
             aspect
         } else {
@@ -239,7 +241,7 @@ impl Pattern {
     /// The dots for a phone, with a square for a QR code in the middle. The dots it touches
     /// are marked [`Dot::covered`].
     pub fn with_code(aspect: f64, picture: Picture) -> Self {
-        let mut pattern = Self::of(aspect, picture);
+        let mut pattern = Self::without_code(aspect, picture);
         let aspect = pattern.aspect;
         let side = match picture {
             Picture::Flat => CODE_SIDE,
@@ -259,20 +261,20 @@ impl Pattern {
         pattern
     }
 
-    /// Like [`Pattern::new`] with every dot radius multiplied by `scale`,
+    /// The same with every dot radius multiplied by `scale`,
     /// clamped to `0.5..=1.4` so neighboring dots stay apart. Larger dots help
     /// low-resolution cameras and stress the perspective correction.
-    pub fn with_dot_scale(aspect: f64, scale: f64) -> Self {
-        let mut pattern = Self::new(aspect);
+    #[must_use]
+    pub fn with_dot_scale(mut self, scale: f64) -> Self {
         let scale = if scale.is_finite() {
             scale.clamp(MIN_DOT_SCALE, MAX_DOT_SCALE)
         } else {
             1.0
         };
-        for dot in &mut pattern.dots {
+        for dot in &mut self.dots {
             dot.radius_h *= scale;
         }
-        pattern
+        self
     }
 
     pub fn picture(&self) -> Picture {
@@ -502,17 +504,38 @@ pub fn detect(
     };
     let seed = find_seed(&matcher).ok_or(no_grid)?;
     let (h, matches) = refine(&matcher, seed).ok_or(no_grid)?;
-    if pattern.code.is_some() {
-        for m in &matches {
-            recenter(image, intrinsics, &mut blobs[m.blob]);
+    let center = |blobs: &mut [Blob], matches: &[Match]| {
+        if pattern.code.is_some() {
+            for m in matches {
+                recenter(image, intrinsics, &mut blobs[m.blob]);
+            }
         }
-    }
+    };
+    center(&mut blobs, &matches);
     let threshold = inlier_threshold(pattern, &h);
     let Debiased {
         h,
-        matches,
-        centers,
+        mut matches,
+        mut centers,
     } = remove_center_bias(pattern, &blobs, h, matches, threshold);
+    if pattern.picture == Picture::Projected {
+        let matcher = Matcher {
+            pattern,
+            blobs: &blobs,
+            index: &index,
+        };
+        let bent = bend::follow(&matcher, &h, &matches, threshold);
+        center(&mut blobs, &bent);
+        for m in bent {
+            if let Some(bias) = center_bias(pattern, m.dot, &h) {
+                centers.push(blobs[m.blob].undistorted - bias);
+                matches.push(m);
+            }
+        }
+        if !bend::has_anchors_in_place(pattern, &blobs, &matches) {
+            return Err(no_grid);
+        }
+    }
 
     let correspondences = correspondences(pattern, &blobs, &matches, &centers);
     let quality = detection_quality(pattern, &h, &correspondences, blob_count);

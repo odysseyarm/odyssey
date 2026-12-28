@@ -1,17 +1,12 @@
 //! What the pattern window shows and what it tells the wizard.
 
-use odyssey_autocalib::pattern::Picture;
-
 /// What the pattern window shows.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PatternMode {
     /// The dot pattern, white on black.
     Pattern,
     /// The dots for a phone, with a QR code of `url` in the middle.
-    Phone {
-        url: gpui::SharedString,
-        picture: Picture,
-    },
+    Phone { url: gpui::SharedString },
     /// A plain black screen.
     Black,
     /// Seconds left before the pattern appears, over black.

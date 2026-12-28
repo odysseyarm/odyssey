@@ -11,11 +11,12 @@
 //! | Dots used             | 90 % and up    | 70 % and up     | below     |
 //! | Size agreement        | within 2 %     | any larger gap  | never     |
 //!
-//! - *Plane fit RMSE* is the depth noise left after fitting the screen plane.
+//! - *Plane fit RMSE* is the depth noise left after fitting the screen plane,
+//!   and the waves of a projector's screen.
 //!   The live preview already refuses 15 mm. 5 mm is typical of a camera at
 //!   2 m on a well lit screen.
-//! - *Dots used* is the share of the pattern's dots that agreed with a flat
-//!   screen. A few misses from glare are normal. A large loss means the
+//! - *Dots used* is the share of the pattern's dots that agreed with each
+//!   other. A few misses from glare are normal. A large loss means the
 //!   pattern was partly hidden.
 //! - *Size agreement* compares the depth camera's measurement with the size
 //!   the display or the tech declared. Depth scale error stays under 2 % at

@@ -77,7 +77,8 @@ pub const fn max_error_m(picture: Picture) -> f64 {
 const DOT_SD_PX: f64 = 0.25;
 /// Beyond this many times its expected error, a dot's pull stops growing.
 const DOT_PULL_LIMIT: f64 = 2.0;
-/// Expected error of a light's center in pixels.
+/// Expected error of a light's center in pixels. Most of it is the light's housing, which looks
+/// the same in every photo from one place.
 const LIGHT_SD_PX: f64 = 0.5;
 
 /// Expected range of the focal length around the nominal one, as a share of it.
@@ -86,9 +87,10 @@ const FOCAL_SD: f64 = 0.15;
 const DISTORTION_SD: f64 = 0.1;
 /// Expected change of the focal length between photos, from refocusing, as a share of it.
 const REFOCUS_SD: f64 = 0.01;
-/// Expected shift of the image center as a share of the longer side. Most of it comes from
-/// stabilization and is different in each photo.
-const CENTER_SD: f64 = 0.013;
+/// Expected shift of the image center as shares of the longer side: what all photos have in
+/// common, and what stabilization adds to each.
+const CENTER_SD: f64 = 0.006;
+const STABILIZED_SD: f64 = 0.012;
 /// Expected distance of a marker from where its light appears on the glass, in meters: along
 /// the glass and away from it.
 const MARKER_SD_M: [f64; 3] = [0.1, 0.1, 0.03];
@@ -102,8 +104,8 @@ const DOT_SD_H: [f64; 3] = [0.06, 0.06, 0.02];
 /// photos decide.
 const POSE_SD: [f64; 2] = [1.0, 5.0];
 
-/// Unknowns of the lens: focal length and two distortion terms.
-const LENS: usize = 3;
+/// Unknowns of the lens: focal length, two distortion terms and the image center.
+const LENS: usize = 5;
 /// Unknowns of a crooked picture.
 const CROOKED: usize = 8;
 /// Unknowns of one photo: focal length change, image center, rotation and translation.
@@ -202,7 +204,7 @@ pub fn calibration(
 /// together or don't fit one screen, when they don't show exactly six markers, or when
 /// the result would not be accurate enough.
 pub fn solve(size_m: [f64; 2], picture: Picture, photos: &[Photo]) -> Result<PhoneFit, PhoneError> {
-    let survey = Survey::new(size_m, picture, photos)?;
+    let survey = Survey::new(size_m, picture, photos, &[])?;
     survey.measure(survey.markers()?)
 }
 
@@ -214,6 +216,8 @@ pub fn solve(size_m: [f64; 2], picture: Picture, photos: &[Photo]) -> Result<Pho
 pub struct Survey {
     size_m: [f64; 2],
     picture: Picture,
+    /// How many photos there are without the further ones from the same places.
+    photos: usize,
     fit: Fit,
     cameras: DVector<f64>,
     points: Vec<tracks::MeetingPoint>,
@@ -225,20 +229,41 @@ pub struct Survey {
 impl Survey {
     /// Finds where the photos were taken from and which lights stay in place near the glass.
     ///
+    /// `more` are further photos, each with the index of the one in `photos` that was taken from
+    /// the same place. Stabilization shifts each photo a little differently, so together they
+    /// show better where the middle of the lens is. They only make the result more exact:
+    /// everything that is an index of a photo is one of `photos`.
+    ///
     /// # Errors
     ///
     /// Returns [`PhoneError`] when the size is unusable, or when the photos were taken too close
     /// together or don't fit one screen with such a `picture`.
-    pub fn new(size_m: [f64; 2], picture: Picture, photos: &[Photo]) -> Result<Self, PhoneError> {
+    pub fn new(
+        size_m: [f64; 2],
+        picture: Picture,
+        photos: &[Photo],
+        more: &[(usize, Photo)],
+    ) -> Result<Self, PhoneError> {
         if !size_m.iter().all(|s| s.is_finite() && *s > 0.0) {
             return Err(PhoneError::Size);
         }
         let unreadable = PhoneError::Inconsistent {
             miss_px: f64::INFINITY,
         };
-        let views: Vec<View> = photos
+        let all: Vec<(usize, &Photo)> = photos
             .iter()
-            .map(|photo| View::new(size_m, photo))
+            .enumerate()
+            .chain(more.iter().map(|(place, photo)| (*place, photo)))
+            .collect();
+        let from = |place: usize| all.iter().filter(|(other, _)| *other == place).count();
+        let views: Vec<View> = all
+            .iter()
+            .map(|&(place, photo)| {
+                Some(View {
+                    from_here: from(place),
+                    ..View::new(size_m, photo)?
+                })
+            })
             .collect::<Option<_>>()
             .ok_or(unreadable)?;
         let spread_deg = spread_deg(size_m, &views);
@@ -249,7 +274,7 @@ impl Survey {
         }
 
         let mut fit = Fit {
-            dots: dots_in(size_m, photos),
+            dots: dots_in(size_m, &all),
             views,
             free_dots: picture == Picture::Projected,
             size_m,
@@ -258,7 +283,8 @@ impl Survey {
         };
         let cameras = fit.run();
         let miss_px = fit.typical_dot_miss(&cameras);
-        let long_side = photos.iter().map(long_side).fold(f64::INFINITY, f64::min);
+        let long_sides = all.iter().map(|(_, photo)| long_side(photo));
+        let long_side = long_sides.fold(f64::INFINITY, f64::min);
         // Comparisons with NaN are false, so a miss that is not a number fails too.
         let fits = miss_px <= MAX_DOT_SD * long_side;
         if !fits {
@@ -266,7 +292,13 @@ impl Survey {
         }
         fit.dot_sd = miss_px.max(DOT_SD_PX);
 
-        let points = tracks::meeting_points(photos, &fit, &cameras, size_m[1]);
+        let mut points = tracks::meeting_points(photos, &fit, &cameras, size_m[1]);
+        for (index, (_, photo)) in all.iter().enumerate().skip(photos.len()) {
+            let camera = fit.camera(index, &cameras);
+            for point in &mut points {
+                point.look_in(photo, &camera);
+            }
+        }
         let hidden_in = |six| tracks::hidden_in(photos, &fit, &cameras, size_m[1], &points, six);
         let six = match tracks::six_alike(photos, &points) {
             Ok(six) => {
@@ -281,6 +313,7 @@ impl Survey {
         Ok(Self {
             size_m,
             picture,
+            photos: photos.len(),
             fit,
             cameras,
             points,
@@ -346,8 +379,8 @@ impl Survey {
         Ok(PhoneFit {
             size_m: self.size_m,
             markers_m: order.order.map(|i| places[i]),
-            lights: (0..fit.views.len())
-                .map(|photo| order.order.map(|i| fit.markers[i].lights[photo]))
+            lights: (0..self.photos)
+                .map(|photo| order.order.map(|i| self.points[markers[i]].lights[photo]))
                 .collect(),
             seed_circle: order.seed_circle,
             surface,
@@ -398,8 +431,11 @@ struct View {
     focal: f64,
     center: Vector2<f64>,
     long_side: f64,
+    is_wide: bool,
     /// A first pose, from the dots and the nominal lens.
     pose: Pose,
+    /// How many photos were taken from this place.
+    from_here: usize,
 }
 
 impl View {
@@ -422,23 +458,27 @@ impl View {
             focal: lens.fx,
             center: Vector2::new(lens.cx, lens.cy),
             long_side: long_side(photo),
+            is_wide: photo.size_px.0 > photo.size_px.1,
             pose: pose_of_plane(&to_camera)?,
+            from_here: 1,
         })
     }
 }
 
-/// The dots that `photos` show, by their index in the pattern.
-fn dots_in(size_m: [f64; 2], photos: &[Photo]) -> BTreeMap<usize, Dot> {
+/// The dots that photos from numbered places show, by their index in the pattern.
+fn dots_in(size_m: [f64; 2], photos: &[(usize, &Photo)]) -> BTreeMap<usize, Dot> {
     let mut dots = BTreeMap::new();
-    for seen in photos.iter().flat_map(|p| &p.screen.correspondences) {
-        let next = dots.len();
-        let dot = dots.entry(seen.index).or_insert_with(|| Dot {
-            number: next,
-            uv: seen.pattern,
-            flat: Point3::new(seen.pattern.x * size_m[0], seen.pattern.y * size_m[1], 0.0),
-            photos: 0,
-        });
-        dot.photos += 1;
+    for (place, photo) in photos {
+        for seen in &photo.screen.correspondences {
+            let next = dots.len();
+            let dot = dots.entry(seen.index).or_insert_with(|| Dot {
+                number: next,
+                uv: seen.pattern,
+                flat: Point3::new(seen.pattern.x * size_m[0], seen.pattern.y * size_m[1], 0.0),
+                places: BTreeSet::new(),
+            });
+            dot.places.insert(*place);
+        }
     }
     dots
 }
@@ -491,7 +531,7 @@ fn spread_deg(size_m: [f64; 2], views: &[View]) -> f64 {
 }
 
 /// A dot in the fit.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Dot {
     /// Counts the dots in the order the photos showed them.
     number: usize,
@@ -499,8 +539,8 @@ struct Dot {
     uv: Point2<f64>,
     /// Where it is if the picture is a flat rectangle, in meters.
     flat: Point3<f64>,
-    /// How many photos show it.
-    photos: usize,
+    /// The places it was seen from.
+    places: BTreeSet<usize>,
 }
 
 /// A marker in the fit.
@@ -508,8 +548,6 @@ struct Dot {
 struct Marker {
     /// Where its rays first met, in meters.
     start: Point3<f64>,
-    /// Its index among each photo's lights.
-    lights: Vec<Option<usize>>,
     /// Its light's pixel in each photo, where the photo shows it.
     pixels: Vec<Option<Point2<f64>>>,
 }
@@ -643,14 +681,14 @@ impl Fit {
             .collect()
     }
 
-    /// Where the dots are that enough photos show, with their places in the picture.
+    /// Where the dots are that were seen from enough places, with where the picture has them.
     fn measured_dots(&self, unknowns: &DVector<f64>) -> Vec<(Point2<f64>, Point3<f64>)> {
-        /// Rays from one photo alone don't meet.
+        /// Rays from one place alone don't meet.
         const NEEDED: usize = 2;
         let crooked = self.crooked(unknowns);
         self.dots
             .values()
-            .filter(|dot| dot.photos >= NEEDED)
+            .filter(|dot| dot.places.len() >= NEEDED)
             .map(|dot| (dot.uv, self.place_of(dot, &crooked, unknowns)))
             .collect()
     }
@@ -670,7 +708,7 @@ impl Fit {
         Camera {
             focal: view.focal * (1.0 + unknowns[0] + own[0]),
             distortion: [unknowns[1], unknowns[2]],
-            center: view.center + own.fixed_rows::<2>(1),
+            center: view.center + own.fixed_rows::<2>(1) + self.shared_shift(view, unknowns),
             pose: Pose {
                 rotation: Rotation3::new(own.fixed_rows::<3>(3).into_owned()) * view.pose.rotation,
                 translation: view.pose.translation + own.fixed_rows::<3>(6),
@@ -678,11 +716,27 @@ impl Fit {
         }
     }
 
+    /// How far the image center is off in all photos. In one that was taken with the phone turned
+    /// the other way, it is off in another direction, so there it only counts as that photo's own.
+    fn shared_shift(&self, view: &View, unknowns: &DVector<f64>) -> Vector2<f64> {
+        if view.is_wide == self.views[0].is_wide {
+            unknowns.fixed_rows::<2>(3).into_owned()
+        } else {
+            Vector2::zeros()
+        }
+    }
+
     /// The expected range of every unknown.
     fn ranges(&self) -> DVector<f64> {
         let mut ranges = vec![FOCAL_SD, DISTORTION_SD, DISTORTION_SD];
+        ranges.extend([CENTER_SD * self.views[0].long_side; 2]);
         for view in &self.views {
-            let center = CENTER_SD * view.long_side;
+            let own = if view.is_wide == self.views[0].is_wide {
+                STABILIZED_SD
+            } else {
+                CENTER_SD.hypot(STABILIZED_SD)
+            };
+            let center = own * view.long_side;
             ranges.extend([REFOCUS_SD, center, center]);
             ranges.extend([POSE_SD[0]; 3]);
             ranges.extend([POSE_SD[1]; 3]);
@@ -739,6 +793,12 @@ impl Fit {
             .collect()
     }
 
+    /// Expected error of a light's center in one photo, in pixels. All photos from one place
+    /// together say as much about the light as one of them.
+    fn light_sd(&self, index: usize) -> f64 {
+        LIGHT_SD_PX * (self.views[index].from_here as f64).sqrt()
+    }
+
     fn misses(&self, unknowns: &DVector<f64>) -> Vec<Vector2<f64>> {
         (0..self.views.len())
             .flat_map(|i| {
@@ -774,7 +834,7 @@ impl Fit {
         let lights = self.light_misses(index, unknowns).into_iter();
         let scaled: Vec<f64> = dots
             .map(|miss| miss / self.dot_sd)
-            .chain(lights.map(|miss| miss / LIGHT_SD_PX))
+            .chain(lights.map(|miss| miss / self.light_sd(index)))
             .flat_map(|miss| [miss.x, miss.y])
             .collect();
         DVector::from_vec(scaled)
@@ -819,12 +879,14 @@ impl Fit {
             .map(|i| covariance.fixed_view::<3, 3>(3 * i, 3 * i).trace())
             .fold(0.0, f64::max);
         // If the lights fit worse than expected, so does the expected error.
-        let misses: Vec<Vector2<f64>> = (0..self.views.len())
-            .flat_map(|i| self.light_misses(i, unknowns))
-            .collect();
-        let squares: f64 = misses.iter().map(Vector2::norm_squared).sum();
-        let spare = (2.0 * misses.len() as f64 - 3.0 * self.markers.len() as f64).max(1.0);
-        let worse = squares / (LIGHT_SD_PX * LIGHT_SD_PX) / spare;
+        let (mut squares, mut shown) = (0.0, 0.0);
+        for (index, view) in self.views.iter().enumerate() {
+            for miss in self.light_misses(index, unknowns) {
+                squares += (miss / self.light_sd(index)).norm_squared();
+                shown += 2.0 / view.from_here as f64;
+            }
+        }
+        let worse = squares / (shown - 3.0 * self.markers.len() as f64).max(1.0);
         (largest * worse.max(1.0)).sqrt()
     }
 

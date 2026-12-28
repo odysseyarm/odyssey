@@ -18,17 +18,22 @@
 //! 5. Fit the homography from the pattern's unit square to those positions,
 //!    rotate the in-plane axes so `x` follows the screen's top edge, and move
 //!    the origin to its top-left corner.
+//! 6. A projected picture can be crooked and uneven, so there the dots also
+//!    give its shape. The camera's depth is too noisy to show the waves of a
+//!    screen, so all dots count as on the plane. A dot that is in front of it
+//!    or behind it is then a little off to the side, as seen from the camera.
 
 use nalgebra::{Matrix3, Point2, Point3, Rotation3, UnitQuaternion, Vector2, Vector3};
-use odyssey_common::{ScreenCalibration, ScreenCalibrationError};
+use odyssey_common::{ScreenCalibration, ScreenCalibrationError, ScreenSurface};
 
 use crate::camera::{CameraError, CameraGeometry, Extrinsics, Frames, Intrinsics, is_rotation};
-use crate::pattern::{Correspondence, DetectFailure, Pattern, detect};
+use crate::pattern::{Correspondence, DetectFailure, Pattern, Picture, detect};
 use crate::plane::{
     HOMOGENEOUS_EPSILON, Plane, PlaneFit, RansacParams, apply_homography, distort_pixel,
     fit_homography, pinhole_ray, pixel_ray, project, project_pinhole, ransac_homography,
     ransac_plane,
 };
+use crate::surface;
 
 /// Color and depth frames merged per measurement.
 ///
@@ -46,6 +51,15 @@ pub const SCREEN_INSET: (f64, f64) = (0.05, 0.95);
 /// Dots must agree with the dot homography to within this many meters in the
 /// screen plane.
 const DOT_INLIER_M: f64 = 0.006;
+
+/// The same for a projected picture, in picture heights. The lens and the waves
+/// of a screen can move a dot far, and [`detect`] has compared each with the
+/// dots around it already.
+const PROJECTED_DOT_INLIER_H: f64 = 0.1;
+
+/// How far depth samples of a projector's screen may be from its plane, in
+/// meters. This leaves room for its waves.
+const PROJECTED_PLANE_INLIER_M: f64 = 0.02;
 
 /// Trials the dot homography's RANSAC may spend.
 const DOT_RANSAC_TRIALS: usize = 300;
@@ -247,11 +261,15 @@ pub struct ScreenFit {
     /// the optional rectification.
     pub unit_to_screen: Matrix3<f64>,
     /// 2D projective correction that took measured screen coordinates to the
-    /// declared size. Identity without a known size.
+    /// declared size. Identity without a known size. A projected picture keeps
+    /// its shape, so there it only scales.
     pub rectification: Matrix3<f64>,
     /// Screen corners in meters (top left, top right, bottom right, bottom
     /// left) in the screen frame.
     pub corners_m: [Point2<f64>; 4],
+    /// The measured shape of a projected picture in the screen frame. `None`
+    /// for a flat one.
+    pub surface: Option<ScreenSurface>,
     /// Width and height in meters of the final screen model.
     pub size_m: [f64; 2],
     pub plane_rmse_m: f64,
@@ -348,6 +366,7 @@ pub fn solve_screen(
         frames,
         &unit_to_pixel,
         &color_from_depth,
+        pattern.picture(),
         options.seed,
     )?;
     let plane_depth = plane_fit.plane;
@@ -358,10 +377,14 @@ pub fn solve_screen(
     if pattern_points.len() < MIN_DOTS {
         return Err(SolveError::DotsInconsistent);
     }
+    let inlier_m = match pattern.picture() {
+        Picture::Flat => DOT_INLIER_M,
+        Picture::Projected => PROJECTED_DOT_INLIER_H * height_of(&pattern_points, &plane_points)?,
+    };
     let dots_fit = ransac_homography(
         &pattern_points,
         &plane_points,
-        DOT_INLIER_M,
+        inlier_m,
         DOT_RANSAC_TRIALS,
         options.seed ^ DOT_SEED_SALT,
     )
@@ -382,9 +405,27 @@ pub fn solve_screen(
         size_m,
         source: size_source,
         check: size_check,
-    } = resolve_size(&measured_corners, measured_size_m, known)?;
+    } = resolve_size(&measured_corners, measured_size_m, known, pattern.picture())?;
     let unit_to_screen = rectification * top_edge.unit_to_screen;
     let corners_m = unit_corners(&unit_to_screen).ok_or(SolveError::DotsInconsistent)?;
+    let surface = match pattern.picture() {
+        Picture::Flat => None,
+        Picture::Projected => {
+            let to_screen = rectification * top_edge.screen_from_plane;
+            let dots: Option<Vec<_>> = dots_fit
+                .inliers
+                .iter()
+                .map(|&i| {
+                    let place = apply_homography(&to_screen, plane_points[i])?;
+                    Some((pattern_points[i], place.coords.push(0.0).into()))
+                })
+                .collect();
+            let surface = dots
+                .and_then(|dots| surface::through(&dots, pattern.aspect()))
+                .filter(|surface| surface.validate().is_ok());
+            Some(surface.ok_or(SolveError::DotsInconsistent)?)
+        }
+    };
 
     let screen_from_color = compose(
         &screen_from_aligned,
@@ -408,6 +449,7 @@ pub fn solve_screen(
         unit_to_screen,
         rectification,
         corners_m,
+        surface,
         size_m,
         plane_rmse_m: plane_fit.rmse,
         plane_max_error_m: plane_fit.max_error,
@@ -427,6 +469,7 @@ fn fit_screen_plane(
     frames: &[Frames],
     unit_to_pixel: &Matrix3<f64>,
     color_from_depth: &Extrinsics,
+    picture: Picture,
     seed: u64,
 ) -> Result<PlaneFit, SolveError> {
     let points = screen_depth_points(geometry, frames, unit_to_pixel, color_from_depth);
@@ -435,14 +478,14 @@ fn fit_screen_plane(
             found: points.len(),
         });
     }
-    let fit = ransac_plane(
-        &points,
-        &RansacParams {
-            seed: seed ^ PLANE_SEED_SALT,
-            ..RansacParams::default()
-        },
-    )
-    .ok_or(SolveError::NoPlane)?;
+    let mut params = RansacParams {
+        seed: seed ^ PLANE_SEED_SALT,
+        ..RansacParams::default()
+    };
+    if picture == Picture::Projected {
+        params.threshold = PROJECTED_PLANE_INLIER_M;
+    }
+    let fit = ransac_plane(&points, &params).ok_or(SolveError::NoPlane)?;
     if fit.inliers.len() < MIN_PLANE_POINTS {
         return Err(SolveError::TooFewDepthPoints {
             found: fit.inliers.len(),
@@ -520,6 +563,8 @@ struct TopEdgeFrame {
     /// Rotates in-plane coordinates so `x` follows the top edge.
     rotation: Matrix3<f64>,
     top_left: Point2<f64>,
+    /// Takes in-plane coordinates to the screen frame, before rectification.
+    screen_from_plane: Matrix3<f64>,
     /// Maps pattern unit coordinates to meters in the screen frame, before
     /// rectification.
     unit_to_screen: Matrix3<f64>,
@@ -536,11 +581,12 @@ impl TopEdgeFrame {
         let (s, c) = theta.sin_cos();
         let rotation = Matrix3::new(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0);
         let shift = rotation * Vector3::new(top_left.x, top_left.y, 1.0);
-        let to_screen_2d = Matrix3::new(c, s, -shift.x, -s, c, -shift.y, 0.0, 0.0, 1.0);
+        let screen_from_plane = Matrix3::new(c, s, -shift.x, -s, c, -shift.y, 0.0, 0.0, 1.0);
         Ok(Self {
             rotation,
             top_left,
-            unit_to_screen: to_screen_2d * unit_to_plane,
+            screen_from_plane,
+            unit_to_screen: screen_from_plane * unit_to_plane,
         })
     }
 
@@ -564,11 +610,13 @@ struct ResolvedSize {
 }
 
 /// Rectifies the measured screen corners to the declared size, or keeps the
-/// measurement when none was declared.
+/// measurement when none was declared. A projected picture is only scaled,
+/// because it is no exact rectangle.
 fn resolve_size(
     measured_corners: &[Point2<f64>; 4],
     measured_size_m: [f64; 2],
     known: Option<(SizeSource, [f64; 2])>,
+    picture: Picture,
 ) -> Result<ResolvedSize, SolveError> {
     let Some((source, [width, height])) = known else {
         return Ok(ResolvedSize {
@@ -578,14 +626,22 @@ fn resolve_size(
             check: None,
         });
     };
-    let target = [
-        Point2::new(0.0, 0.0),
-        Point2::new(width, 0.0),
-        Point2::new(width, height),
-        Point2::new(0.0, height),
-    ];
-    let rectification =
-        fit_homography(measured_corners, &target).ok_or(SolveError::DotsInconsistent)?;
+    let rectification = match picture {
+        Picture::Flat => {
+            let target = [
+                Point2::new(0.0, 0.0),
+                Point2::new(width, 0.0),
+                Point2::new(width, height),
+                Point2::new(0.0, height),
+            ];
+            fit_homography(measured_corners, &target).ok_or(SolveError::DotsInconsistent)?
+        }
+        Picture::Projected => {
+            let [measured_width, measured_height] = measured_size_m;
+            let scale = (width * height / (measured_width * measured_height)).sqrt();
+            Matrix3::from_diagonal(&Vector3::new(scale, scale, 1.0))
+        }
+    };
     Ok(ResolvedSize {
         rectification,
         size_m: [width, height],
@@ -604,6 +660,13 @@ fn unit_corners(h: &Matrix3<f64>) -> Option<[Point2<f64>; 4]> {
         *slot = apply_homography(h, Point2::new(u, v))?;
     }
     Some(corners)
+}
+
+/// About how high the picture is, in meters, from where its dots lie.
+fn height_of(pattern: &[Point2<f64>], plane: &[Point2<f64>]) -> Result<f64, SolveError> {
+    let h = fit_homography(pattern, plane).ok_or(SolveError::DotsInconsistent)?;
+    let corners = unit_corners(&h).ok_or(SolveError::DotsInconsistent)?;
+    Ok(rect_size(&corners)[1])
 }
 
 /// Width and height of a quadrilateral as the mean of its opposite sides.
@@ -812,7 +875,7 @@ pub fn build_calibration(
     ));
     let calibration = ScreenCalibration {
         marker_power: odyssey_common::MarkerPower::default(),
-        surface: None,
+        surface: fit.surface.clone(),
         rotation: rotation.cast(),
         homography: h.cast(),
         object_points: markers.map(|m| Point3::new(m.x as f32, m.y as f32, 0.0)),

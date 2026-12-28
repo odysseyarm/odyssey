@@ -38,14 +38,24 @@ impl Session {
         json(&self.0.look(&picture(rgba, width)))
     }
 
-    /// Takes a photo from `place` and returns the lines to send to the computer.
+    /// Takes a photo from `place` and returns the lines to send to the computer. Pictures that
+    /// were taken right after it follow it in `rgba`, each `width` by `height` pixels too.
     ///
     /// # Errors
     ///
-    /// Throws if there is no such place.
-    pub fn add(&mut self, place: &str, rgba: &[u8], width: u32) -> Result<String, JsError> {
-        let lines = self.0.add(self::place(place)?, picture(rgba, width));
-        Ok(json(&lines))
+    /// Throws if there is no such place or no photo.
+    pub fn add(
+        &mut self,
+        place: &str,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<String, JsError> {
+        let size = 4 * width as usize * height as usize;
+        let mut pictures = rgba.chunks(size.max(1)).map(|rgba| picture(rgba, width));
+        let photo = pictures.next().ok_or(JsError::new("no photo"))?;
+        let more: Vec<RgbImage> = pictures.collect();
+        Ok(json(&self.0.add(self::place(place)?, photo, &more)))
     }
 
     /// Takes six of the lights as the markers and returns the lines to send to the computer.
