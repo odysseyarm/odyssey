@@ -21,6 +21,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- You can charge the tracker from a computer while you play on another one over Bluetooth. Before, the aim stopped as soon as the cable was in. Now the cable takes over only when an app on that computer uses the tracker.
 - A tracker that is connected to two computers, one with a cable and one over Bluetooth, goes on over Bluetooth when you unplug the cable. Before, it could stay silent, because an app on the first computer had stopped the reports for both.
 - Holding the power button too long while turning the tracker on no longer turns it straight back off.
 - The tracker charges at full speed again after its USB cable is unplugged and plugged back in. Before, it took at most 100 mA from an ordinary USB port until it was restarted.

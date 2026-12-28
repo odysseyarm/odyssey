@@ -1,9 +1,9 @@
 //! Transport choice for packets leaving an ATSlite.
 //!
-//! The device has no stored transport mode. Streamed reports follow the USB
-//! state: they go over USB while a USB host has the device configured and over
-//! BLE otherwise, like a wireless mouse that switches to its cable when plugged
-//! in. The BLE link stays up meanwhile, so unplugging moves the reports back
+//! The device has no stored transport mode. Streamed reports go over USB once a
+//! USB host has switched some on, and over BLE otherwise, like a wireless mouse
+//! that switches to its cable when plugged in. `donger_common::streams` decides
+//! that. The BLE link stays up meanwhile, so unplugging moves the reports back
 //! without reconnecting. Replies are different: each one goes back over the
 //! transport its request arrived on.
 
@@ -11,9 +11,10 @@
 
 use odyssey_protocol::control::device::TransportMode;
 
-/// Transport that carries streamed reports, and the one `GetTransportMode`
-/// reports: USB while a USB host has the device configured, BLE otherwise.
-pub fn report_transport(usb_configured: bool) -> TransportMode {
+/// Transport that `GetTransportMode` names: USB while a USB host has the device
+/// configured, BLE otherwise. A USB host asks before it switches any reports on,
+/// to know that it will get them.
+pub fn transport_mode(usb_configured: bool) -> TransportMode {
     if usb_configured {
         TransportMode::Usb
     } else {
@@ -41,9 +42,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_go_over_usb_only_while_usb_is_configured() {
-        assert_eq!(report_transport(true), TransportMode::Usb);
-        assert_eq!(report_transport(false), TransportMode::Ble);
+    fn the_mode_is_usb_only_while_usb_is_configured() {
+        assert_eq!(transport_mode(true), TransportMode::Usb);
+        assert_eq!(transport_mode(false), TransportMode::Ble);
     }
 
     #[test]

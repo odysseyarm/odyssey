@@ -209,6 +209,8 @@ pub(crate) struct Unit {
     persisted_registers: Registers,
     /// Report streams that the host on USB switched on.
     usb_streams: Vec<Stream>,
+    /// Whether that host ever switched one on.
+    usb_asked: bool,
     /// Report streams that the host on BLE switched on.
     ble_streams: Vec<Stream>,
     /// Reports to send, in order.
@@ -274,6 +276,7 @@ impl Unit {
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
             usb_streams: Vec::new(),
+            usb_asked: false,
             ble_streams: Vec::new(),
             reports: Vec::new(),
             last_shot: None,
@@ -334,6 +337,7 @@ impl Unit {
         self.usb_generation = self.usb_generation.wrapping_add(1);
         self.usb_negotiated = false;
         self.usb_streams.clear();
+        self.usb_asked = false;
         self.disconnect_usb();
     }
 
@@ -346,9 +350,10 @@ impl Unit {
         }
     }
 
-    /// The link that carries the reports: USB when plugged, else that to its dongle.
+    /// The link that carries the reports, as in the firmware: USB once its host has switched a
+    /// stream on, else that to its dongle.
     fn report_link(&self) -> Option<Link> {
-        if self.plugged {
+        if self.plugged && self.usb_asked {
             Some(Link::Usb)
         } else {
             self.link.map(|_| Link::Ble)
@@ -863,6 +868,7 @@ impl Unit {
                         streams.retain(|stream| *stream != update.stream);
                         if update.action == StreamAction::Enable {
                             streams.push(update.stream);
+                            self.usb_asked |= link == Link::Usb;
                         }
                     }
                     StreamAction::Unknown(_) => return Err(Error::Unsupported),

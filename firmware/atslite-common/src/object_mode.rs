@@ -346,6 +346,10 @@ where
         (&USB_REQUESTS, &USB_REPLIES, &IMAGE_REQUESTS, &IMAGE_DATA);
     let image_state = ImageState::new();
     let streams = Streams::default();
+    let report_link = || {
+        let usb = usb_device::is_active().then(usb_connection::generation);
+        streams.report_link(usb, l2cap_bridge::session_generation())
+    };
     let streams_on = || streams.on(report_link());
     let user = crate::settings::with_settings(|s| UserExposure::from_settings(&s.pag));
     USER.lock(|cell| cell.set(user));
@@ -393,6 +397,7 @@ where
 
     let stream_task = stream_loop(
         &REPORTS,
+        &report_link,
         usb_replies.receiver(),
         image_data.receiver(),
         &image_state,
@@ -853,18 +858,6 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
     }
 }
 
-/// The link that carries the reports now.
-fn report_link() -> Link {
-    match atslite_transport::report_transport(usb_device::is_active()) {
-        TransportMode::Usb => Link::Usb {
-            generation: usb_connection::generation(),
-        },
-        TransportMode::Ble => Link::Ble {
-            session: l2cap_bridge::session_generation(),
-        },
-    }
-}
-
 /// Sends a battery report once a second while the battery stream is enabled.
 async fn battery_loop(reports: &Reports, streams_on: &impl Fn() -> StreamSet) -> ! {
     loop {
@@ -877,13 +870,14 @@ async fn battery_loop(reports: &Reports, streams_on: &impl Fn() -> StreamSet) ->
     }
 }
 
-/// Owns the outgoing side. Reports go over USB while a USB host is using the device and to the
-/// L2CAP queues otherwise. Replies to USB requests go over USB or nowhere. A USB write in
+/// Owns the outgoing side. Reports go over the link that `report_link` says: straight to USB, or to
+/// the L2CAP queues. Replies to USB requests go over USB or nowhere. A USB write in
 /// progress is abandoned the moment USB goes away, so reports move to BLE without waiting for
 /// a stalled transfer. Each bulk IN endpoint has its own writer, so a report that the host
 /// does not read cannot hold back a reply.
 async fn stream_loop<const R: usize>(
     reports: &Reports,
+    report_link: &impl Fn() -> Link,
     usb_replies: Receiver<'_, UsbReply, R>,
     image_data: Receiver<'_, UnitMsg, IMAGE_QUEUE>,
     image_state: &ImageState,
@@ -903,6 +897,7 @@ async fn stream_loop<const R: usize>(
         ),
         report_loop(
             reports,
+            report_link,
             image_state,
             l2cap,
             &mut usb_snd.data,
@@ -967,9 +962,10 @@ async fn control_loop<const R: usize>(
     }
 }
 
-/// Writes reports on the data endpoint, or queues them for BLE while no USB host is active.
+/// Writes reports on the data endpoint, or queues them for BLE, whichever `report_link` says.
 async fn report_loop(
     reports: &Reports,
+    report_link: &impl Fn() -> Link,
     image_state: &ImageState,
     l2cap: &L2capChannels,
     endpoint: &mut Endpoint<'static, In>,

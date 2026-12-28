@@ -68,7 +68,7 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
     pub usb_configured: UsbConfigHandle,
     pub settings: &'static mut Settings,
     pub l2cap_channels: P::L2capChannels,
-    /// Transport that carries reports right now. Requests are accepted from every transport.
+    /// Transport that `GetTransportMode` names. Requests are accepted from every transport.
     pub data_mode: fn() -> TransportMode,
     /// Complete SemVer build identity.
     pub firmware_version_string: &'static str,
@@ -93,10 +93,11 @@ pub async fn object_mode<'a, P: Platform>(
     let reports = Reports::new();
     let reply_channel = Channel::<(UnitMsg, u32), 4>::new();
     let streams = Streams::without_spots();
-    let streams_on = || {
-        let session = ctx.l2cap_channels.session_generation();
-        streams.on(report_link((ctx.data_mode)(), session))
+    let report_link = || {
+        let usb = ((ctx.data_mode)() == TransportMode::Usb).then(usb::generation);
+        streams.report_link(usb, ctx.l2cap_channels.session_generation())
     };
+    let streams_on = || streams.on(report_link());
     let impact_settings = ImpactSettings::new(&ctx.settings.general);
     let near = ctx.paj7025r2;
     let wide = ctx.paj7025r3;
@@ -134,7 +135,7 @@ pub async fn object_mode<'a, P: Platform>(
         reply_channel.receiver(),
         ctx.usb_configured,
         &ctx.l2cap_channels,
-        ctx.data_mode,
+        &report_link,
     );
     let motion_clock = odyssey_protocol::MotionClock::default();
     let motion = RefCell::default();
@@ -400,7 +401,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     }
 }
 
-/// Sends reports over `data_mode()` and USB replies only to their original host. Each bulk IN
+/// Sends reports over `report_link()` and USB replies only to their original host. Each bulk IN
 /// endpoint has its own writer, so a report that the host does not read cannot hold back a
 /// reply. A USB write in progress is abandoned when USB goes away, so reports move to BLE
 /// without waiting for a stalled transfer.
@@ -410,7 +411,7 @@ async fn usb_snd_loop<L: L2capChannels>(
     usb_replies: Receiver<'_, (UnitMsg, u32), 4>,
     usb_configured: UsbConfigHandle,
     l2cap_channels: &L,
-    data_mode: fn() -> TransportMode,
+    report_link: &impl Fn() -> Link,
 ) -> ! {
     let control = async {
         let replies = usb::replies();
@@ -431,7 +432,7 @@ async fn usb_snd_loop<L: L2capChannels>(
                 Some(report) => report,
                 None => reports.receive().await,
             };
-            let link = report_link(data_mode(), l2cap_channels.session_generation());
+            let link = report_link();
             // A report that was waiting when a host left may be of a format the next one doesn't
             // know.
             if !links::is_negotiated(link) {
@@ -466,18 +467,6 @@ async fn usb_snd_loop<L: L2capChannels>(
     };
     match select(control, data).await {
         Either::First(never) | Either::Second(never) => never,
-    }
-}
-
-/// The link that carries the reports now.
-fn report_link(mode: TransportMode, ble_session: u32) -> Link {
-    match mode {
-        TransportMode::Usb => Link::Usb {
-            generation: usb::generation(),
-        },
-        TransportMode::Ble => Link::Ble {
-            session: ble_session,
-        },
     }
 }
 
@@ -784,32 +773,5 @@ impl ImpactSettings {
             .store(settings.impact_threshold, Ordering::Relaxed);
         self.suppress_ms
             .store(settings.suppress_ms, Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_streams_are_those_of_the_link_that_carries_the_reports() {
-        use crate::odyssey_protocol::v1::{Stream, StreamAction, StreamUpdate};
-
-        let streams = Streams::without_spots();
-        let update = StreamUpdate {
-            stream: Stream::Markers,
-            action: StreamAction::Enable,
-        };
-        let ble = report_link(TransportMode::Ble, 7);
-        streams.update(ble, update).unwrap();
-        assert!(streams.on(ble).markers);
-        // Reports go to USB now, whose host asked for nothing.
-        let usb = report_link(TransportMode::Usb, 7);
-        assert_eq!(streams.on(usb), StreamSet::default());
-        // The cable is out again, and the Bluetooth host still gets what it asked for.
-        assert!(streams.on(report_link(TransportMode::Ble, 7)).markers);
-        // The next one doesn't.
-        let next = report_link(TransportMode::Ble, 8);
-        assert_eq!(streams.on(next), StreamSet::default());
     }
 }

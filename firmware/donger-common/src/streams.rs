@@ -1,8 +1,8 @@
-//! Which report streams the host on each link switched on.
+//! Which report streams the host on each link switched on, and which of the two gets its reports.
 //!
-//! A host switches only its own, and what the unit measures and sends follows the link that carries
-//! the reports. So a computer that stops every stream over USB leaves those of another one on
-//! Bluetooth alone, and its reports go on when the cable comes out.
+//! A host switches only its own streams. USB carries the reports once its host has switched one on,
+//! until the cable comes out, and BLE does otherwise. So a computer that only charges the unit
+//! takes nothing from the one on Bluetooth, which also gets its reports back after the cable is out.
 
 use core::cell::Cell;
 
@@ -21,14 +21,21 @@ pub struct StreamSet {
     pub battery: bool,
 }
 
-/// The connection or session that switched its streams last, and those.
-type LastSet = Cell<(u32, StreamSet)>;
+/// The host that switched its streams last on a link.
+#[derive(Clone, Copy, Debug, Default)]
+struct Host {
+    /// Number of its connection or session.
+    id: u32,
+    on: StreamSet,
+    /// Whether it ever switched one on.
+    asked: bool,
+}
 
 /// The streams of the host on each link. They end with its connection or session.
 #[derive(Debug, Default)]
 pub struct Streams {
-    usb: LastSet,
-    ble: LastSet,
+    usb: Cell<Host>,
+    ble: Cell<Host>,
     without_spots: bool,
 }
 
@@ -41,22 +48,40 @@ impl Streams {
         }
     }
 
-    fn last(&self, link: Link) -> (&LastSet, u32) {
+    fn last(&self, link: Link) -> (&Cell<Host>, u32) {
         match link {
             Link::Usb { generation } => (&self.usb, generation),
             Link::Ble { session } => (&self.ble, session),
         }
     }
 
+    fn host(&self, link: Link) -> Host {
+        let (last, id) = self.last(link);
+        let host = last.get();
+        if host.id == id {
+            host
+        } else {
+            Host {
+                id,
+                ..Host::default()
+            }
+        }
+    }
+
     /// What the host on `link` switched on.
     pub fn on(&self, link: Link) -> StreamSet {
-        let (last, id) = self.last(link);
-        let (set_id, set) = last.get();
-        if set_id == id {
-            set
-        } else {
-            StreamSet::default()
-        }
+        self.host(link).on
+    }
+
+    /// The link that carries the reports, while USB connection `usb` is up, if any, and BLE is in
+    /// session `ble`.
+    ///
+    /// USB keeps them when its host stops every stream, because a host does that for a moment to
+    /// change the settings.
+    pub fn report_link(&self, usb: Option<u32>, ble: u32) -> Link {
+        usb.map(|generation| Link::Usb { generation })
+            .filter(|&link| self.host(link).asked)
+            .unwrap_or(Link::Ble { session: ble })
     }
 
     /// Does what the host on `link` asked for.
@@ -66,7 +91,7 @@ impl Streams {
     /// Returns [`Error::Unsupported`] for a stream or an action that this unit does not have.
     pub fn update(&self, link: Link, update: StreamUpdate) -> Result<(), Error> {
         defmt::info!("StreamUpdate: {:?}", update);
-        let mut set = self.on(link);
+        let mut host = self.host(link);
         let enable = match update.action {
             StreamAction::DisableAll => None,
             StreamAction::Enable => Some(true),
@@ -76,19 +101,19 @@ impl Streams {
         if let Some(enable) = enable {
             let stream = match update.stream {
                 Stream::Spots if self.without_spots => return Err(Error::Unsupported),
-                Stream::Spots => &mut set.spots,
-                Stream::Markers => &mut set.markers,
-                Stream::Imu => &mut set.imu,
-                Stream::Impact => &mut set.impact,
-                Stream::Battery => &mut set.battery,
+                Stream::Spots => &mut host.on.spots,
+                Stream::Markers => &mut host.on.markers,
+                Stream::Imu => &mut host.on.imu,
+                Stream::Impact => &mut host.on.impact,
+                Stream::Battery => &mut host.on.battery,
                 Stream::Unknown(_) => return Err(Error::Unsupported),
             };
             *stream = enable;
+            host.asked |= enable;
         } else {
-            set = StreamSet::default();
+            host.on = StreamSet::default();
         }
-        let (last, id) = self.last(link);
-        last.set((id, set));
+        self.last(link).0.set(host);
         Ok(())
     }
 }
@@ -176,6 +201,29 @@ mod tests {
             streams.update(next, update).unwrap();
             assert_eq!(on(&streams, next), [true, false, false, false, false]);
         }
+    }
+
+    #[test]
+    fn usb_carries_the_reports_once_its_host_asked_for_some() {
+        let streams = Streams::default();
+        enable_all(&streams, BLE);
+        // A computer that only charges the unit, or stops what an earlier app left on.
+        assert_eq!(streams.report_link(Some(3), 3), BLE);
+        disable_all(&streams, USB);
+        assert_eq!(streams.report_link(Some(3), 3), BLE);
+
+        let stream = Stream::Imu;
+        let update = |action| streams.update(USB, StreamUpdate { stream, action });
+        update(StreamAction::Enable).unwrap();
+        assert_eq!(streams.report_link(Some(3), 3), USB);
+        // It stops them for a moment.
+        disable_all(&streams, USB);
+        assert_eq!(streams.report_link(Some(3), 3), USB);
+        update(StreamAction::Enable).unwrap();
+
+        // Asleep or unplugged, and then plugged into the next computer.
+        assert_eq!(streams.report_link(None, 3), BLE);
+        assert_eq!(streams.report_link(Some(4), 3), BLE);
     }
 
     #[test]

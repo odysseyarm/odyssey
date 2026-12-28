@@ -1434,10 +1434,14 @@ mod tests {
         };
         ask(&mut model, Request::Hello(host_hello()));
         assert_eq!(over_usb(&mut model, &mut usb), 0, "USB asked for nothing");
+        assert!(over_ble(&mut model, &mut dongle) > 0);
         ask(&mut model, switch(StreamAction::Enable));
         assert!(over_usb(&mut model, &mut usb) > 0);
+        assert_eq!(over_ble(&mut model, &mut dongle), 0);
+        // It may stop them for a moment only, so they don't go back to the other host yet.
         ask(&mut model, switch(StreamAction::DisableAll));
         assert_eq!(over_usb(&mut model, &mut usb), 0);
+        assert_eq!(over_ble(&mut model, &mut dongle), 0);
 
         // The host on USB stopped only its own.
         run(

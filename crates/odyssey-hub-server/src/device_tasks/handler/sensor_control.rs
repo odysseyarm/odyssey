@@ -13,8 +13,7 @@ impl DeviceHandler {
     /// access arrives while that lock is held, `recv_loop` blocks for the whole call. So the
     /// streams are cleared first (`clear_all_streams` sends `DisableAll` and waits for the `Ack`,
     /// which guarantees the firmware has processed it before the register access reaches it).
-    /// Stopping those of the link that carries the reports is enough. The standby link's start again
-    /// with them, because firmware that shares one set of streams between its links stopped both.
+    /// The standby link's streams stop too, so the reports don't come over that one meanwhile.
     ///
     /// Only the first access of a batch stops them. `run` starts them again once no access has
     /// arrived for a short while, instead of cycling around every individual access.
