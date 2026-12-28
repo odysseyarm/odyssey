@@ -550,12 +550,13 @@ mod tests {
 
     #[test]
     fn a_player_who_drops_out_is_still_alone() {
+        const TWO: Shooter = Shooter::Tracker([2; 6]);
         let mut round = Round::new(Load::Buckshot, 7);
-        for present in [ONE, Shooter::Mouse, ONE] {
+        for present in [ONE, TWO, ONE] {
             round.advance(0.1, &[present]);
         }
         assert_eq!(round.roster.number(ONE), None);
-        round.advance(0.1, &[ONE, Shooter::Mouse]);
+        round.advance(0.1, &[ONE, TWO]);
         assert_eq!(round.roster.number(ONE), Some(1));
     }
 

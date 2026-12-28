@@ -136,10 +136,16 @@ fn forget_focus(mut focus: ResMut<Focus>) {
 }
 
 /// Opens the question while the screen is unknown, and closes it once only one is left. A game that
-/// started without a screen goes on with the mouse, and its results are shown before the question.
-fn ask(hub: Res<Hub>, screen: Res<State<Screen>>, mut next: ResMut<NextState<Screen>>) {
+/// the mouse plays without a screen goes on, and its results are shown before the question.
+fn ask(
+    hub: Res<Hub>,
+    settings: Res<Settings>,
+    screen: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
+) {
     if hub.target == Target::Ask {
-        let waits = screen.traits().plays || *screen.get() == Screen::Results;
+        let waits =
+            settings.mouse_player && (screen.traits().plays || *screen.get() == Screen::Results);
         if hub.had_screen() || !waits {
             next.set_if_different(Screen::Choose);
         }
@@ -242,7 +248,7 @@ fn play(
     if round.mode() == Mode::Steady {
         events = round.seat(hub.present(&settings), aspect, hub.sight());
     }
-    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
+    for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         let color = hub.color(shot.shooter);
         let glass = glass_point(shot.aim, aspect);
         let (path, results) = round.shoot(shot.shooter, eye.position, glass);
@@ -414,13 +420,16 @@ mod tests {
 
     #[test]
     fn the_question_waits_for_a_game_that_has_no_screen() {
-        for (running, played_on, asks) in [
-            (Screen::Games, None, true),
-            (Screen::Range, None, false),
-            (Screen::Results, None, false),
-            (Screen::Range, Some(2), true),
+        for (running, played_on, mouse_player, asks) in [
+            (Screen::Games, None, true, true),
+            (Screen::Range, None, true, false),
+            (Screen::Results, None, true, false),
+            (Screen::Range, Some(2), true, true),
+            // Nobody plays it.
+            (Screen::Range, None, false, true),
         ] {
             let mut app = app();
+            app.world_mut().resource_mut::<Settings>().mouse_player = mouse_player;
             show(&mut app, running);
             app.world_mut()
                 .resource_mut::<Hub>()
@@ -551,7 +560,10 @@ mod tests {
         world.insert_resource(round);
         world.insert_resource(eye);
         world.insert_resource(Supported(false));
-        world.insert_resource(Settings::default());
+        world.insert_resource(Settings {
+            mouse_player: true,
+            ..Settings::default()
+        });
         world.init_resource::<Hub>();
         world.init_resource::<Kit>();
         world.init_resource::<Frame>();

@@ -279,8 +279,8 @@ impl Round {
         }
     }
 
-    /// Tells Steady who can shoot now. Plates are laid out during the countdown and then keep
-    /// their size, so someone who joins later shares one.
+    /// Tells Steady who can shoot now. Plates are laid out during the countdown, or once someone
+    /// can play, and then keep their size, so someone who joins later shares one.
     pub(crate) fn seat(
         &mut self,
         present: Vec<Shooter>,
@@ -288,7 +288,8 @@ impl Round {
         sight: Option<Sight>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        if self.clock < 0.0 && self.seats != present {
+        if (self.clock < 0.0 || self.seats.is_empty()) && self.seats != present {
+            self.last_shot = self.last_shot.max(self.clock);
             events.extend(self.targets.drain(..).map(Event::Left));
             self.plates = plates::arrange(&present, aspect, sight);
             self.seats.clone_from(&present);
@@ -311,7 +312,7 @@ impl Round {
     }
 
     /// Whether a player with a seat is here or has shot. A tracker that drops out for a moment
-    /// comes back to its score, and until then the mouse can have a seat without playing.
+    /// comes back to its score, and one that left without a shot was never in the round.
     fn takes_part(&self, player: Shooter) -> bool {
         self.present.contains(&player) || self.shots(player) > 0
     }
@@ -888,9 +889,21 @@ mod tests {
     }
 
     #[test]
+    fn someone_who_joins_an_empty_round_gets_a_plate_and_the_time_to_shoot() {
+        let mut round = steady(&[]);
+        round.advance(STEADY_IDLE - 1.0);
+        assert!(round.plates().is_empty());
+        round.seat(vec![ONE], 16.0 / 9.0, None);
+        at_plate(&mut round, ONE, 0, 0.0);
+        assert_eq!(round.shots(ONE), 1);
+        round.advance(STEADY_IDLE - 1.0);
+        assert_eq!(round.over, None);
+    }
+
+    #[test]
     fn a_player_who_drops_out_is_still_alone() {
         let mut round = steady(&[ONE]);
-        round.seat(vec![Shooter::Mouse], 16.0 / 9.0, None);
+        round.seat(vec![TWO], 16.0 / 9.0, None);
         round.seat(vec![ONE], 16.0 / 9.0, None);
         assert_eq!(round.number(ONE), None);
         for _ in 0..STEADY_SHOTS {

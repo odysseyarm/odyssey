@@ -42,7 +42,7 @@ impl Roster {
     /// The number a player has on their crosshair and their marks, if there are several players.
     pub(crate) fn number(&self, shooter: Shooter) -> Option<usize> {
         let index = self.players.iter().position(|player| *player == shooter)?;
-        // While a tracker drops out, the mouse can join without playing.
+        // Someone who left without a shot was never in the game.
         let takes_part = |player: &&Shooter| {
             self.present.contains(player)
                 || self.scores.iter().any(|score| score.shooter == **player)
