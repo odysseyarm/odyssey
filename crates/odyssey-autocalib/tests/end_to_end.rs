@@ -902,6 +902,8 @@ fn a_projected_picture_is_measured_as_it_is() {
         let measured = cal.calibration;
         measured.validate().unwrap();
         assert_eq!(cal.review.dots_used, cal.review.dots_expected);
+        // It must not be taken for a cropped one.
+        assert_eq!(cal.review.edges, EdgeCheck::Unknown);
         let error = shape_error(&measured, &scene);
         assert!(error < 0.008, "bend {bend}: {error} m");
         let flat = ScreenCalibration {
