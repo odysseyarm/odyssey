@@ -483,16 +483,19 @@ impl From<common::device::Device> for Device {
     }
 }
 
+pub(crate) fn uuid(bytes: Vec<u8>) -> Result<[u8; 6], crate::client::ClientError> {
+    bytes
+        .try_into()
+        .map_err(|_length| crate::client::ClientError::InvalidArgument {
+            message: "device UUID must contain exactly 6 bytes".to_string(),
+        })
+}
+
 impl TryFrom<Device> for common::device::Device {
     type Error = crate::client::ClientError;
 
     fn try_from(device: Device) -> Result<Self, Self::Error> {
-        let uuid = device
-            .uuid
-            .try_into()
-            .map_err(|_length| Self::Error::InvalidArgument {
-                message: "device UUID must contain exactly 6 bytes".to_string(),
-            })?;
+        let uuid = uuid(device.uuid)?;
         let firmware_version = device
             .firmware_version
             .map(|version| {

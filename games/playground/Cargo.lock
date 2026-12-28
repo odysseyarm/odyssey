@@ -4643,16 +4643,12 @@ dependencies = [
  "app_dirs2",
  "bevy",
  "expect-test",
- "futures",
  "odyssey-common",
  "odyssey-hub-client",
  "odyssey-hub-common",
- "odyssey-hub-server-interface",
  "odyssey-protocol",
  "serde",
  "serde_json",
- "tokio",
- "tonic",
 ]
 
 [[package]]

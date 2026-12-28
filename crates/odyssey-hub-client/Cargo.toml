@@ -15,8 +15,8 @@ nalgebra = "0.35"
 odyssey-hub-server-interface = { workspace = true }
 odyssey-hub-common = { workspace = true }
 odyssey-protocol = { path = "../odyssey-protocol", default-features = false, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tonic = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 tracing = { workspace = true }

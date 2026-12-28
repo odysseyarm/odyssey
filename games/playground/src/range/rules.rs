@@ -5,7 +5,7 @@ use bevy::math::Vec2;
 use bevy::prelude::Resource;
 
 use crate::dice::Dice;
-use crate::hub::Uuid;
+use crate::players::Uuid;
 
 pub(crate) const YARD: f32 = 0.9144;
 pub(crate) const FOOT: f32 = 0.3048;

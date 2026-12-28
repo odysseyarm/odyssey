@@ -83,7 +83,7 @@ pub struct Pose {
 
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct TrackingEvent {
     pub timestamp: u32,
     pub aimpoint: Vector2f32,

@@ -48,6 +48,10 @@ pub mod event;
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod funny;
+/// A connection for apps with a loop, such as games.
+///
+/// Since: Unreleased.
+pub mod session;
 mod text;
 /// A history of one device's recent tracking events.
 ///
@@ -98,6 +102,16 @@ fn version_problem(header: u32) -> Option<String> {
     })
 }
 
+/// Whether an app built with the header of version `header` can use this library. If not, it prints
+/// why, because the app can't get an error that it understands.
+fn fits_header(header: u32) -> bool {
+    let problem = version_problem(header);
+    if let Some(problem) = &problem {
+        let _ = writeln!(std::io::stderr(), "{problem}");
+    }
+    problem.is_none()
+}
+
 /// Creates a runtime. Pass `OHC_VERSION`.
 ///
 /// Returns null if the worker threads cannot be started, or if the header that the app was built
@@ -106,8 +120,7 @@ fn version_problem(header: u32) -> Option<String> {
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_init(header_version: u32) -> *mut Handle {
-    if let Some(problem) = version_problem(header_version) {
-        let _ = writeln!(std::io::stderr(), "{problem}");
+    if !fits_header(header_version) {
         return std::ptr::null_mut();
     }
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()

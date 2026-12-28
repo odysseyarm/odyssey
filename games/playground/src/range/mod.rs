@@ -22,8 +22,7 @@ pub(crate) use world::{FLOOR, Grounds, LAYER, Lit, Look, build as build_grounds,
 
 use crate::flashlight::{self, Flashlights};
 use crate::game::{Action, Screen};
-use crate::hub::{Link, Request};
-use crate::players::{Hub, Mouse, Shooter, Shot, Tracker, Zero, playing_aims};
+use crate::players::{Hub, Link, Mouse, Shooter, Shot, Tracker, Zero, playing_aims};
 use crate::scene::{self, Kit};
 use crate::settings::{Setting, Settings};
 use crate::sound::Sound;
@@ -224,7 +223,7 @@ fn control(
                     tracker.stop_counting();
                 }
                 if let Some(link) = &link {
-                    link.request(Request::ResetZero(uuid));
+                    link.0.reset_zero(uuid);
                 }
             }
             Command::Clear => {}
@@ -308,11 +307,9 @@ fn zero(time: Res<Time>, mut hub: ResMut<Hub>, link: Option<Res<Link>>) {
         if *left > 0.0 {
             continue;
         }
-        // The hub solves the zero from this report, because by the time the request arrives the
-        // tracker may be aimed at another screen.
-        let aimed = link.as_ref().zip(tracker.aimed()).zip(center);
-        tracker.zero = if let Some(((link, aimed), center)) = aimed {
-            link.request(Request::Zero(tracker.uuid, aimed, center));
+        let aimed = tracker.aimed().and(link.as_ref()).zip(center);
+        tracker.zero = if let Some((link, center)) = aimed {
+            link.0.zero(tracker.uuid, center.x, center.y);
             None
         } else {
             Some(Zero::Ended {

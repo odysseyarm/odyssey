@@ -76,6 +76,21 @@ fn both_sdks_have_the_same_calls() {
 }
 
 #[test]
+fn both_sdks_have_the_same_session() {
+    let c = parse("src/session.rs");
+    let uniffi = parse(&format!("{UNIFFI}/session.rs"));
+    let session = functions(&c, "session_");
+    assert_same(&session, &methods(&uniffi, "Session"), &["free"], &[]);
+    let events = |file| variants(file, "SessionEvent");
+    assert_same(&events(&c), &events(&uniffi), &[], &[]);
+    let wrapper = concat!(env!("CARGO_MANIFEST_DIR"), "/include/ohc_extras.hpp");
+    let wrapper = std::fs::read_to_string(wrapper).expect("the C++ wrapper");
+    for name in session {
+        assert!(wrapper.contains(&format!("session_{name}")), "C++: {name}");
+    }
+}
+
+#[test]
 fn both_sdks_have_the_same_events() {
     let c = parse("src/event.rs");
     let uniffi = parse(&format!("{UNIFFI}/ffi_common.rs"));

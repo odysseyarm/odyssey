@@ -29,6 +29,10 @@ pub mod ffi_common;
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 pub mod funny;
+/// A connection for apps with a loop, such as games.
+///
+/// Since: Unreleased.
+pub mod session;
 /// A history of one device's recent tracking events.
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).

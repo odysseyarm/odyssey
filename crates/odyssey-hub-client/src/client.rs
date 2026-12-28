@@ -193,10 +193,14 @@ impl Client {
             }))
             .await?;
 
-        Ok(Self {
+        Ok(Self::over(channel))
+    }
+
+    pub(crate) fn over(channel: Channel) -> Self {
+        Self {
             rpc: ServiceClient::new(channel.clone()),
             internal: InternalClient::new(channel),
-        })
+        }
     }
 
     /// Returns a client for calls addressed to `device`.

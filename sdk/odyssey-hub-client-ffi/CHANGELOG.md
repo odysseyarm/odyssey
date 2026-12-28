@@ -5,10 +5,11 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
-This release changes every callback. [What to change in your app](#what-to-change-in-your-app) lists the steps.
+This release changes every callback. [What to change in your app](#what-to-change-in-your-app) lists the steps. If your app is a game, `ohc_Session` can replace its callbacks instead.
 
 ### Added
 
+- `ohc_Session` is for apps with a loop, such as games. It connects in the background, and again whenever Odyssey Desktop restarts. Call `session_update` once per frame, then read the devices, the screens and where each device is aimed. `session_next_event` gives you each shot with the aim from the moment the trigger broke. There are no callbacks. In C++, `ohc::extras::Session` frees itself. It needs an Odyssey Desktop newer than 0.7.5.
 - `client_get_screen_list` gets every calibrated screen with its corners, and `client_subscribe_screen_list` also calls back when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. With an older one they fail with `DESKTOP_TOO_OLD`, so call `client_get_screen_info_by_id` for each screen instead.
 - Every failed call says why in an `ohc_Error`: `kind` for your code, the gRPC `code`, and `message` for a log. New kinds tell you when your app can do something about it: `DESKTOP_TOO_OLD`, `DEVICE_GONE`, `DEVICE_NOT_CONNECTED`, `SHARED_EXPOSURE` and `INVALID_ARGUMENT`. The Errors page of the SDK docs says what to do about each.
 - `ohc_DeviceGate` has two new values. `NO_USB_PERMISSION` means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all.

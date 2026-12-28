@@ -40,6 +40,10 @@ If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 
 ## Zeroing from your app
 
+With a [session](./quickstart.md#what-a-session-has), call `zero` with the point
+that the device is aimed at. It keeps the sight offset. A `Client` has more
+calls:
+
 | Call | Effect |
 |---|---|
 | `zero(device, translation, target)` | Zero `device` against `target`, using its current tracking. |
