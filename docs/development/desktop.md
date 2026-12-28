@@ -114,6 +114,8 @@ The simulator-control binary connects to a running hub that has the simulator en
 
 The ignored native GUI smoke test starts its own desktop process with `--sim --no-discovery --temp-config calibrate --demo --diagonal 55`. It needs a native display, and no other Odyssey hub can be running. The test drives real text inputs, dialogs, and sidebar navigation, and checks widget semantics rather than screen coordinates.
 
+Every pull request runs it on Linux as part of `nix build .#checks.x86_64-linux.host-tests`, on a virtual display with a software graphics driver.
+
 Run it with `cargo nextest` from the repository root:
 
 ```sh
