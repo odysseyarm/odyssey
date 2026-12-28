@@ -11,11 +11,12 @@ mod bluez {
 
     use bluez_async::{
         AdapterId, AdapterInfo, AddressType, BluetoothError, BluetoothEvent, BluetoothSession,
-        DeviceEvent, DeviceInfo, MacAddress,
+        DeviceEvent, DeviceId, DeviceInfo, MacAddress,
     };
     use futures::StreamExt as _;
     use tokio::sync::Mutex;
     use tokio::task::JoinHandle;
+    use tokio_util::task::AbortOnDropHandle;
     use uuid::Uuid;
 
     const TRACKER_SERVICE: Uuid = Uuid::from_u128(odyssey_protocol::control::TRACKER_SERVICE_UUID);
@@ -178,6 +179,28 @@ mod bluez {
         Ok(())
     }
 
+    /// The D-Bus objects of a device and of its adapter. Their ids print without `/org/bluez/`,
+    /// which D-Bus refuses.
+    fn object_paths(device: &DeviceId) -> (dbus::Path<'static>, dbus::Path<'static>) {
+        (device.clone().into(), device.adapter().into())
+    }
+
+    /// Removes `device` from `BlueZ` with its bond. While `BlueZ` looks for devices, it lists this
+    /// one again as soon as it advertises.
+    ///
+    /// bluez-async has no call for it.
+    pub(crate) async fn remove_device(device: &DeviceId) -> eros::Result<()> {
+        let (resource, connection) = dbus_tokio::connection::new_system_sync()
+            .map_err(|e| eros::error!("BlueZ is unavailable: {e}"))?;
+        // Closes the connection when this ends, also when it is canceled.
+        let _resource = AbortOnDropHandle::new(tokio::spawn(resource));
+        let (device, adapter) = object_paths(device);
+        dbus::nonblock::Proxy::new("org.bluez", adapter, BLUEZ_CALL_TIMEOUT, connection)
+            .method_call::<(), _, _, _>("org.bluez.Adapter1", "RemoveDevice", (device,))
+            .await
+            .map_err(|e| eros::error!("BlueZ device removal: {e}"))
+    }
+
     pub(crate) async fn pair(unit: [u8; 6]) -> eros::Result<()> {
         let session = session().await?;
         let mac = mac_address(odyssey_protocol::control::ble_address(unit));
@@ -331,6 +354,15 @@ mod bluez {
         }
 
         #[test]
+        fn a_device_and_its_adapter_have_whole_paths() {
+            let path = "/org/bluez/hci0/dev_C0_48_4D_00_00_01";
+            let id = serde_json::from_value(serde_json::json!({ "object_path": path }));
+            let (device, adapter) = object_paths(&id.expect("device path"));
+            assert_eq!(&*device, path);
+            assert_eq!(&*adapter, "/org/bluez/hci0");
+        }
+
+        #[test]
         fn the_default_adapter_does_not_depend_on_the_order_bluez_lists_them_in() {
             let chosen = |adapters: &[AdapterInfo]| {
                 default_adapter(adapters).map(|adapter| adapter.id.to_string())
@@ -385,7 +417,7 @@ mod bluez {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use bluez::{BondedUnits, default_adapter, pair_device, session};
+pub(crate) use bluez::{BondedUnits, default_adapter, pair_device, remove_device, session};
 
 /// Pairs the system Bluetooth adapter with the unit whose BLE address is `unit`. The unit
 /// must already be in pairing mode.
