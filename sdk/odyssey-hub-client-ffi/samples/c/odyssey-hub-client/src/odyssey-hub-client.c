@@ -17,12 +17,15 @@ static void sleep_ms(unsigned ms) {
 }
 #endif
 
-static atomic_bool done = false;
+enum Status { CONNECTING, CONNECTED, ENDED };
 
-struct State {
-    struct ohc_Handle *handle;
-    struct ohc_Client *client;
-};
+static atomic_int status = CONNECTING;
+
+static void wait_while(enum Status current) {
+    while (atomic_load(&status) == (int)current) {
+        sleep_ms(10);
+    }
+}
 
 static void print_device_event(const struct ohc_DeviceEvent *event) {
     // IMU events arrive hundreds of times a second and would hide the others.
@@ -50,43 +53,52 @@ static void print_device_event(const struct ohc_DeviceEvent *event) {
     case OHC_DEVICE_EVENT_KIND_STATE_CHANGED:
         puts("state changed");
         break;
+    case OHC_DEVICE_EVENT_KIND_BATTERY_EVENT:
+        printf("battery at %u%%\n", event->kind.battery_event.percent);
+        break;
     default:
         puts("other event");
         break;
     }
 }
 
-// The SDK calls the callbacks on its own threads.
-static void on_event(struct ohc_UserObj userdata, enum ohc_ClientError error, struct ohc_Event event) {
+// The SDK calls the callbacks on its own threads. What they get is only valid until they return.
+static void on_event(void *userdata, const struct ohc_Error *error, const struct ohc_Event *event) {
     (void)userdata;
-    if (error != OHC_CLIENT_ERROR_NONE) {
-        puts("The connection to Odyssey Desktop ended");
-        atomic_store(&done, true);
+    if (error != NULL) {
+        printf("The connection to Odyssey Desktop ended: %s\n", error->message);
+        atomic_store(&status, ENDED);
         return;
     }
-    if (event.tag == OHC_EVENT_DEVICE_EVENT) {
-        print_device_event(&event.device_event);
+    if (event->tag == OHC_EVENT_DEVICE_EVENT) {
+        print_device_event(&event->device_event);
     }
 }
 
-static void on_connect(struct ohc_UserObj userdata, enum ohc_ClientError error) {
-    const struct State *state = userdata.ptr;
-    if (error != OHC_CLIENT_ERROR_NONE) {
-        puts("Could not connect to Odyssey Desktop");
-        atomic_store(&done, true);
-        return;
+static void on_connect(void *userdata, const struct ohc_Error *error) {
+    (void)userdata;
+    if (error != NULL) {
+        printf("Could not connect to Odyssey Desktop: %s\n", error->message);
     }
-    client_start_stream(state->handle, state->client, (struct ohc_UserObj){NULL}, on_event);
+    atomic_store(&status, error == NULL ? CONNECTED : ENDED);
 }
 
 int main(void) {
-    struct ohc_Handle *handle = rt_init();
-    struct ohc_Client *client = client_new();
-    struct State state = {handle, client};
-    client_connect(handle, client, (struct ohc_UserObj){&state}, on_connect);
-    while (!atomic_load(&done)) {
-        sleep_ms(10);
+    struct ohc_Handle *handle = rt_init(OHC_VERSION);
+    if (handle == NULL) {
+        return 1;
     }
+    struct ohc_Client *client = client_new();
+    const struct ohc_UserObj no_userdata = {NULL, NULL};
+
+    client_connect(handle, client, no_userdata, on_connect);
+    wait_while(CONNECTING);
+    if (atomic_load(&status) == CONNECTED) {
+        struct ohc_Subscription *events = client_subscribe_events(handle, client, no_userdata, on_event);
+        wait_while(CONNECTED);
+        subscription_free(events);
+    }
+
     client_free(client);
     rt_free(handle);
     return 0;

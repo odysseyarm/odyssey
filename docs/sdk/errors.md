@@ -51,30 +51,34 @@ A failed `connect` raises `ClientError.ConnectionFailure`.
 
 **C**
 
-Every callback gets the reason as an `ohc_ClientError`. `OHC_CLIENT_ERROR_NONE`
-means that the call worked, and `OHC_CLIENT_ERROR_RPC_FAILURE` that it failed
-for a reason that isn't in the table. `DesktopNotRunning` is
+A callback gets null as its `error` when the call worked. Otherwise `kind` is the
+reason, or `OHC_CLIENT_ERROR_RPC_FAILURE` when it isn't in the table. `message`
+says what happened, for a log. `DesktopNotRunning` is
 `OHC_CLIENT_ERROR_CONNECT_FAILURE`.
 
 ```c
-static void on_screens(struct ohc_UserObj userdata, enum ohc_ClientError error,
-                       struct ohc_ScreenInfo *screens, uintptr_t len) {
-    if (error == OHC_CLIENT_ERROR_DESKTOP_TOO_OLD) {
+static void on_screens(void *userdata, const struct ohc_Error *error,
+                       const struct ohc_ScreenInfo *screens, uintptr_t len) {
+    if (error != NULL && error->kind == OHC_CLIENT_ERROR_DESKTOP_TOO_OLD) {
         puts("Update Odyssey Desktop");
+    } else if (error != NULL) {
+        printf("Could not get the screens: %s\n", error->message);
     }
 }
 ```
 
 **C++**
 
-Every callback gets the reason as an `ohc::ClientError`. `NONE` means that the
-call worked, and `RPC_FAILURE` that it failed for a reason that isn't in the
-table. `DesktopNotRunning` is `CONNECT_FAILURE`.
+A callback gets null as its `error` when the call worked. Otherwise `kind` is the
+reason, or `RPC_FAILURE` when it isn't in the table. `message` says what
+happened, for a log. `DesktopNotRunning` is `CONNECT_FAILURE`.
 
 ```cpp
-static void onScreens(ohc::UserObj, ohc::ClientError error, ohc::ScreenInfo *screens, uintptr_t len) {
-    if (error == ohc::ClientError::DESKTOP_TOO_OLD) {
+static void onScreens(void *, const ohc::Error *error, const ohc::ScreenInfo *screens, uintptr_t len) {
+    if (error && error->kind == ohc::ClientError::DESKTOP_TOO_OLD) {
         std::puts("Update Odyssey Desktop");
+    } else if (error) {
+        std::printf("Could not get the screens: %s\n", error->message);
     }
 }
 ```

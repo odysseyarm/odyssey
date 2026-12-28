@@ -90,112 +90,121 @@ static void sleep_ms(unsigned ms) {
 }
 #endif
 
-static atomic_bool done = false;
+enum Status { CONNECTING, CONNECTED, ENDED };
 
-struct State {
-    struct ohc_Handle *handle;
-    struct ohc_Client *client;
-};
+static atomic_int status = CONNECTING;
 
-static void on_event(struct ohc_UserObj userdata, enum ohc_ClientError error, struct ohc_Event event) {
+static void wait_while(enum Status current) {
+    while (atomic_load(&status) == (int)current) {
+        sleep_ms(10);
+    }
+}
+
+static void on_event(void *userdata, const struct ohc_Error *error, const struct ohc_Event *event) {
     (void)userdata;
-    if (error != OHC_CLIENT_ERROR_NONE) {
-        atomic_store(&done, true);
+    if (error != NULL) {
+        atomic_store(&status, ENDED);
         return;
     }
-    if (event.tag != OHC_EVENT_DEVICE_EVENT) {
+    if (event->tag != OHC_EVENT_DEVICE_EVENT) {
         return;
     }
-    const struct ohc_DeviceEvent *device_event = &event.device_event;
+    const struct ohc_DeviceEvent *device_event = &event->device_event;
     if (device_event->kind.tag == OHC_DEVICE_EVENT_KIND_TRACKING_EVENT) {
         const struct ohc_TrackingEvent *tracking = &device_event->kind.tracking_event;
         printf("aimpoint (%.3f, %.3f)\n", tracking->aimpoint.x, tracking->aimpoint.y);
     }
 }
 
-static void on_connect(struct ohc_UserObj userdata, enum ohc_ClientError error) {
-    const struct State *state = userdata.ptr;
-    if (error != OHC_CLIENT_ERROR_NONE) {
-        puts("Could not connect to Odyssey Desktop");
-        atomic_store(&done, true);
-        return;
+static void on_connect(void *userdata, const struct ohc_Error *error) {
+    (void)userdata;
+    if (error != NULL) {
+        printf("Could not connect to Odyssey Desktop: %s\n", error->message);
     }
-    client_start_stream(state->handle, state->client, (struct ohc_UserObj){NULL}, on_event);
+    atomic_store(&status, error == NULL ? CONNECTED : ENDED);
 }
 
 int main(void) {
-    struct ohc_Handle *handle = rt_init();
-    struct ohc_Client *client = client_new();
-    struct State state = {handle, client};
-    client_connect(handle, client, (struct ohc_UserObj){&state}, on_connect);
-    while (!atomic_load(&done)) {
-        sleep_ms(10);
+    struct ohc_Handle *handle = rt_init(OHC_VERSION);
+    if (handle == NULL) {
+        return 1;
     }
+    struct ohc_Client *client = client_new();
+    const struct ohc_UserObj no_userdata = {NULL, NULL};
+
+    client_connect(handle, client, no_userdata, on_connect);
+    wait_while(CONNECTING);
+    if (atomic_load(&status) == CONNECTED) {
+        struct ohc_Subscription *events = client_subscribe_events(handle, client, no_userdata, on_event);
+        wait_while(CONNECTED);
+        subscription_free(events);
+    }
+
     client_free(client);
     rt_free(handle);
     return 0;
 }
 ```
 
-The SDK calls your callbacks on its own threads. To use the data on your main
-thread, pass it there yourself.
+The SDK calls your callbacks on its own threads. What a callback gets is only
+valid until it returns. To use the data on your main thread, copy it and pass it
+there yourself.
 
 **C++**
 
 ```cpp
 #include <ohc.hpp>
 
-#include <atomic>
-#include <chrono>
 #include <cstdio>
+#include <future>
 #include <memory>
-#include <thread>
 
-static std::atomic_bool done{false};
+static std::promise<bool> connected;
+static std::promise<void> ended;
 
-struct State {
-    ohc::Handle *handle;
-    ohc::Client *client;
-};
+static void onConnect(void *, const ohc::Error *error) {
+    if (error) {
+        std::printf("Could not connect to Odyssey Desktop: %s\n", error->message);
+    }
+    connected.set_value(!error);
+}
 
-static void onEvent(ohc::UserObj, ohc::ClientError error, ohc::Event event) {
-    if (error != ohc::ClientError::NONE) {
-        done = true;
+static void onEvent(void *, const ohc::Error *error, const ohc::Event *event) {
+    if (error) {
+        ended.set_value();
         return;
     }
-    if (event.tag != ohc::Event::Tag::DEVICE_EVENT) {
+    if (event->tag != ohc::Event::Tag::DEVICE_EVENT) {
         return;
     }
-    const ohc::DeviceEvent &device_event = event.DEVICE_EVENT._0;
+    const ohc::DeviceEvent &device_event = event->DEVICE_EVENT._0;
     if (device_event.kind.tag == ohc::DeviceEventKind::Tag::TRACKING_EVENT) {
         const ohc::TrackingEvent &tracking = device_event.kind.TRACKING_EVENT._0;
         std::printf("aimpoint (%.3f, %.3f)\n", tracking.aimpoint.x, tracking.aimpoint.y);
     }
 }
 
-static void onConnect(ohc::UserObj userdata, ohc::ClientError error) {
-    auto *state = static_cast<const State *>(userdata.ptr);
-    if (error != ohc::ClientError::NONE) {
-        std::puts("Could not connect to Odyssey Desktop");
-        done = true;
-        return;
-    }
-    ohc::client_start_stream(state->handle, state->client, ohc::UserObj{nullptr}, onEvent);
-}
-
 int main() {
-    std::unique_ptr<ohc::Handle, decltype(&ohc::rt_free)> handle(ohc::rt_init(), ohc::rt_free);
-    std::unique_ptr<ohc::Client, decltype(&ohc::client_free)> client(ohc::client_new(), ohc::client_free);
-    State state{handle.get(), client.get()};
-    ohc::client_connect(handle.get(), client.get(), ohc::UserObj{&state}, onConnect);
-    while (!done) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::unique_ptr<ohc::Handle, decltype(&ohc::rt_free)> handle(ohc::rt_init(OHC_VERSION), ohc::rt_free);
+    if (!handle) {
+        return 1;
     }
+    std::unique_ptr<ohc::Client, decltype(&ohc::client_free)> client(ohc::client_new(), ohc::client_free);
+    const ohc::UserObj noUserdata{nullptr, nullptr};
+
+    ohc::client_connect(handle.get(), client.get(), noUserdata, onConnect);
+    if (!connected.get_future().get()) {
+        return 1;
+    }
+    std::unique_ptr<ohc::Subscription, decltype(&ohc::subscription_free)> events(
+        ohc::client_subscribe_events(handle.get(), client.get(), noUserdata, onEvent), ohc::subscription_free);
+    ended.get_future().wait();
 }
 ```
 
-The SDK calls your callbacks on its own threads. To use the data on your main
-thread, pass it there yourself.
+The SDK calls your callbacks on its own threads. What a callback gets is only
+valid until it returns. To use the data on your main thread, copy it and pass it
+there yourself.
 
 **Rust**
 

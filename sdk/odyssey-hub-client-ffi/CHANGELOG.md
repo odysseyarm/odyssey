@@ -5,16 +5,60 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+This release changes every callback. [What to change in your app](#what-to-change-in-your-app) lists the steps.
+
 ### Added
 
 - `client_get_screen_list` gets every calibrated screen with its corners, and `client_subscribe_screen_list` also calls back when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. With an older one they fail with `DESKTOP_TOO_OLD`, so call `client_get_screen_info_by_id` for each screen instead.
+- Every failed call says why in an `ohc_Error`: `kind` for your code, the gRPC `code`, and `message` for a log. New kinds tell you when your app can do something about it: `DESKTOP_TOO_OLD`, `DEVICE_GONE`, `DEVICE_NOT_CONNECTED`, `SHARED_EXPOSURE` and `INVALID_ARGUMENT`. The Errors page of the SDK docs says what to do about each.
 - `ohc_DeviceGate` has two new values. `NO_USB_PERMISSION` means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all.
-- `ohc_ClientError` says why a request failed when your app can do something about it: `DESKTOP_TOO_OLD`, `DEVICE_GONE`, `DEVICE_NOT_CONNECTED` or `SHARED_EXPOSURE`. The Errors page of the SDK docs says what to do about each.
+- `client_save_zero` and `client_save_shot_delay` keep a zero and a shot delay after a restart of Odyssey Desktop.
+- `client_rezero` zeroes a device and keeps the sight offset that the user measured.
+- `client_close` ends every request and subscription of a client.
+- `client_get_accessory_map`, `client_subscribe_accessory_map` and `client_update_accessory_info_map` read and change the accessories that the user added. `client_write_vendor` sends a vendor packet to a device.
+- `BATTERY_EVENT` has the battery level of a device. `PAIRING_RESULT` and `DONGLE_PAIRING_RESULT` say how a pairing ended.
+- `ohc_UserObj` has a `release` function. The SDK calls it exactly once, when it doesn't need your userdata anymore, so that you can free it there. It can be null.
 
 ### Changed
 
-- A request that fails because Odyssey Desktop closed gets `CONNECT_FAILURE`. Before, it got `RPC_FAILURE`, like every other failure.
+- **Breaking:** Rebuild every C and C++ app against this release. From now on, `rt_init` checks this: it takes `OHC_VERSION`, and returns null and prints both versions to standard error when the header and the library are from different minor versions.
+- **Breaking:** Callbacks get your pointer as `void *`, and a `const ohc_Error *` that is null when the call worked. `OHC_CLIENT_ERROR_NONE` is gone. Events, screens and lists come as `const` pointers that are valid until the callback returns.
+- **Breaking:** Each subscribe call returns an `ohc_Subscription`. End that one subscription with `subscription_free`.
+- **Breaking:** `client_start_stream` is now `client_subscribe_events`, like the other subscribe calls.
 - **Breaking:** The callbacks of `client_zero` and `client_reset_zero` get an `ohc_ZeroOutcome` after the error: `DONE`, or `NO_AIM` when the device can't see a calibrated screen. Before, your app had to wait for the `ZERO_RESULT` event, which still arrives. Odyssey Desktop 0.7.5 and earlier only send the event, and the outcome is `UNKNOWN` with them.
+- **Breaking:** In CMake, `find_package(odyssey_hub_client 0.2)` only accepts a 0.2 release. Before, it accepted every later 0.x release, although those can change functions and structs.
+- A request that fails because Odyssey Desktop closed gets `CONNECT_FAILURE`. Before, it got `RPC_FAILURE`, like every other failure.
+
+### Removed
+
+- **Breaking:** `client_stop_stream` is gone, because it ended every subscription of a client at once. Use `subscription_free` for one, or `client_close` for all.
+
+### What to change in your app
+
+1. Pass `OHC_VERSION` to `rt_init`, and stop if it returns null.
+2. Add the `release` function to each `ohc_UserObj`, or `NULL`: `(struct ohc_UserObj){state, NULL}`.
+3. Change the start of every callback. The first argument is what you put in `ptr`:
+
+   ```c
+   /* Before */
+   static void on_event(struct ohc_UserObj userdata, enum ohc_ClientError error, struct ohc_Event event) {
+       struct State *state = (struct State *)userdata.ptr;
+       if (error != OHC_CLIENT_ERROR_NONE) {
+           return;
+       }
+
+   /* Now */
+   static void on_event(void *userdata, const struct ohc_Error *error, const struct ohc_Event *event) {
+       struct State *state = userdata;
+       if (error != NULL) {
+           fprintf(stderr, "%s\n", error->message);
+           return;
+       }
+   ```
+
+4. Read events and screens through the pointer, `event->tag` instead of `event.tag`. Copy what you need after the callback returns.
+5. Rename `client_start_stream` to `client_subscribe_events`. Keep the `ohc_Subscription` that each subscribe call returns, and pass it to `subscription_free` where you called `client_stop_stream`. Its callback still gets a last call, with `STREAM_END`.
+6. Add the `outcome` argument to the callbacks of `client_zero` and `client_reset_zero`.
 
 ### Fixed
 

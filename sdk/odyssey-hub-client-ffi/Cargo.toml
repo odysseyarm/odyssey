@@ -96,7 +96,9 @@ nalgebra = "0.35"
 futures-util = "0.3.31"
 parking_lot = "0.12"
 
+[dev-dependencies]
+syn = { version = "2", features = ["full"] }
+
 [build-dependencies]
 cbindgen = "0.29.0"
-indoc = "2.0.6"
 

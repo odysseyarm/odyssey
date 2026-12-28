@@ -43,8 +43,8 @@ If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 | Call | Effect |
 |---|---|
 | `zero(device, translation, target)` | Zero `device` against `target`, using its current tracking. |
-| `rezero(device, target, tracking_event)` | Zero `device` against `target` and keep its sight offset. C#, Python, and Rust only. |
-| `save_zero(device)` | Save the device's zero so that it survives restarts. C#, Python, and Rust only. |
+| `rezero(device, target, tracking_event)` | Zero `device` against `target` and keep its sight offset. |
+| `save_zero(device)` | Save the device's zero so that it survives restarts. |
 | `reset_zero(device)` | Undo any zero set since the last save: restore the device's saved zero, or remove its zero if none is saved. |
 
 - `target` is the point being aimed at, in aimpoint coordinates:
@@ -103,18 +103,17 @@ if outcome.is_no_aim():
 **C**
 
 ```c
-static void on_zeroed(struct ohc_UserObj userdata, enum ohc_ClientError error,
-                      enum ohc_ZeroOutcome outcome) {
+static void on_zeroed(void *userdata, const struct ohc_Error *error, enum ohc_ZeroOutcome outcome) {
     (void)userdata;
-    if (error != OHC_CLIENT_ERROR_NONE) {
-        puts("Could not send the zero request");
+    if (error != NULL) {
+        printf("Could not zero: %s\n", error->message);
     } else if (outcome == OHC_ZERO_OUTCOME_NO_AIM) {
         puts("Aim at the screen, then zero again");
     }
 }
 
 /* Zero against the center of the screen, with Odyssey Desktop's offset. */
-client_zero(handle, client, (struct ohc_UserObj){NULL}, device,
+client_zero(handle, client, (struct ohc_UserObj){NULL, NULL}, device,
             (struct ohc_Vector3f32){0.0f, -0.0635f, 0.0f},
             (struct ohc_Vector2f32){0.5f, 0.5f},
             on_zeroed);
@@ -124,12 +123,12 @@ client_zero(handle, client, (struct ohc_UserObj){NULL}, device,
 
 ```cpp
 // Zero against the center of the screen, with Odyssey Desktop's offset.
-ohc::client_zero(handle, client, ohc::UserObj{nullptr}, device,
+ohc::client_zero(handle, client, ohc::UserObj{nullptr, nullptr}, device,
                  ohc::Vector3f32{0.0f, -0.0635f, 0.0f},
                  ohc::Vector2f32{0.5f, 0.5f},
-                 [](ohc::UserObj, ohc::ClientError error, ohc::ZeroOutcome outcome) {
-                     if (error != ohc::ClientError::NONE) {
-                         std::puts("Could not send the zero request");
+                 [](void *, const ohc::Error *error, ohc::ZeroOutcome outcome) {
+                     if (error) {
+                         std::printf("Could not zero: %s\n", error->message);
                      } else if (outcome == ohc::ZeroOutcome::NO_AIM) {
                          std::puts("Aim at the screen, then zero again");
                      }
@@ -158,7 +157,6 @@ if outcome == ZeroOutcome::NoAim {
 > [!NOTE]
 > A zero set from your app lasts until Odyssey Desktop restarts. To keep it,
 > call `save_zero`, or ask the user to select **Save zero** in Odyssey Desktop.
-> The C and C++ bindings can't save a zero.
 
 ### Keep the sight offset
 
