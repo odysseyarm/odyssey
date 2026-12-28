@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use interprocess::local_socket::tokio::prelude::LocalSocketStream;
 use interprocess::local_socket::traits::tokio::{Listener as _, Stream as _};
 #[cfg(unix)]
@@ -27,12 +26,10 @@ use tokio::io::{
 use tokio_util::sync::CancellationToken;
 
 use crate::ServerOptions;
-use crate::screen_watch::{Calibrations, lock_calibrations_blocking};
+use crate::screen_watch::{Calibrations, ScreenCalibrations, lock_calibrations_blocking};
 
 /// The scenario of the longest staged run, ten minutes in steps of 10 ms, is about 13 MB.
 const MAX_REQUEST_BYTES: u64 = 32 * 1024 * 1024;
-/// How often the simulator's screens are compared with the hub's calibrations.
-const SCREEN_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ControlError {
@@ -342,33 +339,32 @@ impl Control {
 fn save_screens(
     directory: &Path,
     screens: &[SceneScreen],
-    calibrations: &ArcSwap<Calibrations>,
+    calibrations: &ScreenCalibrations,
 ) -> io::Result<()> {
     let _guard = lock_calibrations_blocking();
     for screen in screens {
         save_calibration(directory, screen.id, &screen.calibration)?;
     }
-    calibrations.rcu(|current| {
-        let mut next: Vec<_> = current
+    let mut next: Vec<_> = calibrations
+        .load()
+        .iter()
+        .filter(|(id, _)| screens.iter().all(|screen| screen.id != *id))
+        .cloned()
+        .collect();
+    next.extend(
+        screens
             .iter()
-            .filter(|(id, _)| screens.iter().all(|screen| screen.id != *id))
-            .cloned()
-            .collect();
-        next.extend(
-            screens
-                .iter()
-                .map(|screen| (screen.id, screen.calibration.clone())),
-        );
-        next.sort_by_key(|(id, _)| *id);
-        next.dedup_by_key(|(id, _)| *id);
-        next.into_iter().collect::<Calibrations>()
-    });
+            .map(|screen| (screen.id, screen.calibration.clone())),
+    );
+    next.sort_by_key(|(id, _)| *id);
+    next.dedup_by_key(|(id, _)| *id);
+    calibrations.store(Arc::new(next.into_iter().collect::<Calibrations>()));
     Ok(())
 }
 
 struct Server {
     simulator: SimulatorHandle,
-    calibrations: Arc<ArcSwap<Calibrations>>,
+    calibrations: ScreenCalibrations,
     /// A client replaced the simulator's screens, so the hub's no longer apply.
     screens_replaced: AtomicBool,
 }
@@ -405,7 +401,7 @@ impl Server {
         }
         let directory =
             odyssey_hub_common::config::screens_dir().map_err(|error| error.to_string())?;
-        let calibrations = Arc::clone(&self.calibrations);
+        let calibrations = self.calibrations.clone();
         tokio::task::spawn_blocking(move || save_screens(&directory, &screens, &calibrations))
             .await
             .map_err(|error| error.to_string())?
@@ -451,23 +447,17 @@ impl Server {
 
     /// Keeps the simulated units looking at the screens the hub is calibrated for.
     async fn follow_hub_screens(&self, cancel: CancellationToken) {
-        let mut applied: Option<Arc<Calibrations>> = None;
+        let mut calibrations = self.calibrations.subscribe();
         loop {
-            let current = self.calibrations.load_full();
-            if !applied
-                .as_ref()
-                .is_some_and(|applied| Arc::ptr_eq(applied, &current))
+            calibrations.mark_unchanged();
+            if !self.screens_replaced.load(Ordering::Relaxed)
+                && let Err(error) = self.follow_screens().await
             {
-                applied = Some(current);
-                if !self.screens_replaced.load(Ordering::Relaxed)
-                    && let Err(error) = self.follow_screens().await
-                {
-                    tracing::warn!("Simulator did not take the hub's screens: {error}");
-                }
+                tracing::warn!("Simulator did not take the hub's screens: {error}");
             }
             tokio::select! {
                 () = cancel.cancelled() => break,
-                () = tokio::time::sleep(SCREEN_POLL) => {}
+                changed = calibrations.changed() => if changed.is_err() { break; },
             }
         }
     }
@@ -475,7 +465,7 @@ impl Server {
 
 pub(crate) async fn start(
     simulator: SimulatorHandle,
-    calibrations: Arc<ArcSwap<Calibrations>>,
+    calibrations: ScreenCalibrations,
     cancel: CancellationToken,
 ) -> Result<tokio::task::JoinHandle<()>, ControlError> {
     let name = socket_name()?;
@@ -638,11 +628,10 @@ mod tests {
         let file = directory
             .path()
             .join(odyssey_hub_common::config::screen_file_name(3));
-        let calibrations = Arc::new(ArcSwap::from_pointee(Calibrations::new()));
+        let calibrations = ScreenCalibrations::default();
         let hub = crate::screen_watch::CALIBRATION_WRITE_LOCK.lock().await;
         let mut save = tokio::task::spawn_blocking({
-            let (directory, calibrations) =
-                (directory.path().to_owned(), Arc::clone(&calibrations));
+            let (directory, calibrations) = (directory.path().to_owned(), calibrations.clone());
             let calibration = odyssey_sim::synthetic_screen_calibration();
             let screens = [SceneScreen::from_calibration(3, calibration)];
             move || save_screens(&directory, &screens, &calibrations)
@@ -663,7 +652,7 @@ mod tests {
         let simulator = Simulator::with_clock(ClockMode::Manual);
         let server = Server {
             simulator: simulator.handle(),
-            calibrations: Arc::new(ArcSwap::from_pointee(Calibrations::new())),
+            calibrations: ScreenCalibrations::default(),
             screens_replaced: AtomicBool::new(false),
         };
         let (client, stream) = tokio::io::duplex(64 * 1024);

@@ -63,6 +63,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Setup links to the release page when a newer Odyssey app is available. Stable builds check Stable releases. Nightly builds check both channels. Offline mode and the full Windows installer skip the check.
 - Desktop shows Bluetooth controls for marker boards it detects over Bluetooth. Standard boards use USB for diagnostics and firmware updates.
 - The bar at the top of every page shows a mark for each tracker, dongle and accessory: green when connected, gray when ready, blue while connecting, an amber exclamation mark when it needs a firmware update, an app update or a USB cable, and a red cross for an error. Hover a mark for its name, its status and the specific problem, or click it to open its page. When the marks don't fit, the largest kind becomes a single count.
+- Apps made with the Odyssey SDK can get all calibrated screens at once, and hear about a new calibration while they run. They need an SDK that has `get_screen_list` and `subscribe_screen_list`.
 
 ### Fixed
 

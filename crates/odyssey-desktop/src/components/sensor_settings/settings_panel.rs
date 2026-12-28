@@ -628,20 +628,21 @@ async fn run_operation(
 ) -> Option<()> {
     match operation {
         SettingsOperation::ReadSource => {
-            let device = this
+            let connected = this
                 .update(cx, |this, cx| {
                     if !this.exposure_shown
                         || this.target.tunable_sensors() != Some(SensorFamily::Pag)
                     {
                         return None;
                     }
-                    Some(SensorSettings::hub_client(cx)?.device(this.target.device.clone()))
+                    Some((SensorSettings::hub_client(cx)?, this.target.device.clone()))
                 })
                 .ok()?;
-            let Some(device) = device else {
+            let Some((client, device)) = connected else {
                 return Some(());
             };
-            let source = runtime::spawn(async move { exposure_source(&device).await }).await;
+            let source =
+                runtime::spawn(async move { exposure_source(&client, device).await }).await;
             this.update_in(cx, |this, window, cx| {
                 this.source = match source {
                     Ok(Ok(source)) => Some(source),

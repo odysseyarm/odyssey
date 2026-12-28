@@ -9642,7 +9642,6 @@ name = "odyssey-hub-server"
 version = "0.0.0"
 dependencies = [
  "ahrs",
- "arc-swap",
  "arrayvec 0.7.8",
  "backon",
  "better-ota",

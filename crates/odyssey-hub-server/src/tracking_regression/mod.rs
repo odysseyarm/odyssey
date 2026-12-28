@@ -2,9 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use nalgebra::{Point2, Vector3};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
@@ -19,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{broadcast, mpsc};
 
-use super::context::{Calibrations, DeviceTaskContext, SavedSettings};
+use super::context::{Calibrations, DeviceTaskContext, SavedSettings, ScreenCalibrations};
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
 use crate::screen_watch::SLOTS;
@@ -577,7 +575,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
     let (message_channel, _messages) = mpsc::channel(1);
     let (event_sender, mut events) = broadcast::channel(8);
     let saved = SavedSettings {
-        screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
+        screen_calibrations: ScreenCalibrations::new(screens),
         ..SavedSettings::default()
     };
     let context = DeviceTaskContext::new(message_channel, event_sender, saved);

@@ -5,6 +5,10 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+### Added
+
+- `get_screen_list` (`GetScreenList` in C#) returns every calibrated screen with its corners, and `subscribe_screen_list` (`SubscribeScreenList` in C#) also tells your app when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. An older one fails the call with gRPC status 12 (`UNIMPLEMENTED`), so call `get_screen_info_by_id` for each screen instead.
+
 ### Fixed
 
 - `TrackingHistory.get_closest` (`GetClosest` in C#) returns the right tracking event when a device's clock wraps around to 0, about every 71 minutes. Before, a shot just after that could get an event from seconds earlier. For a shot from an accessory, start from the latest tracking event's timestamp, as the shots guide shows. The accessory's own `0xFFFFFFFF` no longer finds the newest event.

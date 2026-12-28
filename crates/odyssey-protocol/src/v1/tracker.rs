@@ -41,7 +41,9 @@ impl TrackingExposure {
     }
 }
 
-/// Enables or disables one report stream, or disables all of them.
+/// Enables or disables one report stream, or disables all of them, for the link it arrives on.
+///
+/// Each link has its own streams. They end with the USB connection or the BLE session.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]

@@ -1,4 +1,4 @@
-//! The two links to a host, and what the host on each of them said in its `Hello`.
+//! The links to a host, and what belongs to the host on each of them, such as its `Hello`.
 
 use core::cell::Cell;
 
@@ -22,11 +22,54 @@ pub enum Link {
     },
 }
 
-static HELLOS: Mutex<CriticalSectionRawMutex, Hellos> = Mutex::new(Hellos::new());
+/// A `T` for the host on each link.
+///
+/// It ends with that host's connection or session: the next host on the link starts with the
+/// default. State that belongs to a host goes in here, so that no host gets what another one set
+/// up. A new kind of link needs a [`Link`] and a slot here.
+#[derive(Debug, Default)]
+pub struct PerLink<T: Copy> {
+    usb: Slot<T>,
+    ble: Slot<T>,
+}
+
+/// The last value set on a link, and the connection or session it belongs to.
+type Slot<T> = Cell<Option<(Link, T)>>;
+
+impl<T: Copy + Default> PerLink<T> {
+    pub const fn new() -> Self {
+        Self {
+            usb: Cell::new(None),
+            ble: Cell::new(None),
+        }
+    }
+
+    fn slot(&self, link: Link) -> &Slot<T> {
+        match link {
+            Link::Usb { .. } => &self.usb,
+            Link::Ble { .. } => &self.ble,
+        }
+    }
+
+    /// What was set for `link` in this very connection or session, or else the default.
+    pub fn get(&self, link: Link) -> T {
+        match self.slot(link).get() {
+            Some((owner, value)) if owner == link => value,
+            _ => T::default(),
+        }
+    }
+
+    pub fn set(&self, link: Link, value: T) {
+        self.slot(link).set(Some((link, value)));
+    }
+}
+
+/// Whether the host on each link speaks a compatible protocol, once it said `Hello`.
+static HELLOS: Mutex<CriticalSectionRawMutex, PerLink<Option<bool>>> = Mutex::new(PerLink::new());
 
 /// Remembers a `Hello` on `link`, and whether its host speaks a compatible protocol.
 pub fn set_hello(link: Link, compatible: bool) {
-    HELLOS.lock(|hellos| hellos.set(link, compatible));
+    HELLOS.lock(|hellos| hellos.set(link, Some(compatible)));
 }
 
 /// Whether a host said `Hello` on `link`, compatible or not. That is enough to update the unit.
@@ -40,59 +83,24 @@ pub fn is_negotiated(link: Link) -> bool {
     HELLOS.lock(|hellos| hellos.get(link)) == Some(true)
 }
 
-/// The number of the connection or session that said `Hello` last, and whether it is compatible.
-type LastHello = Cell<Option<(u32, bool)>>;
-
-struct Hellos {
-    usb: LastHello,
-    ble: LastHello,
-}
-
-impl Hellos {
-    const fn new() -> Self {
-        Self {
-            usb: Cell::new(None),
-            ble: Cell::new(None),
-        }
-    }
-
-    fn last(&self, link: Link) -> (&LastHello, u32) {
-        match link {
-            Link::Usb { generation } => (&self.usb, generation),
-            Link::Ble { session } => (&self.ble, session),
-        }
-    }
-
-    fn set(&self, link: Link, compatible: bool) {
-        let (last, id) = self.last(link);
-        last.set(Some((id, compatible)));
-    }
-
-    fn get(&self, link: Link) -> Option<bool> {
-        let (last, id) = self.last(link);
-        let (hello_id, compatible) = last.get()?;
-        (hello_id == id).then_some(compatible)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_hello_counts_only_for_its_own_connection() {
-        let hellos = Hellos::new();
+    fn a_value_belongs_to_one_connection() {
+        let hellos = PerLink::<Option<bool>>::new();
         let (usb, ble) = (Link::Usb { generation: 3 }, Link::Ble { session: 3 });
         assert_eq!(hellos.get(usb), None);
-        hellos.set(usb, true);
+        hellos.set(usb, Some(true));
         assert_eq!(hellos.get(usb), Some(true));
         assert_eq!(hellos.get(ble), None);
         assert_eq!(hellos.get(Link::Usb { generation: 4 }), None);
-        hellos.set(ble, false);
+        hellos.set(ble, Some(false));
         assert_eq!(hellos.get(ble), Some(false));
         assert_eq!(hellos.get(usb), Some(true));
         // The next host on USB has to introduce itself, too.
-        hellos.set(Link::Usb { generation: 4 }, false);
+        hellos.set(Link::Usb { generation: 4 }, Some(false));
         assert_eq!(hellos.get(usb), None);
     }
 }

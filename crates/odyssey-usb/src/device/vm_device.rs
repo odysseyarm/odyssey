@@ -397,8 +397,8 @@ impl VmDevice {
 
     /// Opens a link through `mux` without touching the unit's streams.
     ///
-    /// For a unit whose stream subscriptions are shared by all its links: a `DisableAll` sent
-    /// while it streams over USB would stop those reports too.
+    /// For a unit that may have firmware that shares its stream subscriptions between its links: a
+    /// `DisableAll` sent while it streams over USB would stop those reports too.
     ///
     /// # Errors
     /// Returns [`Error::ConnectOverUsb`] when the unit does not answer `Hello`, plus
@@ -411,9 +411,9 @@ impl VmDevice {
     /// Opens a link straight to the unit with BLE address `address` over the host's own
     /// Bluetooth adapter, without touching the unit's streams.
     ///
-    /// Like [`Self::open_via_mux`]: a unit whose firmware picks its own transport shares one
-    /// set of stream subscriptions between USB and BLE, so a `DisableAll` here could stop
-    /// reports a cable is carrying. The address is little-endian, as on air.
+    /// Like [`Self::open_via_mux`]: the unit may have firmware that shares one set of stream
+    /// subscriptions between USB and BLE, so a `DisableAll` here could stop reports a cable is
+    /// carrying. The address is little-endian, as on air.
     ///
     /// # Errors
     /// Returns the Bluetooth error when the unit cannot be reached or the host is not one of

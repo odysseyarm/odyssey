@@ -145,7 +145,7 @@ impl DeviceHandler {
         let mut screen_groups = screen_groups::ScreenGroups::new(
             uuid,
             context.screen_groups.current(),
-            context.screen_calibrations.load_full(),
+            context.screen_calibrations.load(),
         );
         screen_groups
             .restore(
@@ -334,7 +334,7 @@ impl DeviceHandler {
             }
             DeviceTaskMessage::ResetZero => self.on_reset_zero().await,
             DeviceTaskMessage::SaveZero => self.on_save_zero().await,
-            DeviceTaskMessage::SubscribeScreenGroups(reply) => {
+            DeviceTaskMessage::SubscribeTrackerScreens(reply) => {
                 self.sync_screen_groups().await;
                 let _ = reply.send(Ok(self.screen_groups.subscribe()));
             }
@@ -349,14 +349,6 @@ impl DeviceHandler {
             }
             DeviceTaskMessage::GetAutoExposure { reply } => {
                 let _ = reply.send(self.get_auto_exposure().await);
-            }
-            DeviceTaskMessage::SetAutoExposure { enabled, reply } => {
-                let mode = if enabled {
-                    odyssey_hub_common::config::ExposureMode::Auto
-                } else {
-                    odyssey_hub_common::config::ExposureMode::Fixed
-                };
-                let _ = reply.send(self.set_exposure_mode(mode).await);
             }
             DeviceTaskMessage::GetSightOffset(reply) => {
                 let _ = reply.send(Ok(self.on_get_sight_offset().await));

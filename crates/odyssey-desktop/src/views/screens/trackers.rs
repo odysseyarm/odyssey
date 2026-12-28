@@ -214,7 +214,7 @@ impl ScreensView {
             let Some(reply) = groups.view(device.uuid) else {
                 continue;
             };
-            if reply.active_group.is_none() {
+            if reply.uses.is_none() {
                 lost.push(label(device));
                 reasons.extend(reply.apply_error.clone());
             }
