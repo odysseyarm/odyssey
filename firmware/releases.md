@@ -71,6 +71,8 @@ ODYSSEY_BUILD_VERSION=<version> nix build --impure .#firmware-lite1-images
 llvm-addr2line -e result/app-a.elf -f <address>
 ```
 
+An ATS Lite has two copies of its application, and an address belongs to one of them. If `app-a.elf` gives no function for it, use `app-b.elf`. **Crash details** in Desktop's USB diagnostics give two addresses: `pc` is where the firmware crashed, and `lr` is usually where that function was called from. A crash right after an update can come from the new version, although the tracker runs the old one again.
+
 `<version>` is the version of the Desktop release, and a Nightly's ends with its commit. Use `firmware-legacy-atslite-images` and `firmware-marker-control-board-images` for the other boards, and `firmware-dongle-fw` and `firmware-dongle-bootloader` for the dongle. With access to the private cache, the files download instead of building.
 
 Do not delete the firmware releases published before Desktop 0.7.6. Desktop 0.7.5 and older download their firmware from them.

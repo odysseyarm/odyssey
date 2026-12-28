@@ -75,7 +75,10 @@ USB hardware ID. The bootloader does not read the manufacturing page.
 
 The report includes the last startup phase reached on the current boot. It
 also shows the phase of a previous crash if its record survived the reset in
-RAM. Unplugging or losing power can clear that record.
+RAM. Unplugging or losing power can clear that record. For a crash of an ATS Lite,
+**Crash details** gives the addresses `pc` and `lr` and the fault register `cfsr`.
+[Releases](releases.md) explains how to turn an address into a line of code.
+Firmware before this feature leaves that line out, as do dongles and marker boards.
 
 Trackers and marker boards add `[ready]` to that phase once they have started
 everything they need. A tracker whose motion sensor fails never shows it. The

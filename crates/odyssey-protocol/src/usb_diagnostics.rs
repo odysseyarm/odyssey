@@ -44,3 +44,15 @@ pub const PRODUCT_SERIAL_INDEX: u8 = 6;
 ///
 /// Since: Unreleased.
 pub const PRODUCT_SERIAL_PREFIX: &str = "ODY-SN:";
+
+/// Index of the USB string descriptor that holds the addresses of the crash that ended the previous
+/// run, on ATS Lites. The descriptor is optional, and missing when there was no crash.
+///
+/// Since: Unreleased.
+pub const CRASH_INDEX: u8 = 7;
+
+/// Prefix that marks version 1 of the crash text. A nonempty printable ASCII text for Odyssey support
+/// follows it, so hosts display it verbatim.
+///
+/// Since: Unreleased.
+pub const CRASH_PREFIX: &str = "odyssey-crash-v1:";

@@ -1,16 +1,22 @@
 //! Startup phase reporting: the current boot phase, the phase a previous crash happened in and
-//! the reset flags, served as a USB string descriptor and logged over RTT.
+//! the reset flags, served as a USB string descriptor and logged over RTT. Another descriptor has
+//! the addresses of that crash.
 
+use core::cell::Cell;
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_usb::Builder;
 use embassy_usb::driver::Driver;
 use embassy_usb::types::StringIndex;
 use odyssey_protocol::usb_diagnostics::{
-    PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX, STARTUP_READY,
+    CRASH_INDEX, CRASH_PREFIX, PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX, STARTUP_READY,
 };
 use static_cell::StaticCell;
+
+use crate::crash_record::CrashRecord;
 
 const PREVIOUS_LABEL: &str = ". Previous crash: ";
 const RESET_LABEL: &str = ". Reset flags: 0x";
@@ -18,7 +24,8 @@ const TEXT_CAPACITY: usize = 124;
 const _: () = assert!(2 + 2 * TEXT_CAPACITY <= 256);
 static RESET_FLAGS: AtomicU32 = AtomicU32::new(0);
 static CURRENT: AtomicU8 = AtomicU8::new(Phase::Board as u8);
-static PREVIOUS_CRASH: AtomicU8 = AtomicU8::new(u8::MAX);
+static PREVIOUS_CRASH: Mutex<CriticalSectionRawMutex, Cell<Option<CrashRecord>>> =
+    Mutex::new(Cell::new(None));
 
 macro_rules! phases {
     ($($phase:ident = $id:literal => $label:literal),+ $(,)?) => {
@@ -97,12 +104,11 @@ pub(crate) fn current() -> u8 {
     CURRENT.load(Ordering::Relaxed)
 }
 
-pub(crate) fn record_previous_crash(phase: u8) {
-    PREVIOUS_CRASH.store(phase, Ordering::Relaxed);
+pub(crate) fn record_previous_crash(record: CrashRecord) {
+    PREVIOUS_CRASH.lock(|crash| crash.set(Some(record)));
 }
 
 struct Descriptor {
-    index: StringIndex,
     product_serial: Option<&'static str>,
     text: heapless::String<TEXT_CAPACITY>,
 }
@@ -113,43 +119,43 @@ pub(crate) fn record_reset_flags(flags: u32) {
 
 impl embassy_usb::Handler for Descriptor {
     fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
-        if u8::from(index) == PRODUCT_SERIAL_INDEX {
-            return self.product_serial;
-        }
-        if index != self.index {
-            return None;
-        }
+        let crash = PREVIOUS_CRASH.lock(Cell::get);
         self.text.clear();
-        self.text.push_str(STARTUP_PREFIX).ok()?;
-        let phase = current();
-        self.text.push_str(label(phase)?).ok()?;
-        if phase == READY as u8 {
-            self.text.push_str(STARTUP_READY).ok()?;
+        match u8::from(index) {
+            STARTUP_INDEX => {
+                self.text.push_str(STARTUP_PREFIX).ok()?;
+                let phase = current();
+                self.text.push_str(label(phase)?).ok()?;
+                if phase == READY as u8 {
+                    self.text.push_str(STARTUP_READY).ok()?;
+                }
+                if let Some(phase) = crash.and_then(|crash| label(crash.startup_phase()?)) {
+                    self.text.push_str(PREVIOUS_LABEL).ok()?;
+                    self.text.push_str(phase).ok()?;
+                }
+                let flags = RESET_FLAGS.load(Ordering::Relaxed);
+                write!(self.text, "{RESET_LABEL}{flags:08x}").ok()?;
+            }
+            PRODUCT_SERIAL_INDEX => return self.product_serial,
+            CRASH_INDEX => write!(self.text, "{CRASH_PREFIX}{}", crash?).ok()?,
+            _ => return None,
         }
-        if let Some(phase) = label(PREVIOUS_CRASH.load(Ordering::Relaxed)) {
-            self.text.push_str(PREVIOUS_LABEL).ok()?;
-            self.text.push_str(phase).ok()?;
-        }
-        let flags = RESET_FLAGS.load(Ordering::Relaxed);
-        write!(self.text, "{RESET_LABEL}{flags:08x}").ok()?;
         Some(self.text.as_str())
     }
 }
 
-/// Registers the startup descriptor. Call first in the board's USB builder callback,
-/// after the shared builder has allocated firmware string index 4.
+/// Registers the descriptors. Call first in the board's USB builder callback, after the shared
+/// builder has allocated firmware string index 4.
 pub fn register<D: Driver<'static>>(
     builder: &mut Builder<'static, D>,
     product_serial: Option<&'static str>,
 ) {
     static DESCRIPTOR: StaticCell<Descriptor> = StaticCell::new();
-    let index = builder.string();
-    assert_eq!(u8::from(index), STARTUP_INDEX);
-    if product_serial.is_some() {
-        assert_eq!(u8::from(builder.string()), PRODUCT_SERIAL_INDEX);
+    // A unit without a label serial keeps its index, so that the ones after it stay the same.
+    for index in [STARTUP_INDEX, PRODUCT_SERIAL_INDEX, CRASH_INDEX] {
+        assert_eq!(u8::from(builder.string()), index);
     }
     builder.handler(DESCRIPTOR.init(Descriptor {
-        index,
         product_serial,
         text: heapless::String::new(),
     }));
