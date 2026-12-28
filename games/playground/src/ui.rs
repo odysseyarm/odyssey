@@ -670,7 +670,7 @@ fn problem(hub: &Hub) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
         )),
         Desktop::Outdated => Some((
             "Odyssey Desktop is too old".into(),
-            "Update Odyssey Desktop to use a tracker. Until then, play with the mouse.".into(),
+            "Update Odyssey Desktop to use a tracker.".into(),
         )),
         Desktop::Connected if hub.glass.is_none() => Some(not_calibrated(hub)),
         Desktop::Connected => no_tracker(hub).map(|(why, step)| (why.into(), step.into())),
