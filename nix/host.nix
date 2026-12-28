@@ -83,8 +83,10 @@ let
       project: nextest (map (name: {
         inherit name;
         tests = !(builtins.elem name [ "cargo-bin" "odyssey-hub" ]);
+        windowTests = name == "odyssey-desktop";
         features = [ "default" ]
           ++ (if name == "odyssey-hub-server" then [ "tracking-regression" ] else [])
+          ++ (if name == "odyssey-desktop" then [ "ui-automation" ] else [])
           ++ (if builtins.elem name [ "odyssey-desktop" "odyssey-vision-tool" ] then [ "sim" ] else []);
       }) (builtins.attrNames project.workspaceMembers))
     '';
