@@ -5,5 +5,5 @@ mod error;
 pub mod find;
 pub mod image;
 
-pub use error::{Error, Result};
+pub use error::{Error, Refusal, Result};
 pub use odyssey_protocol as vm;

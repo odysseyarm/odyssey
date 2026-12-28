@@ -14,6 +14,9 @@ pub(crate) enum Finder {
     /// The scan of this computer's USB ports. A unit can be updated over its cable, so this goes
     /// before a handler that has the unit's Bluetooth link.
     Cable,
+    /// The same scan, for a unit that the system doesn't let the hub open. The user has to do
+    /// something about its cable before anything else, unless it works over Bluetooth.
+    RefusedCable,
     /// The dongle with this id.
     Dongle(String),
     /// This computer's own Bluetooth.
@@ -226,15 +229,17 @@ pub(crate) mod tests {
     enum Party {
         Cable,
         Handler,
+        RefusedCable,
         Dongle,
         OtherDongle,
         SystemBluetooth,
     }
 
     impl Party {
-        const ALL: [Self; 5] = [
+        const ALL: [Self; 6] = [
             Self::Cable,
             Self::Handler,
+            Self::RefusedCable,
             Self::Dongle,
             Self::OtherDongle,
             Self::SystemBluetooth,
@@ -250,6 +255,7 @@ pub(crate) mod tests {
             Some(match self {
                 Self::Cable => Finder::Cable,
                 Self::Handler => return None,
+                Self::RefusedCable => Finder::RefusedCable,
                 Self::Dongle => Finder::Dongle("1".to_owned()),
                 Self::OtherDongle => Finder::Dongle("2".to_owned()),
                 Self::SystemBluetooth => Finder::SystemBluetooth,

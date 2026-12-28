@@ -8,6 +8,7 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Added
 
 - `get_screen_list` (`GetScreenList` in C#) returns every calibrated screen with its corners, and `subscribe_screen_list` (`SubscribeScreenList` in C#) also tells your app when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. An older one fails the call with gRPC status 12 (`UNIMPLEMENTED`), so call `get_screen_info_by_id` for each screen instead.
+- `DeviceGate` has two new values. `NO_USB_PERMISSION` (`NoUsbPermission` in C#) means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` (`UsbInUse` in C#) that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all.
 
 ### Fixed
 

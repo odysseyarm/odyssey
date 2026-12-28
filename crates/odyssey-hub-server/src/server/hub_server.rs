@@ -7,6 +7,7 @@ use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
 use odyssey_hub_server_interface::{DeviceListReply, Dongle, DongleListReply, FirmwareVersion};
+use odyssey_usb::Refusal;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::WatchStream;
@@ -177,6 +178,8 @@ fn wire_state(state: DongleState) -> odyssey_hub_server_interface::DongleState {
         DongleState::Ready => Wire::Ready,
         DongleState::UpdateRequired => Wire::UpdateRequired,
         DongleState::DesktopUpdateRequired => Wire::DesktopUpdateRequired,
+        DongleState::Refused(Refusal::NoPermission) => Wire::NoUsbPermission,
+        DongleState::Refused(Refusal::InUse) => Wire::UsbInUse,
     }
 }
 
@@ -781,6 +784,8 @@ mod tests {
         let reply = dongle_list_reply_from(&[
             dongle(DongleState::UpdateRequired),
             dongle(DongleState::DesktopUpdateRequired),
+            dongle(DongleState::Refused(Refusal::NoPermission)),
+            dongle(DongleState::Refused(Refusal::InUse)),
         ]);
 
         let states: Vec<i32> = reply.dongle_list.iter().map(|d| d.state).collect();
@@ -789,6 +794,8 @@ mod tests {
             [
                 odyssey_hub_server_interface::DongleState::UpdateRequired as i32,
                 odyssey_hub_server_interface::DongleState::DesktopUpdateRequired as i32,
+                odyssey_hub_server_interface::DongleState::NoUsbPermission as i32,
+                odyssey_hub_server_interface::DongleState::UsbInUse as i32,
             ]
         );
     }

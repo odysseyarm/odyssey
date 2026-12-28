@@ -17,6 +17,7 @@ use odyssey_protocol::usb_diagnostics::{
     CRASH_INDEX, CRASH_PREFIX, PRODUCT_SERIAL_INDEX, PRODUCT_SERIAL_PREFIX, STARTUP_INDEX,
     STARTUP_PREFIX, VERSION_INDEX,
 };
+use odyssey_usb::Refusal;
 use odyssey_usb::find::{self, Kind, uuid_from_serial};
 use tokio::time::timeout;
 
@@ -25,6 +26,7 @@ use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button, card, card_title};
 use crate::runtime;
 use crate::theme::{Palette, palette};
+use crate::views::device_label::{NO_USB_PERMISSION, USB_IN_USE};
 
 const USB_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -173,9 +175,21 @@ pub(super) async fn read_diagnostics() -> String {
             report.push_str("\n\n");
         }
         let _ = writeln!(report, "{name} (USB {vid:04x}:{pid:04x})");
-        let Ok(Ok(device)) = timeout(USB_TIMEOUT, info.open()).await else {
-            report.push_str("Odyssey couldn't read this device. To try again, select Refresh report. If it still doesn't work, ask Odyssey support to check USB permissions.");
-            continue;
+        let device = match timeout(USB_TIMEOUT, info.open()).await {
+            Ok(Ok(device)) => device,
+            failed => {
+                let refusal = failed
+                    .ok()
+                    .and_then(Result::err)
+                    .as_ref()
+                    .and_then(Refusal::of);
+                report.push_str(match refusal {
+                    Some(Refusal::NoPermission) => NO_USB_PERMISSION,
+                    Some(Refusal::InUse) => USB_IN_USE,
+                    None => "Odyssey couldn't read this device. To try again, select Refresh report. If it still doesn't work, contact Odyssey support.",
+                });
+                continue;
+            }
         };
         let descriptor = device.device_descriptor();
         if descriptor.vendor_id() != vid || descriptor.product_id() != pid {

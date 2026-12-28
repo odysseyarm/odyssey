@@ -8,6 +8,7 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Added
 
 - `client_get_screen_list` gets every calibrated screen with its corners, and `client_subscribe_screen_list` also calls back when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. With an older one they fail with `RpcFailure`, so call `client_get_screen_info_by_id` for each screen instead.
+- `ohc_DeviceGate` has two new values. `NO_USB_PERMISSION` means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all.
 
 ### Fixed
 

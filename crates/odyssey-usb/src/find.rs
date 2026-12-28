@@ -321,6 +321,26 @@ mod tests {
     }
 
     #[test]
+    fn the_udev_rules_cover_exactly_our_devices() {
+        let rules = include_str!("../70-odyssey.rules");
+        let ours: Vec<String> = (0..=u16::MAX)
+            .filter(|&product_id| identify(product_id, None, false).is_some())
+            .map(|product_id| {
+                format!(
+                    "SUBSYSTEM==\"usb\", ENV{{DEVTYPE}}==\"usb_device\", \
+                     ATTR{{idVendor}}==\"{USB_VENDOR_ID:04x}\", \
+                     ATTR{{idProduct}}==\"{product_id:04x}\", TAG+=\"uaccess\""
+                )
+            })
+            .collect();
+        let usb: Vec<&str> = rules
+            .lines()
+            .filter(|line| line.starts_with("SUBSYSTEM==\"usb\""))
+            .collect();
+        assert_eq!(usb, ours);
+    }
+
+    #[test]
     fn a_factory_bootloader_has_an_address_and_that_of_an_ats_vm_has_not() {
         let product = |serial| identify(DONGLE_FACTORY_BOOTLOADER_ID, serial, false);
         for serial in ["C0FFEE123456", "00112233aabbccdd"] {

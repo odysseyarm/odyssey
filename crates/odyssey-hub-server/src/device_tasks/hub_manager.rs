@@ -437,16 +437,26 @@ impl HubManager {
 }
 
 /// Lists a dongle the hub does not talk to, as `state` says, until `shutdown` fires or its
-/// sender drops. The dongle list gets a closed channel, so every command to it fails at once.
+/// sender drops.
 pub(super) async fn list_unserved_dongle(
     context: DeviceTaskContext,
     id: String,
     state: DongleState,
     shutdown: oneshot::Receiver<()>,
 ) {
+    context
+        .send_message(unserved_dongle(id.clone(), state))
+        .await;
+    let _ = shutdown.await;
+    context.send_message(Message::DongleDisconnect(id)).await;
+}
+
+/// The message that lists a dongle the hub does not talk to. The dongle list gets a closed
+/// channel, so every command to it fails at once.
+pub(super) fn unserved_dongle(id: String, state: DongleState) -> Message {
     let (commands, _) = mpsc::channel(1);
     let info = DongleInfo {
-        id: id.clone(),
+        id,
         protocol_version: [0, 0, 0],
         firmware_version: [0, 0, 0],
         firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
@@ -454,11 +464,7 @@ pub(super) async fn list_unserved_dongle(
         bonded_devices: Vec::new(),
         state,
     };
-    context
-        .send_message(Message::DongleConnect(info, commands))
-        .await;
-    let _ = shutdown.await;
-    context.send_message(Message::DongleDisconnect(id)).await;
+    Message::DongleConnect(info, commands)
 }
 
 #[cfg(test)]

@@ -78,6 +78,7 @@ let
         --set ODYSSEY_GAME_RUNNER ${lib.getExe gameRunner}
       install -Dm644 ${icon} "$out/share/icons/hicolor/256x256/apps/${mainBinary}.png"
       install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
+      install -Dm644 ${../crates/odyssey-usb/70-odyssey.rules} "$out/lib/udev/rules.d/70-odyssey.rules"
       mkdir -p "$out/share/odyssey"
       cp -r --no-preserve=mode ${firmwarePack} "$out/share/odyssey/firmware"
       mkdir -p "$out/share/applications"
@@ -108,6 +109,7 @@ in
       ''
         test -s ${desktop}/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt
         test -s ${desktop}/share/odyssey/firmware/releases.json
+        test -s ${desktop}/lib/udev/rules.d/70-odyssey.rules
         exe=${desktop}/bin/.${mainBinary}-wrapped
         test "$(patchelf --print-interpreter "$exe")" = "${pkgs.glibc}/lib/ld-linux-x86-64.so.2"
         if readelf -SW "$exe" | grep -q ' \.symtab '; then

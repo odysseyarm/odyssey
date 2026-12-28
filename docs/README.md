@@ -25,6 +25,7 @@ This directory contains Odyssey's developer documentation: contributor guides, d
 |---|---|
 | Control USB power on a hardware bench | [USB device console](tools/usb-device-console.md) |
 | Replay tracking inputs and inspect scene or bench evidence | [Tracking regression](tools/tracking-regression.md) |
+| Install the Desktop AppImage on Linux and give it USB access | [Linux installation](install/linux.md) |
 | Install the Desktop binary on NixOS | [NixOS installation](install/nixos.md) |
 | Build an integration with the client SDK | [SDK guide](sdk/index.md) |
 

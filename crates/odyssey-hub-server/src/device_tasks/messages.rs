@@ -9,6 +9,7 @@ use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
+use odyssey_usb::Refusal;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -358,6 +359,8 @@ pub(crate) enum DongleState {
     /// The firmware's minimum supported wire-protocol version exceeds this Desktop build's
     /// maximum supported wire-protocol version; nothing is sent to it.
     DesktopUpdateRequired,
+    /// The system doesn't let the hub open it.
+    Refused(Refusal),
 }
 
 /// A dongle as the dongle list shows it.

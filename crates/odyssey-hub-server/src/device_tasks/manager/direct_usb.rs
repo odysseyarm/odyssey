@@ -197,9 +197,24 @@ impl UsbDeviceManager {
 
     /// Registers what a probe found on a USB device that is still there.
     pub(super) async fn on_probed(&mut self, usb_id: String, probed: Probed) {
+        let refused = matches!(
+            &probed,
+            Probed::Unconnectable {
+                error: odyssey_usb::Error::Refused(_),
+                ..
+            }
+        );
+        self.register_probed(&usb_id, probed).await;
+        if !refused {
+            self.on_usb_device_opened(&usb_id).await;
+        }
+    }
+
+    async fn register_probed(&mut self, usb_id: &str, probed: Probed) {
         match probed {
             Probed::Unit { metadata, unit } => {
-                self.register_direct_usb(usb_id, metadata, *unit).await;
+                self.register_direct_usb(usb_id.to_owned(), metadata, *unit)
+                    .await;
             }
             Probed::Unserved {
                 device,
@@ -222,17 +237,17 @@ impl UsbDeviceManager {
                     unserved,
                     hello.as_deref(),
                 );
-                self.register_unserved(usb_id, entry).await;
+                self.register_unserved(usb_id.to_owned(), entry).await;
             }
             Probed::Unconnectable { device, error } => {
-                self.on_unconnectable_usb_device(&device, &usb_id, &error)
+                self.on_unconnectable_usb_device(&device, usb_id, &error)
                     .await;
             }
             Probed::MarkerControlBoard {
                 board,
                 firmware_identity,
             } => {
-                self.on_marker_control_board_read(&board, &usb_id, firmware_identity)
+                self.on_marker_control_board_read(&board, usb_id, firmware_identity)
                     .await;
             }
         }

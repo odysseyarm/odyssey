@@ -2,7 +2,8 @@
 //!
 //! Each scan gives units plugged in over USB a handler (`direct_usb`), gives each dongle a hub
 //! manager, lists units sitting in their bootloader (`bootloader_devices`) and, on Linux, links
-//! bonded units in reach of the system Bluetooth adapter (`system_bluetooth`).
+//! bonded units in reach of the system Bluetooth adapter (`system_bluetooth`). A device that the
+//! system doesn't let it open is listed with the reason (`refused_devices`).
 //!
 //! It opens no USB device itself. Every device gets a task for that (`probes`), and the manager
 //! registers what the task found once it is done.
@@ -12,6 +13,7 @@ mod direct_usb;
 mod probes;
 #[cfg(all(test, feature = "sim"))]
 mod random_commands;
+mod refused_devices;
 #[cfg(target_os = "linux")]
 mod system_bluetooth;
 
@@ -32,6 +34,7 @@ use tracing::{debug, error, info, trace, warn};
 
 use self::direct_usb::Probed;
 use self::probes::Probes;
+use self::refused_devices::{Refused, RefusedUnit, open_dongle};
 use super::context::{DeviceAddress, DeviceTaskContext, SavedSettings};
 use super::device_handles::DeviceHandles;
 use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
@@ -124,6 +127,8 @@ struct UsbDeviceManager {
     last_uuid_by_pid: HashMap<u16, DeviceAddress>,
     /// USB ids of DFU-only peripherals and recovery devices, with their device-list entries.
     dfu_devices: HashMap<String, Device>,
+    /// Units and marker control boards by USB id that the system doesn't let the hub open.
+    refused: HashMap<String, RefusedUnit>,
     /// Devices in the last scan whose list was logged. The timer rescans every
     /// `SCAN_INTERVAL`, so an unchanged list is not logged again.
     logged_device_ids: Vec<nusb::DeviceId>,
@@ -185,6 +190,7 @@ impl UsbDeviceManager {
             direct_usb_id_to_uuid: HashMap::new(),
             last_uuid_by_pid: HashMap::new(),
             dfu_devices: HashMap::new(),
+            refused: HashMap::new(),
             logged_device_ids: Vec::new(),
             #[cfg(feature = "sim")]
             simulated: None,
@@ -285,7 +291,9 @@ impl UsbDeviceManager {
         self.log_scan(devices);
         self.stop_hub_managers_of_removed_hubs(devices);
         self.device_handles.forget_finished();
-        self.probes.retain(&devices.iter().map(usb_id).collect());
+        let plugged = devices.iter().map(usb_id).collect();
+        self.probes.retain(&plugged);
+        self.forget_unplugged_refused(&plugged).await;
 
         let mut present = PresentUsbDevices::default();
         let mut found_new = false;
@@ -366,7 +374,7 @@ impl UsbDeviceManager {
         let serial = info.serial_number().unwrap_or("unknown").to_owned();
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(serve_dongle(
-            MuxDevice::connect_usb(info),
+            move || MuxDevice::connect_usb(info.clone()),
             serial,
             self.context.clone(),
             self.device_handles.clone(),
@@ -461,47 +469,61 @@ impl UsbDeviceManager {
 
 /// Waits for a dongle to connect, then serves it until it disconnects or `shutdown` fires.
 ///
-/// A dongle outside the protocol range is only listed. Its update goes through the stock
+/// A dongle that can't be opened is listed until it can. One outside the protocol range is only
+/// listed. Its update goes through the stock
 /// bootloader, which needs no protocol traffic.
-async fn serve_dongle(
-    connect: impl Future<Output = odyssey_usb::Result<Session<MuxDevice>>>,
+async fn serve_dongle<C>(
+    connect: impl Fn() -> C,
     serial: String,
     context: DeviceTaskContext,
     device_handles: DeviceHandles,
     mut shutdown: oneshot::Receiver<()>,
-) {
-    let name = format!("Dongle {serial}");
+) where
+    C: Future<Output = odyssey_usb::Result<Session<MuxDevice>>>,
+{
+    let mut refused = Refused::default();
     let session = tokio::select! {
         biased;
-        _ = &mut shutdown => return,
-        session = warn_if_slow(&name, connect) => session,
+        _ = &mut shutdown => None,
+        session = open_dongle(connect, &serial, &context, &mut refused) => Some(session),
     };
     let state = match session {
-        Ok(Session::Ready { device, .. } | Session::UpdateOnly { device, .. }) => {
+        Some(Ok(Session::Ready { device, .. } | Session::UpdateOnly { device, .. })) => {
             info!("Connected dongle {serial}");
-            if let Err(e) = device.subscribe_device_list().await {
-                error!("Failed to subscribe to device list: {e}");
-                return;
+            match device.subscribe_device_list().await {
+                Ok(()) => {
+                    info!("Subscribed to device list changes");
+                    return HubManager::serve(HubManagerInit {
+                        hub: device,
+                        serial,
+                        context,
+                        device_handles,
+                        shutdown,
+                    })
+                    .await;
+                }
+                Err(e) => error!("Failed to subscribe to device list: {e}"),
             }
-            info!("Subscribed to device list changes");
-            return HubManager::serve(HubManagerInit {
-                hub: device,
-                serial,
-                context,
-                device_handles,
-                shutdown,
-            })
-            .await;
+            None
         }
-        Ok(Session::UpdateRequired | Session::DfuOnly { .. }) => DongleState::UpdateRequired,
-        Ok(Session::DesktopUpdateRequired) => DongleState::DesktopUpdateRequired,
-        Err(e) => {
+        Some(Ok(Session::UpdateRequired | Session::DfuOnly { .. })) => {
+            Some(DongleState::UpdateRequired)
+        }
+        Some(Ok(Session::DesktopUpdateRequired)) => Some(DongleState::DesktopUpdateRequired),
+        Some(Err(e)) => {
             warn!("Failed to connect to USB hub device: {e}");
-            return;
+            None
         }
+        None => None,
     };
-    warn!("Dongle {serial} is {state:?}; listing it without talking to it");
-    list_unserved_dongle(context, serial, state, shutdown).await;
+    if let Some(state) = state {
+        warn!("Dongle {serial} is {state:?}; listing it without talking to it");
+        list_unserved_dongle(context, serial, state, shutdown).await;
+    } else if refused.is_listed() {
+        context
+            .send_message(Message::DongleDisconnect(serial))
+            .await;
+    }
 }
 
 /// Resolves when a simulated device is plugged, unplugged or reset.
@@ -815,7 +837,7 @@ mod tests {
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
             serve_dongle(
-                simulator.connect_dongle(DONGLE_UUID),
+                || simulator.connect_dongle(DONGLE_UUID),
                 "serial".to_owned(),
                 context(message_channel),
                 DeviceHandles::default(),
@@ -842,7 +864,7 @@ mod tests {
         let (message_channel, mut messages) = mpsc::channel(1);
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(serve_dongle(
-            std::future::pending(),
+            std::future::pending,
             "serial".to_owned(),
             context(message_channel),
             DeviceHandles::default(),
