@@ -78,6 +78,7 @@ windows-registry = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+gpui = { package = "gpui-kit", version = "1.0", features = ["test-support"] }
 tempfile = "3"
 
 [[test]]

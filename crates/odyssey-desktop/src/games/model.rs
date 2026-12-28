@@ -649,7 +649,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "ui-automation")]
     #[gpui::test]
     fn a_failed_job_ends_and_says_why(cx: &mut gpui::TestAppContext) {
         crate::test_app::start(cx);

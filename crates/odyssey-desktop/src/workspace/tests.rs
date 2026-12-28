@@ -276,7 +276,6 @@ fn a_damaged_calibration_can_only_be_replaced() {
 }
 
 /// The hub saves automatic corrections by itself, and the history has to show them.
-#[cfg(feature = "ui-automation")]
 #[gpui::test]
 fn calibrations_are_read_again_when_the_hub_has_others(cx: &mut gpui::TestAppContext) {
     use odyssey_hub_common::config::ScreenGroupId;

@@ -115,7 +115,7 @@ impl<V: 'static> PatternSlot<V> {
     }
 }
 
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod tests {
     use gpui::{IntoElement, Render, TestAppContext, WindowHandle, div};
 
