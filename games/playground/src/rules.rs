@@ -212,7 +212,7 @@ pub(crate) struct Round {
     mode: Mode,
     /// The players of Steady, in the order of their numbers.
     seats: Vec<Shooter>,
-    /// The players who can shoot now. Steady waits for all of them.
+    /// The players who can shoot now.
     present: Vec<Shooter>,
     plates: Vec<Plate>,
     last_shot: f32,
@@ -310,13 +310,22 @@ impl Round {
         events
     }
 
-    /// The plates, with the owners who are here or have shot.
+    /// Whether a player with a seat is here or has shot. A tracker that drops out for a moment
+    /// comes back to its score, and until then the mouse can have a seat without playing.
+    fn takes_part(&self, player: Shooter) -> bool {
+        self.present.contains(&player) || self.shots(player) > 0
+    }
+
+    fn players(&self) -> impl Iterator<Item = Shooter> {
+        let seats = self.seats.iter().copied();
+        seats.filter(|player| self.takes_part(*player))
+    }
+
+    /// The plates, with the owners who take part.
     pub(crate) fn plates(&self) -> Vec<Plate> {
         let mut plates = self.plates.clone();
         for plate in &mut plates {
-            plate
-                .owners
-                .retain(|owner| self.present.contains(owner) || self.shots(*owner) > 0);
+            plate.owners.retain(|owner| self.takes_part(*owner));
         }
         plates
     }
@@ -324,7 +333,7 @@ impl Round {
     /// Tells players apart when there are several.
     pub(crate) fn number(&self, shooter: Shooter) -> Option<usize> {
         let seat = self.seats.iter().position(|seat| *seat == shooter)?;
-        (self.seats.len() > 1).then_some(seat + 1)
+        (self.players().count() > 1).then_some(seat + 1)
     }
 
     pub(crate) fn shots(&self, shooter: Shooter) -> u32 {
@@ -341,7 +350,7 @@ impl Round {
 
     /// The players with the most points, once a Steady round with several players is decided.
     pub(crate) fn winners(&self) -> Vec<Shooter> {
-        if self.over.is_none() || self.seats.len() < 2 {
+        if self.over.is_none() || self.players().count() < 2 {
             return Vec::new();
         }
         let best = self.scores.iter().map(|score| score.points).max();
@@ -355,9 +364,8 @@ impl Round {
     fn decide(&mut self) {
         let done = !self.scores.is_empty()
             && self
-                .present
-                .iter()
-                .all(|player| self.shots(*player) >= STEADY_SHOTS);
+                .players()
+                .all(|player| self.shots(player) >= STEADY_SHOTS);
         if self.over.is_none() && (done || self.clock >= self.last_shot + STEADY_IDLE) {
             self.over = Some(self.clock);
         }
@@ -859,6 +867,38 @@ mod tests {
             ]
         );
         assert!(round.advance(1.0).is_empty());
+    }
+
+    #[test]
+    fn steady_waits_for_a_player_who_drops_out() {
+        let mut round = steady(&[ONE, TWO]);
+        at_plate(&mut round, TWO, 1, 0.0);
+        for _ in 0..STEADY_SHOTS {
+            at_plate(&mut round, ONE, 0, 0.5);
+        }
+        round.seat(vec![ONE], 16.0 / 9.0, None);
+        round.advance(1.0);
+        assert_eq!(round.over, None);
+        round.seat(vec![ONE, TWO], 16.0 / 9.0, None);
+        for _ in 1..STEADY_SHOTS {
+            at_plate(&mut round, TWO, 1, 0.0);
+        }
+        round.advance(1.0);
+        assert_eq!(round.winners(), [TWO]);
+    }
+
+    #[test]
+    fn a_player_who_drops_out_is_still_alone() {
+        let mut round = steady(&[ONE]);
+        round.seat(vec![Shooter::Mouse], 16.0 / 9.0, None);
+        round.seat(vec![ONE], 16.0 / 9.0, None);
+        assert_eq!(round.number(ONE), None);
+        for _ in 0..STEADY_SHOTS {
+            at_plate(&mut round, ONE, 0, 0.0);
+        }
+        round.advance(0.1);
+        assert!(round.over.is_some());
+        assert!(round.winners().is_empty());
     }
 
     #[test]

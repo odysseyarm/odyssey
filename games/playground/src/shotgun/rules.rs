@@ -377,10 +377,8 @@ impl Round {
                 self.last_shot = self.clock;
             }
             Phase::Open => {
-                let spent = !present.is_empty()
-                    && present.iter().all(|player| self.roster.left(*player) == 0);
                 let idle = self.clock >= self.last_shot + IDLE;
-                if spent || idle {
+                if self.roster.spent() || idle {
                     self.phase = Phase::Shown(self.clock + HOLD);
                 }
             }
@@ -532,6 +530,33 @@ mod tests {
         let pattern = pattern.expect("open");
         assert_eq!((pattern.drop, pattern.on_target), (None, 0));
         assert!(pattern.short > 0);
+    }
+
+    #[test]
+    fn a_target_waits_for_a_player_who_drops_out() {
+        const TWO: Shooter = Shooter::Tracker([2; 6]);
+        let mut round = Round::new(Load::Buckshot, 7);
+        round.advance(READY, &[ONE, TWO]);
+        for by in [TWO, ONE, ONE] {
+            round.shoot(by, EYE, Vec3::NEG_Z).expect("open");
+        }
+        round.advance(0.1, &[ONE]);
+        assert_eq!(round.phase, Phase::Open);
+        round.advance(0.1, &[ONE, TWO]);
+        round.shoot(TWO, EYE, Vec3::NEG_Z).expect("open");
+        round.advance(0.1, &[ONE, TWO]);
+        assert!(matches!(round.phase, Phase::Shown(_)));
+    }
+
+    #[test]
+    fn a_player_who_drops_out_is_still_alone() {
+        let mut round = Round::new(Load::Buckshot, 7);
+        for present in [ONE, Shooter::Mouse, ONE] {
+            round.advance(0.1, &[present]);
+        }
+        assert_eq!(round.roster.number(ONE), None);
+        round.advance(0.1, &[ONE, Shooter::Mouse]);
+        assert_eq!(round.roster.number(ONE), Some(1));
     }
 
     #[test]
