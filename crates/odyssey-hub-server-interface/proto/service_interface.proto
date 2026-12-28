@@ -67,8 +67,6 @@ service Internal {
   rpc SetGroupExposure(SetGroupExposureRequest) returns (EmptyReply) {}
   // Whether the tracker's experimental auto exposure is on. Fails on firmware without it.
   rpc GetAutoExposure(Device) returns (AutoExposureReply) {}
-  // Turns auto exposure on or off. Turning it on releases an active screen group.
-  rpc SetAutoExposure(SetAutoExposureRequest) returns (EmptyReply) {}
   rpc GetAccessoryRadios(EmptyRequest) returns (AccessoryRadiosReply) {}
   rpc SubscribeAccessoryRadios(EmptyRequest) returns (stream AccessoryRadiosReply) {}
   rpc EnrollAccessory(EnrollAccessoryRequest) returns (EmptyReply) {}
@@ -269,11 +267,6 @@ message TrackingExposurePreset {
 
 message AutoExposureReply {
   bool enabled = 1;
-}
-
-message SetAutoExposureRequest {
-  Device device = 1;
-  bool enabled = 2;
 }
 
 message MoveAllTrackersRequest {

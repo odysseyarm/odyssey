@@ -350,14 +350,6 @@ impl DeviceHandler {
             DeviceTaskMessage::GetAutoExposure { reply } => {
                 let _ = reply.send(self.get_auto_exposure().await);
             }
-            DeviceTaskMessage::SetAutoExposure { enabled, reply } => {
-                let mode = if enabled {
-                    odyssey_hub_common::config::ExposureMode::Auto
-                } else {
-                    odyssey_hub_common::config::ExposureMode::Fixed
-                };
-                let _ = reply.send(self.set_exposure_mode(mode).await);
-            }
             DeviceTaskMessage::GetSightOffset(reply) => {
                 let _ = reply.send(Ok(self.on_get_sight_offset().await));
             }

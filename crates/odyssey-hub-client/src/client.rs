@@ -1218,25 +1218,6 @@ impl DeviceClient {
             .enabled)
     }
 
-    /// Turns the tracker's experimental auto exposure on or off. Turning it on releases an
-    /// active screen group.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the tracker refuses or can't be reached.
-    ///
-    /// Since: Unreleased.
-    pub async fn set_auto_exposure(&self, enabled: bool) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .set_auto_exposure(proto::SetAutoExposureRequest {
-                device: Some(self.device.clone()),
-                enabled,
-            })
-            .await?;
-        Ok(())
-    }
-
     /// Streams screen groups and optical checks for this tracker.
     ///
     /// # Errors

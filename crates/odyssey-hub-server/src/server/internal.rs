@@ -17,8 +17,8 @@ use odyssey_hub_server_interface::{
     ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MoveAllTrackersRequest,
     MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
     ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
-    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetDeviceNameRequest,
-    SetGroupExposureRequest, SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
+    ScreenGroupListReply, ScreenGroupsReply, SetDeviceNameRequest, SetGroupExposureRequest,
+    SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
     StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
     SystemPairingResult, TrackingExposurePreset, TransportModeReply, UndoScreenGroupChangeRequest,
     Vector2, WriteConfigRequest, ZeroRequest, camera_from_wire,
@@ -335,20 +335,6 @@ impl Internal for HubServer {
             .request(|reply| DeviceTaskMessage::GetAutoExposure { reply })
             .await?;
         Ok(Response::new(AutoExposureReply { enabled }))
-    }
-
-    async fn set_auto_exposure(
-        &self,
-        request: tonic::Request<SetAutoExposureRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let request = request.into_inner();
-        let task = self.device_task("set_auto_exposure", requested_uuid(request.device)?)?;
-        task.request(|reply| DeviceTaskMessage::SetAutoExposure {
-            enabled: request.enabled,
-            reply,
-        })
-        .await?;
-        Ok(ok_empty())
     }
 
     async fn get_sight_offset(

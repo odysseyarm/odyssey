@@ -85,11 +85,6 @@ pub(crate) enum DeviceTaskMessage {
     GetAutoExposure {
         reply: Reply<bool>,
     },
-    /// Turns the experimental auto exposure on or off.
-    SetAutoExposure {
-        enabled: bool,
-        reply: Reply<()>,
-    },
     SubscribeScreenGroups(Reply<watch::Receiver<odyssey_hub_server_interface::ScreenGroupsReply>>),
     /// Brings the tracker in line with its group. Its screens have to be checked again.
     FollowScreenGroup {
@@ -275,7 +270,6 @@ impl DeviceTaskMessage {
             | Self::Reboot { .. }
             | Self::SaveZero
             | Self::GetAutoExposure { .. }
-            | Self::SetAutoExposure { .. }
             | Self::SubscribeScreenGroups(_)
             | Self::FollowScreenGroup { .. }
             | Self::SetOwnExposure { .. }
