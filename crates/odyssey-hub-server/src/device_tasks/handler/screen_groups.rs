@@ -289,14 +289,20 @@ impl ScreenGroups {
 
     /// Tells subscribers which screens the tracker uses. They have to be checked again.
     fn publish(&self) {
+        self.publish_checked(Vec::new());
+    }
+
+    /// Tells subscribers which screens the tracker uses and which it has seen. Sends nothing when
+    /// that is what they have, such as after a change to another tracker's group.
+    fn publish_checked(&self, detected_screens: Vec<u32>) {
         let active = self
             .active()
             .filter(|_| self.scope() != ScreenScope::Inactive);
-        self.reply.send_replace(TrackerScreensReply {
+        let reply = TrackerScreensReply {
             group: active.map(wire_group),
             exposure_mode: wire::ExposureMode::from(self.mode).into(),
             presets_supported: self.supported,
-            detected_screens: Vec::new(),
+            detected_screens,
             apply_error: match &self.exposure {
                 GivenExposure::Failed(failed) => Some(failed.error.to_string()),
                 GivenExposure::Own | GivenExposure::Group(_) => None,
@@ -308,6 +314,11 @@ impl ScreenGroups {
                 .copied()
                 .map(u32::from)
                 .collect(),
+        };
+        self.reply.send_if_modified(|sent| {
+            let changed = *sent != reply;
+            *sent = reply;
+            changed
         });
     }
 
@@ -322,13 +333,13 @@ impl ScreenGroups {
         self.shared = shared;
         self.screens = screens;
         (self.groups, self.group) = placed(self.uuid, &self.shared, &self.screens);
-        let checked = self.reply.borrow().detected_screens.clone();
-        self.publish();
         // A renamed group is still checked. A new calibration or another group isn't.
-        if !calibrated && self.active().map(|group| group.id) == before {
-            self.reply
-                .send_modify(|reply| reply.detected_screens = checked);
-        }
+        let checked = if !calibrated && self.active().map(|group| group.id) == before {
+            self.reply.borrow().detected_screens.clone()
+        } else {
+            Vec::new()
+        };
+        self.publish_checked(checked);
     }
 
     pub(super) fn subscribe(&self) -> watch::Receiver<TrackerScreensReply> {

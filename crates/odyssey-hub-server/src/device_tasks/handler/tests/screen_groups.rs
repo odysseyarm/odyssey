@@ -254,6 +254,22 @@ async fn two_screens_with_the_same_markers_keep_their_own_exposure() {
     assert_eq!(room.exposures(), [(20, 2), (60, 5), (20, 2)]);
 }
 
+#[tokio::test]
+async fn a_change_to_another_group_sends_a_tracker_nothing() {
+    let mut room = Room::open(true).await;
+    room.set_exposure(FIRST, BRIGHT);
+    room.follow().await.unwrap();
+    room.groups.borrow_and_update();
+
+    room.set_exposure(HIGH_POWER, DARK);
+    room.follow().await.unwrap();
+    assert!(!room.groups.has_changed().unwrap());
+
+    room.set_exposure(FIRST, DARK);
+    room.follow().await.unwrap();
+    assert!(room.groups.has_changed().unwrap());
+}
+
 /// The tracker goes with its screen when that joins another one, and can then aim at both.
 #[tokio::test]
 async fn a_tracker_goes_with_its_screen() {
