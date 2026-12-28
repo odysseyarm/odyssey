@@ -11,7 +11,7 @@ mod bluez {
 
     use bluez_async::{
         AdapterId, AdapterInfo, AddressType, BluetoothError, BluetoothEvent, BluetoothSession,
-        DeviceEvent, DeviceId, DeviceInfo, MacAddress,
+        DeviceEvent, DeviceId, DeviceInfo, DiscoveryFilter, MacAddress, Transport,
     };
     use futures::StreamExt as _;
     use tokio::sync::Mutex;
@@ -75,10 +75,16 @@ mod bluez {
     /// The wedge could not be reproduced on demand, so this recovery is untested.
     /// Stopping discovery may not clear it, and restarting the adapter might.
     async fn start_discovery(session: &BluetoothSession, adapter: &AdapterId) -> eros::Result<()> {
+        // Otherwise `BlueZ` looks for classic Bluetooth devices part of the time and misses
+        // trackers. It combines what all programs ask for.
+        let filter = DiscoveryFilter {
+            transport: Some(Transport::Le),
+            ..DiscoveryFilter::default()
+        };
         let first = call(
             "BlueZ discovery",
             BLUEZ_CALL_TIMEOUT,
-            session.start_discovery_on_adapter(adapter),
+            session.start_discovery_on_adapter_with_filter(adapter, &filter),
         )
         .await;
         match first {
@@ -93,7 +99,7 @@ mod bluez {
                 call(
                     "BlueZ discovery",
                     BLUEZ_CALL_TIMEOUT,
-                    session.start_discovery_on_adapter(adapter),
+                    session.start_discovery_on_adapter_with_filter(adapter, &filter),
                 )
                 .await
             }

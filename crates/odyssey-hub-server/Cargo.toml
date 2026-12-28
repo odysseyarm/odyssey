@@ -64,10 +64,10 @@ zip = { version = "8.6", default-features = false, features = ["deflate-flate2-z
 [target.'cfg(target_os = "windows")'.dependencies]
 known-folders = "1.4"
 winreg = "0.52"
-windows = { version = "0.61", features = ["Devices_Bluetooth", "Devices_Enumeration", "Devices_Radios", "Foundation"] }
+windows = { version = "0.62", features = ["Devices_Bluetooth", "Devices_Enumeration", "Devices_Radios", "Foundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-bluez-async = "0.8.2"
+bluez-async = "0.9.0"
 dbus = "0.9"
 dbus-tokio = "0.7"
 

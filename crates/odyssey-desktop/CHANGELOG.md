@@ -190,3 +190,5 @@ This file records user-visible changes in each release. The format follows [Keep
 - Starting to pair a tracker that is connected to this computer over Bluetooth says to plug it in. Before, it said that pairing failed while the tracker was still waiting for a dongle.
 - A tracker or dongle on a cable reconnects by itself when the computer's sleep or a USB reset ended its connection. Before, it could stay listed without tracking until you plugged it in again.
 - With a tracker's cable plugged in, the aim no longer stops for up to 15 seconds at a time when its Bluetooth connection doesn't answer.
+- On Windows, Odyssey no longer crashes when a Bluetooth device nearby sends a broken advertisement, and it sees that a marker board is in pairing mode.
+- On Linux, Odyssey finds trackers and accessories faster over this computer's Bluetooth, because it no longer looks for classic Bluetooth devices, such as headphones, at the same time.

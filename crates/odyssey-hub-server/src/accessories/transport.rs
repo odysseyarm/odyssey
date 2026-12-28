@@ -221,8 +221,7 @@ impl Link {
                 if enroll && info.ty == AccessoryType::MarkerControlBoard {
                     native::forget_bond(peripheral).await?;
                 }
-                // Dropping a pending BlueZ Connect leaves it running. Retry completed
-                // failures (e.g. HCI 0x3E), not an in-flight connection.
+                // Retries completed failures (e.g. HCI 0x3E), not an in-flight connection.
                 timed(Duration::from_secs(30), "Bluetooth connect", async {
                     let mut connected = peripheral.connect().await;
                     for _ in 1..CONNECT_ATTEMPTS {
