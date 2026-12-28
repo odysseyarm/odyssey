@@ -129,7 +129,7 @@ const L2CAP_RXQ: u8 = 6;
 
 /// Exactly what the controller requires for the configuration in [`build_sdc`], as
 /// `Builder::required_memory` returns it. A smaller buffer keeps BLE from starting.
-const SDC_MEMORY_SIZE: usize = 11_864;
+const SDC_MEMORY_SIZE: usize = 13_008;
 
 /// Transmit power in dBm. This is the highest setting of the nRF5340, and the one the radio module
 /// (Fanstel BC40P) is certified with.
@@ -150,6 +150,10 @@ fn build_sdc<'d, const N: usize>(
         .support_dle_peripheral()
         .support_phy_update_peripheral()
         .support_le_2m_phy()
+        // The dongle asks for a turn every 2.5 ms. The controller needs the first two for the third.
+        .support_extended_feature_set_peripheral()
+        .support_connection_subrating_peripheral()
+        .support_shorter_connection_intervals_peripheral()
         .default_tx_power(TX_POWER)?
         .peripheral_count(2)? // the old link may still be up while the next one connects
         .buffer_cfg(L2CAP_MTU as u16, L2CAP_MTU as u16, L2CAP_TXQ, L2CAP_RXQ)?

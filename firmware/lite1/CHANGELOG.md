@@ -22,6 +22,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - USB diagnostics show `[ready]` once the tracker has started everything it needs.
 - After a crash, USB diagnostics in Odyssey show the addresses of the code that crashed, so support can find the cause.
 - After a shot, the tracker ignores more shots for 25 ms instead of 100 ms, so fast follow-up shots count. A tracker that already has saved settings keeps its own time until you change it or load the defaults.
+- The tracker and its dongle talk every 2.5 ms instead of every 7.5 ms, so the aim follows sooner. The tracker and the dongle both need this version or later.
 
 ### Fixed
 

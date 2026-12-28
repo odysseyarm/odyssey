@@ -1,14 +1,17 @@
-//! The dongle's side of its Bluetooth links: securing them, the form bonds take in flash, and the
-//! Hello exchange with a marker control board. The dongle firmware and `firmware/ble-sim` share
-//! it, so the simulation pairs and reconnects with the code that ships.
+//! The dongle's side of its Bluetooth links: securing them, the form bonds take in flash, the
+//! interval of a tracker, and the Hello exchange with a marker control board. The dongle firmware
+//! and `firmware/ble-sim` share it, so the simulation pairs and reconnects with the code that
+//! ships.
 
 #![no_std]
 
 use bt_hci::cmd::le::{
-    LeAddDeviceToFilterAcceptList, LeClearFilterAcceptList, LeSetScanEnable, LeSetScanParams,
+    LeAddDeviceToFilterAcceptList, LeClearFilterAcceptList, LeConnectionRateRequest,
+    LeSetScanEnable, LeSetScanParams,
 };
 use bt_hci::controller::ControllerCmdSync;
 use dongle_link::Radio;
+use dongle_link::airtime::{FIRST_INTERVAL, TRACKER_INTERVAL, TURN};
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::RawMutex;
 use embassy_time::{Duration, Timer, with_timeout};
@@ -22,9 +25,10 @@ use odyssey_protocol::v1::{
     DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MAX_OTA_FRAME, Request,
 };
 use trouble_host::prelude::{
-    Address, BdAddr, BleHostError, BondInformation, Characteristic, Connection, ConnectionEvent,
-    Controller, GattClient, Identity, IdentityResolvingKey, LongTermKey, PacketPool, ScanConfig,
-    Scanner, SecurityLevel, ServiceHandle, Stack, Uuid,
+    Address, BdAddr, BleHostError, BondInformation, Characteristic, ConnectRateParams, Connection,
+    ConnectionEvent, Controller, GattClient, Identity, IdentityResolvingKey, LongTermKey,
+    PacketPool, RequestedConnParams, ScanConfig, Scanner, SecurityLevel, ServiceHandle, Stack,
+    Uuid,
 };
 
 /// How long one attempt to connect may take.
@@ -33,6 +37,8 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const RETRY_PAUSE: Duration = Duration::from_secs(5);
 /// How long a marker board may take to pair or encrypt, once it is its turn.
 pub const SECURITY_TIMEOUT: Duration = Duration::from_secs(15);
+/// The dongle gives up a link on which it hears nothing for this long.
+const SUPERVISION_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long to wait for [`close`].
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -130,6 +136,50 @@ pub async fn encrypt<P: PacketPool>(
         Either::First(result) => result,
         Either::Second(error) => Err(error),
     }
+}
+
+/// How a link to a tracker starts.
+#[must_use]
+pub fn tracker_params() -> RequestedConnParams {
+    RequestedConnParams {
+        min_connection_interval: Duration::from_micros(FIRST_INTERVAL.into()),
+        max_connection_interval: Duration::from_micros(FIRST_INTERVAL.into()),
+        max_latency: 0,
+        min_event_length: Duration::from_ticks(0),
+        max_event_length: Duration::from_ticks(0),
+        supervision_timeout: SUPERVISION_TIMEOUT,
+    }
+}
+
+/// Asks for [`TRACKER_INTERVAL`] on the link to a tracker.
+/// [`ConnectionEvent::ConnectionRateChanged`] reports the change.
+///
+/// # Errors
+///
+/// When the controller or the tracker does not support it, such as a tracker with older
+/// firmware. The link then keeps [`FIRST_INTERVAL`]. If the controller has to ask the tracker
+/// first, it only drops the request, without an error here.
+pub async fn shorten_interval<C, P>(
+    stack: &Stack<'_, C, P>,
+    conn: &Connection<'_, P>,
+) -> Result<(), BleHostError<C::Error>>
+where
+    C: Controller + ControllerCmdSync<LeConnectionRateRequest>,
+    P: PacketPool,
+{
+    let params = ConnectRateParams {
+        min_connection_interval: Duration::from_micros(TRACKER_INTERVAL.into()),
+        max_connection_interval: Duration::from_micros(TRACKER_INTERVAL.into()),
+        subrate_min: 1,
+        subrate_max: 1,
+        max_latency: 0,
+        continuation_number: 0,
+        supervision_timeout: SUPERVISION_TIMEOUT,
+        // The shortest that Bluetooth allows. Zero is an invalid value here.
+        min_ce_length: Duration::from_micros(125),
+        max_ce_length: Duration::from_micros(TURN.into()),
+    };
+    conn.request_connection_rate(stack, &params).await
 }
 
 /// Pairs with the board when `enroll`, otherwise re-encrypts the link with `known`.

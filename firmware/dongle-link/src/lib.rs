@@ -7,6 +7,7 @@
 extern crate std;
 
 pub mod advertisement;
+pub mod airtime;
 pub mod bonds;
 mod names;
 mod pairing;

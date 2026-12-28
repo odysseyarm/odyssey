@@ -94,12 +94,10 @@ application core stalls and stops answering USB requests. Those failures still
 need SWD debugging where probe access is available.
 
 The Lite1 and legacy ATS Lite network cores configure two peripheral links with
-six 251-byte TX buffers and six RX buffers per link, and long packets (data
-length extension). The controller required 11,864 bytes of static memory with
-this configuration before long packets, measured on Lite1. The allocation is
-16 KiB, because the need with long packets is not measured. The controller logs
-it at startup. A smaller allocation than required returns `EINVAL` before BLE
-starts. USB startup can still complete.
+six 251-byte TX buffers and six RX buffers per link, long packets (data length
+extension) and shorter connection intervals. The allocation is 13,008 bytes,
+exactly what the controller requires for this configuration. A smaller one
+returns `EINVAL` before BLE starts. USB startup can still complete.
 
 The shared ATS settings worker retries a failed write after garbage collection before
 it reports a completed flush.
@@ -138,7 +136,8 @@ unify across applications.
 - `ota-channel` owns the HAL-independent OTA request/reply service. Chip libraries supply
   `better_ota::Slots`. Applications only start the task and wire its handle. VM's `Platform`
   declares no BLE OTA service.
-- `dongle-link` holds the dongle's rules for its Bluetooth links as plain state, with host tests.
+- `dongle-link` holds the dongle's rules for its Bluetooth links as plain state, with host tests,
+  and how the links share the radio's time.
   `dongle-fw` owns the tasks, the radio, and the flash.
 - `report-queue` holds the reports that a tracker has yet to send, with host tests. When it is
   full, it drops the oldest camera frame or motion, and never a shot.
@@ -534,6 +533,13 @@ and a third finds a board by scanning while two trackers are off.
 a dongle. It pairs them for the first time, again while they are connected, and
 after one of them forgot the other. A stand-in for the network core answers the
 tracker's Bluetooth commands with `hci-commands`, as the real one does.
+
+Two more tests there cover the short interval between the two: the link gets 2.5 ms
+when both support it, and stays at 7.5 ms with an older tracker. BSWorld's controller
+does not have shorter connection intervals, so `short_intervals.py` adds them. The
+tests show that our firmware asks for the interval and that the link holds with it.
+They cannot show how Nordic's controllers agree on it, or how they divide the
+radio's time between the tracker, accessories and the scan.
 
 The radio comes from [BSWorld](https://github.com/XiaoMi/bsworld) and BabbleSim.
 Follow the BSWorld README to set up a checkout and build BabbleSim, then run:

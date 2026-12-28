@@ -9,8 +9,10 @@ file.
 
 from __future__ import annotations
 
+import pytest
 from bsworld.topology import BluetoothTopology
 from hosts import create_host
+from short_intervals import add_short_intervals
 
 # Simulated seconds. The steps are 40 s apart.
 _STEP_TIMEOUT = 60.0
@@ -33,3 +35,37 @@ async def test_tracker_pairs_again_and_again(topo: BluetoothTopology) -> None:
         if on_dongle:
             await dongle.wait_log(r"\[dongle\] paired", timeout=_STEP_TIMEOUT)
     await tracker.wait_log(r"\[tracker\] PASS")
+
+
+async def test_the_link_gets_the_short_interval(
+    topo: BluetoothTopology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_short_intervals(monkeypatch)
+    tracker = create_host(topo, "tracker")
+    dongle = create_host(topo, "dongle-tracker")
+    topo.set_channel_attenuation(default_db=45.0)
+
+    await topo.start()
+    await dongle.wait_log(r"\[dongle\] interval of 2500 us", timeout=_STEP_TIMEOUT)
+    await tracker.wait_log(r"\[peripheral\] interval of 2500 us")
+    # The link holds for the half minute until the tracker ends it to pair again.
+    gone = await dongle.wait_log(r"\[dongle\] tracker gone", timeout=_STEP_TIMEOUT)
+    assert "Remote User Terminated Connection" in gone
+
+
+async def test_an_older_tracker_keeps_its_interval(
+    topo: BluetoothTopology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_short_intervals(monkeypatch, older="hci0")
+    tracker = create_host(topo, "tracker")
+    dongle = create_host(topo, "dongle-tracker")
+    topo.set_channel_attenuation(default_db=45.0)
+
+    await topo.start()
+    await dongle.wait_log(
+        r"\[dongle\] keeps the first interval: .*Unsupported Remote Feature",
+        timeout=_STEP_TIMEOUT,
+    )
+    await tracker.wait_log(
+        r"\[tracker\] pairing again on the tracker only: done", timeout=_STEP_TIMEOUT
+    )

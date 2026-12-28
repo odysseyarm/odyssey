@@ -1,13 +1,14 @@
 //! The always-on background scan, which finds trackers to pair, accessories and names.
 
 use defmt::{error, info};
+use dongle_link::airtime::TURN;
 use nrf_sdc::vendor::{
     NordicCentralAclEventSpacingSet, NordicConnEventExtend, NordicEventLengthSet,
 };
 use trouble_host::scan::Scanner;
 use trouble_host::{BleHostError, Stack};
 
-use super::central::{RADIO, TURN};
+use super::central::RADIO;
 
 /// Runs an active scan whenever no task is connecting.
 ///

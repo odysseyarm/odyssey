@@ -6,6 +6,7 @@ use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use dongle_link::advertisement::{accessory_profile, local_name, pairing_window};
+use dongle_link::airtime::ACCESSORY_INTERVAL;
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
@@ -25,7 +26,6 @@ use trouble_host::prelude::{
     GattClient, NotificationListener, RequestedConnParams, ScanConfig, ServiceHandle, Stack, Uuid,
 };
 
-use super::central::ACCESSORY_INTERVAL;
 use crate::host::Link;
 use crate::usb;
 
@@ -660,8 +660,8 @@ async fn accessory_session(
         let mut central = stack.central();
         let config = ConnectConfig {
             connect_params: RequestedConnParams {
-                min_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL),
-                max_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL),
+                min_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL.into()),
+                max_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL.into()),
                 ..Default::default()
             },
             scan_config: ScanConfig {

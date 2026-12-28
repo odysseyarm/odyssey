@@ -6,6 +6,7 @@
 //! bond reloads through the functions at the end of this module.
 
 use backon::{ConstantBuilder, EmbassySleeper, Retryable};
+use bt_hci::cmd;
 use bt_hci::cmd::le::{LeReadLocalSupportedFeatures, LeSetDataLength};
 use bt_hci::controller::ControllerCmdSync;
 use embassy_futures::join::join3;
@@ -70,9 +71,23 @@ fn is_bonded(board: &impl Board, identity: &Identity) -> bool {
         .any(|bond| bond.identity.match_identity(identity))
 }
 
-/// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
+/// The longest link-layer payload, and the time that a packet with it takes on the 2M PHY. The
+/// dongle asks for the same. `dongle-link`'s `airtime` says why it is not more.
 const LINK_PAYLOAD: u16 = 251;
-const LINK_PAYLOAD_MICROS: u16 = 2_120;
+const LINK_PAYLOAD_MICROS: u16 = 1_064;
+
+/// The time that the controller sets aside for each turn of the link, in microseconds. The dongle
+/// can ask for a turn every 2.5 ms, and the controller's own 7.5 ms would run into the next ones.
+/// A turn still goes on for longer if there is more to send and the next one is not due.
+const TURN_MICROS: u32 = 2_500;
+
+cmd! {
+    /// Nordic's vendor command that sets the length of a turn on the links that start after it.
+    SetTurn(VENDOR_SPECIFIC, 0x105) {
+        Params = u32;
+        Return = ();
+    }
+}
 
 /// Largest PDU payload on either channel: a whole link-layer payload less the four-byte L2CAP
 /// header.
@@ -96,6 +111,7 @@ pub async fn run<C>(
     C: Controller
         + ControllerCmdSync<crate::netcore::ReadNetCoreVersion>
         + ControllerCmdSync<crate::netcore::ReadNetCoreRelease>
+        + ControllerCmdSync<SetTurn>
         + ControllerCmdSync<LeSetDataLength>
         + ControllerCmdSync<LeReadLocalSupportedFeatures>,
 {
@@ -131,6 +147,12 @@ pub async fn run<C>(
     board.started();
     let version = crate::netcore::query(&stack, |version| board.netcore_answered(version));
     let _ = join3(ble_task(runner), version, async {
+        if let Err(e) = stack.command(SetTurn::new(TURN_MICROS)).await {
+            warn!(
+                "[ble] setting the turn failed: {:?}",
+                crate::fmt::Debug2Format(&e)
+            );
+        }
         loop {
             // Each cycle rebuilds the bond table and the advertising data from current state, so
             // a request raised before this point is already served.
@@ -320,6 +342,9 @@ async fn gatt_events_task(
                     "[peripheral] packets of tx={} rx={} bytes",
                     max_tx_octets, max_rx_octets
                 );
+            }
+            GattConnectionEvent::ConnectionRateChanged { conn_interval, .. } => {
+                info!("[peripheral] interval of {} us", conn_interval.as_micros());
             }
             GattConnectionEvent::PairingFailed(err) => {
                 warn!("[peripheral] Pairing failed: {:?}", err);

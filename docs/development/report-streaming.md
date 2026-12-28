@@ -63,8 +63,15 @@ The first report that does not fit starts the next transfer.
 When that queue is full, the tracker drops the oldest camera frame or motion in it,
 so the hub gets the present sooner once the link recovers. It never drops an impact
 for them. Over Bluetooth the [queue](../../firmware/report-queue/src/lib.rs) holds
-six frames with their motion, 33 ms at 180 frames a second. The radio holds a few
-more packets behind it, which it cannot take back.
+six frames with their motion, 33 ms at 180 frames a second. The radio holds up to
+six more packets behind it, which it cannot take back.
+
+A dongle and a tracker talk every 2.5 ms, so a frame waits at most that long for its
+turn when nothing is ahead of it and no accessory is due. With older firmware on one
+of the two, they talk every 7.5 ms. A shorter interval does not make the queue
+shorter, because it is there for the time in which nothing gets through. The
+[dongle's README](../../firmware/dongle-fw/README.md#radio-time) explains how the
+links share the radio.
 
 The host expands sparse markers before
 [stream dispatch](../../crates/odyssey-usb/src/device/vm_device/streams.rs).

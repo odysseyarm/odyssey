@@ -4,31 +4,27 @@
 use std::cell::{Cell, RefCell};
 
 use dongle_link::advertisement::is_pairing_tracker;
+use dongle_link::airtime::{LINK_PAYLOAD, LINK_PAYLOAD_MICROS};
 use dongle_link::{Pairing, Radio};
 use embassy_futures::join::join4;
 use embassy_futures::select::{Either, select, select3};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_time::{Instant, Timer, with_timeout};
 use marker_link::{CONNECT_TIMEOUT, RETRY_PAUSE, SECURITY_TIMEOUT};
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use trouble_host::prelude::{
     Address, ConnectConfig, Connection, ConnectionEvent, CreditFlowPolicy, DefaultPacketPool,
     EventHandler, HostResources, L2capChannel, L2capChannelConfig, LeAdvReportsIter, PhyKind,
-    RequestedConnParams, ScanConfig, Scanner, Stack,
+    ScanConfig, Scanner, Stack,
 };
 
 use crate::bsim::unix::UnixTransport;
 use crate::steps::{LEAD, PAIRING_WINDOW, STEPS, Side};
 use crate::{DONGLE_ADDRESS, HostController, controller};
 
-/// The interval of a tracker's link.
-const INTERVAL: Duration = Duration::from_micros(7500);
-/// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
-const LINK_PAYLOAD: u16 = 251;
-const LINK_PAYLOAD_MICROS: u16 = 2_120;
 /// The largest message that the dongle relays.
 const SDU: u16 = 244;
 
@@ -131,14 +127,7 @@ async fn session(
     slot: &Slot,
 ) {
     let config = ConnectConfig {
-        connect_params: RequestedConnParams {
-            min_connection_interval: INTERVAL,
-            max_connection_interval: INTERVAL,
-            max_latency: 0,
-            min_event_length: Duration::from_micros(0),
-            max_event_length: Duration::from_micros(0),
-            supervision_timeout: Duration::from_secs(2),
-        },
+        connect_params: marker_link::tracker_params(),
         scan_config: ScanConfig {
             filter_accept_list: &[Address::random(tracker)],
             ..Default::default()
@@ -211,8 +200,19 @@ async fn relay(
 
     let gone = async {
         loop {
-            if let ConnectionEvent::Disconnected { reason } = conn.next().await {
-                return format!("tracker gone: {reason:?}");
+            match conn.next().await {
+                ConnectionEvent::Disconnected { reason } => {
+                    return format!("tracker gone: {reason:?}");
+                }
+                ConnectionEvent::PhyUpdated { .. } => {
+                    if let Err(error) = marker_link::shorten_interval(stack, conn).await {
+                        log::info!("[dongle] keeps the first interval: {error:?}");
+                    }
+                }
+                ConnectionEvent::ConnectionRateChanged { conn_interval, .. } => {
+                    log::info!("[dongle] interval of {} us", conn_interval.as_micros());
+                }
+                _ => {}
             }
         }
     };
