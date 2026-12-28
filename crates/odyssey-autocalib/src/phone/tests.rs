@@ -1,9 +1,9 @@
 use std::f64::consts::TAU;
 
-use nalgebra::{Rotation3, Vector3};
+use nalgebra::{Point3, Rotation3, Vector3};
 
 use super::*;
-use crate::pattern::{Detection, FrameRect, Pattern, detect};
+use crate::pattern::FrameRect;
 use crate::plane::{fit_homography, project_pinhole};
 
 const WIDTH: u32 = 1000;
@@ -332,14 +332,21 @@ fn standby_lights_do_not_look_like_markers() {
     // A marker on another screen, too far from this one.
     scene.markers.push([(0.6, 1.4), (0.6, 1.4)]);
     scene.lamps = vec![(1.2, -0.06), (-0.08, 0.5)];
-    let view = view(0.2);
-    let (_, lights) = find(&scene, &view);
-    let (markers, others): (Vec<_>, Vec<_>) = lights.iter().partition(|l| l.tint[1] > 0.02);
-    assert_lights(&markers, &TOP_AND_BOTTOM, &view);
-    assert_eq!(others.len(), 2, "{others:#?}");
-    let brightest = |lights: &[MarkerLight]| lights.iter().map(|l| l.flux).fold(f64::MIN, f64::max);
-    let dimmest = |lights: &[MarkerLight]| lights.iter().map(|l| l.flux).fold(f64::MAX, f64::min);
-    assert!(dimmest(&markers) > brightest(&others) + 0.5, "{lights:#?}");
+    let photos: Vec<Photo> = [-0.5, 0.0, 0.5]
+        .into_iter()
+        .map(|yaw| read_photo(&scene.pattern, &scene.photo(&view(yaw)), HEIGHT_M).unwrap())
+        .collect();
+    for photo in &photos {
+        assert_eq!(photo.lights.len(), 8, "{:#?}", photo.lights);
+    }
+    let fit = solve([HEIGHT_M * ASPECT, HEIGHT_M], &photos).unwrap();
+    for marker in &fit.markers_m {
+        let error = TOP_AND_BOTTOM
+            .iter()
+            .map(|[(x, y), _]| (marker - Point3::new(x * HEIGHT_M, y * HEIGHT_M, 0.0)).norm())
+            .fold(f64::INFINITY, f64::min);
+        assert!(error < 0.002, "{marker:?} is {error} m off");
+    }
 }
 
 /// A dim photo and a bright one, as the phone's exposure makes them.
@@ -367,6 +374,28 @@ fn a_hidden_marker_leaves_the_others() {
     let view = view(0.0);
     let (_, lights) = find(&scene, &view);
     assert_lights(&lights, &scene.markers, &view);
+}
+
+#[test]
+fn three_photos_give_the_markers_positions() {
+    let scene = Scene::new();
+    let photos: Vec<Photo> = [-0.5, 0.0, 0.5]
+        .into_iter()
+        .map(|yaw| read_photo(&scene.pattern, &scene.photo(&view(yaw)), HEIGHT_M).unwrap())
+        .collect();
+    let height = HEIGHT_M;
+    let fit = solve([height * ASPECT, height], &photos).unwrap();
+    // The first four in the tracker's order are the left end below the top row, then the top
+    // row's ends and its middle.
+    for (marker, [(x, y), _]) in fit
+        .markers_m
+        .iter()
+        .zip([5, 0, 2, 1].map(|i| TOP_AND_BOTTOM[i]))
+    {
+        let truth = Point3::new(x * height, y * height, 0.0);
+        let error = (marker - truth).norm();
+        assert!(error < 0.002, "{marker:?} is {error} m off");
+    }
 }
 
 #[test]
