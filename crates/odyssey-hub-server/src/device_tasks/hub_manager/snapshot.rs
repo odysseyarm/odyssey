@@ -82,7 +82,7 @@ impl HubManager {
     async fn add_device(&mut self, address: DeviceAddress) {
         let Some((vm_device, hello)) = self
             .connect_to_device(address)
-            .instrument(log_spans::device(address))
+            .instrument(log_spans::link(address))
             .await
         else {
             return;

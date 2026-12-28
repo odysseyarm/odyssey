@@ -8,7 +8,7 @@ use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::{Hello, Prop, PropId, TransportMode};
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use odyssey_usb::find::{DFU_CLASS, UsbDevice};
-use tracing::{debug, info, warn};
+use tracing::{Instrument as _, Span, debug, info, warn};
 
 use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id, warn_if_slow};
 use crate::device_list::Finder;
@@ -21,6 +21,7 @@ use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::netcore_probe::{ProbeLink, spawn_bootloader_probe, spawn_netcore_probe};
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::device_tasks::usb_probe::read_transport_mode;
+use crate::log_spans;
 
 /// Discovery metadata independent of the USB enumerator.
 pub(super) struct DirectUsbMetadata {
@@ -190,9 +191,9 @@ impl UsbDeviceManager {
 
         let name = format!("USB device {direct_usb_id}");
         let device = device.clone();
-        self.probes.start(&direct_usb_id, async move {
-            warn_if_slow(&name, probe_unit(device)).await
-        })
+        let span = device.uuid().map_or_else(Span::none, log_spans::device);
+        let probe = async move { warn_if_slow(&name, probe_unit(device)).await };
+        self.probes.start(&direct_usb_id, probe.instrument(span))
     }
 
     /// Registers what a probe found on a USB device that is still there.

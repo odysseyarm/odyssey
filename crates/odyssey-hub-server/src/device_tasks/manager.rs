@@ -30,7 +30,7 @@ use odyssey_usb::device::{MuxDevice, Session};
 use odyssey_usb::find::{self, Kind, UsbDevice, Watch};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::sleep;
-use tracing::{debug, error, info, trace, warn};
+use tracing::{Instrument as _, debug, error, info, trace, warn};
 
 use self::direct_usb::Probed;
 use self::probes::Probes;
@@ -39,6 +39,7 @@ use super::context::{DeviceAddress, DeviceTaskContext, SavedSettings};
 use super::device_handles::DeviceHandles;
 use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
 use super::messages::{DongleState, Message};
+use crate::log_spans;
 
 /// The application version in USB string descriptor 4, `None` when it is missing or
 /// is not an Odyssey release version.
@@ -373,13 +374,17 @@ impl UsbDeviceManager {
         let info = dongle.info().clone();
         let serial = info.serial_number().unwrap_or("unknown").to_owned();
         let (shutdown, shutdown_rx) = oneshot::channel();
-        let task = tokio::spawn(serve_dongle(
-            move || MuxDevice::connect_usb(info.clone()),
-            serial,
-            self.context.clone(),
-            self.device_handles.clone(),
-            shutdown_rx,
-        ));
+        let span = log_spans::dongle(&serial);
+        let task = tokio::spawn(
+            serve_dongle(
+                move || MuxDevice::connect_usb(info.clone()),
+                serial,
+                self.context.clone(),
+                self.device_handles.clone(),
+                shutdown_rx,
+            )
+            .instrument(span),
+        );
         self.hubs.push(RunningHub { id, task, shutdown });
     }
 
@@ -427,13 +432,16 @@ impl UsbDeviceManager {
             match hub.subscribe_device_list().await {
                 Ok(()) => {
                     let (shutdown, shutdown_rx) = oneshot::channel();
-                    let task = tokio::spawn(HubManager::serve(HubManagerInit {
+                    let serial = format!("SIM-{}", odyssey_sim::uuid_text::format(&dongle.uuid));
+                    let span = log_spans::dongle(&serial);
+                    let serve = HubManager::serve(HubManagerInit {
                         hub,
-                        serial: format!("SIM-{}", odyssey_sim::uuid_text::format(&dongle.uuid)),
+                        serial,
                         context: self.context.clone(),
                         device_handles: self.device_handles.clone(),
                         shutdown: shutdown_rx,
-                    }));
+                    });
+                    let task = tokio::spawn(serve.instrument(span));
                     simulated
                         .dongles
                         .insert(dongle.uuid, (dongle.usb_generation, task, shutdown));

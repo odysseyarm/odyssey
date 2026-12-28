@@ -35,7 +35,6 @@ use super::messages::{
 /// manager waits for a fresh snapshot instead of retrying on its own.
 const MAX_HUB_CONNECT_ATTEMPTS: u8 = 5;
 use crate::device_list::Finder;
-use crate::log_spans;
 
 /// How often devices whose connect failed are retried.
 const RETRY_TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -106,14 +105,9 @@ impl HubManager {
     /// Serves the dongle until it disconnects or `shutdown` fires. Runs on a task of its own,
     /// whose end the caller watches for (see `UsbDeviceManager::on_hub_device`).
     pub(super) async fn serve(init: HubManagerInit) {
-        let span = log_spans::dongle(&init.serial);
-        async {
-            tracing::info!("Hub manager task started for hub {}", init.serial);
-            let (manager, commands, shutdown) = Self::register(init).await;
-            manager.run(commands, shutdown).await;
-        }
-        .instrument(span)
-        .await;
+        tracing::info!("Hub manager task started for hub {}", init.serial);
+        let (manager, commands, shutdown) = Self::register(init).await;
+        manager.run(commands, shutdown).await;
     }
 
     /// Registers the dongle in the dongle list and opens its command channel.

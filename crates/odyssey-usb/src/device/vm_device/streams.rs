@@ -20,7 +20,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use tokio_stream::Stream;
-use tracing::warn;
+use tracing::{Instrument as _, warn};
 
 use super::Core;
 use crate::{Error, Result};
@@ -334,20 +334,23 @@ impl Drop for StreamGuard {
             return;
         };
         let (kind, generation) = (self.kind, self.generation);
-        runtime.spawn(async move {
-            let permit = core.tx.writer.reserve().await;
-            let mut slots = core.streams.slots.lock();
-            // A global reset may have superseded this subscription during the wait.
-            if slots[kind.index()]
-                .as_ref()
-                .is_some_and(|subscription| subscription.generation == generation)
-            {
-                if let Ok(permit) = permit {
-                    permit.send(transfer);
+        runtime.spawn(
+            async move {
+                let permit = core.tx.writer.reserve().await;
+                let mut slots = core.streams.slots.lock();
+                // A global reset may have superseded this subscription during the wait.
+                if slots[kind.index()]
+                    .as_ref()
+                    .is_some_and(|subscription| subscription.generation == generation)
+                {
+                    if let Ok(permit) = permit {
+                        permit.send(transfer);
+                    }
+                    slots[kind.index()] = None;
                 }
-                slots[kind.index()] = None;
             }
-        });
+            .in_current_span(),
+        );
     }
 }
 

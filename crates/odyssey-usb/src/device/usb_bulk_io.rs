@@ -11,7 +11,7 @@ use odyssey_protocol::v1::Channel;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
+use tracing::{Instrument as _, error, info, warn};
 
 use super::transport::Incoming;
 use crate::{Error, Result};
@@ -152,24 +152,27 @@ pub(super) fn spawn_reader(
     cancel: CancellationToken,
 ) {
     let mut reader = TransferReader::new(endpoint, label);
-    tokio::spawn(async move {
-        loop {
-            let transfer = tokio::select! {
-                () = cancel.cancelled() => break,
-                () = incoming.closed() => break,
-                transfer = reader.next_transfer() => match transfer {
-                    Some(transfer) => transfer,
-                    None => break,
-                },
-            };
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                result = incoming.send((channel, transfer)) => if result.is_err() { break; },
+    tokio::spawn(
+        async move {
+            loop {
+                let transfer = tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = incoming.closed() => break,
+                    transfer = reader.next_transfer() => match transfer {
+                        Some(transfer) => transfer,
+                        None => break,
+                    },
+                };
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    result = incoming.send((channel, transfer)) => if result.is_err() { break; },
+                }
             }
+            cancel.cancel();
+            info!("{label} {channel:?} reader exits");
         }
-        cancel.cancel();
-        info!("{label} {channel:?} reader exits");
-    });
+        .in_current_span(),
+    );
 }
 
 /// Writes each transfer from `outgoing`, ending it with a USB short packet or ZLP.
@@ -181,29 +184,32 @@ pub(super) fn spawn_writer(
     label: &'static str,
     cancel: CancellationToken,
 ) {
-    tokio::spawn(async move {
-        loop {
-            let transfer = tokio::select! {
-                biased;
-                () = cancel.cancelled() => break,
-                transfer = outgoing.recv() => match transfer {
-                    Some(transfer) => transfer,
-                    None => break,
-                },
-            };
-            let result = tokio::select! {
-                biased;
-                () = cancel.cancelled() => break,
-                result = endpoint.write_transfer(&transfer) => result,
-            };
-            if let Err(e) = result {
-                error!("{label} bulk write failed: {e}");
-                break;
+    tokio::spawn(
+        async move {
+            loop {
+                let transfer = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    transfer = outgoing.recv() => match transfer {
+                        Some(transfer) => transfer,
+                        None => break,
+                    },
+                };
+                let result = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    result = endpoint.write_transfer(&transfer) => result,
+                };
+                if let Err(e) = result {
+                    error!("{label} bulk write failed: {e}");
+                    break;
+                }
             }
+            cancel.cancel();
+            info!("{label} writer exits");
         }
-        cancel.cancel();
-        info!("{label} writer exits");
-    });
+        .in_current_span(),
+    );
 }
 
 /// What a failed read means for the reader loop.

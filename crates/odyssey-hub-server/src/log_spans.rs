@@ -7,7 +7,14 @@
 
 use tracing::{Span, error_span};
 
+/// For what serves a unit. It outlives the link that it was started with, so it doesn't have the
+/// name of a dongle.
 pub(crate) fn device(uuid: [u8; 6]) -> Span {
+    error_span!(parent: None, "device", id = %hex::encode(uuid))
+}
+
+/// For one link to a unit, within the name of the dongle that has it.
+pub(crate) fn link(uuid: [u8; 6]) -> Span {
     error_span!("device", id = %hex::encode(uuid))
 }
 

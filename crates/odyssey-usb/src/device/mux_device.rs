@@ -16,7 +16,7 @@ use odyssey_protocol::v1::{
 use odyssey_protocol::{DeviceName, List};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::{CancellationToken, DropGuard};
-use tracing::{debug, trace};
+use tracing::{Instrument as _, debug, trace};
 
 use super::control_transfer::{QUICK_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
 use super::mux_accessory::AccessoryDispatcher;
@@ -218,15 +218,18 @@ impl MuxDevice {
             cancel: cancel.clone(),
             ancestors,
         });
-        tokio::spawn(dispatch(
-            incoming,
-            requests,
-            routes,
-            accessories,
-            changes_tx,
-            pairing,
-            cancel.clone(),
-        ));
+        tokio::spawn(
+            dispatch(
+                incoming,
+                requests,
+                routes,
+                accessories,
+                changes_tx,
+                pairing,
+                cancel.clone(),
+            )
+            .in_current_span(),
+        );
         let device = Self {
             core,
             _lifetime: Arc::new(cancel.drop_guard()),
@@ -651,11 +654,14 @@ pub(super) mod test_dongle {
             replies,
             keys: HashMap::new(),
         };
-        let connecting = tokio::spawn(MuxDevice::connect_simulated(
-            odyssey_protocol::USB_INTERFACE_PROTOCOL,
-            outgoing,
-            incoming,
-        ));
+        let connecting = tokio::spawn(
+            MuxDevice::connect_simulated(
+                odyssey_protocol::USB_INTERFACE_PROTOCOL,
+                outgoing,
+                incoming,
+            )
+            .in_current_span(),
+        );
         let (id, body) = dongle.request().await;
         assert!(matches!(body, DongleRequest::Hello(_)));
         dongle.answer(id, Ok(DongleResponse::Hello(hello))).await;
