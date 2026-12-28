@@ -1,16 +1,50 @@
 use std::time::Duration;
 
+use nusb::ErrorKind;
 use odyssey_protocol::v1::frame::WriteError;
 use odyssey_protocol::v1::{PairingError, TransportMode};
 
 use crate::device::StreamKind;
 
+/// Why the system doesn't let us use a device that is plugged in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// The user may not open the device. Only Linux asks for a permission.
+    #[error("no permission to open the USB device")]
+    NoPermission,
+    #[error("another program uses the USB device")]
+    InUse,
+}
+
+impl Refusal {
+    /// Returns the reason, or `None` if opening the device failed for another one.
+    #[must_use]
+    pub fn of(error: &nusb::Error) -> Option<Self> {
+        Self::from_codes(error.kind(), error.os_error(), cfg!(windows))
+    }
+
+    fn from_codes(kind: ErrorKind, os_error: Option<u32>, windows: bool) -> Option<Self> {
+        /// All that Windows says about a device that another program has open.
+        const ERROR_ACCESS_DENIED: u32 = 5;
+
+        match kind {
+            ErrorKind::PermissionDenied => Some(Self::NoPermission),
+            ErrorKind::Busy => Some(Self::InUse),
+            _ if windows && os_error == Some(ERROR_ACCESS_DENIED) => Some(Self::InUse),
+            _ => None,
+        }
+    }
+}
+
 /// Everything that can go wrong talking to a vision module or a dongle.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Opening the device or claiming one of its interfaces failed.
+    /// The device is there, but the system doesn't let us use it.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    /// Opening the device or claiming one of its interfaces failed for another reason.
     #[error("opening the USB device failed")]
-    Open(#[from] nusb::Error),
+    Open(#[source] nusb::Error),
     /// The device has no vendor-specific (class 0xFF) interface.
     #[error("the device has no vendor-specific interface")]
     NoVendorInterface,
@@ -105,6 +139,12 @@ pub enum Error {
     ConnectOverUsb,
 }
 
+impl From<nusb::Error> for Error {
+    fn from(error: nusb::Error) -> Self {
+        Refusal::of(&error).map_or(Self::Open(error), Self::Refused)
+    }
+}
+
 impl Error {
     /// An unexpected reply, recorded by its `Debug` form.
     pub(crate) fn unexpected(reply: &impl std::fmt::Debug) -> Self {
@@ -119,3 +159,32 @@ impl Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_permission_and_a_busy_device_are_told_apart() {
+        use ErrorKind::{Busy, Disconnected, Other, PermissionDenied};
+
+        for (kind, os_error, windows, expected) in [
+            (
+                PermissionDenied,
+                Some(13),
+                false,
+                Some(Refusal::NoPermission),
+            ),
+            (Busy, Some(16), false, Some(Refusal::InUse)),
+            (Busy, None, true, Some(Refusal::InUse)),
+            (Other, Some(5), true, Some(Refusal::InUse)),
+            // The same number is an input/output error on Linux.
+            (Other, Some(5), false, None),
+            (Other, Some(31), true, None),
+            (Disconnected, Some(2), false, None),
+        ] {
+            let refusal = Refusal::from_codes(kind, os_error, windows);
+            assert_eq!(refusal, expected, "{kind:?} {os_error:?} windows={windows}");
+        }
+    }
+}

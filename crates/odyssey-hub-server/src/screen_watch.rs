@@ -7,13 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use arc_swap::ArcSwap;
 use arrayvec::ArrayVec;
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::{
     ScreenCalibrationsResult, screen_calibrations_from_dir_async, screen_file_name,
 };
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::calibrated_screens;
@@ -34,26 +33,90 @@ pub fn lock_calibrations_blocking() -> MutexGuard<'static, ()> {
     CALIBRATION_WRITE_LOCK.blocking_lock()
 }
 
-/// One slot per screen id, `0..=MAX_SCREEN_ID`.
-pub(crate) const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
-
 /// Time between scans. A change has to look identical on two consecutive scans
 /// before it loads, so a write takes between one and two intervals to apply.
-pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-pub(crate) type Calibrations = ArrayVec<(u8, ScreenCalibration<f32>), SLOTS>;
+/// The calibrated screens. It has room for every one that a hub tracks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Calibrations(CvCalibrations);
+
+/// The list as `odyssey-cv` takes it, which knows screens by their bare numbers.
+type CvCalibrations = ArrayVec<(u8, ScreenCalibration<f32>), { ScreenId::COUNT }>;
+
+impl Calibrations {
+    pub(crate) fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (ScreenId, &ScreenCalibration<f32>)> + Clone {
+        self.0
+            .iter()
+            .map(|(id, screen)| (ScreenId::new(*id), screen))
+    }
+
+    pub(crate) fn get(&self, id: ScreenId) -> Option<&ScreenCalibration<f32>> {
+        self.iter()
+            .find(|(other, _)| *other == id)
+            .map(|(_, screen)| screen)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: ScreenId) -> Option<&mut ScreenCalibration<f32>> {
+        let mut screens = self.0.iter_mut();
+        screens
+            .find(|(other, _)| *other == id.get())
+            .map(|(_, screen)| screen)
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// For the tracker, which looks at it for every frame. So this copies nothing.
+    pub(crate) const fn for_cv(&self) -> &CvCalibrations {
+        &self.0
+    }
+}
+
+impl FromIterator<(ScreenId, ScreenCalibration<f32>)> for Calibrations {
+    fn from_iter<T: IntoIterator<Item = (ScreenId, ScreenCalibration<f32>)>>(iter: T) -> Self {
+        let screens = iter.into_iter();
+        Self(screens.map(|(id, screen)| (id.get(), screen)).collect())
+    }
+}
+
+/// The calibrations the hub uses. Clones share them, and a new list replaces the old one whole.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScreenCalibrations(watch::Sender<Arc<Calibrations>>);
+
+impl ScreenCalibrations {
+    pub(crate) fn new(calibrations: Calibrations) -> Self {
+        Self(watch::Sender::new(Arc::new(calibrations)))
+    }
+
+    pub(crate) fn load(&self) -> Arc<Calibrations> {
+        Arc::clone(&self.0.borrow())
+    }
+
+    /// Uses `calibrations` from now on and tells every subscriber.
+    pub(crate) fn store(&self, calibrations: Arc<Calibrations>) {
+        self.0.send_replace(calibrations);
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<Calibrations>> {
+        self.0.subscribe()
+    }
+}
 
 /// What a scan can tell about a file without reading it. `None` means the file
 /// is absent. The inode is part of it because an atomic replace can land inside
 /// the filesystem's mtime granularity with an unchanged length.
 type Fingerprint = Option<(SystemTime, u64, u64)>;
-type Fingerprints = [Fingerprint; SLOTS];
+type Fingerprints = [Fingerprint; ScreenId::COUNT];
 
 /// Outcome of a reload that was applied.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Reload {
     /// Screens whose file failed to load and whose previous calibration stays active.
-    pub kept_previous: Vec<u8>,
+    pub kept_previous: Vec<ScreenId>,
 }
 
 pub(crate) struct ScreenCalibrationWatcher {
@@ -80,18 +143,14 @@ impl ScreenCalibrationWatcher {
     }
 
     /// Polls until `cancel` fires, publishing changes into `target`.
-    pub(crate) async fn run(
-        mut self,
-        target: Arc<ArcSwap<Calibrations>>,
-        cancel: CancellationToken,
-    ) {
+    pub(crate) async fn run(mut self, target: ScreenCalibrations, cancel: CancellationToken) {
         self.run_every(POLL_INTERVAL, target, cancel).await;
     }
 
     async fn run_every(
         &mut self,
         period: Duration,
-        target: Arc<ArcSwap<Calibrations>>,
+        target: ScreenCalibrations,
         cancel: CancellationToken,
     ) {
         let mut interval = tokio::time::interval(period);
@@ -115,7 +174,7 @@ impl ScreenCalibrationWatcher {
     /// The wait for a stable scan covers writers that truncate and then fill a
     /// file. A file that is still unreadable after that never replaces a good
     /// calibration: the previous one stays active until the file parses.
-    async fn poll_once(&mut self, target: &ArcSwap<Calibrations>) -> Option<Reload> {
+    async fn poll_once(&mut self, target: &ScreenCalibrations) -> Option<Reload> {
         let _write_guard = CALIBRATION_WRITE_LOCK.lock().await;
         let current = scan(&self.dir).await;
         if current == self.applied {
@@ -149,7 +208,7 @@ impl ScreenCalibrationWatcher {
 
 struct Loaded {
     /// Screens that kept their previous calibration.
-    kept_previous: Vec<u8>,
+    kept_previous: Vec<ScreenId>,
     has_unreadable: bool,
     /// Whether a new list was published.
     changed: bool,
@@ -158,9 +217,9 @@ struct Loaded {
 /// Loads the files and publishes the calibrations if they differ from the active ones. The
 /// trackers take every new list for a new calibration, and drop what they learned about the old
 /// one. The caller holds [`CALIBRATION_WRITE_LOCK`].
-async fn load_into(dir: &Path, target: &ArcSwap<Calibrations>) -> Loaded {
+async fn load_into(dir: &Path, target: &ScreenCalibrations) -> Loaded {
     let loaded = screen_calibrations_from_dir_async(dir).await;
-    let active = target.load_full();
+    let active = target.load();
     let (merged, kept_previous) = merge(&active, &loaded);
     let changed = merged != *active;
     if changed {
@@ -182,26 +241,29 @@ fn log_reload(active: &Calibrations, reload: &Reload) {
     for id in &reload.kept_previous {
         tracing::warn!(
             "Screen {} calibration file is unreadable; keeping the previous calibration",
-            id
+            id.get()
         );
     }
     tracing::info!(
         "Screen calibrations reloaded; active screens: {:?}",
-        active.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+        active.iter().map(|(id, _)| id.get()).collect::<Vec<_>>()
     );
 }
 
 /// Combines a fresh load with the active calibrations: a file that loaded
 /// replaces its screen, a missing file removes it, an unreadable file keeps it.
-fn merge(previous: &Calibrations, loaded: &ScreenCalibrationsResult) -> (Calibrations, Vec<u8>) {
-    let mut merged = Calibrations::new();
+fn merge(
+    previous: &Calibrations,
+    loaded: &ScreenCalibrationsResult,
+) -> (Calibrations, Vec<ScreenId>) {
+    let mut merged = Vec::new();
     let mut kept_previous = Vec::new();
-    for id in 0..=odyssey_common::MAX_SCREEN_ID {
+    for id in ScreenId::all() {
         let fresh = loaded.calibrations.iter().find(|(i, _)| *i == id);
         let entry = if let Some(entry) = fresh {
             Some(entry.clone())
         } else if loaded.corrupted_screens.iter().any(|(i, _, _)| *i == id) {
-            let old = previous.iter().find(|(i, _)| *i == id).cloned();
+            let old = previous.get(id).map(|screen| (id, screen.clone()));
             if old.is_some() {
                 kept_previous.push(id);
             }
@@ -213,15 +275,15 @@ fn merge(previous: &Calibrations, loaded: &ScreenCalibrationsResult) -> (Calibra
             merged.push(entry);
         }
     }
-    (merged, kept_previous)
+    (merged.into_iter().collect(), kept_previous)
 }
 
 async fn scan(dir: &Path) -> Fingerprints {
-    let mut out = [None; SLOTS];
-    for (id, slot) in out.iter_mut().enumerate() {
+    let mut out = [None; ScreenId::COUNT];
+    for (id, slot) in ScreenId::all().zip(&mut out) {
         // Any metadata failure reads as absent. The loader decides what an unreadable
         // file means.
-        if let Ok(meta) = tokio::fs::metadata(dir.join(screen_file_name(id as u8))).await {
+        if let Ok(meta) = tokio::fs::metadata(dir.join(screen_file_name(id))).await {
             *slot = meta.modified().ok().map(|m| (m, meta.len(), inode(&meta)));
         }
     }
@@ -273,40 +335,37 @@ mod tests {
     }
 
     fn save(dir: &Path, id: u8, scale: f32) {
-        let path = odyssey_autocalib::session::save_calibration(dir, id, &cal(scale)).unwrap();
+        let path =
+            odyssey_autocalib::session::save_calibration(dir, ScreenId::new(id), &cal(scale))
+                .unwrap();
         bump_mtime(&path);
     }
 
     fn write_raw(dir: &Path, id: u8, contents: &str) {
-        let path = dir.join(screen_file_name(id));
+        let path = dir.join(screen_file_name(ScreenId::new(id)));
         std::fs::write(&path, contents).unwrap();
         bump_mtime(&path);
     }
 
     fn scale_of(active: &Calibrations, id: u8) -> Option<f32> {
-        active
-            .iter()
-            .find(|(i, _)| *i == id)
-            .map(|(_, c)| c.homography[(0, 0)])
+        let screen = active.get(ScreenId::new(id))?;
+        Some(screen.homography[(0, 0)])
     }
 
     /// Starts a watcher over `dir` and an empty published set, the way
     /// `run_server` does with its initial load.
-    async fn start(dir: &Path) -> (ScreenCalibrationWatcher, Arc<ArcSwap<Calibrations>>) {
+    async fn start(dir: &Path) -> (ScreenCalibrationWatcher, ScreenCalibrations) {
         let watcher = ScreenCalibrationWatcher::new(dir.to_owned()).await;
         let loaded = screen_calibrations_from_dir_async(dir).await;
         (
             watcher,
-            Arc::new(ArcSwap::from_pointee(loaded.calibrations)),
+            ScreenCalibrations::new(loaded.calibrations.into_iter().collect()),
         )
     }
 
     /// Polls until a change applies. The first differing scan only arms the
     /// debounce, so a change needs exactly two polls.
-    async fn settle(
-        watcher: &mut ScreenCalibrationWatcher,
-        target: &ArcSwap<Calibrations>,
-    ) -> Reload {
+    async fn settle(watcher: &mut ScreenCalibrationWatcher, target: &ScreenCalibrations) -> Reload {
         assert_eq!(
             watcher.poll_once(target).await,
             None,
@@ -359,7 +418,7 @@ mod tests {
         save(dir.path(), 3, 3.0);
         let (mut watcher, target) = start(dir.path()).await;
 
-        std::fs::remove_file(dir.path().join(screen_file_name(0))).unwrap();
+        std::fs::remove_file(dir.path().join(screen_file_name(ScreenId::new(0)))).unwrap();
         settle(&mut watcher, &target).await;
 
         assert_eq!(scale_of(&target.load(), 0), None);
@@ -371,7 +430,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let screens = dir.path().join("screens");
         let mut watcher = ScreenCalibrationWatcher::new(screens.clone()).await;
-        let target = Arc::new(ArcSwap::from_pointee(Calibrations::new()));
+        let target = ScreenCalibrations::default();
         assert_eq!(watcher.poll_once(&target).await, None);
 
         save(&screens, 1, 4.0);
@@ -390,19 +449,19 @@ mod tests {
         // A writer that truncated the file and has not filled it yet.
         write_raw(dir.path(), 0, "");
         let reload = settle(&mut watcher, &target).await;
-        assert_eq!(reload.kept_previous, vec![0]);
+        assert_eq!(reload.kept_previous, [ScreenId::new(0)]);
         assert_eq!(scale_of(&target.load(), 0), Some(1.0));
         assert_eq!(scale_of(&target.load(), 1), Some(5.0));
 
         // Valid JSON with a singular homography is as unusable as a partial file.
         write_raw(dir.path(), 0, &serde_json::to_string(&cal(0.0)).unwrap());
         let reload = settle(&mut watcher, &target).await;
-        assert_eq!(reload.kept_previous, vec![0]);
+        assert_eq!(reload.kept_previous, [ScreenId::new(0)]);
         assert_eq!(scale_of(&target.load(), 0), Some(1.0));
 
         // The writer finishes within the same timestamp granularity and keeps
         // the file length unchanged. A failed load must still be retried.
-        let path = dir.path().join(screen_file_name(0));
+        let path = dir.path().join(screen_file_name(ScreenId::new(0)));
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::fs::write(&path, serde_json::to_string(&cal(9.0)).unwrap()).unwrap();
         std::fs::File::options()
@@ -415,7 +474,7 @@ mod tests {
             .poll_once(&target)
             .await
             .expect("failed load is retried");
-        assert_eq!(reload.kept_previous, Vec::<u8>::new());
+        assert_eq!(reload.kept_previous, []);
         assert_eq!(scale_of(&target.load(), 0), Some(9.0));
     }
 
@@ -425,15 +484,15 @@ mod tests {
         save(dir.path(), 0, 1.0);
         save(dir.path(), 1, 5.0);
         let (mut watcher, target) = start(dir.path()).await;
-        let before = target.load_full();
+        let before = target.load();
 
         write_raw(dir.path(), 0, "not json");
         let reload = settle(&mut watcher, &target).await;
-        assert_eq!(reload.kept_previous, vec![0]);
+        assert_eq!(reload.kept_previous, [ScreenId::new(0)]);
         for _ in 0..3 {
             assert_eq!(watcher.poll_once(&target).await, None, "reported again");
         }
-        assert!(Arc::ptr_eq(&before, &target.load_full()));
+        assert!(Arc::ptr_eq(&before, &target.load()));
 
         save(dir.path(), 0, 2.0);
         settle(&mut watcher, &target).await;
@@ -447,13 +506,13 @@ mod tests {
         let (mut watcher, target) = start(dir.path()).await;
 
         // The hub stores the calibration it saves without waiting for the watcher.
-        let saved: Calibrations = [(2, cal(1.0 / 3.0))].into_iter().collect();
+        let saved: Calibrations = [(ScreenId::new(2), cal(1.0 / 3.0))].into_iter().collect();
         save(dir.path(), 2, 1.0 / 3.0);
         target.store(Arc::new(saved));
-        let before = target.load_full();
+        let before = target.load();
         settle(&mut watcher, &target).await;
 
-        assert!(Arc::ptr_eq(&before, &target.load_full()));
+        assert!(Arc::ptr_eq(&before, &target.load()));
     }
 
     #[tokio::test]
@@ -464,7 +523,7 @@ mod tests {
         write_raw(dir.path(), 4, "not json");
         let reload = settle(&mut watcher, &target).await;
 
-        assert_eq!(reload.kept_previous, Vec::<u8>::new());
+        assert_eq!(reload.kept_previous, []);
         assert_eq!(scale_of(&target.load(), 4), None);
     }
 
@@ -483,7 +542,7 @@ mod tests {
             .await
             .expect("change did not apply");
 
-        assert_eq!(reload.kept_previous, Vec::<u8>::new());
+        assert_eq!(reload.kept_previous, []);
         assert_eq!(scale_of(&target.load(), 0), Some(2.0));
     }
 
@@ -492,9 +551,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         save(dir.path(), 0, 1.0);
         let (mut watcher, target) = start(dir.path()).await;
-        let before = target.load_full();
+        let before = target.load();
 
-        let path = dir.path().join(screen_file_name(0));
+        let path = dir.path().join(screen_file_name(ScreenId::new(0)));
         let original = std::fs::read(&path).unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         std::fs::write(&path, b"{").unwrap();
@@ -511,7 +570,7 @@ mod tests {
         assert_eq!(watcher.poll_once(&target).await, None);
         assert_eq!(watcher.poll_once(&target).await, None);
 
-        assert!(Arc::ptr_eq(&before, &target.load_full()));
+        assert!(Arc::ptr_eq(&before, &target.load()));
     }
 
     #[tokio::test]
@@ -520,7 +579,7 @@ mod tests {
         let (mut watcher, target) = start(dir.path()).await;
         let cancel = CancellationToken::new();
         let task = tokio::spawn({
-            let (target, cancel) = (Arc::clone(&target), cancel.clone());
+            let (target, cancel) = (target.clone(), cancel.clone());
             async move {
                 watcher
                     .run_every(Duration::from_millis(10), target, cancel)

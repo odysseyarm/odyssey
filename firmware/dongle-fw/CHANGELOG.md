@@ -10,6 +10,8 @@ This file records user-visible changes in each release. The format follows [Keep
 - Data from the tracker takes less radio time, and accessories rarely take turns away from it. The dongle and the tracker both need this version or later for the shorter radio time.
 - The dongle transmits at +3 dBm, as the trackers now do, for more range.
 - A dongle works with one tracker and up to three accessories. Pairing another tracker replaces the one it has. If that pairing fails, the dongle goes back to the tracker it had. The dongle keeps its pairing in this update. If it had several trackers, it keeps one of them.
+- When Odyssey is closed or the computer goes to sleep, the tracker stops sending within 10 seconds, so a tracker that you forget can turn itself off.
+- The dongle and its tracker talk every 2.5 ms instead of every 7.5 ms, so the aim follows sooner. The dongle and the tracker both need this version or later. While a tracker is connected, updating a marker board through the dongle takes longer.
 
 ### Fixed
 
@@ -25,3 +27,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - The dongle no longer connects an accessory for a computer that has just disconnected. Before, the accessory could stay busy until it was switched off.
 - When the dongle can't save a tracker's new name or the removal of its pairing, it tells the computer. Before, it restarted and dropped every connection.
 - The dongle keeps answering the computer when its tracker switches off or goes out of range. Before, if the computer was just sending a lot to the tracker, the dongle could stop answering until the tracker was back.
+- A marker board pairs again with a dongle that still knows it. Before, the dongle reported an error every time, until the pairings on the board were cleared.

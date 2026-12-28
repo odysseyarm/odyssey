@@ -1,9 +1,10 @@
 //! Crash record kept in `.uninit` RAM across the reset that follows a panic or hard fault,
-//! and logged on the next boot.
+//! and reported on the next boot, over RTT and in the USB diagnostics.
 //!
 //! The handlers reset with SYSRESETREQ, which keeps RAM, but power loss does not. The
 //! bootloaders run in between, so a checksum rejects a record they overwrote.
 
+use core::fmt;
 use core::mem::MaybeUninit;
 use core::panic::PanicInfo;
 
@@ -23,7 +24,7 @@ pub enum CrashKind {
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct CrashRecord {
+pub(crate) struct CrashRecord {
     magic: u32,
     check: u32,
     kind: u32,
@@ -33,9 +34,25 @@ struct CrashRecord {
     startup_phase: u32,
 }
 
+/// The text for support. `firmware/releases.md` says how to look up the addresses.
+impl fmt::Display for CrashRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.kind() {
+            Some(CrashKind::Panic) => "panic",
+            Some(CrashKind::Fault) | None => "fault",
+        };
+        let Self { pc, lr, cfsr, .. } = self;
+        write!(f, "{kind} pc=0x{pc:08x} lr=0x{lr:08x} cfsr=0x{cfsr:08x}")
+    }
+}
+
 impl CrashRecord {
     fn checksum(&self) -> u32 {
         MAGIC ^ self.kind ^ self.pc ^ self.lr ^ self.cfsr ^ self.startup_phase
+    }
+
+    pub(crate) fn startup_phase(&self) -> Option<u8> {
+        u8::try_from(self.startup_phase).ok()
     }
 
     fn kind(&self) -> Option<CrashKind> {
@@ -79,7 +96,8 @@ fn store(kind: CrashKind, pc: u32, lr: u32) {
     };
 }
 
-/// Logs and clears the record left by the previous boot, with the reset reason.
+/// Logs the record left by the previous boot, with the reset reason, and hands it to the USB
+/// diagnostics. Clears it, so that the next crash can leave one.
 pub fn report_previous_boot() {
     // Read only: the boards' boot VBUS policy reads and clears RESETREAS after this.
     let reason = embassy_nrf::pac::RESET.resetreas().read();
@@ -87,9 +105,7 @@ pub fn report_previous_boot() {
     defmt::info!("reset reason RESETREAS={=u32:#010x}", reason.0);
 
     let Some(record) = read() else { return };
-    if let Ok(phase) = u8::try_from(record.startup_phase) {
-        crate::startup_diagnostics::record_previous_crash(phase);
-    }
+    crate::startup_diagnostics::record_previous_crash(record);
     defmt::warn!(
         "previous boot crashed: {} pc={=u32:#010x} lr={=u32:#010x} cfsr={=u32:#010x}",
         record.kind(),

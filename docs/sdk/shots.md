@@ -7,6 +7,9 @@ An impact event arrives a moment after the trigger breaks: the device detects
 the shot by its recoil, and by then it may already have moved. To score a shot,
 use the aimpoint from the moment the trigger broke, not the latest one.
 
+A [session](./quickstart.md#what-a-session-has) does this for you: its `Shot`
+event has the right aim. Read on if you use a `Client`.
+
 ![A timeline. Tracking events arrive every few milliseconds. The trigger breaks; the impact is detected a little later, after the shot delay. Subtract the shot delay from the impact's timestamp and use the tracking event closest to that time.](./images/shot-timing.svg)
 
 Each device has a **shot delay**: the time from the trigger break to the moment

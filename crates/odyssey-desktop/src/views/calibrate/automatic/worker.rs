@@ -89,7 +89,7 @@ impl Worker {
     }
 
     /// A worker without a thread, and the commands it gets.
-    #[cfg(all(test, feature = "ui-automation"))]
+    #[cfg(test)]
     pub(crate) fn without_thread() -> (Self, mpsc::Receiver<Command>) {
         let (commands, receiver) = mpsc::channel();
         let worker = Self {

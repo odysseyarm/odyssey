@@ -8,10 +8,10 @@ use num::FromPrimitive;
 use num::traits::Float;
 
 #[cfg(feature = "std")]
+use crate::ScreenId;
+#[cfg(feature = "std")]
 use crate::screen_surface::{ScreenSurface, ScreenSurfaceError, SurfaceHit, plane_hit};
 
-/// Highest screen id a hub tracks. Ids run `0..=MAX_SCREEN_ID`.
-pub const MAX_SCREEN_ID: u8 = 5;
 /// Number of markers in the pattern shown on a screen.
 pub const MARKER_PATTERN_LEN: usize = 6;
 
@@ -34,8 +34,8 @@ pub const EDGE_MARKERS: [[f64; 2]; MARKER_PATTERN_LEN] = [
 ///
 /// Since: Unreleased.
 #[cfg(feature = "std")]
-pub fn screen_file_name(id: u8) -> String {
-    format!("screen_{id}.json")
+pub fn screen_file_name(id: ScreenId) -> String {
+    format!("screen_{}.json", id.get())
 }
 
 /// How hard the markers behind a screen are driven. The tracker's exposure depends on it: the

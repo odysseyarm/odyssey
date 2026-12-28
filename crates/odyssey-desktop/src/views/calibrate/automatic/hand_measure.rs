@@ -804,7 +804,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod ui_tests {
     use std::cell::RefCell;
     use std::rc::Rc;

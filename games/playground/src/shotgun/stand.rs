@@ -161,7 +161,7 @@ fn play(
 
     // Only the last shell of a frame has its drawing on screen.
     let mut last = None;
-    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
+    for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         let color = hub.color(shot.shooter);
         let dir = glass_point(shot.aim, aspect) * eye.unit - from;
         let Some(fired) = round.shoot(shot.shooter, from, dir, shot.ago) else {

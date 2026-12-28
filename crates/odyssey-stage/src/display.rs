@@ -2,7 +2,7 @@
 //! tracker, simulator and Blender tools already share.
 
 use nalgebra::{Matrix3, Point3, Quaternion, SMatrix, SVector, UnitQuaternion, Vector3};
-use odyssey_common::{EDGE_MARKERS, ScreenCalibration, ScreenCorners, ScreenSurface};
+use odyssey_common::{EDGE_MARKERS, ScreenCalibration, ScreenCorners, ScreenId, ScreenSurface};
 use odyssey_sim::dataset::{SceneDescription, SceneScreen};
 use serde::{Deserialize, Serialize};
 
@@ -66,7 +66,7 @@ pub struct Imported {
     /// The display is this screen of a running hub. The hub's simulated units
     /// then look at the hub's own copy of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hub_screen: Option<u8>,
+    pub hub_screen: Option<ScreenId>,
 }
 
 impl Imported {
@@ -248,7 +248,7 @@ impl Display {
             self.measured_calibration()?
         };
         let screen = SceneScreen {
-            id: 0,
+            id: 0.into(),
             calibration,
             marker_ids,
         };
@@ -343,7 +343,7 @@ impl Display {
     }
 
     /// The screen of a running hub that this display is, if it is one.
-    pub fn hub_screen(&self) -> Option<u8> {
+    pub fn hub_screen(&self) -> Option<ScreenId> {
         self.imported.as_ref()?.hub_screen
     }
 
@@ -568,7 +568,7 @@ mod tests {
             point.y += dy;
         }
         calibration.homography *= Matrix3::new(1.0, 0.0, -dx, 0.0, 1.0, -dy, 0.0, 0.0, 1.0);
-        let hub = SceneScreen::from_calibration(1, calibration);
+        let hub = SceneScreen::from_calibration(ScreenId::new(1), calibration);
         let adopted = Display::from_screen(&hub, true).unwrap();
         assert!(adopted.is_hub_screen());
         assert!((adopted.width_m - 2.0).abs() < 1e-4 && (adopted.height_m - 1.0).abs() < 1e-4);

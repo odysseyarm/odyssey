@@ -114,8 +114,8 @@ surface.
 
 ## Screen corners
 
-`get_screen_info_by_id` returns a screen's corners, `tl`, `tr`, `bl`, and `br`,
-in meters. They come from the screen calibration, which measures **y
+`get_screen_list` returns each calibrated screen's corners, `tl`, `tr`, `bl`, and
+`br`, in meters. They come from the screen calibration, which measures **y
 downward**, unlike the pose. To use a corner in the pose's frame, negate its y:
 
 ```text

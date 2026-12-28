@@ -10,7 +10,7 @@ use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use donger_common::links;
-use donger_common::streams::StreamInfos;
+use donger_common::streams::{StreamSet, Streams};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::spim::Error;
@@ -68,7 +68,7 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
     pub usb_configured: UsbConfigHandle,
     pub settings: &'static mut Settings,
     pub l2cap_channels: P::L2capChannels,
-    /// Transport that carries reports right now. Requests are accepted from every transport.
+    /// Transport that `GetTransportMode` names. Requests are accepted from every transport.
     pub data_mode: fn() -> TransportMode,
     /// Complete SemVer build identity.
     pub firmware_version_string: &'static str,
@@ -92,7 +92,12 @@ pub async fn object_mode<'a, P: Platform>(
     let mut pkt_rcv = RequestReader::new(&mut ctx.usb_rcv);
     let reports = Reports::new();
     let reply_channel = Channel::<(UnitMsg, u32), 4>::new();
-    let stream_infos = StreamInfos::without_spots();
+    let streams = Streams::without_spots();
+    let report_link = || {
+        let usb = ((ctx.data_mode)() == TransportMode::Usb).then(usb::generation);
+        streams.report_link(usb, ctx.l2cap_channels.session_generation())
+    };
+    let streams_on = || streams.on(report_link());
     let impact_settings = ImpactSettings::new(&ctx.settings.general);
     let near = ctx.paj7025r2;
     let wide = ctx.paj7025r3;
@@ -115,7 +120,7 @@ pub async fn object_mode<'a, P: Platform>(
     let a = usb_rcv_loop::<P>(
         near,
         wide,
-        &stream_infos,
+        &streams,
         reply_channel.sender(),
         &mut pkt_rcv,
         ctx.usb_configured,
@@ -130,7 +135,7 @@ pub async fn object_mode<'a, P: Platform>(
         reply_channel.receiver(),
         ctx.usb_configured,
         &ctx.l2cap_channels,
-        ctx.data_mode,
+        &report_link,
     );
     let motion_clock = odyssey_protocol::MotionClock::default();
     let motion = RefCell::default();
@@ -140,7 +145,7 @@ pub async fn object_mode<'a, P: Platform>(
         &motion_clock,
         &motion,
         &reports,
-        &stream_infos,
+        &streams_on,
         &impact_settings,
     );
     let d = obj_loop(
@@ -151,14 +156,9 @@ pub async fn object_mode<'a, P: Platform>(
         &near_exposure_us,
         &motion,
         &reports,
-        &stream_infos,
+        &streams_on,
     );
-    let e = battery_loop(
-        &reports,
-        &stream_infos,
-        ctx.battery_soc,
-        ctx.battery_charging,
-    );
+    let e = battery_loop(&reports, &streams_on, ctx.battery_soc, ctx.battery_charging);
     // A sensor/control error must cancel the other loops, not wait forever for
     // the background reporting loops to finish.
     let start = match select3(a, d, join3(b, c, e)).await {
@@ -191,7 +191,7 @@ pub async fn object_mode<'a, P: Platform>(
 async fn usb_rcv_loop<'d, P: Platform>(
     paj7025r2: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     paj7025r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
-    stream_infos: &StreamInfos,
+    streams: &Streams,
     usb_replies: Sender<'_, (UnitMsg, u32), 4>,
     pkt_rcv: &mut RequestReader<'_>,
     usb_configured: UsbConfigHandle,
@@ -303,7 +303,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                 }))
                             }
                             Request::StreamUpdate(update) => {
-                                stream_infos.update(update).map(|()| Response::Ok)
+                                streams.update(link, update).map(|()| Response::Ok)
                             }
                             Request::ImageCommand(command) => {
                                 let usb = matches!(link, Link::Usb { .. });
@@ -401,7 +401,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     }
 }
 
-/// Sends reports over `data_mode()` and USB replies only to their original host. Each bulk IN
+/// Sends reports over `report_link()` and USB replies only to their original host. Each bulk IN
 /// endpoint has its own writer, so a report that the host does not read cannot hold back a
 /// reply. A USB write in progress is abandoned when USB goes away, so reports move to BLE
 /// without waiting for a stalled transfer.
@@ -411,7 +411,7 @@ async fn usb_snd_loop<L: L2capChannels>(
     usb_replies: Receiver<'_, (UnitMsg, u32), 4>,
     usb_configured: UsbConfigHandle,
     l2cap_channels: &L,
-    data_mode: fn() -> TransportMode,
+    report_link: &impl Fn() -> Link,
 ) -> ! {
     let control = async {
         let replies = usb::replies();
@@ -432,8 +432,14 @@ async fn usb_snd_loop<L: L2capChannels>(
                 Some(report) => report,
                 None => reports.receive().await,
             };
-            match report_link(data_mode(), l2cap_channels.session_generation()) {
-                Some(Link::Usb { .. }) => {
+            let link = report_link();
+            // A report that was waiting when a host left may be of a format the next one doesn't
+            // know.
+            if !links::is_negotiated(link) {
+                continue;
+            }
+            match link {
+                Link::Usb { .. } => {
                     let queued = || reports.try_receive();
                     let (used, unsent) =
                         match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
@@ -453,30 +459,15 @@ async fn usb_snd_loop<L: L2capChannels>(
                     )
                     .await;
                 }
-                Some(Link::Ble { .. }) => {
+                Link::Ble { .. } => {
                     let _ = l2cap_channels.data_tx().try_send(msg);
                 }
-                None => {}
             }
         }
     };
     match select(control, data).await {
         Either::First(never) | Either::Second(never) => never,
     }
-}
-
-/// Returns the link that reports go to, or `None` while its host has not said a compatible `Hello`.
-/// The streams stay on when a host leaves, and the next one may not know their format.
-fn report_link(mode: TransportMode, ble_session: u32) -> Option<Link> {
-    let link = match mode {
-        TransportMode::Usb => Link::Usb {
-            generation: usb::generation(),
-        },
-        TransportMode::Ble => Link::Ble {
-            session: ble_session,
-        },
-    };
-    links::is_negotiated(link).then_some(link)
 }
 
 async fn write_usb<E: core::fmt::Debug>(
@@ -499,13 +490,13 @@ async fn write_usb<E: core::fmt::Debug>(
 
 async fn battery_loop(
     reports: &Reports,
-    stream_infos: &StreamInfos,
+    streams_on: &impl Fn() -> StreamSet,
     battery_soc: &'static AtomicU8,
     battery_charging: &'static AtomicBool,
 ) -> ! {
     loop {
         embassy_time::Timer::after_secs(1).await;
-        if stream_infos.battery.enabled() {
+        if streams_on().battery {
             let percent = battery_soc.load(Ordering::Relaxed);
             let charging = battery_charging.load(Ordering::Relaxed);
             reports.push(UnitMsg::BatteryReport(BatteryReport { percent, charging }));
@@ -519,7 +510,7 @@ async fn imu_loop<P: Platform>(
     motion_clock: &odyssey_protocol::MotionClock,
     motion: &RefCell<ImuBatcher>,
     reports: &Reports,
-    stream_infos: &StreamInfos,
+    streams_on: &impl Fn() -> StreamSet,
     impact_settings: &ImpactSettings,
 ) {
     const G: f32 = 9.806_65;
@@ -563,13 +554,13 @@ async fn imu_loop<P: Platform>(
         let gyro = Vector3::new(gx, gy, gz);
         let batch = motion.borrow_mut().push(ts_micros, accel, gyro);
         if let Some(batch) = batch
-            && stream_infos.imu.enabled()
+            && streams_on().imu
         {
             reports.push(UnitMsg::ImuBatch(batch));
         }
 
         // Impact threshold is in m/s^2.
-        if stream_infos.impact.enabled() {
+        if streams_on().impact {
             let accel_magnitude_ms2 = accel.magnitude();
 
             let threshold_ms2 = impact_settings.threshold() as f32;
@@ -603,13 +594,13 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
     near_exposure_us: &Cell<Option<u32>>,
     motion: &RefCell<ImuBatcher>,
     reports: &Reports,
-    stream_infos: &StreamInfos,
+    streams_on: &impl Fn() -> StreamSet,
 ) -> Result<Infallible, Paj7025Error<DeviceError<Error, Infallible>>> {
     // TODO: starting the trigger freezes everything when used with the raw USB driver.
     trigger.start();
 
     loop {
-        if stream_infos.marker.enabled() {
+        if streams_on().markers {
             let exposure_us = if let Some(exposure_us) = near_exposure_us.get() {
                 exposure_us
             } else {
@@ -650,7 +641,7 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
             );
             // Nothing awaits between the two, so the report writer finds both and packs the frame
             // with the motion up to it.
-            if stream_infos.imu.enabled()
+            if streams_on().imu
                 && let Some(batch) = motion.borrow_mut().take()
             {
                 reports.push(UnitMsg::ImuBatch(batch));
@@ -782,26 +773,5 @@ impl ImpactSettings {
             .store(settings.impact_threshold, Ordering::Relaxed);
         self.suppress_ms
             .store(settings.suppress_ms, Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reports_go_only_to_a_host_that_said_hello_in_this_session() {
-        assert_eq!(report_link(TransportMode::Ble, 7), None);
-        links::set_hello(Link::Ble { session: 7 }, true);
-        assert_eq!(
-            report_link(TransportMode::Ble, 7),
-            Some(Link::Ble { session: 7 })
-        );
-        // Another host connects while the streams are still on.
-        assert_eq!(report_link(TransportMode::Ble, 8), None);
-        links::set_hello(Link::Ble { session: 8 }, false);
-        assert_eq!(report_link(TransportMode::Ble, 8), None);
-        // The Bluetooth host is still there, but reports go to USB now.
-        assert_eq!(report_link(TransportMode::Usb, 7), None);
     }
 }

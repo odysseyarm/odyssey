@@ -26,6 +26,7 @@ use gpui::{
     WindowKind, div, img, px, relative,
 };
 use history::HistoryByDevice;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 
@@ -155,7 +156,7 @@ struct ZeroView {
     _workspace_changed: Subscription,
     control_changes: Vec<Subscription>,
     history_task: Option<Task<()>>,
-    tracking_screen: tokio::sync::watch::Sender<Option<u8>>,
+    tracking_screen: tokio::sync::watch::Sender<Option<ScreenId>>,
     _impacts: Task<()>,
     _readiness: Task<()>,
 }
@@ -507,7 +508,7 @@ impl Render for ZeroView {
     }
 }
 
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
 

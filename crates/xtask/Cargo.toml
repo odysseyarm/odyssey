@@ -95,7 +95,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha1 = "0.11"
 sha2 = "0.11"
 ureq = "3"
-zip = { version = "8", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 expect-test = "1.5"

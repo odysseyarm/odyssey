@@ -142,7 +142,6 @@ dependencies = [
  "backon",
  "better-boot",
  "better-ota",
- "ble-crypto",
  "bootloader-info",
  "bt-hci",
  "bt-hci-transport",
@@ -178,6 +177,7 @@ dependencies = [
  "report-queue",
  "slot-table",
  "static_cell",
+ "tracker-link",
  "trouble-host",
 ]
 
@@ -1589,7 +1589,8 @@ dependencies = [
 [[package]]
 name = "icmsg"
 version = "0.1.0"
-source = "git+https://github.com/0e4ef622/icmsg-rs#05ace2732af1993c00f1e3e5fd9765979b7823eb"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09061be001443924b4f2bbbd2fc3a9c1b18906d1c0b24833f08f1fb95cda7fb7"
 dependencies = [
  "elain",
  "embassy-futures",
@@ -1955,7 +1956,7 @@ dependencies = [
 [[package]]
 name = "npm1300-rs"
 version = "0.1.0"
-source = "git+https://github.com/a6b6f64a/npm1300-rs#44c1cd3c2640ce58ee1b74548692d5a621053d5b"
+source = "git+https://github.com/thermigo/npm1300-rs?rev=24ff7ca1985471a563f47c67eae9d0c4c54b4e5c#24ff7ca1985471a563f47c67eae9d0c4c54b4e5c"
 dependencies = [
  "bitflags 2.13.2",
  "device-driver",
@@ -2075,7 +2076,7 @@ dependencies = [
 [[package]]
 name = "odyssey-cv"
 version = "0.1.0"
-source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#56b8073ae7f8fd077c7055765c7c92dc44787537"
+source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#0b91c11dbe1576259755eeef6e55db73bde76395"
 dependencies = [
  "arrayvec",
  "microfft",
@@ -2812,9 +2813,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracker-link"
+version = "0.0.0"
+dependencies = [
+ "backon",
+ "ble-crypto",
+ "bt-hci",
+ "bt-hci-transport",
+ "defmt 1.2.0",
+ "embassy-futures",
+ "embassy-sync",
+ "embassy-time",
+ "embedded-io 0.7.1",
+ "embedded-io-async 0.7.0",
+ "heapless 0.9.4",
+ "odyssey-protocol",
+ "report-queue",
+ "trouble-host",
+]
+
+[[package]]
 name = "trouble-host"
 version = "0.8.0"
-source = "git+https://github.com/embassy-rs/trouble#da44b34f67e1ee8efe977a5a975804b8b21962d4"
+source = "git+https://github.com/embassy-rs/trouble.git?rev=da44b34f67e1ee8efe977a5a975804b8b21962d4#da44b34f67e1ee8efe977a5a975804b8b21962d4"
 dependencies = [
  "bt-hci",
  "defmt 1.2.0",
@@ -2833,7 +2854,7 @@ dependencies = [
 [[package]]
 name = "trouble-host-macros"
 version = "0.6.0"
-source = "git+https://github.com/embassy-rs/trouble#da44b34f67e1ee8efe977a5a975804b8b21962d4"
+source = "git+https://github.com/embassy-rs/trouble.git?rev=da44b34f67e1ee8efe977a5a975804b8b21962d4#da44b34f67e1ee8efe977a5a975804b8b21962d4"
 dependencies = [
  "convert_case 0.8.0",
  "darling",

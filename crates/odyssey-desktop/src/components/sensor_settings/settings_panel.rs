@@ -14,15 +14,15 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, div, px,
 };
 use odyssey_hub_client::client::Client;
+use odyssey_hub_common::config::ExposureMode;
 use odyssey_hub_common::device::Device;
-use odyssey_hub_server_interface::ExposureMode;
 
 use super::brightness::stepped;
 use super::exposure_rows::{exposure_rows, parse_exposure_gain};
 use super::field_issue::{FieldIssue, visible_issue};
 use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
 use super::number_field::{bind_text, number_row, push_text, row};
-use super::op_status::{OpStatus, rpc_failure, status_line};
+use super::op_status::{NoHub, OpStatus, rpc_failure, status_line};
 use super::pag_sensor_panel::PagPanel;
 use super::paj_sensor_panel::PajPanel;
 use super::product_ids::SensorFamily;
@@ -628,20 +628,21 @@ async fn run_operation(
 ) -> Option<()> {
     match operation {
         SettingsOperation::ReadSource => {
-            let device = this
+            let connected = this
                 .update(cx, |this, cx| {
                     if !this.exposure_shown
                         || this.target.tunable_sensors() != Some(SensorFamily::Pag)
                     {
                         return None;
                     }
-                    Some(SensorSettings::hub_client(cx)?.device(this.target.device.clone()))
+                    Some((SensorSettings::hub_client(cx)?, this.target.device.clone()))
                 })
                 .ok()?;
-            let Some(device) = device else {
+            let Some((client, device)) = connected else {
                 return Some(());
             };
-            let source = runtime::spawn(async move { exposure_source(&device).await }).await;
+            let source =
+                runtime::spawn(async move { exposure_source(&client, device).await }).await;
             this.update_in(cx, |this, window, cx| {
                 this.source = match source {
                     Ok(Ok(source)) => Some(source),
@@ -681,9 +682,9 @@ async fn run_operation(
             let changed = match device {
                 Some(device) => runtime::spawn(async move { device.set_exposure_mode(mode).await })
                     .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|changed| changed.map_err(|error| error.to_string())),
-                None => Err("not connected to the hub".into()),
+                    .map_err(eros::ErrorUnion::from)
+                    .and_then(|changed| Ok(changed?)),
+                None => Err(NoHub.into()),
             };
             this.update(cx, |this, cx| {
                 this.form.loading = false;
@@ -788,7 +789,7 @@ async fn run_operation(
                     Err(error) => {
                         tracing::error!("reading settings task failed: {error}");
                         this.form
-                            .finish_write(rpc_failure("read the settings", &error));
+                            .finish_write(rpc_failure("read the settings", &error.into()));
                     }
                 }
                 cx.notify();
@@ -812,7 +813,7 @@ async fn run_operation(
                 .await
                 .unwrap_or_else(|error| {
                     tracing::error!("writing settings task failed: {error}");
-                    rpc_failure("change the settings", &error)
+                    rpc_failure("change the settings", &error.into())
                 });
             this.update_in(cx, |this, _, cx| {
                 this.form.finish_write(status);

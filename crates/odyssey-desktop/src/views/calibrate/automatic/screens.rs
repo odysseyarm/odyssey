@@ -8,14 +8,12 @@
 use chrono::{DateTime, Local, TimeZone};
 use gpui::{Div, Styled as _};
 use odyssey_autocalib::session::Correction;
-use odyssey_common::MAX_SCREEN_ID;
+use odyssey_common::ScreenId;
 
 use crate::theme::Palette;
 
-pub(crate) const SCREEN_COUNT: usize = MAX_SCREEN_ID as usize + 1;
-
 /// The name people see for screen `id`, counted from 1.
-pub(crate) fn screen_label(id: u8) -> String {
+pub(crate) fn screen_label(id: ScreenId) -> String {
     format!("Screen {}", u32::from(id) + 1)
 }
 
@@ -179,7 +177,7 @@ fn gpui_label(x: f32, y: f32, color: gpui::Rgba, text: String) -> gpui::AnyEleme
 pub(crate) const SAVING_REPLACES: &str =
     "Saving replaces it, and Calibration history keeps the old one.";
 
-pub(crate) fn replaces_note(id: u8) -> String {
+pub(crate) fn replaces_note(id: ScreenId) -> String {
     format!(
         "{} already has a calibration. {SAVING_REPLACES}",
         screen_label(id)
@@ -190,10 +188,8 @@ pub(crate) fn replaces_note(id: u8) -> String {
 /// setups have one screen, and a monitor whose key changed (a new resolution or scale) is still
 /// that screen. If it is a second screen after all, the notes on Setup and Review say what saving
 /// replaces, and Undo and Calibration history bring the old calibration back.
-pub(crate) fn default_screen(remembered: Option<u8>) -> u8 {
-    remembered
-        .filter(|&id| usize::from(id) < SCREEN_COUNT)
-        .unwrap_or(0)
+pub(crate) fn default_screen(remembered: Option<ScreenId>) -> ScreenId {
+    remembered.filter(|id| id.is_tracked()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -202,7 +198,7 @@ mod tests {
 
     fn correction(at_unix_ms: u64, moved: &[(usize, [f32; 2])]) -> Correction {
         Correction {
-            screen_id: 0,
+            screen_id: 0.into(),
             at_unix_ms,
             moved: moved
                 .iter()
@@ -245,22 +241,22 @@ mod tests {
 
     #[test]
     fn people_count_screens_from_one() {
-        assert_eq!(screen_label(0), "Screen 1");
-        assert_eq!(screen_label(5), "Screen 6");
+        assert_eq!(screen_label(0.into()), "Screen 1");
+        assert_eq!(screen_label(5.into()), "Screen 6");
     }
 
     #[test]
     fn remembered_screen_wins_even_when_it_is_already_calibrated() {
-        assert_eq!(default_screen(Some(2)), 2);
+        assert_eq!(default_screen(Some(2.into())), 2.into());
     }
 
     #[test]
     fn without_a_memory_the_first_screen_is_used() {
-        assert_eq!(default_screen(None), 0);
+        assert_eq!(default_screen(None), 0.into());
     }
 
     #[test]
     fn a_remembered_screen_that_no_longer_exists_is_ignored() {
-        assert_eq!(default_screen(Some(200)), 0);
+        assert_eq!(default_screen(Some(200.into())), 0.into());
     }
 }

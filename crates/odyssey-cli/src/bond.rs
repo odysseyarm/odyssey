@@ -4,6 +4,7 @@ use clap::Args;
 use eros::Context as _;
 use odyssey_protocol::v1::{BondRecord, Capabilities};
 use odyssey_usb::device::{MuxDevice, VmDevice};
+use odyssey_usb::find::UsbDevice;
 
 use crate::usb_discovery::{format_bd_addr, list_muxes, list_vm_usb_devices};
 
@@ -21,11 +22,12 @@ pub(crate) struct BondArgs {
     pub device: Option<usize>,
 }
 
-async fn list_vm_devices() -> eros::Result<Vec<nusb::DeviceInfo>> {
+async fn list_vm_devices() -> eros::Result<Vec<UsbDevice>> {
     let mut devices = Vec::new();
-    for info in list_vm_usb_devices()? {
-        match VmDevice::probe_transport_mode(&info).await {
-            Ok(_) => devices.push(info),
+    for device in list_vm_usb_devices()? {
+        let info = device.info();
+        match VmDevice::probe_transport_mode(info).await {
+            Ok(_) => devices.push(device),
             Err(e) => eprintln!(
                 "Skipping {:04X}:{:04X}: probe failed: {e}",
                 info.vendor_id(),
@@ -36,30 +38,12 @@ async fn list_vm_devices() -> eros::Result<Vec<nusb::DeviceInfo>> {
     Ok(devices)
 }
 
-/// Derives the static random BLE address from the first six FICR bytes of the USB serial.
-///
-/// The serial is 16 uppercase hex characters encoding 8 bytes, low word then high word.
-fn bd_addr_from_serial(serial: &str) -> eros::Result<[u8; 6]> {
-    if serial.len() < 12 {
-        eros::bail!("Serial number too short to derive BD address: {serial}");
-    }
-    if !serial.is_ascii() {
-        eros::bail!("USB serial number is not ASCII hexadecimal");
-    }
-    let mut addr = [0u8; 6];
-    for i in 0..6 {
-        addr[i] = u8::from_str_radix(&serial[i * 2..i * 2 + 2], 16)
-            .with_context(|| format!("Failed to parse serial number byte {i}"))?;
-    }
-    Ok(odyssey_protocol::control::ble_address(addr))
-}
-
 async fn pick_mux(index: Option<usize>) -> eros::Result<(MuxDevice, [u8; 6])> {
     let muxes = list_muxes()?;
     if muxes.is_empty() {
         eros::bail!("No dongle found (VID:0x1915 PID:0x5212)");
     }
-    let info = if let Some(i) = index {
+    let dongle = if let Some(i) = index {
         muxes
             .into_iter()
             .nth(i)
@@ -76,11 +60,11 @@ async fn pick_mux(index: Option<usize>) -> eros::Result<(MuxDevice, [u8; 6])> {
             .next()
             .ok_or_else(|| eros::error!("No dongle found"))?
     };
-    let serial = info
-        .serial_number()
-        .ok_or_else(|| eros::error!("Dongle has no USB serial number"))?;
-    let dongle_bd_addr = bd_addr_from_serial(serial)?;
-    let mux = MuxDevice::connect_usb(info)
+    let uuid = dongle
+        .uuid()
+        .ok_or_else(|| eros::error!("The dongle's USB serial number is not its address"))?;
+    let dongle_bd_addr = odyssey_protocol::control::ble_address(uuid);
+    let mux = MuxDevice::connect_usb(dongle.into_info())
         .await
         .context("Failed to connect to dongle")?
         .into_device()
@@ -99,7 +83,7 @@ async fn pick_device(index: Option<usize>) -> eros::Result<VmDevice> {
     if devs.is_empty() {
         eros::bail!("No device found.");
     }
-    let info = if let Some(i) = index {
+    let device = if let Some(i) = index {
         devs.into_iter()
             .nth(i)
             .ok_or_else(|| eros::error!("Device index {i} not found"))?
@@ -114,7 +98,7 @@ async fn pick_device(index: Option<usize>) -> eros::Result<VmDevice> {
             .next()
             .ok_or_else(|| eros::error!("No device found"))?
     };
-    VmDevice::connect_usb_any_mode(info)
+    VmDevice::connect_usb_any_mode(device.into_info())
         .await
         .context("Failed to connect to device")?
         .into_device()
@@ -186,27 +170,4 @@ pub(crate) async fn handle_bond(args: BondArgs) -> eros::Result<()> {
         format_bd_addr(device_bd_addr)
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::bd_addr_from_serial;
-
-    #[test]
-    fn usb_serial_address_is_static_random_and_rejects_invalid_input() {
-        bd_addr_from_serial("0é00000000000").unwrap_err();
-        bd_addr_from_serial("not-hex-serial").unwrap_err();
-        assert_eq!(
-            bd_addr_from_serial("0123456789ABCDEF").ok(),
-            Some([0x01, 0x23, 0x45, 0x67, 0x89, 0xEB])
-        );
-        assert_eq!(
-            bd_addr_from_serial("306B466645BC2184").ok(),
-            Some([0x30, 0x6B, 0x46, 0x66, 0x45, 0xFC])
-        );
-        assert_eq!(
-            bd_addr_from_serial("EFC6201F4A0B9BCA").ok(),
-            Some([0xEF, 0xC6, 0x20, 0x1F, 0x4A, 0xCB])
-        );
-    }
 }

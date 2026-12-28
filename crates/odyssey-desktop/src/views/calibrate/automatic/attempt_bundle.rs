@@ -193,7 +193,10 @@ mod tests {
         assert_eq!(size, fs::metadata(&path).unwrap().len());
 
         let mut zip = zip::ZipArchive::new(File::open(&path).unwrap()).unwrap();
-        let mut names: Vec<_> = zip.file_names().map(str::to_owned).collect();
+        let mut names: Vec<_> = zip
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
         names.sort();
         assert_eq!(names.len(), 2 + 3 * 3 + 2 + 1, "{names:?}");
         for expected in [

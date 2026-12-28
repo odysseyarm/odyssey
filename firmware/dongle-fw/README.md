@@ -125,7 +125,7 @@ The factory bootloader sits at a board-specific address outside these partitions
 
 RAM is 256 KiB in total. The MBR/bootloader handoff reserves the first eight bytes.
 
-The SDC reservation is 52,208 bytes, for four centrals with 18 TX and 18 RX buffers. That is exactly what the controller asks for with this configuration (`Builder::required_memory`), so it has to change along with it. A smaller allocation makes controller initialization fail before the USB command tasks start.
+The SDC reservation is 54,096 bytes, for four centrals with 18 TX and 18 RX buffers. That is exactly what the controller asks for with this configuration (`Builder::required_memory`), so it has to change along with it. A smaller allocation makes controller initialization fail before the USB command tasks start.
 
 trouble-host has four connections and 24 L2CAP channels, on the existing 64-packet pool. The firmware runs one tracker task plus three accessory GATT session task instances.
 
@@ -133,7 +133,7 @@ A hardware stress run is required before release. Linker bounds enforce the flas
 
 ## Host protocol
 
-The dongle speaks numeric wire protocol `0.10.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte is versioned separately from the wire protocol's semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
+The dongle speaks numeric wire protocol `0.10.0`. Dongles have [their own version](../../docs/development/protocol.md#protocol-versions), so a change to the protocol of trackers alone leaves it as it is. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte is versioned separately from the wire protocol's semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
 
 Two links carry `HostToDongle`:
 
@@ -203,7 +203,11 @@ The dongle runs Embassy's trouble-host BLE stack on Nordic's SoftDevice Controll
 
 The tracker's link runs on the 2M PHY and carries packets of up to 251 bytes (data length extension), so most messages fit in one packet. Both sides have to support long packets, and each side asks for its own direction. Both sides transmit at +3 dBm, the most that the trackers' nRF5340 can do.
 
-The dongle and its tracker talk every 7.5 ms, and the dongle and an accessory every 30 ms. Every connection has 2.5 ms for certain at its turn. A turn runs on while a side has more to send and no other connection is due. One interval of the tracker has room for its turn and those of two accessories. The constants are in `src/ble/central.rs`. Accessory intervals must stay a multiple of the tracker's, or the turns drift into each other and one of the two is dropped ([Nordic's scheduling rules](https://nrfconnectdocs.nordicsemi.com/ncs/latest/nrfxlib/softdevice_controller/doc/scheduling.html)).
+The dongle and its tracker talk every 2.5 ms, and the dongle and an accessory every 30 ms. A link starts with 7.5 ms, because Bluetooth allows no shorter one at first. The dongle then asks for 2.5 ms (Bluetooth's shorter connection intervals). A tracker with older firmware refuses, and its link stays at 7.5 ms.
+
+Every connection has 2.5 ms for certain at its turn. A turn runs on while a side has more to send and no other connection is due. At 2.5 ms the tracker alone fills the radio's time, so each turn of an accessory takes the place of one of the tracker's. With three accessories, about 300 turns a second are left for the 180 camera frames of the fastest tracker. The constants and the checks of this sum are in [`dongle-link/src/airtime.rs`](../dongle-link/src/airtime.rs). Accessory intervals must stay a multiple of the tracker's, or the turns drift into each other and one of the two is dropped ([Nordic's scheduling rules](https://nrfconnectdocs.nordicsemi.com/ncs/latest/nrfxlib/softdevice_controller/doc/scheduling.html)).
+
+The short interval has a price while a tracker is connected. An accessory's turn can no longer run on, so an update of a marker board through the dongle can take more than twice as long. The background scan gets what the turns leave, in shorter pieces, so it takes more advertisements to notice a device.
 
 ### Connection flow
 
@@ -322,6 +326,6 @@ When you work with the dongle, you might encounter the following issues.
 
 ## See also
 
-- `crates/odyssey-protocol`: postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`). The wire protocol version is numeric `0.10.0`.
+- `crates/odyssey-protocol`: postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`). The protocol version of dongles is numeric `0.10.0`.
 - [trouble-host](https://github.com/embassy-rs/trouble): Embassy BLE host stack
 - [nrf-sdc](https://github.com/alexmoon/nrf-sdc): Nordic SoftDevice Controller bindings

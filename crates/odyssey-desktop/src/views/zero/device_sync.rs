@@ -2,6 +2,7 @@
 //! tracker, the selected tracker, and whether it is ready.
 
 use gpui::{App, AppContext as _, Context, Window};
+use odyssey_common::ScreenId;
 
 use super::ZeroView;
 use super::device_controls::DeviceControls;
@@ -64,7 +65,7 @@ impl ZeroView {
     }
 
     /// The screen that this display shows, if trackers can find it by a saved calibration.
-    pub(super) fn usable_screen(&self, cx: &App) -> Option<u8> {
+    pub(super) fn usable_screen(&self, cx: &App) -> Option<ScreenId> {
         let workspace = self.workspace.read(cx);
         workspace
             .calibrations
@@ -72,7 +73,7 @@ impl ZeroView {
             .copied()
             .filter(|id| {
                 !workspace.calibration_loading
-                    && *id <= odyssey_common::MAX_SCREEN_ID
+                    && id.is_tracked()
                     && workspace.saved_calibration_ids.contains(id)
             })
     }

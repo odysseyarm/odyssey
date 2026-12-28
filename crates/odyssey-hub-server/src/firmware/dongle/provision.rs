@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use nusb::hotplug::HotplugEvent;
 use odyssey_protocol::USB_VENDOR_ID;
+use odyssey_usb::find::{self, DONGLE_FACTORY_BOOTLOADER_ID, UsbEvent};
 use serialport::{SerialPort, SerialPortType};
 
 use super::layout::{
@@ -16,9 +16,8 @@ use super::layout::{
 };
 use super::nordic::{self, Link, Package, Query};
 use super::{
-    DongleTarget, DongleUpdateError, DongleUpdateProgress, FACTORY_BOOTLOADER_PID, FirmwareEntry,
-    download_application, enter_bootloader, flash_application, is_dongle, package, read_asset,
-    wait_for_port,
+    DongleTarget, DongleUpdateError, DongleUpdateProgress, FirmwareEntry, download_application,
+    enter_bootloader, flash_application, package, read_asset, wait_for_port,
 };
 
 const SERIAL_PORT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -79,9 +78,7 @@ pub async fn provision_dongle(
         return Err(DongleUpdateError::FactoryBootloaderRequired);
     }
     let factory = target.device().await?;
-    if factory.product_id() != FACTORY_BOOTLOADER_PID
-        || !is_dongle(factory.product_id(), &target.id)
-    {
+    if factory.info().product_id() != DONGLE_FACTORY_BOOTLOADER_ID {
         return Err(DongleUpdateError::IdentityChanged);
     }
     let stage_version = nordic_version(&entry.requires_bootloader)?;
@@ -108,7 +105,7 @@ pub async fn provision_dongle(
             bridges.push(bridge);
         }
         // Subscribe before EXECUTE so a rapid disconnect cannot be mistaken for the old DFU instance.
-        let mut watch = nusb::watch_devices()?;
+        let mut watch = find::watch()?;
         if target.device().await?.id() != factory.id() {
             return Err(DongleUpdateError::IdentityChanged);
         }
@@ -122,7 +119,7 @@ pub async fn provision_dongle(
         on_progress(DongleUpdateProgress::WaitingForButton);
         let ready = tokio::time::timeout(BUTTON_TIMEOUT, async {
             while let Some(event) = watch.next().await {
-                if matches!(event, HotplugEvent::Disconnected(id) if id == factory.id()) {
+                if matches!(event, UsbEvent::Disconnected(id) if id == factory.id()) {
                     return wait_for_port(&target, &mut watch, |found| found.factory_bootloader)
                         .await;
                 }
@@ -144,7 +141,7 @@ pub async fn provision_dongle(
     } else {
         None
     };
-    let mut watch = nusb::watch_devices()?;
+    let mut watch = find::watch()?;
     on_progress(DongleUpdateProgress::InstallingBootloader);
     tokio::task::spawn_blocking(move || match selected {
         Some(index) => link.flash(&stages[index], |_, _| {}),
@@ -200,7 +197,7 @@ fn serial_port(target: &DongleTarget) -> Result<Option<String>, DongleUpdateErro
             return false;
         }
         matches!(&port.port_type, SerialPortType::UsbPort(info)
-        if info.vid == USB_VENDOR_ID && info.pid == FACTORY_BOOTLOADER_PID
+        if info.vid == USB_VENDOR_ID && info.pid == DONGLE_FACTORY_BOOTLOADER_ID
         && info.location.as_ref().is_some_and(|location| {
             let bus = location.bus_id();
             // nusb pads Linux bus numbers and formats macOS bus numbers in hexadecimal.

@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use super::VmDevice;
 use crate::device::transport::encode;
 
-pub(super) fn hello(max_message: u16) -> Hello {
+pub(in crate::device) fn hello(max_message: u16) -> Hello {
     Hello::new(
         DeviceKind::Tracker,
         0x5210,

@@ -13,7 +13,7 @@ pub const TRACKER_SERVICE_UUID: u128 = 0x9b7a1001_4f4e_4f44_5953_53455941524d;
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[cfg_attr(feature = "minicbor", cbor(map))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BondEntry {

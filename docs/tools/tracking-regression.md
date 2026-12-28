@@ -41,6 +41,7 @@ tracking-regression validate-trace TRACE.cbor
 tracking-regression surface-suite surface-report.json
 tracking-regression validate-asset SCENE.glb
 tracking-regression relabel-scene INPUT.json OUTPUT.json --asset SCENE.glb
+tracking-regression measure-camera-delay TRACE.cbor REPORT.json
 tracking-regression measure-marker-noise PHYSICAL.cbor MODEL.json
 tracking-regression apply-marker-noise SYNTHETIC.cbor MODEL.json SEED NOISY.cbor
 tracking-regression dump FILE.cbor
@@ -85,6 +86,73 @@ status.
 Legacy arrival clocks are wall-clock milliseconds, and import normalizes them
 to microseconds. Equal timestamps keep their order. Backward clocks and
 overflow are rejected.
+
+## Measure the camera delay
+
+An ATS Lite1 can't see when its camera takes a frame. The firmware takes the
+time of the camera's interrupt and subtracts a constant, `OBJECT_READY_DELAY_US`
+in [`object_mode.rs`](../../firmware/atslite-common/src/object_mode.rs). A wrong
+constant makes the aim lead or trail a moving tracker. `measure-camera-delay`
+finds the right one from a recording. It also finds how far the motion sensor is
+turned against the camera.
+
+1. Calibrate the screen and connect the tracker over USB. Then close Odyssey, so
+   that the hub doesn't use the tracker, and keep the markers on.
+2. Start the recorder. It starts and stops when you press Enter.
+
+   ```sh
+   cargo run -p odyssey-vision-tool --bin record -- session.bin
+   ```
+
+3. Record for 30 seconds. Stand about two picture widths from the screen and
+   swing the aim across it, left and right and up and down, about once every two
+   seconds. Roll the tracker too. Keep all six markers in view.
+4. Write `template.json`. In place of `CALIBRATION`, put the content of the
+   screen's saved `screen_0.json`.
+
+   ```json
+   {
+     "name": "camera-delay",
+     "source": { "id": "tracker", "device_uuid": [0, 0, 0, 0, 0, 1] },
+     "screens": [{ "id": 0, "calibration": CALIBRATION }],
+     "thresholds": {
+       "min_availability": 0.5,
+       "min_truth_matches": 0,
+       "max_aim_rmse": null,
+       "max_position_rmse_m": null,
+       "max_jump": null,
+       "max_reacquisition_us": null
+     }
+   }
+   ```
+
+5. Import the recording and measure:
+
+   ```sh
+   tracking-regression import-recording session.bin template.json trace.cbor
+   tracking-regression measure-camera-delay trace.cbor
+   ```
+
+The command replays the recording through the hub's tracker with other frame
+times and with the motion turned. It looks for the values at which the markers
+are closest to where the filter expects them.
+
+| Field | Meaning |
+|---|---|
+| `frames_late_ms` | How much later than they were taken the frames are stamped. Add it to the constant of the firmware that made the recording. |
+| `imu_to_camera_deg` | The turn from the motion sensor to the camera, about the camera's axes to the right, down and forward. |
+| `sd` | One standard deviation of the value beside it. |
+| `marker_error_mrad` | RMS distance between the markers and where the filter expected them, as recorded and with the measured values. |
+| `problems` | Why not to use the result. The command then exits with a nonzero status. |
+
+A recording has too little motion if the delay is less certain than 0.3 ms or an
+angle less than 0.3 degrees. A value at the edge of the search, 6 ms or 5
+degrees, is a problem too, because the real one can be beyond it.
+
+In simulation, 30 seconds of calm swings give the delay to 0.1 ms and the angles
+to 0.1 degrees. The simulation has no lens error and no scale error in the motion
+sensor, so expect less of a real recording. Measure three recordings before you
+change the constant. They should agree within 0.3 ms.
 
 ## Software and hardware boundary
 

@@ -2,7 +2,7 @@
 
 use gpui::{App, Context, Task};
 use odyssey_autocalib::camera::CameraInfo;
-use odyssey_common::MarkerPower;
+use odyssey_common::{MarkerPower, ScreenId};
 use odyssey_hub_common::config::MonitorKey;
 
 use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
@@ -26,7 +26,7 @@ impl Wizard {
     }
 
     /// The screen id Setup shows as chosen.
-    pub(crate) fn screen_id(&self) -> u8 {
+    pub(crate) fn screen_id(&self) -> ScreenId {
         self.screen_choice
             .unwrap_or_else(|| default_screen(self.remembered_screen))
     }

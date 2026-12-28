@@ -1,5 +1,6 @@
-use odyssey_usb::device::MuxDevice;
+use eros::Context as _;
 
+use super::pairing_hardware_tests::dongle_device;
 use super::*;
 
 #[tokio::test]
@@ -30,17 +31,9 @@ async fn recovery_then_runtime_detach_reaches_hello() -> eros::Result<()> {
         .await?;
         eros::ensure!(id.eq_ignore_ascii_case(&serial), "dongle identity changed");
         tokio::time::sleep(Duration::from_secs(75)).await;
-        let info = nusb::list_devices()
-            .await?
-            .find(|info| {
-                info.vendor_id() == USB_VENDOR_ID
-                    && info.product_id() == APP_PID
-                    && info
-                        .serial_number()
-                        .is_some_and(|id| id.eq_ignore_ascii_case(&serial))
-            })
-            .ok_or_else(|| std::io::Error::other("application lost after trial deadline"))?;
-        let device = MuxDevice::connect_usb(info).await?.into_device()?;
+        let device = dongle_device(&serial)
+            .await
+            .context("application lost after trial deadline")?;
         let expected = entry.version.parse::<odyssey_protocol::FirmwareVersion>()?;
         eros::ensure!(
             device.hello().firmware_version == expected,

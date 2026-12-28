@@ -7,7 +7,7 @@ use gpui::{App, Context};
 use odyssey_autocalib::session::{
     Correction, load_calibration, restore, save_calibration, save_correction,
 };
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::{self, MonitorDisplayKind, MonitorScreen, UiState};
 use odyssey_hub_server::lock_calibrations_blocking;
 
@@ -65,7 +65,7 @@ impl Displays {
 /// A failed write leaves the screen's calibration as it was.
 async fn write_calibration(
     calibration: ScreenCalibration<f32>,
-    screen_id: u8,
+    screen_id: ScreenId,
     remember: Option<(MonitorInfo, DisplayKind)>,
     writer: UiStateWriter,
 ) -> eros::Result<Written> {
@@ -180,7 +180,7 @@ impl Wizard {
 
     /// Whether saving replaces a calibration.
     pub(crate) fn replaces(&self, cx: &App) -> bool {
-        self.workspace.read(cx).existing_screens[usize::from(self.screen_id())]
+        self.workspace.read(cx).existing_screens[self.screen_id().index()]
     }
 
     /// Whether the calibration can be saved. The demo's is made up, so only temporary settings

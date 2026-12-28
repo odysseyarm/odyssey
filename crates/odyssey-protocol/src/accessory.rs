@@ -60,7 +60,7 @@ pub const MANTIS_SHOT_MARKER: u8 = 1;
 ///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
@@ -99,7 +99,7 @@ impl Profile {
 ///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
@@ -115,7 +115,7 @@ pub struct Capabilities {
 ///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -173,7 +173,7 @@ impl Command {
 ///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
@@ -191,7 +191,7 @@ pub enum Reply {
 ///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -244,7 +244,7 @@ impl core::fmt::Display for Error {
 ///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -267,7 +267,7 @@ pub struct Completion {
 ///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Debug, PartialEq, Eq)]
 pub enum Event {

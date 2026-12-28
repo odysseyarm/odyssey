@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "hci-commands"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Runs HCI commands on a Bluetooth controller that is a library, and answers each one with its event"
+publish = false
+
+[dependencies]
+bt-hci = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+bt-hci-transport = "0.1"
+critical-section = { version = "1.2", features = ["std"] }
+embassy-futures = "0.1.2"
+embedded-io = { version = "0.7", features = ["std"] }
+embedded-io-async = "0.7"
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_code = "deny"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+unwrap_used = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+[lints.cargo]
+unused_dependencies = "deny"

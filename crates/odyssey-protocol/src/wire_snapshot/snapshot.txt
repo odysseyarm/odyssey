@@ -1,0 +1,364 @@
+# Everything that crosses the wire, from crates/odyssey-protocol/src/wire_snapshot.rs. Released
+# devices and apps keep the wire they were built with, so a difference can break them. To see what
+# a change does, write this file again and read its diff:
+#
+#   UPDATE_EXPECT=1 cargo test -p odyssey-protocol --features schema wire_snapshot
+#
+# The title above a difference says whom it affects. "When the wire snapshot changes" in
+# docs/development/protocol.md says what to do about it. The numbers in the examples count up, so
+# that a value matches its bytes.
+
+Affects trackers, apps and dongles. See docs/development/protocol.md
+
+  version::TRACKER = [0, 10, 0]
+  USB_INTERFACE_PROTOCOL = 1
+  codes of DeviceKind: 0 Tracker, 1 Dongle, 2 MarkerBoard
+  codes of Error: 0 Unsupported, 1 InvalidArgument, 2 Busy, 3 Failed
+  codes of PropId: 0 Uuid, 1 ProductId, 2 Name, 3 NetCoreVersion, 4 BootloaderVersion, 5 FirmwareVersion
+  codes of ConfigId: 0 ImpactThreshold, 1 SuppressMs, 2 Accel, 3 Gyro, 4 CameraNf, 5 CameraWf, 6 StereoIso
+  codes of TransportMode: 0 Usb, 1 Ble
+  codes of PairingError: 0 Timeout, 1 Cancelled, 2 NotBleMode, 3 BondsFull
+  codes of Stream: 0 Markers, 1 Imu, 2 Impact, 3 Battery, 4 Spots
+  codes of StreamAction: 0 Enable, 1 Disable, 2 DisableAll
+  a request and its answers
+    takes Request { id: 1, body: CancelPairing } = [079033526bbd0100]
+    answers Response { id: 1, key: [51, 82, 107, 189], result: Ok(Ok) } = [079033526bbd0100]
+    answers Response { id: 1, key: [51, 82, 107, 189], result: Err(Busy) } = [089058550585010002]
+  odyssey/Request/SupportedEndpoints, key c06d3a57
+    takes () = []
+    answers List([[1, 2, 3, 4], [5, 6, 7, 8]]) = [020102030405060708], items up to 32
+  odyssey/Request/Hello, key 261a88a5, peers of every version use it to update
+    takes HostHello { protocol: [1, 2, 3] } = [010203]
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Unknown, protocol: [9, 10, 11], data_schema_hash: [12, 13, 14, 15, 16, 17, 18, 19], capabilities: Capabilities(20), ota_revision: 21, bootloader_version: Unknown, netcore_version: Unknown, max_message: 22, extensions: List([23, 24]) } = [01020603040506070800090a0b080c0d0e0f101112131415000016021718], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Stable { core: [9, 10, 11] }, protocol: [12, 13, 14], data_schema_hash: [15, 16, 17, 18, 19, 20, 21, 22], capabilities: Capabilities(23), ota_revision: 24, bootloader_version: Unknown, netcore_version: Unknown, max_message: 25, extensions: List([26, 27]) } = [01020603040506070801090a0b0c0d0e080f101112131415161718000019021a1b], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Nightly { core: [9, 10, 11], date: 12, time: 13, commit: [14, 15, 16, 17, 18, 19] }, protocol: [20, 21, 22], data_schema_hash: [23, 24, 25, 26, 27, 28, 29, 30], capabilities: Capabilities(31), ota_revision: 32, bootloader_version: Unknown, netcore_version: Unknown, max_message: 33, extensions: List([34, 35]) } = [01020603040506070802090a0b0c0d0e0f10111213141516081718191a1b1c1d1e1f20000021022223], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Dev { core: [9, 10, 11], commit: Some([12, 13, 14, 15, 16, 17]), dirty: true }, protocol: [18, 19, 20], data_schema_hash: [21, 22, 23, 24, 25, 26, 27, 28], capabilities: Capabilities(29), ota_revision: 30, bootloader_version: Unknown, netcore_version: Unknown, max_message: 31, extensions: List([32, 33]) } = [01020603040506070803090a0b010c0d0e0f1011011213140815161718191a1b1c1d1e00001f022021], extensions up to 32
+  odyssey/Request/ReadProp, key fc966790
+    takes ProductId = [01]
+    answers Uuid([1, 2, 3, 4, 5, 6]) = [0006010203040506]
+    answers ProductId(1) = [0101]
+    answers Name(DeviceName("ab")) = [02026162], items up to 32
+    answers NetCoreVersion(Unknown) = [0300]
+    answers BootloaderVersion(Unknown) = [0400]
+    answers FirmwareVersion(Unknown) = [0500]
+    answers NetCoreVersion(Stable { core: [1, 2, 3] }) = [0301010203]
+    answers NetCoreVersion(Nightly { core: [1, 2, 3], date: 4, time: 5, commit: [6, 7, 8, 9, 10, 11] }) = [03020102030405060708090a0b]
+    answers NetCoreVersion(Dev { core: [1, 2, 3], commit: Some([4, 5, 6, 7, 8, 9]), dirty: true }) = [03030102030104050607080901]
+  odyssey/Request/ReadConfig, key f6c1faa0
+    takes SuppressMs = [01]
+    answers ImpactThreshold(1) = [0001]
+    answers SuppressMs(1) = [0101]
+    answers Accel(AccelConfig { bias: [1.0, 2.0, 3.0], scale: [4.0, 5.0, 6.0] }) = [020000803f0000004000004040000080400000a0400000c040]
+    answers Gyro(GyroConfig { bias: [1.0, 2.0, 3.0] }) = [030000803f0000004000004040]
+    answers CameraNf(CameraConfig { matrix: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], distortion: [10.0, 11.0, 12.0, 13.0, 14.0] }) = [040000803f0000004000004040000080400000a0400000c0400000e04000000041000010410000204100003041000040410000504100006041]
+    answers CameraWf(CameraConfig { matrix: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], distortion: [10.0, 11.0, 12.0, 13.0, 14.0] }) = [050000803f0000004000004040000080400000a0400000c0400000e04000000041000010410000204100003041000040410000504100006041]
+    answers StereoIso(StereoConfig { rotation: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], translation: [10.0, 11.0, 12.0] }) = [060000803f0000004000004040000080400000a0400000c0400000e0400000004100001041000020410000304100004041]
+  odyssey/Request/WriteConfig, key 6446ddee
+    takes ImpactThreshold(1) = [0001]
+    takes SuppressMs(1) = [0101]
+    takes Accel(AccelConfig { bias: [1.0, 2.0, 3.0], scale: [4.0, 5.0, 6.0] }) = [020000803f0000004000004040000080400000a0400000c040]
+    takes Gyro(GyroConfig { bias: [1.0, 2.0, 3.0] }) = [030000803f0000004000004040]
+    takes CameraNf(CameraConfig { matrix: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], distortion: [10.0, 11.0, 12.0, 13.0, 14.0] }) = [040000803f0000004000004040000080400000a0400000c0400000e04000000041000010410000204100003041000040410000504100006041]
+    takes CameraWf(CameraConfig { matrix: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], distortion: [10.0, 11.0, 12.0, 13.0, 14.0] }) = [050000803f0000004000004040000080400000a0400000c0400000e04000000041000010410000204100003041000040410000504100006041]
+    takes StereoIso(StereoConfig { rotation: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], translation: [10.0, 11.0, 12.0] }) = [060000803f0000004000004040000080400000a0400000c0400000e0400000004100001041000020410000304100004041]
+    answers () = []
+  odyssey/Request/FlashSettings, key a1dd193a
+    takes () = []
+    answers () = []
+  odyssey/Request/SetName, key 30e55ff1
+    takes DeviceName("ab") = [026162], items up to 32
+    answers () = []
+  odyssey/Request/ListBonds, key 17336ded
+    takes () = []
+    answers List([BondSlot { addr: [1, 2, 3, 4, 5, 6], connected: true }, BondSlot { addr: [7, 8, 9, 10, 11, 12], connected: true }]) = [020601020304050601060708090a0b0c01], items up to 4
+  odyssey/Request/AddBond, key 58cb9dd4
+    takes BondRecord { addr: [1, 2, 3, 4, 5, 6], ltk: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22], security_level: 23, bonded: true, irk: Some([24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]) } = [06010203040506100708090a0b0c0d0e0f1011121314151617010118191a1b1c1d1e1f2021222324252627]
+    answers () = []
+  odyssey/Request/RemoveBond, key 279f32ef
+    takes BondRef { addr: [1, 2, 3, 4, 5, 6] } = [06010203040506]
+    answers () = []
+  odyssey/Request/ClearBonds, key ccb0ca43
+    takes () = []
+    answers () = []
+  odyssey/Request/StartPairing, key 61f547dc
+    takes PairingStart { timeout_ms: 1 } = [01]
+    answers () = []
+  odyssey/Request/CancelPairing, key 33526bbd
+    takes () = []
+    answers () = []
+  odyssey/Request/GetTransportMode, key 006c79a4
+    takes () = []
+    answers Ble = [01]
+  odyssey/Request/SetTransportMode, key 4b5cc02c
+    takes Ble = [01]
+    answers Ble = [01]
+  odyssey/Request/Reboot, key ca40660b
+    takes () = []
+    answers () = []
+  odyssey/Request/StreamUpdate, key ed7d5ffc
+    takes StreamUpdate { stream: Imu, action: DisableAll } = [0102]
+    answers () = []
+  odyssey/Request/ReadRegister, key 3662566b
+    takes Register { port: Nf, bank: 1, address: 2 } = [000102]
+    takes Register { port: Wf, bank: 1, address: 2 } = [010102]
+    answers ReadRegisterResponse { bank: 1, address: 2, data: 3 } = [010203]
+  odyssey/Request/WriteRegister, key d7d83725
+    takes WriteRegister { port: Nf, bank: 1, address: 2, data: 3 } = [00010203]
+    takes WriteRegister { port: Wf, bank: 1, address: 2, data: 3 } = [01010203]
+    answers () = []
+  odyssey/Request/MarkerHint, key 9c856835
+    takes MarkerHint { points: [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12]], len: 13, brightness: 14 } = [0102030405060708090a0b0c0d0e]
+    answers () = []
+  odyssey/Request/Vendor, key 464f376a
+    takes Vendor { tag: 1, data: VendorData { len: 2, data: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100] } } = [010262030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061626364]
+    answers () = []
+  odyssey/Request/ImageCommand, key 0efaa61f
+    takes Start { generation: 1, config: ImageStreamConfig { camera: Nf, fps: 2 } } = [00010002]
+    takes Stop { generation: 1 } = [0101]
+    takes Renew { generation: 1 } = [0201]
+    takes Start { generation: 1, config: ImageStreamConfig { camera: Wf, fps: 2 } } = [00010102]
+    answers () = []
+  odyssey/Request/Ota, key 46f13158, peers of every version use it to update
+    takes List([1, 2]) = [020102], items up to 225
+    answers [1, 2, 3, 4, 5, 6, 7, 8, 9] = [010203040506070809]
+  odyssey/Request/PowerOff, key ea423193
+    takes () = []
+    answers () = []
+  odyssey/Request/NrfDfu, key ef985923, peers of every version use it to update
+    takes List([1, 2]) = [020102], items up to 225
+    answers List([1, 2]) = [020102], items up to 15
+  odyssey/Request/GetAutoExposure, key d6da4eb0
+    takes () = []
+    answers true = [01]
+  odyssey/Request/SetAutoExposure, key b877d7d2
+    takes true = [01]
+    answers () = []
+  odyssey/Request/SetTrackingExposure, key c8a31c76
+    takes TrackingExposure { exposure: 1, gain: 2 } = [0102]
+    answers () = []
+  odyssey/UnitMsg/PairingResult, key 68364ef0
+    sends PairingResult { result: Ok(BondedDevice { addr: [1, 2, 3, 4, 5, 6], name: DeviceName("ab") }) } = [0006010203040506026162], name up to 32
+    sends PairingResult { result: Err(Cancelled) } = [0101]
+  odyssey/UnitMsg/ImageStatus, key 9e66ce08
+    sends ImageStatus { generation: 1, status: Started } = [0100]
+    sends ImageStatus { generation: 1, status: Stopped } = [0101]
+    sends ImageStatus { generation: 1, status: UnsupportedCamera } = [0102]
+    sends ImageStatus { generation: 1, status: UsbRequired } = [0103]
+    sends ImageStatus { generation: 1, status: Busy } = [0104]
+    sends ImageStatus { generation: 1, status: CaptureError } = [0105]
+    sends ImageStatus { generation: 1, status: Unsupported } = [0106]
+    sends ImageStatus { generation: 1, status: RebootRequired } = [0107]
+    sends ImageStatus { generation: 1, status: LeaseExpired } = [0108]
+  odyssey/UnitMsg/ImageChunk, key 9feadd6b
+    sends ImageChunk { generation: 1, frame_id: 2, timestamp_us: 3, objects_timestamp_us: 4, camera: Nf, width: 5, height: 6, object_count: 7, offset: 8, len: 9, data: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201] } = [01020304000506070809c0010a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9]
+    sends ImageChunk { generation: 1, frame_id: 2, timestamp_us: 3, objects_timestamp_us: 4, camera: Wf, width: 5, height: 6, object_count: 7, offset: 8, len: 9, data: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201] } = [01020304010506070809c0010a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9]
+  odyssey/UnitMsg/ImageObject, key 733cd1cd
+    sends ImageObject { generation: 1, frame_id: 2, index: 3, feature: ObjectFeature { id: 4, x: 5.0, y: 6.0, area: 7, mean_brightness: 8, max_brightness: Some(9), bounds: Some([10, 11, 12, 13]), radius: Some(14.0), aspect_ratio: Some(15.0), is_circle: Some(true) } } = [010203040000a0400000c04007080109010a0b0c0d010000604101000070410101]
+  odyssey/UnitMsg/Vendor, key 015f7418
+    sends Vendor { tag: 1, data: VendorData { len: 2, data: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100] } } = [010262030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061626364]
+  all reports, key 22cee577c1b16788
+  report 0, fingerprint b1532c2b
+    sends MarkersReport(MarkersReport { timestamp: 1, points: [[2, 3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15], [16, 17], [18, 19], [20, 21], [22, 23], [24, 25], [26, 27], [28, 29], [30, 31], [32, 33]] }) = [000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021]
+  report 1, fingerprint 30cd34d9
+    sends SparseMarkersReport(SparseMarkersReport { timestamp: 1, mask: 2, points: List([[3, 4], [5, 6]]) }) = [0101020203040506], points up to 16
+  report 2, fingerprint 0bc5d6f6
+    sends ImuReport(ImuReport { timestamp: 1, accel: [[2.0, 3.0, 4.0]], gyro: [[5.0, 6.0, 7.0]], duration_us: 8 }) = [02010000004000004040000080400000a0400000c0400000e04008]
+  report 3, fingerprint c75fc944
+    sends ImuBatch(ImuBatch { timestamp: 1, duration_us: 2, samples: List([ImuSample { accel_g: [0.0015, 0.002, 0.0024], gyro_dps: [0.4, 0.44, 0.5] }, ImuSample { accel_g: [0.0044, 0.005, 0.0054], gyro_dps: [0.75, 0.8, 0.9] }]) }) = [0301020206080a0c0e10121416181a1c], samples up to 12
+  report 4, fingerprint 287aae97
+    sends ImpactReport(ImpactReport { timestamp: 1 }) = [0401]
+  report 5, fingerprint bcfd42bd
+    sends BatteryReport(BatteryReport { percent: 1, charging: true }) = [050101]
+  report 6, fingerprint 3e63a321
+    sends LegacyCombinedMarkersReport(CombinedMarkersReport { timestamp: 1, nf_points: [[2, 3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15], [16, 17], [18, 19], [20, 21], [22, 23], [24, 25], [26, 27], [28, 29], [30, 31], [32, 33]], wf_points: [[34, 35], [36, 37], [38, 39], [40, 41], [42, 43], [44, 45], [46, 47], [48, 49], [50, 51], [52, 53], [54, 55], [56, 57], [58, 59], [60, 61], [62, 63], [64, 65]] }) = [060102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4041]
+  report 7, fingerprint none
+    sends SpotsReport(SpotsReport { exposure: 1, gain: 2, spots: List([SpotFeature { x: 3, y: 4, area: 5, avg: 6, is_circle: true }, SpotFeature { x: 7, y: 8, area: 9, avg: 10, is_circle: true }]) }) = [0701020203040506010708090a01], spots up to 16
+  extensions of Hello = 011cb1532c2b30cd34d90bc5d6f6c75fc944287aae97bcfd42bd3e63a321
+  update frames, revision 1
+    takes Query = [00], up to 1 bytes
+    takes Begin { image: NetCore, size: 84148994, crc32: 151521030 } = [01010203040506070809], up to 10 bytes
+    takes Data { offset: 67305985, data: [5] } = [020102030405], up to 245 bytes
+    takes Commit = [03], up to 1 bytes
+    takes Abort = [04], up to 1 bytes
+    takes Confirm = [05], up to 1 bytes
+    answers Status { error: InvalidFrame, app_slot: 2, supported: 3, staged: 4, receiving: Some(Application), offset: 5 } = [010102230105000000]
+  bytes of an update image: 0 Application, 1 NetCore, 2 Bootloader
+  bytes of an update result: 0 Ok, 1 InvalidFrame, 2 Busy, 3 Unsupported, 4 Size, 5 Offset, 6 Alignment, 7 Flash, 8 Checksum, 9 Image, 10 State, 11 Starting, 12 SensorFailed, 13 AwaitingConfirmation
+  TRACKER_SERVICE_UUID = 9b7a10014f4e4f44595353455941524d
+  PSM_CONTROL = 128
+  PSM_DATA = 129
+  EP0_SEND = 48
+  EP0_RECV = 49
+  BULK_OUT = 1
+  BULK_CONTROL_IN = 1
+  BULK_DATA_IN = 2
+  MAX_MESSAGE = 264
+  MAX_HELLO_TRANSFER = 178
+  MAX_RELAYED_TRANSFER = 243
+  BLE_SDU = 251
+  EP0_TRANSFER = 256
+  UNIT_USB_RX = 512
+  MAX_OTA_FRAME = 225
+
+Affects dongles and apps. See docs/development/protocol.md
+
+  version::DONGLE = [0, 10, 0]
+  USB_INTERFACE_PROTOCOL = 1
+  codes of DeviceKind: 0 Tracker, 1 Dongle, 2 MarkerBoard
+  codes of Error: 0 Unsupported, 1 InvalidArgument, 2 Busy, 3 Failed
+  codes of PairingError: 0 Timeout, 1 Cancelled, 2 NotBleMode, 3 BondsFull
+  odyssey/DongleRequest/SupportedEndpoints, key 8f6974ac, peers of every version use it to update
+    takes () = []
+    answers List([[1, 2, 3, 4], [5, 6, 7, 8]]) = [020102030405060708], items up to 32
+  odyssey/DongleRequest/Hello, key 38d00196, peers of every version use it to update
+    takes HostHello { protocol: [1, 2, 3] } = [010203]
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Unknown, protocol: [9, 10, 11], data_schema_hash: [12, 13, 14, 15, 16, 17, 18, 19], capabilities: Capabilities(20), ota_revision: 21, bootloader_version: Unknown, netcore_version: Unknown, max_message: 22, extensions: List([23, 24]) } = [01020603040506070800090a0b080c0d0e0f101112131415000016021718], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Stable { core: [9, 10, 11] }, protocol: [12, 13, 14], data_schema_hash: [15, 16, 17, 18, 19, 20, 21, 22], capabilities: Capabilities(23), ota_revision: 24, bootloader_version: Unknown, netcore_version: Unknown, max_message: 25, extensions: List([26, 27]) } = [01020603040506070801090a0b0c0d0e080f101112131415161718000019021a1b], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Nightly { core: [9, 10, 11], date: 12, time: 13, commit: [14, 15, 16, 17, 18, 19] }, protocol: [20, 21, 22], data_schema_hash: [23, 24, 25, 26, 27, 28, 29, 30], capabilities: Capabilities(31), ota_revision: 32, bootloader_version: Unknown, netcore_version: Unknown, max_message: 33, extensions: List([34, 35]) } = [01020603040506070802090a0b0c0d0e0f10111213141516081718191a1b1c1d1e1f20000021022223], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Dev { core: [9, 10, 11], commit: Some([12, 13, 14, 15, 16, 17]), dirty: true }, protocol: [18, 19, 20], data_schema_hash: [21, 22, 23, 24, 25, 26, 27, 28], capabilities: Capabilities(29), ota_revision: 30, bootloader_version: Unknown, netcore_version: Unknown, max_message: 31, extensions: List([32, 33]) } = [01020603040506070803090a0b010c0d0e0f1011011213140815161718191a1b1c1d1e00001f022021], extensions up to 32
+  odyssey/DongleRequest/ListDevices, key 90b27072, peers of every version use it to update
+    takes () = []
+    answers List([[1, 2, 3, 4, 5, 6]]) = [01010203040506], items up to 1
+  odyssey/DongleRequest/SubscribeDevices, key dc6250da, peers of every version use it to update
+    takes () = []
+    answers () = []
+  odyssey/DongleRequest/UnsubscribeDevices, key 4792394b, peers of every version use it to update
+    takes () = []
+    answers () = []
+  odyssey/DongleRequest/ListBonds, key 44487148
+    takes () = []
+    answers List([BondedDevice { addr: [1, 2, 3, 4, 5, 6], name: DeviceName("ab") }]) = [0106010203040506026162], items up to 1, name up to 32
+  odyssey/DongleRequest/ClearBonds, key 82c7d8d5
+    takes () = []
+    answers () = []
+  odyssey/DongleRequest/AddBond, key edc75ca9
+    takes BondRecord { addr: [1, 2, 3, 4, 5, 6], ltk: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22], security_level: 23, bonded: true, irk: Some([24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]) } = [06010203040506100708090a0b0c0d0e0f1011121314151617010118191a1b1c1d1e1f2021222324252627]
+    answers () = []
+  odyssey/DongleRequest/UpdateBondName, key 01b44672
+    takes UpdateBondName { unit: [1, 2, 3, 4, 5, 6], name: DeviceName("ab") } = [06010203040506026162], name up to 32
+    answers () = []
+  odyssey/DongleRequest/StartPairing, key c4e21904
+    takes PairingStart { timeout_ms: 1 } = [01]
+    answers () = []
+  odyssey/DongleRequest/CancelPairing, key 869931f2
+    takes () = []
+    answers () = []
+  odyssey/DongleRequest/Accessory, key fc8dd3f5, peers of every version use it to update
+    takes Request { id: 1, command: Capabilities } = [0100]
+    takes Request { id: 1, command: Scan { enabled: true } } = [010101]
+    takes Request { id: 1, command: Connect { address: [2, 3, 4, 5, 6, 7], profile: MarkerControlBoard, enroll: true } } = [01020203040506070001]
+    takes Request { id: 1, command: Disconnect { address: [2, 3, 4, 5, 6, 7] } } = [0103020304050607]
+    takes Request { id: 1, command: MarkerDemand { address: [2, 3, 4, 5, 6, 7], active: true } } = [010402030405060701]
+    takes Request { id: 1, command: MarkerMode { address: [2, 3, 4, 5, 6, 7], mode: Auto } } = [010502030405060700]
+    takes Request { id: 1, command: Connect { address: [2, 3, 4, 5, 6, 7], profile: DryFireMag, enroll: true } } = [01020203040506070101]
+    takes Request { id: 1, command: Connect { address: [2, 3, 4, 5, 6, 7], profile: MantisX, enroll: true } } = [01020203040506070201]
+    takes Request { id: 1, command: MarkerMode { address: [2, 3, 4, 5, 6, 7], mode: Off } } = [010502030405060701]
+    takes Request { id: 1, command: MarkerMode { address: [2, 3, 4, 5, 6, 7], mode: On } } = [010502030405060702]
+    answers () = []
+  odyssey/DongleRequest/MarkerOta, key 86fea065, peers of every version use it to update
+    takes MarkerOtaExchange { address: [1, 2, 3, 4, 5, 6], frame: List([7, 8]) } = [010203040506020708], frame up to 225
+    answers MarkerOtaReply { status: Some([1, 2, 3, 4, 5, 6, 7, 8, 9]), max_frame: 10, firmware_version: Unknown } = [010102030405060708090a00]
+    answers MarkerOtaReply { status: Some([1, 2, 3, 4, 5, 6, 7, 8, 9]), max_frame: 10, firmware_version: Stable { core: [11, 12, 13] } } = [010102030405060708090a010b0c0d]
+    answers MarkerOtaReply { status: Some([1, 2, 3, 4, 5, 6, 7, 8, 9]), max_frame: 10, firmware_version: Nightly { core: [11, 12, 13], date: 14, time: 15, commit: [16, 17, 18, 19, 20, 21] } } = [010102030405060708090a020b0c0d0e0f101112131415]
+    answers MarkerOtaReply { status: Some([1, 2, 3, 4, 5, 6, 7, 8, 9]), max_frame: 10, firmware_version: Dev { core: [11, 12, 13], commit: Some([14, 15, 16, 17, 18, 19]), dirty: true } } = [010102030405060708090a030b0c0d010e0f1011121301]
+  odyssey/DongleRequest/ListAccessoryBonds, key a4481a44
+    takes () = []
+    answers List([[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]]) = [020102030405060708090a0b0c], items up to 6
+  odyssey/DongleRequest/RemoveAccessoryBond, key 55d666e5
+    takes [1, 2, 3, 4, 5, 6] = [010203040506]
+    answers () = []
+  odyssey/DongleToHost/DevicesChanged, key 309fa519
+    sends List([[1, 2, 3, 4, 5, 6]]) = [01010203040506], items up to 1
+  odyssey/DongleToHost/PairingResult, key 1dd19f23
+    sends PairingResult { result: Ok(BondedDevice { addr: [1, 2, 3, 4, 5, 6], name: DeviceName("ab") }) } = [0006010203040506026162], name up to 32
+    sends PairingResult { result: Err(Cancelled) } = [0101]
+  odyssey/DongleToHost/AccessoryCompletion, key b0587239
+    sends Completion { id: 1, result: Ok(Done) } = [010000]
+    sends Completion { id: 1, result: Err(Unsupported) } = [010100]
+    sends Completion { id: 1, result: Ok(Capabilities(Capabilities { total_capacity: 2, tracker_capacity: 3, accessory_capacity: 4, connected_trackers: 5, connected_accessories: 6, connecting_accessories: 7 })) } = [010001020304050607]
+    sends Completion { id: 1, result: Err(Busy) } = [010101]
+    sends Completion { id: 1, result: Err(Capacity) } = [010102]
+    sends Completion { id: 1, result: Err(NotConnected) } = [010103]
+    sends Completion { id: 1, result: Err(UnknownPeer) } = [010104]
+    sends Completion { id: 1, result: Err(InvalidProfile) } = [010105]
+    sends Completion { id: 1, result: Err(Security) } = [010106]
+    sends Completion { id: 1, result: Err(BondStorage) } = [010107]
+    sends Completion { id: 1, result: Err(Timeout) } = [010108]
+    sends Completion { id: 1, result: Err(Disconnected) } = [010109]
+    sends Completion { id: 1, result: Err(Gatt) } = [01010a]
+    sends Completion { id: 1, result: Err(NotificationTooLarge) } = [01010b]
+  odyssey/DongleToHost/AccessoryEvent, key 87dd7c6c
+    sends Discovered { address: [1, 2, 3, 4, 5, 6], profile: MarkerControlBoard, name: List([7, 8]) } = [0001020304050600020708], name up to 32
+    sends Connected { address: [1, 2, 3, 4, 5, 6], profile: MarkerControlBoard } = [0101020304050600]
+    sends Disconnected { address: [1, 2, 3, 4, 5, 6] } = [02010203040506]
+    sends Notification { address: [1, 2, 3, 4, 5, 6], profile: MarkerControlBoard, data: List([7, 8]) } = [0301020304050600020708], data up to 64
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: Unsupported } = [0401020304050600]
+    sends PairingWindow { address: [1, 2, 3, 4, 5, 6], seconds_remaining: 7 } = [0501020304050607]
+    sends Discovered { address: [1, 2, 3, 4, 5, 6], profile: DryFireMag, name: List([7, 8]) } = [0001020304050601020708], name up to 32
+    sends Discovered { address: [1, 2, 3, 4, 5, 6], profile: MantisX, name: List([7, 8]) } = [0001020304050602020708], name up to 32
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: Busy } = [0401020304050601]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: Capacity } = [0401020304050602]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: NotConnected } = [0401020304050603]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: UnknownPeer } = [0401020304050604]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: InvalidProfile } = [0401020304050605]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: Security } = [0401020304050606]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: BondStorage } = [0401020304050607]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: Timeout } = [0401020304050608]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: Disconnected } = [0401020304050609]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: Gatt } = [040102030405060a]
+    sends Error { address: [1, 2, 3, 4, 5, 6], error: NotificationTooLarge } = [040102030405060b]
+  odyssey/Relay, key f787da06, peers of every version use it to update
+    takes Relay { unit: [1, 2, 3, 4, 5, 6], channel: Control, bytes: List([7, 8]) } = [1180f787da06000601020304050600020708]
+    sends Relay { unit: [1, 2, 3, 4, 5, 6], channel: Control, bytes: List([7, 8]) } = [1180f787da06000601020304050600020708]
+    takes Relay { unit: [1, 2, 3, 4, 5, 6], channel: Data, bytes: List([7, 8]) } = [1180f787da06000601020304050601020708]
+    sends Relay { unit: [1, 2, 3, 4, 5, 6], channel: Data, bytes: List([7, 8]) } = [0b0601020304050601020708]
+  BULK_OUT = 1
+  BULK_CONTROL_IN = 1
+  BULK_DATA_IN = 2
+  MAX_DEVICES = 1
+  ACCESSORY_CAPACITY = 3
+  MAX_PENDING_REQUESTS = 8
+  MAX_MESSAGE = 264
+  MAX_RELAYED_TRANSFER = 243
+  DONGLE_RX = 512
+  DONGLE_TX = 261
+
+Affects marker boards, apps and dongles. See docs/development/protocol.md
+
+  version::MARKER_BOARD = [0, 10, 0]
+  codes of DeviceKind: 0 Tracker, 1 Dongle, 2 MarkerBoard
+  codes of Error: 0 Unsupported, 1 InvalidArgument, 2 Busy, 3 Failed
+  a request and its answers
+    takes Request { id: 1, body: CancelPairing } = [079033526bbd0100]
+    answers Response { id: 1, key: [51, 82, 107, 189], result: Ok(Ok) } = [079033526bbd0100]
+    answers Response { id: 1, key: [51, 82, 107, 189], result: Err(Busy) } = [089058550585010002]
+  odyssey/Request/Hello, key 261a88a5, peers of every version use it to update
+    takes HostHello { protocol: [1, 2, 3] } = [010203]
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Unknown, protocol: [9, 10, 11], data_schema_hash: [12, 13, 14, 15, 16, 17, 18, 19], capabilities: Capabilities(20), ota_revision: 21, bootloader_version: Unknown, netcore_version: Unknown, max_message: 22, extensions: List([23, 24]) } = [01020603040506070800090a0b080c0d0e0f101112131415000016021718], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Stable { core: [9, 10, 11] }, protocol: [12, 13, 14], data_schema_hash: [15, 16, 17, 18, 19, 20, 21, 22], capabilities: Capabilities(23), ota_revision: 24, bootloader_version: Unknown, netcore_version: Unknown, max_message: 25, extensions: List([26, 27]) } = [01020603040506070801090a0b0c0d0e080f101112131415161718000019021a1b], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Nightly { core: [9, 10, 11], date: 12, time: 13, commit: [14, 15, 16, 17, 18, 19] }, protocol: [20, 21, 22], data_schema_hash: [23, 24, 25, 26, 27, 28, 29, 30], capabilities: Capabilities(31), ota_revision: 32, bootloader_version: Unknown, netcore_version: Unknown, max_message: 33, extensions: List([34, 35]) } = [01020603040506070802090a0b0c0d0e0f10111213141516081718191a1b1c1d1e1f20000021022223], extensions up to 32
+    answers Hello { kind: Dongle, product_id: 2, serial: [3, 4, 5, 6, 7, 8], firmware_version: Dev { core: [9, 10, 11], commit: Some([12, 13, 14, 15, 16, 17]), dirty: true }, protocol: [18, 19, 20], data_schema_hash: [21, 22, 23, 24, 25, 26, 27, 28], capabilities: Capabilities(29), ota_revision: 30, bootloader_version: Unknown, netcore_version: Unknown, max_message: 31, extensions: List([32, 33]) } = [01020603040506070803090a0b010c0d0e0f1011011213140815161718191a1b1c1d1e00001f022021], extensions up to 32
+  update frames, revision 1
+    takes Query = [00], up to 1 bytes
+    takes Begin { image: NetCore, size: 84148994, crc32: 151521030 } = [01010203040506070809], up to 10 bytes
+    takes Data { offset: 67305985, data: [5] } = [020102030405], up to 245 bytes
+    takes Commit = [03], up to 1 bytes
+    takes Abort = [04], up to 1 bytes
+    takes Confirm = [05], up to 1 bytes
+    answers Status { error: InvalidFrame, app_slot: 2, supported: 3, staged: 4, receiving: Some(Application), offset: 5 } = [010102230105000000]
+  bytes of an update image: 0 Application, 1 NetCore, 2 Bootloader
+  bytes of an update result: 0 Ok, 1 InvalidFrame, 2 Busy, 3 Unsupported, 4 Size, 5 Offset, 6 Alignment, 7 Flash, 8 Checksum, 9 Image, 10 State, 11 Starting, 12 SensorFailed, 13 AwaitingConfirmation
+  bytes of a Demand write: 0 false, 1 true
+  bytes of a Mode write: 0 Auto, 1 Off, 2 On
+  SERVICE_UUID = 9b7a00014f4e4f44595353455941524d
+  DEMAND_UUID = 9b7a00024f4e4f44595353455941524d
+  MODE_UUID = 9b7a00034f4e4f44595353455941524d
+  OTA_UUID = 9b7a00044f4e4f44595353455941524d
+  HELLO_UUID = 9b7a00054f4e4f44595353455941524d
+  MARKER_PAIRING_STATE_REVISION = 1
+  ENROLLMENT_SECONDS = 180
+  LEASE_MILLIS = 6000
+  MAX_OTA_WRITE = 20
+  OTA_WINDOW = 4
+  MAX_OTA_FRAME = 225
+  MAX_HELLO_TRANSFER = 178

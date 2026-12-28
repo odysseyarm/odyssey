@@ -37,8 +37,12 @@ jobs:
       matrix:
         include:
           - suite: host
-            builds: .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
-            cache: .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
+            builds: >-
+              .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
+              .#checks.x86_64-linux.next-tracker-protocol-tests
+            cache: >-
+              .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
+              .#checks.x86_64-linux.next-tracker-protocol-tests
           - suite: protocols
             builds: >-
               .#checks.x86_64-linux.postcard-compatibility
@@ -46,7 +50,9 @@ jobs:
               .#checks.x86_64-linux.better-ota-tests
               .#checks.x86_64-linux.ota-channel-tests
               .#checks.x86_64-linux.dongle-link-tests
+              .#checks.x86_64-linux.hci-commands-tests
               .#checks.x86_64-linux.report-queue-tests
+              .#checks.x86_64-linux.tracker-link-tests
               .#checks.x86_64-linux.firmware-image-tests
               .#checks.x86_64-linux.lite1-boot-tests
               .#checks.x86_64-linux.marker-control-board-tests

@@ -219,8 +219,7 @@ impl DeviceControls {
         }
         cx.notify();
         let reply = runtime::spawn(super::zeroing::run_operation(
-            client,
-            self.device.clone(),
+            client.device(self.device.clone()),
             operation,
             sample,
             origin,

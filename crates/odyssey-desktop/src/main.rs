@@ -27,7 +27,7 @@ mod screen_groups;
 mod sdk_install;
 mod server_status;
 mod shell;
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod test_app;
 mod theme;
 mod tray;

@@ -99,7 +99,7 @@ impl Control {
             }
             Request::Hello(host) => {
                 let hello = self.hello(link);
-                links::set_hello(link, host.is_compatible());
+                links::set_hello(link, hello.accepts(&host));
                 Handled::answer(Ok(Response::Hello(hello)))
             }
             Request::ReadProp(prop) => Handled::answer(self.read_prop(prop).map(Response::Prop)),
@@ -275,7 +275,7 @@ mod tests {
             set_pending_ship_flag: || false,
             ota: None,
         };
-        let hello = answer(&mut control, Request::Hello(HostHello::CURRENT));
+        let hello = answer(&mut control, Request::Hello(HostHello::TO_TRACKER));
         assert!(matches!(hello, Some(Ok(Response::Hello(_)))));
         control
     }

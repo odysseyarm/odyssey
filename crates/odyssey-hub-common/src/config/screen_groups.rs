@@ -13,13 +13,92 @@
 use std::collections::BTreeMap;
 use std::ops::Deref;
 
-use odyssey_common::MarkerPower;
+use odyssey_common::{MarkerPower, ScreenId};
 
 use super::{ExposureMode, ScreenExposurePreset};
 
+/// The number of a [`ScreenGroup`]. It isn't the number of a screen. No group has zero.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct ScreenGroupId(u32);
+
+impl ScreenGroupId {
+    pub const fn new(id: u32) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// Whether this stands for the screens that someone chose for one tracker, see
+    /// [`ScreenGroups::chosen`].
+    const fn is_chosen(self) -> bool {
+        self.0 >= CHOSEN_SCREENS
+    }
+
+    /// Whether `screen` is one of the screens that someone chose.
+    const fn has_chosen(self, screen: ScreenId) -> bool {
+        self.is_chosen() && self.0 & (1 << screen.get()) != 0
+    }
+
+    /// Adds `screen` to the screens that someone chose.
+    const fn choosing(self, screen: ScreenId) -> Self {
+        Self(self.0 | CHOSEN_SCREENS | 1 << screen.get())
+    }
+}
+
+impl From<u32> for ScreenGroupId {
+    fn from(id: u32) -> Self {
+        Self(id)
+    }
+}
+
+impl From<ScreenGroupId> for u32 {
+    fn from(id: ScreenGroupId) -> Self {
+        id.0
+    }
+}
+
+/// Which change to the groups something is about, to undo that one. Later changes have higher
+/// numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScreenGroupChange(u64);
+
+impl ScreenGroupChange {
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
+impl From<u64> for ScreenGroupChange {
+    fn from(change: u64) -> Self {
+        Self(change)
+    }
+}
+
+impl From<ScreenGroupChange> for u64 {
+    fn from(change: ScreenGroupChange) -> Self {
+        change.0
+    }
+}
+
 /// Ids of the groups Odyssey made by itself when every screen with the same marker power shared one.
-const LOW_POWER_GROUP: u32 = 1;
-const HIGH_POWER_GROUP: u32 = 2;
+const LOW_POWER_GROUP: ScreenGroupId = ScreenGroupId(1);
+const HIGH_POWER_GROUP: ScreenGroupId = ScreenGroupId(2);
 const LOW_POWER_NAME: &str = "Low power";
 const HIGH_POWER_NAME: &str = "High power";
 /// The first id of a group that someone made.
@@ -30,36 +109,40 @@ const FIRST_OWN_GROUP: u32 = 1 << 16;
 const OWN_GROUP_STEP: u32 = 1 << 8;
 /// Ids from here on are the screens that someone chose for a tracker, with a bit for each.
 const CHOSEN_SCREENS: u32 = 1 << 24;
+const _: () = assert!(
+    ScreenId::COUNT <= CHOSEN_SCREENS.trailing_zeros() as usize,
+    "every screen has a bit below that"
+);
 
 /// A calibrated screen's id and marker power.
-pub type ScreenPower = (u8, MarkerPower);
+pub type ScreenPower = (ScreenId, MarkerPower);
 
 /// The calibrated screens, as far as grouping cares.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CalibratedScreens {
     powers: Vec<ScreenPower>,
-    look_alikes: Vec<(u8, u8)>,
+    look_alikes: Vec<(ScreenId, ScreenId)>,
 }
 
 impl CalibratedScreens {
     /// `look_alikes` are the pairs whose markers a tracker can mistake for each other.
-    pub const fn new(powers: Vec<ScreenPower>, look_alikes: Vec<(u8, u8)>) -> Self {
+    pub const fn new(powers: Vec<ScreenPower>, look_alikes: Vec<(ScreenId, ScreenId)>) -> Self {
         Self {
             powers,
             look_alikes,
         }
     }
 
-    pub fn look_alikes(&self) -> &[(u8, u8)] {
+    pub fn look_alikes(&self) -> &[(ScreenId, ScreenId)] {
         &self.look_alikes
     }
 
-    fn alike(&self, a: u8, b: u8) -> bool {
+    fn alike(&self, a: ScreenId, b: ScreenId) -> bool {
         self.look_alikes.contains(&(a, b)) || self.look_alikes.contains(&(b, a))
     }
 
     /// The screens that a tracker can mistake `id` for.
-    pub fn like(&self, id: u8) -> impl Iterator<Item = u8> + '_ {
+    pub fn like(&self, id: ScreenId) -> impl Iterator<Item = ScreenId> + '_ {
         self.look_alikes
             .iter()
             .filter_map(move |(a, b)| match (*a == id, *b == id) {
@@ -69,7 +152,7 @@ impl CalibratedScreens {
             })
     }
 
-    fn power(&self, id: u8) -> Option<MarkerPower> {
+    fn power(&self, id: ScreenId) -> Option<MarkerPower> {
         let screen = self.powers.iter().find(|(screen, _)| *screen == id);
         screen.map(|(_, power)| *power)
     }
@@ -101,11 +184,11 @@ pub enum ScreenGroupError {
 /// The screens that a tracker can aim at without being moved. All of them use the same marker power.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenGroup {
-    pub id: u32,
+    pub id: ScreenGroupId,
     /// Empty unless someone named it. [`Self::label`] is what it is called.
     pub name: String,
     pub marker_power: MarkerPower,
-    pub screens: Vec<u8>,
+    pub screens: Vec<ScreenId>,
     /// The exposure and gain of every tracker that takes them from its group.
     #[serde(default)]
     pub exposure: Option<ScreenExposurePreset>,
@@ -115,7 +198,12 @@ impl ScreenGroup {
     /// Whether Odyssey decides which screens are in it. Someone made the others in an earlier
     /// version.
     pub const fn is_automatic(&self) -> bool {
-        self.id >= FIRST_OWN_GROUP || (self.id < FIRST_ADDED_GROUP && self.name.is_empty())
+        self.id.0 >= FIRST_OWN_GROUP || (self.id.0 < FIRST_ADDED_GROUP && self.name.is_empty())
+    }
+
+    /// Whether these are the screens that someone chose for one tracker, see [`ScreenGroups::chosen`].
+    pub const fn is_chosen(&self) -> bool {
+        self.id.is_chosen()
     }
 
     /// Its name, or the numbers of its screens. Empty when it has neither.
@@ -134,10 +222,10 @@ pub struct TrackerGroups {
     pub uuid: [u8; 6],
     /// The group this tracker was moved to by itself. `None` is where trackers start.
     #[serde(default, rename = "active")]
-    pub group: Option<u32>,
+    pub group: Option<ScreenGroupId>,
     /// The only screens it uses, because someone chose them. Empty for all of its group's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub screens: Vec<u8>,
+    pub screens: Vec<ScreenId>,
     #[serde(default)]
     pub exposure: ExposureMode,
     /// The tracker's own exposure and gain. The tracker holds only one pair at a time, so they are
@@ -159,7 +247,7 @@ pub struct TrackerGroups {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 struct GroupPreset {
-    group: u32,
+    group: ScreenGroupId,
     preset: ScreenExposurePreset,
 }
 
@@ -167,12 +255,12 @@ struct GroupPreset {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Arrangement {
     groups: Vec<ScreenGroup>,
-    start: Option<u32>,
+    start: Option<ScreenGroupId>,
     trackers: BTreeMap<[u8; 6], Place>,
 }
 
 /// A tracker's group and the screens someone chose for it.
-type Place = (Option<u32>, Vec<u8>);
+type Place = (Option<ScreenGroupId>, Vec<ScreenId>);
 
 impl TrackerGroups {
     pub fn new(uuid: [u8; 6]) -> Self {
@@ -220,7 +308,7 @@ pub struct ScreenGroups {
     /// The group that every tracker was last in together. A tracker that nobody moved is there.
     /// `None` is the first group with a screen.
     #[serde(default, rename = "active")]
-    start: Option<u32>,
+    start: Option<ScreenGroupId>,
     /// Earlier versions give out this id next. Odyssey no longer adds groups with such ids.
     #[serde(default)]
     next_id: u32,
@@ -232,7 +320,7 @@ pub struct ScreenGroups {
     separate: bool,
     /// Calibrated screens that such a file left out of every group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    ungrouped: Vec<u8>,
+    ungrouped: Vec<ScreenId>,
     /// What a group had before its screens got markers with another power, in case the earlier
     /// calibration is put back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -295,6 +383,7 @@ impl ScreenGroups {
             self.keep_shared_screens(screens);
         }
         self.follow_new_markers(screens);
+        self.fill_in_exposures();
         let before = self.groups.clone();
         self.take_apart(screens);
         self.place_loose_screens(screens, &before);
@@ -320,18 +409,18 @@ impl ScreenGroups {
     /// The look-alikes that would go together if a tracker could tell them apart: those that Odyssey
     /// places, unless their exposure differs, and those that someone put in one group. The first of
     /// each pair stays. None matter while someone chose the screens of every tracker.
-    pub fn kept_apart(&self, screens: &CalibratedScreens) -> Vec<(u8, u8)> {
+    pub fn kept_apart(&self, screens: &CalibratedScreens) -> Vec<(ScreenId, ScreenId)> {
         let chosen = |tracker: &TrackerGroups| !tracker.screens.is_empty();
         if !self.trackers.is_empty() && self.trackers.iter().all(chosen) {
             return Vec::new();
         }
-        let made = |id: u8| {
+        let made = |id: ScreenId| {
             let mut groups = self.groups.iter().filter(|group| !group.is_automatic());
             groups
                 .find(|group| group.screens.contains(&id))
                 .map(|group| group.id)
         };
-        let exposure = |id: u8| {
+        let exposure = |id: ScreenId| {
             let own = self.group_with(id, screens)?;
             let mut groups = self.groups.iter();
             groups.find(|group| group.id == own)?.exposure
@@ -367,10 +456,24 @@ impl ScreenGroups {
         }
     }
 
+    /// Groups from before there was a default for their markers have no exposure. They get one now.
+    fn fill_in_exposures(&mut self) {
+        for index in 0..self.groups.len() {
+            let ScreenGroup {
+                marker_power,
+                exposure,
+                ..
+            } = self.groups[index];
+            if exposure.is_none() && default_exposure(marker_power).is_some() {
+                self.groups[index].exposure = self.usual_exposure(marker_power);
+            }
+        }
+    }
+
     /// Takes screens out of the groups that Odyssey made when they don't fit in any more, or are in
     /// another group.
     fn take_apart(&mut self, screens: &CalibratedScreens) {
-        let mut placed: Vec<u8> = self
+        let mut placed: Vec<ScreenId> = self
             .groups
             .iter()
             .filter(|group| !group.is_automatic())
@@ -430,7 +533,7 @@ impl ScreenGroups {
     }
 
     /// The first group with this screen.
-    fn group_with(&self, screen: u8, screens: &CalibratedScreens) -> Option<u32> {
+    fn group_with(&self, screen: ScreenId, screens: &CalibratedScreens) -> Option<ScreenGroupId> {
         self.groups
             .iter()
             .find(|group| members(group, screens).contains(&screen))
@@ -438,7 +541,7 @@ impl ScreenGroups {
     }
 
     /// The exposure that a screen with these markers starts with: that of the first group with the
-    /// same.
+    /// same, or else the default.
     fn usual_exposure(&self, power: MarkerPower) -> Option<ScreenExposurePreset> {
         let earlier = self
             .earlier_exposures
@@ -449,17 +552,18 @@ impl ScreenGroups {
             .filter(|group| group.marker_power == power)
             .find_map(|group| group.exposure)
             .or(earlier.map(|(_, exposure)| *exposure))
+            .or(default_exposure(power))
     }
 
     fn own_group(
         &self,
-        screen: u8,
+        screen: ScreenId,
         marker_power: MarkerPower,
         exposure: Option<ScreenExposurePreset>,
     ) -> ScreenGroup {
-        let mut id = FIRST_OWN_GROUP + u32::from(screen);
+        let mut id = ScreenGroupId(FIRST_OWN_GROUP + u32::from(screen));
         while self.groups.iter().any(|group| group.id == id) {
-            id += OWN_GROUP_STEP;
+            id.0 += OWN_GROUP_STEP;
         }
         ScreenGroup {
             id,
@@ -478,7 +582,7 @@ impl ScreenGroups {
             (MarkerPower::Low, LOW_POWER_GROUP),
             (MarkerPower::High, HIGH_POWER_GROUP),
         ] {
-            let loose: Vec<u8> = screens
+            let loose: Vec<ScreenId> = screens
                 .iter()
                 .filter(|(screen, screen_power)| {
                     *screen_power == power
@@ -531,7 +635,7 @@ impl ScreenGroups {
     /// Returns an error if nobody made this group, or it is gone.
     pub fn remove_group(
         &mut self,
-        id: u32,
+        id: ScreenGroupId,
         screens: &CalibratedScreens,
     ) -> Result<(), ScreenGroupError> {
         self.keep_up(screens);
@@ -541,7 +645,7 @@ impl ScreenGroups {
             .position(|group| group.id == id && !group.is_automatic())
             .ok_or(ScreenGroupError::NotFound)?;
         let removed = self.groups.remove(index);
-        let loose: Vec<u8> = members(&removed, screens)
+        let loose: Vec<ScreenId> = members(&removed, screens)
             .into_iter()
             .filter(|screen| self.group_with(*screen, screens).is_none())
             .collect();
@@ -560,7 +664,7 @@ impl ScreenGroups {
     }
 
     /// Sends the trackers of a group that is gone to another one.
-    fn redirect(&mut self, from: u32, to: Option<u32>) {
+    fn redirect(&mut self, from: ScreenGroupId, to: Option<ScreenGroupId>) {
         if self.start == Some(from) {
             self.start = to;
         }
@@ -579,7 +683,7 @@ impl ScreenGroups {
     /// Returns an error if the group doesn't exist or has no screen.
     pub fn move_all(
         &mut self,
-        id: u32,
+        id: ScreenGroupId,
         screens: &CalibratedScreens,
     ) -> Result<(), ScreenGroupError> {
         self.keep_up(screens);
@@ -601,7 +705,7 @@ impl ScreenGroups {
     pub fn move_trackers(
         &mut self,
         uuids: &[[u8; 6]],
-        id: u32,
+        id: ScreenGroupId,
         screens: &CalibratedScreens,
     ) -> Result<(), ScreenGroupError> {
         self.keep_up(screens);
@@ -632,7 +736,7 @@ impl ScreenGroups {
     pub fn choose_screens(
         &mut self,
         uuids: &[[u8; 6]],
-        chosen: &[u8],
+        chosen: &[ScreenId],
         screens: &CalibratedScreens,
     ) -> Result<(), ScreenGroupError> {
         self.keep_up(screens);
@@ -661,7 +765,7 @@ impl ScreenGroups {
     }
 
     /// The group of a calibrated screen.
-    fn on(&self, screen: u8, screens: &CalibratedScreens) -> Option<&ScreenGroup> {
+    fn on(&self, screen: ScreenId, screens: &CalibratedScreens) -> Option<&ScreenGroup> {
         screens.power(screen)?;
         let id = self.group_with(screen, screens)?;
         self.groups.iter().find(|group| group.id == id)
@@ -676,7 +780,7 @@ impl ScreenGroups {
                 continue;
             };
             let made = usable.get_or_insert_with(|| ScreenGroup {
-                id: CHOSEN_SCREENS,
+                id: ScreenGroupId(CHOSEN_SCREENS),
                 name: String::new(),
                 screens: Vec::new(),
                 ..group.clone()
@@ -684,7 +788,7 @@ impl ScreenGroups {
             if same_exposure(made, group)
                 && !made.screens.iter().any(|other| screens.alike(*id, *other))
             {
-                made.id |= 1 << id;
+                made.id = made.id.choosing(*id);
                 made.screens.push(*id);
                 made.exposure = made.exposure.or(group.exposure);
             }
@@ -692,7 +796,11 @@ impl ScreenGroups {
         usable
     }
 
-    fn check_usable(&self, id: u32, screens: &CalibratedScreens) -> Result<(), ScreenGroupError> {
+    fn check_usable(
+        &self,
+        id: ScreenGroupId,
+        screens: &CalibratedScreens,
+    ) -> Result<(), ScreenGroupError> {
         let groups = self.resolved(screens);
         let group = groups
             .iter()
@@ -705,12 +813,12 @@ impl ScreenGroups {
     }
 
     /// The group that trackers start in. It can be gone or without a screen.
-    pub const fn start(&self) -> Option<u32> {
+    pub const fn start(&self) -> Option<ScreenGroupId> {
         self.start
     }
 
     /// The group a tracker is in. It can be gone or without a screen.
-    pub fn group_of(&self, uuid: [u8; 6]) -> Option<u32> {
+    pub fn group_of(&self, uuid: [u8; 6]) -> Option<ScreenGroupId> {
         self.tracker(uuid)
             .and_then(|tracker| tracker.group)
             .or(self.start)
@@ -725,14 +833,14 @@ impl ScreenGroups {
     /// Returns an error if the group doesn't exist.
     pub fn set_exposure(
         &mut self,
-        id: u32,
+        id: ScreenGroupId,
         exposure: ScreenExposurePreset,
         screens: &CalibratedScreens,
     ) -> Result<(), ScreenGroupError> {
         self.keep_up(screens);
-        let ids: Vec<u32> = if id >= CHOSEN_SCREENS {
-            (0..CHOSEN_SCREENS.trailing_zeros() as u8)
-                .filter(|screen| id & (1 << screen) != 0)
+        let ids: Vec<ScreenGroupId> = if id.is_chosen() {
+            ScreenId::all()
+                .filter(|screen| id.has_chosen(*screen))
                 .filter_map(|screen| self.group_with(screen, screens))
                 .collect()
         } else {
@@ -822,7 +930,7 @@ impl ScreenGroups {
             return;
         }
         if self.start.is_none() {
-            let users = |group: &u32| {
+            let users = |group: &ScreenGroupId| {
                 self.trackers
                     .iter()
                     .filter(|tracker| tracker.group == Some(*group))
@@ -860,7 +968,7 @@ impl ScreenGroups {
     }
 
     /// A saved group. The ones Odyssey makes by itself are only saved after the first change.
-    fn old_group(&mut self, id: u32) -> Option<&mut ScreenGroup> {
+    fn old_group(&mut self, id: ScreenGroupId) -> Option<&mut ScreenGroup> {
         let made = match id {
             LOW_POWER_GROUP => Some((MarkerPower::Low, LOW_POWER_NAME)),
             HIGH_POWER_GROUP => Some((MarkerPower::High, HIGH_POWER_NAME)),
@@ -922,10 +1030,22 @@ pub(super) struct PowerGroups {
     exposure: ExposureMode,
 }
 
+/// What trackers use on a screen with these markers until someone sets something else. `None` leaves
+/// each tracker on its own exposure. High-power markers are too bright for that one.
+const fn default_exposure(power: MarkerPower) -> Option<ScreenExposurePreset> {
+    match power {
+        MarkerPower::Low => None,
+        MarkerPower::High => Some(ScreenExposurePreset {
+            exposure_us: 500,
+            gain: 1,
+        }),
+    }
+}
+
 /// The screens of a group that go together: those with its marker power that don't look like an
 /// earlier one.
-fn members(group: &ScreenGroup, screens: &CalibratedScreens) -> Vec<u8> {
-    let mut members: Vec<u8> = Vec::new();
+fn members(group: &ScreenGroup, screens: &CalibratedScreens) -> Vec<ScreenId> {
+    let mut members: Vec<ScreenId> = Vec::new();
     for id in &group.screens {
         let fits = screens
             .power(*id)
@@ -956,14 +1076,14 @@ fn go_together(a: &ScreenGroup, b: &ScreenGroup, screens: &CalibratedScreens) ->
             .any(|a| b.screens.iter().any(|b| screens.alike(*a, *b)))
 }
 
-fn sorted(mut ids: Vec<u8>) -> Vec<u8> {
+fn sorted(mut ids: Vec<ScreenId>) -> Vec<ScreenId> {
     ids.sort_unstable();
     ids.dedup();
     ids
 }
 
 /// What a group of these screens is called while it has no name.
-pub fn screens_label(screens: &[u8]) -> String {
+pub fn screens_label(screens: &[ScreenId]) -> String {
     let numbers: Vec<String> = screens
         .iter()
         .map(|id| (u32::from(*id) + 1).to_string())
@@ -992,17 +1112,37 @@ mod tests {
         gain: 2,
     };
 
+    /// What a screen with high-power markers starts with.
+    const HIGH_POWER_START: Option<ScreenExposurePreset> = Some(ScreenExposurePreset {
+        exposure_us: 500,
+        gain: 1,
+    });
+
     /// The group that Odyssey makes for a screen.
-    const fn own(screen: u8) -> u32 {
-        FIRST_OWN_GROUP + screen as u32
+    const fn own(screen: u8) -> ScreenGroupId {
+        ScreenGroupId(FIRST_OWN_GROUP + screen as u32)
+    }
+
+    fn ids(screens: &[u8]) -> Vec<ScreenId> {
+        screens.iter().copied().map(ScreenId::new).collect()
+    }
+
+    fn pairs(look_alikes: &[(u8, u8)]) -> Vec<(ScreenId, ScreenId)> {
+        let pairs = look_alikes.iter();
+        pairs
+            .map(|(a, b)| (ScreenId::new(*a), ScreenId::new(*b)))
+            .collect()
     }
 
     /// Screens that a tracker can tell apart, apart from the pairs that `look_alikes` names.
-    fn screens(powers: &[ScreenPower], look_alikes: &[(u8, u8)]) -> CalibratedScreens {
-        CalibratedScreens::new(powers.to_vec(), look_alikes.to_vec())
+    fn screens(powers: &[(u8, MarkerPower)], look_alikes: &[(u8, u8)]) -> CalibratedScreens {
+        let powers = powers
+            .iter()
+            .map(|(id, power)| (ScreenId::new(*id), *power));
+        CalibratedScreens::new(powers.collect(), pairs(look_alikes))
     }
 
-    fn shown(groups: &ScreenGroups, screens: &CalibratedScreens) -> Vec<(String, Vec<u8>)> {
+    fn shown(groups: &ScreenGroups, screens: &CalibratedScreens) -> Vec<(String, Vec<ScreenId>)> {
         groups
             .resolved(screens)
             .into_iter()
@@ -1010,10 +1150,10 @@ mod tests {
             .collect()
     }
 
-    fn list(groups: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+    fn list(groups: &[(&str, &[u8])]) -> Vec<(String, Vec<ScreenId>)> {
         groups
             .iter()
-            .map(|(name, screens)| ((*name).to_owned(), screens.to_vec()))
+            .map(|(name, screens)| ((*name).to_owned(), ids(screens)))
             .collect()
     }
 
@@ -1028,10 +1168,10 @@ mod tests {
     fn with_made(id: u32, name: &str, members: &[u8], screens: &CalibratedScreens) -> ScreenGroups {
         let mut groups = ScreenGroups::default();
         groups.groups.push(ScreenGroup {
-            id,
+            id: ScreenGroupId(id),
             name: name.to_owned(),
             marker_power: LOW,
-            screens: members.to_vec(),
+            screens: ids(members),
             exposure: None,
         });
         groups.keep_up(screens);
@@ -1053,6 +1193,32 @@ mod tests {
         // Saving them changes nothing that anyone sees.
         assert_eq!(kept(&mixed).resolved(&mixed), groups.resolved(&mixed));
         assert_eq!(kept(&mixed).settled(&mixed), kept(&mixed));
+    }
+
+    #[test]
+    fn high_power_screens_start_with_a_short_exposure() {
+        let exposures = |groups: &ScreenGroups, screens: &CalibratedScreens| -> Vec<_> {
+            let groups = groups.resolved(screens).into_iter();
+            groups.map(|group| group.exposure).collect()
+        };
+        let two = screens(&[(0, LOW), (1, HIGH)], &[]);
+        let mut groups = kept(&two);
+        assert_eq!(exposures(&groups, &two), [None, HIGH_POWER_START]);
+
+        // Saved before there was a default.
+        for group in &mut groups.groups {
+            group.exposure = None;
+        }
+        assert_eq!(exposures(&groups, &two), [None, HIGH_POWER_START]);
+
+        // What someone set stays, and is what the next such screen starts with.
+        groups.set_exposure(own(1), PRESET, &two).unwrap();
+        let alike = screens(&[(0, LOW), (1, HIGH), (2, HIGH)], &[(1, 2)]);
+        groups.keep_up(&alike);
+        assert_eq!(
+            exposures(&groups, &alike),
+            [None, Some(PRESET), Some(PRESET)]
+        );
     }
 
     #[test]
@@ -1089,14 +1255,14 @@ mod tests {
     fn look_alikes_only_matter_where_one_tracker_would_use_both() {
         let alike = screens(&[(0, LOW), (1, LOW)], &[(0, 1)]);
         let mut groups = kept(&alike);
-        assert_eq!(groups.kept_apart(&alike), [(0, 1)]);
+        assert_eq!(groups.kept_apart(&alike), pairs(&[(0, 1)]));
         groups.set_exposure(own(0), PRESET, &alike).unwrap();
-        assert_eq!(groups.kept_apart(&alike), [(0, 1)]);
+        assert_eq!(groups.kept_apart(&alike), pairs(&[(0, 1)]));
         // With another exposure, a tracker couldn't use both anyway.
         groups.set_exposure(own(1), BRIGHT, &alike).unwrap();
-        assert_eq!(groups.kept_apart(&alike), []);
+        assert_eq!(groups.kept_apart(&alike), pairs(&[]));
         groups.set_exposure(own(1), PRESET, &alike).unwrap();
-        assert_eq!(groups.kept_apart(&alike), [(0, 1)]);
+        assert_eq!(groups.kept_apart(&alike), pairs(&[(0, 1)]));
     }
 
     #[test]
@@ -1110,8 +1276,10 @@ mod tests {
         let before = groups.arrangement();
         let chosen = |groups: &ScreenGroups| groups.chosen(UUID, &four).map(|on| on.screens);
 
-        groups.choose_screens(&[UUID], &[2, 1], &four).unwrap();
-        assert_eq!(chosen(&groups), Some(vec![1, 2]));
+        groups
+            .choose_screens(&[UUID], &ids(&[2, 1]), &four)
+            .unwrap();
+        assert_eq!(chosen(&groups), Some(ids(&[1, 2])));
         // Nobody else loses a screen.
         assert_eq!(shown(&groups, &four), cards);
         assert_eq!(groups.chosen(OTHER, &four), None);
@@ -1121,7 +1289,7 @@ mod tests {
             (&[0, 3], ScreenGroupError::DifferentExposure),
             (&[0, 5], ScreenGroupError::NotFound),
         ] {
-            assert_eq!(groups.choose_screens(&[UUID], pick, &four), Err(why));
+            assert_eq!(groups.choose_screens(&[UUID], &ids(pick), &four), Err(why));
         }
 
         // Its exposure is that of the groups its screens are in.
@@ -1133,19 +1301,19 @@ mod tests {
             .iter()
             .map(|group| group.exposure)
             .collect();
-        assert_eq!(shared, [Some(PRESET), Some(PRESET), None]);
+        assert_eq!(shared, [Some(PRESET), Some(PRESET), HIGH_POWER_START]);
         // When they differ later, it keeps the first of its screens.
         groups.set_exposure(own(2), BRIGHT, &four).unwrap();
-        assert_eq!(chosen(&groups), Some(vec![1]));
+        assert_eq!(chosen(&groups), Some(ids(&[1])));
 
         // Without a choice, it uses all of them again. A move does that too.
-        groups.choose_screens(&[UUID], &[], &four).unwrap();
+        groups.choose_screens(&[UUID], &ids(&[]), &four).unwrap();
         assert_eq!(chosen(&groups), None);
         assert_eq!(groups.group_of(UUID), Some(own(0)));
-        groups.choose_screens(&[UUID], &[3], &four).unwrap();
+        groups.choose_screens(&[UUID], &ids(&[3]), &four).unwrap();
         groups.move_trackers(&[UUID], own(2), &four).unwrap();
         assert_eq!(chosen(&groups), None);
-        groups.choose_screens(&[UUID], &[3], &four).unwrap();
+        groups.choose_screens(&[UUID], &ids(&[3]), &four).unwrap();
         groups.put_back(&before);
         assert_eq!(chosen(&groups), None);
     }
@@ -1155,15 +1323,15 @@ mod tests {
         let alike = screens(&[(0, LOW), (1, LOW)], &[(0, 1)]);
         let mut groups = kept(&alike);
         groups.set_tracker(TrackerGroups::new(OTHER));
-        groups.choose_screens(&[UUID], &[1], &alike).unwrap();
-        assert_eq!(groups.kept_apart(&alike), [(0, 1)]);
-        groups.choose_screens(&[OTHER], &[0], &alike).unwrap();
-        assert_eq!(groups.kept_apart(&alike), []);
+        groups.choose_screens(&[UUID], &ids(&[1]), &alike).unwrap();
+        assert_eq!(groups.kept_apart(&alike), pairs(&[(0, 1)]));
+        groups.choose_screens(&[OTHER], &ids(&[0]), &alike).unwrap();
+        assert_eq!(groups.kept_apart(&alike), pairs(&[]));
     }
 
     #[test]
     fn six_look_alikes_get_six_groups() {
-        let powers: Vec<ScreenPower> = (0..6).map(|id| (id, LOW)).collect();
+        let powers: Vec<(u8, MarkerPower)> = (0..6).map(|id| (id, LOW)).collect();
         let pairs: Vec<(u8, u8)> = (0..6)
             .flat_map(|a| (a + 1..6).map(move |b| (a, b)))
             .collect();
@@ -1219,7 +1387,7 @@ mod tests {
         let exposures: Vec<_> = groups.groups.iter().map(|group| group.exposure).collect();
         assert_eq!(
             exposures,
-            [Some(PRESET), None],
+            [Some(PRESET), HIGH_POWER_START],
             "other markers need another one"
         );
     }
@@ -1249,9 +1417,15 @@ mod tests {
 
         let before = groups.clone();
         let gone = Err(ScreenGroupError::NotFound);
-        assert_eq!(groups.move_all(99, &screens), gone);
-        assert_eq!(groups.move_trackers(&[UUID], 99, &screens), gone);
-        assert_eq!(groups.set_exposure(99, PRESET, &screens), gone);
+        assert_eq!(groups.move_all(ScreenGroupId(99), &screens), gone);
+        assert_eq!(
+            groups.move_trackers(&[UUID], ScreenGroupId(99), &screens),
+            gone
+        );
+        assert_eq!(
+            groups.set_exposure(ScreenGroupId(99), PRESET, &screens),
+            gone
+        );
         assert_eq!(groups, before, "a refused change does nothing");
     }
 
@@ -1263,13 +1437,15 @@ mod tests {
             shown(&groups, &four),
             list(&[("Bay", &[1, 2]), ("Screens 1 and 4", &[0, 3])])
         );
-        groups.move_trackers(&[UUID], 3, &four).unwrap();
+        groups
+            .move_trackers(&[UUID], ScreenGroupId(3), &four)
+            .unwrap();
         assert_eq!(
             groups.remove_group(own(0), &four),
             Err(ScreenGroupError::NotFound),
             "Odyssey made that one"
         );
-        groups.remove_group(3, &four).unwrap();
+        groups.remove_group(ScreenGroupId(3), &four).unwrap();
         assert_eq!(
             shown(&groups, &four),
             list(&[("Screens 1, 2, 3 and 4", &[0, 1, 2, 3])])
@@ -1307,12 +1483,14 @@ mod tests {
         let screens = screens(&[(0, LOW), (1, LOW), (2, HIGH)], &[]);
         let mut groups = with_made(3, "Bay", &[1], &screens);
         groups.set_tracker(TrackerGroups::new(OTHER));
-        groups.move_trackers(&[UUID], 3, &screens).unwrap();
+        groups
+            .move_trackers(&[UUID], ScreenGroupId(3), &screens)
+            .unwrap();
         let start = groups.clone();
 
         let edits: [Edit; 2] = [
             |groups, screens| groups.move_all(own(2), screens).unwrap(),
-            |groups, screens| groups.remove_group(3, screens).unwrap(),
+            |groups, screens| groups.remove_group(ScreenGroupId(3), screens).unwrap(),
         ];
         for edit in edits {
             let mut groups = start.clone();
@@ -1340,9 +1518,9 @@ mod tests {
             list(&[("Bright room", &[0]), ("Dark room", &[0])])
         );
         // The screen is still in the other one, so it needs no group of its own.
-        groups.remove_group(4, &screens).unwrap();
+        groups.remove_group(ScreenGroupId(4), &screens).unwrap();
         assert_eq!(shown(&groups, &screens), list(&[("Bright room", &[0])]));
-        assert_eq!(groups.group_of(UUID), Some(3));
+        assert_eq!(groups.group_of(UUID), Some(ScreenGroupId(3)));
     }
 
     #[test]
@@ -1350,7 +1528,7 @@ mod tests {
         let low = screens(&[(0, LOW), (1, LOW)], &[]);
         let rewired = screens(&[(0, LOW), (1, HIGH)], &[]);
         for (mut groups, name, id) in [
-            (with_made(3, "Bay", &[0, 1], &low), "Bay", 3),
+            (with_made(3, "Bay", &[0, 1], &low), "Bay", ScreenGroupId(3)),
             (kept(&low), "Screen 1", own(0)),
         ] {
             let together = shown(&groups, &low);
@@ -1360,7 +1538,7 @@ mod tests {
                 shown(&groups, &rewired),
                 list(&[(name, &[0]), ("Screen 2", &[1])])
             );
-            assert_eq!(groups.resolved(&rewired)[1].exposure, None);
+            assert_eq!(groups.resolved(&rewired)[1].exposure, HIGH_POWER_START);
             groups.move_trackers(&[UUID], own(1), &rewired).unwrap();
             // Putting the earlier calibration back puts the screen back too, and its tracker.
             groups.keep_up(&low);
@@ -1374,7 +1552,7 @@ mod tests {
         let low = screens(&[(1, LOW)], &[]);
         let mut groups = kept(&low);
         groups.set_exposure(own(1), PRESET, &low).unwrap();
-        for (power, exposure) in [(HIGH, None), (LOW, Some(PRESET))] {
+        for (power, exposure) in [(HIGH, HIGH_POWER_START), (LOW, Some(PRESET))] {
             let rewired = screens(&[(1, power)], &[]);
             groups.keep_up(&rewired);
             let [group] = &*groups.resolved(&rewired) else {
@@ -1394,7 +1572,7 @@ mod tests {
         for start in [kept(&both), with_made(3, "Bay", &[0, 1], &both)] {
             let mut groups = start.clone();
             groups.keep_up(&screens(&[(1, LOW)], &[]));
-            assert_eq!(shown(&groups, &screens(&[(1, LOW)], &[]))[0].1, [1]);
+            assert_eq!(shown(&groups, &screens(&[(1, LOW)], &[]))[0].1, ids(&[1]));
             assert_eq!(groups, start);
         }
     }
@@ -1404,8 +1582,8 @@ mod tests {
         let screens = screens(&[(0, LOW)], &[]);
         let mut groups = with_made(3, "Empty", &[], &screens);
         for (id, want) in [
-            (3, ScreenGroupError::NoScreen),
-            (99, ScreenGroupError::NotFound),
+            (ScreenGroupId(3), ScreenGroupError::NoScreen),
+            (ScreenGroupId(99), ScreenGroupError::NotFound),
         ] {
             assert_eq!(groups.move_all(id, &screens), Err(want));
             assert_eq!(groups.move_trackers(&[UUID], id, &screens), Err(want));
@@ -1447,7 +1625,7 @@ mod tests {
                 ("Screen 2", &[1])
             ])
         );
-        assert_eq!(groups.group_of(UUID), Some(3));
+        assert_eq!(groups.group_of(UUID), Some(ScreenGroupId(3)));
     }
 
     #[test]
@@ -1468,12 +1646,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             (&*used.label(), &*used.screens, used.exposure),
-            ("Screen 2", &[1][..], Some(PRESET))
+            ("Screen 2", &*ids(&[1]), Some(PRESET))
         );
 
         // A choice made since then wins.
         let mut newer = TrackerGroups::new(UUID);
-        newer.group = Some(1);
+        newer.group = Some(ScreenGroupId(1));
         groups.set_tracker(newer.clone());
         groups.adopt(vec![old]);
         assert_eq!(groups.tracker(UUID), Some(&newer));
@@ -1509,7 +1687,7 @@ mod tests {
         assert_eq!(exposures, [preset(800, 4), preset(700, 3)]);
         assert_eq!(
             [1, 2, 3].map(|id| groups.group_of([id; 6])),
-            [Some(1), Some(1), Some(3)]
+            [1, 1, 3].map(|id| Some(ScreenGroupId(id)))
         );
         let odd = groups.tracker([2; 6]).unwrap();
         assert_eq!(
@@ -1523,5 +1701,17 @@ mod tests {
         let mut again: ScreenGroups = json5::from_str(&saved).unwrap();
         again.adopt_tracker_choices();
         assert_eq!(again, groups);
+    }
+
+    #[test]
+    fn a_choice_of_screens_makes_an_id_that_says_which() {
+        let chosen = ScreenGroupId(CHOSEN_SCREENS).choosing(ScreenId::new(1));
+        let chosen = chosen.choosing(ScreenId::new(4));
+        assert!(chosen.is_chosen());
+        let screens: Vec<_> = ScreenId::all()
+            .filter(|id| chosen.has_chosen(*id))
+            .collect();
+        assert_eq!(screens, ids(&[1, 4]));
+        assert!(!own(5).is_chosen() && !own(5).has_chosen(ScreenId::new(0)));
     }
 }

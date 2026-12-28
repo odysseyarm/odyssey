@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
+use odyssey_hub_common::config::{ExposureMode, ScreenGroupId};
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode};
-use odyssey_hub_server_interface::ExposureMode;
 
 use crate::components::firmware_update::UpdateNote;
 use crate::screen_groups::ScreenGroups;
@@ -17,7 +17,7 @@ pub(super) struct Entry {
     pub(super) uuid: [u8; 6],
     pub(super) name: String,
     /// The screen groups it is on.
-    pub(super) groups: Vec<u32>,
+    pub(super) groups: Vec<ScreenGroupId>,
     /// The screens it uses.
     pub(super) place: String,
     /// Where the tracker takes its exposure from. `None` until the hub has said.
@@ -46,6 +46,8 @@ const fn gate_problem(gate: DeviceGate) -> Option<&'static str> {
         DeviceGate::DesktopUpdateRequired | DeviceGate::Unknown => "Needs a newer Odyssey app",
         DeviceGate::ConnectOverUsb => "Connect it by USB",
         DeviceGate::SchemaMismatch => "Doesn't match this Odyssey app",
+        DeviceGate::NoUsbPermission => "Needs USB permission",
+        DeviceGate::UsbInUse => "Used by another program",
     })
 }
 
@@ -62,7 +64,7 @@ impl Entry {
         let has_screens = groups
             .groups()
             .iter()
-            .any(|group| !group.screen_ids.is_empty());
+            .any(|group| !group.screens.is_empty());
         let (failed, note) = match update {
             Some(UpdateNote::Failed(text)) => (Some(text), None),
             Some(UpdateNote::Info(text)) => (None, Some(text)),
@@ -79,7 +81,7 @@ impl Entry {
                     .then_some("Couldn't read its screen")
             })
             .or_else(|| {
-                (has_screens && reply.is_some_and(|reply| reply.active_group.is_none()))
+                (has_screens && reply.is_some_and(|reply| reply.uses.is_none()))
                     .then_some("Not aiming at any screen")
             })
             .or_else(|| {
@@ -96,7 +98,7 @@ impl Entry {
                 .map_or_else(String::new, |place| place.name.clone()),
             exposure: reply.map(|reply| {
                 if reply.presets_supported {
-                    ExposureMode::try_from(reply.exposure_mode).unwrap_or_default()
+                    reply.exposure_mode
                 } else {
                     groups
                         .exposure_override(device.uuid)
@@ -133,7 +135,7 @@ pub(super) enum Filter {
     #[default]
     All,
     Problems,
-    Group(u32),
+    Group(ScreenGroupId),
 }
 
 impl Filter {
@@ -165,7 +167,7 @@ mod tests {
         Entry {
             uuid: [0, 0, 0, 0, 0, id],
             name: name.into(),
-            groups: vec![group],
+            groups: vec![group.into()],
             place: format!("Bay {group}"),
             exposure: Some(if id == 3 {
                 ExposureMode::Auto
@@ -195,7 +197,7 @@ mod tests {
     fn problems_come_first_and_then_names_in_order() {
         assert_eq!(names(Filter::All, ""), ["Green", "Blue", "Red"]);
         assert_eq!(names(Filter::Problems, ""), ["Green"]);
-        assert_eq!(names(Filter::Group(1), ""), ["Green", "Red"]);
+        assert_eq!(names(Filter::Group(1.into()), ""), ["Green", "Red"]);
     }
 
     #[test]
@@ -204,6 +206,6 @@ mod tests {
         assert_eq!(names(Filter::All, "auto"), ["Green"]);
         assert_eq!(names(Filter::All, "BATTERY green"), ["Green"]);
         assert_eq!(names(Filter::All, "00:02"), ["Blue"]);
-        assert_eq!(names(Filter::Group(1), "blue"), [""; 0]);
+        assert_eq!(names(Filter::Group(1.into()), "blue"), [""; 0]);
     }
 }

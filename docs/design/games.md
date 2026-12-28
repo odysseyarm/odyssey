@@ -35,9 +35,10 @@ over bright and dark scenes.
   to do, and how long it lasts. Make the whole card the button.
 - A shot counts at the moment the trigger broke, as
   [Scoring shots](../sdk/shots.md) describes. Do not score the latest aim.
-- The mouse always works menus. During play, the mouse is a player when no tracker
-  is connected. A setting, off by default, lets it join as a separate player next
-  to the trackers.
+- The mouse always works menus. During play, it is a player only when a setting,
+  off by default, says so. It never takes the place of a tracker that can't play.
+- When nobody can play, say why and what to do, on the page where players choose a
+  game and over a running game.
 - The mouse never shares a score with a tracker.
 
 ## Players

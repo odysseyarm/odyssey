@@ -754,7 +754,10 @@ async fn load_screen_calibrations() -> ScreenCalibrations {
         Some(dir) => screen_calibrations_from_dir_async(Path::new(&dir)).await,
         None => screen_calibrations_async().await,
     };
-    loaded.calibrations
+    let calibrations = loaded.calibrations.into_iter();
+    calibrations
+        .map(|(id, screen)| (id.get(), screen))
+        .collect()
 }
 
 #[cfg(test)]

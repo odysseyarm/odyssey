@@ -10,16 +10,16 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, DisplayId, Entity, Global, Subscription, Task};
 use odyssey_autocalib::session::{Correction, Restored, corrections, restore, undo_restore};
-use odyssey_common::{MarkerPower, ScreenCalibration};
+use odyssey_common::{MarkerPower, ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::{self, MonitorKey, MonitorScreen};
+use odyssey_hub_common::screens::ScreenGroupList;
 use odyssey_hub_server::lock_calibrations_blocking;
-use odyssey_hub_server_interface::ScreenGroupListReply;
 
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
-use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
+use crate::views::calibrate::automatic::screens::screen_label;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Alignment {
@@ -33,11 +33,11 @@ pub(crate) enum Alignment {
 #[derive(Default)]
 struct SavedCalibrations {
     links: Vec<MonitorScreen>,
-    ids: Vec<u8>,
-    existing: [bool; SCREEN_COUNT],
-    high_power: HashSet<u8>,
-    picture_aspects: HashMap<u8, f64>,
-    corrections: HashMap<u8, Vec<Correction>>,
+    ids: Vec<ScreenId>,
+    existing: [bool; ScreenId::COUNT],
+    high_power: HashSet<ScreenId>,
+    picture_aspects: HashMap<ScreenId, f64>,
+    corrections: HashMap<ScreenId, Vec<Correction>>,
     error: Option<String>,
 }
 
@@ -50,7 +50,7 @@ impl SavedCalibrations {
         };
         for (id, calibration) in &read.calibrations {
             saved.ids.push(*id);
-            saved.existing[usize::from(*id)] = true;
+            saved.existing[id.index()] = true;
             if calibration.marker_power == MarkerPower::High {
                 saved.high_power.insert(*id);
             }
@@ -59,7 +59,7 @@ impl SavedCalibrations {
             }
         }
         for (id, _, _) in &read.corrupted_screens {
-            saved.existing[usize::from(*id)] = true;
+            saved.existing[id.index()] = true;
             saved.error = Some(
                 "Couldn't read one of the saved screen calibrations. Calibrate the screen again."
                     .to_owned(),
@@ -72,7 +72,7 @@ impl SavedCalibrations {
 /// The last link the user made on Setup, kept while it can be undone.
 pub(crate) struct Linked {
     pub(crate) monitor: DisplayId,
-    pub(crate) screen: u8,
+    pub(crate) screen: ScreenId,
     /// The number of the display that had the screen before.
     pub(crate) taken_from: Option<usize>,
     before: Vec<MonitorScreen>,
@@ -82,30 +82,30 @@ pub(crate) struct Workspace {
     pub(crate) monitors: Entity<MonitorSelection>,
     pub(crate) selected_device: Option<[u8; 6]>,
     /// The screen each attached display is linked to.
-    pub(crate) calibrations: HashMap<DisplayId, u8>,
-    pub(crate) saved_calibration_ids: Vec<u8>,
+    pub(crate) calibrations: HashMap<DisplayId, ScreenId>,
+    pub(crate) saved_calibration_ids: Vec<ScreenId>,
     /// For each screen id, whether a new calibration would replace one. That includes a damaged
     /// file, which `saved_calibration_ids` leaves out.
-    pub(crate) existing_screens: [bool; SCREEN_COUNT],
+    pub(crate) existing_screens: [bool; ScreenId::COUNT],
     /// The hub's automatic corrections per calibrated screen id, newest first.
-    pub(crate) corrections: HashMap<u8, Vec<Correction>>,
+    pub(crate) corrections: HashMap<ScreenId, Vec<Correction>>,
     pub(crate) calibration_loading: bool,
     pub(crate) calibration_error: Option<String>,
     /// The screen whose history the Screens page opens with, when another page links to it.
-    pub(crate) show_history: Option<u8>,
+    pub(crate) show_history: Option<ScreenId>,
     /// The calibration that was just restored, while Screens can undo it.
     pub(crate) restored: Option<Restored>,
     pub(crate) linked: Option<Linked>,
     /// The saved links between displays and screens.
     links: Vec<MonitorScreen>,
     /// The screens that were calibrated with high-power markers.
-    high_power: HashSet<u8>,
+    high_power: HashSet<ScreenId>,
     /// Width over height of the picture each screen was calibrated on.
-    picture_aspects: HashMap<u8, f64>,
+    picture_aspects: HashMap<ScreenId, f64>,
     calibration_task: Option<Task<()>>,
     alignments: HashMap<[u8; 6], Alignment>,
     /// What the hub last said about the calibrated screens.
-    hub_screens: Option<Arc<ScreenGroupListReply>>,
+    hub_screens: Option<Arc<ScreenGroupList>>,
     /// The hub changed its calibrations while they were being read or changed here.
     calibrations_outdated: bool,
     _hub: Subscription,
@@ -142,7 +142,7 @@ impl Workspace {
             selected_device,
             calibrations: HashMap::new(),
             saved_calibration_ids: Vec::new(),
-            existing_screens: [false; SCREEN_COUNT],
+            existing_screens: [false; ScreenId::COUNT],
             corrections: HashMap::new(),
             calibration_loading: true,
             calibration_error: None,
@@ -185,21 +185,21 @@ impl Workspace {
     /// The marker power a new calibration of screen `id` starts with. Recalibrating a screen keeps
     /// its high power. Its low power isn't kept for a projector, because calibrations from before
     /// the question was asked all say low.
-    pub(crate) fn suggested_power(&self, id: u8, projector: bool) -> MarkerPower {
+    pub(crate) fn suggested_power(&self, id: ScreenId, projector: bool) -> MarkerPower {
         MarkerPower::suggested(projector || self.high_power.contains(&id))
     }
 
     /// The attached display linked to screen `id`, with its index in the display list.
     pub(crate) fn display_of_screen<'a>(
         &self,
-        id: u8,
+        id: ScreenId,
         cx: &'a App,
     ) -> Option<(usize, &'a MonitorInfo)> {
         linked_display(self.monitors.read(cx).monitors(), &self.calibrations, id)
     }
 
     /// `Screen 1 · Display 2`, or only the screen when no attached display is linked to it.
-    pub(crate) fn screen_name(&self, id: u8, cx: &App) -> String {
+    pub(crate) fn screen_name(&self, id: ScreenId, cx: &App) -> String {
         match self.display_of_screen(id, cx) {
             Some((index, _)) => format!("{} · Display {}", screen_label(id), index + 1),
             None => screen_label(id),
@@ -252,7 +252,7 @@ impl Workspace {
             saved.error = error.or(saved.error);
             tokio::task::spawn_blocking(move || {
                 if let Ok(dir) = config::screens_dir() {
-                    saved.corrections = (0u8..)
+                    saved.corrections = ScreenId::all()
                         .zip(saved.existing)
                         .filter(|(_, exists)| *exists)
                         .filter_map(|(id, _)| Some((id, corrections(&dir, id).ok()?)))
@@ -316,7 +316,12 @@ impl Workspace {
     }
 
     /// Links the display `monitor` to the calibrated screen `screen`, as the user asked.
-    pub(crate) fn link_screen(&mut self, monitor: DisplayId, screen: u8, cx: &mut Context<Self>) {
+    pub(crate) fn link_screen(
+        &mut self,
+        monitor: DisplayId,
+        screen: ScreenId,
+        cx: &mut Context<Self>,
+    ) {
         let monitors = self.monitors.read(cx).monitors();
         let Some(link) = monitors
             .iter()
@@ -379,7 +384,7 @@ impl Workspace {
     }
 
     /// Checks whether `monitor` has a different shape from the picture `screen` was calibrated on.
-    pub(crate) fn shape_differs(&self, screen: u8, monitor: &MonitorKey) -> bool {
+    pub(crate) fn shape_differs(&self, screen: ScreenId, monitor: &MonitorKey) -> bool {
         self.picture_aspects.get(&screen).is_some_and(|picture| {
             (aspect(monitor) / picture - 1.0).abs() > MEASURED_ASPECT_TOLERANCE
         })
@@ -395,7 +400,12 @@ impl Workspace {
 
     /// Puts an earlier calibration back, then rereads the calibrations. The hub reloads the
     /// file on its own.
-    pub(crate) fn restore_correction(&mut self, id: u8, at_unix_ms: u64, cx: &mut Context<Self>) {
+    pub(crate) fn restore_correction(
+        &mut self,
+        id: ScreenId,
+        at_unix_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
         let Some(correction) = self
             .corrections
             .get(&id)
@@ -635,8 +645,8 @@ fn claim_by_place(links: &[MonitorScreen], attached: &[MonitorInfo], claims: &mu
 fn calibration_assignments(
     links: &[MonitorScreen],
     attached: &[MonitorInfo],
-    saved_calibration_ids: &[u8],
-) -> (HashMap<DisplayId, u8>, Vec<Relink>) {
+    saved_calibration_ids: &[ScreenId],
+) -> (HashMap<DisplayId, ScreenId>, Vec<Relink>) {
     let mut claims = vec![None; attached.len()];
     claim_by_identity(links, attached, &mut claims);
     claim_by_place(links, attached, &mut claims);
@@ -680,9 +690,9 @@ fn rewrite(links: &mut [MonitorScreen], relinks: &[Relink]) {
 fn reshaped_screen(
     links: &[MonitorScreen],
     attached: &[MonitorInfo],
-    lost: &[u8],
+    lost: &[ScreenId],
     display: &MonitorInfo,
-) -> Option<u8> {
+) -> Option<ScreenId> {
     display.identity.as_ref()?;
     let twins = attached
         .iter()
@@ -699,8 +709,8 @@ fn reshaped_screen(
 /// The attached display linked to screen `id`, with its index in the display list.
 pub(crate) fn linked_display<'a>(
     monitors: &'a [MonitorInfo],
-    calibrations: &HashMap<DisplayId, u8>,
-    id: u8,
+    calibrations: &HashMap<DisplayId, ScreenId>,
+    id: ScreenId,
 ) -> Option<(usize, &'a MonitorInfo)> {
     monitors
         .iter()
@@ -714,18 +724,18 @@ pub(crate) enum Unlinked {
     /// Every calibrated screen has its display, so this one is new.
     New,
     /// This display's monitor was calibrated as this screen, at another shape.
-    Reshaped(u8),
+    Reshaped(ScreenId),
     /// These calibrated screens have no display, and any of them could be this one.
-    Lost(Vec<u8>),
+    Lost(Vec<ScreenId>),
 }
 
 impl Unlinked {
     pub(crate) fn new(
-        saved: &[u8],
-        calibrations: &HashMap<DisplayId, u8>,
-        reshaped: impl FnOnce(&[u8]) -> Option<u8>,
+        saved: &[ScreenId],
+        calibrations: &HashMap<DisplayId, ScreenId>,
+        reshaped: impl FnOnce(&[ScreenId]) -> Option<ScreenId>,
     ) -> Self {
-        let lost: Vec<u8> = saved
+        let lost: Vec<ScreenId> = saved
             .iter()
             .copied()
             .filter(|id| !calibrations.values().any(|linked| linked == id))

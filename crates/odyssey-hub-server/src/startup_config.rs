@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use nalgebra::{Isometry3, Translation3};
 use odyssey_hub_common::accessory::AccessoryInfoMap;
 use odyssey_hub_common::config::{
@@ -15,14 +14,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::ScreenGroupStore;
-use crate::screen_watch::{Calibrations, ScreenCalibrationWatcher};
+use crate::screen_watch::{ScreenCalibrationWatcher, ScreenCalibrations};
 
 /// What the hub reads from the user's config files at startup.
 ///
 /// A corrupted file never stops the hub: its default is used and the corruption
 /// is reported in `corruptions`, which the app shows to the user.
 pub(crate) struct StartupConfig {
-    pub screen_calibrations: Arc<ArcSwap<Calibrations>>,
+    pub screen_calibrations: ScreenCalibrations,
     pub screen_groups: ScreenGroupStore,
     pub device_offsets: Arc<Mutex<HashMap<[u8; 6], Isometry3<f32>>>>,
     pub sight_offsets: Arc<Mutex<HashMap<[u8; 6], Translation3<f32>>>>,
@@ -49,22 +48,27 @@ impl StartupConfig {
         };
         let screen_result = screen_calibrations_async().await;
         for (screen_id, path, error) in &screen_result.corrupted_screens {
-            tracing::error!("Screen {} calibration corrupted: {}", screen_id, error);
+            tracing::error!(
+                "Screen {} calibration corrupted: {}",
+                screen_id.get(),
+                error
+            );
             corruptions.push(corruption_event(
                 ConfigFileType::ScreenCalibration,
                 path,
                 error.clone(),
             ));
         }
-        let screen_calibrations = Arc::new(ArcSwap::from(Arc::new(screen_result.calibrations)));
-        tracing::info!("Screen calibrations loaded: {screen_calibrations:?}");
+        let screen_calibrations =
+            ScreenCalibrations::new(screen_result.calibrations.into_iter().collect());
+        tracing::info!(
+            "Screen calibrations loaded: {:?}",
+            screen_calibrations.load()
+        );
 
         if let Some(watcher) = screen_watcher {
             // Best effort: the watcher cannot fail, and the caller's cancel stops it.
-            tokio::spawn(watcher.run(
-                Arc::clone(&screen_calibrations),
-                screen_watch_cancel.clone(),
-            ));
+            tokio::spawn(watcher.run(screen_calibrations.clone(), screen_watch_cancel.clone()));
         }
         // Desktop reads the same file and reports a corrupted one.
         let screen_groups =
@@ -76,7 +80,7 @@ impl StartupConfig {
         tokio::spawn(
             screen_groups
                 .clone()
-                .keep_up_with(Arc::clone(&screen_calibrations), screen_watch_cancel),
+                .keep_up_with(screen_calibrations.clone(), screen_watch_cancel),
         );
 
         let device_offsets = take_value(

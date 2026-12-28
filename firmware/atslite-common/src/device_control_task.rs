@@ -28,8 +28,8 @@ const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
     .union(Capabilities::DEVICE_CONTROL)
     .union(Capabilities::FIRMWARE_IDENTITY);
 
-/// Serves device control commands forever. `active_transport` names the transport currently
-/// carrying reports. `GetTransportMode` and `SetTransportMode` both answer with it.
+/// Serves device control commands forever. `GetTransportMode` and `SetTransportMode` both answer
+/// with `active_transport`.
 #[embassy_executor::task]
 pub async fn device_control_task(
     firmware_version_string: &'static str,
@@ -178,7 +178,7 @@ async fn handle_request(
         }
         Request::Hello(host) => {
             let hello = hello(origin, product_id, firmware_version_string);
-            device_control::set_negotiated(origin, host.is_compatible());
+            device_control::set_negotiated(origin, hello.accepts(&host));
             respond(origin, id, key, Ok(Response::Hello(hello)), false).await;
         }
 
@@ -271,11 +271,13 @@ async fn handle_request(
         }
 
         Request::ListBonds => {
+            let bonds: peripheral::HostBonds =
+                settings::with_settings(|settings| settings.bond_infos().collect());
             respond(
                 origin,
                 id,
                 key,
-                Ok(Response::Bonds(peripheral::bond_slots())),
+                Ok(Response::Bonds(peripheral::bond_slots(&bonds))),
                 false,
             )
             .await;

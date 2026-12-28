@@ -15,11 +15,11 @@ use futures::StreamExt as _;
 use nalgebra::Vector3;
 use nusb::MaybeFuture as _;
 use odyssey_usb::device::VmDevice;
+use odyssey_usb::find::{self, Kind, UsbDevice};
 use odyssey_usb::vm::ImuReport;
 
 mod calibration;
 mod serial_ports;
-mod usb_ids;
 
 /// Weight of the running average when folding in a new sample interval.
 const INTERVAL_KEEP_WEIGHT: f64 = 0.7 / 0.8;
@@ -66,13 +66,15 @@ async fn main() -> ExitCode {
 
 /// Finds the USB device behind the requested serial port, or the one direct USB device when
 /// no path was given.
-fn resolve_usb_device(requested: Option<&str>) -> eros::Result<nusb::DeviceInfo> {
+fn resolve_usb_device(requested: Option<&str>) -> eros::Result<UsbDevice> {
     let identity = requested.map(serial_ports::usb_identity).transpose()?;
-    let mut devices = nusb::list_devices()
+    let mut devices = find::list()
         .wait()
         .context("Failed to list USB devices")?
-        .filter(|info| usb_ids::is_vm_device(info.vendor_id(), info.product_id()))
-        .filter(|info| {
+        .into_iter()
+        .filter(|device| device.kind() == Kind::Tracker)
+        .filter(|device| {
+            let info = device.info();
             identity.as_ref().is_none_or(|identity| {
                 info.vendor_id() == identity.vid
                     && info.product_id() == identity.pid
@@ -95,7 +97,7 @@ async fn run(args: Args) -> eros::Result<()> {
     if args.accel.is_some() {
         calibration::validate_gravity(args.gravity)?;
     }
-    let device_info = resolve_usb_device(args.path.as_deref())?;
+    let device_info = resolve_usb_device(args.path.as_deref())?.into_info();
     println!(
         "Connecting to USB device {}",
         device_info.serial_number().unwrap_or("(no serial number)")

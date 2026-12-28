@@ -12,6 +12,7 @@ mod calibration_json;
 mod intrinsics_convert;
 pub mod ocv_types;
 mod screen_calibration;
+mod screen_id;
 #[cfg(feature = "std")]
 mod screen_surface;
 
@@ -26,9 +27,10 @@ pub use intrinsics_convert::ros_opencv_intrinsics_type_convert;
 #[cfg(feature = "std")]
 pub use screen_calibration::screen_file_name;
 pub use screen_calibration::{
-    EDGE_MARKERS, MARKER_PATTERN_LEN, MAX_SCREEN_ID, MarkerPower, ScreenCalibration,
-    ScreenCalibrationError, ScreenCorners,
+    EDGE_MARKERS, MARKER_PATTERN_LEN, MarkerPower, ScreenCalibration, ScreenCalibrationError,
+    ScreenCorners,
 };
+pub use screen_id::{MAX_SCREEN_ID, ScreenId};
 #[cfg(feature = "std")]
 pub use screen_surface::{
     MAX_GRID_DIMENSION, MAX_GRID_VERTICES, ScreenSurface, ScreenSurfaceError, SurfaceHit,

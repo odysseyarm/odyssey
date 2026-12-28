@@ -2,18 +2,17 @@
 
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::{
-    Arrangement, CalibratedScreens, ConfigError, ScreenGroup, ScreenGroupError, ScreenGroups,
-    TrackerGroups, ui_state_update_async,
+    Arrangement, CalibratedScreens, ConfigError, ScreenGroup, ScreenGroupChange, ScreenGroupError,
+    ScreenGroupId, ScreenGroups, TrackerGroups, ui_state_update_async,
 };
 use odyssey_hub_server_interface as wire;
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::look_alikes::{LookAlike, calibrated_screens, look_alikes};
-use crate::screen_watch::{Calibrations, POLL_INTERVAL};
+use crate::screen_watch::{Calibrations, ScreenCalibrations};
 
 /// The one writer of the saved screen groups. Clones share the same groups.
 ///
@@ -32,8 +31,8 @@ pub(crate) struct ScreenGroupStore {
 
 #[derive(Debug, Default)]
 struct LastChange {
-    /// Counts the changes. Zero is none.
-    id: u64,
+    /// Counts the changes. The default is none.
+    id: ScreenGroupChange,
     before: Arrangement,
     after: Arrangement,
 }
@@ -90,7 +89,7 @@ impl ScreenGroupStore {
     pub(crate) fn change<T>(
         &self,
         edit: impl FnOnce(&mut ScreenGroups) -> Result<T, ScreenGroupError>,
-    ) -> Result<(T, u64), ScreenGroupError> {
+    ) -> Result<(T, ScreenGroupChange), ScreenGroupError> {
         let mut last = self.last_change();
         let mut arranged = None;
         let answer = self.edit(|groups| {
@@ -101,7 +100,7 @@ impl ScreenGroupStore {
         })?;
         let (before, after) = arranged.unwrap_or_default();
         *last = LastChange {
-            id: last.id + 1,
+            id: last.id.next(),
             before,
             after,
         };
@@ -109,7 +108,7 @@ impl ScreenGroupStore {
     }
 
     /// Undoes the last change, if it is this one and nothing moved since.
-    pub(crate) fn undo(&self, change: u64) -> Result<(), ScreenGroupError> {
+    pub(crate) fn undo(&self, change: ScreenGroupChange) -> Result<(), ScreenGroupError> {
         let last = self.last_change();
         self.edit(|groups| {
             if last.id != change || groups.arrangement() != last.after {
@@ -126,23 +125,24 @@ impl ScreenGroupStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Keeps the groups in line with the calibrated screens, until `cancel` fires. Calibrations are swapped
-    /// without a signal, so this looks as often as the hub looks at their files.
+    /// Keeps the groups in line with the calibrated screens, until `cancel` fires.
     pub(crate) async fn keep_up_with(
         self,
-        calibrations: Arc<ArcSwap<Calibrations>>,
+        calibrations: ScreenCalibrations,
         cancel: CancellationToken,
     ) {
+        let mut calibrations = calibrations.subscribe();
         let mut seen = None;
         loop {
-            let screens = calibrated_screens(&calibrations.load());
+            let current = Arc::clone(&calibrations.borrow_and_update());
+            let screens = calibrated_screens(&current);
             if seen.as_ref() != Some(&screens) {
                 self.keep_up(&screens).await;
                 seen = Some(screens);
             }
             tokio::select! {
                 () = cancel.cancelled() => return,
-                () = tokio::time::sleep(POLL_INTERVAL) => {}
+                changed = calibrations.changed() => if changed.is_err() { return; },
             }
         }
     }
@@ -194,7 +194,10 @@ impl ScreenGroupStore {
 }
 
 /// The group a tracker is in, or the first with a screen when that one is gone or has no screen.
-pub(crate) fn usable_group(groups: &[ScreenGroup], chosen: Option<u32>) -> Option<&ScreenGroup> {
+pub(crate) fn usable_group(
+    groups: &[ScreenGroup],
+    chosen: Option<ScreenGroupId>,
+) -> Option<&ScreenGroup> {
     let mut usable = groups.iter().filter(|group| !group.screens.is_empty());
     usable
         .clone()
@@ -204,7 +207,7 @@ pub(crate) fn usable_group(groups: &[ScreenGroup], chosen: Option<u32>) -> Optio
 
 pub(crate) fn wire_group(group: &ScreenGroup) -> wire::ScreenGroup {
     wire::ScreenGroup {
-        id: group.id,
+        id: group.id.into(),
         name: group.label(),
         power: wire::MarkerPower::from(group.marker_power).into(),
         screen_ids: group.screens.iter().copied().map(u32::from).collect(),
@@ -223,13 +226,13 @@ pub(crate) fn wire_list(
     let groups = groups.settled(&screens);
     let resolved = groups.resolved(&screens);
     wire::ScreenGroupListReply {
-        start_group: usable_group(&resolved, groups.start()).map(|group| group.id),
+        start_group: usable_group(&resolved, groups.start()).map(|group| group.id.into()),
         groups: resolved.iter().map(wire_group).collect(),
         screens: calibrations
             .iter()
             .map(|(id, calibration)| wire::CalibratedScreen {
-                looks_like: screens.like(*id).map(u32::from).collect(),
-                ..wire_screen(*id, calibration)
+                looks_like: screens.like(id).map(u32::from).collect(),
+                ..wire_screen(id, calibration)
             })
             .collect(),
         exposure_overrides: groups
@@ -246,7 +249,7 @@ pub(crate) fn wire_list(
     }
 }
 
-fn wire_screen(id: u8, calibration: &ScreenCalibration<f32>) -> wire::CalibratedScreen {
+fn wire_screen(id: ScreenId, calibration: &ScreenCalibration<f32>) -> wire::CalibratedScreen {
     let (width_m, height_m) = calibration.picture_size().unwrap_or_default();
     let markers = calibration
         .object_points
@@ -266,7 +269,7 @@ fn wire_screen(id: u8, calibration: &ScreenCalibration<f32>) -> wire::Calibrated
 }
 
 fn wire_look_alike(found: &LookAlike, calibrations: &Calibrations) -> Option<wire::LookAlike> {
-    let (_, calibration) = calibrations.iter().find(|(id, _)| *id == found.screen)?;
+    let calibration = calibrations.get(found.screen)?;
     Some(wire::LookAlike {
         screen: u32::from(found.screen),
         like: u32::from(found.like),
@@ -296,12 +299,16 @@ mod tests {
     /// Screens that need different marker power, so each is in its own group.
     fn screens() -> CalibratedScreens {
         CalibratedScreens::new(
-            vec![(0, MarkerPower::Low), (1, MarkerPower::High)],
+            vec![
+                (ScreenId::new(0), MarkerPower::Low),
+                (ScreenId::new(1), MarkerPower::High),
+            ],
             Vec::new(),
         )
     }
 
-    const SECOND: u32 = 0x1_0001;
+    const FIRST: ScreenGroupId = ScreenGroupId::new(0x1_0000);
+    const SECOND: ScreenGroupId = ScreenGroupId::new(0x1_0001);
 
     #[test]
     fn a_group_says_who_made_it() {
@@ -310,7 +317,7 @@ mod tests {
                 id,
                 name: name.to_owned(),
                 marker_power: MarkerPower::Low,
-                screens: vec![0, 2],
+                screens: vec![ScreenId::new(0), ScreenId::new(2)],
                 exposure: None,
             };
             let wire::ScreenGroup {
@@ -318,10 +325,19 @@ mod tests {
             } = wire_group(&group);
             (name, automatic)
         };
-        assert_eq!(group(1, ""), ("Screens 1 and 3".to_owned(), true));
+        assert_eq!(
+            group(ScreenGroupId::new(1), ""),
+            ("Screens 1 and 3".to_owned(), true)
+        );
         assert_eq!(group(SECOND, ""), ("Screens 1 and 3".to_owned(), true));
-        assert_eq!(group(1, "Bay"), ("Bay".to_owned(), false));
-        assert_eq!(group(3, ""), ("Screens 1 and 3".to_owned(), false));
+        assert_eq!(
+            group(ScreenGroupId::new(1), "Bay"),
+            ("Bay".to_owned(), false)
+        );
+        assert_eq!(
+            group(ScreenGroupId::new(3), ""),
+            ("Screens 1 and 3".to_owned(), false)
+        );
     }
 
     #[tokio::test]
@@ -330,7 +346,7 @@ mod tests {
         store.keep_up(&screens()).await;
         let mut changes = store.subscribe();
         store
-            .edit(|groups| groups.move_all(99, &screens()))
+            .edit(|groups| groups.move_all(ScreenGroupId::new(99), &screens()))
             .expect_err("there is no such group");
         assert!(!changes.has_changed().unwrap());
         store
@@ -339,6 +355,33 @@ mod tests {
             .unwrap();
         assert_eq!(changes.borrow_and_update().start(), Some(SECOND));
         store.save().await.expect("memory only");
+    }
+
+    #[tokio::test]
+    async fn a_new_calibration_gets_a_group_without_a_wait() {
+        let (store, calibrations) = (ScreenGroupStore::default(), ScreenCalibrations::default());
+        let mut changes = store.subscribe();
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(
+            store
+                .clone()
+                .keep_up_with(calibrations.clone(), cancel.clone()),
+        );
+        let screen = ScreenCalibration {
+            marker_power: MarkerPower::Low,
+            surface: None,
+            rotation: nalgebra::UnitQuaternion::identity(),
+            homography: nalgebra::Matrix3::identity(),
+            object_points: [nalgebra::Point3::origin(); 6],
+        };
+        calibrations.store(Arc::new([(ScreenId::new(2), screen)].into_iter().collect()));
+        let grouped = changes.wait_for(|groups| groups.arrangement() != Arrangement::default());
+        tokio::time::timeout(std::time::Duration::from_secs(5), grouped)
+            .await
+            .expect("the groups follow the calibration")
+            .unwrap();
+        cancel.cancel();
+        task.await.unwrap();
     }
 
     #[tokio::test]
@@ -355,7 +398,7 @@ mod tests {
         assert_eq!(store.undo(moved), Err(ScreenGroupError::ChangedSince));
 
         let ((), first) = everyone(SECOND).unwrap();
-        let ((), second) = everyone(SECOND - 1).unwrap();
+        let ((), second) = everyone(FIRST).unwrap();
         assert_eq!(store.undo(first), Err(ScreenGroupError::ChangedSince));
         store.undo(second).unwrap();
     }

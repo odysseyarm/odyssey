@@ -8,6 +8,7 @@
 //! 5. Set the mode to On and back to Auto, then let a demand lapse.
 //! 6. Update the board and confirm the trial.
 //! 7. After the board's bond is cleared, the old bond is refused and enrolling works again.
+//! 8. Enroll the board while both still have the bond.
 //!
 //! [`run_two`] secures two boards at the same time instead, and [`run_busy`] finds and connects to
 //! a board between connects to trackers that are off.
@@ -33,12 +34,11 @@ use trouble_host::prelude::{
 
 use crate::bsim::unix::UnixTransport;
 use crate::{
-    BOND_CLEAR_SECS, HostController, MARKER_SERIAL, POWER_OFF_SECS, POWER_ON_SECS,
-    SECOND_MARKER_SERIAL, controller,
+    BOND_CLEAR_SECS, DONGLE_ADDRESS, HostController, MARKER_SERIAL, POWER_OFF_SECS, POWER_ON_SECS,
+    REENROLL_SECS, SECOND_MARKER_SERIAL, controller,
 };
 
-/// Random static addresses: top two bits set (Core v5.4 Vol 6 Part B 1.3.2.1).
-const DONGLE_ADDRESS: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xc0];
+/// A random static address: top two bits set (Core v5.4 Vol 6 Part B 1.3.2.1).
 const STRANGER_ADDRESS: [u8; 6] = [0x03, 0x00, 0x00, 0x00, 0x00, 0xc0];
 const DONGLE_IRK: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
 /// Trackers that never answer.
@@ -141,6 +141,11 @@ async fn timeline(transport: &UnixTransport, privacy: bool) -> Result<(), Error>
             let bond = enroll(stack).await?;
             claim(stack, &bond).await?;
             log::info!("[dongle] enrolled again");
+
+            Timer::at(Instant::from_secs(REENROLL_SECS + 1)).await;
+            let bond = enroll(stack).await?;
+            claim(stack, &bond).await?;
+            log::info!("[dongle] enrolled while still bonded");
             Ok(())
         },
     )
@@ -174,7 +179,8 @@ pub(crate) async fn run_two(transport: &UnixTransport) {
         // has closed.
         let first = connect(stack, boards[0]).await?;
         let second = connect(stack, boards[1]).await?;
-        let abandoned = marker_link::secure(&first, false, bonds[0].as_ref(), Duration::MIN).await;
+        let abandoned =
+            marker_link::secure(stack, &first, false, bonds[0].as_ref(), Duration::MIN).await;
         if !matches!(abandoned, Err(Error::Timeout)) {
             log::error!("[dongle] abandoned board gave {abandoned:?}");
             return Err(Error::Security);
@@ -377,7 +383,7 @@ async fn operate<C: Controller, T>(
     known: Option<&BondEntry>,
     operation: impl AsyncFnOnce(&Client<'_, C>, &ServiceHandle, usize) -> Result<T, Error>,
 ) -> Result<(Option<BondEntry>, T), Error> {
-    let bond = marker_link::secure(conn, known.is_none(), known, SECURITY_TIMEOUT).await?;
+    let bond = marker_link::secure(stack, conn, known.is_none(), known, SECURITY_TIMEOUT).await?;
     let client = with_timeout(IO_TIMEOUT, Client::new(stack, conn))
         .await
         .map_err(|_| Error::Timeout)?

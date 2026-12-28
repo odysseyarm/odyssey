@@ -18,7 +18,7 @@ async fn open(interface_protocol: u8, hello: Hello) -> (Result<Session>, Peer) {
     if interface_protocol == odyssey_protocol::USB_INTERFACE_PROTOCOL {
         let (id, body) = peer.request().await;
         assert!(
-            matches!(body, Request::Hello(host) if host == HostHello::CURRENT),
+            matches!(body, Request::Hello(host) if host == HostHello::TO_TRACKER),
             "the first message is Hello"
         );
         assert_ne!(id, 0);
@@ -335,6 +335,39 @@ async fn report_streams_end_once_the_link_closes() {
     let ended = tokio::time::timeout(Duration::from_secs(1), imu.next()).await;
     assert!(matches!(ended, Ok(None)), "{ended:?}");
     assert!(matches!(device.stream_imu().await, Err(Error::Closed)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reader_that_stalls_loses_the_oldest_reports_and_goes_on_in_order() {
+    const LOST: u32 = 50;
+    const BUFFER: u32 = streams::STREAM_BUFFER as u32;
+
+    let (device, mut peer) = link();
+    let opening = tokio::spawn({
+        let device = device.clone();
+        async move { device.stream_impact().await }
+    });
+    let (id, _) = peer.request().await;
+    peer.ok(id).await;
+    let mut impacts = Box::pin(opening.await.unwrap().unwrap());
+    let send = async |timestamps| {
+        for timestamp in timestamps {
+            let impact = ImpactReport { timestamp };
+            peer.send(&UnitMsg::ImpactReport(impact)).await;
+        }
+        // Time only goes on once the link has handed over everything.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
+    send(0..LOST + BUFFER).await;
+    for timestamp in LOST..LOST + BUFFER {
+        assert_eq!(impacts.next().await.unwrap().timestamp, timestamp);
+    }
+    send(1000..1002).await;
+    drop(peer);
+    for timestamp in 1000..1002 {
+        assert_eq!(impacts.next().await.unwrap().timestamp, timestamp);
+    }
+    assert!(impacts.next().await.is_none());
 }
 
 #[tokio::test(start_paused = true)]

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo, get_app_root};
 use odyssey_common::ScreenCalibration;
-pub use odyssey_common::{MarkerPower, screen_file_name};
+pub use odyssey_common::{MarkerPower, ScreenId, screen_file_name};
 use tokio::fs;
 
 use crate::accessory::AccessoryInfo;
@@ -19,13 +19,9 @@ use crate::hexkeymap::HexKeyMapN;
 
 mod screen_groups;
 
-/// Why the hub refuses to write the exposure, gain or frame rate of a tracker that uses the
-/// exposure of its screens. Desktop looks for this text to explain what to do.
-pub const SHARED_EXPOSURE_REFUSED: &str = "This tracker uses the shared exposure. Change it on Screens, or give the tracker a custom one.";
-
 pub use screen_groups::{
-    Arrangement, CalibratedScreens, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
-    TrackerGroups, screens_label,
+    Arrangement, CalibratedScreens, ScreenGroup, ScreenGroupChange, ScreenGroupError,
+    ScreenGroupId, ScreenGroups, ScreenPower, TrackerGroups, screens_label,
 };
 
 const ZEROS_FILE: &str = "device_offsets.json";
@@ -177,7 +173,7 @@ pub struct UiState {
     pub tray_notice_seen: bool,
     /// The screen last chosen on the Games page for each game, by game id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub game_screens: BTreeMap<String, u8>,
+    pub game_screens: BTreeMap<String, ScreenId>,
     /// Which screens go together and where each tracker is. The hub is the only writer.
     #[serde(
         rename = "named_screen_groups",
@@ -231,7 +227,7 @@ pub struct MonitorDisplayKind {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MonitorScreen {
     pub monitor: MonitorKey,
-    pub screen_id: u8,
+    pub screen_id: ScreenId,
     /// The operating system's name for the display, which tells apart monitors that share an
     /// identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -603,11 +599,8 @@ pub fn screens_dir() -> Result<PathBuf, ConfigError> {
 
 #[derive(Debug)]
 pub struct ScreenCalibrationsResult {
-    pub calibrations: arrayvec::ArrayVec<
-        (u8, ScreenCalibration<f32>),
-        { (odyssey_common::MAX_SCREEN_ID + 1) as usize },
-    >,
-    pub corrupted_screens: Vec<(u8, PathBuf, String)>,
+    pub calibrations: arrayvec::ArrayVec<(ScreenId, ScreenCalibration<f32>), { ScreenId::COUNT }>,
+    pub corrupted_screens: Vec<(ScreenId, PathBuf, String)>,
 }
 
 /// Loads every `screen_<id>.json` in the user's screens directory.
@@ -632,18 +625,18 @@ pub async fn screen_calibrations_from_dir_async(dir: &Path) -> ScreenCalibration
     let mut calibrations = arrayvec::ArrayVec::new();
     let mut corrupted_screens = Vec::new();
 
-    for i in 0..=odyssey_common::MAX_SCREEN_ID {
-        let path = dir.join(screen_file_name(i));
+    for id in ScreenId::all() {
+        let path = dir.join(screen_file_name(id));
         let txt = match fs::read_to_string(&path).await {
             Ok(txt) => txt,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
                 tracing::error!(
                     "Failed to read screen calibration for screen {}: {}. Ignoring.",
-                    i,
+                    id.get(),
                     e
                 );
-                corrupted_screens.push((i, path, e.to_string()));
+                corrupted_screens.push((id, path, e.to_string()));
                 continue;
             }
         };
@@ -658,15 +651,15 @@ pub async fn screen_calibrations_from_dir_async(dir: &Path) -> ScreenCalibration
             });
         match parsed {
             Ok(cal) => {
-                calibrations.push((i, cal));
+                calibrations.push((id, cal));
             }
             Err(e) => {
                 tracing::error!(
                     "Corrupted screen calibration for screen {}: {}. Ignoring.",
-                    i,
+                    id.get(),
                     e
                 );
-                corrupted_screens.push((i, path, e));
+                corrupted_screens.push((id, path, e));
             }
         }
     }
@@ -778,7 +771,7 @@ mod tests {
             ..AccessoryInfo::with_defaults("\"Mag\" 1", AccessoryType::DryFireMag)
         };
         let board = AccessoryInfo {
-            screen_id: Some(odyssey_common::MAX_SCREEN_ID),
+            screen_id: ScreenId::all().last(),
             radio: AccessoryRadio::Dongle { id: "A1".into() },
             ..AccessoryInfo::with_defaults("Marker", AccessoryType::MarkerControlBoard)
         };
@@ -831,7 +824,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nested").join("ui_state.json");
         let mut screen_groups = ScreenGroups::default();
-        let screens = CalibratedScreens::new(vec![(0, MarkerPower::High)], Vec::new());
+        let screens =
+            CalibratedScreens::new(vec![(ScreenId::new(0), MarkerPower::High)], Vec::new());
         screen_groups.keep_up(&screens);
         let group = screen_groups.start().unwrap();
         screen_groups
@@ -851,7 +845,7 @@ mod tests {
             selected_monitor: Some(key()),
             calibration_screens: vec![MonitorScreen {
                 monitor: key(),
-                screen_id: 3,
+                screen_id: ScreenId::new(3),
                 display: Some("DP-1".into()),
                 identity: Some("edid".into()),
                 device_path: Some("path".into()),
@@ -863,7 +857,7 @@ mod tests {
             prefer_camera_size: true,
             reduce_motion: Some(true),
             tray_notice_seen: true,
-            game_screens: BTreeMap::from([("game".into(), 3)]),
+            game_screens: BTreeMap::from([("game".into(), ScreenId::new(3))]),
             firmware_updates: vec![FirmwareUpdateRecord {
                 uuid: [7; 6],
                 app_version: "0.1.2".into(),
@@ -1032,7 +1026,7 @@ mod tests {
     fn link(monitor: MonitorKey, screen_id: u8) -> MonitorScreen {
         MonitorScreen {
             monitor,
-            screen_id,
+            screen_id: ScreenId::new(screen_id),
             display: None,
             identity: None,
             device_path: None,
@@ -1044,7 +1038,7 @@ mod tests {
             .calibration_screens
             .iter()
             .find(|link| &link.monitor == monitor)
-            .map(|link| link.screen_id)
+            .map(|link| link.screen_id.get())
     }
 
     #[test]

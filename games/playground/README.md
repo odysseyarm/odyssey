@@ -46,8 +46,9 @@ nix develop ../..#games --command cargo run
 
 The game has not been built on macOS.
 
-The game connects to Odyssey Desktop when it is running and calibrated. Without a
-tracker, play with the mouse, and press **A** and **D** to lean.
+The game connects to Odyssey Desktop when it is running and calibrated. To play with the
+mouse, turn on **Mouse joins as a player** in the settings. While no tracker plays, press
+**A** and **D** to lean.
 
 Ray tracing needs a GPU and driver with ray query support. The game uses plain
 rendering on other GPUs. To log how long the GPU spends on each frame, add `-- --timing`

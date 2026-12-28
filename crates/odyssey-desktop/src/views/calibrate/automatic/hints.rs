@@ -293,7 +293,7 @@ pub(crate) const MARKER_RULES: [(&str, &str); 6] = [
     ),
     (
         "All six, all at once",
-        "All six markers must be on and in the camera's view at the same time. Tracking doesn't start until all six are seen.",
+        "All six markers must be on and in the camera's view at the same time. If this is the only calibrated screen, tracking can also start with one marker missing, but only if nothing else bright is in view.",
     ),
     (
         "Nothing else bright",

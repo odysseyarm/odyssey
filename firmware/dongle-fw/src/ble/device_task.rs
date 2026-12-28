@@ -6,6 +6,8 @@ use core::sync::atomic::Ordering;
 
 use backon::{ConstantBuilder, EmbassySleeper, RetryableWithContext};
 use defmt::{error, info, warn};
+use dongle_link::Unread;
+use dongle_link::airtime::{LINK_PAYLOAD, LINK_PAYLOAD_MICROS};
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
@@ -15,12 +17,11 @@ use odyssey_protocol::v1::{Channel as UnitChannel, MAX_RELAYED_TRANSFER};
 use trouble_host::Stack;
 use trouble_host::prelude::{
     AddrKind, Address, BdAddr, Central, ConnectConfig, Connection, CreditFlowPolicy, L2capChannel,
-    L2capChannelConfig, PhySet, RequestedConnParams, ScanConfig,
+    L2capChannelConfig, PhySet, ScanConfig,
 };
 
 use super::central::{
     ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues, RADIO,
-    TRACKER_INTERVAL,
 };
 use super::security::{BOND_COMMANDS, BondCommand};
 use super::task_slots::{self, TaskSlot};
@@ -32,10 +33,6 @@ use crate::storage::BondData;
 /// encryption is retried at this pace, never in a tight loop.
 const RETRY_BACKOFF: core::time::Duration =
     core::time::Duration::from_secs(marker_link::RETRY_PAUSE.as_secs());
-
-/// The longest link-layer payload, and the time a packet with it takes on the slower 1M PHY.
-const LINK_PAYLOAD: u16 = 251;
-const LINK_PAYLOAD_MICROS: u16 = 2_120;
 
 /// How long a tracker may take to pair or encrypt, once it is its turn.
 const SECURITY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -165,14 +162,7 @@ impl Device {
         } = self;
 
         let config = ConnectConfig {
-            connect_params: RequestedConnParams {
-                min_connection_interval: Duration::from_micros(TRACKER_INTERVAL),
-                max_connection_interval: Duration::from_micros(TRACKER_INTERVAL),
-                max_latency: 0,
-                min_event_length: Duration::from_micros(0),
-                max_event_length: Duration::from_micros(0),
-                supervision_timeout: Duration::from_secs(2),
-            },
+            connect_params: marker_link::tracker_params(),
             scan_config: ScanConfig {
                 filter_accept_list: &[Address::new(AddrKind::RANDOM, target)],
                 phys: PhySet::M1,
@@ -430,6 +420,7 @@ async fn run_connection(
 
     let data_rx_fut = async {
         let mut rx_buf = [0u8; MAX_RELAYED_TRANSFER];
+        let mut unread = Unread::default();
         loop {
             match data_reader.receive(stack, &mut rx_buf).await {
                 Ok(len) => {
@@ -438,18 +429,21 @@ async fn run_connection(
                     else {
                         continue;
                     };
-                    let Some(generation) = crate::usb::configured_generation() else {
-                        continue;
-                    };
-                    if device_packets
-                        .data
-                        .try_send((transfer, generation))
-                        .is_err()
-                    {
-                        let c = DROPPED_DATA_TO_HOST.fetch_add(1, Ordering::AcqRel) + 1;
-                        if c % 64 == 0 {
-                            warn!("Dropped {} data transfers to host (channel full)", c);
+                    let taken = crate::usb::configured_generation().is_some_and(|generation| {
+                        let packet = (transfer, generation);
+                        let queued = device_packets.data.try_send(packet).is_ok();
+                        if !queued {
+                            let c = DROPPED_DATA_TO_HOST.fetch_add(1, Ordering::AcqRel) + 1;
+                            if c % 64 == 0 {
+                                warn!("Dropped {} data transfers to host (channel full)", c);
+                            }
                         }
+                        queued
+                    });
+                    if unread.report(taken, Instant::now()) {
+                        warn!("No computer takes the reports, ending the tracker's session");
+                        shutdown.signal(());
+                        return;
                     }
                 }
                 Err(e) => {
@@ -472,6 +466,15 @@ async fn run_connection(
                 }
                 trouble_host::prelude::ConnectionEvent::PhyUpdated { tx_phy, rx_phy } => {
                     info!("PHY updated tx={:?} rx={:?}", tx_phy, rx_phy);
+                    if let Err(e) = marker_link::shorten_interval(stack, conn).await {
+                        info!("Keeping the first interval: {:?}", defmt::Debug2Format(&e));
+                    }
+                }
+                trouble_host::prelude::ConnectionEvent::ConnectionRateChanged {
+                    conn_interval,
+                    ..
+                } => {
+                    info!("Interval of {} us", conn_interval.as_micros());
                 }
                 trouble_host::prelude::ConnectionEvent::DataLengthUpdated {
                     max_tx_octets,

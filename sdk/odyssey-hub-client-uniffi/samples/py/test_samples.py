@@ -1,4 +1,4 @@
-"""Runs the Python sample and the quickstart program against a hub with one device.
+"""Runs the Python samples and the quickstart programs against a hub with one device.
 
 Usage: test_samples.py <quickstart.md>, with ohc_uniffi installed.
 """
@@ -17,6 +17,7 @@ from unittest import mock
 import ohc_uniffi as ohc
 
 SAMPLE = Path(__file__).parent / "odyhubclient" / "main.py"
+SESSION_SAMPLE = Path(__file__).parent / "odyhubclient" / "session.py"
 QUICKSTART = Path(sys.argv.pop(1))
 UUID = bytes.fromhex("0a0b0c0d0e0f")
 
@@ -33,7 +34,7 @@ def device() -> ohc.Device:
         events_transport=ohc.EventsTransport.WIRED,
         events_connected=True,
         product_id=None,
-        name="",
+        name="Left",
         netcore_known=False,
         netcore_version=None,
         bootloader_version=None,
@@ -62,19 +63,19 @@ def event(kind: typing.Any) -> typing.Any:
     return ohc.Event.DEVICE_EVENT(ohc.DeviceEvent(device=device(), kind=kind))
 
 
-def tracking(timestamp: int, x: float) -> typing.Any:
-    return event(
-        ohc.DeviceEventKind.TRACKING_EVENT(
-            ohc.TrackingEvent(
-                timestamp=timestamp,
-                aimpoint=ohc.Vector2f32(x=x, y=0.5),
-                pose=pose(),
-                aim_pose=pose(),
-                distance=2.0,
-                screen_id=0,
-            )
-        )
+def aim(timestamp: int, x: float) -> ohc.TrackingEvent:
+    return ohc.TrackingEvent(
+        timestamp=timestamp,
+        aimpoint=ohc.Vector2f32(x=x, y=0.5),
+        pose=pose(),
+        aim_pose=pose(),
+        distance=2.0,
+        screen_id=0,
     )
+
+
+def tracking(timestamp: int, x: float) -> typing.Any:
+    return event(ohc.DeviceEventKind.TRACKING_EVENT(aim(timestamp, x)))
 
 
 def impact(timestamp: int) -> typing.Any:
@@ -116,23 +117,90 @@ class Hub:
         return Stream([10], ends=False)
 
 
+class Session:
+    """Stands in for ohc.Session. Connects in the second frame, and is stopped in the third."""
+
+    def __init__(self) -> None:
+        self.frame = 0
+        self.events = [
+            ohc.SessionEvent.SHOT(device=UUID, aim=aim(1, 0.75)),
+            ohc.SessionEvent.SHOT(device=UUID, aim=None),
+            ohc.SessionEvent.ZEROED(device=UUID, worked=True),
+        ]
+
+    def update(self) -> None:
+        self.frame += 1
+        if self.frame == 3:
+            raise KeyboardInterrupt
+
+    def desktop(self) -> ohc.Desktop:
+        return ohc.Desktop.CONNECTED if self.frame == 2 else ohc.Desktop.NOT_RUNNING
+
+    def devices(self) -> list[ohc.Device]:
+        return [device()] if self.frame == 2 else []
+
+    def aim(self, uuid: bytes) -> ohc.TrackingEvent | None:
+        return aim(1, 0.25) if uuid == UUID else None
+
+    def next_event(self) -> typing.Any:
+        return self.events.pop(0) if self.frame == 2 and self.events else None
+
+
+def quickstart(number: int) -> typing.Any:
+    programs = re.findall(r"```python\n(.*?)```", QUICKSTART.read_text(), re.DOTALL)
+    return compile(programs[number], "quickstart.md", "exec")
+
+
 class Samples(unittest.TestCase):
-    def output(self, run: typing.Callable[[], None]) -> str:
+    def output(
+        self,
+        run: typing.Callable[[], None],
+        ends_with: type[BaseException] = ohc.ClientError.STREAM_END,
+    ) -> str:
         out = io.StringIO()
-        with (
-            contextlib.redirect_stdout(out),
-            self.assertRaises(ohc.ClientError.STREAM_END),
-        ):
+        with contextlib.redirect_stdout(out), self.assertRaises(ends_with):
             run()
         return out.getvalue()
 
-    def test_quickstart_prints_the_aimpoint(self) -> None:
-        program = re.search(r"```python\n(.*?)```", QUICKSTART.read_text(), re.DOTALL)
-        assert program is not None
-        code = compile(program[1], "quickstart.md", "exec")
+    def test_quickstart_prints_aims_and_shots(self) -> None:
+        with mock.patch.object(ohc, "Session", Session):
+            out = self.output(lambda: exec(quickstart(0), {}), KeyboardInterrupt)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Waiting for Odyssey Desktop",
+                "Left: aimpoint (0.250, 0.500)",
+                "shot at (0.750, 0.500)",
+            ],
+        )
+
+    def test_quickstart_without_a_loop_prints_the_aimpoint(self) -> None:
         with mock.patch.object(ohc, "Client", lambda: Hub([tracking(1, 0.25)])):
-            out = self.output(lambda: exec(code, {}))
+            out = self.output(lambda: exec(quickstart(1), {}))
         self.assertEqual(out, "0a0b0c0d0e0f: aimpoint (0.250, 0.500)\n")
+
+    def test_session_sample_prints_aims_and_shots(self) -> None:
+        main = runpy.run_path(str(SESSION_SAMPLE))["main"]
+        with mock.patch.object(ohc, "Session", Session):
+            out = self.output(main, KeyboardInterrupt)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Start Odyssey Desktop",
+                "Connected to Odyssey Desktop",
+                "Left aims at (0.250, 0.500) on screen 0",
+                "Shot at (0.750, 0.500)",
+                "Shot past every screen",
+            ],
+        )
+
+    def test_a_session_works_before_it_connects(self) -> None:
+        session = ohc.Session()
+        self.assertEqual(session.devices(), [])
+        self.assertIsNone(session.aim(UUID))
+        self.assertIsNone(session.next_event())
+        with self.assertRaises(ohc.ClientError.INVALID_ARGUMENT):
+            session.aim(b"short")
 
     def test_sample_scores_a_shot_where_the_trigger_broke(self) -> None:
         # The shot delay is 10 ms, so the impact at 60 ms belongs to the event at 50 ms. The

@@ -1,4 +1,4 @@
-//! Protocol wire family `v1`, used by protocol 0.10.0.
+//! Wire family `v1`, which every device uses.
 //!
 //! `v1` is the name of the wire format, not protocol `SemVer` 1.0.0.
 //!
@@ -35,7 +35,7 @@
 mod macros;
 mod bonds;
 mod capabilities;
-mod codes;
+pub(crate) mod codes;
 mod config;
 mod dongle;
 mod hello;

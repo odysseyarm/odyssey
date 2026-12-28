@@ -1,0 +1,9 @@
+# As in ../../.cargo/audit.toml, for the lock files of the firmware.
+[advisories]
+ignore = [
+    # serde_json is an optional part of askama, which generates driver code during the build. It is
+    # off.
+    "RUSTSEC-2026-0649",
+    "RUSTSEC-2026-0650",
+    "RUSTSEC-2026-0659",
+]

@@ -1,6 +1,6 @@
 //! Battery monitoring: samples the NPM1300 every 500 ms, runs the nRF fuel gauge, publishes
 //! the state of charge, VBUS and charge state, and sets the status LED from them. Powers off
-//! when the battery is empty.
+//! when the battery is empty or nobody uses the unit.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -10,6 +10,7 @@ use embassy_nrf::twim::Twim;
 use embassy_time::{Delay, Duration, Ticker, Timer};
 use npm1300_rs::NPM1300;
 use nrf_fuel_gauge as fg;
+use tracker_link::unused::{LastUse, Uses};
 
 use crate::pmic_leds::{BatteryLevel, LedState, PMIC_LEDS, PmicLedsHandle};
 use crate::power;
@@ -138,6 +139,7 @@ pub async fn power_state_task(
     let mut last_us = Instant::now().as_micros();
 
     let mut battery_low_since = None;
+    let mut last_use = LastUse::new(Instant::now());
     (|| async {
         pmic.lock()
             .await
@@ -211,8 +213,11 @@ pub async fn power_state_task(
         };
 
         battery_low_since = low_since(low_before, now.as_micros(), v, vbus_present);
-        if battery_low_since.is_some_and(|since| now.as_micros() - since >= EMPTY_BATTERY_US) {
-            defmt::warn!("Battery empty at {} V - powering off", v);
+        let empty =
+            battery_low_since.is_some_and(|since| now.as_micros() - since >= EMPTY_BATTERY_US);
+        let unused = last_use.may_turn_off(now, Uses::look(vbus_present));
+        if empty || unused {
+            defmt::warn!("Powering off: empty={} ({} V) unused={}", empty, v, unused);
             let _hold = leds.hold(LedState::TurningOff);
             Timer::after_millis(1000).await;
             match power::power_off_unplugged(pmic).await {

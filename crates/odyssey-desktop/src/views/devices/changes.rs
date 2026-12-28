@@ -3,9 +3,10 @@
 
 use futures::StreamExt as _;
 use gpui::{Context, Div, IntoElement as _, ParentElement as _, Styled as _, div, px};
+use odyssey_common::ScreenId;
 use odyssey_hub_client::client::Client;
-use odyssey_hub_common::config::screens_label;
-use odyssey_hub_server_interface::ExposureMode;
+use odyssey_hub_common::config::{ExposureMode, ScreenGroupChange, ScreenGroupId, screens_label};
+use odyssey_hub_common::screens::ScreensInUse;
 
 use super::DevicesView;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
@@ -20,10 +21,10 @@ const AT_ONCE: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Change {
     /// Puts them on this screen or group. Each keeps where it takes its exposure from.
-    Move(u32),
+    Move(ScreenGroupId),
     Exposure(ExposureMode),
     /// Has them use only these screens. With none, they use every screen of their group again.
-    Screens(Vec<u8>),
+    Screens(Vec<ScreenId>),
 }
 
 /// What the last change did, until the next one.
@@ -38,8 +39,8 @@ pub(super) struct Notice {
 }
 
 enum Undo {
-    /// The hub's number for a move or a choice of screens.
-    Move(u64),
+    /// A move or a choice of screens.
+    Move(ScreenGroupChange),
     /// Where each tracker took its exposure from.
     Exposure(Vec<([u8; 6], ExposureMode)>),
 }
@@ -108,7 +109,7 @@ impl DevicesView {
 
     fn move_to(
         &mut self,
-        group: u32,
+        group: ScreenGroupId,
         uuids: impl IntoIterator<Item = [u8; 6]>,
         from: Option<[u8; 6]>,
         cx: &mut Context<'_, Self>,
@@ -119,7 +120,7 @@ impl DevicesView {
             .filter(|uuid| {
                 // Choosing the same one again is how to retry an exposure that failed to apply.
                 groups.view(*uuid).is_some_and(|reply| {
-                    reply.active_group != Some(group) || reply.apply_error.is_some()
+                    reply.uses != Some(ScreensInUse::Group(group)) || reply.apply_error.is_some()
                 })
             })
             .collect();
@@ -163,7 +164,7 @@ impl DevicesView {
 
     fn choose_screens(
         &mut self,
-        screens: Vec<u8>,
+        screens: Vec<ScreenId>,
         uuids: impl IntoIterator<Item = [u8; 6]>,
         from: Option<[u8; 6]>,
         cx: &mut Context<'_, Self>,
@@ -205,18 +206,17 @@ impl DevicesView {
         cx: &mut Context<'_, Self>,
     ) {
         let groups = self.groups.read(cx);
-        let before: Vec<([u8; 6], Option<ExposureMode>)> = uuids
+        let before: Vec<([u8; 6], ExposureMode)> = uuids
             .into_iter()
             .filter_map(|uuid| Some((uuid, groups.view(uuid)?)))
-            .filter(|(_, reply)| reply.exposure_mode != mode as i32)
-            .map(|(uuid, reply)| (uuid, ExposureMode::try_from(reply.exposure_mode).ok()))
+            .map(|(uuid, reply)| (uuid, reply.exposure_mode))
+            .filter(|(_, before)| *before != mode)
             .collect();
         let steps = before.iter().map(|(uuid, _)| (*uuid, mode)).collect();
         self.set_exposures(steps, from, cx, move |failed, asked| {
             let undo = before
                 .into_iter()
                 .filter(|(uuid, _)| !failed.contains(uuid))
-                .filter_map(|(uuid, before)| Some((uuid, before?)))
                 .collect::<Vec<_>>();
             let text = summary(&Change::Exposure(mode), None, asked - failed.len());
             (text, (!undo.is_empty()).then_some(Undo::Exposure(undo)))
@@ -415,14 +415,14 @@ impl DevicesView {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_server_interface::ExposureMode;
+    use odyssey_hub_common::config::ExposureMode;
 
     use super::{Change, summary};
 
     #[test]
     fn the_message_says_how_many_trackers_changed() {
         assert_eq!(
-            summary(&Change::Move(2), Some("Bay 2"), 12),
+            summary(&Change::Move(2.into()), Some("Bay 2"), 12),
             "Moved 12 trackers to Bay 2."
         );
         assert_eq!(
@@ -430,11 +430,11 @@ mod tests {
             "Switched 1 tracker to auto exposure."
         );
         assert_eq!(
-            summary(&Change::Move(2), Some("Bay 2"), 0),
+            summary(&Change::Move(2.into()), Some("Bay 2"), 0),
             "Nothing changed."
         );
         assert_eq!(
-            summary(&Change::Screens(vec![1, 2]), None, 2),
+            summary(&Change::Screens(vec![1.into(), 2.into()]), None, 2),
             "Switched 2 trackers to Screens 2 and 3 only."
         );
         assert_eq!(

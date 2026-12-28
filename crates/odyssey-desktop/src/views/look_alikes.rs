@@ -7,7 +7,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 use odyssey_autocalib::solve::METERS_PER_INCH;
-use odyssey_hub_server_interface::{CalibratedScreen, LookAlike, MarkerMove};
+use odyssey_common::ScreenId;
+use odyssey_hub_common::screens::{CalibratedScreen, LookAlike, MarkerMove};
 
 use crate::components::screen_picture::{Markers, direction, screen_picture};
 use crate::components::ui::{self, Button};
@@ -20,11 +21,6 @@ use crate::workspace::{Workspace, WorkspaceHandle};
 /// Why two screens look alike, for the warning symbol.
 pub(crate) const LOOK_ALIKE_REASON: &str =
     "Trackers recognize a screen by where its six markers are, and these two match.";
-
-/// How the app calls a screen of the hub's list.
-pub(crate) fn numbered(id: u32) -> String {
-    u8::try_from(id).map_or_else(|_| "Screen".to_owned(), screen_label)
-}
 
 /// A warning symbol that says more when you point at it.
 pub(crate) fn warning_mark(
@@ -54,8 +50,8 @@ fn distance(meters: f32) -> String {
 }
 
 fn what_to_do(screen: &CalibratedScreen, fix: Option<&MarkerMove>) -> String {
-    let name = numbered(screen.id);
-    let marker = fix.and_then(|fix| Some((fix, screen.markers.get(fix.marker as usize)?)));
+    let name = screen_label(screen.id);
+    let marker = fix.and_then(|fix| Some((fix, *screen.markers.get(fix.marker)?)));
     match marker {
         Some((fix, marker)) => format!(
             "On {name}, move the circled marker {} {}. Then calibrate {name} again.",
@@ -76,7 +72,7 @@ pub(crate) fn look_alike_card(
     p: &Palette,
 ) -> Option<Div> {
     let (like, screen) = (groups.screen(found.like)?, groups.screen(found.screen)?);
-    let fix = found.r#move.as_ref();
+    let fix = found.fix.as_ref();
     let picture = |drawn: Div| div().flex_1().min_w(px(200.)).max_w(px(340.)).child(drawn);
     Some(
         ui::card(p)
@@ -88,7 +84,7 @@ pub(crate) fn look_alike_card(
                     .items_center()
                     .gap_2()
                     .child(warning_mark(
-                        ("look-alike", found.screen as usize),
+                        ("look-alike", found.screen.index()),
                         LOOK_ALIKE_REASON,
                         p,
                     ))
@@ -96,8 +92,8 @@ pub(crate) fn look_alike_card(
                         p,
                         format!(
                             "{} and {} look the same to your trackers",
-                            numbered(found.like),
-                            numbered(found.screen)
+                            screen_label(found.like),
+                            screen_label(found.screen)
                         ),
                     )),
             )
@@ -108,13 +104,13 @@ pub(crate) fn look_alike_card(
                     .gap_4()
                     .child(picture(screen_picture(
                         like,
-                        numbered(like.id),
+                        screen_label(like.id),
                         &Markers::Plain,
                         p,
                     )))
                     .child(picture(screen_picture(
                         screen,
-                        numbered(screen.id),
+                        screen_label(screen.id),
                         &fix.map_or(Markers::Plain, |fix| {
                             Markers::Move(fix, distance(fix.distance_m))
                         }),
@@ -147,37 +143,34 @@ pub(crate) fn look_alike_card(
 
 /// Selects the display that shows `screen` in Setup, where it can be calibrated again. False when
 /// none does.
-pub(crate) fn select_display(screen: u32, cx: &mut App) -> bool {
+pub(crate) fn select_display(screen: ScreenId, cx: &mut App) -> bool {
     let workspace: Entity<Workspace> = cx.global::<WorkspaceHandle>().0.clone();
-    let shown = u8::try_from(screen).ok().and_then(|screen| {
-        let (index, _) = workspace.read(cx).display_of_screen(screen, cx)?;
-        Some(index)
-    });
-    if let Some(index) = shown {
-        let monitors = workspace.read(cx).monitors.clone();
-        monitors.update(cx, |monitors, cx| monitors.select(index, cx));
-    }
-    shown.is_some()
+    let Some((index, _)) = workspace.read(cx).display_of_screen(screen, cx) else {
+        return false;
+    };
+    let monitors = workspace.read(cx).monitors.clone();
+    monitors.update(cx, |monitors, cx| monitors.select(index, cx));
+    true
 }
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_server_interface::Vector2;
+    use nalgebra::Vector2;
 
     use super::*;
 
     #[test]
     fn the_warning_says_which_marker_goes_where() {
         let screen = CalibratedScreen {
-            id: 1,
-            markers: vec![Vector2 { x: 0.5, y: 0.0 }],
+            id: ScreenId::new(1),
+            markers: vec![Vector2::new(0.5, 0.0)],
             width_m: 1.22,
             height_m: 0.69,
             ..CalibratedScreen::default()
         };
         let fix = MarkerMove {
             marker: 0,
-            to: Some(Vector2 { x: 0.3, y: 0.0 }),
+            to: Vector2::new(0.3, 0.0),
             distance_m: 0.244,
         };
         assert_eq!(

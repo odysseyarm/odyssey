@@ -19,16 +19,13 @@ mod layout {
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use nusb::hotplug::HotplugWatch;
-use odyssey_protocol::{ProductId, USB_VENDOR_ID};
+use odyssey_protocol::ProductId;
+use odyssey_usb::find::{self, DONGLE_FACTORY_BOOTLOADER_ID, Kind, UsbDevice, Watch};
 use thiserror::Error;
 
 use self::layout::{APP_ORIGIN, APPLICATION_SIZE, RAM_END, RAM_ORIGIN};
-use super::{FirmwareEntry, FirmwareSourceError, bootloader_pid};
+use super::{FirmwareEntry, FirmwareSourceError};
 
-const APP_PID: u16 = ProductId::Mux as u16;
-const BOOTLOADER_PID: u16 = bootloader_pid(APP_PID);
-const FACTORY_BOOTLOADER_PID: u16 = 0x521f;
 const BOOTLOADER_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -47,48 +44,31 @@ impl DongleTarget {
         self.bus == other.bus && self.ports == other.ports
     }
 
-    fn from_device(device: &nusb::DeviceInfo) -> Option<Self> {
-        let id = device.serial_number()?;
-        if device.vendor_id() != USB_VENDOR_ID
-            || !is_dongle(device.product_id(), id)
-            || device.port_chain().is_empty()
-        {
+    fn from_device(device: &UsbDevice) -> Option<Self> {
+        let info = device.info();
+        let id = info.serial_number().filter(|id| !id.is_empty())?;
+        if device.product() != ProductId::Mux || info.port_chain().is_empty() {
             return None;
         }
         Some(Self {
             id: id.to_owned(),
-            in_bootloader: device.product_id() != APP_PID,
-            factory_bootloader: device.product_id() == FACTORY_BOOTLOADER_PID,
-            bus: device.bus_id().to_owned(),
-            ports: device.port_chain().to_vec(),
+            in_bootloader: device.kind() == Kind::Bootloader,
+            factory_bootloader: info.product_id() == DONGLE_FACTORY_BOOTLOADER_ID,
+            bus: info.bus_id().to_owned(),
+            ports: info.port_chain().to_vec(),
         })
     }
 
-    async fn device(&self) -> Result<nusb::DeviceInfo, DongleUpdateError> {
-        nusb::list_devices()
+    async fn device(&self) -> Result<UsbDevice, DongleUpdateError> {
+        find::list()
             .await?
-            .find(|info| {
-                info.vendor_id() == USB_VENDOR_ID
-                    && info.bus_id() == self.bus
-                    && info.port_chain() == self.ports
-                    && info
-                        .serial_number()
-                        .is_some_and(|id| id.eq_ignore_ascii_case(&self.id))
+            .into_iter()
+            .find(|device| {
+                Self::from_device(device).is_some_and(|found| {
+                    found.same_port(self) && found.id.eq_ignore_ascii_case(&self.id)
+                })
             })
             .ok_or(DongleUpdateError::IdentityChanged)
-    }
-}
-
-/// Whether a device with the vendor id [`USB_VENDOR_ID`] is a dongle.
-fn is_dongle(product_id: u16, serial: &str) -> bool {
-    match product_id {
-        APP_PID | BOOTLOADER_PID => !serial.is_empty(),
-        // A legacy ATS VM in update mode has this id too, with a serial number that is the same
-        // on every unit and isn't an address.
-        FACTORY_BOOTLOADER_PID => {
-            matches!(serial.len(), 12 | 16) && serial.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }
-        _ => false,
     }
 }
 
@@ -153,9 +133,10 @@ pub enum DongleUpdateError {
 /// # Errors
 /// Returns [`DongleUpdateError::Usb`] if enumeration fails.
 pub async fn connected_targets() -> Result<Vec<DongleTarget>, DongleUpdateError> {
-    Ok(nusb::list_devices()
+    Ok(find::list()
         .await?
-        .filter_map(|device| DongleTarget::from_device(&device))
+        .iter()
+        .filter_map(DongleTarget::from_device)
         .collect())
 }
 
@@ -163,7 +144,7 @@ pub async fn connected_targets() -> Result<Vec<DongleTarget>, DongleUpdateError>
 /// dongle than before.
 async fn wait_for_port(
     target: &DongleTarget,
-    watch: &mut HotplugWatch,
+    watch: &mut Watch,
     matches_mode: impl Fn(&DongleTarget) -> bool,
 ) -> Result<DongleTarget, DongleUpdateError> {
     loop {
@@ -185,7 +166,7 @@ async fn wait_for_mode(
     bootloader: bool,
     timeout: Duration,
 ) -> Result<DongleTarget, DongleUpdateError> {
-    let mut watch = nusb::watch_devices()?;
+    let mut watch = find::watch()?;
     let wait = async {
         let found = wait_for_port(target, &mut watch, |found| {
             found.in_bootloader == bootloader
@@ -211,12 +192,12 @@ async fn wait_for_mode(
 }
 
 async fn enter_bootloader(target: &DongleTarget) -> Result<DongleTarget, DongleUpdateError> {
-    let info = target.device().await?;
-    if info.product_id() == FACTORY_BOOTLOADER_PID {
+    let found = target.device().await?;
+    if found.info().product_id() == DONGLE_FACTORY_BOOTLOADER_ID {
         return Err(DongleUpdateError::ProvisioningRequired);
     }
     if !target.in_bootloader {
-        let device = info.open().await?;
+        let device = found.info().open().await?;
         let interface = super::find_dfu_interface(&device).map_err(|error| match error {
             super::DfuError::DfuInterfaceNotFound => DongleUpdateError::ProvisioningRequired,
             error => error.into(),
@@ -321,8 +302,9 @@ async fn flash_application(
     reconnect_timeout: Duration,
     on_progress: &impl Fn(DongleUpdateProgress),
 ) -> Result<String, DongleUpdateError> {
-    let info = bootloader.device().await?;
-    if super::read_bootloader_release(&info)
+    let found = bootloader.device().await?;
+    let info = found.info();
+    if super::read_bootloader_release(info)
         .await?
         .is_none_or(|version| version < entry.requires_bootloader)
     {
@@ -420,17 +402,33 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_tracker_in_update_mode_is_not_a_dongle_to_set_up() {
-        // The serial number that every legacy ATS VM reports.
-        assert!(!is_dongle(FACTORY_BOOTLOADER_PID, "1235678"));
-        for serial in ["C0FFEE123456", "00112233aabbccdd"] {
-            assert!(is_dongle(FACTORY_BOOTLOADER_PID, serial), "{serial}");
-        }
-        assert!(!is_dongle(FACTORY_BOOTLOADER_PID, "C0FFEE12345Z"));
-        assert!(is_dongle(APP_PID, "C0FFEE123456"));
-        assert!(!is_dongle(APP_PID, ""));
-        assert!(!is_dongle(0x5211, "C0FFEE123456"));
+    fn a_target_is_a_dongle_with_a_serial_number() {
+        use odyssey_protocol::USB_VENDOR_ID;
+        use odyssey_usb::find::made_up::MadeUp;
+
+        let target = |product_id, serial| {
+            let info = MadeUp {
+                vendor_id: USB_VENDOR_ID,
+                product_id,
+                serial,
+                address: 1,
+                dfu_protocol: None,
+            };
+            let device = UsbDevice::from_info(info.info().unwrap()).unwrap();
+            DongleTarget::from_device(&device)
+                .map(|target| (target.in_bootloader, target.factory_bootloader))
+        };
+        let serial = Some("0123456789ABCDEF");
+        assert_eq!(target(0x5212, serial), Some((false, false)));
+        assert_eq!(target(0x5222, serial), Some((true, false)));
+        assert_eq!(target(0x521f, serial), Some((true, true)));
+        assert_eq!(target(0x5212, None), None);
+        assert_eq!(target(0x5212, Some("")), None);
+        // An ATS VM in update mode.
+        assert_eq!(target(0x521f, Some("1235678")), None);
+        assert_eq!(target(0x5211, Some("aabbccddeeff")), None);
     }
 
     #[test]

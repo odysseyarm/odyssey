@@ -1,9 +1,8 @@
 //! Discovery of the serial (CDC ACM) ports exposed by connected devices.
 
 use eros::Context as _;
+use odyssey_usb::vm::{ProductId, USB_VENDOR_ID};
 use serialport::SerialPortType;
-
-use crate::usb_ids::is_vm_device;
 
 /// USB interface number of the CDC ACM data module. The other interfaces are
 /// its functional subordinate interface (1), the DFU module (2) and the DFU
@@ -30,7 +29,8 @@ pub(crate) fn usb_identity(path: &str) -> eros::Result<serialport::UsbPortInfo> 
     let SerialPortType::UsbPort(info) = port.port_type else {
         eros::bail!("Serial port {path:?} is not a USB device");
     };
-    if !is_vm_device(info.vid, info.pid)
+    if info.vid != USB_VENDOR_ID
+        || !ProductId::from_u16(info.pid).is_some_and(ProductId::is_tracker)
         || info
             .interface
             .is_some_and(|interface| interface != CDC_ACM_MODULE_INTERFACE)

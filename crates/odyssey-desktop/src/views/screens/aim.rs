@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gpui::{Context, Task};
 use nalgebra::Vector2;
+use odyssey_common::ScreenId;
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use tokio::sync::watch;
@@ -26,7 +27,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 /// The last screen a tracker aimed at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Sight {
-    pub(super) screen: u32,
+    pub(super) screen: ScreenId,
     /// Whether the tracker aims at it right now.
     pub(super) now: bool,
 }
@@ -36,7 +37,7 @@ pub(super) type Sights = HashMap<[u8; 6], Sight>;
 
 /// When each tracker last aimed at a screen.
 #[derive(Default)]
-struct Seen(HashMap<[u8; 6], (u32, Instant)>);
+struct Seen(HashMap<[u8; 6], (ScreenId, Instant)>);
 
 /// Whether a point is on its screen, which goes from 0 to 1 in both directions.
 fn on_screen(aimpoint: Vector2<f32>) -> bool {
@@ -45,7 +46,7 @@ fn on_screen(aimpoint: Vector2<f32>) -> bool {
 
 impl Seen {
     fn at(&self, now: Instant) -> Sights {
-        let sight = |(uuid, (screen, last)): (&[u8; 6], &(u32, Instant))| {
+        let sight = |(uuid, (screen, last)): (&[u8; 6], &(ScreenId, Instant))| {
             let sight = Sight {
                 screen: *screen,
                 now: now.duration_since(*last) <= MAX_AGE,
@@ -141,9 +142,10 @@ mod tests {
         let mut seen = Seen::default();
         assert!(seen.at(start).is_empty());
 
-        seen.0.insert([1; 6], (0, start));
-        seen.0.insert([1; 6], (3, start));
-        let sight = |now| Sight { screen: 3, now };
+        seen.0.insert([1; 6], (ScreenId::new(0), start));
+        seen.0.insert([1; 6], (ScreenId::new(3), start));
+        let screen = ScreenId::new(3);
+        let sight = |now| Sight { screen, now };
         assert_eq!(seen.at(start + MAX_AGE)[&[1; 6]], sight(true));
         assert_eq!(seen.at(start + MAX_AGE * 2)[&[1; 6]], sight(false));
     }

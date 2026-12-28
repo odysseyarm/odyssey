@@ -38,7 +38,7 @@ pub struct ImuSample {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(from_py_object))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImuBatch {
     /// End of the last sample.

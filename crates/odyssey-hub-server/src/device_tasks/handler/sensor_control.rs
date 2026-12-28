@@ -13,7 +13,7 @@ impl DeviceHandler {
     /// access arrives while that lock is held, `recv_loop` blocks for the whole call. So the
     /// streams are cleared first (`clear_all_streams` sends `DisableAll` and waits for the `Ack`,
     /// which guarantees the firmware has processed it before the register access reaches it).
-    /// The standby link's streams stop too: they are the same subscriptions on the unit.
+    /// The standby link's streams stop too, so the reports don't come over that one meanwhile.
     ///
     /// Only the first access of a batch stops them. `run` starts them again once no access has
     /// arrived for a short while, instead of cycling around every individual access.
@@ -33,8 +33,8 @@ impl DeviceHandler {
         if let Some(link) = &mut self.standby {
             link.sensors.stop();
         }
-        // A cable pulled mid-batch fails the DisableAll over USB. The next link reaches
-        // the same subscriptions.
+        // A cable pulled mid-batch fails the DisableAll over USB. The reports come over the next
+        // link then.
         for link in links {
             match link.clear_all_streams().await {
                 Ok(()) => return,
@@ -86,7 +86,7 @@ impl DeviceHandler {
         if let Some(link) = &mut self.standby
             && !link.sensors.is_running()
         {
-            link.sensors = SensorStreams::start(&link.device, uuid).await;
+            link.sensors = SensorStreams::start_when_polled(link.device.clone(), uuid);
         }
     }
 

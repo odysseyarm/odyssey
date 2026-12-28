@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use odyssey_protocol::v1::Hello;
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
+use tracing::Instrument as _;
 
 use super::{DeviceSnapshot, HubManager, HubUnit, MAX_HUB_CONNECT_ATTEMPTS};
 use crate::device_tasks::connection::{
@@ -12,7 +13,8 @@ use crate::device_tasks::connection::{
 };
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::handler::DeviceConnections;
-use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
+use crate::device_tasks::messages::{DeviceTaskMessage, Message};
+use crate::log_spans;
 
 impl HubManager {
     /// Brings the managed units in line with a snapshot. On a retry (`is_retry`) units that
@@ -78,7 +80,11 @@ impl HubManager {
     /// Connects to a newly reported unit and gives it a handler, or attaches the dongle's events
     /// to the handler a cable already created for it.
     async fn add_device(&mut self, address: DeviceAddress) {
-        let Some((vm_device, hello)) = self.connect_to_device(address).await else {
+        let Some((vm_device, hello)) = self
+            .connect_to_device(address)
+            .instrument(log_spans::link(address))
+            .await
+        else {
             return;
         };
         let uuid = hello.serial;
@@ -184,9 +190,9 @@ impl HubManager {
         tracing::warn!("Dongle unit {address:02x?} is {unserved:?}; listing it without control");
         let name = self.context.remembered_name(address).await;
         let device = unserved_radio_device(address, name, unserved);
-        self.units.insert(address, HubUnit::Listed(device.clone()));
+        self.units.insert(address, HubUnit::Listed(device.uuid));
         self.context
-            .send_message(Message::Connect(device, DeviceChannels { commands: None }))
+            .send_message(Message::Found(self.finder(), device))
             .await;
     }
 

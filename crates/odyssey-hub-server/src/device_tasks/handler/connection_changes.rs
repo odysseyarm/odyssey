@@ -53,7 +53,7 @@ impl DeviceHandler {
                 self.sensors.stop();
                 self.publish_state().await;
             } else {
-                self.attach_standby(events_device, owner).await;
+                self.attach_standby(events_device, owner);
             }
             return;
         }
@@ -67,7 +67,7 @@ impl DeviceHandler {
             && self.connections.control_device.is_some()
             && self.device.events_transport == EventsTransport::Wired
         {
-            self.attach_standby(events_device, owner).await;
+            self.attach_standby(events_device, owner);
             if gate_changed {
                 self.publish_state().await;
             }
@@ -136,7 +136,7 @@ impl DeviceHandler {
 
     /// Keeps the BLE link of a unit that streams over USB, with its streams subscribed, for
     /// when the cable comes out.
-    async fn attach_standby(&mut self, link: VmDevice, owner: Arc<()>) {
+    fn attach_standby(&mut self, link: VmDevice, owner: Arc<()>) {
         let uuid = self.device.uuid;
         let same_owner = self
             .events_owner
@@ -154,7 +154,7 @@ impl DeviceHandler {
         let sensors = if !link.control_ready() || self.is_in_image_mode() {
             SensorStreams::stopped()
         } else {
-            SensorStreams::start(&link, uuid).await
+            SensorStreams::start_when_polled(link.clone(), uuid)
         };
         self.standby = Some(StandbyLink {
             device: link,
@@ -517,8 +517,8 @@ async fn read_control_transport_mode(
 
 /// Stops a detached link's streams without the per-stream Disable their drop would send.
 ///
-/// A unit that picks its own transport shares one set of subscriptions between its links,
-/// and the link that stays still needs them.
+/// The unit may have firmware that shares one set of subscriptions between its links, and the link
+/// that stays still needs them.
 fn detach_streams(link: &VmDevice, sensors: &mut SensorStreams) {
     link.forget_streams();
     sensors.stop();

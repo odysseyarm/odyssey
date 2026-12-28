@@ -2,6 +2,7 @@
 //! how much text fits on a tile.
 
 use gpui::{DisplayId, Window};
+use odyssey_common::ScreenId;
 use odyssey_hub_common::config::{MonitorKey, MonitorScreen};
 
 /// Where something is on the desktop, in the one unit that every display shares: physical pixels
@@ -93,7 +94,7 @@ impl MonitorInfo {
     }
 
     /// The saved link from this display to screen `screen_id`.
-    pub(crate) fn link(&self, screen_id: u8) -> MonitorScreen {
+    pub(crate) fn link(&self, screen_id: ScreenId) -> MonitorScreen {
         MonitorScreen {
             monitor: self.key.clone(),
             screen_id,

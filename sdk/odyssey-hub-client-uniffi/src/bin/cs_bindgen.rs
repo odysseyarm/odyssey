@@ -106,7 +106,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "internal class TrackingHistory",
                 "public class TrackingHistory",
             )
-            .replace("internal enum AccessoryType", "public enum AccessoryType");
+            .replace("internal interface ISession", "public interface ISession")
+            .replace("internal class Session", "public class Session")
+            .replace("internal enum Desktop", "public enum Desktop")
+            .replace("internal enum AccessoryType", "public enum AccessoryType")
+            .replace("internal enum FailureReason", "public enum FailureReason");
 
         // Import the shared common bindings, and their BigEndianStream, ahead of the namespace.
         if !patched.contains("using uniffi.odyssey_hub_common;") {

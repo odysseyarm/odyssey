@@ -12,10 +12,7 @@ pub(super) fn accept(
     info: &mut AccessoryInfo,
     saved: Option<&AccessoryInfo>,
 ) -> Result<(), &'static str> {
-    if info
-        .screen_id
-        .is_some_and(|id| id > odyssey_common::MAX_SCREEN_ID)
-    {
+    if info.screen_id.is_some_and(|id| !id.is_tracked()) {
         return Err("screen id out of range");
     }
     if info.ty == AccessoryType::Unknown {
@@ -43,6 +40,8 @@ pub(super) fn accept_map(
 
 #[cfg(test)]
 mod tests {
+    use odyssey_common::ScreenId;
+
     use super::*;
 
     fn dongle_board() -> AccessoryInfo {
@@ -126,7 +125,7 @@ mod tests {
             (u8::MAX, false),
         ] {
             let mut info = AccessoryInfo {
-                screen_id: Some(screen_id),
+                screen_id: Some(ScreenId::new(screen_id)),
                 ..dongle_board()
             };
             assert_eq!(accept(&mut info, None).is_ok(), accepted, "{screen_id}");

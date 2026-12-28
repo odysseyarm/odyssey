@@ -87,7 +87,7 @@ pub async fn run_server(
         Some(simulator) => Some(
             crate::sim::start(
                 simulator.handle(),
-                Arc::clone(&config.screen_calibrations),
+                config.screen_calibrations.clone(),
                 background_cancel.clone(),
             )
             .await?,
@@ -113,7 +113,7 @@ pub async fn run_server(
         event_sender: event_sender.clone(),
         marker_demand,
         device_list_change_sender: device_list_change_sender.clone(),
-        screen_calibrations: Arc::clone(&config.screen_calibrations),
+        screen_calibrations: config.screen_calibrations.clone(),
         screen_groups: config.screen_groups.clone(),
         shot_delays: ShotDelays::new(config.device_shot_delays),
         accessory_map: accessory_map.clone(),

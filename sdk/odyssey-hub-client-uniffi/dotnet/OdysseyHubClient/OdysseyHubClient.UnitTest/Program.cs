@@ -8,6 +8,7 @@ client.Dispose();
 
 await ExpectNotConnected("Connect", client.Connect);
 await ExpectNotConnected("GetDeviceList", client.GetDeviceList);
+await ExpectNotConnected("GetScreenList", client.GetScreenList);
 
 var events = Channel.CreateUnbounded<(Ohc.uniffi.Event?, Ohc.uniffi.ClientException?)>();
 await client.SubscribeEvents(events.Writer);

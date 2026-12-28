@@ -5,6 +5,7 @@ use gpui::{
     div,
 };
 use odyssey_autocalib::session::SizeCheck;
+use odyssey_common::ScreenId;
 
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::theme::Palette;
@@ -151,7 +152,7 @@ pub(super) fn save_notices(
 }
 
 /// Saving replaces a calibration that is already stored for the screen.
-fn replaces_notice(p: &Palette, screen: u8) -> Div {
+fn replaces_notice(p: &Palette, screen: ScreenId) -> Div {
     div()
         .text_base()
         .text_color(p.fg_muted)
@@ -167,7 +168,7 @@ fn demo_notice(p: &Palette) -> AnyElement {
 }
 
 /// An undone save left the screen as it was.
-fn undone_notice(p: &Palette, screen: u8) -> Div {
+fn undone_notice(p: &Palette, screen: ScreenId) -> Div {
     let text = format!(
         "{} has its earlier calibration back. The new one isn't saved.",
         screen_label(screen)

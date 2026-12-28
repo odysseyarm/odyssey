@@ -57,6 +57,25 @@ let
       ]
     '';
   };
+  # An app and trackers that share a newer protocol version, with dongles and marker boards that
+  # have today's. The simulator's tests show that everything still works.
+  nextTrackerProtocolTests = rustGraph {
+    name = "odyssey-next-tracker-protocol-tests";
+    select = ''
+      project: nextest [
+        {
+          name = "odyssey-protocol";
+          features = [ "default" "next-tracker-protocol" ];
+        }
+        { name = "odyssey-usb"; }
+        { name = "odyssey-sim"; }
+        {
+          name = "odyssey-hub-server";
+          features = [ "default" "sim" ];
+        }
+      ]
+    '';
+  };
   hostTests = rustGraph {
     name = "odyssey-host-tests";
     # Members without tests are named, so a member whose tests stop being found fails.
@@ -64,8 +83,10 @@ let
       project: nextest (map (name: {
         inherit name;
         tests = !(builtins.elem name [ "cargo-bin" "odyssey-hub" ]);
+        windowTests = name == "odyssey-desktop";
         features = [ "default" ]
           ++ (if name == "odyssey-hub-server" then [ "tracking-regression" ] else [])
+          ++ (if name == "odyssey-desktop" then [ "ui-automation" ] else [])
           ++ (if builtins.elem name [ "odyssey-desktop" "odyssey-vision-tool" ] then [ "sim" ] else []);
       }) (builtins.attrNames project.workspaceMembers))
     '';
@@ -218,6 +239,7 @@ in
   checks = {
     host-tests = hostTests;
     tracking-tests = trackingTests;
+    next-tracker-protocol-tests = nextTrackerProtocolTests;
     host-lint = crane.mkCargoDerivation (
       lintArgs
       // {
