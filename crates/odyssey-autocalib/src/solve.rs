@@ -52,9 +52,10 @@ pub const SCREEN_INSET: (f64, f64) = (0.05, 0.95);
 /// screen plane.
 const DOT_INLIER_M: f64 = 0.006;
 
-/// The same for a projected picture, in picture heights. The waves of a screen
-/// move a dot by up to a few centimeters, and the dots are ten apart.
-const PROJECTED_DOT_INLIER_H: f64 = 0.03;
+/// The same for a projected picture, in picture heights. The lens and the waves
+/// of a screen can move a dot far, and [`detect`] has compared each with the
+/// dots around it already.
+const PROJECTED_DOT_INLIER_H: f64 = 0.1;
 
 /// How far depth samples of a projector's screen may be from its plane, in
 /// meters. This leaves room for its waves.

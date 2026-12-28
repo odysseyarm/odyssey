@@ -91,7 +91,7 @@ impl PointIndex {
     }
 
     /// Blobs within `radius` of `p`, with their distances.
-    fn within<'a>(
+    pub(super) fn within<'a>(
         &'a self,
         blobs: &'a [Blob],
         p: Point2<f64>,

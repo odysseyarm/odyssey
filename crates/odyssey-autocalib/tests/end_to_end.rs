@@ -896,7 +896,7 @@ fn shape_error(cal: &ScreenCalibration<f32>, scene: &SyntheticScene) -> f64 {
 
 #[test]
 fn a_projected_picture_is_measured_as_it_is() {
-    for bend in [0.0, -0.02] {
+    for bend in [0.0, -0.05, 0.05] {
         let scene = projector(bend);
         let (cal, ..) = calibrate(&scene, PROJECTED());
         let measured = cal.calibration;
@@ -912,6 +912,20 @@ fn a_projected_picture_is_measured_as_it_is() {
         assert!(
             flat_error > 1.5 * error,
             "bend {bend}: {flat_error} m, not {error} m"
+        );
+    }
+}
+
+/// Its dots fit a homography about as well with half of them taken for their neighbors.
+#[test]
+fn a_picture_that_is_bent_too_much_is_refused() {
+    for bend in [-0.07, -0.08] {
+        let mut session = open(&projector(bend), &CaptureSettings::default(), PROJECTED());
+        assert_ne!(session.preview().unwrap().hint, Hint::Ready, "bend {bend}");
+        let error = session.measure_screen(&mut |_| {}).unwrap_err();
+        assert!(
+            matches!(error, SessionError::Solve(SolveError::PatternNotFound(_))),
+            "bend {bend}: {error}"
         );
     }
 }

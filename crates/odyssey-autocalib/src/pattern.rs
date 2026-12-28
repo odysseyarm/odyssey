@@ -15,6 +15,7 @@ use nalgebra::{Matrix3, Point2};
 use crate::camera::Intrinsics;
 use crate::plane::{HomographyFit, apply_homography, distort_pixel, ransac_homography};
 
+mod bend;
 mod bias;
 mod blobs;
 mod edges;
@@ -503,17 +504,38 @@ pub fn detect(
     };
     let seed = find_seed(&matcher).ok_or(no_grid)?;
     let (h, matches) = refine(&matcher, seed).ok_or(no_grid)?;
-    if pattern.code.is_some() {
-        for m in &matches {
-            recenter(image, intrinsics, &mut blobs[m.blob]);
+    let center = |blobs: &mut [Blob], matches: &[Match]| {
+        if pattern.code.is_some() {
+            for m in matches {
+                recenter(image, intrinsics, &mut blobs[m.blob]);
+            }
         }
-    }
+    };
+    center(&mut blobs, &matches);
     let threshold = inlier_threshold(pattern, &h);
     let Debiased {
         h,
-        matches,
-        centers,
+        mut matches,
+        mut centers,
     } = remove_center_bias(pattern, &blobs, h, matches, threshold);
+    if pattern.picture == Picture::Projected {
+        let matcher = Matcher {
+            pattern,
+            blobs: &blobs,
+            index: &index,
+        };
+        let bent = bend::follow(&matcher, &h, &matches, threshold);
+        center(&mut blobs, &bent);
+        for m in bent {
+            if let Some(bias) = center_bias(pattern, m.dot, &h) {
+                centers.push(blobs[m.blob].undistorted - bias);
+                matches.push(m);
+            }
+        }
+        if !bend::has_anchors_in_place(pattern, &blobs, &matches) {
+            return Err(no_grid);
+        }
+    }
 
     let correspondences = correspondences(pattern, &blobs, &matches, &centers);
     let quality = detection_quality(pattern, &h, &correspondences, blob_count);
