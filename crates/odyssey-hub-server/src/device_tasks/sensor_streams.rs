@@ -113,6 +113,16 @@ impl SensorStreams {
         }
     }
 
+    /// Starts the streams while they are polled, so that the caller doesn't wait for a unit that
+    /// may be out of reach. They end if they don't start.
+    pub(super) fn start_when_polled(events_device: VmDevice, uuid: [u8; 6]) -> Self {
+        let start = async move { Self::start(&events_device, uuid).await.transfers };
+        Self {
+            transfers: stream::once(start).flatten().boxed(),
+            running: true,
+        }
+    }
+
     pub(super) fn is_running(&self) -> bool {
         self.running
     }

@@ -86,7 +86,7 @@ impl DeviceHandler {
         if let Some(link) = &mut self.standby
             && !link.sensors.is_running()
         {
-            link.sensors = SensorStreams::start(&link.device, uuid).await;
+            link.sensors = SensorStreams::start_when_polled(link.device.clone(), uuid);
         }
     }
 

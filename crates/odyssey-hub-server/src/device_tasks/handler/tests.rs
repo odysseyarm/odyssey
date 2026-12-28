@@ -126,6 +126,8 @@ struct FakeUnit {
     refuses: Option<(u8, WireError)>,
     /// The one stream it doesn't start.
     refuses_stream: Option<Stream>,
+    /// Its answers about streams never get through.
+    loses_streams: bool,
     /// The one exposure it takes without its answer getting through.
     loses: Option<u8>,
     /// How long it takes to save its settings.
@@ -302,7 +304,8 @@ impl FakeLink {
                     }
                     let lost = matches!(&body, Request::SetTrackingExposure(set)
                         if Some(set.exposure) == unit.loses)
-                        || (unit.loses_features && matches!(&body, Request::SupportedEndpoints));
+                        || (unit.loses_features && matches!(&body, Request::SupportedEndpoints))
+                        || (unit.loses_streams && matches!(&body, Request::StreamUpdate(_)));
                     for message in respond(id, &body, unit) {
                         if !lost {
                             let _ = replies.send(encode(&message)).await;
@@ -467,6 +470,19 @@ fn start_auto_unit_over_ble(ble: &FakeLink) -> Harness {
     connected.auto_transport = true;
     connected.events_connected = true;
     start_handler_with_links(connected, None, None, Some(ble.device.clone()))
+}
+
+async fn simulated_dongle(simulator: &odyssey_sim::Simulator) -> odyssey_usb::device::MuxDevice {
+    simulator
+        .handle()
+        .execute(odyssey_sim::Command::DongleUsb { plugged: true })
+        .await
+        .expect("the simulator runs");
+    simulator
+        .connect_dongle(odyssey_sim::DONGLE_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .expect("the dongle is plugged in")
 }
 
 fn is_ota(request: &Request) -> bool {
@@ -1293,6 +1309,48 @@ async fn reports_from_both_links_are_forwarded_while_usb_carries_the_events() {
     );
 }
 
+/// The tracker may be out of the dongle's reach while its cable is in.
+#[tokio::test(start_paused = true)]
+async fn a_bluetooth_link_that_does_not_answer_never_holds_up_the_cable() {
+    let simulator = odyssey_sim::Simulator::new();
+    let usb = FakeLink::new();
+    let mut ble = FakeLink::spawn(
+        FakeUnit {
+            loses_streams: true,
+            ..FakeUnit::default()
+        },
+        hello(ALL_CAPABILITIES, IDENTITY),
+    );
+    let mut harness = start_handler(device(true));
+    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+    harness.barrier().await;
+
+    let started = tokio::time::Instant::now();
+    harness
+        .send(DeviceTaskMessage::AddEventsDevice {
+            device: ble.device.clone(),
+            hub: simulated_dongle(&simulator).await,
+            address: UUID,
+            owner: Arc::new(()),
+        })
+        .await;
+    usb.report_impact(1).await;
+    harness.expect_impact(1).await;
+    assert_eq!(started.elapsed(), Duration::ZERO, "when the link comes up");
+
+    // Long enough for the hub to give up on the link and ask it again.
+    let mut asked = 0;
+    for timestamp in 2..1000 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        asked += ble.stream_actions().len();
+        let sent = tokio::time::Instant::now();
+        usb.report_impact(timestamp).await;
+        harness.expect_impact(timestamp).await;
+        assert_eq!(sent.elapsed(), Duration::ZERO, "report {timestamp}");
+    }
+    assert!(asked > 4, "asked {asked} times");
+}
+
 #[tokio::test]
 async fn firmware_identity_from_hello_updates_device_on_usb_reconnect() {
     let mut usb = FakeLink::with_hello(false, hello(ALL_CAPABILITIES, IDENTITY));
@@ -1508,16 +1566,7 @@ async fn a_quick_replug_keeps_the_new_cable_marked_as_in_use() {
 #[tokio::test]
 async fn pulling_usb_gives_control_back_to_the_bluetooth_link() {
     let simulator = odyssey_sim::Simulator::new();
-    simulator
-        .handle()
-        .execute(odyssey_sim::Command::DongleUsb { plugged: true })
-        .await
-        .unwrap();
-    let hub = simulator
-        .connect_dongle(odyssey_sim::DONGLE_UUID)
-        .await
-        .and_then(odyssey_usb::device::Session::into_device)
-        .unwrap();
+    let hub = simulated_dongle(&simulator).await;
     for transport_selection in [TransportSelection::Automatic, TransportSelection::Manual] {
         for moves_to_a_dongle in [false, true] {
             let mut ble = FakeLink::new();

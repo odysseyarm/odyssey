@@ -189,3 +189,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - On Linux, **Pair this computer** works for a tracker that the computer still knows, such as after **Forget pairing**. Before, it timed out after 2 minutes, every time.
 - Starting to pair a tracker that is connected to this computer over Bluetooth says to plug it in. Before, it said that pairing failed while the tracker was still waiting for a dongle.
 - A tracker or dongle on a cable reconnects by itself when the computer's sleep or a USB reset ended its connection. Before, it could stay listed without tracking until you plugged it in again.
+- With a tracker's cable plugged in, the aim no longer stops for up to 15 seconds at a time when its Bluetooth connection doesn't answer.
