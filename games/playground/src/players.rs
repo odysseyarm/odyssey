@@ -12,7 +12,7 @@ use odyssey_hub_common::events::{Pose, TrackingEvent};
 use odyssey_protocol::ProductId;
 
 use crate::game::Screen;
-use crate::hub::{Link, SCREENS, Update as HubUpdate, Uuid};
+use crate::hub::{Desktop, Link, SCREENS, Update as HubUpdate, Uuid};
 use crate::plates::Sight;
 use crate::range::Range;
 use crate::rules::{Mode, Round};
@@ -313,7 +313,7 @@ impl Glass {
 
 #[derive(Resource, Debug, Default)]
 pub(crate) struct Hub {
-    pub(crate) online: bool,
+    pub(crate) desktop: Desktop,
     /// Every screen by id, `None` while it is not calibrated.
     screens: [Option<Glass>; SCREENS],
     pub(crate) target: Target,
@@ -332,6 +332,20 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
+    pub(crate) fn online(&self) -> bool {
+        self.desktop == Desktop::Connected
+    }
+
+    /// Takes the calibrated screens. Any other screen isn't calibrated.
+    fn set_screens(&mut self, infos: &[ScreenInfo]) {
+        self.screens = [None; SCREENS];
+        for info in infos {
+            if let Some(screen) = self.screens.get_mut(usize::from(info.id)) {
+                *screen = Glass::new(info);
+            }
+        }
+    }
+
     pub(crate) fn calibrated(&self) -> [bool; SCREENS] {
         self.screens.map(|screen| screen.is_some())
     }
@@ -707,10 +721,11 @@ fn read_hub(
     }
     for update in link.iter().flat_map(|link| link.drain()) {
         match update {
-            HubUpdate::Online => hub.online = true,
-            HubUpdate::Offline => {
+            HubUpdate::Desktop(Desktop::Connected) => hub.desktop = Desktop::Connected,
+            HubUpdate::Desktop(desktop @ (Desktop::Missing | Desktop::Outdated)) => {
                 let players = std::mem::take(&mut hub.players);
                 *hub = Hub {
+                    desktop,
                     held: hub.held,
                     pane: hub.pane,
                     players,
@@ -718,7 +733,7 @@ fn read_hub(
                 };
             }
             HubUpdate::Screens(infos) => {
-                hub.screens = infos.map(|info| info.as_ref().and_then(Glass::new));
+                hub.set_screens(&infos);
                 hub.retarget(arguments.screen, settings.screen, asked);
             }
             HubUpdate::Devices(mut devices) => {
@@ -868,7 +883,7 @@ mod tests {
             size: Vec2::new(2.0, 1.0),
         };
         Hub {
-            online: true,
+            desktop: Desktop::Connected,
             glass: Some(glass),
             chosen: Some(0),
             trackers,
@@ -912,6 +927,24 @@ mod tests {
                 "argument {argument:?}, held {held:?}, saved {saved:?}, calibrated {ids:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_screen_that_leaves_the_list_is_not_calibrated() {
+        let screen = |id| ScreenInfo {
+            id,
+            ..info([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+        };
+        let mut hub = Hub::default();
+        let calibrated = |hub: &Hub| {
+            let ids = (0..SCREENS).filter(|id| hub.calibrated()[*id]);
+            ids.collect::<Vec<_>>()
+        };
+        hub.set_screens(&[screen(1), screen(4)]);
+        assert_eq!(calibrated(&hub), [1, 4]);
+        // A newer hub could have more screens than the game knows.
+        hub.set_screens(&[screen(4), screen(200)]);
+        assert_eq!(calibrated(&hub), [4]);
     }
 
     #[test]

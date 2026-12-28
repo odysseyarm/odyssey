@@ -34,16 +34,23 @@ const HISTORY: usize = 2048;
 /// nothing, so the last one can be from any time.
 const NEAREST_AIM: Duration = Duration::from_millis(500);
 const RETRY: Duration = Duration::from_secs(1);
-/// The SDK does not announce a new screen calibration, so ask for it.
-const SCREEN_POLL: Duration = Duration::from_secs(2);
+
+/// Odyssey Desktop on this computer, as the game sees it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Desktop {
+    #[default]
+    Missing,
+    /// It runs, but it is older than a call the game needs.
+    Outdated,
+    Connected,
+}
 
 #[derive(Debug)]
 pub(crate) enum Update {
-    Online,
-    Offline,
+    Desktop(Desktop),
     Devices(Vec<Device>),
-    /// Every screen by id, `None` while it is not calibrated.
-    Screens([Option<ScreenInfo>; SCREENS]),
+    /// Every calibrated screen.
+    Screens(Vec<ScreenInfo>),
     Tracking(Uuid, TrackingEvent),
     /// The tracking event from the moment the trigger broke.
     Shot(Uuid, TrackingEvent),
@@ -95,10 +102,16 @@ impl Link {
 
 async fn run(updates: Sender<Update>, mut requests: mpsc::UnboundedReceiver<Request>) {
     loop {
+        let mut desktop = Desktop::Missing;
         if let Err(error) = session(&updates, &mut requests).await {
             bevy::log::debug!("hub session ended: {error}");
+            if let ClientError::Rpc(error) = error
+                && error.into_status().code() == Code::Unimplemented
+            {
+                desktop = Desktop::Outdated;
+            }
         }
-        if updates.send(Update::Offline).is_err() {
+        if updates.send(Update::Desktop(desktop)).is_err() {
             return;
         }
         tokio::time::sleep(RETRY).await;
@@ -123,11 +136,11 @@ async fn session(
 ) -> Result<(), ClientError> {
     let client = Client::connect().await?;
     let mut lists = pin!(client.subscribe_device_list().await?);
+    let mut screens = pin!(client.subscribe_screen_list().await?);
     let mut events = client.subscribe_events().await?;
     let (delay_sender, mut delays) = mpsc::unbounded_channel();
     let mut tracks: HashMap<Uuid, Track> = HashMap::new();
-    let mut poll = tokio::time::interval(SCREEN_POLL);
-    let _ = updates.send(Update::Online);
+    let _ = updates.send(Update::Desktop(Desktop::Connected));
     loop {
         let update = tokio::select! {
             list = lists.next() => {
@@ -195,30 +208,15 @@ async fn session(
                 bevy::log::warn!("could not zero {uuid:02x?}: {error}");
                 Update::Zeroed(uuid, false)
             }
-            _ = poll.tick() => Update::Screens(screens(&client).await?),
+            list = screens.next() => {
+                let Some(list) = list.transpose()? else { return Ok(()) };
+                Update::Screens(list)
+            }
         };
         if updates.send(update).is_err() {
             return Ok(());
         }
     }
-}
-
-async fn screens(client: &Client) -> Result<[Option<ScreenInfo>; SCREENS], ClientError> {
-    let mut screens = [const { None }; SCREENS];
-    for (id, screen) in (0..).zip(&mut screens) {
-        *screen = match client.get_screen_info_by_id(id).await {
-            Ok(info) => Some(info),
-            Err(ClientError::Rpc(error)) => {
-                let status = error.into_status();
-                match status.code() {
-                    Code::NotFound | Code::FailedPrecondition => None,
-                    _ => return Err(status.into()),
-                }
-            }
-            Err(error) => return Err(error),
-        };
-    }
-    Ok(screens)
 }
 
 fn follow_delay(
