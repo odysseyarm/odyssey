@@ -148,7 +148,14 @@ pub async fn run(spawner: Spawner) -> ! {
         board.bmi270.irq,
     )
     .await
-    .unwrap();
+    .inspect_err(|error| {
+        defmt::error!(
+            "IMU initialization failed: {:?}",
+            defmt::Debug2Format(error)
+        );
+    })
+    .ok()
+    .unzip();
     let ctx = ObjectModeContext::<VmPlatform> {
         paj7025r2: &paj_r2_mutex,
         paj7025r3: &paj_r3_mutex,

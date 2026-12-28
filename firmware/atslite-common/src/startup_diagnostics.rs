@@ -77,6 +77,7 @@ phases! {
     SensorSettings = 10 => "Applying sensor settings",
     SettingsUnreadable = 11 => "Settings flash unreadable",
     SettingsInconsistent = 12 => "Settings records inconsistent",
+    CameraError = 13 => "Camera initialization failed",
 }
 
 /// The phase of a unit that has started everything it needs to work.

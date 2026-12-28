@@ -15,8 +15,8 @@ use crate::l2cap::AtsliteL2capChannels;
 pub struct AtslitePlatform;
 
 impl legacy_common::platform::Platform for AtslitePlatform {
-    type Imu = AtsliteImu;
-    type ImuInterrupt = AtsliteImuInterrupt;
+    type Imu = Option<AtsliteImu>;
+    type ImuInterrupt = Option<AtsliteImuInterrupt>;
     type L2capChannels = AtsliteL2capChannels;
     type Timer = embassy_nrf::peripherals::TIMER0;
 
