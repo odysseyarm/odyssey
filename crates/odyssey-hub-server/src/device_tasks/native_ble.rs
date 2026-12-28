@@ -201,6 +201,8 @@ mod bluez {
             .map_err(|e| eros::error!("BlueZ device removal: {e}"))
     }
 
+    /// A unit that `BlueZ` has a bond with is removed first. The unit may have dropped its side,
+    /// and `BlueZ` doesn't pair with a device it has a bond with.
     pub(crate) async fn pair(unit: [u8; 6]) -> eros::Result<()> {
         let session = session().await?;
         let mac = mac_address(odyssey_protocol::control::ble_address(unit));
@@ -215,15 +217,19 @@ mod bluez {
         for adapter in &adapters {
             start_discovery(&session, adapter).await?;
         }
-        let known = call(
+        let (bonded, known): (Vec<_>, Vec<_>) = call(
             "BlueZ device list",
             BLUEZ_CALL_TIMEOUT,
             session.get_devices(),
         )
         .await?
         .into_iter()
-        .find(|device| device.mac_address == mac);
-        let device = if let Some(device) = known {
+        .filter(|device| device.mac_address == mac && adapters.contains(&device.id.adapter()))
+        .partition(|device| device.paired);
+        for device in bonded {
+            remove_device(&device.id).await?;
+        }
+        let device = if let Some(device) = known.into_iter().next() {
             device
         } else {
             let found = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
