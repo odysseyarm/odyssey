@@ -341,6 +341,23 @@ impl Hub {
         self.screens.iter().flatten().count() > 1
     }
 
+    /// Whether the game has played on a screen since it started.
+    pub(crate) const fn had_screen(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Calibrates the screens `ids` after a game on the screen `held`.
+    #[cfg(test)]
+    pub(crate) fn calibrate(&mut self, ids: &[u8], held: Option<u8>) {
+        for id in ids {
+            self.screens[usize::from(*id)] = Some(Glass {
+                center: Vec3::ZERO,
+                size: Vec2::ONE,
+            });
+        }
+        self.held = held;
+    }
+
     /// Takes the player's choice of screen.
     pub(crate) fn play_on(&mut self, id: u8) {
         self.held = Some(id);

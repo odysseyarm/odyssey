@@ -135,10 +135,14 @@ fn forget_focus(mut focus: ResMut<Focus>) {
     focus.0 = None;
 }
 
-/// Opens the question while the screen is unknown, and closes it once only one is left.
+/// Opens the question while the screen is unknown, and closes it once only one is left. A game that
+/// started without a screen goes on with the mouse, and its results are shown before the question.
 fn ask(hub: Res<Hub>, screen: Res<State<Screen>>, mut next: ResMut<NextState<Screen>>) {
     if hub.target == Target::Ask {
-        next.set_if_different(Screen::Choose);
+        let waits = screen.traits().plays || *screen.get() == Screen::Results;
+        if hub.had_screen() || !waits {
+            next.set_if_different(Screen::Choose);
+        }
     } else if *screen.get() == Screen::Choose && !hub.several_screens() {
         next.set(Screen::Title);
     }
@@ -406,6 +410,27 @@ mod tests {
             &Screen::Title
         );
         assert_eq!(app.world().resource::<Focus>().0, None);
+    }
+
+    #[test]
+    fn the_question_waits_for_a_game_that_has_no_screen() {
+        for (running, played_on, asks) in [
+            (Screen::Games, None, true),
+            (Screen::Range, None, false),
+            (Screen::Results, None, false),
+            (Screen::Range, Some(2), true),
+        ] {
+            let mut app = app();
+            show(&mut app, running);
+            app.world_mut()
+                .resource_mut::<Hub>()
+                .calibrate(&[0, 1], played_on);
+            app.update();
+            app.update();
+            let shown = app.world().resource::<State<Screen>>().get();
+            let expected = if asks { Screen::Choose } else { running };
+            assert_eq!(*shown, expected, "{running:?} on {played_on:?}");
+        }
     }
 
     #[test]
