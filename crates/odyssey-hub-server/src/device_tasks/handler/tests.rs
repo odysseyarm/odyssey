@@ -1907,7 +1907,11 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
 #[tokio::test]
 async fn pairing_started_twice_reports_one_outcome() {
     let link = FakeLink::new();
-    let mut harness = start_handler_with_links(device(true), None, Some(link.device.clone()), None);
+    let plugged_in = Device {
+        transport: Transport::Usb,
+        ..device(true)
+    };
+    let mut harness = start_handler_with_links(plugged_in, None, Some(link.device.clone()), None);
     for _ in 0..2 {
         let (reply, started) = oneshot::channel();
         harness
@@ -1941,6 +1945,22 @@ async fn pairing_started_twice_reports_one_outcome() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn pairing_is_refused_over_the_bluetooth_link_that_it_would_end() {
+    let mut link = FakeLink::new();
+    let harness = start_handler_with_links(device(true), None, Some(link.device.clone()), None);
+    let (reply, started) = oneshot::channel();
+    harness
+        .send(DeviceTaskMessage::StartPairing {
+            timeout_ms: 1000,
+            reply,
+        })
+        .await;
+    started.await.unwrap().expect_err("needs the cable");
+    let mut requests = link.requests().into_iter();
+    assert!(!requests.any(|request| matches!(request, Request::StartPairing(_))));
 }
 
 #[tokio::test]

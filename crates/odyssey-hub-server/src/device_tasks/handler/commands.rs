@@ -347,6 +347,14 @@ impl DeviceHandler {
             let _ = reply.send(Err("no control device available".into()));
             return;
         };
+        // Pairing drops the unit's Bluetooth link, so its outcome would never get here. The next
+        // link to the bonded unit would then end the pairing.
+        if self.control_over_radio() {
+            let _ = reply.send(Err(
+                "the tracker is connected over Bluetooth, plug it in over USB to pair it".into(),
+            ));
+            return;
+        }
         info!("StartPairing: sending start_pairing({timeout_ms}ms) to device {uuid:02x?}");
         let result = call_with_timeout(
             SLOW_CALL_TIMEOUT,

@@ -185,3 +185,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - On Windows, Odyssey stays offline when it can't read `OfflineMode` or `FirmwarePackDir` in the registry, for example because `OfflineMode` is text instead of a DWORD, and **Setup** says which one is wrong. Before, it ignored the value and went online. A changed `ProgramData` variable no longer hides the policy file either.
 - On Linux, a marker board pairs again with this computer's Bluetooth. Before, it failed every time until you removed the board in the computer's Bluetooth settings.
 - On Linux, **Pair this computer** works for a tracker that the computer still knows, such as after **Forget pairing**. Before, it timed out after 2 minutes, every time.
+- Starting to pair a tracker that is connected to this computer over Bluetooth says to plug it in. Before, it said that pairing failed while the tracker was still waiting for a dongle.
