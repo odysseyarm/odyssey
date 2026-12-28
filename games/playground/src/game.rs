@@ -111,9 +111,7 @@ impl Plugin for GamePlugin {
                     ask,
                     act,
                     play.run_if(in_state(Screen::Playing)),
-                    apply_window_mode.run_if(
-                        resource_changed::<Settings>.or_else(any_match_filter::<Added<Monitor>>),
-                    ),
+                    apply_window_mode,
                 )
                     .chain(),
             )
@@ -321,6 +319,7 @@ fn clear_targets(mut commands: Commands, bodies: Query<Entity, With<TargetBody>>
     }
 }
 
+/// Puts the window on the display that the launch argument names, in the mode of the settings.
 fn apply_window_mode(
     settings: Res<Settings>,
     arguments: Res<Arguments>,
@@ -332,6 +331,14 @@ fn apply_window_mode(
         .iter()
         .find(|(_, monitor)| name.is_some() && monitor.name.as_deref() == name)
         .map(|(entity, _)| MonitorSelection::Entity(entity));
+    // A window that leaves full screen goes back to where it was before. So it moves to its display
+    // first, and full screen starts with the next update.
+    if let Some(monitor) = wanted
+        && window.position == WindowPosition::Automatic
+    {
+        window.position = WindowPosition::Centered(monitor);
+        return;
+    }
     let mode = if settings.fullscreen {
         WindowMode::BorderlessFullscreen(wanted.unwrap_or(MonitorSelection::Current))
     } else {
@@ -339,12 +346,6 @@ fn apply_window_mode(
     };
     if window.mode != mode {
         window.mode = mode;
-    }
-    if let Some(monitor) = wanted
-        && !settings.fullscreen
-        && window.position == WindowPosition::Automatic
-    {
-        window.position = WindowPosition::Centered(monitor);
     }
 }
 
@@ -405,6 +406,36 @@ mod tests {
             &Screen::Title
         );
         assert_eq!(app.world().resource::<Focus>().0, None);
+    }
+
+    #[test]
+    fn the_window_is_on_its_display_before_full_screen() {
+        let mut app = app();
+        app.world_mut().resource_mut::<Arguments>().display = Some("Second".into());
+        let monitor = Monitor {
+            name: Some("Second".into()),
+            physical_height: 1080,
+            physical_width: 1920,
+            physical_position: IVec2::new(1920, 0),
+            refresh_rate_millihertz: None,
+            scale_factor: 1.0,
+            video_modes: Vec::new(),
+        };
+        let second = MonitorSelection::Entity(app.world_mut().spawn(monitor).id());
+        let window = |app: &mut App| {
+            let mut windows = app.world_mut().query::<&Window>();
+            let window = windows.single(app.world()).unwrap();
+            (window.position, window.mode)
+        };
+        app.update();
+        let there = WindowPosition::Centered(second);
+        assert_eq!(window(&mut app), (there, WindowMode::Windowed));
+        app.update();
+        let full = WindowMode::BorderlessFullscreen(second);
+        assert_eq!(window(&mut app), (there, full));
+        app.world_mut().resource_mut::<Settings>().fullscreen = false;
+        app.update();
+        assert_eq!(window(&mut app), (there, WindowMode::Windowed));
     }
 
     #[test]
