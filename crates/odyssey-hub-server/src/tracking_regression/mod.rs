@@ -21,6 +21,7 @@ use super::context::{Calibrations, DeviceTaskContext, SavedSettings, ScreenCalib
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
 
+pub mod camera_delay;
 pub mod marker_noise;
 pub mod recording;
 pub mod scenarios;
@@ -566,6 +567,25 @@ impl Trace {
 /// capture evaluation failure.
 pub async fn replay(trace: &Trace) -> Result<Report, Error> {
     trace.validate()?;
+    let outputs = drive(trace, |_, _| {}).await?;
+    evaluate(
+        trace,
+        &Capture {
+            schema_version: SCHEMA_VERSION,
+            trace_name: trace.name.clone(),
+            trace_sha256: trace.sha256()?,
+            backend: "production_device_tracker".into(),
+            outputs,
+        },
+    )
+}
+
+/// Feeds the samples of a valid trace to production trackers. `before` sees each one just before
+/// its tracker does.
+async fn drive(
+    trace: &Trace,
+    mut before: impl FnMut(&DeviceTracker, &Input),
+) -> Result<Vec<Output>, Error> {
     let screens: Calibrations = trace
         .screens
         .iter()
@@ -604,6 +624,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
             gate: DeviceGate::None,
             availability: odyssey_hub_common::device::DeviceAvailability::default(),
         };
+        before(tracker, &sample.input);
         let event = match &sample.input {
             Input::Imu {
                 timestamp,
@@ -669,16 +690,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         }
         outputs.push(output);
     }
-    evaluate(
-        trace,
-        &Capture {
-            schema_version: SCHEMA_VERSION,
-            trace_name: trace.name.clone(),
-            trace_sha256: trace.sha256()?,
-            backend: "production_device_tracker".into(),
-            outputs,
-        },
-    )
+    Ok(outputs)
 }
 
 /// Scores real captures or replay outputs against the same independently supplied truth and limits.

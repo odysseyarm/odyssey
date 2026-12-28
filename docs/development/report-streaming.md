@@ -141,7 +141,9 @@ converts from the chip's clock.
 The delay on ATS Lite1 has not been measured. The datasheets put it between 2.7 ms,
 the time that the camera needs to hand over an image, and one frame interval. The
 firmware uses 4.1 ms, the middle. The aim leads or trails a moving tracker by the
-difference to the real delay.
+difference to the real delay. The constant should come from a recording instead:
+[Measure the camera delay](../tools/tracking-regression.md#measure-the-camera-delay)
+describes how to get it.
 
 Queueing, serialization, retransmissions, and controller scheduling add delay. To
 find the end-to-end latency, measure on hardware with all supported connections and

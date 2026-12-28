@@ -27,11 +27,11 @@ const GRAVITY_TURN_RAD: f64 = 7.0 * core::f64::consts::PI / 180.0;
 /// The gravity-mismatch scenes stand 15 ft back and see through the ATS Lite1's PAG7665QN:
 /// 320 by 240 pixels with a 197 px focal length, reported in 1/64 px units.
 const GRAVITY_DISTANCE_M: f64 = 4.57;
-const PAG_GRID: [u32; 2] = [320 * 64, 240 * 64];
-const PAG_FOCAL: f64 = 197.4 * 64.0;
+pub(super) const PAG_GRID: [u32; 2] = [320 * 64, 240 * 64];
+pub(super) const PAG_FOCAL: f64 = 197.4 * 64.0;
 /// Marker centroid noise on each axis, as the half-width of a uniform draw in report units:
 /// 0.11 px standard deviation, from a measured calibration's 0.157 px reprojection error.
-const PAG_CENTROID_NOISE: f64 = 0.11 * 64.0 * 1.732;
+pub(super) const PAG_CENTROID_NOISE: f64 = 0.11 * 64.0 * 1.732;
 
 #[derive(Clone, Copy)]
 enum Trajectory {

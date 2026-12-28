@@ -930,6 +930,33 @@ impl DeviceTracker {
         matched_report_points(&matched, near_points)
     }
 
+    /// How far each marker of a frame at `timestamp` is from where the filter expects it, in the
+    /// picture at a distance of 1. `None` unless the filter has a pose at that time.
+    #[cfg(feature = "tracking-regression")]
+    pub(super) fn marker_errors(
+        &self,
+        timestamp: u32,
+        near_points: [Point2<u16>; 16],
+    ) -> Option<[Option<Vector2<f32>>; MARKERS]> {
+        let state = self.timeline.now();
+        if !state.init() || self.timeline.timestamp() != timestamp {
+            return None;
+        }
+        let screen = self.screen_in_use(ScreenId::new(state.screen_id))?;
+        let near_points = detected_points(&near_points);
+        let markers = build_markers_from_points(&near_points, self.near_field(), None);
+        let matched = state.match_markers_from_eskf(&markers, &[], &screen.object_points);
+        let pose = Isometry3::from_parts(
+            state.filter.position.coords.into(),
+            state.filter.orientation,
+        );
+        Some(std::array::from_fn(|marker| {
+            let expected = pose.inverse_transform_point(&screen.object_points[marker]);
+            let seen = markers[matched.nf[marker]?].position;
+            Some(seen.coords - expected.xy().coords / expected.z)
+        }))
+    }
+
     /// Solves pose and aimpoint from the current filter state, applying the device's stored
     /// zero offset if it has one.
     async fn raycast(&mut self, device: &Device, context: &DeviceTaskContext) -> RaycastSolution {
