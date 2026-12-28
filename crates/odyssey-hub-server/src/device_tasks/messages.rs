@@ -85,7 +85,9 @@ pub(crate) enum DeviceTaskMessage {
     GetAutoExposure {
         reply: Reply<bool>,
     },
-    SubscribeScreenGroups(Reply<watch::Receiver<odyssey_hub_server_interface::ScreenGroupsReply>>),
+    SubscribeTrackerScreens(
+        Reply<watch::Receiver<odyssey_hub_server_interface::TrackerScreensReply>>,
+    ),
     /// Brings the tracker in line with its group. Its screens have to be checked again.
     FollowScreenGroup {
         reply: Reply<()>,
@@ -270,7 +272,7 @@ impl DeviceTaskMessage {
             | Self::Reboot { .. }
             | Self::SaveZero
             | Self::GetAutoExposure { .. }
-            | Self::SubscribeScreenGroups(_)
+            | Self::SubscribeTrackerScreens(_)
             | Self::FollowScreenGroup { .. }
             | Self::SetOwnExposure { .. }
             | Self::SetExposureMode { .. }

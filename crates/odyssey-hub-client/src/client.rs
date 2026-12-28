@@ -345,7 +345,7 @@ impl Client {
     }
 
     /// Streams every screen group and calibrated screen, once at the start and again after every
-    /// change. Unlike [`DeviceClient::subscribe_screen_groups`], it needs no tracker.
+    /// change. Unlike [`DeviceClient::subscribe_tracker_screens`], it needs no tracker.
     ///
     /// # Errors
     ///
@@ -1218,23 +1218,24 @@ impl DeviceClient {
             .enabled)
     }
 
-    /// Streams screen groups and optical checks for this tracker.
+    /// Streams the screens this tracker uses, which of them its camera has seen, and where it takes
+    /// its exposure from. [`Client::subscribe_screen_group_list`] has every group.
     ///
     /// # Errors
     ///
     /// Returns an RPC error if the subscription cannot open or is interrupted.
     ///
     /// Since: Unreleased.
-    pub async fn subscribe_screen_groups(
+    pub async fn subscribe_tracker_screens(
         &self,
     ) -> Result<
-        impl futures::Stream<Item = Result<proto::ScreenGroupsReply, RpcError>> + Unpin + use<>,
+        impl futures::Stream<Item = Result<proto::TrackerScreensReply, RpcError>> + Unpin + use<>,
         RpcError,
     > {
         let stream = self
             .internal
             .clone()
-            .subscribe_screen_groups(self.device.clone())
+            .subscribe_tracker_screens(self.device.clone())
             .await?
             .into_inner();
         Ok(stream.map(|reply| reply.map_err(Into::into)))

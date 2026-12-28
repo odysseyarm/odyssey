@@ -14,7 +14,7 @@ use odyssey_hub_client::client::{DeviceClient, RpcError};
 use odyssey_hub_common::config::screens_label;
 use odyssey_hub_server_interface::{
     self as wire, CalibratedScreen, ExposureMode, LookAlike, ScreenGroup, ScreenGroupChangeReply,
-    ScreenGroupListReply, ScreenGroupsReply, TrackingExposurePreset,
+    ScreenGroupListReply, TrackerScreensReply, TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
 use tokio_util::task::AbortOnDropHandle;
@@ -48,21 +48,15 @@ pub(crate) fn screens_of(group: &ScreenGroup) -> Vec<u8> {
         .collect()
 }
 
-/// The screens a tracker uses: a group, or the ones someone chose for it.
-fn place(reply: &ScreenGroupsReply) -> Option<&ScreenGroup> {
-    let id = reply.active_group?;
-    reply.groups.iter().find(|group| group.id == id)
-}
-
 /// Whether a tracker is on `group`. One with screens that someone chose is on every group that has
 /// one of them.
-fn is_on(reply: &ScreenGroupsReply, group: &ScreenGroup) -> bool {
-    reply.active_group == Some(group.id)
-        || !reply.chosen_screens.is_empty()
-            && place(reply).is_some_and(|place| {
-                let mut screens = place.screen_ids.iter();
-                screens.any(|screen| group.screen_ids.contains(screen))
-            })
+fn is_on(reply: &TrackerScreensReply, group: &ScreenGroup) -> bool {
+    reply.group.as_ref().is_some_and(|used| {
+        let mut screens = used.screen_ids.iter();
+        used.id == group.id
+            || !reply.chosen_screens.is_empty()
+                && screens.any(|screen| group.screen_ids.contains(screen))
+    })
 }
 
 /// The name someone gave the group. Until then it is called by the numbers of its screens.
@@ -91,7 +85,7 @@ pub(crate) struct ScreenGroups {
 
 /// What one connected tracker says about the groups.
 struct TrackerView {
-    reply: Option<ScreenGroupsReply>,
+    reply: Option<TrackerScreensReply>,
     failed: bool,
     _stream: Task<()>,
 }
@@ -207,7 +201,7 @@ impl ScreenGroups {
     }
 
     /// The selected tracker's view of the groups, while it is connected.
-    pub(crate) fn tracker(&self) -> Option<&ScreenGroupsReply> {
+    pub(crate) fn tracker(&self) -> Option<&TrackerScreensReply> {
         self.view(self.tracker?)
     }
 
@@ -217,12 +211,12 @@ impl ScreenGroups {
     }
 
     /// A connected tracker's view of the groups, once the hub has sent it.
-    pub(crate) fn view(&self, uuid: [u8; 6]) -> Option<&ScreenGroupsReply> {
+    pub(crate) fn view(&self, uuid: [u8; 6]) -> Option<&TrackerScreensReply> {
         self.views.get(&uuid)?.reply.as_ref()
     }
 
     /// The connected trackers whose view of the groups is known.
-    pub(crate) fn views(&self) -> impl Iterator<Item = ([u8; 6], &ScreenGroupsReply)> {
+    pub(crate) fn views(&self) -> impl Iterator<Item = ([u8; 6], &TrackerScreensReply)> {
         self.views
             .iter()
             .filter_map(|(uuid, view)| Some((*uuid, view.reply.as_ref()?)))
@@ -269,7 +263,7 @@ impl ScreenGroups {
 
     /// The screens a connected tracker uses: its group, or the ones someone chose for it.
     pub(crate) fn place(&self, uuid: [u8; 6]) -> Option<&ScreenGroup> {
-        place(self.view(uuid)?)
+        self.view(uuid)?.group.as_ref()
     }
 
     /// The screens someone chose for a connected tracker. Empty when it uses all of its group's.
@@ -381,7 +375,7 @@ impl ScreenGroups {
     fn follow_tracker(uuid: [u8; 6], device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let (_reader, mut receive) =
-                follow(async move { device.subscribe_screen_groups().await });
+                follow(async move { device.subscribe_tracker_screens().await });
             while let Some(reply) = receive.recv().await {
                 let update = this.update(cx, |this, cx| {
                     if let Some(view) = this.views.get_mut(&uuid) {
@@ -474,7 +468,7 @@ impl ScreenGroups {
     pub(crate) fn move_all(&mut self, group: u32, cx: &mut Context<Self>) {
         let moved = self
             .views()
-            .filter(|(_, reply)| reply.active_group != Some(group))
+            .filter(|(_, reply)| reply.group.as_ref().is_none_or(|used| used.id != group))
             .map(|(uuid, _)| uuid)
             .collect();
         if let Some(client) = self.hub.read(cx).client() {
@@ -516,7 +510,12 @@ impl ScreenGroups {
     /// The connected trackers that can't aim at `screen` where they are.
     pub(crate) fn elsewhere(&self, screen: u8) -> Vec<[u8; 6]> {
         self.views()
-            .filter(|(_, reply)| !place(reply).is_some_and(|place| has_screen(place, screen)))
+            .filter(|(_, reply)| {
+                !reply
+                    .group
+                    .as_ref()
+                    .is_some_and(|used| has_screen(used, screen))
+            })
             .map(|(uuid, _)| uuid)
             .collect()
     }
@@ -649,21 +648,19 @@ mod tests {
             screen_ids: screen_ids.to_vec(),
             ..ScreenGroup::default()
         };
-        let mut reply = ScreenGroupsReply {
-            active_group: Some(1),
-            groups: vec![group(1, &[0, 1]), group(2, &[2]), group(3, &[4])],
-            ..ScreenGroupsReply::default()
+        let mut reply = TrackerScreensReply {
+            group: Some(group(1, &[0, 1])),
+            ..TrackerScreensReply::default()
         };
-        let on = |reply: &ScreenGroupsReply| {
+        let on = |reply: &TrackerScreensReply| {
             let groups = [group(1, &[0, 1]), group(2, &[2]), group(3, &[4])];
             groups.map(|group| is_on(reply, &group))
         };
         assert_eq!(on(&reply), [true, false, false]);
         reply.chosen_screens = vec![1, 2];
-        reply.groups.push(group(99, &[1, 2]));
-        reply.active_group = Some(99);
+        reply.group = Some(group(99, &[1, 2]));
         assert_eq!(on(&reply), [true, true, false]);
-        reply.active_group = None;
+        reply.group = None;
         assert_eq!(on(&reply), [false; 3]);
     }
 

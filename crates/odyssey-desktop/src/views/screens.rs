@@ -257,7 +257,7 @@ impl ScreensView {
         // screen has its reason at the top of the page.
         let at_top = reply
             .as_ref()
-            .filter(|reply| reply.active_group.is_none())
+            .filter(|reply| reply.group.is_none())
             .and_then(|reply| reply.apply_error.as_deref());
         let error = self
             .groups

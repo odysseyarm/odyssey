@@ -625,11 +625,7 @@ impl DevicesView {
         let (summary, settings) = row.update(cx, |row, cx| {
             (row.summary(p, cx), row.settings(zero, choice, p, cx))
         });
-        let now = self
-            .groups
-            .read(cx)
-            .view(uuid)
-            .and_then(|reply| reply.active_group);
+        let now = self.groups.read(cx).place(uuid).map(|group| group.id);
         let places = self.screen_buttons("tracker-screen", Some((uuid, now)), p, cx);
         let groups = self.groups.read(cx);
         let reply = groups.view(uuid);

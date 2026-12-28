@@ -4,7 +4,7 @@
 use futures::StreamExt as _;
 use gpui::Div;
 use odyssey_hub_client::client::DeviceClient;
-use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply, TrackingExposurePreset};
+use odyssey_hub_server_interface::{ExposureMode, TrackerScreensReply, TrackingExposurePreset};
 use odyssey_protocol::pag7665::{EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain};
 
 use super::registers::{NEAR_FIELD_PORT, Register, Registers};
@@ -61,7 +61,7 @@ async fn write_tracker_exposure(client: &DeviceClient, values: ExposureGain) -> 
 /// Where a tracker takes its exposure from. Its firmware has the last word on auto exposure, which
 /// can be on without a saved choice. Older firmware can't use a group's exposure, so it has its own
 /// when auto exposure is off.
-pub(super) fn exposure_mode(reply: &ScreenGroupsReply, auto: Option<bool>) -> ExposureMode {
+pub(super) fn exposure_mode(reply: &TrackerScreensReply, auto: Option<bool>) -> ExposureMode {
     if auto == Some(true) {
         ExposureMode::Auto
     } else if reply.presets_supported {
@@ -154,22 +154,18 @@ impl ExposureSource {
 pub(super) async fn exposure_source(client: &DeviceClient) -> eros::Result<ExposureSource> {
     let live = read_live_exposure(client).await?;
     let auto = client.auto_exposure().await.ok();
-    let mut updates = client.subscribe_screen_groups().await?;
+    let mut updates = client.subscribe_tracker_screens().await?;
     let reply = tokio::time::timeout(GROUPS_TIMEOUT, updates.next())
         .await?
         .ok_or_else(|| eros::error!("The hub sent no screen groups"))??;
     Ok(ExposureSource {
         mode: exposure_mode(&reply, auto),
         live,
-        group: reply
-            .groups
-            .iter()
-            .find(|group| Some(group.id) == reply.active_group)
-            .map(|group| SourceGroup {
-                id: group.id,
-                name: group.name.clone(),
-                preset: group.preset.as_ref().and_then(ExposureGain::from_preset),
-            }),
+        group: reply.group.as_ref().map(|group| SourceGroup {
+            id: group.id,
+            name: group.name.clone(),
+            preset: group.preset.as_ref().and_then(ExposureGain::from_preset),
+        }),
         from_groups: reply.presets_supported,
         auto: auto.is_some(),
     })
@@ -181,10 +177,10 @@ mod tests {
 
     #[test]
     fn a_tracker_offers_and_shows_what_its_firmware_supports() {
-        let reply = |presets_supported, mode: ExposureMode| ScreenGroupsReply {
+        let reply = |presets_supported, mode: ExposureMode| TrackerScreensReply {
             presets_supported,
             exposure_mode: mode.into(),
-            ..ScreenGroupsReply::default()
+            ..TrackerScreensReply::default()
         };
         for (supported, saved, auto, shown) in [
             (true, ExposureMode::Group, Some(false), ExposureMode::Group),

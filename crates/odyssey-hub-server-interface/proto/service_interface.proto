@@ -41,7 +41,8 @@ service Internal {
   // Puts back the zero that the last ResetZero or ClearZero replaced. The result comes as a
   // ZeroResult event, which is false when there is nothing to put back.
   rpc UndoZeroChange(Device) returns (EmptyReply) {}
-  rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
+  // The screens this tracker uses, and where it takes its exposure from.
+  rpc SubscribeTrackerScreens(Device) returns (stream TrackerScreensReply) {}
   // Moves every tracker to a group, connected or not. New trackers start there too.
   rpc MoveAllTrackers(MoveAllTrackersRequest) returns (ScreenGroupChangeReply) {}
   // Moves some trackers to a group, connected or not. The others stay.
@@ -167,17 +168,16 @@ enum MarkerPower {
   MARKER_POWER_HIGH = 1; // Third wire connected.
 }
 
-message ScreenGroupsReply {
-  optional MarkerPower active_power = 1; // Marker power of the active group.
-  repeated ScreenGroup groups = 2;
-  bool presets_supported = 3;
-  repeated uint32 detected_screens = 4;
-  optional string apply_error = 5;
-  ExposureMode exposure_mode = 6;
-  optional uint32 active_group = 7; // The group it is in. Unset when no screen is calibrated.
-  // The screens someone chose for it. They are then an active group that no other list has.
-  // Empty when it uses every screen of its group.
-  repeated uint32 chosen_screens = 8;
+message TrackerScreensReply {
+  // The group it uses. Unset when no screen is calibrated, or it couldn't take the group's exposure.
+  optional ScreenGroup group = 1;
+  // The screens someone chose for it. They are then a group that SubscribeScreenGroupList doesn't
+  // have. Empty when it uses every screen of its group.
+  repeated uint32 chosen_screens = 2;
+  repeated uint32 detected_screens = 3;
+  ExposureMode exposure_mode = 4;
+  bool presets_supported = 5; // Whether its firmware can take a group's exposure.
+  optional string apply_error = 6;
 }
 
 // Where a tracker takes its exposure and gain from. Every mode keeps the active group.

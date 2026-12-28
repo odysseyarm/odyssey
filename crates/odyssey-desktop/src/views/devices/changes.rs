@@ -119,7 +119,8 @@ impl DevicesView {
             .filter(|uuid| {
                 // Choosing the same one again is how to retry an exposure that failed to apply.
                 groups.view(*uuid).is_some_and(|reply| {
-                    reply.active_group != Some(group) || reply.apply_error.is_some()
+                    reply.group.as_ref().is_none_or(|used| used.id != group)
+                        || reply.apply_error.is_some()
                 })
             })
             .collect();

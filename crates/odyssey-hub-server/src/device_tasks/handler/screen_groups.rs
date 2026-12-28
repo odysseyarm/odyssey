@@ -7,7 +7,7 @@ use std::time::Duration;
 use odyssey_hub_common::config::{
     ExposureMode, ScreenExposurePreset, ScreenGroup, ScreenGroups as SharedGroups, TrackerGroups,
 };
-use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
+use odyssey_hub_server_interface::{self as wire, TrackerScreensReply};
 use odyssey_protocol::Port;
 use odyssey_protocol::pag7665::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain,
@@ -57,7 +57,7 @@ pub(super) struct ScreenGroups {
     exposure: GivenExposure,
     mode: ExposureMode,
     supported: bool,
-    reply: watch::Sender<ScreenGroupsReply>,
+    reply: watch::Sender<TrackerScreensReply>,
 }
 
 /// The groups as they apply to `screens`, and the one that a tracker is in. When someone chose its
@@ -93,7 +93,7 @@ impl ScreenGroups {
             exposure: GivenExposure::Own,
             mode: ExposureMode::Group,
             supported: false,
-            reply: watch::Sender::new(ScreenGroupsReply::default()),
+            reply: watch::Sender::new(TrackerScreensReply::default()),
         }
     }
 
@@ -287,16 +287,14 @@ impl ScreenGroups {
         ScreenScope::Screens(group.screens.iter().copied().collect())
     }
 
-    /// Tells subscribers about the groups. Screens have to be checked again.
+    /// Tells subscribers which screens the tracker uses. They have to be checked again.
     fn publish(&self) {
         let active = self
             .active()
             .filter(|_| self.scope() != ScreenScope::Inactive);
-        self.reply.send_replace(ScreenGroupsReply {
-            active_power: active.map(|group| wire::MarkerPower::from(group.marker_power).into()),
-            active_group: active.map(|group| group.id),
+        self.reply.send_replace(TrackerScreensReply {
+            group: active.map(wire_group),
             exposure_mode: wire::ExposureMode::from(self.mode).into(),
-            groups: self.groups.iter().map(wire_group).collect(),
             presets_supported: self.supported,
             detected_screens: Vec::new(),
             apply_error: match &self.exposure {
@@ -333,7 +331,7 @@ impl ScreenGroups {
         }
     }
 
-    pub(super) fn subscribe(&self) -> watch::Receiver<ScreenGroupsReply> {
+    pub(super) fn subscribe(&self) -> watch::Receiver<TrackerScreensReply> {
         self.reply.subscribe()
     }
 

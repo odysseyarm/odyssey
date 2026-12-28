@@ -334,7 +334,7 @@ impl DeviceHandler {
             }
             DeviceTaskMessage::ResetZero => self.on_reset_zero().await,
             DeviceTaskMessage::SaveZero => self.on_save_zero().await,
-            DeviceTaskMessage::SubscribeScreenGroups(reply) => {
+            DeviceTaskMessage::SubscribeTrackerScreens(reply) => {
                 self.sync_screen_groups().await;
                 let _ = reply.send(Ok(self.screen_groups.subscribe()));
             }
