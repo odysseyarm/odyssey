@@ -95,7 +95,7 @@ impl Render for PatternView {
         let hint = theme::palette(cx).fg_faint;
         let picture = match self.mode {
             PatternMode::Pattern => pattern_picture(Rc::clone(&self.pattern)),
-            PatternMode::Phone { ref url } => phone_picture(scale, &self.pattern, url),
+            PatternMode::Phone { ref url, .. } => phone_picture(scale, &self.pattern, url),
             PatternMode::Black => div().into_any_element(),
             PatternMode::Ruler {
                 line_px,

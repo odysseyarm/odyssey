@@ -23,10 +23,10 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use crate::Event;
 use crate::invite::{IceLogin, Invite};
 use crate::message::{MAX_LINE_BYTES, MAX_PHOTO_BYTES, receive};
 use crate::server::is_near;
+use crate::{Event, Target};
 
 /// Both sides open this channel without asking, so its number is fixed.
 const CHANNEL: u16 = 0;
@@ -103,7 +103,7 @@ impl Link {
     /// Answers phones on `sockets` until the receiver of `events` is dropped.
     pub(crate) async fn run(
         mut self,
-        size_m: [f64; 2],
+        target: Target,
         mut sockets: mpsc::UnboundedReceiver<(SocketAddrV4, UdpSocket)>,
         events: mpsc::Sender<Event>,
     ) {
@@ -113,7 +113,7 @@ impl Link {
             let (lines, wake) = self.advance(&events).await;
             for (peer, line) in lines {
                 let received =
-                    tokio::task::spawn_blocking(move || receive(size_m, &line.text, &line.photo));
+                    tokio::task::spawn_blocking(move || receive(target, &line.text, &line.photo));
                 let Ok((event, answer)) = received.await else {
                     continue;
                 };

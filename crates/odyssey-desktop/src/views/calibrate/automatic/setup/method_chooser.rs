@@ -8,6 +8,7 @@ use gpui::{
 use crate::components::ui::badge;
 use crate::components::wizard::{Icon, icon};
 use crate::theme::{Palette, RADIUS_LG};
+use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::wizard::Wizard;
 
@@ -111,12 +112,18 @@ pub(super) fn method_chooser(
     row
 }
 
-/// Without a network, the result comes over as a code. `None` while there is one.
+/// Without a network, the result comes over as a code, which is too short for the shape of a
+/// projected picture. `None` while there is one.
 pub(super) fn no_network_note(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> Option<Div> {
-    wizard.read(cx).networks.is_empty().then(|| {
-        div()
-            .text_base()
-            .text_color(p.fg_muted)
-            .child("This computer isn't on a network, so your phone will show a code to type in at the end. To skip that, connect the computer to Wi-Fi or to your phone's hotspot.")
-    })
+    let state = wizard.read(cx);
+    let note = match state.kind() {
+        DisplayKind::Flat => {
+            "This computer isn't on a network, so your phone will show a code to type in at the end. To skip that, connect the computer to Wi-Fi or to your phone's hotspot."
+        }
+        DisplayKind::Projector => {
+            "This computer isn't on a network, so your phone can't send it the result. Connect the computer to Wi-Fi or to your phone's hotspot."
+        }
+    };
+    let muted = || div().text_base().text_color(p.fg_muted);
+    state.networks.is_empty().then(|| muted().child(note))
 }

@@ -46,7 +46,7 @@ The QR code opens https://odysseyarm.com/tools/calibrate/. Browsers allow a live
 - **With a network:** the page connects to the computer directly, over an encrypted WebRTC data channel. No server takes part, because the code already has the computer's half of the handshake. The phone measures the screen itself and sends the result and one photo for the review.
 - **On different networks, or on guest Wi-Fi that keeps devices apart:** the phone encrypts the result with a key from the QR code and leaves it on odysseyarm.com. Desktop looks there every two seconds while **Photos** or the review is open. The website keeps the result until Desktop has it, for ten minutes at most, and can't read it. Desktop doesn't look there without the `phone-drop-box` feature, which the full installer leaves out, or when it has to stay offline.
 - **Without internet:** the computer can join the phone's hotspot, or the phone can share its connection over USB. **Photos** notices a new network within a few seconds and puts its address in the QR code. The phone scans the code again and keeps its result.
-- **When nothing connects:** the phone shows the result as a code of 20 characters, and **Photos** has a box for it. On a computer with one display, press Esc to leave the dots first. The code rounds the result, which moves the aim by about 1 mm.
+- **When nothing connects:** the phone shows the result as a code of 20 characters, and **Photos** has a box for it. On a computer with one display, press Esc to leave the dots first. The code rounds the result, which moves the aim by about 1 mm. The shape of a projected picture doesn't fit in a code, so a projector needs one of the connections above.
 - **Without internet on the phone:** the page saves itself on the phone the first time. A phone that never opened it can use the same page from the computer, at the address on **Photos**. It opens the camera app for each photo, and the computer measures. This connection is not encrypted.
 
 Both connections use port 8766 when it is free, TCP for the page and UDP for the link. They are open only while the photos are taken or reviewed, on private networks, and only for phones with the key.
@@ -56,10 +56,11 @@ Both connections use port 8766 when it is free, TCP for the page and UDP for the
 `odyssey_autocalib::phone` finds the dots and the marker lights in each photo and turns three photos into a calibration. It returns an error instead of a doubtful one.
 
 - Photos can't show how big the picture is, so Setup has to know its size: from the display, typed in, or measured by hand. If a TV crops the picture, the page says so.
+- A TV's picture is a flat rectangle, and the solver relies on that. A projector's can be crooked, and its screen can have waves. With **Projector** chosen, the solver works out where each dot is, and the calibration's `surface` holds the shape. Only dots show the shape, so they go closer to the edges there, and the QR code is smaller.
 - When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way.
 - The hub lights the markers while the photos are taken and until the calibration is saved.
 
-To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`.
+To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`, with `projector` at the end for projected pictures.
 
 ## The list of trackers
 

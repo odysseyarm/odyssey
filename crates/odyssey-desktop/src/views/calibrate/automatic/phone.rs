@@ -6,8 +6,8 @@ use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, FontWeight, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
-use odyssey_phone_capture::Report;
 use odyssey_phone_capture::code::{self, CodeError};
+use odyssey_phone_capture::{Picture, Report};
 
 use super::ui::{act, amber_alert, step_page, working_row};
 use super::wizard::{Phone, Wizard};
@@ -143,7 +143,10 @@ impl Render for PhoneStep {
                 if phone.opened {
                     content.push(photos(p, phone).into_any_element());
                 }
-                content.push(self.code_box(p, cx).into_any_element());
+                // A code can't hold the shape of a projected picture, so the phone shows none.
+                if phone.target.picture == Picture::Flat {
+                    content.push(self.code_box(p, cx).into_any_element());
+                }
                 if !state.shows_dots() {
                     footer.push(
                         button("show-dots", "Show the dots again", ButtonKind::Primary, p)

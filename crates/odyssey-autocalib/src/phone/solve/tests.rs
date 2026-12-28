@@ -38,10 +38,37 @@ const PHONE: Phone = Phone {
     light_noise_px: 0.4,
 };
 
+/// A picture on a screen.
+struct Shown {
+    picture: Picture,
+    /// Where it shows the point `(x, y)` of a flat rectangle of [`SIZE_M`], in meters.
+    place: fn(f64, f64) -> [f64; 3],
+}
+
+const TV: Shown = Shown {
+    picture: Picture::Flat,
+    place: |x, y| [x, y, 0.0],
+};
+
+/// The top is 2 % narrower than the bottom, and the screen has waves 6 mm high.
+const PROJECTOR: Shown = Shown {
+    picture: Picture::Projected,
+    place: |x, y| {
+        let [width, height] = SIZE_M;
+        let narrower = 0.02 * (1.0 - y / height);
+        let x = width / 2.0 + (x - width / 2.0) * (1.0 - narrower);
+        [x, y, 0.006 * (9.0 * x + y).sin()]
+    },
+};
+
+fn solve(size_m: [f64; 2], photos: &[Photo]) -> Result<PhoneFit, PhoneError> {
+    super::solve(size_m, Picture::Flat, photos)
+}
+
 impl Phone {
-    /// What a photo from `yaw` degrees to the side shows of `points`, which lie around the
-    /// screen in meters. The phone aims a little off and stabilization shifts the image.
-    fn photo(&self, yaw: f64, points: &[[f64; 3]], rng: &mut StdRng) -> Photo {
+    /// What a photo from `yaw` degrees to the side shows of a screen and of `points`, which lie
+    /// around it in meters. The phone aims a little off and stabilization shifts the image.
+    fn photo(&self, yaw: f64, shown: &Shown, points: &[[f64; 3]], rng: &mut StdRng) -> Photo {
         let mut wobble = |size: f64| rng.random_range(-size..size);
         let rotation = Rotation3::from_euler_angles(
             0.05 + wobble(0.03),
@@ -61,15 +88,15 @@ impl Phone {
             Point2::from(at + Vector2::new(wobble(noise), wobble(noise)))
         };
 
-        let pattern = Pattern::with_code(SIZE_M[0] / SIZE_M[1]);
+        let pattern = Pattern::with_code(SIZE_M[0] / SIZE_M[1], shown.picture);
         let correspondences: Vec<Correspondence> = pattern
             .dots()
             .iter()
             .enumerate()
             .filter(|(_, dot)| !dot.covered)
             .map(|(index, dot)| {
-                let on_glass = Vector3::new(dot.u * SIZE_M[0], dot.v * SIZE_M[1], 0.0);
-                let at = pixel(on_glass, self.dot_noise_px);
+                let place = (shown.place)(dot.u * SIZE_M[0], dot.v * SIZE_M[1]);
+                let at = pixel(Vector3::from(place), self.dot_noise_px);
                 Correspondence {
                     index,
                     pattern: Point2::new(dot.u, dot.v),
@@ -118,9 +145,13 @@ impl Phone {
     }
 
     fn photos(&self, yaws: &[f64], points: &[[f64; 3]], seed: u64) -> Vec<Photo> {
+        self.photos_of(&TV, yaws, points, seed)
+    }
+
+    fn photos_of(&self, shown: &Shown, yaws: &[f64], points: &[[f64; 3]], seed: u64) -> Vec<Photo> {
         let mut rng = StdRng::seed_from_u64(seed);
         yaws.iter()
-            .map(|&yaw| self.photo(yaw, points, &mut rng))
+            .map(|&yaw| self.photo(yaw, shown, points, &mut rng))
             .collect()
     }
 }
@@ -335,7 +366,7 @@ fn refuses_when_the_lights_are_too_uncertain() {
     let refused = (0..10)
         .map(|seed| solve(SIZE_M, &phone.photos(&[-12.0, 0.0, 12.0], &MARKERS, seed)))
         .filter(
-            |fit| matches!(fit, Err(PhoneError::Uncertain { error_m }) if *error_m > MAX_ERROR_M),
+            |fit| matches!(fit, Err(PhoneError::Uncertain { error_m }) if *error_m > max_error_m(Picture::Flat)),
         )
         .count();
     assert!(refused >= 8, "{refused}");
@@ -372,4 +403,68 @@ fn says_which_light_is_which_marker() {
         assert_eq!(fit.lights[0][marker], Some(which));
         assert_eq!(fit.lights[1][marker], Some(5 - which));
     }
+}
+
+/// How far the markers and nine points of the picture are from where they should be to each other,
+/// in meters. Where everything is and how big it is don't matter to a tracker.
+fn shape_error(fit: &PhoneFit, shown: &Shown) -> f64 {
+    let calibration = fit.calibration().cast::<f64>();
+    let mut lengths = Vec::new();
+    for (u, v) in [0.1, 0.5, 0.9]
+        .into_iter()
+        .flat_map(|u| [0.1, 0.5, 0.9].map(|v| (u, v)))
+    {
+        let measured = calibration.point_at_uv(Point2::new(u, v)).unwrap();
+        let true_place = Point3::from((shown.place)(u * SIZE_M[0], v * SIZE_M[1]));
+        for marker in &fit.markers_m {
+            let distance = |m: &Point3<f64>| (m - marker).norm();
+            let true_marker = MARKERS
+                .map(Point3::from)
+                .into_iter()
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                .unwrap();
+            lengths.push((
+                (measured - marker).norm(),
+                (true_place - true_marker).norm(),
+            ));
+        }
+    }
+    let (measured, truth) = lengths
+        .iter()
+        .fold((0.0, 0.0), |(a, b), (measured, truth)| {
+            (a + measured, b + truth)
+        });
+    let scale = measured / truth;
+    lengths
+        .iter()
+        .map(|(measured, truth)| (measured / scale - truth).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_crooked_picture_on_a_wavy_screen_is_measured_as_it_is() {
+    let mut worst: f64 = 0.0;
+    for seed in 0..5 {
+        let photos = PHONE.photos_of(&PROJECTOR, &[-35.0, 0.0, 35.0], &MARKERS, seed);
+        let fit = super::solve(SIZE_M, Picture::Projected, &photos).unwrap();
+        fit.calibration().validate().unwrap();
+        worst = worst.max(shape_error(&fit, &PROJECTOR));
+        // As a flat rectangle, it either doesn't fit the photos or is far off.
+        let flat = super::solve(SIZE_M, Picture::Flat, &photos);
+        assert!(
+            flat.as_ref()
+                .map_or(true, |fit| shape_error(fit, &PROJECTOR) > 0.01),
+            "{flat:#?}"
+        );
+    }
+    assert!(worst < 0.004, "{worst} m");
+}
+
+/// It is measured with less certainty, but the size that was typed in hardly matters.
+#[test]
+fn a_projected_picture_can_have_another_size_than_the_one_given() {
+    let photos = PHONE.photos_of(&PROJECTOR, &[-35.0, 0.0, 35.0], &MARKERS, 2);
+    let fit = super::solve([1.47, 0.80], Picture::Projected, &photos).unwrap();
+    let error = shape_error(&fit, &PROJECTOR);
+    assert!(error < 0.004, "{error} m");
 }

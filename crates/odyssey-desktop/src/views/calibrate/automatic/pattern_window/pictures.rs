@@ -10,7 +10,8 @@ use gpui::{
     AnyElement, Bounds, Corners, FontWeight, IntoElement as _, ParentElement as _, Pixels, Rgba,
     Styled as _, black, canvas, div, fill, point, px, size, white,
 };
-use odyssey_autocalib::pattern::Pattern;
+use odyssey_autocalib::pattern::{Pattern, Picture};
+use qrcodegen::{QrCode, QrCodeEcc};
 
 use crate::views::calibrate::automatic::reference;
 
@@ -106,16 +107,21 @@ pub(super) fn pattern_picture(pattern: Rc<Pattern>) -> AnyElement {
     .into_any_element()
 }
 
-/// The dots with a QR code of `url` and one line under it, in the square the pattern leaves free.
-/// The square is white, because a code needs a light border around it.
+/// The dots with a QR code of `url` in the square the pattern leaves free. The square is white,
+/// because a code needs a light border around it.
 pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> AnyElement {
-    /// The line's share of the square, at the bottom.
-    const LINE_SHARE: f64 = 0.11;
+    // A projected picture has only a small square for the code. There, being able to scan it
+    // from where the photos are taken counts for more than error correction, and a line of text
+    // under it would be too small to read.
+    let (correction, line_share) = match pattern.picture() {
+        Picture::Flat => (QrCodeEcc::Medium, 0.11),
+        Picture::Projected => (QrCodeEcc::Low, 0.0),
+    };
     let dots = pattern_picture(Rc::clone(pattern));
     let Some(square) = pattern.code_rect() else {
         return dots;
     };
-    let code = match qrcodegen::QrCode::encode_text(url, qrcodegen::QrCodeEcc::Medium) {
+    let code = match QrCode::encode_text(url, correction) {
         Ok(code) => code,
         Err(error) => {
             tracing::error!("the address doesn't fit a QR code: {error}");
@@ -132,8 +138,10 @@ pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> A
             let factor = window.scale_factor();
             let module = f32::from(bounds.size.height) * factor / (count + 8) as f32;
             let module = module.floor().max(1.0) / factor;
-            let across = f32::from(bounds.size.width) - module * count as f32;
-            let first = bounds.origin + point(px(across / 2.0), px(4.0 * module));
+            let first = [bounds.size.width, bounds.size.height]
+                .map(|side| (f32::from(side) - module * count as f32) / 2.0)
+                .map(|margin| px((margin * factor).round() / factor));
+            let first = bounds.origin + point(first[0], first[1]);
             for y in 0..count {
                 for x in (0..count).filter(|&x| code.get_module(x, y)) {
                     let at = first + point(px(module * x as f32), px(module * y as f32));
@@ -143,7 +151,7 @@ pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> A
         },
     )
     .w_full()
-    .h(scale.px_y(side * (1.0 - LINE_SHARE)));
+    .h(scale.px_y(side * (1.0 - line_share)));
     div()
         .size_full()
         .child(dots)
@@ -159,12 +167,14 @@ pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> A
                 .flex_col()
                 .items_center()
                 .child(modules)
-                .child(
-                    div()
-                        .text_size(scale.px_y(side * 0.055))
-                        .text_color(black())
-                        .child("Scan with your phone's camera"),
-                ),
+                .when(line_share > 0.0, |square| {
+                    square.child(
+                        div()
+                            .text_size(scale.px_y(side * 0.055))
+                            .text_color(black())
+                            .child("Scan with your phone's camera"),
+                    )
+                }),
         )
         .into_any_element()
 }

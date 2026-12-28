@@ -1,10 +1,11 @@
 use std::net::Ipv4Addr;
 
 use super::*;
-use crate::capture::tests::{SIZE_M, photo, same_markers, screen, solve_three};
+use crate::capture::tests::{SIZE_M, bent, photo, same_markers, screen, solve_three};
 use crate::invite::VERSION;
 use crate::message::Message;
 use crate::server::tests::reach;
+use crate::{Pattern, Picture, Screen, Solved};
 
 /// A phone with the page from the website.
 struct Phone {
@@ -130,9 +131,9 @@ impl Phone {
     }
 }
 
-async fn start() -> (Invite, mpsc::Receiver<Event>) {
+async fn start(screen: Screen) -> (Invite, mpsc::Receiver<Event>) {
     let (events, mut received) = mpsc::channel(16);
-    tokio::spawn(crate::run(screen(), reach(Ipv4Addr::LOCALHOST), events));
+    tokio::spawn(crate::run(screen, reach(Ipv4Addr::LOCALHOST), events));
     let Some(Event::Ready { url, .. }) = received.recv().await else {
         panic!("not ready");
     };
@@ -143,7 +144,7 @@ async fn start() -> (Invite, mpsc::Receiver<Event>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_calibration_reaches_the_computer_over_the_link() {
     let (jpeg, solved) = (photo(0.0), solve_three());
-    let (invite, mut events) = start().await;
+    let (invite, mut events) = start(screen()).await;
     let mut phone = Phone::new(&invite).await;
     assert!(phone.connect().await);
     assert!(matches!(events.recv().await, Some(Event::Opened)));
@@ -189,9 +190,37 @@ async fn a_calibration_reaches_the_computer_over_the_link() {
     );
 }
 
+/// The shape makes the message larger than any packet, and than the pieces of a photo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_projected_pictures_shape_reaches_the_computer_over_the_link() {
+    let solved = Solved {
+        surface: Some(bent()),
+        ..solve_three()
+    };
+    let (invite, mut events) = start(Screen {
+        pattern: Pattern::with_code(screen().pattern.aspect(), Picture::Projected),
+        ..screen()
+    })
+    .await;
+    let mut phone = Phone::new(&invite).await;
+    assert!(phone.connect().await);
+    for piece in photo(0.0).chunks(16 * 1024) {
+        phone.send(true, piece).await;
+    }
+    let line = Message::solved(&solved).unwrap().to_line();
+    assert!(line.len() > 16 * 1024, "{} bytes", line.len());
+    phone.send(false, line.as_bytes()).await;
+    assert!(phone.answer().await.contains("received"));
+    assert!(matches!(events.recv().await, Some(Event::Opened)));
+    let Some(Event::Solved(received)) = events.recv().await else {
+        panic!("no calibration");
+    };
+    assert_eq!(received.surface, solved.surface);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn connects_only_phones_that_saw_the_code_and_only_to_this_computer() {
-    let (invite, _events) = start().await;
+    let (invite, _events) = start(screen()).await;
     let mut wrong_key = invite.clone();
     wrong_key.key[0] ^= 1;
     let mut other_computer = invite.clone();

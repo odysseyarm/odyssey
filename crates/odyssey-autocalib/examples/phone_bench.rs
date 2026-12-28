@@ -1,7 +1,7 @@
 //! Measures phone calibration on simulated photos of random rooms, screens and phones.
 //!
 //! ```text
-//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count] [hide]
+//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count] [hide] [projector]
 //! ```
 //!
 //! `set` is `tune` or `judge`. The two never share a room, so limits chosen with one can be
@@ -11,6 +11,9 @@
 //!
 //! `hide` takes one marker out of one photo of each room, which must never give a calibration with
 //! another light in its place.
+//!
+//! `projector` measures projected pictures instead: crooked ones, on screens with waves, from
+//! projectors far away and right below the screen.
 //!
 //! Light is simulated in linear units, where white on the screen is 1, and then goes through
 //! what a phone does to it: blur, exposure, clipping, noise, sharpening and JPEG compression.
@@ -26,9 +29,10 @@ use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::{Rgb, RgbImage};
-use nalgebra::{Point2, Point3, Rotation3, Vector2, Vector3};
-use odyssey_autocalib::pattern::{EdgeCheck, Pattern};
-use odyssey_autocalib::phone::{PhoneError, PhoneFit, Photo, Survey, read_photo};
+use nalgebra::{Matrix3, Point2, Point3, Rotation3, Similarity3, Translation3, Vector2, Vector3};
+use odyssey_autocalib::pattern::{EdgeCheck, Pattern, Picture};
+use odyssey_autocalib::phone::{PhoneError, PhoneFit, Photo, Survey, max_error_m, read_photo};
+use odyssey_autocalib::plane::{apply_homography, fit_homography};
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
 
@@ -38,8 +42,15 @@ type Color = Vector3<f64>;
 const HOUSING: [f64; 2] = [0.060, 0.044];
 /// A light this far from its true pixel, as a share of the longer side, was not found.
 const FOUND_WITHIN: f64 = 0.0015;
-/// A calibration with a marker farther off than this, in meters, is wrong.
-const WRONG_M: f64 = 0.004;
+/// How far a phone's image center is from the middle of its photos, and how far stabilization
+/// moves it in each photo, as shares of the width and one standard deviation. The first is what
+/// two Pixel 7 showed (doi.org/10.5194/isprs-archives-XLVIII-G-2025-1669-2025). The second
+/// explains how badly one fixed lens fits photos of a Galaxy S8 and an iPhone 12 Pro
+/// (arxiv.org/abs/2303.11307).
+const OFF_CENTER: f64 = 0.006;
+const STABILIZED: f64 = 0.012;
+/// How much the focal length changes between photos when the phone focuses again.
+const REFOCUSED: f64 = 0.003;
 
 struct Marker {
     light: Point3<f64>,
@@ -64,8 +75,91 @@ struct Patch {
     speckle: f64,
 }
 
+/// What keeps a projected picture from being a flat rectangle.
+struct Projection {
+    lens: Point3<f64>,
+    /// Takes meters on the plane that the screen would be without waves to meters in the picture.
+    straight: Matrix3<f64>,
+    crooked: Matrix3<f64>,
+    waves: Vec<Wave>,
+}
+
+/// Runs across the screen, a little slanted.
+struct Wave {
+    height: f64,
+    /// Radians for each meter across and down.
+    turns: [f64; 2],
+    start: f64,
+}
+
+impl Projection {
+    fn new(rng: &mut StdRng, [w, h]: [f64; 2]) -> Self {
+        let short = rng.random_bool(0.3);
+        let lens = if short {
+            Point3::new(w * rng.random_range(0.4..0.6), h * 1.23, -0.27 * h)
+        } else {
+            Point3::new(
+                w * rng.random_range(0.2..0.8),
+                -0.07 * h,
+                -w * rng.random_range(1.2..2.0),
+            )
+        };
+        // Each corner is off by up to this share of the width.
+        let off = rng.random_range(0.0..0.02) * w;
+        let wave = rng.random_range(0.0..0.01);
+        let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| Point2::new(x, y));
+        let moved = corners.map(|c| {
+            c + Vector2::new(rng.random_range(-1.0..1.0), rng.random_range(-1.0..1.0)) * off
+        });
+        let waves = (0..2)
+            .map(|_| Wave {
+                height: wave / 2.0_f64.sqrt(),
+                turns: [
+                    TAU / rng.random_range(0.5..1.0),
+                    rng.random_range(-1.0..1.0),
+                ],
+                start: rng.random_range(0.0..TAU),
+            })
+            .collect();
+        Self {
+            lens,
+            straight: fit_homography(&moved, &corners).expect("four corners"),
+            crooked: fit_homography(&corners, &moved).expect("four corners"),
+            waves,
+        }
+    }
+
+    /// Where the ray from `origin` in `direction` meets the screen.
+    fn meet(&self, origin: Point3<f64>, direction: Vector3<f64>) -> Point3<f64> {
+        let mut p = origin;
+        for _ in 0..12 {
+            let z: f64 = self
+                .waves
+                .iter()
+                .map(|w| w.height * (w.start + w.turns[0] * p.x + w.turns[1] * p.y).sin())
+                .sum();
+            p = origin + direction * ((z - origin.z) / direction.z);
+        }
+        p
+    }
+
+    /// What the picture shows at `p` on the screen, in meters of the picture.
+    fn shown_at(&self, p: Point3<f64>) -> Point2<f64> {
+        let ray = p - self.lens;
+        let q = self.lens + ray * (-self.lens.z / ray.z);
+        apply_homography(&self.straight, q.xy()).expect("the picture is finite")
+    }
+
+    /// Where the screen shows `shown`, in meters of the picture.
+    fn place_of(&self, shown: Point2<f64>) -> Point3<f64> {
+        let q = apply_homography(&self.crooked, shown).expect("the picture is finite");
+        self.meet(self.lens, q.coords.push(0.0) - self.lens.coords)
+    }
+}
+
 struct Room {
     size: [f64; 2],
+    projection: Option<Projection>,
     pattern: Pattern,
     code: (usize, u64),
     markers: Vec<Marker>,
@@ -85,6 +179,8 @@ struct Room {
 struct Phone {
     size: (u32, u32),
     focal: f64,
+    /// How far the image center always is from the middle, as a share of the width.
+    off_center: Vector2<f64>,
     distortion: [f64; 2],
     blur: f64,
     glow: f64,
@@ -97,6 +193,11 @@ struct Phone {
 struct Shot {
     photo: RgbImage,
     lights: Vec<Point2<f64>>,
+}
+
+/// Two numbers around zero with a standard deviation of about one.
+fn normal(rng: &mut StdRng) -> Vector2<f64> {
+    Vector2::from_fn(|_, _| (0..12).map(|_| rng.random_range(-0.5..0.5)).sum())
 }
 
 fn log_range(rng: &mut StdRng, low: f64, high: f64) -> f64 {
@@ -119,16 +220,27 @@ fn cell(seed: u64, x: f64, y: f64) -> f64 {
 }
 
 impl Room {
-    fn new(rng: &mut StdRng) -> Self {
+    fn new(rng: &mut StdRng, picture: Picture) -> Self {
+        let projected = picture == Picture::Projected;
         let aspect =
             [16.0 / 9.0, 16.0 / 9.0, 16.0 / 9.0, 16.0 / 10.0, 21.0 / 9.0][rng.random_range(0..5)];
-        let diagonal = log_range(rng, 24.0, 100.0) * 0.0254;
+        let (least, most) = if projected {
+            (70.0, 150.0)
+        } else {
+            (24.0, 100.0)
+        };
+        let diagonal = log_range(rng, least, most) * 0.0254;
         let height = diagonal / f64::hypot(aspect, 1.0);
         let size = [height * aspect, height];
-        let bezel = rng.random_range(0.004..0.025);
+        // A projector's screen has a black border.
+        let bezel = if projected {
+            0.08
+        } else {
+            rng.random_range(0.004..0.025)
+        };
         let bezel_level = [0.02, 0.03, 0.3][rng.random_range(0..3)];
         // Rooms from nearly dark to a sunny living room.
-        let ambient = log_range(rng, 0.004, 0.8);
+        let ambient = log_range(rng, 0.004, if projected { 0.1 } else { 0.8 });
         let wall = gray(rng, 1.0) * ambient * rng.random_range(0.15..0.9);
 
         let mut markers = Vec::new();
@@ -240,13 +352,15 @@ impl Room {
             .collect();
         Self {
             size,
-            pattern: Pattern::with_code(aspect),
+            projection: projected.then(|| Projection::new(rng, size)),
+            pattern: Pattern::with_code(aspect, picture),
             code: ([41, 45, 49, 53][rng.random_range(0..4)], rng.random()),
             markers,
             light,
             housing: gray(rng, 1.0) * ambient * rng.random_range(0.02..0.09),
             bezel: (bezel, gray(rng, 1.0) * ambient * bezel_level),
-            black: rng.random_range(0.0002..0.002) + 0.02 * ambient,
+            // A projector's screen is white, so the room's light makes black gray.
+            black: rng.random_range(0.0002..0.002) + if projected { 0.8 } else { 0.02 } * ambient,
             wall,
             wall_z: rng.random_range(0.03..0.8),
             patches,
@@ -275,10 +389,16 @@ impl Room {
                 return self.housing;
             }
         }
-        let p = at(0.0);
+        let (p, shown) = match &self.projection {
+            Some(projection) => {
+                let p = projection.meet(origin, direction);
+                (p.xy(), projection.shown_at(p))
+            }
+            None => (at(0.0), at(0.0)),
+        };
         let [w, h] = self.size;
-        if (0.0..=w).contains(&p.x) && (0.0..=h).contains(&p.y) {
-            let lit = self.lit(p.x / h, p.y / h);
+        if (0.0..=w).contains(&shown.x) && (0.0..=h).contains(&shown.y) {
+            let lit = self.lit(shown.x / h, shown.y / h);
             return Color::repeat(self.black + if lit { 1.0 } else { 0.0 });
         }
         let edge = self.bezel.0;
@@ -308,6 +428,15 @@ impl Room {
         self.wall * (0.9 + 0.2 * grain)
     }
 
+    /// Where the picture shows `(u, v)`.
+    fn place_of(&self, u: f64, v: f64) -> Point3<f64> {
+        let shown = Point2::new(u * self.size[0], v * self.size[1]);
+        match &self.projection {
+            Some(projection) => projection.place_of(shown),
+            None => shown.coords.push(0.0).into(),
+        }
+    }
+
     /// Whether the screen is white at `(x, y)`, in screen heights.
     fn lit(&self, x: f64, y: f64) -> bool {
         let pattern = &self.pattern;
@@ -334,11 +463,14 @@ impl Room {
         let (cols, rows) = pattern.grid();
         let first = pattern.dots()[0];
         let aspect = pattern.aspect();
-        let nearest = |distance: f64, count: usize| {
-            ((distance / 0.1).round().max(0.0) as usize).min(count - 1)
+        let last = pattern.dots()[cols * rows - 1];
+        let nearest = |at: f64, first: f64, last: f64, count: usize| {
+            let share = (at - first) / (last - first);
+            ((share * (count - 1) as f64).round().max(0.0) as usize).min(count - 1)
         };
-        let dot =
-            pattern.dots()[nearest(y - first.v, rows) * cols + nearest(x - first.u * aspect, cols)];
+        let row = nearest(y, first.v, last.v, rows);
+        let col = nearest(x / aspect, first.u, last.u, cols);
+        let dot = pattern.dots()[row * cols + col];
         if !dot.covered && (x - dot.u * aspect).hypot(y - dot.v) <= dot.radius_h {
             return true;
         }
@@ -366,6 +498,7 @@ impl Phone {
         Self {
             size,
             focal: rng.random_range(0.64..0.84) * f64::from(long),
+            off_center: normal(rng) * OFF_CENTER,
             distortion: [rng.random_range(-0.03..0.03), rng.random_range(-0.03..0.03)],
             blur: rng.random_range(0.45..1.6) * scale,
             glow: log_range(rng, 0.002, 0.04),
@@ -393,7 +526,8 @@ impl Phone {
         let rotation = roll * turn;
         let translation = Vector3::new(0.0, 0.0, distance);
         let center = Vector2::new(f64::from(width) / 2.0, f64::from(height) / 2.0)
-            + Vector2::new(wobble(0.008), wobble(0.008)) * f64::from(width);
+            + (self.off_center + normal(rng) * STABILIZED) * f64::from(width);
+        let focal = self.focal * (1.0 + normal(rng).x * REFOCUSED);
         let back = rotation.inverse();
         let camera = middle - back * translation;
         let [k1, k2] = self.distortion;
@@ -403,7 +537,7 @@ impl Phone {
             for x in 0..w {
                 let mut sum = Color::zeros();
                 for (dx, dy) in [(0.25, 0.1), (-0.1, 0.25), (-0.25, -0.1), (0.1, -0.25)] {
-                    let d = (Vector2::new(x as f64 + dx, y as f64 + dy) - center) / self.focal;
+                    let d = (Vector2::new(x as f64 + dx, y as f64 + dy) - center) / focal;
                     let mut n = d;
                     for _ in 0..3 {
                         let r2 = n.norm_squared();
@@ -419,8 +553,8 @@ impl Phone {
             let p = rotation * (p - middle) + translation;
             let n = p.xy() / p.z;
             let r2 = n.norm_squared();
-            let pixel = n * (1.0 + k1 * r2 + k2 * r2 * r2) * self.focal + center;
-            (Point2::from(pixel), (self.focal / p.z).powi(2))
+            let pixel = n * (1.0 + k1 * r2 + k2 * r2 * r2) * focal + center;
+            (Point2::from(pixel), (focal / p.z).powi(2))
         };
         // Lights are smaller than a pixel, so they are added as points and blurred with the rest.
         let mut add = |p: Point3<f64>, power: Color| {
@@ -633,6 +767,9 @@ struct Tally {
     solved: usize,
     wrong: usize,
     marker_errors: Vec<f64>,
+    /// How far off a perfect tracker aims with the calibrations, in meters: in the middle of
+    /// the picture, at the QR code's edge, at the outer dots and at the picture's edge.
+    aim_errors: [Vec<f64>; 4],
     /// The worst marker's error in units of what the solver expected.
     against_expected: Vec<f64>,
     refused: Vec<String>,
@@ -641,9 +778,9 @@ struct Tally {
     notes: Vec<String>,
 }
 
-fn run_room(seed: u64, hide: bool, tally: &mut Tally) {
+fn run_room(seed: u64, hide: bool, picture: Picture, tally: &mut Tally) {
     let mut rng = StdRng::seed_from_u64(seed);
-    let room = Room::new(&mut rng);
+    let room = Room::new(&mut rng, picture);
     let phone = Phone::new(&mut rng);
     let side = rng.random_range(0.35..0.75);
     let mut photos: Vec<Photo> = Vec::new();
@@ -713,7 +850,7 @@ fn run_room(seed: u64, hide: bool, tally: &mut Tally) {
         tally.refused.push("no screen".into());
         return;
     }
-    let survey = match Survey::new(room.size, &photos) {
+    let survey = match Survey::new(room.size, picture, &photos) {
         Ok(survey) => survey,
         Err(why) => return tally.refuse(seed, &why),
     };
@@ -762,11 +899,92 @@ fn worst_error(room: &Room, fit: &PhoneFit) -> f64 {
     marker_errors(room, fit).into_iter().fold(0.0, f64::max)
 }
 
+/// The movement and scaling that take the true markers to the fitted ones best. A tracker only
+/// sees directions, so the scale doesn't change where it aims.
+fn to_fit(room: &Room, fit: &PhoneFit) -> Similarity3<f64> {
+    let truth = fit.markers_m.map(|marker| {
+        let distance = |m: &&Marker| (m.light - marker).norm();
+        let nearest = room
+            .markers
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        nearest.expect("there are markers").light
+    });
+    let middle =
+        |points: &[Point3<f64>; 6]| points.iter().map(|p| p.coords).sum::<Vector3<f64>>() / 6.0;
+    let (from, to) = (middle(&truth), middle(&fit.markers_m));
+    let spread: Matrix3<f64> = truth
+        .iter()
+        .zip(&fit.markers_m)
+        .map(|(a, b)| (b.coords - to) * (a.coords - from).transpose())
+        .sum();
+    let svd = spread.svd(true, true);
+    let (u, v) = (svd.u.expect("asked for"), svd.v_t.expect("asked for"));
+    let keep = Matrix3::from_diagonal(&Vector3::new(1.0, 1.0, (u * v).determinant().signum()));
+    let rotation = Rotation3::from_matrix_unchecked(u * keep * v);
+    let along =
+        |(a, b): (&Point3<f64>, &Point3<f64>)| (b.coords - to).dot(&(rotation * (a.coords - from)));
+    let length: f64 = truth.iter().map(|a| (a.coords - from).norm_squared()).sum();
+    let scale = truth.iter().zip(&fit.markers_m).map(along).sum::<f64>() / length;
+    Similarity3::from_parts(
+        Translation3::from(to - rotation * from * scale),
+        rotation.into(),
+        scale,
+    )
+}
+
+/// How far from its target a perfect tracker aims with `fit`, in meters. See
+/// [`Tally::aim_errors`] for the places.
+fn aim_errors(room: &Room, fit: &PhoneFit) -> [Vec<f64>; 4] {
+    let calibration = fit.calibration().cast::<f64>();
+    let moved = to_fit(room, fit);
+    let [w, h] = room.size;
+    let shooter = Point3::new(0.6 * w, 0.6 * h, -1.4 * w);
+    let ring = |x: f64, y: f64| {
+        [
+            (-x, -y),
+            (0.0, -y),
+            (x, -y),
+            (-x, 0.0),
+            (x, 0.0),
+            (-x, y),
+            (0.0, y),
+            (x, y),
+        ]
+        .map(|(x, y)| (0.5 + x, 0.5 + y))
+        .to_vec()
+    };
+    let places = [
+        [ring(0.05, 0.1), vec![(0.5, 0.5)]].concat(),
+        ring(0.17, 0.3),
+        ring(0.42, 0.4),
+        ring(0.495, 0.495),
+    ];
+    places.map(|places| {
+        let error = |(u, v): (f64, f64)| {
+            let from = (moved * shooter).coords;
+            let toward = moved * (room.place_of(u, v) - shooter);
+            let Some((at, _)) = calibration.aim_from_ray(&from, &toward) else {
+                return f64::INFINITY;
+            };
+            ((at.x - u) * w).hypot((at.y - v) * h)
+        };
+        places.into_iter().map(error).collect()
+    })
+}
+
+/// How far each marker is from its true place, in meters. A flat picture says where the markers
+/// are and how big everything is. A projected one doesn't, so there only the shape they make
+/// counts.
 fn marker_errors(room: &Room, fit: &PhoneFit) -> [f64; 6] {
+    let moved = match room.pattern.picture() {
+        Picture::Flat => Similarity3::identity(),
+        Picture::Projected => to_fit(room, fit),
+    };
     fit.markers_m.map(|marker| {
         room.markers
             .iter()
-            .map(|truth| (truth.light - marker).norm())
+            .map(|truth| (moved * truth.light - marker).norm())
             .fold(f64::INFINITY, f64::min)
     })
 }
@@ -778,7 +996,11 @@ impl Tally {
         self.against_expected.push(worst / fit.error_m);
         self.marker_errors
             .push(marker_errors(room, fit).iter().sum::<f64>() / 6.0);
-        if worst > WRONG_M {
+        for (all, errors) in self.aim_errors.iter_mut().zip(aim_errors(room, fit)) {
+            all.extend(errors);
+        }
+        // Farther off than the solver ever expects from a calibration it accepts.
+        if worst > max_error_m(room.pattern.picture()) {
             self.wrong += 1;
             self.notes.push(format!(
                 "{seed}: WRONG, a marker is {:.1} mm off, {:.0} inch, rms {:.2}, expected {:.1} mm",
@@ -813,7 +1035,12 @@ fn main() {
         one => one.parse().expect("tune, judge or a room's number"),
     };
     let count: u64 = arguments.get(1).map_or(40, |n| n.parse().expect("a count"));
-    let hide = arguments.get(2).is_some_and(|word| word == "hide");
+    let hide = arguments.iter().any(|word| word == "hide");
+    let picture = if arguments.iter().any(|word| word == "projector") {
+        Picture::Projected
+    } else {
+        Picture::Flat
+    };
     let next = AtomicU64::new(first);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let tallies: Vec<Tally> = std::thread::scope(|scope| {
@@ -826,7 +1053,7 @@ fn main() {
                         if seed >= first + count {
                             return tally;
                         }
-                        run_room(seed, hide, &mut tally);
+                        run_room(seed, hide, picture, &mut tally);
                     }
                 })
             })
@@ -850,6 +1077,9 @@ fn main() {
         all.wrong += t.wrong;
         all.marker_errors.extend(t.marker_errors);
         all.against_expected.extend(t.against_expected);
+        for (all, errors) in all.aim_errors.iter_mut().zip(t.aim_errors) {
+            all.extend(errors);
+        }
         all.refused.extend(t.refused);
         all.picked += t.picked;
         all.notes.extend(t.notes);
@@ -888,6 +1118,14 @@ fn main() {
         1e3 * percentile(&mut all.marker_errors, 0.5),
         1e3 * percentile(&mut all.marker_errors, 0.95)
     );
+    let places = ["middle", "around the code", "outer dots", "edge"];
+    for (place, errors) in places.into_iter().zip(&mut all.aim_errors) {
+        println!(
+            "aim error          {:.2} mm median, {:.2} mm at 95 %: {place}",
+            1e3 * percentile(errors, 0.5),
+            1e3 * percentile(errors, 0.95)
+        );
+    }
     println!(
         "worst / expected   {:.2} median, {:.2} at 95 %, {:.2} at most",
         percentile(&mut all.against_expected, 0.5),

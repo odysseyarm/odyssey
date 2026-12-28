@@ -50,10 +50,11 @@ pub mod web;
 pub use capture::{Outcome, Place, Progress, Report};
 pub use live::Look;
 use odyssey_autocalib::pattern::Pattern;
+pub use odyssey_autocalib::pattern::Picture;
 pub use phone::Phone;
 #[cfg(feature = "server")]
 pub use server::{Reach, run};
-pub use solved::{Accuracy, Implausible, Solved};
+pub use solved::{Accuracy, Implausible, Solved, Target};
 
 /// The markers of a screen.
 pub const MARKERS: usize = 6;
@@ -72,13 +73,23 @@ pub const WEB_FILES: [(&str, &str); 3] = [
 /// The screen to calibrate.
 #[derive(Debug, Clone)]
 pub struct Screen {
-    /// Width and height of the picture in meters.
+    /// Width and height of the picture in meters. About, for a projected one, whose shape is
+    /// measured.
     pub size_m: [f64; 2],
     /// What the screen shows, from [`Pattern::with_code`].
     pub pattern: Pattern,
     /// Whether `size_m` is the size of the panel. The screen must then show the whole picture,
     /// because a TV that crops the picture also enlarges it.
     pub whole_picture: bool,
+}
+
+impl Screen {
+    pub fn target(&self) -> Target {
+        Target {
+            size_m: self.size_m,
+            picture: self.pattern.picture(),
+        }
+    }
 }
 
 /// What happens on the phone.

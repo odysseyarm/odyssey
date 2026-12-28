@@ -3,7 +3,7 @@ use std::f64::consts::TAU;
 use nalgebra::{Point3, Rotation3, Vector3};
 
 use super::*;
-use crate::pattern::FrameRect;
+use crate::pattern::{FrameRect, Picture};
 use crate::plane::{fit_homography, project_pinhole};
 
 const WIDTH: u32 = 1000;
@@ -50,7 +50,7 @@ struct Scene {
 
 impl Scene {
     fn new() -> Self {
-        let pattern = Pattern::with_code(ASPECT);
+        let pattern = Pattern::with_code(ASPECT, Picture::Flat);
         Self {
             frame: pattern.frame_rects(),
             pattern,
@@ -189,6 +189,10 @@ fn view(yaw: f64) -> Matrix3<f64> {
         .unwrap()
     });
     fit_homography(&corners.map(|(u, v)| Point2::new(u, v)), &pixels).unwrap()
+}
+
+fn solve(size_m: [f64; 2], photos: &[Photo]) -> Result<PhoneFit, PhoneError> {
+    super::solve(size_m, Picture::Flat, photos)
 }
 
 fn find(scene: &Scene, homography: &Matrix3<f64>) -> (Detection, Vec<MarkerLight>) {

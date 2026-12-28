@@ -78,6 +78,7 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
     let mut invite = Invite {
         size_m: screen.size_m,
         aspect: screen.pattern.aspect(),
+        picture: screen.pattern.picture(),
         whole_picture: screen.whole_picture,
         drop_box: drop_box.is_some(),
         key,
@@ -85,7 +86,7 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
         addresses: Vec::new(),
     };
     let key = hex::encode(key);
-    let size_m = screen.size_m;
+    let target = screen.target();
     let app = App {
         capture: Arc::new(Mutex::new(Capture::new(screen))),
         events: events.clone(),
@@ -105,11 +106,11 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
     // Dropping this ends them.
     let mut running = JoinSet::new();
     let (sockets, new_sockets) = mpsc::unbounded_channel();
-    running.spawn(link.run(size_m, new_sockets, events.clone()));
+    running.spawn(link.run(target, new_sockets, events.clone()));
     #[cfg(feature = "drop-box")]
     if let Some(website) = drop_box {
         let drop_box = DropBox::new(invite.key, &invite.fingerprint);
-        running.spawn(collect(drop_box, website, size_m, events.clone()));
+        running.spawn(collect(drop_box, website, target, events.clone()));
     }
 
     let mut opened: Vec<SocketAddrV4> = Vec::new();
