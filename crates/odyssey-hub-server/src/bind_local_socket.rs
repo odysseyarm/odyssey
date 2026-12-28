@@ -22,6 +22,8 @@ use crate::{LocalSocketStream, Message, ServerError};
 
 /// How long a listener may keep retrying to reclaim a stale socket name.
 const RECLAIM_MAX_SPIN_TIME: Duration = Duration::from_millis(500);
+/// How long to wait after a connection could not be accepted.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// Whether a hub owns the socket.
 #[cfg(not(windows))]
@@ -107,10 +109,27 @@ pub(crate) async fn bind_local_socket(
         Err(error) => return Err(report_error(error, app_sender)),
     };
     let connections = stream::unfold(listener, |listener| async {
-        let connection = listener.accept().await;
-        Some((connection.map(LocalSocketStream::new), listener))
+        let connection = accepted(|| listener.accept()).await;
+        Some((Ok(LocalSocketStream::new(connection)), listener))
     });
     Ok((name, connections))
+}
+
+/// The next connection. The server would end with the first error, which can be one that passes,
+/// such as too many open files.
+async fn accepted<T, F>(accept: impl Fn() -> F) -> T
+where
+    F: Future<Output = std::io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(connection) => return connection,
+            Err(error) => {
+                tracing::warn!("Can't accept a connection from an app, trying again: {error}");
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
+    }
 }
 
 fn report_error(error: std::io::Error, app_sender: &mpsc::UnboundedSender<Message>) -> ServerError {
@@ -123,7 +142,19 @@ fn report_error(error: std::io::Error, app_sender: &mpsc::UnboundedSender<Messag
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_fails_does_not_end_the_server() {
+        let failures = Cell::new(3);
+        let accept = async || match failures.replace(failures.get() - 1) {
+            0 => Ok("connection"),
+            _ => Err(std::io::Error::other("too many open files")),
+        };
+        assert_eq!(accepted(accept).await, "connection");
+    }
 
     /// A frozen hub never accepts, so on Windows its pipe stays busy after the first connection.
     #[tokio::test]
