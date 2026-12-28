@@ -198,7 +198,7 @@ mod tests {
     use gpui::{App, AppContext as _, Entity, TestAppContext, WindowHandle};
     use odyssey_common::{MarkerPower, ScreenId};
     use odyssey_hub_common::config::UiState;
-    use odyssey_phone_capture::{Accuracy, Picture, Solved};
+    use odyssey_phone_capture::{Accuracy, Solved};
 
     use super::{MainAction, Stage, Wizard};
     use crate::cli::CalibrateArgs;
@@ -510,7 +510,6 @@ mod tests {
                 wizard.take_solved(&from_phone(0.001), cx);
                 let dots = PatternMode::Phone {
                     url: "https://example.com".into(),
-                    picture: Picture::Flat,
                 };
                 assert!(wizard.open_pattern(dots, cx));
                 wizard.set_stage(stage, cx);

@@ -13,6 +13,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
     ParentElement as _, Render, Rgba, SharedString, Styled as _, Subscription, Window, div, px,
 };
+use odyssey_autocalib::pattern::Picture;
 use odyssey_autocalib::solve::METERS_PER_INCH;
 
 use super::pattern_window::{PatternEvent, PatternLoss, PatternMode, PatternSlot};
@@ -217,7 +218,7 @@ impl HandMeasure {
             covers,
         };
         self.pattern.close(cx);
-        if !covers && !self.pattern.open(&open.monitor, open.mode(), cx) {
+        if !covers && !self.open_picture(&open, cx) {
             self.problem = Some(NO_PICTURE.into());
             cx.notify();
             return;
@@ -225,6 +226,13 @@ impl HandMeasure {
         self.panel_size_m = target.panel_size_m;
         self.open = Some(open);
         cx.notify();
+    }
+
+    /// Opens the line or the frame. Whether there is such a monitor.
+    fn open_picture(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
+        // The line and the frame are the same for every kind of display.
+        self.pattern
+            .open(&open.monitor, Picture::Flat, open.mode(), cx)
     }
 
     /// Single screen: puts the picture up over the host's window. The window is
@@ -236,7 +244,7 @@ impl HandMeasure {
             return;
         };
         self.problem = None;
-        if !self.pattern.open(&open.monitor, open.mode(), cx) {
+        if !self.open_picture(&open, cx) {
             self.problem = Some(NO_PICTURE.into());
         }
         cx.notify();

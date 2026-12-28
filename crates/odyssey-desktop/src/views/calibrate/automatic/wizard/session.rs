@@ -6,7 +6,7 @@ use gpui::Context;
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::session::SessionOptions;
 
-use super::{COUNTDOWN_SECONDS, READY_HOLD, SETTLE_TIMEOUT, Stage, Wizard};
+use super::{COUNTDOWN_SECONDS, READY_HOLD, SETTLE_TIMEOUT, Stage, Wizard, picture_of};
 use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind, OpenRequest};
@@ -23,6 +23,7 @@ impl Wizard {
             },
             aspect: self.selected.as_ref()?.aspect()?,
             options: SessionOptions {
+                picture: picture_of(self.kind()),
                 ir_exposure_us: self.ir_exposure,
                 known_size: plan.known_size,
                 require_visible_edges: plan.require_visible_edges,

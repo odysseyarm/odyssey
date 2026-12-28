@@ -61,6 +61,8 @@ Both connections use port 8766 when it is free, TCP for the page and UDP for the
 - When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way.
 - The hub lights the markers while the photos are taken and until the calibration is saved.
 
+A depth camera measures the shape of a projected picture too, from where it sees the dots on the screen's plane. Its depth only gives that plane and the size, because depth is noisier than a screen's waves are high. The `surface` module of `odyssey_autocalib` turns the dots into the shape for both.
+
 To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`, with `projector` at the end for projected pictures and `pictures=1` for single photos.
 
 ## The list of trackers

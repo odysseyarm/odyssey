@@ -1,10 +1,12 @@
 //! The cameras a worker can offer and how a session opens on one.
 
+use nalgebra::{Point2, Point3};
 use odyssey_autocalib::camera::{CameraBackend as _, CameraError, CameraInfo, CaptureSettings};
 use odyssey_autocalib::orbbec::{self, OrbbecBackend, RuntimeStatus};
+use odyssey_autocalib::pattern::Picture;
 use odyssey_autocalib::session::{Session, SessionOptions};
 use odyssey_autocalib::solve::METERS_PER_INCH;
-use odyssey_autocalib::synthetic::{SyntheticBackend, SyntheticScene};
+use odyssey_autocalib::synthetic::{Projection, SyntheticBackend, SyntheticScene, Wave};
 
 use crate::sdk_install;
 use crate::views::calibrate::automatic::kind::SizeOrigin;
@@ -58,12 +60,15 @@ impl Backend {
     pub(super) fn open(self, request: &OpenRequest) -> Result<Session, CameraError> {
         let stream = match self {
             Self::Demo { overscan_fraction } => {
-                let scene = demo_scene(
+                let mut scene = demo_scene(
                     request.aspect,
                     DEMO_DIAGONAL_IN,
                     request.pattern_visible,
                     overscan_fraction,
                 );
+                if request.options.picture == Picture::Projected {
+                    scene.projection = demo_projection(scene.screen_size_m);
+                }
                 SyntheticBackend::new(scene).open(&request.camera, &request.settings)?
             }
             Self::Hardware => OrbbecBackend::with_extra_dir(sdk_install::search_dir())
@@ -104,6 +109,26 @@ pub(crate) fn demo_scene(
     };
     scene.screen_center_m.z = (2.0 * diagonal_in / DEMO_DIAGONAL_IN).clamp(0.9, 3.5);
     scene
+}
+
+/// How the simulated projector's picture of `size_m` meters lies on its screen: a little crooked
+/// and bent, on gentle waves.
+fn demo_projection(size_m: [f64; 2]) -> Option<Projection> {
+    let [w, h] = size_m;
+    let corners = [[0.004, 0.0], [0.992, 0.006], [1.003, 1.0], [-0.004, 0.99]];
+    let wave = Wave {
+        height_m: 0.002,
+        turns: [8.0, 0.8],
+        start: 0.5,
+    };
+    Projection::new(
+        size_m,
+        // Right below the picture and close to it, as an ultra short throw projector stands.
+        Point3::new(w / 2.0, 1.2 * h, -0.3 * h),
+        corners.map(|[x, y]| Point2::new(x * w, y * h)),
+        vec![wave],
+    )
+    .map(|projection| projection.bent(-0.01))
 }
 
 /// What the UI asks the camera thread to open.

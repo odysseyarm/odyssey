@@ -1,7 +1,7 @@
 //! The place for a view's pattern window.
 
 use gpui::{AnyWindowHandle, App, Context, Task, Window};
-use odyssey_autocalib::pattern::Pattern;
+use odyssey_autocalib::pattern::{Pattern, Picture};
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::display::{self, PatternDisplay};
@@ -49,11 +49,12 @@ impl<V: 'static> PatternSlot<V> {
         cx.find_display(monitor.id).is_some() && self.host_window.covered_by(monitor)
     }
 
-    /// Shows `mode` on `monitor` in a new window, which then replaces the one before. Returns
-    /// whether there is such a monitor.
+    /// Shows `mode` on `monitor` in a new window, which then replaces the one before. `picture`
+    /// is the kind that the monitor shows. Returns whether there is such a monitor.
     pub(crate) fn open(
         &mut self,
         monitor: &MonitorInfo,
+        picture: Picture,
         mode: PatternMode,
         cx: &mut Context<V>,
     ) -> bool {
@@ -61,8 +62,8 @@ impl<V: 'static> PatternSlot<V> {
             return false;
         };
         let pattern = match mode {
-            PatternMode::Phone { picture, .. } => Pattern::with_code(aspect, picture),
-            _ => Pattern::new(aspect),
+            PatternMode::Phone { .. } => Pattern::with_code(aspect, picture),
+            _ => Pattern::without_code(aspect, picture),
         };
         let (events, mut received) = unbounded_channel();
         let Some(window) = display::open(
@@ -161,7 +162,10 @@ mod tests {
             let monitors = cx.global::<WorkspaceHandle>().0.read(cx).monitors.clone();
             let monitor = monitors.read(cx).selected_monitor().cloned();
             let monitor = monitor.expect("the test display");
-            assert!(host.pattern.open(&monitor, PatternMode::Black, cx));
+            assert!(
+                host.pattern
+                    .open(&monitor, Picture::Flat, PatternMode::Black, cx)
+            );
         })
         .expect("test window open");
         cx.run_until_parked();

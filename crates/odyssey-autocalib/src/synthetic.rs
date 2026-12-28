@@ -11,14 +11,16 @@
 //! coordinates in [`Truth`] use the physical screen frame: origin at the top
 //! left corner, `x` right, `y` down, `z` away from the viewer.
 //!
-//! The scene description lives in `scene`, its noise-free rendering in `view`
+//! The scene description lives in `scene`, a projector's picture in `projection`, its noise-free rendering in `view`
 //! and the camera that adds noise and an IMU in `stream`. The rendering is the
 //! numeric reference for the end-to-end tests, so the order in which it draws
 //! random numbers is part of its behavior.
 
+mod projection;
 mod scene;
 mod stream;
 mod view;
 
+pub use projection::{Projection, Wave};
 pub use scene::{SyntheticScene, Truth};
 pub use stream::{SyntheticBackend, SyntheticStream};

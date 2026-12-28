@@ -191,10 +191,11 @@ pub struct Pattern {
 impl Pattern {
     /// For a flat picture. `aspect` is screen width divided by screen height.
     pub fn new(aspect: f64) -> Self {
-        Self::of(aspect, Picture::Flat)
+        Self::without_code(aspect, Picture::Flat)
     }
 
-    fn of(aspect: f64, picture: Picture) -> Self {
+    /// The dots for a depth camera.
+    pub fn without_code(aspect: f64, picture: Picture) -> Self {
         let aspect = if aspect.is_finite() && aspect > 0.0 {
             aspect
         } else {
@@ -239,7 +240,7 @@ impl Pattern {
     /// The dots for a phone, with a square for a QR code in the middle. The dots it touches
     /// are marked [`Dot::covered`].
     pub fn with_code(aspect: f64, picture: Picture) -> Self {
-        let mut pattern = Self::of(aspect, picture);
+        let mut pattern = Self::without_code(aspect, picture);
         let aspect = pattern.aspect;
         let side = match picture {
             Picture::Flat => CODE_SIDE,
@@ -259,20 +260,20 @@ impl Pattern {
         pattern
     }
 
-    /// Like [`Pattern::new`] with every dot radius multiplied by `scale`,
+    /// The same with every dot radius multiplied by `scale`,
     /// clamped to `0.5..=1.4` so neighboring dots stay apart. Larger dots help
     /// low-resolution cameras and stress the perspective correction.
-    pub fn with_dot_scale(aspect: f64, scale: f64) -> Self {
-        let mut pattern = Self::new(aspect);
+    #[must_use]
+    pub fn with_dot_scale(mut self, scale: f64) -> Self {
         let scale = if scale.is_finite() {
             scale.clamp(MIN_DOT_SCALE, MAX_DOT_SCALE)
         } else {
             1.0
         };
-        for dot in &mut pattern.dots {
+        for dot in &mut self.dots {
             dot.radius_h *= scale;
         }
-        pattern
+        self
     }
 
     pub fn picture(&self) -> Picture {

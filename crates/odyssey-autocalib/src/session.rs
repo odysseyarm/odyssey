@@ -21,7 +21,7 @@ use crate::camera::{CameraError, CameraGeometry, CameraStream, Frames};
 use crate::imu::{GravityEstimator, Tilt};
 use crate::markers::{self, MarkerBlob, MarkerError, MarkerFit};
 pub use crate::pattern::{EdgeCheck, SideSet};
-use crate::pattern::{Pattern, check_edges, detect};
+use crate::pattern::{Pattern, Picture, check_edges, detect};
 pub use crate::placement::Circle;
 use crate::solve::{
     self, BURST_FRAMES, ScreenFit, SolveError, SolveOptions, build_calibration, solve_screen,
@@ -52,6 +52,9 @@ const MARKER_REPORT_INTERVAL: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionOptions {
+    /// Which kind of picture the screen shows. It fixes the dots, and a
+    /// projected picture's shape is measured too.
+    pub picture: Picture,
     /// Color and depth frames merged by [`Session::measure_screen`].
     pub burst_frames: usize,
     /// Infrared exposure for marker detection, microseconds. Short enough that
@@ -59,7 +62,7 @@ pub struct SessionOptions {
     pub ir_exposure_us: u32,
     /// Declared screen size, from the display's EDID or the user. The result
     /// is rectified to it, which removes depth scale error. Leave unset for a
-    /// projector, whose size only the depth camera can tell.
+    /// projector, unless the user knows its picture's size.
     pub known_size: Option<KnownSize>,
     /// Whether to refuse to call the screen ready, and to measure it, while the display
     /// crops the pattern's border.
@@ -75,6 +78,7 @@ pub struct SessionOptions {
 impl Default for SessionOptions {
     fn default() -> Self {
         Self {
+            picture: Picture::Flat,
             burst_frames: BURST_FRAMES,
             ir_exposure_us: 100,
             known_size: None,
@@ -426,7 +430,7 @@ fn best_effort<T>(what: &str, result: Result<T, CameraError>) {
 
 impl Session {
     /// Starts a session on an open camera. `aspect` is the screen's width over
-    /// height, which fixes the pattern.
+    /// height, which fixes the pattern together with [`SessionOptions::picture`].
     pub fn start(mut stream: Box<dyn CameraStream>, aspect: f64, options: SessionOptions) -> Self {
         let geometry = *stream.geometry();
         // Depth quality depends on the projector, and a previous session may
@@ -437,7 +441,7 @@ impl Session {
             stream,
             geometry,
             geometry_checked: false,
-            pattern: Pattern::new(aspect),
+            pattern: Pattern::without_code(aspect, options.picture),
             options,
             gravity: GravityEstimator::new(),
             screen: None,

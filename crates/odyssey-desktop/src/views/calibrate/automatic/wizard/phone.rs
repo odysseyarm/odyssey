@@ -159,7 +159,7 @@ fn drop_box() -> Option<String> {
     online.then(|| odyssey_phone_capture::invite::PAGE_URL.to_owned())
 }
 
-fn picture_of(kind: DisplayKind) -> Picture {
+pub(super) fn picture_of(kind: DisplayKind) -> Picture {
     match kind {
         DisplayKind::Flat => Picture::Flat,
         DisplayKind::Projector => Picture::Projected,
@@ -346,9 +346,10 @@ impl Wizard {
     }
 
     fn show_phone_pattern(&mut self, url: SharedString, cx: &mut Context<Self>) {
-        let Some(phone) = &self.phone else { return };
-        let picture = phone.target.picture;
-        if self.open_pattern(PatternMode::Phone { url, picture }, cx) {
+        if self.phone.is_none() {
+            return;
+        }
+        if self.open_pattern(PatternMode::Phone { url }, cx) {
             return;
         }
         self.back_to_setup(cx);
@@ -372,14 +373,13 @@ impl Wizard {
         match event {
             Event::Ready { url, local_urls } => {
                 let url: SharedString = url.into();
-                let picture = phone.target.picture;
                 let first = phone.url.replace(url.clone()).is_none();
                 phone.local_urls = local_urls.into_iter().map(Into::into).collect();
                 if first {
                     self.show_phone_pattern(url, cx);
                 } else {
                     // The computer joined or left a network. The dots stay the same.
-                    self.pattern.show(PatternMode::Phone { url, picture }, cx);
+                    self.pattern.show(PatternMode::Phone { url }, cx);
                 }
             }
             Event::Opened => phone.opened = true,
