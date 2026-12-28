@@ -280,15 +280,25 @@ pub(super) fn six_alike(
 }
 
 /// How different two lights look in the photos that show both, squared and in units of what is
-/// expected of two markers. Light is compared within a photo only, since exposure and white
-/// balance change between photos.
+/// expected of two markers.
 fn difference(photos: &[Photo], a: &MeetingPoint, b: &MeetingPoint) -> f64 {
+    in_photos(photos, a, b, |a, b| {
+        ((a.flux - b.flux) / FLUX_SD).powi(2) + color_difference(a, b)
+    })
+}
+
+/// The mean of `compare` over the photos that show both lights. Light is compared within a photo
+/// only, since exposure and white balance change between photos.
+fn in_photos(
+    photos: &[Photo],
+    a: &MeetingPoint,
+    b: &MeetingPoint,
+    compare: impl Fn(&MarkerLight, &MarkerLight) -> f64,
+) -> f64 {
     let (mut sum, mut count) = (0.0, 0.0);
     for (photo, lights) in photos.iter().zip(a.lights.iter().zip(&b.lights)) {
         let (Some(a), Some(b)) = lights else { continue };
-        let (a, b) = (&photo.lights[*a], &photo.lights[*b]);
-        sum += ((a.flux - b.flux) / FLUX_SD).powi(2);
-        sum += color_difference(a, b);
+        sum += compare(&photo.lights[*a], &photo.lights[*b]);
         count += 1.0;
     }
     if count > 0.0 {
@@ -310,19 +320,15 @@ fn color_difference(a: &MarkerLight, b: &MarkerLight) -> f64 {
     tints.map(|(a, b)| ((a - b) / tint_sd).powi(2)).sum()
 }
 
-/// Whether every light has about the color of most of the others, in each photo.
+/// Whether every light has about the color of most of the others. One photo alone doesn't decide,
+/// because the color of a light a few pixels wide varies.
 pub(super) fn one_color(photos: &[Photo], points: &[MeetingPoint]) -> bool {
-    photos.iter().enumerate().all(|(i, photo)| {
-        let lights: Vec<&MarkerLight> = points
-            .iter()
-            .filter_map(|point| Some(&photo.lights[point.lights[i]?]))
-            .collect();
-        lights.iter().all(|light| {
-            let near =
-                |other: &&&MarkerLight| color_difference(light, other) <= MAX_COLOR_DIFFERENCE;
-            // Counts the light itself too.
-            2 * lights.iter().filter(near).count() > lights.len()
-        })
+    points.iter().all(|point| {
+        let near = |other: &&MeetingPoint| {
+            in_photos(photos, point, other, color_difference) <= MAX_COLOR_DIFFERENCE
+        };
+        // Counts the light itself too.
+        2 * points.iter().filter(near).count() > points.len()
     })
 }
 

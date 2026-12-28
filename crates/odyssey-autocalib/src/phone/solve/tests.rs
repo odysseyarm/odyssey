@@ -289,20 +289,25 @@ fn a_standby_light_is_told_from_the_markers_by_its_look() {
 /// A phone's filter decides which color that is, and one marker may be darker than the others.
 #[test]
 fn markers_have_one_color() {
-    let one_color = |tint: [f64; 2], other: [f64; 2]| {
+    let one_color_in = |odd_photos: usize, tint: [f64; 2], other: [f64; 2]| {
         let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 5);
-        for photo in &mut photos {
+        for (i, photo) in photos.iter_mut().enumerate() {
             for light in &mut photo.lights {
                 light.tint = tint;
             }
-            photo.lights[3].tint = other;
+            if i < odd_photos {
+                photo.lights[3].tint = other;
+            }
             photo.lights[3].flux -= 6.0 * FLUX_SD;
         }
         let survey = Survey::new(SIZE_M, Picture::Flat, &photos, &[]).unwrap();
         survey.markers().unwrap_err();
         survey.one_color()
     };
+    let one_color = |tint, other| one_color_in(3, tint, other);
     let (violet, red) = ([0.2, 0.25], [0.7, -0.05]);
+    // Small lights vary from photo to photo.
+    assert!(one_color_in(1, [0.02, 0.02], [0.14, 0.10]));
     assert!(one_color(violet, [0.17, 0.21]));
     assert!(one_color(red, [0.6, -0.03]));
     assert!(!one_color(violet, red));
