@@ -406,7 +406,7 @@ impl SceneAsset {
                     let screen = scene
                         .screens
                         .iter()
-                        .find(|s| u64::from(s.id) == id)
+                        .find(|s| u64::from(s.id.get()) == id)
                         .ok_or(AssetError::Identity("unknown screen_id"))?;
                     if !identities.insert(format!("screen:{id}")) {
                         return Err(AssetError::Identity("duplicate screen_id"));
@@ -450,7 +450,7 @@ impl SceneAsset {
                         .screens
                         .iter()
                         .find(|s| {
-                            Some(u64::from(s.id)) == screen_id
+                            Some(s.id.get().into()) == screen_id
                                 && s.marker_ids.iter().any(|marker| marker == id)
                         })
                         .ok_or(AssetError::Identity("unknown marker/screen identity"))?;
@@ -568,7 +568,7 @@ mod tests {
             provenance: "Independent static-GLB occlusion fixture".into(),
             coordinate_basis: SceneCoordinateBasis::ScreenXRightYDownZForward,
             screens: vec![SceneScreen {
-                id: 0,
+                id: 0.into(),
                 calibration: crate::synthetic_screen_calibration(),
                 marker_ids: std::array::from_fn(|i| format!("marker-{i}")),
             }],
@@ -593,7 +593,7 @@ mod tests {
                 truth: SceneTruth {
                     aimpoint: [0.5; 2],
                     position_m: None,
-                    screen_id: 0,
+                    screen_id: 0.into(),
                 },
             }],
         }

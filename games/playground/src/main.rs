@@ -29,12 +29,13 @@ use bevy::diagnostic::LogDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::window::PresentMode;
+use odyssey_common::ScreenId;
 
 /// The launch arguments Odyssey Desktop passes to a game.
 #[derive(Resource, Debug, Default, PartialEq)]
 pub(crate) struct Arguments {
     /// Screen id to play on. It wins over the saved choice.
-    pub(crate) screen: Option<u8>,
+    pub(crate) screen: Option<ScreenId>,
     /// Operating system name of the monitor to open on.
     pub(crate) display: Option<String>,
 }
@@ -49,7 +50,7 @@ impl Arguments {
                 "--odyssey-screen" => {
                     let value = value();
                     let id = value.as_deref().and_then(|value| value.parse().ok());
-                    let id = id.filter(|id| usize::from(*id) < hub::SCREENS);
+                    let id = id.map(ScreenId::new).filter(|id| id.is_tracked());
                     if id.is_none() {
                         warn!("ignoring --odyssey-screen {value:?}: not a screen id");
                     }
@@ -127,6 +128,7 @@ mod tests {
         ] {
             let parsed = Arguments::parse(line.split_whitespace().map(str::to_owned));
             let display = display.map(str::to_owned);
+            let screen = screen.map(ScreenId::new);
             assert_eq!(parsed, Arguments { screen, display }, "{line:?}");
         }
     }

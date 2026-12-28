@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use odyssey_common::ScreenId;
 use odyssey_hub_common::config::DisplayKind;
 use parking_lot::Mutex;
 
@@ -56,7 +57,7 @@ pub(crate) enum Command {
 pub(crate) struct CalibrateArgs {
     /// Display number as the screen picker shows it, starting at 1.
     pub monitor: Option<usize>,
-    pub screen_id: Option<u8>,
+    pub screen_id: Option<ScreenId>,
     pub kind: Option<DisplayKind>,
     /// Matches a camera's id or serial number.
     pub camera: Option<String>,
@@ -106,9 +107,9 @@ fn parse_monitor(value: &str) -> Result<usize, CliError> {
     }
 }
 
-fn parse_screen_id(value: &str) -> Result<u8, CliError> {
-    match value.parse::<u8>() {
-        Ok(n) if n <= odyssey_common::MAX_SCREEN_ID => Ok(n),
+fn parse_screen_id(value: &str) -> Result<ScreenId, CliError> {
+    match value.parse().map(ScreenId::new) {
+        Ok(id) if id.is_tracked() => Ok(id),
         _ => err(format!(
             "--screen-id must be between 0 and {}, got '{value}'",
             odyssey_common::MAX_SCREEN_ID
@@ -289,7 +290,7 @@ mod tests {
             a,
             CalibrateArgs {
                 monitor: Some(2),
-                screen_id: Some(3),
+                screen_id: Some(ScreenId::new(3)),
                 kind: Some(DisplayKind::Projector),
                 camera: Some("CP1234".into()),
                 diagonal_in: Some(55.5),

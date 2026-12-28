@@ -6,22 +6,23 @@ use gpui::{
     App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
+use odyssey_common::ScreenId;
 
 use crate::theme::{Palette, RADIUS};
-use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
+use crate::views::calibrate::automatic::screens::screen_label;
 
 /// `saved` says which screens already have a calibration, and `note` what saving over the chosen
 /// one means.
 pub(super) fn screen_number_picker(
     p: &Palette,
-    chosen: u8,
-    saved: [bool; SCREEN_COUNT],
+    chosen: ScreenId,
+    saved: [bool; ScreenId::COUNT],
     note: Option<SharedString>,
-    on_pick: impl Fn(u8, &mut App) + 'static,
+    on_pick: impl Fn(ScreenId, &mut App) + 'static,
 ) -> Div {
     let on_pick = Rc::new(on_pick);
     let mut grid = div().grid().grid_cols(6).gap_2();
-    for (id, taken) in (0u8..).zip(saved) {
+    for (id, taken) in ScreenId::all().zip(saved) {
         let selected = id == chosen;
         let (bg, border, fg, sub) = if selected {
             (p.accent, p.accent, p.on_accent, p.on_accent)
@@ -31,7 +32,7 @@ pub(super) fn screen_number_picker(
         let accent_ink = p.accent_ink;
         let on_pick = Rc::clone(&on_pick);
         let mut cell = div()
-            .id(("screen-number", usize::from(id)))
+            .id(("screen-number", id.index()))
             .flex()
             .flex_col()
             .items_center()

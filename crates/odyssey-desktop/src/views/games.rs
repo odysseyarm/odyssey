@@ -5,6 +5,7 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _,
     Window, div,
 };
+use odyssey_common::ScreenId;
 
 use crate::components::ui::{
     AlertKind, Button, ButtonKind, alert, button, card, card_title, page, progress_bar,
@@ -60,7 +61,7 @@ impl GamesView {
     }
 
     /// The screen that `id` plays on, and the connected trackers that can't aim at it.
-    fn elsewhere(&self, id: &str, cx: &App) -> Option<(u8, Vec<[u8; 6]>)> {
+    fn elsewhere(&self, id: &str, cx: &App) -> Option<(ScreenId, Vec<[u8; 6]>)> {
         let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
         let games = self.games.read(cx);
         let screen = games.screen_for(id, &workspace.saved_calibration_ids)?;
@@ -125,7 +126,7 @@ impl GamesView {
 
     fn question(
         id: &str,
-        screen: u8,
+        screen: ScreenId,
         trackers: &[[u8; 6]],
         p: &Palette,
         cx: &Context<'_, Self>,
@@ -317,7 +318,7 @@ impl GamesView {
             let label = workspace.screen_name(screen, cx);
             choice = choice.child(
                 self.on_click(
-                    button(key(&format!("screen-{screen}"), id), label, kind, p),
+                    button(key(&format!("screen-{}", screen.get()), id), label, kind, p),
                     move |games, cx| games.choose_screen(&game, screen, cx),
                 )
                 .small(),

@@ -14,8 +14,8 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, div, px,
 };
 use odyssey_hub_client::client::Client;
+use odyssey_hub_common::config::ExposureMode;
 use odyssey_hub_common::device::Device;
-use odyssey_hub_server_interface::ExposureMode;
 
 use super::brightness::stepped;
 use super::exposure_rows::{exposure_rows, parse_exposure_gain};

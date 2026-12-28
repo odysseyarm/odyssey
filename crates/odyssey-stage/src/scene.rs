@@ -80,7 +80,7 @@ impl Compiled {
                 truth: SceneTruth {
                     aimpoint: pose.aim_uv,
                     position_m: None,
-                    screen_id: 0,
+                    screen_id: 0.into(),
                 },
             });
         }

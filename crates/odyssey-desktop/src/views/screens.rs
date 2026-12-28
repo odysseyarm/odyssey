@@ -18,14 +18,17 @@ use gpui::{
     ParentElement as _, Render, ScrollAnchor, ScrollHandle, Styled as _, Subscription, Task,
     Window, div,
 };
+use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::AccessoryType;
+use odyssey_hub_common::config::ScreenGroupId;
 
 use crate::components::page::page;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::hub::{Hub, HubHandle};
 use crate::screen_groups::{Changed, ScreenGroups};
 use crate::theme::{Palette, palette};
-use crate::views::look_alikes::{look_alike_card, numbered, select_display, warning_mark};
+use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::look_alikes::{look_alike_card, select_display, warning_mark};
 use crate::views::moves::done_notice;
 use crate::workspace::{Workspace, WorkspaceHandle};
 
@@ -35,7 +38,7 @@ pub(crate) enum ScreensEvent {
     /// Setup, where screens are calibrated and trackers chosen.
     Setup,
     /// The trackers on Devices, or only the ones in a group.
-    Devices(Option<u32>),
+    Devices(Option<ScreenGroupId>),
     /// A tracker's settings on Devices, which choose where its exposure comes from.
     Tracker([u8; 6]),
 }
@@ -46,9 +49,9 @@ impl EventEmitter<ScreensEvent> for ScreensView {}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     /// The earlier calibrations of a screen.
-    History(u8),
+    History(ScreenId),
     /// The exposure form of a group.
-    Exposure(u32),
+    Exposure(ScreenGroupId),
 }
 
 pub(crate) struct ScreensView {
@@ -59,15 +62,15 @@ pub(crate) struct ScreensView {
     sights: Sights,
     /// The group whose screens are being checked, from the button until the page closes. The camera
     /// confirms screens all the time, but the person only needs the steps while they try it.
-    checking: Option<u32>,
+    checking: Option<ScreenGroupId>,
     /// The group whose exposure is being edited.
-    editing_exposure: Option<u32>,
+    editing_exposure: Option<ScreenGroupId>,
     current: CurrentExposure,
     /// A save was tried with a bad value, so the fields show what to fix.
     save_tried: bool,
     exposure: Entity<InputState>,
     gain: Entity<InputState>,
-    open_histories: HashSet<u8>,
+    open_histories: HashSet<ScreenId>,
     /// What was just opened, here or by a link from another page. The page scrolls to it once it is
     /// there.
     opened: Option<Part>,
@@ -133,13 +136,13 @@ impl ScreensView {
     }
 
     /// The warning on a screen that a tracker can't tell from another one.
-    fn look_alike_mark(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+    fn look_alike_mark(&self, id: ScreenId, p: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
         let other = self.groups.read(cx).looks_like(id)?;
         let tip = format!(
             "Looks the same as {} to your trackers. A tracker can't use both until you move a marker.",
-            numbered(other)
+            screen_label(other)
         );
-        Some(warning_mark(("looks-like", usize::from(id)), tip, p))
+        Some(warning_mark(("looks-like", id.index()), tip, p))
     }
 
     /// One warning for each screen that needs a marker moved.
@@ -148,8 +151,8 @@ impl ScreensView {
         let cards = found.iter().filter_map(|found| {
             let screen = found.screen;
             let again = button(
-                ("look-alike-calibrate", screen as usize),
-                format!("Calibrate {} again", numbered(screen)),
+                ("look-alike-calibrate", screen.index()),
+                format!("Calibrate {} again", screen_label(screen)),
                 ButtonKind::Primary,
                 p,
             )
@@ -163,7 +166,7 @@ impl ScreensView {
     }
 
     /// The marker boards that light a screen, by name.
-    fn marker_boards(&self, id: u8, cx: &Context<Self>) -> Option<String> {
+    fn marker_boards(&self, id: ScreenId, cx: &Context<Self>) -> Option<String> {
         let hub = self.hub.read(cx);
         let mut names: Vec<&str> = hub
             .accessories
@@ -183,7 +186,7 @@ impl ScreensView {
     }
 
     /// The first group a screen is in, which shows its calibration history.
-    fn home_group(&self, id: u8, cx: &Context<Self>) -> Option<u32> {
+    fn home_group(&self, id: ScreenId, cx: &Context<Self>) -> Option<ScreenGroupId> {
         self.groups.read(cx).group_with(id).map(|group| group.id)
     }
 }

@@ -20,6 +20,7 @@ use gpui::{
     TestSupportExt as _, Window, div, px,
 };
 use hub_sync::Known;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
     AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap, AccessoryMap, AccessoryRadio,
     AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
@@ -32,7 +33,7 @@ use crate::components::ui::{ButtonKind, button, card, card_title, page};
 use crate::hub::{Hub, HubHandle, MarkerUpdate, marker_present};
 use crate::runtime;
 use crate::theme::{Palette, palette};
-use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
+use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::device_label::format_address;
 
 /// The slot color shown for an accessory whose device is unknown.
@@ -62,9 +63,9 @@ fn parse_assignment(selected: &str) -> Option<NonZeroU64> {
     NonZeroU64::new(uuid)
 }
 
-fn parse_screen(selected: &str) -> Option<u8> {
-    let id = selected.parse::<u8>().ok()?;
-    (usize::from(id) < SCREEN_COUNT).then_some(id)
+fn parse_screen(selected: &str) -> Option<ScreenId> {
+    let id = ScreenId::new(selected.parse().ok()?);
+    id.is_tracked().then_some(id)
 }
 
 /// A connected device an accessory can be assigned to: the uuid the hub
@@ -332,8 +333,8 @@ impl AccessoriesView {
                     value: String::new(),
                     label: "No screen".into(),
                 })
-                .chain((0..SCREEN_COUNT as u8).map(|id| Choice {
-                    value: id.to_string(),
+                .chain(ScreenId::all().map(|id| Choice {
+                    value: id.get().to_string(),
                     label: screen_label(id).into(),
                 }))
                 .collect::<Vec<_>>()
@@ -341,7 +342,7 @@ impl AccessoriesView {
                 choices.clone()
             };
             let wanted = if marker {
-                info.screen_id.map_or_default(|id| id.to_string())
+                info.screen_id.map_or_default(|id| id.get().to_string())
             } else {
                 assignment_value(info.assignment)
             };
@@ -1100,7 +1101,7 @@ mod tests {
     fn screen_assignment_accepts_all_six_screens_without_tracker_rules() {
         assert_eq!(parse_screen(""), None);
         for id in 0..6 {
-            assert_eq!(parse_screen(&id.to_string()), Some(id));
+            assert_eq!(parse_screen(&id.to_string()), Some(ScreenId::new(id)));
         }
         assert_eq!(parse_screen("6"), None);
         assert_eq!(parse_screen("255"), None);

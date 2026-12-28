@@ -14,7 +14,6 @@ eros = { workspace = true }
 nalgebra = "0.35"
 odyssey-hub-server-interface = { workspace = true }
 odyssey-hub-common = { workspace = true }
-odyssey-common = { path = "../odyssey-common" }
 odyssey-protocol = { path = "../odyssey-protocol", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tonic = { workspace = true }

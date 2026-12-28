@@ -627,8 +627,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
-    /// closed, or a typed RPC or connection failure.
+    /// Returns `InvalidArgument` if the device data or the screen of `tracking_event` is invalid,
+    /// `NotConnected` if the client is closed, or a typed RPC or connection failure.
     ///
     /// Since: UniFFI SDK 0.4.2.
     #[uniffi::method]
@@ -642,12 +642,9 @@ impl Client {
             x: target.x,
             y: target.y,
         };
-        self.until_closed(
-            self.device(device)
-                .await?
-                .rezero(target, tracking_event.map(Into::into)),
-        )
-        .await
+        let tracking_event = tracking_event.map(TryInto::try_into).transpose()?;
+        self.until_closed(self.device(device).await?.rezero(target, tracking_event))
+            .await
     }
 
     /// Saves the current zero of `device` so that it survives restarts.
@@ -734,7 +731,7 @@ impl Client {
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn get_screen_info_by_id(&self, screen_id: u8) -> Result<ScreenInfo, ClientError> {
-        self.until_closed(self.client().await?.get_screen_info_by_id(screen_id))
+        self.until_closed(self.client().await?.get_screen_info_by_id(screen_id.into()))
             .await
             .map(Into::into)
     }

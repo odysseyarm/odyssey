@@ -5,7 +5,8 @@ use gpui::{
     AnyElement, App, Bounds, Div, FontWeight, IntoElement, ParentElement as _, PathBuilder, Pixels,
     Point, Rgba, Styled as _, Window, canvas, div, point, px, relative,
 };
-use odyssey_hub_server_interface::{CalibratedScreen, MarkerMove, Vector2};
+use nalgebra::Vector2;
+use odyssey_hub_common::screens::{CalibratedScreen, MarkerMove};
 
 use crate::theme::{Palette, RADIUS_SM};
 
@@ -38,7 +39,7 @@ fn vertical_margin(aspect: f32) -> f32 {
 }
 
 /// From 0..1 of the picture to 0..1 of the drawing, which has a margin around it.
-fn place(at: &Vector2, aspect: f32) -> Place {
+fn place(at: Vector2<f32>, aspect: f32) -> Place {
     let vertical = vertical_margin(aspect);
     Place {
         x: (at.x + MARGIN) / (1.0 + 2.0 * MARGIN),
@@ -47,9 +48,8 @@ fn place(at: &Vector2, aspect: f32) -> Place {
 }
 
 /// Which way the marker goes, as someone in front of the screen sees it.
-pub(crate) fn direction(from: &Vector2, fix: &MarkerMove, aspect: f32) -> &'static str {
-    let to = fix.to.as_ref().unwrap_or(from);
-    let (x, y) = ((to.x - from.x) * aspect, to.y - from.y);
+pub(crate) fn direction(from: Vector2<f32>, fix: &MarkerMove, aspect: f32) -> &'static str {
+    let (x, y) = ((fix.to.x - from.x) * aspect, fix.to.y - from.y);
     match (x.abs() > y.abs(), x > 0.0, y > 0.0) {
         (true, true, _) => "to the right",
         (true, false, _) => "to the left",
@@ -106,12 +106,12 @@ pub(crate) fn screen_picture(
         .child(name);
     let color = |index: usize| match show {
         Markers::Plain | Markers::Seen(true) => p.accent,
-        Markers::Move(fix, _) if fix.marker as usize == index => p.accent,
+        Markers::Move(fix, _) if fix.marker == index => p.accent,
         Markers::Seen(false) | Markers::Move(..) => p.fg_faint,
     };
     let places = || {
         let markers = screen.markers.iter();
-        markers.map(|marker| place(marker, aspect))
+        markers.map(|marker| place(*marker, aspect))
     };
     let glow = Rgba {
         a: 0.35,
@@ -125,11 +125,14 @@ pub(crate) fn screen_picture(
         .enumerate()
         .map(|(index, at)| centered(at, MARKER).bg(color(index)));
     let arrow = match show {
-        Markers::Move(fix, distance) => screen
-            .markers
-            .get(fix.marker as usize)
-            .zip(fix.to.as_ref())
-            .map(|(from, to)| arrow(place(from, aspect), place(to, aspect), distance.clone(), p)),
+        Markers::Move(fix, distance) => screen.markers.get(fix.marker).map(|from| {
+            arrow(
+                place(*from, aspect),
+                place(fix.to, aspect),
+                distance.clone(),
+                p,
+            )
+        }),
         Markers::Plain | Markers::Seen(_) => None,
     };
     div()
@@ -247,10 +250,10 @@ mod tests {
     #[test]
     fn the_middle_of_the_picture_is_the_middle_of_the_drawing() {
         for aspect in [16.0 / 9.0, 1.0, 0.5] {
-            let middle = place(&Vector2 { x: 0.5, y: 0.5 }, aspect);
+            let middle = place(Vector2::new(0.5, 0.5), aspect);
             assert!((middle.x - 0.5).abs() < 1e-6 && (middle.y - 0.5).abs() < 1e-6);
             // The margin is as wide as it is high.
-            let corner = place(&Vector2 { x: 0.0, y: 0.0 }, aspect);
+            let corner = place(Vector2::zeros(), aspect);
             let height = (1.0 + 2.0 * vertical_margin(aspect)) / aspect;
             assert!((corner.x * (1.0 + 2.0 * MARGIN) - corner.y * height).abs() < 1e-6);
         }
@@ -258,7 +261,7 @@ mod tests {
 
     #[test]
     fn a_move_says_which_way() {
-        let from = Vector2 { x: 0.5, y: 0.0 };
+        let from = Vector2::new(0.5, 0.0);
         for (x, y, way) in [
             (0.7, 0.0, "to the right"),
             (0.3, 0.0, "to the left"),
@@ -266,10 +269,11 @@ mod tests {
             (0.5, -0.3, "up"),
         ] {
             let fix = MarkerMove {
-                to: Some(Vector2 { x, y }),
-                ..MarkerMove::default()
+                marker: 0,
+                to: Vector2::new(x, y),
+                distance_m: 0.1,
             };
-            assert_eq!(direction(&from, &fix, 16.0 / 9.0), way);
+            assert_eq!(direction(from, &fix, 16.0 / 9.0), way);
         }
     }
 }

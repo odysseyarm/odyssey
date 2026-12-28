@@ -8,7 +8,9 @@ use gpui::{
     Anchor, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, TrackerScreensReply};
+use odyssey_common::ScreenId;
+use odyssey_hub_common::config::{ExposureMode, ScreenGroupId};
+use odyssey_hub_common::screens::{ScreenGroupInfo, TrackerScreens};
 
 use super::trackers::{HEIGHT, Tracker, tracker_row};
 use super::{Part, ScreensView};
@@ -16,7 +18,7 @@ use crate::components::marker_power;
 use crate::components::screen_picture::{Markers, screen_picture};
 use crate::components::ui::{self, ButtonKind, button};
 use crate::components::wizard::{Icon, icon};
-use crate::screen_groups::{ScreenGroups, given_name, power_of, screens_of};
+use crate::screen_groups::{ScreenGroups, given_name};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::moves::done_notice;
@@ -38,8 +40,8 @@ fn picture_width(screens: usize, cards: usize) -> f32 {
 }
 
 /// The trackers whose last screen is `screen`.
-fn under(trackers: &[Tracker], screen: u8) -> Vec<Tracker> {
-    let there = |tracker: &&Tracker| tracker.screen == Some(u32::from(screen));
+fn under(trackers: &[Tracker], screen: ScreenId) -> Vec<Tracker> {
+    let there = |tracker: &&Tracker| tracker.screen == Some(screen);
     trackers.iter().filter(there).cloned().collect()
 }
 
@@ -48,7 +50,7 @@ fn under(trackers: &[Tracker], screen: u8) -> Vec<Tracker> {
 enum Action {
     EditExposure,
     Check,
-    History(u8),
+    History(ScreenId),
     Automatic,
 }
 
@@ -56,31 +58,31 @@ impl ScreensView {
     /// `reply` adds what the selected tracker has seen of the group.
     pub(super) fn group_card(
         &self,
-        group: &ScreenGroup,
-        reply: Option<&TrackerScreensReply>,
+        group: &ScreenGroupInfo,
+        reply: Option<&TrackerScreens>,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = group.id;
         // The screens that the selected tracker uses here. Someone can have chosen only some.
-        let used: Vec<u32> = {
+        let used: Vec<ScreenId> = {
             let groups = self.groups.read(cx);
             let place = groups.selected().and_then(|uuid| groups.place(uuid));
-            let mut used = place.map_or_else(Vec::new, |place| place.screen_ids.clone());
-            used.retain(|screen| group.screen_ids.contains(screen));
+            let mut used = place.map_or_else(Vec::new, |place| place.screens.clone());
+            used.retain(|screen| group.screens.contains(screen));
             used
         };
         let here = reply.filter(|_| !used.is_empty());
         // The camera only confirms screens while the group's exposure is applied.
-        let confirms = group.preset.is_some()
+        let confirms = group.exposure.is_some()
             && here.is_some_and(|reply| {
-                reply.presets_supported && reply.exposure_mode == ExposureMode::Group as i32
+                reply.presets_supported && reply.exposure_mode == ExposureMode::Group
             });
         let checking = confirms && self.checking == Some(id);
         let detected =
-            |screen: &u32| reply.is_some_and(|reply| reply.detected_screens.contains(screen));
+            |screen: &ScreenId| reply.is_some_and(|reply| reply.detected_screens.contains(screen));
 
-        let screens = screens_of(group);
+        let screens = &group.screens;
         let trackers = self.trackers_on(group, cx);
         let across = screens.len().clamp(1, ACROSS);
         let width = picture_width(screens.len(), self.groups.read(cx).groups().len());
@@ -115,8 +117,8 @@ impl ScreensView {
         let drawn: Vec<Div> = screens
             .iter()
             .map(|screen| {
-                let status = (checking && used.contains(&u32::from(*screen))).then(|| {
-                    if detected(&u32::from(*screen)) {
+                let status = (checking && used.contains(screen)).then(|| {
+                    if detected(screen) {
                         div().text_color(p.success_ink).child("Markers detected")
                     } else {
                         div().child("Not checked")
@@ -164,7 +166,7 @@ impl ScreensView {
         card = card
             .children((!waiting.is_empty()).then(|| tracker_row(id, &waiting, p, cx)))
             .children(self.apart_from(group, p, cx));
-        for screen in &screens {
+        for screen in screens {
             if self.home_group(*screen, cx) == Some(id) {
                 card = card.children(self.past(*screen, p, cx));
             }
@@ -172,7 +174,7 @@ impl ScreensView {
         if self.editing_exposure == Some(id) {
             return card.child(
                 div()
-                    .id(("exposure-form", id as usize))
+                    .id(("exposure-form", id.get() as usize))
                     .anchor_scroll(self.anchor(Part::Exposure(id)))
                     .child(self.exposure_form(id, p, cx)),
             );
@@ -192,15 +194,14 @@ impl ScreensView {
     /// A picture of a screen, and which display and marker board it has.
     fn screen(
         &self,
-        group: &ScreenGroup,
-        screen: u8,
+        group: &ScreenGroupInfo,
+        screen: ScreenId,
         trackers: &[Tracker],
         status: Option<Div>,
         p: &Palette,
         cx: &Context<Self>,
     ) -> Div {
         let groups = self.groups.read(cx);
-        let id = u32::from(screen);
         let seen = under(trackers, screen).iter().any(|tracker| tracker.aiming);
         let name = div()
             .flex()
@@ -209,7 +210,7 @@ impl ScreensView {
             .child(screen_label(screen))
             .children(self.look_alike_mark(screen, p, cx));
         let picture = groups
-            .screen(id)
+            .screen(screen)
             .map(|screen| screen_picture(screen, name, &Markers::Seen(seen), p));
         let display = self.workspace.read(cx).display_of_screen(screen, cx);
         let display = display.map(|(index, _)| format!("Display {}", index + 1));
@@ -238,7 +239,13 @@ impl ScreensView {
             )
     }
 
-    fn act(&mut self, group: u32, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    fn act(
+        &mut self,
+        group: ScreenGroupId,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             Action::EditExposure => {
                 self.edit_exposure(group, window, cx);
@@ -260,14 +267,14 @@ impl ScreensView {
         cx.notify();
     }
 
-    fn move_here(&self, group: &ScreenGroup, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+    fn move_here(&self, group: &ScreenGroupInfo, p: &Palette, cx: &Context<Self>) -> Option<Div> {
         let id = group.id;
         let groups = self.groups.read(cx);
-        if group.screen_ids.is_empty() || groups.everyone_in(id) {
+        if group.screens.is_empty() || groups.everyone_in(id) {
             return None;
         }
         let move_all = button(
-            ("screens-move-all", id as usize),
+            ("screens-move-all", id.get() as usize),
             "Move all trackers here",
             ButtonKind::Secondary,
             p,
@@ -283,15 +290,15 @@ impl ScreensView {
     /// What people rarely change, with the markers' power and the exposure at the top.
     fn menu(
         &self,
-        group: &ScreenGroup,
+        group: &ScreenGroupInfo,
         confirms: bool,
         p: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = group.id;
         let busy = self.groups.read(cx).pending() || self.form_open();
-        let has_screens = !group.screen_ids.is_empty();
-        let screens = screens_of(group);
+        let has_screens = !group.screens.is_empty();
+        let screens = &group.screens;
         let mut items: Vec<(String, Action)> = Vec::new();
         if has_screens {
             items.push(("Edit exposure".to_owned(), Action::EditExposure));
@@ -299,7 +306,7 @@ impl ScreensView {
         if confirms {
             items.push(("Check the markers".to_owned(), Action::Check));
         }
-        for screen in &screens {
+        for screen in screens {
             let corrections = self.workspace.read(cx).corrections.get(screen);
             if corrections.is_some_and(|corrections| !corrections.is_empty())
                 && self.home_group(*screen, cx) == Some(id)
@@ -320,13 +327,13 @@ impl ScreensView {
             };
             items.push((label.to_owned(), Action::Automatic));
         }
-        let power = marker_power::name(power_of(group));
-        let summary = match &group.preset {
+        let power = marker_power::name(group.marker_power);
+        let summary = match group.exposure {
             Some(preset) => format!("{power} · {} µs · Gain {}", preset.exposure_us, preset.gain),
             None => format!("{power} · No shared exposure yet"),
         };
         let view = cx.entity();
-        Button::new(("screen-menu", id as usize))
+        Button::new(("screen-menu", id.get() as usize))
             .ghost()
             .accessibility_label(format!("More for {}", group.name))
             .child(icon(Icon::More, 20.0, p.fg_muted))
@@ -345,10 +352,15 @@ impl ScreensView {
 
     /// Why a tracker can't use this card's screens and an earlier card's at once, when only their
     /// exposure or their markers' power keeps them apart.
-    fn apart_from(&self, group: &ScreenGroup, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+    fn apart_from(
+        &self,
+        group: &ScreenGroupInfo,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let groups = self.groups.read(cx);
         let (other, reason) = keeps_apart(group, groups.groups())?;
-        let preset = other.preset.clone().filter(|_| reason == Apart::Exposure);
+        let preset = other.exposure.filter(|_| reason == Apart::Exposure);
         let (id, busy) = (group.id, groups.pending() || self.form_open());
         let text = match reason {
             Apart::Exposure => format!(
@@ -362,7 +374,7 @@ impl ScreensView {
         };
         let same = preset.map(|preset| {
             button(
-                ("same-exposure", id as usize),
+                ("same-exposure", id.get() as usize),
                 "Use the same exposure",
                 ButtonKind::Secondary,
                 p,
@@ -371,7 +383,7 @@ impl ScreensView {
             .disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.groups
-                    .update(cx, |groups, cx| groups.set_exposure(id, preset.clone(), cx));
+                    .update(cx, |groups, cx| groups.set_exposure(id, preset, cx));
             }))
         });
         Some(
@@ -397,46 +409,47 @@ enum Apart {
 
 /// The first earlier group that `group` would be together with, if that were the same for both.
 fn keeps_apart<'a>(
-    group: &ScreenGroup,
-    groups: &'a [ScreenGroup],
-) -> Option<(&'a ScreenGroup, Apart)> {
+    group: &ScreenGroupInfo,
+    groups: &'a [ScreenGroupInfo],
+) -> Option<(&'a ScreenGroupInfo, Apart)> {
     let mut earlier = groups
         .iter()
         .take_while(|other| other.id != group.id)
-        .filter(|other| other.automatic && group.automatic && !other.screen_ids.is_empty());
-    let exposure = |other: &&ScreenGroup| {
-        other.power == group.power
+        .filter(|other| other.automatic && group.automatic && !other.screens.is_empty());
+    let exposure = |other: &&ScreenGroupInfo| {
+        other.marker_power == group.marker_power
             && other
-                .preset
-                .as_ref()
-                .zip(group.preset.as_ref())
+                .exposure
+                .zip(group.exposure)
                 .is_some_and(|(theirs, ours)| theirs != ours)
     };
     if let Some(other) = earlier.clone().find(exposure) {
         return Some((other, Apart::Exposure));
     }
-    let other = earlier.find(|other| other.power != group.power)?;
+    let other = earlier.find(|other| other.marker_power != group.marker_power)?;
     Some((other, Apart::Power))
 }
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_server_interface::{MarkerPower, ScreenGroup, TrackingExposurePreset};
+    use odyssey_common::MarkerPower;
+    use odyssey_hub_common::config::ScreenExposurePreset;
+    use odyssey_hub_common::screens::ScreenGroupInfo;
 
     use super::{Apart, keeps_apart};
 
     #[test]
     fn a_card_says_what_keeps_its_screens_from_joining_others() {
-        let group = |id, power: MarkerPower, exposure_us| ScreenGroup {
-            id,
-            power: power.into(),
-            screen_ids: vec![id],
+        let group = |id: u8, marker_power, exposure_us| ScreenGroupInfo {
+            id: u32::from(id).into(),
+            marker_power,
+            screens: vec![id.into()],
             automatic: true,
-            preset: Some(TrackingExposurePreset {
+            exposure: Some(ScreenExposurePreset {
                 exposure_us,
                 gain: 1,
             }),
-            ..ScreenGroup::default()
+            ..ScreenGroupInfo::default()
         };
         let groups = [
             group(0, MarkerPower::Low, 200),
@@ -444,14 +457,16 @@ mod tests {
             group(2, MarkerPower::Low, 900),
             // Looks like the first. The warning says so.
             group(3, MarkerPower::Low, 200),
-            ScreenGroup {
+            ScreenGroupInfo {
                 automatic: false,
                 ..group(4, MarkerPower::High, 300)
             },
         ];
         let reasons: Vec<_> = groups
             .iter()
-            .map(|group| keeps_apart(group, &groups).map(|(other, reason)| (other.id, reason)))
+            .map(|group| {
+                keeps_apart(group, &groups).map(|(other, reason)| (other.id.get(), reason))
+            })
             .collect();
         assert_eq!(
             reasons,

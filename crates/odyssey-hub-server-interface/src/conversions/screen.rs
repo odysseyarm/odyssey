@@ -22,7 +22,10 @@ impl TryFrom<ScreenInfoReply> for common::ScreenInfo {
     fn try_from(v: ScreenInfoReply) -> Result<Self, Self::Error> {
         let bounds = v.bounds.ok_or("screen info missing bounds")?;
         Ok(Self {
-            id: u8::try_from(v.id).map_err(|_conversion_error| "screen id out of range")?,
+            id: v
+                .id
+                .try_into()
+                .map_err(|_conversion_error| "screen id out of range")?,
             bounds: [
                 bounds.tl.ok_or("screen bounds missing top-left")?.into(),
                 bounds.tr.ok_or("screen bounds missing top-right")?.into(),

@@ -43,8 +43,10 @@ pub unsafe extern "C" fn tracking_history_push(
     event: TrackingEvent,
 ) {
     // SAFETY: This function requires a live handle or null.
-    if let Some(history) = unsafe { history.as_ref() } {
-        history.inner.lock().push(event.into());
+    let history = unsafe { history.as_ref() };
+    // Every event that this SDK gives out has a screen number that fits.
+    if let Some((history, event)) = history.zip(event.try_into().ok()) {
+        history.inner.lock().push(event);
     }
 }
 

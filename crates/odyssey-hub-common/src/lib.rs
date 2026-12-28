@@ -10,5 +10,6 @@ pub mod events;
 pub mod firmware_version;
 mod hexkeymap;
 mod screen_info;
+pub mod screens;
 
 pub use screen_info::ScreenInfo;

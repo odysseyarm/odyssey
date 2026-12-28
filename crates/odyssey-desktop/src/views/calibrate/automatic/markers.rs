@@ -10,6 +10,7 @@ use gpui::{
     Render, Styled as _, Subscription, Window, div,
 };
 use odyssey_autocalib::session::MarkerHint;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{AccessoryConnectionState, AccessoryType};
 
 use super::hints::{MARKER_RULES, marker_hint};
@@ -34,7 +35,7 @@ enum Board {
     Offline(Option<String>),
 }
 
-fn screen_board(hub: &Hub, screen: u8) -> Board {
+fn screen_board(hub: &Hub, screen: ScreenId) -> Board {
     let Some(address) = hub.accessories.iter().find_map(|(address, (info, _))| {
         (info.ty == AccessoryType::MarkerControlBoard
             && info.screen_id == Some(screen)

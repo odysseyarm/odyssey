@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nalgebra::{Isometry3, Point2, Translation3};
+use odyssey_common::ScreenId;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
@@ -392,7 +393,7 @@ fn start_handler_with_links(
         owner,
         control_device,
         events_device,
-        arrayvec::ArrayVec::default(),
+        Calibrations::default(),
         ScreenGroupStore::default(),
     )
 }
@@ -973,9 +974,12 @@ async fn zero_scenarios() {
         harness.next_device_event().await,
         DeviceEventKind::ZeroResult(true)
     ));
-    let mut screens = Calibrations::new();
-    screens.push((1, odyssey_sim::synthetic_screen_calibration()));
-    harness.context.screen_calibrations.store(Arc::new(screens));
+    let screen = (
+        ScreenId::new(1),
+        odyssey_sim::synthetic_screen_calibration(),
+    );
+    let screens = Arc::new(Calibrations::from_iter([screen]));
+    harness.context.screen_calibrations.store(screens);
 
     let pose = odyssey_hub_common::events::Pose {
         rotation: nalgebra::Matrix3::identity(),
@@ -987,7 +991,7 @@ async fn zero_scenarios() {
         pose,
         aim_pose: pose,
         distance: 2.5,
-        screen_id: 1,
+        screen_id: ScreenId::new(1),
     };
     harness
         .send(DeviceTaskMessage::Zero(

@@ -22,7 +22,7 @@ use odyssey_hub_common::accessory::{
 };
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events as oe;
-use odyssey_hub_server_interface::ScreenGroupListReply;
+use odyssey_hub_common::screens::ScreenGroupList;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::runtime;
@@ -46,7 +46,7 @@ pub(crate) struct Hub {
     pub accessories: AccessoryMap,
     pub accessory_radio_error: Option<String>,
     /// The calibrated screens and which go together. `None` until the hub has said.
-    pub screens: Option<Arc<ScreenGroupListReply>>,
+    pub screens: Option<Arc<ScreenGroupList>>,
     /// Most recent battery state (percent, charging) per device UUID.
     pub battery_states: HashMap<[u8; 6], (u8, bool)>,
     /// The Bluetooth update of a marker board that started last. It goes on when the page that
@@ -109,7 +109,7 @@ enum HubUpdate {
     Dongles(Result<Vec<DongleInfo>, RpcError>),
     Accessories(Result<AccessoryMap, RpcError>),
     AccessoryRadios(Result<Vec<AccessoryRadioInfo>, RpcError>),
-    Screens(Result<ScreenGroupListReply, RpcError>),
+    Screens(Result<ScreenGroupList, RpcError>),
     Event(Result<Box<oe::Event>, RpcError>),
     /// A stream ran dry. `Merge` keeps polling the others after one ends, so
     /// the end has to be an item of its own for the session to notice it.
@@ -142,7 +142,7 @@ enum Change {
     Dongles(Vec<DongleInfo>),
     Accessories(AccessoryMap),
     AccessoryRadios(Vec<AccessoryRadioInfo>),
-    Screens(ScreenGroupListReply),
+    Screens(ScreenGroupList),
     /// The only device event that changes model state. The rest go over the
     /// broadcast channels so the UI is not woken at IMU rate.
     Battery {
@@ -170,7 +170,7 @@ fn merged_updates(
     dongles: impl Stream<Item = Result<Vec<DongleInfo>, RpcError>>,
     radios: impl Stream<Item = Result<Vec<AccessoryRadioInfo>, RpcError>>,
     accessories: impl Stream<Item = Result<AccessoryMap, RpcError>>,
-    screens: impl Stream<Item = Result<ScreenGroupListReply, RpcError>>,
+    screens: impl Stream<Item = Result<ScreenGroupList, RpcError>>,
     events: impl Stream<Item = Result<oe::Event, RpcError>>,
 ) -> impl Stream<Item = HubUpdate> {
     (
@@ -550,7 +550,7 @@ mod tests {
         let dongles = stream::pending::<Result<Vec<DongleInfo>, RpcError>>();
         let radios = stream::pending::<Result<Vec<AccessoryRadioInfo>, RpcError>>();
         let accessories = stream::pending::<Result<AccessoryMap, RpcError>>();
-        let screens = stream::pending::<Result<ScreenGroupListReply, RpcError>>();
+        let screens = stream::pending::<Result<ScreenGroupList, RpcError>>();
         let events = stream::pending::<Result<oe::Event, RpcError>>();
 
         let updates: Vec<HubUpdate> =

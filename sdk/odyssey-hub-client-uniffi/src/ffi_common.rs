@@ -311,7 +311,7 @@ impl From<common::accessory::AccessoryInfo> for AccessoryInfo {
             name: info.name,
             ty: info.ty.into(),
             assignment: info.assignment.map(std::num::NonZero::get),
-            screen_id: info.screen_id,
+            screen_id: info.screen_id.map(Into::into),
             radio: match info.radio {
                 common::accessory::AccessoryRadio::System => None,
                 common::accessory::AccessoryRadio::Native { id } => {
@@ -350,7 +350,7 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
                 })
             })
             .transpose()?;
-        result.screen_id = info.screen_id;
+        result.screen_id = info.screen_id.map(Into::into);
         result.radio = match info.radio {
             None => common::accessory::AccessoryRadio::System,
             Some(AccessoryRadio::Native { id }) => common::accessory::AccessoryRadio::Native { id },
@@ -372,7 +372,7 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
 impl From<common::ScreenInfo> for ScreenInfo {
     fn from(screen_info: common::ScreenInfo) -> Self {
         Self {
-            id: screen_info.id,
+            id: screen_info.id.into(),
             tl: screen_info.bounds[0].into(),
             tr: screen_info.bounds[1].into(),
             bl: screen_info.bounds[2].into(),
@@ -389,21 +389,26 @@ impl From<common::events::TrackingEvent> for TrackingEvent {
             pose: e.pose.into(),
             aim_pose: e.aim_pose.into(),
             distance: e.distance,
-            screen_id: e.screen_id,
+            screen_id: e.screen_id.into(),
         }
     }
 }
 
-impl From<TrackingEvent> for common::events::TrackingEvent {
-    fn from(e: TrackingEvent) -> Self {
-        Self {
+impl TryFrom<TrackingEvent> for common::events::TrackingEvent {
+    type Error = crate::client::ClientError;
+
+    fn try_from(e: TrackingEvent) -> Result<Self, Self::Error> {
+        let screen_id = e.screen_id.try_into();
+        Ok(Self {
             timestamp: e.timestamp,
             aimpoint: e.aimpoint.into(),
             pose: e.pose.into(),
             aim_pose: e.aim_pose.into(),
             distance: e.distance,
-            screen_id: e.screen_id,
-        }
+            screen_id: screen_id.map_err(|_too_high| Self::Error::InvalidArgument {
+                message: "tracking event screen_id must be at most 255".to_string(),
+            })?,
+        })
     }
 }
 
@@ -666,7 +671,7 @@ mod tests {
         // The hub checks the screen range, which a later Odyssey Desktop can extend.
         let reported = common::accessory::AccessoryInfo {
             radio: common::accessory::AccessoryRadio::Unknown,
-            screen_id: Some(u8::MAX),
+            screen_id: Some(u8::MAX.into()),
             ..common::accessory::AccessoryInfo::with_defaults(
                 "accessory",
                 common::accessory::AccessoryType::Unknown,
@@ -696,7 +701,7 @@ mod tests {
             screen_id: 7,
         };
         let wire = odyssey_hub_server_interface::device_event::TrackingEvent::from(
-            common::events::TrackingEvent::from(event.clone()),
+            common::events::TrackingEvent::try_from(event.clone()).expect("a known screen"),
         );
         assert_eq!(wire.timestamp, event.timestamp);
         assert_eq!(wire.screen_id, event.screen_id);

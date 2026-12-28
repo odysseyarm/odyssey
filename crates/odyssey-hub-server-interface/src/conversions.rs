@@ -13,6 +13,7 @@ mod hardware_address;
 mod image;
 mod math;
 mod screen;
+mod screen_group;
 
 pub use device::version_from_wire;
 pub use image::{camera_from_wire, camera_to_wire};

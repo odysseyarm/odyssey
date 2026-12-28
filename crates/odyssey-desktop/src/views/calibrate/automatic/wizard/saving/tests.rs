@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::DisplayId;
 use nalgebra::{Matrix3, Point3, UnitQuaternion};
 use odyssey_autocalib::session::{corrections, load_calibration, save_calibration};
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_server::lock_calibrations_blocking;
 
@@ -11,6 +11,8 @@ use super::{undo_save, write_calibration};
 use crate::components::screen_picker::MonitorInfo;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
+
+const SCREEN: ScreenId = ScreenId::new(0);
 
 fn monitor() -> MonitorInfo {
     MonitorInfo {
@@ -43,7 +45,7 @@ fn calibration(scale: f32) -> ScreenCalibration<f32> {
 async fn save_scenarios() {
     let dir = config::screens_dir().expect("simulation provides a screens directory");
     let original = calibration(0.5);
-    save_calibration(&dir, 0, &original).expect("initial calibration is valid");
+    save_calibration(&dir, SCREEN, &original).expect("initial calibration is valid");
     let writer = UiStateWriter::start();
 
     let hub = tokio::task::spawn_blocking(lock_calibrations_blocking)
@@ -51,7 +53,7 @@ async fn save_scenarios() {
         .expect("the hub's lock is free");
     let mut write = std::pin::pin!(write_calibration(
         calibration(2.0),
-        0,
+        SCREEN,
         Some((monitor(), DisplayKind::Flat)),
         writer.clone(),
     ));
@@ -61,7 +63,7 @@ async fn save_scenarios() {
     drop(hub);
     let written = write.await.expect("a valid calibration saves");
     assert_eq!(
-        load_calibration(&dir, 0)
+        load_calibration(&dir, SCREEN)
             .expect("saved calibration is readable")
             .homography,
         calibration(2.0).homography
@@ -69,7 +71,7 @@ async fn save_scenarios() {
     assert!(written.path.contains(&dir.display().to_string()));
     let state = config::ui_state_async().await.into_value();
     assert_eq!(written.ui_state.as_ref(), Some(&state));
-    assert_eq!(state.calibration_screens, [monitor().link(0)]);
+    assert_eq!(state.calibration_screens, [monitor().link(SCREEN)]);
     assert_eq!(state.display_kind(&monitor().key), Some(DisplayKind::Flat));
 
     let invalid = ScreenCalibration {
@@ -77,17 +79,17 @@ async fn save_scenarios() {
         homography: Matrix3::zeros(),
         ..calibration(1.0)
     };
-    write_calibration(invalid, 0, None, writer.clone())
+    write_calibration(invalid, SCREEN, None, writer.clone())
         .await
         .expect_err("an invalid calibration is rejected");
     assert_eq!(
-        load_calibration(&dir, 0)
+        load_calibration(&dir, SCREEN)
             .expect("a failed save keeps the readable calibration")
             .homography,
         calibration(2.0).homography
     );
 
-    let kept = corrections(&dir, 0).expect("the history is readable");
+    let kept = corrections(&dir, SCREEN).expect("the history is readable");
     assert_eq!(
         kept.len(),
         1,
@@ -98,10 +100,13 @@ async fn save_scenarios() {
         .await
         .expect("the original comes back");
     assert_eq!(
-        load_calibration(&dir, 0).expect("the original is readable"),
+        load_calibration(&dir, SCREEN).expect("the original is readable"),
         original
     );
-    assert_eq!(corrections(&dir, 0).expect("the history is readable"), []);
+    assert_eq!(
+        corrections(&dir, SCREEN).expect("the history is readable"),
+        []
+    );
     assert_eq!(state, Some(config::ui_state_async().await.into_value()));
     let state = state.expect("the display is forgotten");
     assert_eq!(state.calibration_screens, []);

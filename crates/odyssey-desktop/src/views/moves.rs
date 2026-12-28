@@ -2,12 +2,13 @@
 //! move them to a screen, and what the last change did, with its Undo.
 
 use gpui::{App, Div, Entity, ParentElement as _, SharedString, Styled as _, div};
-use odyssey_hub_server_interface::ExposureMode;
+use odyssey_common::ScreenId;
+use odyssey_hub_common::config::{ExposureMode, ScreenGroupId};
 
 use super::device_label::{device_label_in, name_some};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::hub::HubHandle;
-use crate::screen_groups::{Did, Done, ScreenGroups, has_screen};
+use crate::screen_groups::{Did, Done, ScreenGroups};
 use crate::theme::Palette;
 
 /// The names of these trackers, as far as they are connected.
@@ -43,7 +44,7 @@ fn kept_custom(done: &Done, groups: &ScreenGroups) -> Vec<[u8; 6]> {
     };
     let shared = groups
         .group(done.group)
-        .is_some_and(|group| group.preset.is_some());
+        .is_some_and(|group| group.exposure.is_some());
     moved
         .iter()
         .copied()
@@ -124,7 +125,7 @@ pub(crate) fn done_notice(model: &Entity<ScreenGroups>, p: &Palette, cx: &App) -
 pub(crate) fn move_card(
     title: impl Into<SharedString>,
     model: &Entity<ScreenGroups>,
-    screen: u8,
+    screen: ScreenId,
     here: &str,
     p: &Palette,
     cx: &App,
@@ -134,7 +135,7 @@ pub(crate) fn move_card(
     let target = groups.group_with(screen)?;
     groups.tracker()?;
     let current = groups.place(tracker);
-    let there = current.is_some_and(|group| has_screen(group, screen));
+    let there = current.is_some_and(|group| group.screens.contains(&screen));
     let done = there.then(|| done_notice(model, p, cx)).flatten();
     let error = groups.error();
     if there && done.is_none() && error.is_none() {
@@ -146,7 +147,7 @@ pub(crate) fn move_card(
         |id: &'static str,
          label: &'static str,
          kind: ButtonKind,
-         run: fn(&mut ScreenGroups, u32, &mut gpui::Context<ScreenGroups>)| {
+         run: fn(&mut ScreenGroups, ScreenGroupId, &mut gpui::Context<ScreenGroups>)| {
             let (model, target) = (model.clone(), target.id);
             button(id, label, kind, p)
                 .small()
@@ -205,6 +206,8 @@ pub(crate) fn move_card(
 
 #[cfg(test)]
 mod tests {
+    use odyssey_common::ScreenId;
+
     use super::{keeps_custom, said};
     use crate::screen_groups::Did;
 
@@ -212,7 +215,7 @@ mod tests {
     fn a_change_says_what_it_did_and_where_the_trackers_are() {
         let automatic = |screens: &[u8]| Did::Automatic {
             name: "Bay".into(),
-            screens: screens.to_vec(),
+            screens: screens.iter().copied().map(ScreenId::new).collect(),
         };
         for (what, movers, text) in [
             (

@@ -34,6 +34,7 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use btleplug::platform::Peripheral;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
     AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap,
     AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
@@ -65,7 +66,7 @@ const SESSION_RETRY_MIN: Duration = Duration::from_secs(2);
 const SESSION_RETRY_MAX: Duration = Duration::from_secs(15);
 const RADIO_UNAVAILABLE: &str =
     "Selected accessory radio unavailable or accessory capability not supported";
-pub(crate) type MarkerDemandCounts = [usize; (odyssey_common::MAX_SCREEN_ID + 1) as usize];
+pub(crate) type MarkerDemandCounts = [usize; ScreenId::COUNT];
 
 #[derive(Clone)]
 pub(crate) struct MarkerDemand(watch::Sender<MarkerDemandCounts>);
@@ -81,10 +82,10 @@ impl MarkerDemand {
         self.0.subscribe()
     }
 
-    pub(crate) fn acquire(&self, screen_id: Option<u8>) -> MarkerDemandGuard {
+    pub(crate) fn acquire(&self, screen_id: Option<ScreenId>) -> MarkerDemandGuard {
         self.0.send_modify(|counts| {
             for (screen, count) in counts.iter_mut().enumerate() {
-                if screen_id.is_none_or(|id| usize::from(id) == screen) {
+                if screen_id.is_none_or(|id| id.index() == screen) {
                     *count += 1;
                 }
             }
@@ -93,13 +94,13 @@ impl MarkerDemand {
     }
 }
 
-pub(crate) struct MarkerDemandGuard(watch::Sender<MarkerDemandCounts>, Option<u8>);
+pub(crate) struct MarkerDemandGuard(watch::Sender<MarkerDemandCounts>, Option<ScreenId>);
 
 impl Drop for MarkerDemandGuard {
     fn drop(&mut self) {
         self.0.send_modify(|counts| {
             for (screen, count) in counts.iter_mut().enumerate() {
-                if self.1.is_none_or(|id| usize::from(id) == screen) {
+                if self.1.is_none_or(|id| id.index() == screen) {
                     *count -= 1;
                 }
             }
@@ -1373,7 +1374,7 @@ fn marker_active(id: [u8; 6], info: &AccessoryInfoMap, demand: &MarkerDemandCoun
     info.get(&id)
         .filter(|info| info.ty == AccessoryType::MarkerControlBoard)
         .and_then(|info| info.screen_id)
-        .and_then(|screen| demand.get(usize::from(screen)))
+        .and_then(|screen| demand.get(screen.index()))
         .is_some_and(|count| *count > 0)
 }
 
@@ -1433,6 +1434,8 @@ mod tests {
     use super::*;
     use crate::device_list::tests::device;
     use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
+
+    const LAST_SCREEN: ScreenId = ScreenId::new(odyssey_common::MAX_SCREEN_ID);
 
     /// A dongle "test" that is played by whoever reads the receiver.
     pub(super) fn listed_dongle() -> (DongleList, mpsc::Receiver<DongleTaskMessage>) {
@@ -1745,7 +1748,7 @@ mod tests {
     async fn marker_idle_uses_no_radio_and_demand_wakes_then_acknowledges_off_before_disconnect() {
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
-        info.screen_id = Some(odyssey_common::MAX_SCREEN_ID);
+        info.screen_id = Some(LAST_SCREEN);
         let (list, mut incoming) = listed_dongle();
         let (mut context, _info_sender, demand) = dongle_session(info, list);
         let (updates, mut states) = mpsc::channel(16);
@@ -1761,7 +1764,7 @@ mod tests {
             }
         ));
         assert!(incoming.try_recv().is_err());
-        let guard = demand.acquire(Some(odyssey_common::MAX_SCREEN_ID));
+        let guard = demand.acquire(Some(LAST_SCREEN));
         let events = broadcast::channel(4).0;
         let subscription = time::timeout(Duration::from_millis(500), incoming.recv())
             .await
@@ -1955,10 +1958,10 @@ mod tests {
     async fn a_board_in_use_over_a_dongle_reports_its_version() {
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
-        info.screen_id = Some(1);
+        info.screen_id = Some(ScreenId::new(1));
         let (list, mut incoming) = listed_dongle();
         let (mut context, _info_sender, demand) = dongle_session(info, list);
-        let _guard = demand.acquire(Some(1));
+        let _guard = demand.acquire(Some(ScreenId::new(1)));
         let (updates, mut reports) = mpsc::channel(64);
         context.updates = updates;
         let task = tokio::spawn(context.run());
@@ -2037,19 +2040,19 @@ mod tests {
         let address = [1; 6];
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
-        info.screen_id = Some(1);
+        info.screen_id = Some(ScreenId::new(1));
         let (list, mut incoming) = listed_dongle();
         let (context, _info_sender, demand) = dongle_session(info, list);
         let stop = context.stop.clone();
-        let own = demand.acquire(Some(1));
+        let own = demand.acquire(Some(ScreenId::new(1)));
         let task = tokio::spawn(context.run());
         let events = broadcast::channel(4).0;
         let (command, _unanswered) = next_command(&mut incoming, &events).await;
         assert!(matches!(command, wire::Command::Connect { .. }));
 
-        let other = demand.acquire(Some(0));
+        let other = demand.acquire(Some(ScreenId::new(0)));
         time::sleep(Duration::from_secs(1)).await;
-        let same_screen = demand.acquire(Some(1));
+        let same_screen = demand.acquire(Some(ScreenId::new(1)));
         time::sleep(Duration::from_secs(1)).await;
         drop((other, same_screen));
         time::sleep(Duration::from_secs(1)).await;
@@ -2363,17 +2366,16 @@ mod tests {
 
         let demand = MarkerDemand::default();
         let counts = demand.subscribe();
-        let last_screen = odyssey_common::MAX_SCREEN_ID;
-        let scoped = demand.acquire(Some(last_screen));
+        let scoped = demand.acquire(Some(LAST_SCREEN));
         let mut board = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         let mut info = AccessoryInfoMap::from([([1; 6], board.clone())]);
         assert!(!marker_active([1; 6], &info, &counts.borrow()));
-        board.screen_id = Some(last_screen);
+        board.screen_id = Some(LAST_SCREEN);
         info.insert([1; 6], board.clone());
         info.insert([2; 6], board);
         assert!(marker_active([1; 6], &info, &counts.borrow()));
         assert!(marker_active([2; 6], &info, &counts.borrow()));
-        info.get_mut(&[2; 6]).unwrap().screen_id = Some(0);
+        info.get_mut(&[2; 6]).unwrap().screen_id = Some(ScreenId::new(0));
         assert!(!marker_active([2; 6], &info, &counts.borrow()));
         let all = demand.acquire(None);
         assert!(marker_active([2; 6], &info, &counts.borrow()));

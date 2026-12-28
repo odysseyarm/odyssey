@@ -4,11 +4,9 @@
 use futures::StreamExt as _;
 use gpui::Div;
 use odyssey_hub_client::client::{Client, DeviceClient};
+use odyssey_hub_common::config::{ExposureMode, ScreenExposurePreset, ScreenGroupId};
 use odyssey_hub_common::device::Device;
-use odyssey_hub_server_interface::tracker_screens_reply::Uses;
-use odyssey_hub_server_interface::{
-    ExposureMode, ScreenGroup, TrackerScreensReply, TrackingExposurePreset,
-};
+use odyssey_hub_common::screens::{ScreenGroupInfo, ScreensInUse, TrackerScreens};
 use odyssey_protocol::pag7665::{EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain};
 
 use super::registers::{NEAR_FIELD_PORT, Register, Registers};
@@ -28,19 +26,19 @@ pub(crate) struct ExposureGain {
 
 impl ExposureGain {
     /// `None` if no tracker can use what the hub sent.
-    fn from_preset(preset: &TrackingExposurePreset) -> Option<Self> {
+    fn from_preset(preset: ScreenExposurePreset) -> Option<Self> {
         Some(Self {
-            exposure: Exposure::from_exact_micros(preset.exposure_us.try_into().ok()?)?,
-            gain: Gain::new(preset.gain.try_into().ok()?)?,
+            exposure: Exposure::from_exact_micros(preset.exposure_us)?,
+            gain: Gain::new(preset.gain)?,
         })
     }
 }
 
-impl From<ExposureGain> for TrackingExposurePreset {
+impl From<ExposureGain> for ScreenExposurePreset {
     fn from(values: ExposureGain) -> Self {
         Self {
-            exposure_us: values.exposure.micros().into(),
-            gain: values.gain.get().into(),
+            exposure_us: values.exposure.micros(),
+            gain: values.gain.get(),
         }
     }
 }
@@ -65,11 +63,11 @@ async fn write_tracker_exposure(client: &DeviceClient, values: ExposureGain) -> 
 /// Where a tracker takes its exposure from. Its firmware has the last word on auto exposure, which
 /// can be on without a saved choice. Older firmware can't use a group's exposure, so it has its own
 /// when auto exposure is off.
-pub(super) fn exposure_mode(reply: &TrackerScreensReply, auto: Option<bool>) -> ExposureMode {
+pub(super) fn exposure_mode(reply: &TrackerScreens, auto: Option<bool>) -> ExposureMode {
     if auto == Some(true) {
         ExposureMode::Auto
     } else if reply.presets_supported {
-        ExposureMode::try_from(reply.exposure_mode).unwrap_or(ExposureMode::Group)
+        reply.exposure_mode
     } else {
         ExposureMode::Fixed
     }
@@ -92,7 +90,7 @@ pub(crate) fn override_badge(p: &Palette, mode: ExposureMode) -> Option<Div> {
 /// The group a tracker uses, and the exposure it gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SourceGroup {
-    pub(super) id: u32,
+    pub(super) id: ScreenGroupId,
     pub(super) name: String,
     preset: Option<ExposureGain>,
 }
@@ -156,7 +154,7 @@ impl ExposureSource {
 }
 
 /// The group with this id. The list can be a moment behind the tracker.
-async fn listed_group(client: &Client, id: u32) -> eros::Result<ScreenGroup> {
+async fn listed_group(client: &Client, id: ScreenGroupId) -> eros::Result<ScreenGroupInfo> {
     let mut lists = client.subscribe_screen_group_list().await?;
     while let Some(list) = lists.next().await {
         let mut groups = list?.groups.into_iter();
@@ -164,7 +162,7 @@ async fn listed_group(client: &Client, id: u32) -> eros::Result<ScreenGroup> {
             return Ok(group);
         }
     }
-    Err(eros::error!("The hub has no screen group {id}"))
+    Err(eros::error!("The hub has no screen group {}", id.get()))
 }
 
 pub(super) async fn exposure_source(
@@ -180,10 +178,10 @@ pub(super) async fn exposure_source(
         .ok_or_else(|| eros::error!("The hub sent no screens for the tracker"))??;
     let mode = exposure_mode(&reply, auto);
     let group = match reply.uses {
-        Some(Uses::Group(id)) => {
+        Some(ScreensInUse::Group(id)) => {
             Some(tokio::time::timeout(GROUPS_TIMEOUT, listed_group(client, id)).await??)
         }
-        Some(Uses::Chosen(chosen)) => Some(chosen),
+        Some(ScreensInUse::Chosen(chosen)) => Some(chosen),
         None => None,
     };
     Ok(ExposureSource {
@@ -191,7 +189,7 @@ pub(super) async fn exposure_source(
         live,
         group: group.map(|group| SourceGroup {
             id: group.id,
-            preset: group.preset.as_ref().and_then(ExposureGain::from_preset),
+            preset: group.exposure.and_then(ExposureGain::from_preset),
             name: group.name,
         }),
         from_groups: reply.presets_supported,
@@ -205,10 +203,10 @@ mod tests {
 
     #[test]
     fn a_tracker_offers_and_shows_what_its_firmware_supports() {
-        let reply = |presets_supported, mode: ExposureMode| TrackerScreensReply {
+        let reply = |presets_supported, mode: ExposureMode| TrackerScreens {
             presets_supported,
-            exposure_mode: mode.into(),
-            ..TrackerScreensReply::default()
+            exposure_mode: mode,
+            ..TrackerScreens::default()
         };
         for (supported, saved, auto, shown) in [
             (true, ExposureMode::Group, Some(false), ExposureMode::Group),
@@ -221,14 +219,14 @@ mod tests {
         }
 
         let values = |exposure_us, gain| {
-            ExposureGain::from_preset(&TrackingExposurePreset { exposure_us, gain }).unwrap()
+            ExposureGain::from_preset(ScreenExposurePreset { exposure_us, gain }).unwrap()
         };
         let (own, bay) = (values(4000, 4), values(800, 2));
         let source = |mode, preset, from_groups, auto| ExposureSource {
             mode,
             live: own,
             group: Some(SourceGroup {
-                id: 1,
+                id: 1.into(),
                 name: "Bay 1".to_owned(),
                 preset,
             }),
@@ -264,15 +262,15 @@ mod tests {
 
     #[test]
     fn a_shared_exposure_that_no_tracker_can_use_counts_as_none() {
-        for (exposure_us, gain) in [(4050, 4), (0, 4), (70_000, 4), (4000, 0), (4000, 9)] {
-            let preset = TrackingExposurePreset { exposure_us, gain };
-            assert_eq!(ExposureGain::from_preset(&preset), None);
+        for (exposure_us, gain) in [(4050, 4), (0, 4), (u16::MAX, 4), (4000, 0), (4000, 9)] {
+            let preset = ScreenExposurePreset { exposure_us, gain };
+            assert_eq!(ExposureGain::from_preset(preset), None);
         }
-        let preset = TrackingExposurePreset {
+        let preset = ScreenExposurePreset {
             exposure_us: 12_700,
             gain: 8,
         };
-        let values = ExposureGain::from_preset(&preset).unwrap();
-        assert_eq!(TrackingExposurePreset::from(values), preset);
+        let values = ExposureGain::from_preset(preset).unwrap();
+        assert_eq!(ScreenExposurePreset::from(values), preset);
     }
 }

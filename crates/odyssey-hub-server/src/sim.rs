@@ -14,6 +14,7 @@ use interprocess::local_socket::{GenericFilePath, ToFsName as _};
 use interprocess::local_socket::{GenericNamespaced, ToNsName as _};
 use interprocess::local_socket::{ListenerOptions, Name};
 use odyssey_autocalib::session::save_calibration;
+use odyssey_common::{ScreenId, screen_file_name};
 use odyssey_sim::dataset::SceneScreen;
 use odyssey_sim::{
     Command, ScenarioStep, SensorModel, SimulatorHandle, Snapshot, Target, is_simulated,
@@ -136,7 +137,7 @@ pub fn use_temp_config() -> Result<(), ControlError> {
     TEMP_CONFIG.store(true, Ordering::Relaxed);
     let screens = odyssey_hub_common::config::screens_dir()?;
     std::fs::create_dir_all(&screens)?;
-    let path = screens.join(odyssey_hub_common::config::screen_file_name(0));
+    let path = screens.join(screen_file_name(ScreenId::new(0)));
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -349,7 +350,7 @@ fn save_screens(
         .load()
         .iter()
         .filter(|(id, _)| screens.iter().all(|screen| screen.id != *id))
-        .cloned()
+        .map(|(id, calibration)| (id, calibration.clone()))
         .collect();
     next.extend(
         screens
@@ -375,7 +376,7 @@ impl Server {
         self.calibrations
             .load()
             .iter()
-            .map(|(id, calibration)| SceneScreen::from_calibration(*id, calibration.clone()))
+            .map(|(id, calibration)| SceneScreen::from_calibration(id, calibration.clone()))
             .filter(|screen| screen.geometry().is_ok())
             .collect()
     }
@@ -625,15 +626,13 @@ mod tests {
     #[tokio::test]
     async fn a_simulation_calibrates_the_hub_only_while_nobody_else_writes() {
         let directory = tempfile::tempdir().unwrap();
-        let file = directory
-            .path()
-            .join(odyssey_hub_common::config::screen_file_name(3));
+        let file = directory.path().join(screen_file_name(ScreenId::new(3)));
         let calibrations = ScreenCalibrations::default();
         let hub = crate::screen_watch::CALIBRATION_WRITE_LOCK.lock().await;
         let mut save = tokio::task::spawn_blocking({
             let (directory, calibrations) = (directory.path().to_owned(), calibrations.clone());
             let calibration = odyssey_sim::synthetic_screen_calibration();
-            let screens = [SceneScreen::from_calibration(3, calibration)];
+            let screens = [SceneScreen::from_calibration(ScreenId::new(3), calibration)];
             move || save_screens(&directory, &screens, &calibrations)
         });
         tokio::time::timeout(Duration::from_millis(100), &mut save)
@@ -644,7 +643,14 @@ mod tests {
         drop(hub);
         save.await.unwrap().unwrap();
         assert!(file.exists());
-        assert_eq!(calibrations.load().first().map(|(id, _)| *id), Some(3));
+        assert_eq!(
+            calibrations
+                .load()
+                .iter()
+                .map(|(id, _)| id.get())
+                .collect::<Vec<_>>(),
+            [3]
+        );
     }
 
     #[tokio::test]

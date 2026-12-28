@@ -16,7 +16,7 @@ fn trace() -> Trace {
             settings: GeneralSettings::default(),
         }],
         screens: vec![Screen {
-            id: 0,
+            id: 0.into(),
             calibration: odyssey_sim::synthetic_screen_calibration(),
         }],
         samples: (0..2)
@@ -30,7 +30,7 @@ fn trace() -> Trace {
                 truth: Some(Truth {
                     aimpoint: [0.0; 2],
                     position_m: Some([0.0; 3]),
-                    screen_id: 0,
+                    screen_id: 0.into(),
                 }),
                 expectation: None,
                 score: true,
@@ -55,7 +55,7 @@ fn tracked(aimpoint: [f64; 2], position_m: [f64; 3]) -> Tracked {
         position_m,
         rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         distance_m: 2.0,
-        screen_id: 0,
+        screen_id: 0.into(),
     }
 }
 

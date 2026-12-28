@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use nalgebra::{Point2, Vector3};
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEvent};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
@@ -20,7 +20,6 @@ use tokio::sync::{broadcast, mpsc};
 use super::context::{Calibrations, DeviceTaskContext, SavedSettings, ScreenCalibrations};
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
-use crate::screen_watch::SLOTS;
 
 pub mod marker_noise;
 pub mod recording;
@@ -68,7 +67,7 @@ pub struct Source {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Screen {
-    pub id: u8,
+    pub id: ScreenId,
     pub calibration: ScreenCalibration<f32>,
 }
 
@@ -173,7 +172,7 @@ pub struct Tracked {
     /// Row-major rotation in the public client coordinate convention.
     pub rotation: [[f64; 3]; 3],
     pub distance_m: f64,
-    pub screen_id: u32,
+    pub screen_id: ScreenId,
 }
 
 impl Tracked {
@@ -367,8 +366,8 @@ impl Trace {
             "need 1..=100000 samples",
         )?;
         require(
-            !self.screens.is_empty() && self.screens.len() <= SLOTS,
-            format!("need 1..={SLOTS} screen calibrations"),
+            !self.screens.is_empty() && self.screens.len() <= ScreenId::COUNT,
+            format!("need 1..={} screen calibrations", ScreenId::COUNT),
         )?;
         let mut ids = HashSet::new();
         let mut settings_by_device = HashMap::new();
@@ -410,7 +409,7 @@ impl Trace {
         let mut screens = HashSet::new();
         for screen in &self.screens {
             require(
-                screen.id <= odyssey_common::MAX_SCREEN_ID && screens.insert(u32::from(screen.id)),
+                screen.id.is_tracked() && screens.insert(screen.id),
                 "duplicate or invalid screen id",
             )?;
             screen
@@ -730,7 +729,7 @@ pub fn evaluate(trace: &Trace, capture: &Capture) -> Result<Report, Error> {
         .iter()
         .map(|s| (s.id.as_str(), s.device_uuid))
         .collect();
-    let screens: HashSet<_> = trace.screens.iter().map(|s| u32::from(s.id)).collect();
+    let screens: HashSet<_> = trace.screens.iter().map(|s| s.id).collect();
     for (index, (sample, output)) in trace.samples.iter().zip(&capture.outputs).enumerate() {
         let device_uuid = devices[sample.source_id.as_str()];
         require(
