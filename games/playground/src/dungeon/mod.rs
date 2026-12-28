@@ -664,7 +664,7 @@ fn play(
             happened.write(Happened { event, shot: None });
         }
     }
-    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
+    for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         let (glass, end, target) = sight.along(shot.aim, shot.ago);
         scene::spawn_tracers(
             &mut commands,

@@ -2,35 +2,64 @@
 //! IMUs.
 
 use atslite_common::icm_fifo::{ACCEL_LSB_PER_G, GYRO_LSB_PER_DPS, IcmError, IcmFifo, IcmSample};
+use atslite_common::settings::PagSettings;
 use defmt::Format;
 use embassy_nrf::gpio::Input;
 use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
+use odyssey_protocol::pag7665::Exposure;
 use pag7665qn::mode::{self, ModeT};
 use pag7665qn::spi::Pag7665QnSpi;
-use pag7665qn::{Interface, Pag7665Qn, regs};
+use pag7665qn::types::CircleParams;
+use pag7665qn::{InitError, Interface, Pag7665Qn, regs};
 
 use crate::object_mode::{ImuData, ImuInterrupt, ImuSensor, PagInterrupt, PagSensor};
 
-/// PAG7665QN driver on its own SPIM bus.
-pub type PagDriver<M> = Pag7665Qn<
-    Pag7665QnSpi<
-        ExclusiveDevice<
-            embassy_nrf::spim::Spim<'static, embassy_nrf::mode::Async>,
-            embassy_nrf::gpio::Output<'static>,
-            Delay,
-        >,
-    >,
+/// The PAG7665QN's own SPIM bus.
+pub type PagSpi = ExclusiveDevice<
+    embassy_nrf::spim::Spim<'static, embassy_nrf::mode::Async>,
+    embassy_nrf::gpio::Output<'static>,
     Delay,
-    M,
 >;
+
+type PagDriver<M> = Pag7665Qn<Pag7665QnSpi<PagSpi>, Delay, M>;
 
 /// Sensor failure, kept field-less so defmt can print it.
 #[derive(Debug, Format)]
 pub enum SensorError {
     Spi,
+    /// The camera did not start.
+    NoCamera,
     Icm(IcmError),
     Lsm(crate::lsm::LsmError),
+}
+
+/// Why the camera did not start.
+#[derive(Clone, Copy, Debug, Format)]
+pub enum CameraError {
+    /// It did not answer with its part ID.
+    NoPartId,
+    /// It answered, but never reported that it is ready.
+    NotReady,
+    Spi,
+    /// It refused the saved settings.
+    Settings,
+}
+
+impl<E> From<InitError<E>> for CameraError {
+    fn from(error: InitError<E>) -> Self {
+        match error {
+            InitError::FailedPartIdCheck => Self::NoPartId,
+            InitError::FailedBootLoader => Self::NotReady,
+            InitError::InterfaceError(_) => Self::Spi,
+        }
+    }
+}
+
+impl<I, O, M> From<pag7665qn::Error<I, O, M>> for CameraError {
+    fn from(_: pag7665qn::Error<I, O, M>) -> Self {
+        Self::Settings
+    }
 }
 
 /// The PAG7665QN as an object_mode [`PagSensor`].
@@ -39,16 +68,62 @@ pub enum SensorError {
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct Pag7665QnSensor {
-    pub driver: PagDriver<mode::Mode>,
+    /// `None` after a failed start. Every access then fails, and object mode serves USB, BLE and
+    /// the IMU without the camera.
+    driver: Option<PagDriver<mode::Mode>>,
     image_roi: Option<u8>,
 }
 
 impl Pag7665QnSensor {
-    pub fn new(driver: PagDriver<mode::Mode>) -> Self {
-        Self {
-            driver,
+    /// The place of a camera that did not start.
+    pub const ABSENT: Self = Self {
+        driver: None,
+        image_roi: None,
+    };
+
+    /// Starts the camera with the saved `settings`. It must be out of reset.
+    pub async fn start(
+        spi: PagSpi,
+        int_o: Input<'static, embassy_nrf::mode::Async>,
+        settings: &PagSettings,
+    ) -> Result<(Self, Pag7665QnInterrupt), CameraError> {
+        let (mut driver, interrupt) = Pag7665Qn::init_spi(spi, Delay, int_o, mode::Idle).await?;
+        driver.set_sensor_fps(settings.frame_rate).await?;
+        driver.set_sensor_gain(settings.gain).await?;
+        let exposure_us = Exposure::from_register(settings.exposure).micros();
+        driver.set_sensor_exposure_us(exposure_us).await?;
+        driver.set_area_lower_bound(settings.area_min).await?;
+        driver.set_area_upper_bound(settings.area_max).await?;
+        driver.set_light_threshold(settings.light_threshold).await?;
+        driver
+            .set_circle_params(CircleParams {
+                r_lower_bound: settings.circle_r_min,
+                r_upper_bound: settings.circle_r_max,
+                k_lower_bound: settings.circle_k_min,
+                k_upper_bound: settings.circle_k_max,
+            })
+            .await?;
+        defmt::info!(
+            "PAG7665QN settings applied: fps={}, gain={}, exposure={}us, area={}-{}, light_thrd={}",
+            settings.frame_rate,
+            settings.gain,
+            exposure_us,
+            settings.area_min,
+            settings.area_max,
+            settings.light_threshold
+        );
+        let sensor = Self {
+            driver: Some(driver.as_dynamic_mode()),
             image_roi: None,
-        }
+        };
+        let interrupt = Pag7665QnInterrupt {
+            int_o: Some(interrupt.int_o),
+        };
+        Ok((sensor, interrupt))
+    }
+
+    fn driver(&mut self) -> Result<&mut PagDriver<mode::Mode>, SensorError> {
+        self.driver.as_mut().ok_or(SensorError::NoCamera)
     }
 }
 
@@ -56,11 +131,11 @@ impl PagSensor for Pag7665QnSensor {
     type Error = SensorError;
 
     async fn read_register(&mut self, bank: u8, address: u8) -> Result<u8, Self::Error> {
-        self.driver
+        self.driver()?
             .set_bank(bank)
             .await
             .map_err(|_| SensorError::Spi)?;
-        self.driver
+        self.driver()?
             .bus_unchecked()
             .read_byte(address)
             .await
@@ -68,11 +143,11 @@ impl PagSensor for Pag7665QnSensor {
     }
 
     async fn write_register(&mut self, bank: u8, address: u8, data: u8) -> Result<(), Self::Error> {
-        self.driver
+        self.driver()?
             .set_bank(bank)
             .await
             .map_err(|_| SensorError::Spi)?;
-        self.driver
+        self.driver()?
             .bus_unchecked()
             .write(address, &[data])
             .await
@@ -83,18 +158,18 @@ impl PagSensor for Pag7665QnSensor {
         &mut self,
         objs: &mut [pag7665qn::types::Object; 16],
     ) -> Result<Option<u8>, Self::Error> {
-        self.driver
+        self.driver()?
             .switch_mode_mut(mode::Object.mode())
             .await
             .map_err(|_| SensorError::Spi)?;
-        self.driver
+        self.driver()?
             .try_get_objects::<core::convert::Infallible>(objs)
             .await
             .map_err(|_| SensorError::Spi)
     }
 
     async fn switch_to_idle(&mut self) -> Result<(), Self::Error> {
-        self.driver
+        self.driver()?
             .switch_mode_mut(mode::Mode::Idle)
             .await
             .map_err(|_| SensorError::Spi)
@@ -114,14 +189,14 @@ impl PagSensor for Pag7665QnSensor {
             }
         };
         self.write_register(0, regs::ROI_CTRL, roi & !1).await?;
-        self.driver
+        self.driver()?
             .switch_mode_mut(mode::Mode::Image)
             .await
             .map_err(|_| SensorError::Spi)
     }
 
     async fn try_get_image(&mut self, image: &mut [u8; 320 * 240]) -> Result<bool, Self::Error> {
-        self.driver
+        self.driver()?
             .try_get_image::<core::convert::Infallible>(image)
             .await
             .map_err(|_| SensorError::Spi)
@@ -138,7 +213,7 @@ impl PagSensor for Pag7665QnSensor {
         }
         .await;
         let object = self
-            .driver
+            .driver()?
             .restore_object_mode()
             .await
             .map_err(|_| SensorError::Spi);
@@ -153,12 +228,21 @@ impl PagSensor for Pag7665QnSensor {
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct Pag7665QnInterrupt {
-    pub int_o: Input<'static, embassy_nrf::mode::Async>,
+    /// `None` for a camera that did not start, whose interrupt never comes.
+    int_o: Option<Input<'static, embassy_nrf::mode::Async>>,
+}
+
+impl Pag7665QnInterrupt {
+    /// The interrupt of [`Pag7665QnSensor::ABSENT`].
+    pub const ABSENT: Self = Self { int_o: None };
 }
 
 impl PagInterrupt for Pag7665QnInterrupt {
     async fn wait(&mut self) {
-        self.int_o.wait_for_high().await;
+        match &mut self.int_o {
+            Some(int_o) => int_o.wait_for_high().await,
+            None => core::future::pending().await,
+        }
     }
 }
 

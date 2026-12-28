@@ -5,7 +5,7 @@ use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
 use embassy_nrf::mode::Async;
 use embassy_nrf::peripherals::{P0_21, SPIM4};
 use embassy_nrf::{Peri, gpiote, interrupt, ppi, spim, timer};
-use embassy_time::Delay;
+use embassy_time::{Delay, Duration, with_timeout};
 use embedded_hal_bus::spi::ExclusiveDevice;
 
 #[expect(
@@ -48,6 +48,9 @@ impl legacy_common::platform::ImuInterrupt for AtsliteImuInterrupt {
     }
 }
 
+const START_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Starts the IMU. Returns `None` when it doesn't answer or takes too long.
 #[allow(clippy::too_many_arguments)]
 pub async fn init<T: timer::Instance, C: gpiote::Channel>(
     spim_instance: Peri<'static, SPIM4>,
@@ -60,7 +63,7 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
     clkin_timer_instance: Peri<'static, T>,
     clkin_ppi_ch: Peri<'static, impl ppi::ConfigurableChannel>,
     clkin_gpiote_ch: Peri<'static, C>,
-) -> (AtsliteImu, AtsliteImuInterrupt)
+) -> Option<(AtsliteImu, AtsliteImuInterrupt)>
 where
     crate::Irqs: interrupt::typelevel::Binding<
             <SPIM4 as spim::Instance>::Interrupt,
@@ -78,16 +81,26 @@ where
     let spim = spim::Spim::new(spim_instance, sck, mosi, miso, crate::Irqs, spim_config);
 
     let Ok(spi_device) = ExclusiveDevice::new(spim, cs, Delay);
-    let driver = icm_fifo::start(spi_device).await.unwrap();
+    let driver = match with_timeout(START_TIMEOUT, icm_fifo::start(spi_device)).await {
+        Ok(Ok(driver)) => driver,
+        Ok(Err(error)) => {
+            defmt::error!("ICM42688 failed: {:?}", defmt::Debug2Format(&error));
+            return None;
+        }
+        Err(_) => {
+            defmt::error!("ICM42688 did not start in time");
+            return None;
+        }
+    };
     defmt::info!(
         "ICM42688 initialized (WHO_AM_I {=u8:#x})",
         driver.who_am_i()
     );
 
-    (
+    Some((
         AtsliteImu {
             fifo: IcmFifo::new(driver),
         },
         AtsliteImuInterrupt { int1 },
-    )
+    ))
 }

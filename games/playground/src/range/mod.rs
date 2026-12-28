@@ -442,7 +442,7 @@ fn shoot(
         return;
     };
     let aspect = aspect(&window);
-    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
+    for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         // `ui` takes it as a press.
         if buttons
             .iter()

@@ -39,8 +39,6 @@ use lite1::{
 use lite1_boot_api::BootConfirmation;
 use npm1300_rs::NPM1300;
 use odyssey_protocol::control::device::TransportMode;
-use odyssey_protocol::pag7665::Exposure;
-use pag7665qn::{Pag7665Qn, mode};
 use static_cell::StaticCell;
 
 const DEVICE_INTERFACE_GUID: &str = "{A4769731-EC56-49FF-9924-613E5B3D4D6C}";
@@ -199,52 +197,8 @@ async fn main(spawner: Spawner) {
     let int_o = Input::new_async(board.pag7665qn.int_o, Irqs, Pull::None);
     let spi_device = ExclusiveDevice::new(spim, cs, Delay).unwrap();
 
-    let (mut pag, pag_int_wrapper) = Pag7665Qn::init_spi(spi_device, Delay, int_o, mode::Idle)
-        .await
-        .unwrap();
-    defmt::info!("PAG7665QN initialized");
-
     // First boot has no saved settings, so these are the defaults.
-    defmt::info!("Applying PAG7665QN settings from flash...");
-    let pag_settings = &settings.pag;
-    pag.set_sensor_fps(pag_settings.frame_rate).await.unwrap();
-    pag.set_sensor_gain(pag_settings.gain).await.unwrap();
-    let exposure_us = Exposure::from_register(pag_settings.exposure).micros();
-    pag.set_sensor_exposure_us(exposure_us).await.unwrap();
-    pag.set_area_lower_bound(pag_settings.area_min)
-        .await
-        .unwrap();
-    pag.set_area_upper_bound(pag_settings.area_max)
-        .await
-        .unwrap();
-    pag.set_light_threshold(pag_settings.light_threshold)
-        .await
-        .unwrap();
-    pag.set_circle_params(pag7665qn::types::CircleParams {
-        r_lower_bound: pag_settings.circle_r_min,
-        r_upper_bound: pag_settings.circle_r_max,
-        k_lower_bound: pag_settings.circle_k_min,
-        k_upper_bound: pag_settings.circle_k_max,
-    })
-    .await
-    .unwrap();
-    defmt::info!(
-        "PAG7665QN settings applied: fps={}, gain={}, exposure={}us, area={}-{}, light_thrd={}",
-        pag_settings.frame_rate,
-        pag_settings.gain,
-        exposure_us,
-        pag_settings.area_min,
-        pag_settings.area_max,
-        pag_settings.light_threshold
-    );
-
-    let pag_sensor = sensors::Pag7665QnSensor::new(pag.as_dynamic_mode());
-    static PAG_MUTEX: StaticCell<AsyncMutex<NoopRawMutex, sensors::Pag7665QnSensor>> =
-        StaticCell::new();
-    let pag_mutex = PAG_MUTEX.init(AsyncMutex::new(pag_sensor));
-    let pag_int = sensors::Pag7665QnInterrupt {
-        int_o: pag_int_wrapper.int_o,
-    };
+    let camera_result = sensors::Pag7665QnSensor::start(spi_device, int_o, &settings.pag).await;
 
     defmt::info!("Initializing IMU...");
     let imu_result = imu::init(
@@ -258,22 +212,36 @@ async fn main(spawner: Spawner) {
     )
     .await;
 
-    // Without the IMU the unit still brings up USB and the OTA channel, which answers
+    // Without a sensor the unit still brings up USB and the OTA channel, which answers
     // `SensorFailed` and, on a trial boot, resets so the bootloaders roll back. Nothing is
     // confirmed, so stage1 and stage2 keep the trial open.
-    let imu_ok = imu_result.is_ok();
+    let mut failed = None;
+    let (pag_sensor, pag_int) = camera_result.unwrap_or_else(|error| {
+        defmt::error!("Camera initialization failed: {:?}", error);
+        failed = Some(Phase::CameraError);
+        (
+            sensors::Pag7665QnSensor::ABSENT,
+            sensors::Pag7665QnInterrupt::ABSENT,
+        )
+    });
     let (imu_sensor, imu_int) = match imu_result {
         Ok((imu, interrupt)) => (
             sensors::ImuSlot::Present(imu),
             sensors::ImuIrq::Present(interrupt),
         ),
         Err(error) => {
-            Phase::ImuError.publish();
             defmt::error!("IMU initialization failed: {:?}", error);
-            atslite_common::ota::BOOT_FAILED.signal(());
+            failed = Some(Phase::ImuError);
             (sensors::ImuSlot::Absent, sensors::ImuIrq::Absent)
         }
     };
+    if let Some(phase) = failed {
+        phase.publish();
+        atslite_common::ota::BOOT_FAILED.signal(());
+    }
+    static PAG_MUTEX: StaticCell<AsyncMutex<NoopRawMutex, sensors::Pag7665QnSensor>> =
+        StaticCell::new();
+    let pag_mutex = PAG_MUTEX.init(AsyncMutex::new(pag_sensor));
 
     static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
     let dfu_state = DFU_STATE.init(Control::new(
@@ -384,12 +352,12 @@ async fn main(spawner: Spawner) {
         ota: ota_channel::OtaHandle,
     };
 
-    if imu_ok {
+    if let Some(phase) = failed {
+        // The net core and the services have published their phases since the sensor failed.
+        phase.publish();
+    } else {
         Phase::Tracking.publish();
         atslite_common::ota::TRACKING_STARTED.signal(());
-    } else {
-        // The net core and the services have published their phases since the IMU failed.
-        Phase::ImuError.publish();
     }
     object_mode::run(ctx).await;
 }

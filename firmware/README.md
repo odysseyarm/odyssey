@@ -505,9 +505,9 @@ P5, green on P6, and blue on P7 without PWM (schematic 117-27606 rev B).
 Pairing is LE Secure Connections Just Works. The link is encrypted and bonded,
 but it does not keep out an active attacker who races the three-minute window.
 The lease limits stale demand after a host failure. A host keeps its stale OS
-bond when a board is enrolled elsewhere, so forget the board in the OS before
-you enroll it again. Desktop connects to a board only while its screen has demand or
-during enrollment, and it disconnects after acknowledging OFF.
+bond when a board is enrolled elsewhere, and replaces it when you enroll the
+board there again. Desktop connects to a board only while its screen has demand
+or during enrollment, and it disconnects after acknowledging OFF.
 
 ### Pairing simulation
 
@@ -713,12 +713,13 @@ skips the images the record lists. Desktop tries the resume once each time the
 unit enters DFU mode. A unit without a record, or with a record for a different
 release, waits for **Recover tracker**.
 
-### A new application that cannot start the motion sensor
+### A new application that cannot start a sensor
 
-Lite1 brings up the IMU after the PAG sensor. When that fails, the application
-still starts USB, Bluetooth and the OTA receiver, without motion reports, so the
-host can read why. It confirms nothing, and every OTA frame is answered with
-`Code::SensorFailed` instead of `Starting`.
+When the camera of a Lite1 or the motion sensor of any tracker does not start,
+the application still starts USB, and on an ATS Lite Bluetooth and the OTA
+receiver, without that sensor's reports, so the host can read why. An ATS Lite
+confirms nothing then, and answers every OTA frame with `Code::SensorFailed`
+instead of `Starting`.
 
 Something is on trial when stage1 has not confirmed stage2
 (`better_boot::stage1_state_confirmed`) or when the running application bank is

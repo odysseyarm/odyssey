@@ -137,11 +137,16 @@ pub async fn encrypt<P: PacketPool>(
 /// Returns the new bond after enrolling, for the caller to persist, and `None` after
 /// re-encrypting.
 ///
+/// Enrolling makes the host stack forget the board first. With a bond it would encrypt the link
+/// again instead of pairing, and the board only ends its enrollment for a new bond. If enrolling
+/// fails, [`restore_bond`] puts the stored one back.
+///
 /// # Errors
 ///
 /// [`Error::Security`] when pairing fails, leaves the link unencrypted or yields a bond other
 /// than `known`. Otherwise as [`encrypt`].
-pub async fn secure<P: PacketPool>(
+pub async fn secure<C: Controller, P: PacketPool>(
+    stack: &Stack<'_, C, P>,
     conn: &Connection<'_, P>,
     enroll: bool,
     known: Option<&BondEntry>,
@@ -149,6 +154,9 @@ pub async fn secure<P: PacketPool>(
 ) -> Result<Option<BondEntry>, Error> {
     if !enroll && known.is_none() {
         return Err(Error::Security);
+    }
+    if enroll {
+        forget(stack, conn.peer_address().addr).map_err(|_| Error::Security)?;
     }
     conn.set_bondable(enroll).map_err(|_| Error::Security)?;
     let (security_level, bond) = encrypt(conn, timeout).await?;

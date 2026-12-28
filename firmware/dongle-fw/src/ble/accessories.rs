@@ -441,6 +441,7 @@ pub async fn dispatcher(
 }
 
 async fn secure_marker(
+    stack: &Stack<'static, crate::Controller, crate::Pool>,
     conn: &Connection<'static, crate::Pool>,
     settings: &crate::storage::Settings,
     peer: Peer,
@@ -452,9 +453,8 @@ async fn secure_marker(
         .get_accessory_bond(peer.address.addr.into_inner())
         .await
         .filter(|b| b.is_bonded && b.security_level > 0);
-    if let Some(bond) =
-        marker_link::secure(conn, enroll, known.as_ref(), marker_link::SECURITY_TIMEOUT).await?
-    {
+    let timeout = marker_link::SECURITY_TIMEOUT;
+    if let Some(bond) = marker_link::secure(stack, conn, enroll, known.as_ref(), timeout).await? {
         crate::storage::persist_accessory_bond(bond, slot, token)
             .await
             .map_err(|_| Error::BondStorage)?;
@@ -679,6 +679,7 @@ async fn accessory_session(
         let connection = guard.insert(connection);
         if peer.profile == Profile::MarkerControlBoard {
             secure_marker(
+                stack,
                 connection,
                 settings,
                 peer,

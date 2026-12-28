@@ -198,7 +198,7 @@ fn play(
     let aspect = aspect(&window);
     // Only the last shell of a frame has its drawings on screen.
     let mut last = None;
-    for shot in shots.read().filter(|shot| hub.counts(shot, &settings)) {
+    for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         let color = hub.color(shot.shooter);
         let from = eye.in_scene();
         let dir = glass_point(shot.aim, aspect) * eye.unit - from;

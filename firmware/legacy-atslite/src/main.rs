@@ -329,6 +329,7 @@ async fn main(spawner: Spawner) {
         // Erratum 135 workaround, required before SPIM4 initialization.
         (0x5000_ac04 as *mut u32).write_volatile(1);
     }
+    // Without the IMU the unit still brings up USB and the OTA channel. See the Lite1.
     let (imu, imu_int) = imu::init(
         p.SPIM4,
         board.icm42688v.cs,
@@ -341,8 +342,13 @@ async fn main(spawner: Spawner) {
         p.PPI_CH0,
         p.GPIOTE_CH0,
     )
-    .await;
-    defmt::info!("IMU initialized");
+    .await
+    .unzip();
+    let imu_ok = imu.is_some();
+    if !imu_ok {
+        Phase::ImuError.publish();
+        atslite_common::ota::BOOT_FAILED.signal(());
+    }
 
     // The control task answers bonds and pairing on the legacy USB link.
     atslite_common::device_control::register_usb_sink(usb::try_send_reply);
@@ -481,8 +487,13 @@ async fn main(spawner: Spawner) {
     };
 
     defmt::info!("Initialization complete; entering object mode");
-    Phase::Tracking.publish();
-    atslite_common::ota::TRACKING_STARTED.signal(());
+    if imu_ok {
+        Phase::Tracking.publish();
+        atslite_common::ota::TRACKING_STARTED.signal(());
+    } else {
+        // Settings, the net core and the services have published their phases since the IMU failed.
+        Phase::ImuError.publish();
+    }
     let handoff = match object_mode(ctx).await {
         Ok(handoff) => handoff,
         Err(e) => {

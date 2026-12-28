@@ -421,7 +421,8 @@ where
     embassy_futures::join::join_array(tasks).await;
 }
 
-/// Reads requests from USB bulk OUT into `requests` while a host has the endpoint enabled.
+/// Reads requests from USB bulk OUT into `requests` while a host has the endpoint enabled. A
+/// request that a suspend cuts short is dropped.
 async fn usb_read_loop<const N: usize>(
     usb_rcv: &mut Endpoint<'static, Out>,
     requests: Sender<'_, UsbRequest, N>,
@@ -429,9 +430,10 @@ async fn usb_read_loop<const N: usize>(
 ) {
     let mut usb_buf = [0u8; UNIT_USB_RX];
     loop {
+        usb_configured.wait_until_active().await;
         let generation = usb_configured.generation();
         let transfer = match select(
-            usb_configured.wait_until_generation_changes(generation),
+            usb_configured.wait_until_lost(generation),
             usb_rcv.read_transfer(&mut usb_buf),
         )
         .await
@@ -996,7 +998,8 @@ async fn report_loop(
 }
 
 /// Packs `first` with what `queued` yields into one transfer and writes it on `endpoint`, giving
-/// up when USB connection `generation` ends. Returns the queued message that did not fit.
+/// up when USB connection `generation` ends or is suspended. Returns the queued message that did not
+/// fit.
 #[expect(
     clippy::too_many_arguments,
     reason = "both endpoint writers pass their whole context"
@@ -1026,13 +1029,13 @@ async fn write_usb(
         }
     };
     match select(
-        usb_configured.wait_until_generation_changes(generation),
+        usb_configured.wait_until_lost(generation),
         endpoint.write_transfer(&buf[..used], true),
     )
     .await
     {
         Either::First(()) => {
-            defmt::info!("[stream_loop] USB epoch changed mid-write, packet dropped");
+            defmt::info!("[stream_loop] USB went away mid-write, packet dropped");
         }
         Either::Second(Ok(())) => {}
         Either::Second(Err(e)) => {
@@ -1589,7 +1592,7 @@ async fn image_wait<F: Future>(
         match select3(
             select3(
                 state.abort.wait(),
-                usb.wait_until_generation_changes(session.usb_generation),
+                usb.wait_until_lost(session.usb_generation),
                 Timer::at(*lease),
             ),
             requests.receive(),

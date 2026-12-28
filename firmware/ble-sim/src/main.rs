@@ -59,6 +59,8 @@ const POWER_OFF_SECS: u64 = 40;
 const POWER_ON_SECS: u64 = 60;
 /// The owner bond is cleared, as a 10 s hold of the board's button does.
 const BOND_CLEAR_SECS: u64 = 150;
+/// Enrollment opens for a board that has a bond, as a 3 s hold of the button does.
+const REENROLL_SECS: u64 = 180;
 
 fn main() -> io::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
