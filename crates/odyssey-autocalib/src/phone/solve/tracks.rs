@@ -12,6 +12,8 @@ use crate::phone::{MarkerLight, Photo};
 /// How different from the markers a light may be to count as a hidden one, in the units of
 /// [`MAX_DIFFERENCE`]. One real marker comes to about 1.
 const MAX_STRANGENESS: f64 = 2.5;
+/// How much the colors of two markers may differ, squared and in units of what is expected.
+const MAX_COLOR_DIFFERENCE: f64 = 9.0;
 /// Lights closer together than this can't both be markers, in meters. A housing is about 6 cm long.
 const MIN_APART_M: f64 = 0.04;
 /// Without six markers to compare a light with, this many lights must look like it.
@@ -286,15 +288,7 @@ fn difference(photos: &[Photo], a: &MeetingPoint, b: &MeetingPoint) -> f64 {
         let (Some(a), Some(b)) = lights else { continue };
         let (a, b) = (&photo.lights[*a], &photo.lights[*b]);
         sum += ((a.flux - b.flux) / FLUX_SD).powi(2);
-        let strength = a
-            .tint
-            .iter()
-            .chain(&b.tint)
-            .fold(0.0, |most: f64, t| most.max(t.abs()));
-        let tint_sd = TINT_SD.hypot(TINT_SD_SHARE * strength);
-        for (a, b) in a.tint.iter().zip(b.tint) {
-            sum += ((a - b) / tint_sd).powi(2);
-        }
+        sum += color_difference(a, b);
         count += 1.0;
     }
     if count > 0.0 {
@@ -302,6 +296,34 @@ fn difference(photos: &[Photo], a: &MeetingPoint, b: &MeetingPoint) -> f64 {
     } else {
         f64::INFINITY
     }
+}
+
+/// The part of [`difference`] that comes from the color of two lights in one photo.
+fn color_difference(a: &MarkerLight, b: &MarkerLight) -> f64 {
+    let strength = a
+        .tint
+        .iter()
+        .chain(&b.tint)
+        .fold(0.0, |most: f64, t| most.max(t.abs()));
+    let tint_sd = TINT_SD.hypot(TINT_SD_SHARE * strength);
+    let tints = a.tint.iter().zip(b.tint);
+    tints.map(|(a, b)| ((a - b) / tint_sd).powi(2)).sum()
+}
+
+/// Whether every light has about the color of most of the others, in each photo.
+pub(super) fn one_color(photos: &[Photo], points: &[MeetingPoint]) -> bool {
+    photos.iter().enumerate().all(|(i, photo)| {
+        let lights: Vec<&MarkerLight> = points
+            .iter()
+            .filter_map(|point| Some(&photo.lights[point.lights[i]?]))
+            .collect();
+        lights.iter().all(|light| {
+            let near =
+                |other: &&&MarkerLight| color_difference(light, other) <= MAX_COLOR_DIFFERENCE;
+            // Counts the light itself too.
+            2 * lights.iter().filter(near).count() > lights.len()
+        })
+    })
 }
 
 /// Goes through all sets of six points, leaving out those that already differ too much.

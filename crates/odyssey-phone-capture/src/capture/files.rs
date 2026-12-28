@@ -65,7 +65,8 @@ pub struct Lights {
     pub places: Vec<[f64; 2]>,
     /// Which of `places` count as the markers.
     pub chosen: Vec<usize>,
-    /// Whether choosing the markers is what is left to do.
+    /// Whether choosing the markers is what is left to do, or saying whether these are the
+    /// markers if there are only six.
     pub choose: bool,
 }
 

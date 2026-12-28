@@ -127,8 +127,8 @@ summary { padding: 8px 0; color: var(--accent-ink); font-weight: 600; cursor: po
   <button id="restart" class="button again" type="button" hidden>Take all three again</button>
   <button id="correct" class="button again" type="button" hidden>A circle is on the wrong light</button>
   <section id="chooser" hidden>
-    <h2>Choose the six markers</h2>
-    <p class="muted">Select the six lights that are markers. If a marker isn't here, take the photo again where it is hidden or hard to see.</p>
+    <h2></h2>
+    <p class="muted"></p>
     <div class="shot"><canvas></canvas><svg></svg></div>
     <div id="lights"></div>
     <button id="use" class="button" type="button"></button>
@@ -307,17 +307,27 @@ function chosenLights() {
   return [...document.querySelectorAll('#lights input')].flatMap((box, i) => (box.checked ? [i] : []));
 }
 
+// Then there is nothing to choose, only to say whether these are the markers.
+function onlySix() {
+  return last.result.choices.length === MARKERS;
+}
+
 function countChosen() {
   const missing = MARKERS - chosenLights().length;
   use.disabled = missing !== 0 || busy > 0;
   if (missing > 0) use.textContent = `Select ${missing} more`;
   else if (missing < 0) use.textContent = `Unselect ${-missing}`;
-  else use.textContent = 'Use these six';
+  else use.textContent = onlySix() ? 'Yes, use these six' : 'Use these six';
 }
 
 // Shows every light that could be a marker: numbered in the photo from the middle, and enlarged.
 function openChooser() {
   const { choices, chosen } = last.result;
+  const only = onlySix();
+  chooser.querySelector('h2').textContent = only ? 'Are these the six markers?' : 'Choose the six markers';
+  chooser.querySelector('.muted').textContent = only
+    ? 'Check that every circle is on a marker.'
+    : "Select the six lights that are markers. If a marker isn't here, take the photo again where it is hidden or hard to see.";
   const { size: [width, height] } = last.photos.find((photo) => photo.place === 'middle');
   const photo = steps.get('middle').querySelector('canvas');
   const [canvas, svg] = chooser.querySelector('.shot').children;
@@ -338,6 +348,8 @@ function openChooser() {
     const tile = document.createElement('label');
     const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: chosen.includes(i) });
     box.setAttribute('aria-label', `Light ${i + 1}`);
+    box.hidden = only;
+    box.disabled = only;
     const close = Object.assign(document.createElement('canvas'), { width: 200, height: 200 });
     if (photo.width) {
       // The photo is as wide as the report says, unless it was opened again.

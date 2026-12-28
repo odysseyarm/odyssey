@@ -544,6 +544,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn keys_work_after_a_button_led_to_the_next_page(cx: &mut TestAppContext) {
+        let (window, wizard) = open_wizard(cx);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                // The button is on the page that goes away.
+                let button = cx.focus_handle();
+                window.focus(&button, cx);
+            })
+            .expect("test window remains open");
+        wizard.update(cx, |wizard, cx| wizard.set_stage(Stage::Phone, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "escape");
+        wizard.read_with(cx, |wizard, _| assert_eq!(wizard.stage, Stage::Setup));
+    }
+
+    #[gpui::test]
     fn enter_on_a_focused_button_is_not_the_main_action(cx: &mut TestAppContext) {
         let (window, _wizard) = open_wizard(cx);
         cx.run_until_parked();

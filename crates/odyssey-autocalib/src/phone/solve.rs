@@ -223,6 +223,7 @@ pub struct Survey {
     points: Vec<tracks::MeetingPoint>,
     /// The six that [`tracks::six_alike`] finds among `points`.
     six: Result<[usize; MARKER_PATTERN_LEN], PhoneError>,
+    one_color: bool,
     spread_deg: f64,
 }
 
@@ -310,10 +311,12 @@ impl Survey {
                 })),
             Err(error) => Err(error),
         };
+        let one_color = tracks::one_color(photos, &points);
         Ok(Self {
             size_m,
             picture,
             photos: photos.len(),
+            one_color,
             fit,
             cameras,
             points,
@@ -326,6 +329,12 @@ impl Survey {
     /// index into [`Photo::lights`].
     pub fn lights(&self) -> impl ExactSizeIterator<Item = &[Option<usize>]> {
         self.points.iter().map(|point| &*point.lights)
+    }
+
+    /// Whether [`Survey::lights`] all have about the same color, as the markers do. Which color
+    /// that is depends on the phone: its filter lets through a different part of their light.
+    pub fn one_color(&self) -> bool {
+        self.one_color
     }
 
     /// The six of [`Survey::lights`] that are the markers, because they look alike and nothing

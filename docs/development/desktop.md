@@ -59,7 +59,7 @@ Both connections use port 8766 when it is free, TCP for the page and UDP for the
 - The page takes three pictures from each place. The phone's stabilization shifts each a little differently, so together they show better where the middle of the lens is. The photos from the camera app are single ones.
 - Photos can't show how big the picture is, so Setup has to know its size: from the display, typed in, or measured by hand. If a TV crops the picture, the page says so.
 - A TV's picture is a flat rectangle, and the solver relies on that. A projector's can be crooked, and its screen can have waves. With **Projector** chosen, the solver works out where each dot is, and the calibration's `surface` holds the shape. Only dots show the shape, so they go closer to the edges there, and the QR code is smaller.
-- When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way.
+- When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way. When there are only six lights but one is doubtful, it only asks whether these are the markers. It doesn't ask when one of them has another color than the rest, because that light can't be a marker.
 - The hub lights the markers while the photos are taken and until the calibration is saved.
 
 A depth camera measures the shape of a projected picture too, from where it sees the dots on the screen's plane. Its depth only gives that plane and the size, because depth is noisier than a screen's waves are high. The `surface` module of `odyssey_autocalib` turns the dots into the shape for both.

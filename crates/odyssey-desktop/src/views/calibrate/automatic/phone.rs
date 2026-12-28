@@ -11,7 +11,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 use odyssey_phone_capture::code::{self, CodeError};
-use odyssey_phone_capture::{Picture, Report, Unusable};
+use odyssey_phone_capture::{MARKERS, Picture, Report, Unusable};
 
 use super::choose_markers::choose_markers;
 use super::ui::{act, amber_alert, open_state, plain_details, step_page, working_row};
@@ -280,7 +280,14 @@ fn from_computer(p: &Palette, wizard: &Entity<Wizard>, phone: &Phone) -> Div {
     let muted = |text: &'static str| div().text_base().text_color(p.fg_muted).child(text);
     let problems = phone.unusable.iter().map(unusable);
     let problems = problems.chain(phone.files_problem.clone());
-    let can_choose = phone.lights.as_ref().is_some_and(|lights| lights.choose);
+    let to_choose = phone.lights.as_ref().filter(|lights| lights.choose);
+    let choose = to_choose.map(|lights| {
+        if lights.places.len() > MARKERS {
+            "Choose the markers"
+        } else {
+            "Check the circles again"
+        }
+    });
     let action = if phone.files == Files::Checking {
         working_row(p, "Checking the photos…")
     } else {
@@ -292,14 +299,9 @@ fn from_computer(p: &Palette, wizard: &Entity<Wizard>, phone: &Phone) -> Div {
                     .disabled(phone.files == Files::Choosing)
                     .on_click(act(wizard, Wizard::choose_photos)),
             )
-            .children(can_choose.then(|| {
-                button(
-                    "choose-markers",
-                    "Choose the markers",
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .on_click(act(wizard, Wizard::open_chooser))
+            .children(choose.map(|label| {
+                button("choose-markers", label, ButtonKind::Secondary, p)
+                    .on_click(act(wizard, Wizard::open_chooser))
             }))
     };
     card(p)

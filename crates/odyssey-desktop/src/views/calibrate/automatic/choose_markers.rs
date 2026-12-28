@@ -1,5 +1,5 @@
-//! Choosing the markers among the lights in photos from this computer. The page on the phone has
-//! its own.
+//! Choosing the markers among the lights in photos from this computer, or only confirming them if
+//! there are no others. The page on the phone has its own.
 
 use std::sync::Arc;
 
@@ -62,7 +62,15 @@ impl Chooser {
         }
     }
 
+    /// Whether there is nothing to choose, only to say whether these are the markers.
+    pub(super) fn only_six(&self) -> bool {
+        self.lights.len() == MARKERS
+    }
+
     pub(super) fn toggle(&mut self, light: usize) {
+        if self.only_six() {
+            return;
+        }
         if let Some(light) = self.lights.get_mut(light) {
             light.is_marker = !light.is_marker;
         }
@@ -106,7 +114,9 @@ pub(super) fn choose_markers(
     content.push(tiles.into_any_element());
 
     let chosen = chooser.chosen().len();
+    let only_six = chooser.only_six();
     let label = match MARKERS.checked_sub(chosen) {
+        Some(0) if only_six => "Yes, use these six".to_owned(),
         Some(0) => "Use these six".to_owned(),
         Some(missing) => format!("Select {missing} more"),
         None => format!("Unselect {}", chosen - MARKERS),
@@ -119,13 +129,26 @@ pub(super) fn choose_markers(
             .on_click(act(wizard, Wizard::use_markers))
             .into_any_element()
     };
+    let (title, how, back) = if only_six {
+        (
+            "Are these the six markers?",
+            "Check that every circle is on a marker.",
+            "No, go back",
+        )
+    } else {
+        (
+            "Choose the six markers",
+            "Select the six lights that are markers. If a marker isn't here, go back and add a photo where it is easier to see.",
+            "Back",
+        )
+    };
     step_page(
         p,
-        "Choose the six markers",
-        Some("Select the six lights that are markers. If a marker isn't here, go back and add a photo where it is easier to see.".into()),
+        title,
+        Some(how.into()),
         content,
         vec![
-            button("back", "Back", ButtonKind::Secondary, p)
+            button("back", back, ButtonKind::Secondary, p)
                 .on_click(act(wizard, Wizard::leave_photos))
                 .into_any_element(),
             done,
@@ -138,19 +161,25 @@ fn number(i: usize) -> SharedString {
     (i + 1).to_string().into()
 }
 
-/// The parts that a light in the photo and its tile share: a click selects it.
+/// The parts that a light in the photo and its tile share: a click selects it, if there is a
+/// choice.
 fn light_box(
     id: ElementId,
     wizard: &Entity<Wizard>,
+    chooser: &Chooser,
     i: usize,
-    light: &Light,
 ) -> impl IntoElement + ParentElement + Styled + use<> {
-    div()
+    let is_marker = chooser.lights[i].is_marker;
+    let light = div()
         .id(id)
         .test_support()
+        .aria_label(SharedString::from(format!("Light {}", i + 1)));
+    if chooser.only_six() {
+        return light.role(gpui::Role::Image);
+    }
+    light
         .role(gpui::Role::CheckBox)
-        .aria_label(SharedString::from(format!("Light {}", i + 1)))
-        .aria_toggled(if light.is_marker {
+        .aria_toggled(if is_marker {
             gpui::Toggled::True
         } else {
             gpui::Toggled::False
@@ -195,7 +224,7 @@ fn circle(
     } else {
         label.top(px(CIRCLE_PX))
     };
-    light_box(("light-circle", i).into(), wizard, i, light)
+    light_box(("light-circle", i).into(), wizard, chooser, i)
         .absolute()
         .left(relative(x / chooser.width as f32))
         .top(relative(y / chooser.height as f32))
@@ -220,7 +249,7 @@ fn tile(
     let scale = TILE_PX / chooser.tile;
     let offset = light.at.map(|v| px(TILE_PX / 2.0 - v * scale));
     let border = if light.is_marker { p.info } else { p.line };
-    light_box(("light", i).into(), wizard, i, light)
+    light_box(("light", i).into(), wizard, chooser, i)
         .flex()
         .flex_col()
         .items_center()
@@ -279,5 +308,17 @@ mod tests {
         // The photo is cut down to what the tiles show.
         assert_eq!((chooser.width, chooser.height), (404, 54));
         assert_eq!(chooser.lights[0].at, [27.0, 27.0]);
+    }
+
+    #[test]
+    fn six_lights_are_only_confirmed() {
+        let mut chooser = Chooser::new(&Lights {
+            photo: Arc::new(RgbImage::new(600, 400)),
+            places: vec![[100.0, 90.0]; MARKERS],
+            chosen: (0..MARKERS).collect(),
+            choose: true,
+        });
+        chooser.toggle(0);
+        assert_eq!(chooser.markers(), Some([0, 1, 2, 3, 4, 5]));
     }
 }

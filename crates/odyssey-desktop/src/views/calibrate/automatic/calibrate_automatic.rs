@@ -35,7 +35,8 @@ pub(crate) struct CalibrateAutomaticView {
     /// The stage the next Enter acts on is ready: the step's main button is
     /// "focused", so Enter does the obvious thing.
     armed: bool,
-    shown_stage: Stage,
+    /// The stage, and whether the page to choose the markers covers it.
+    shown_page: (Stage, bool),
     review_frame: FrameSlot,
     _subscriptions: Vec<Subscription>,
 }
@@ -57,7 +58,7 @@ impl CalibrateAutomaticView {
                 saved: cx.new(|_| false),
             },
             armed: false,
-            shown_stage: Stage::Setup,
+            shown_page: (Stage::Setup, false),
             review_frame: FrameSlot::default(),
             _subscriptions: vec![cx.observe(&wizard, |_, _, cx| cx.notify())],
             wizard,
@@ -118,9 +119,13 @@ impl Render for CalibrateAutomaticView {
             .as_ref()
             .and_then(|review| review.image().cloned());
         self.review_frame.show(review_image.as_ref(), window);
-        if stage != self.shown_stage {
-            self.shown_stage = stage;
+        let phone = wizard.read(cx).phone.as_ref();
+        let page = (stage, phone.is_some_and(|phone| phone.chooser.is_some()));
+        if page != self.shown_page {
+            self.shown_page = page;
             self.armed = false;
+            // The button that led here is gone, and keys would go nowhere.
+            window.focus(&self.focus, cx);
         }
         // The main button becomes available while the tech holds the camera, so
         // Enter is the natural next move.

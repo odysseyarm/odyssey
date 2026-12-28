@@ -286,6 +286,30 @@ fn a_standby_light_is_told_from_the_markers_by_its_look() {
     );
 }
 
+/// A phone's filter decides which color that is, and one marker may be darker than the others.
+#[test]
+fn markers_have_one_color() {
+    let one_color = |tint: [f64; 2], other: [f64; 2]| {
+        let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 5);
+        for photo in &mut photos {
+            for light in &mut photo.lights {
+                light.tint = tint;
+            }
+            photo.lights[3].tint = other;
+            photo.lights[3].flux -= 6.0 * FLUX_SD;
+        }
+        let survey = Survey::new(SIZE_M, Picture::Flat, &photos, &[]).unwrap();
+        survey.markers().unwrap_err();
+        survey.one_color()
+    };
+    let (violet, red) = ([0.2, 0.25], [0.7, -0.05]);
+    assert!(one_color(violet, [0.17, 0.21]));
+    assert!(one_color(red, [0.6, -0.03]));
+    assert!(!one_color(violet, red));
+    assert!(!one_color(red, violet));
+    assert!(!one_color(violet, [0.0, 0.0]));
+}
+
 /// Then six lights look alike and stay in place, but one of them is not a marker.
 #[test]
 fn a_light_like_a_marker_does_not_take_the_place_of_a_hidden_one() {

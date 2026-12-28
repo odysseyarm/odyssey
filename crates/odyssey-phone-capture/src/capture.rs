@@ -90,7 +90,8 @@ pub struct Outcome {
     pub choices: Vec<[f64; 2]>,
     /// Which of `choices` count as the markers.
     pub chosen: Vec<usize>,
-    /// Whether choosing the markers is what is left to do.
+    /// Whether choosing the markers is what is left to do. With only six `choices`, all of them
+    /// are chosen, and the person only has to say whether they are the markers.
     pub choose: bool,
 }
 
@@ -322,10 +323,11 @@ impl Capture {
         let markers = markers.map(|marker| marker.expect("checked above"));
         let solved = self.measure(markers);
         if solved.is_none() {
-            // One of the six may not be a marker, so leave the choice open.
+            // One of the six may not be a marker, so leave the choice open if there are others.
+            let outcome = self.outcome(Some(WRONG_CHOICE.to_owned()), &markers);
             self.outcome = Some(Outcome {
-                choose: true,
-                ..self.outcome(Some(WRONG_CHOICE.to_owned()), &markers)
+                choose: outcome.choices.len() > MARKERS,
+                ..outcome
             });
         }
         solved
@@ -385,17 +387,34 @@ impl Capture {
             error,
             PhoneError::Markers { .. } | PhoneError::LookAlikes | PhoneError::Hidden { .. }
         );
-        if unclear && outcome.choices.len() >= MARKERS {
+        let only_six = outcome.choices.len() == MARKERS;
+        // With only six there is nothing to choose, just a question to answer.
+        if unclear && (outcome.choices.len() > MARKERS || (only_six && self.all_may_be_markers())) {
             outcome.choose = true;
-            outcome.problem = Some(match hidden_place(&error) {
-                Some(place) => format!(
+            if only_six {
+                outcome.chosen = (0..MARKERS).collect();
+            }
+            outcome.problem = Some(match (hidden_place(&error), only_six) {
+                (Some(place), true) => format!(
+                    "A marker may be hidden in the photo from {place}, with another light in its place. If a circle isn't on a marker, take that photo again."
+                ),
+                (Some(place), false) => format!(
                     "A marker may be hidden in the photo from {place}. Take that photo again, or choose the six markers."
                 ),
-                None => CHOOSE.to_owned(),
+                (None, true) => ONE_DIFFERS.to_owned(),
+                (None, false) => CHOOSE.to_owned(),
             });
         }
         self.outcome = Some(outcome);
         self.refusal = Some(error);
+    }
+
+    /// Whether there are six choices of one color that give a calibration.
+    fn all_may_be_markers(&self) -> bool {
+        self.together.as_ref().is_some_and(|together| {
+            let all = <[usize; MARKERS]>::try_from(together.choices.as_slice());
+            together.survey.one_color() && all.is_ok_and(|all| together.survey.measure(all).is_ok())
+        })
     }
 
     fn outcome(&self, problem: Option<String>, markers: &[usize]) -> Outcome {
@@ -478,6 +497,7 @@ fn encode(image: &RgbImage) -> Option<Bytes> {
 }
 
 const CHOOSE: &str = "Another light near the screen looks like a marker. Choose the six markers.";
+const ONE_DIFFERS: &str = "One of these lights looks different from the others. If a circle isn't on a marker, make sure all six markers are turned on, then take the photos again.";
 const WRONG_CHOICE: &str = "These six lights don't fit together. Check that each one is a marker. If they all are, take the photos again from closer.";
 const CROPPED: &str = "The TV cuts off the edges of the picture. In its picture settings, turn on Just Scan, Screen Fit or PC mode, then take all three photos again.";
 
