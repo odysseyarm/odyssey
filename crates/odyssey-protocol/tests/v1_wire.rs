@@ -1,4 +1,6 @@
-//! Byte-exact pins of the `v1` wire format at the current `DEVICE_PROTOCOL`.
+//! Framing of `v1` messages, and what a peer does with bytes it can't read.
+//!
+//! `src/wire_snapshot.rs` pins the bytes of every message.
 //!
 //! Postcard encodes enum indices and integers as varints (seven bits per byte, low group first,
 //! high bit set on all but the last). Structs and tuples have no framing. Strings and
@@ -22,8 +24,7 @@ use odyssey_protocol::v1::{
     UnitMsg, UpdateBondName,
 };
 use odyssey_protocol::{
-    BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatch, ImuSample, List,
-    MarkersReport, accessory,
+    DeviceName, FirmwareVersion, ImpactReport, ImuBatch, ImuSample, List, MarkersReport, accessory,
 };
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
@@ -75,29 +76,6 @@ fn widest_hello_fits_max_hello_transfer() {
         })
         .expect("the widest Hello fits MAX_HELLO_TRANSFER");
     assert_eq!(writer.finish().len(), MAX_HELLO_TRANSFER);
-}
-
-#[test]
-fn hello_encoding_is_pinned() {
-    #[rustfmt::skip]
-    let expected = [
-        0x00,                         // kind: Tracker = 0
-        0x90, 0xa4, 0x01,             // product_id 0x5210 = 21008 = 0x10 + 0x24 * 128 + 1 * 16384
-        0x06, 1, 2, 3, 4, 5, 6,       // serial: serde_bytes, length 6
-        1, 1, 2, 3,                   // firmware_version: Stable { core: [1, 2, 3] }
-        0, 10, 0,                     // protocol version
-        0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
-        0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
-        1, 0, 0,                      // OTA revision, unknown bootloader and net-core versions
-        0x80, 0x04,                   // max_message 512 = 0 + 4 * 128
-        0,                            // extensions: empty
-    ];
-    let bytes = postcard::to_stdvec(&hello()).expect("hello encodes");
-    assert_eq!(bytes, expected);
-    assert_eq!(
-        postcard::from_bytes::<Hello>(&bytes).expect("hello decodes"),
-        hello()
-    );
 }
 
 #[test]
@@ -182,31 +160,6 @@ fn response_echoes_the_request_key_and_id() {
         panic!("{items:?}");
     };
     assert_eq!(*name, DeviceName::from_str_lossy("ody"));
-}
-
-#[test]
-fn stream_report_encodings_are_pinned() {
-    let impact = UnitMsg::ImpactReport(ImpactReport { timestamp: 300 });
-    assert_eq!(
-        postcard::to_stdvec(&impact).expect("impact encodes"),
-        [0x04, 0xac, 0x02]
-    );
-    let battery = UnitMsg::BatteryReport(BatteryReport {
-        percent: 87,
-        charging: true,
-    });
-    assert_eq!(
-        postcard::to_stdvec(&battery).expect("battery encodes"),
-        [0x05, 87, 0x01]
-    );
-    let mut buffer = [0; 16];
-    let mut writer = Writer::new(&mut buffer, 16);
-    writer.push(&impact).expect("fits");
-    writer.push(&battery).expect("fits");
-    assert_eq!(
-        writer.finish(),
-        [0x03, 0x04, 0xac, 0x02, 0x03, 0x05, 87, 0x01]
-    );
 }
 
 #[cfg(any(feature = "std", not(feature = "device")))]
@@ -1007,21 +960,4 @@ fn a_tracker_gets_the_id_of_a_request_it_cannot_read_and_nothing_without_an_id()
         ),
         "{requests:?}"
     );
-}
-
-#[test]
-fn hello_report_schema_extension_is_pinned() {
-    let hello = Hello::new(
-        DeviceKind::Tracker,
-        0x5210,
-        [1, 2, 3, 4, 5, 6],
-        "1.2.3".parse().expect("fits"),
-        Capabilities(0x3ff),
-        512,
-    );
-    let expected: &[u8] = &[
-        1, 28, 177, 83, 44, 43, 48, 205, 52, 217, 11, 197, 214, 246, 199, 95, 201, 68, 40, 122,
-        174, 151, 188, 253, 66, 189, 62, 99, 163, 33,
-    ];
-    assert_eq!(&*hello.extensions.0, expected);
 }

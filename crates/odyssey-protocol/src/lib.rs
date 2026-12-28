@@ -62,6 +62,8 @@ pub mod paj7025;
 pub mod usb_diagnostics;
 pub mod v1;
 pub mod wire;
+#[cfg(all(test, feature = "std", feature = "serde"))]
+mod wire_snapshot;
 
 pub use config::{AccelConfig, GyroConfig};
 pub use device_name::DeviceName;

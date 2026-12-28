@@ -9683,6 +9683,7 @@ name = "odyssey-protocol"
 version = "0.0.0"
 dependencies = [
  "defmt",
+ "expect-test",
  "fixed",
  "heapless 0.9.4",
  "minicbor",

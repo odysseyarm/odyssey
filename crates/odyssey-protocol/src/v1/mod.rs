@@ -35,7 +35,7 @@
 mod macros;
 mod bonds;
 mod capabilities;
-mod codes;
+pub(crate) mod codes;
 mod config;
 mod dongle;
 mod hello;

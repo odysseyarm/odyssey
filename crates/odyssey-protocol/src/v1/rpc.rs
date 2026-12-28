@@ -110,6 +110,11 @@ macro_rules! endpoints {
                     const RESP_KEY: Key = Self::REQ_KEY;
                 }
             )*
+
+            #[cfg(all(test, feature = "std"))]
+            pub(crate) fn snapshot(out: &mut std::string::String) {
+                $(crate::wire_snapshot::endpoint::<$marker>(out);)*
+            }
         }
         /// Keys of every endpoint defined by this protocol family.
         ///
@@ -291,6 +296,11 @@ macro_rules! topics {
                     const TOPIC_KEY: Key = Key::for_path::<$ty>($path);
                 }
             )*
+
+            #[cfg(all(test, feature = "std"))]
+            pub(crate) fn snapshot(out: &mut std::string::String) {
+                $(crate::wire_snapshot::topic::<$marker>(out);)*
+            }
         }
 
         const _: () = {
@@ -342,7 +352,7 @@ struct RelayBody {
     bytes: List<u8, MAX_RELAYED_TRANSFER>,
 }
 
-const RELAY_KEY: WireKey = wire_key(Key::for_path::<RelayBody>("odyssey/Relay"));
+pub(crate) const RELAY_KEY: WireKey = wire_key(Key::for_path::<RelayBody>("odyssey/Relay"));
 
 fn write_relay(
     unit: [u8; 6],

@@ -226,7 +226,7 @@ only the keys of the tracker transfers that it relays.
 ### Code enums
 
 `PropId`, `ConfigId`, `Error`, `DeviceKind`, and the other code enums are numeric
-codes without payloads. The [`code_enum` macro](../../crates/odyssey-protocol/src/v1/macros.rs)
+codes without payloads. The [`code_enums` macro](../../crates/odyssey-protocol/src/v1/macros.rs)
 encodes each as a postcard `u16` and decodes an unlisted code as `Unknown`. This
 is an Odyssey design choice. Protocol Buffers open enums and FIDL flexible enums
 work the same way.
@@ -554,6 +554,13 @@ The schema hash also does not encode the scale of a fixed-point value. The
 fields of `ImuSample` name their unit, and a field name is part of the schema.
 To change a step size, change the compatibility family.
 
+The schema hash also does not encode where a list item ends. If the last field
+of an item moves to the message that holds the list, right behind the list, the
+key stays the same but the bytes change: two items `a b a b` become `a a b`. The
+peers then read wrong values without an error. The same goes for the last field
+of an optional struct, or of the last variant of an enum. Give the moved field
+another name, which changes the key, or change the compatibility family.
+
 Put data that decides whether a device gets an update in `Hello`. The
 `ReadProp` key hashes the whole `Prop` enum, so a device from another
 compatibility family refuses `ReadProp`. Once a release ships `Hello`, its
@@ -572,21 +579,46 @@ both revisions, or a USB update for older devices.
 
 Keep the `Hello`, `Error`, and baseline OTA layouts and keys stable across
 control breaks. The dongle relay envelope must still carry the update
-exchange. The [wire tests](../../crates/odyssey-protocol/tests/v1_wire.rs) pin
-the bootstrap. Released trackers and marker boards that predate the Hello
+exchange. Released trackers and marker boards that predate the Hello
 exchange use USB DFU without sending any `v1` messages. Dongles with a DFU
 runtime interface can enter DFU over USB. Dongles without that interface,
 including `0.1.14`, require physical entry into factory DFU and
 [dongle setup](../../firmware/dongle-fw/README.md#set-up-the-dongle).
 
-Run the wire and schema checks with their required features:
+### When the wire snapshot changes
+
+The [wire snapshot](../../crates/odyssey-protocol/src/wire_snapshot/snapshot.txt)
+lists every endpoint and event with its key, an example of every message and
+variant, the numbers of the codes, the most items that each list holds, and the
+size limits. Its test fails when any of them changes, even if the change was in a
+type that another command also uses. Write the snapshot again and read its diff:
 
 ```sh
-cargo test --locked --offline -p odyssey-protocol --features serde --test v1_wire
-cargo test --locked --offline -p odyssey-protocol --features schema --test schema_evolution
+UPDATE_EXPECT=1 cargo test --locked --offline -p odyssey-protocol --features schema wire_snapshot
+git diff crates/odyssey-protocol/src/wire_snapshot
 ```
 
-The [schema evolution test](../../crates/odyssey-protocol/tests/schema_evolution.rs)
+Each hunk of the diff starts with the title of its part, which names the devices
+and apps that it affects. Commit the snapshot once every difference has its
+answer here:
+
+| Difference | Effect on released devices and apps | What to do |
+|---|---|---|
+| New lines only | They refuse the command or skip the event. | Make sure that the new side works without it. |
+| A key or a report fingerprint, with its lines | They refuse that command, or skip that event or report. The rest works. | Make sure that both sides work without it. Otherwise keep the old endpoint next to the new one, or bump the compatibility family. |
+| An example, the size of a list, or a limit, but not the key above it | They read wrong values, or can't read the message. No check stops them. | Undo it, or bump the compatibility family. |
+| The number of a code or a byte | They take it for another one. | Undo it. A new code gets a new number. |
+| Lines that peers of every version use to update | Nobody can update them over this link. | Undo it. |
+
+### Run the checks
+
+```sh
+cargo test --locked --offline -p odyssey-protocol --features schema
+```
+
+The [wire tests](../../crates/odyssey-protocol/tests/v1_wire.rs) check the
+framing, the size limits, and what a peer does with bytes that it can't read. The
+[schema evolution test](../../crates/odyssey-protocol/tests/schema_evolution.rs)
 checks that a changed control schema cannot dispatch as an existing command.
 Host tests cover decoding, encoding, reconstruction, ordering, and packing
 bounds. They do not run firmware loops, and they do not establish radio

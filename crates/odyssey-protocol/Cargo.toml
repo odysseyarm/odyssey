@@ -46,6 +46,7 @@ minicbor = ["dep:minicbor"]
 defmt = ["dep:defmt", "nalgebra/defmt", "heapless/defmt", "fixed/defmt"]
 
 [dev-dependencies]
+expect-test = "1.5"
 postcard = { workspace = true, features = ["use-std"] }
 serde_json = { workspace = true }
 minicbor = { workspace = true, features = ["derive", "std"] }
