@@ -28,7 +28,7 @@ use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
-use tracing::{debug, info, warn};
+use tracing::{Instrument as _, debug, info, warn};
 
 use super::connection::streams_refused;
 use super::context::DeviceTaskContext;
@@ -36,6 +36,7 @@ use super::messages::{DeviceTaskMessage, ImageConflict, Message};
 use super::sensor_streams::{DeviceStreamEvent, SensorStreams, StreamRestartTimers};
 use super::tracking::DeviceTracker;
 use super::transport_selection::TransportSelection;
+use crate::log_spans;
 
 /// Default budget for one request/response round trip to a unit.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -109,7 +110,8 @@ impl DeviceHandler {
     /// Runs a handler for `init` on its own task. The task is owned by the caller, which
     /// watches for it finishing (see [`DeviceHandles`](super::device_handles::DeviceHandles)).
     pub(super) fn spawn(init: DeviceHandlerInit) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move { Box::pin(Self::start(init).await.run()).await })
+        let span = log_spans::device(init.device.uuid);
+        tokio::spawn(async move { Box::pin(Self::start(init).await.run()).await }.instrument(span))
     }
 
     /// Reads the unit's config and starts its sensor streams. That can take seconds, so it

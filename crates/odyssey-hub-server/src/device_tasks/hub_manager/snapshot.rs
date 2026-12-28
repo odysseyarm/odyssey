@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use odyssey_protocol::v1::Hello;
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
+use tracing::Instrument as _;
 
 use super::{DeviceSnapshot, HubManager, HubUnit, MAX_HUB_CONNECT_ATTEMPTS};
 use crate::device_tasks::connection::{
@@ -13,6 +14,7 @@ use crate::device_tasks::connection::{
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::handler::DeviceConnections;
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
+use crate::log_spans;
 
 impl HubManager {
     /// Brings the managed units in line with a snapshot. On a retry (`is_retry`) units that
@@ -78,7 +80,11 @@ impl HubManager {
     /// Connects to a newly reported unit and gives it a handler, or attaches the dongle's events
     /// to the handler a cable already created for it.
     async fn add_device(&mut self, address: DeviceAddress) {
-        let Some((vm_device, hello)) = self.connect_to_device(address).await else {
+        let Some((vm_device, hello)) = self
+            .connect_to_device(address)
+            .instrument(log_spans::device(address))
+            .await
+        else {
             return;
         };
         let uuid = hello.serial;

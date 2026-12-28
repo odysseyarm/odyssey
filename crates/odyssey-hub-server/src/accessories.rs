@@ -47,12 +47,13 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
+use tracing::{Instrument as _, warn};
 use uuid::Uuid;
 
 use self::transport::{Link, LinkPurpose, RadioBackend};
 use crate::device_list::DeviceList;
 use crate::dongle_list::DongleList;
+use crate::log_spans;
 
 const MANTIS_SHOT_MARKER: u8 = wire::MANTIS_SHOT_MARKER;
 const ACCESSORY_IMPACT_TIMESTAMP: u32 = u32::MAX;
@@ -871,7 +872,7 @@ impl AccessoryManager {
             shutdown: self.stop.clone(),
         };
         let enrolled_radio = worker.info.radio.clone();
-        let task = tokio::spawn(async move {
+        let work = async move {
             if let Some((action, reply)) = one_shot {
                 let result = match action {
                     OneShotAction::Enroll => context.enroll().await,
@@ -892,7 +893,8 @@ impl AccessoryManager {
             } else {
                 context.run().await;
             }
-        });
+        };
+        let task = tokio::spawn(work.instrument(log_spans::accessory(address)));
         let state = self.states.entry(address).or_default();
         state.status = None;
         state.session = Some(Session {

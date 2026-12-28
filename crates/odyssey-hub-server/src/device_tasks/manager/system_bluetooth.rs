@@ -15,7 +15,7 @@ use odyssey_protocol::v1::Capabilities;
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
-use tracing::{debug, info, warn};
+use tracing::{Instrument as _, debug, info, warn};
 
 use crate::device_list::Finder;
 use crate::device_tasks::connection::{
@@ -27,6 +27,7 @@ use crate::device_tasks::handler::DeviceConnections;
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
+use crate::log_spans;
 
 /// How long a unit is left alone after its link ends or fails to open, so a unit that
 /// advertises but refuses the link is not retried on every scan.
@@ -146,12 +147,15 @@ impl SystemBluetoothUnits {
             info!("Bonded unit {address:02x?} is in reach of the system adapter");
             self.links.insert(
                 address,
-                tokio::spawn(serve_unit(
-                    address,
-                    self.context.clone(),
-                    self.device_handles.clone(),
-                    Arc::clone(&self.unserved),
-                )),
+                tokio::spawn(
+                    serve_unit(
+                        address,
+                        self.context.clone(),
+                        self.device_handles.clone(),
+                        Arc::clone(&self.unserved),
+                    )
+                    .instrument(log_spans::device(address)),
+                ),
             );
         }
     }

@@ -17,7 +17,7 @@ use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError, Tr
 use odyssey_protocol::{Port, ota};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
-use tracing::{debug, info, warn};
+use tracing::{Instrument as _, debug, info, warn};
 
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
 use crate::device_tasks::messages::{
@@ -377,27 +377,30 @@ impl DeviceHandler {
     fn spawn_pairing_result_watcher(&self, device: VmDevice) {
         let context = self.context.clone();
         let reporting_device = self.device.clone();
-        tokio::spawn(async move {
-            let (success, paired_address, paired_name, error) =
-                match device.wait_pairing_event().await {
-                    Ok(bonded) => (true, bonded.addr, bonded.name.to_string(), String::new()),
-                    // The newer attempt has a watcher of its own.
-                    Err(UsbError::PairingReplaced) => return,
-                    Err(UsbError::Pairing(error)) => {
-                        (false, [0; 6], String::new(), pairing_failure(error).into())
-                    }
-                    Err(e) => (false, [0; 6], String::new(), e.to_string()),
-                };
-            context.emit_device_event(
-                &reporting_device,
-                DeviceEventKind::PairingResult {
-                    success,
-                    paired_address,
-                    paired_name,
-                    error,
-                },
-            );
-        });
+        tokio::spawn(
+            async move {
+                let (success, paired_address, paired_name, error) =
+                    match device.wait_pairing_event().await {
+                        Ok(bonded) => (true, bonded.addr, bonded.name.to_string(), String::new()),
+                        // The newer attempt has a watcher of its own.
+                        Err(UsbError::PairingReplaced) => return,
+                        Err(UsbError::Pairing(error)) => {
+                            (false, [0; 6], String::new(), pairing_failure(error).into())
+                        }
+                        Err(e) => (false, [0; 6], String::new(), e.to_string()),
+                    };
+                context.emit_device_event(
+                    &reporting_device,
+                    DeviceEventKind::PairingResult {
+                        success,
+                        paired_address,
+                        paired_name,
+                        error,
+                    },
+                );
+            }
+            .in_current_span(),
+        );
     }
 
     pub(super) async fn on_cancel_pairing(&mut self, reply: Reply<()>) {
@@ -492,9 +495,12 @@ impl DeviceHandler {
         }
         // `native_ble::pair` derives the unit's BLE address from its uuid.
         let unit = self.device.uuid;
-        tokio::spawn(async move {
-            let _ = reply.send(pair_system_bluetooth(&device, unit, timeout_ms).await);
-        });
+        tokio::spawn(
+            async move {
+                let _ = reply.send(pair_system_bluetooth(&device, unit, timeout_ms).await);
+            }
+            .in_current_span(),
+        );
     }
 
     pub(super) async fn on_clear_bond(&mut self, reply: Reply<()>) {
