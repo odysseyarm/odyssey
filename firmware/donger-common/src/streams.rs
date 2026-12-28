@@ -4,11 +4,9 @@
 //! until the cable comes out, and BLE does otherwise. So a computer that only charges the unit
 //! takes nothing from the one on Bluetooth, which also gets its reports back after the cable is out.
 
-use core::cell::Cell;
-
 use odyssey_protocol::v1::{Error, Stream, StreamAction, StreamUpdate};
 
-use crate::links::Link;
+use crate::links::{Link, PerLink};
 
 /// The streams that are on for one host. All of them start off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,21 +19,18 @@ pub struct StreamSet {
     pub battery: bool,
 }
 
-/// The host that switched its streams last on a link.
+/// The streams of one host.
 #[derive(Clone, Copy, Debug, Default)]
-struct Host {
-    /// Number of its connection or session.
-    id: u32,
+struct HostStreams {
     on: StreamSet,
     /// Whether it ever switched one on.
     asked: bool,
 }
 
-/// The streams of the host on each link. They end with its connection or session.
+/// The streams of the host on each link.
 #[derive(Debug, Default)]
 pub struct Streams {
-    usb: Cell<Host>,
-    ble: Cell<Host>,
+    hosts: PerLink<HostStreams>,
     without_spots: bool,
 }
 
@@ -48,29 +43,9 @@ impl Streams {
         }
     }
 
-    fn last(&self, link: Link) -> (&Cell<Host>, u32) {
-        match link {
-            Link::Usb { generation } => (&self.usb, generation),
-            Link::Ble { session } => (&self.ble, session),
-        }
-    }
-
-    fn host(&self, link: Link) -> Host {
-        let (last, id) = self.last(link);
-        let host = last.get();
-        if host.id == id {
-            host
-        } else {
-            Host {
-                id,
-                ..Host::default()
-            }
-        }
-    }
-
     /// What the host on `link` switched on.
     pub fn on(&self, link: Link) -> StreamSet {
-        self.host(link).on
+        self.hosts.get(link).on
     }
 
     /// The link that carries the reports, while USB connection `usb` is up, if any, and BLE is in
@@ -80,7 +55,7 @@ impl Streams {
     /// change the settings.
     pub fn report_link(&self, usb: Option<u32>, ble: u32) -> Link {
         usb.map(|generation| Link::Usb { generation })
-            .filter(|&link| self.host(link).asked)
+            .filter(|&link| self.hosts.get(link).asked)
             .unwrap_or(Link::Ble { session: ble })
     }
 
@@ -91,7 +66,7 @@ impl Streams {
     /// Returns [`Error::Unsupported`] for a stream or an action that this unit does not have.
     pub fn update(&self, link: Link, update: StreamUpdate) -> Result<(), Error> {
         defmt::info!("StreamUpdate: {:?}", update);
-        let mut host = self.host(link);
+        let mut host = self.hosts.get(link);
         let enable = match update.action {
             StreamAction::DisableAll => None,
             StreamAction::Enable => Some(true),
@@ -113,7 +88,7 @@ impl Streams {
         } else {
             host.on = StreamSet::default();
         }
-        self.last(link).0.set(host);
+        self.hosts.set(link, host);
         Ok(())
     }
 }

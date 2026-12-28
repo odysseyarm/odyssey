@@ -1593,19 +1593,19 @@ mod tests {
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.plugged = true;
         unit.usb = Some(sender);
-        unit.ble_negotiated = true;
+        unit.ble_host.negotiated = true;
         ask(&mut model, 1, Request::Hello(host_hello()));
         ask(&mut model, 2, Request::Reboot);
         let _ = (from_dongle(&mut transfers), usb.try_recv());
 
         model.tick(model.time_ms + 50);
         let unit = &model.units[&UNIT_UUID];
-        assert!(unit.link.is_none() && !unit.ble_negotiated && !unit.usb_negotiated);
+        assert!(unit.link.is_none() && !unit.ble_host.negotiated && !unit.usb_host.negotiated);
         assert_eq!(connected(&model, DONGLE_UUID), &[] as &[Uuid]);
 
         model.tick(model.time_ms + 50);
         assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
-        assert!(!model.units[&UNIT_UUID].ble_negotiated);
+        assert!(!model.units[&UNIT_UUID].ble_host.negotiated);
     }
 
     #[test]
