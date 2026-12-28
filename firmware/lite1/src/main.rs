@@ -407,7 +407,7 @@ async fn usb_pmic_config_task(
 }
 
 fn active_transport() -> TransportMode {
-    atslite_transport::report_transport(usb::is_active())
+    atslite_transport::transport_mode(usb::is_active())
 }
 
 #[embassy_executor::task]

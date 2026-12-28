@@ -621,6 +621,17 @@ impl Harness {
         }
     }
 
+    async fn expect_any_impact(&mut self) {
+        tokio::time::timeout(WAIT, async {
+            while !matches!(
+                self.next_device_event().await,
+                DeviceEventKind::ImpactEvent(_)
+            ) {}
+        })
+        .await
+        .expect("an impact arrives");
+    }
+
     async fn next_message(&mut self) -> Message {
         tokio::time::timeout(WAIT, self.messages.recv())
             .await
@@ -1341,6 +1352,65 @@ async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
         "a stop sent down the dropped link would reach the shared subscriptions"
     );
     harness.barrier().await;
+}
+
+/// The cable goes to another computer. It only charges the tracker at first, and then an app there
+/// takes the reports, and stops them before the cable is pulled.
+#[tokio::test]
+async fn a_cable_to_another_computer_takes_the_reports_only_while_an_app_there_wants_them() {
+    use odyssey_sim::{Command, DONGLE_UUID, UNIT_UUID};
+    use tokio_stream::StreamExt as _;
+
+    let simulator = odyssey_sim::Simulator::new();
+    let handle = simulator.handle();
+    let plug = |plugged| handle.execute(Command::UnitUsb { plugged });
+    handle
+        .execute(Command::DongleUsb { plugged: true })
+        .await
+        .unwrap();
+    handle
+        .execute(Command::Pair { timeout_ms: 1000 })
+        .await
+        .unwrap();
+    let dongle = simulator
+        .connect_dongle(DONGLE_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .unwrap();
+    let ble = VmDevice::open_via_mux(dongle, UNIT_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .unwrap();
+    let mut connected = device(false);
+    connected.auto_transport = true;
+    connected.events_connected = true;
+    let mut harness = start_handler_with_links(connected, None, None, Some(ble));
+    harness.barrier().await;
+    // The tracker suppresses an impact that follows the last one too soon.
+    let advance = Command::Advance { millis: 500 };
+
+    plug(true).await.unwrap();
+    handle.execute(Command::Shot).await.unwrap();
+    harness.expect_any_impact().await;
+    let usb = simulator
+        .connect_unit_usb(UNIT_UUID)
+        .await
+        .and_then(odyssey_usb::device::Session::into_device)
+        .unwrap();
+    let mut impacts = usb.stream_impact().await.unwrap();
+    // The answer to a request says that the tracker has the ones before it, too.
+    usb.read_uuid().await.unwrap();
+    handle.execute(advance.clone()).await.unwrap();
+    handle.execute(Command::Shot).await.unwrap();
+    let impact = tokio::time::timeout(WAIT, impacts.next()).await.unwrap();
+    assert!(impact.is_some());
+    usb.clear_all_streams().await.unwrap();
+    handle.execute(advance).await.unwrap();
+    plug(false).await.unwrap();
+    harness.events = harness.events.resubscribe();
+
+    handle.execute(Command::Shot).await.unwrap();
+    harness.expect_any_impact().await;
 }
 
 /// The unit can still be plugged in, so no scan says that it is gone.

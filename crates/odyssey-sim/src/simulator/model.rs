@@ -470,10 +470,7 @@ impl Model {
             let link = dongle
                 .filter(|dongle| unit.in_range && dongle.plugged && self.time_ms >= unit.ble_resume)
                 .map(|dongle| dongle.uuid);
-            if unit.link != link {
-                unit.ble_negotiated = false;
-                unit.link = link;
-            }
+            unit.set_link(link);
         }
         for dongle in self.dongles.values_mut() {
             let uuid = dongle.uuid;
@@ -1383,6 +1380,79 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_keeps_the_streams_of_its_hosts_apart() {
+        let mut model = model();
+        let mut dongle = plugged_dongle(&mut model);
+        run(
+            &mut model,
+            Target::default(),
+            Command::Pair { timeout_ms: 1000 },
+        );
+        model.mux_transfer(
+            DONGLE_UUID,
+            &dongle_request(1, DongleRequest::Hello(host_hello())),
+        );
+        let switch = |action| {
+            Request::StreamUpdate(StreamUpdate {
+                stream: Stream::Imu,
+                action,
+            })
+        };
+        let hello = relay_to_unit(1, Request::Hello(host_hello()));
+        model.mux_transfer(DONGLE_UUID, &hello);
+        let enable = relay_to_unit(2, switch(StreamAction::Enable));
+        model.mux_transfer(DONGLE_UUID, &enable);
+        from_dongle(&mut dongle);
+        // The number of motion reports over the dongle in the next 100 ms.
+        let over_ble = |model: &mut Model, dongle: &mut mpsc::Receiver<ToHost>| {
+            relayed(dongle);
+            model.tick(model.time_ms + 100);
+            relayed(dongle)
+                .iter()
+                .filter(|(_, message)| matches!(message, UnitMsg::ImuBatch(_)))
+                .count()
+        };
+        assert!(over_ble(&mut model, &mut dongle) > 0);
+
+        run(
+            &mut model,
+            Target::default(),
+            Command::UnitUsb { plugged: true },
+        );
+        let (sender, mut usb) = mpsc::channel(64);
+        model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
+        let over_usb = |model: &mut Model, usb: &mut mpsc::Receiver<ToHost>| {
+            while usb.try_recv().is_ok() {}
+            model.tick(model.time_ms + 100);
+            std::iter::from_fn(|| usb.try_recv().ok())
+                .flat_map(|transfer| read_all::<UnitMsg>(&transfer))
+                .filter(|message| matches!(message, UnitMsg::ImuBatch(_)))
+                .count()
+        };
+        let ask = |model: &mut Model, request| {
+            model.unit_transfer(UNIT_UUID, &encode_request(1, request));
+        };
+        ask(&mut model, Request::Hello(host_hello()));
+        assert_eq!(over_usb(&mut model, &mut usb), 0, "USB asked for nothing");
+        assert!(over_ble(&mut model, &mut dongle) > 0);
+        ask(&mut model, switch(StreamAction::Enable));
+        assert!(over_usb(&mut model, &mut usb) > 0);
+        assert_eq!(over_ble(&mut model, &mut dongle), 0);
+        // It may stop them for a moment only, so they don't go back to the other host yet.
+        ask(&mut model, switch(StreamAction::DisableAll));
+        assert_eq!(over_usb(&mut model, &mut usb), 0);
+        assert_eq!(over_ble(&mut model, &mut dongle), 0);
+
+        // The host on USB stopped only its own.
+        run(
+            &mut model,
+            Target::default(),
+            Command::UnitUsb { plugged: false },
+        );
+        assert!(over_ble(&mut model, &mut dongle) > 0);
+    }
+
+    #[test]
     fn a_transfer_for_a_unit_that_is_not_connected_is_dropped() {
         let (errors, mut reported) = broadcast::channel(16);
         let mut model = Model::new(errors, SensorModel::default());
@@ -1523,19 +1593,19 @@ mod tests {
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.plugged = true;
         unit.usb = Some(sender);
-        unit.ble_negotiated = true;
+        unit.ble_host.negotiated = true;
         ask(&mut model, 1, Request::Hello(host_hello()));
         ask(&mut model, 2, Request::Reboot);
         let _ = (from_dongle(&mut transfers), usb.try_recv());
 
         model.tick(model.time_ms + 50);
         let unit = &model.units[&UNIT_UUID];
-        assert!(unit.link.is_none() && !unit.ble_negotiated && !unit.usb_negotiated);
+        assert!(unit.link.is_none() && !unit.ble_host.negotiated && !unit.usb_host.negotiated);
         assert_eq!(connected(&model, DONGLE_UUID), &[] as &[Uuid]);
 
         model.tick(model.time_ms + 50);
         assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
-        assert!(!model.units[&UNIT_UUID].ble_negotiated);
+        assert!(!model.units[&UNIT_UUID].ble_host.negotiated);
     }
 
     #[test]
