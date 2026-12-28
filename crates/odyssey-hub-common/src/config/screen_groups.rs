@@ -300,6 +300,7 @@ impl ScreenGroups {
             self.keep_shared_screens(screens);
         }
         self.follow_new_markers(screens);
+        self.fill_in_exposures();
         let before = self.groups.clone();
         self.take_apart(screens);
         self.place_loose_screens(screens, &before);
@@ -369,6 +370,20 @@ impl ScreenGroups {
             self.groups[index].marker_power = power;
             self.groups[index].exposure = None;
             self.groups[index].exposure = self.usual_exposure(power);
+        }
+    }
+
+    /// Groups from before there was a default for their markers have no exposure. They get one now.
+    fn fill_in_exposures(&mut self) {
+        for index in 0..self.groups.len() {
+            let ScreenGroup {
+                marker_power,
+                exposure,
+                ..
+            } = self.groups[index];
+            if exposure.is_none() && default_exposure(marker_power).is_some() {
+                self.groups[index].exposure = self.usual_exposure(marker_power);
+            }
         }
     }
 
@@ -443,7 +458,7 @@ impl ScreenGroups {
     }
 
     /// The exposure that a screen with these markers starts with: that of the first group with the
-    /// same.
+    /// same, or else the default.
     fn usual_exposure(&self, power: MarkerPower) -> Option<ScreenExposurePreset> {
         let earlier = self
             .earlier_exposures
@@ -454,6 +469,7 @@ impl ScreenGroups {
             .filter(|group| group.marker_power == power)
             .find_map(|group| group.exposure)
             .or(earlier.map(|(_, exposure)| *exposure))
+            .or(default_exposure(power))
     }
 
     fn own_group(
@@ -927,6 +943,18 @@ pub(super) struct PowerGroups {
     exposure: ExposureMode,
 }
 
+/// What trackers use on a screen with these markers until someone sets something else. `None` leaves
+/// each tracker on its own exposure. High-power markers are too bright for that one.
+const fn default_exposure(power: MarkerPower) -> Option<ScreenExposurePreset> {
+    match power {
+        MarkerPower::Low => None,
+        MarkerPower::High => Some(ScreenExposurePreset {
+            exposure_us: 500,
+            gain: 1,
+        }),
+    }
+}
+
 /// The screens of a group that go together: those with its marker power that don't look like an
 /// earlier one.
 fn members(group: &ScreenGroup, screens: &CalibratedScreens) -> Vec<u8> {
@@ -997,6 +1025,12 @@ mod tests {
         gain: 2,
     };
 
+    /// What a screen with high-power markers starts with.
+    const HIGH_POWER_START: Option<ScreenExposurePreset> = Some(ScreenExposurePreset {
+        exposure_us: 500,
+        gain: 1,
+    });
+
     /// The group that Odyssey makes for a screen.
     const fn own(screen: u8) -> u32 {
         FIRST_OWN_GROUP + screen as u32
@@ -1058,6 +1092,32 @@ mod tests {
         // Saving them changes nothing that anyone sees.
         assert_eq!(kept(&mixed).resolved(&mixed), groups.resolved(&mixed));
         assert_eq!(kept(&mixed).settled(&mixed), kept(&mixed));
+    }
+
+    #[test]
+    fn high_power_screens_start_with_a_short_exposure() {
+        let exposures = |groups: &ScreenGroups, screens: &CalibratedScreens| -> Vec<_> {
+            let groups = groups.resolved(screens).into_iter();
+            groups.map(|group| group.exposure).collect()
+        };
+        let two = screens(&[(0, LOW), (1, HIGH)], &[]);
+        let mut groups = kept(&two);
+        assert_eq!(exposures(&groups, &two), [None, HIGH_POWER_START]);
+
+        // Saved before there was a default.
+        for group in &mut groups.groups {
+            group.exposure = None;
+        }
+        assert_eq!(exposures(&groups, &two), [None, HIGH_POWER_START]);
+
+        // What someone set stays, and is what the next such screen starts with.
+        groups.set_exposure(own(1), PRESET, &two).unwrap();
+        let alike = screens(&[(0, LOW), (1, HIGH), (2, HIGH)], &[(1, 2)]);
+        groups.keep_up(&alike);
+        assert_eq!(
+            exposures(&groups, &alike),
+            [None, Some(PRESET), Some(PRESET)]
+        );
     }
 
     #[test]
@@ -1138,7 +1198,7 @@ mod tests {
             .iter()
             .map(|group| group.exposure)
             .collect();
-        assert_eq!(shared, [Some(PRESET), Some(PRESET), None]);
+        assert_eq!(shared, [Some(PRESET), Some(PRESET), HIGH_POWER_START]);
         // When they differ later, it keeps the first of its screens.
         groups.set_exposure(own(2), BRIGHT, &four).unwrap();
         assert_eq!(chosen(&groups), Some(vec![1]));
@@ -1224,7 +1284,7 @@ mod tests {
         let exposures: Vec<_> = groups.groups.iter().map(|group| group.exposure).collect();
         assert_eq!(
             exposures,
-            [Some(PRESET), None],
+            [Some(PRESET), HIGH_POWER_START],
             "other markers need another one"
         );
     }
@@ -1365,7 +1425,7 @@ mod tests {
                 shown(&groups, &rewired),
                 list(&[(name, &[0]), ("Screen 2", &[1])])
             );
-            assert_eq!(groups.resolved(&rewired)[1].exposure, None);
+            assert_eq!(groups.resolved(&rewired)[1].exposure, HIGH_POWER_START);
             groups.move_trackers(&[UUID], own(1), &rewired).unwrap();
             // Putting the earlier calibration back puts the screen back too, and its tracker.
             groups.keep_up(&low);
@@ -1379,7 +1439,7 @@ mod tests {
         let low = screens(&[(1, LOW)], &[]);
         let mut groups = kept(&low);
         groups.set_exposure(own(1), PRESET, &low).unwrap();
-        for (power, exposure) in [(HIGH, None), (LOW, Some(PRESET))] {
+        for (power, exposure) in [(HIGH, HIGH_POWER_START), (LOW, Some(PRESET))] {
             let rewired = screens(&[(1, power)], &[]);
             groups.keep_up(&rewired);
             let [group] = &*groups.resolved(&rewired) else {

@@ -23,6 +23,8 @@ use crate::screen_group_store::wire_list;
 
 /// The screens in these tests look alike, so each has a group of its own.
 const FIRST: u32 = 0x1_0000;
+/// Has the same low-power markers as the first.
+const SECOND: u32 = FIRST + 1;
 const HIGH_POWER: u32 = FIRST + 2;
 
 const BRIGHT: ScreenExposurePreset = ScreenExposurePreset {
@@ -398,11 +400,11 @@ async fn a_tracker_follows_its_groups_exposure() {
     assert_eq!(room.exposures(), [(60, 5), (20, 2)]);
     assert_eq!(room.saved().own, Some(FACTORY));
 
-    // High power has no exposure, so the tracker goes back to its own.
-    room.move_all(HIGH_POWER);
+    // The second screen has no exposure, so the tracker goes back to its own.
+    room.move_all(SECOND);
     room.follow().await.unwrap();
     assert_eq!(room.exposures(), [(1, 5)]);
-    let reply = room.sees(|reply| uses(reply, HIGH_POWER)).await;
+    let reply = room.sees(|reply| uses(reply, SECOND)).await;
     assert_eq!(reply.apply_error, None);
 }
 
@@ -417,6 +419,20 @@ async fn a_groups_exposure_leaves_older_firmware_alone() {
     assert!(!reply.presets_supported);
     assert_eq!(reply.apply_error, None);
     assert_eq!(room.exposures(), []);
+}
+
+/// Nobody has set an exposure for either screen.
+#[tokio::test]
+async fn a_tracker_dims_for_high_power_markers_and_gets_its_own_exposure_back() {
+    let mut room = Room::open(true).await;
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), []);
+    room.move_all(HIGH_POWER);
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), [(5, 1)], "500 µs and gain 1");
+    room.move_all(FIRST);
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), [(1, 5)]);
 }
 
 /// The tracker holds one exposure at a time, so its own has to survive a group's.
@@ -542,7 +558,7 @@ async fn a_tracker_that_was_busy_gets_its_own_exposure_back_later() {
     room.follow().await.unwrap();
     assert_eq!(room.exposures(), [(60, 5)]);
 
-    room.move_all(HIGH_POWER);
+    room.move_all(SECOND);
     room.follow().await.expect_err("the tracker is busy");
     room.sync().await;
     room.sync().await;
