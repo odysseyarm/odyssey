@@ -17,13 +17,14 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use crate::device_list::Finder;
 use crate::device_tasks::connection::{
     Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
 };
 use crate::device_tasks::context::{DeviceAddress, DeviceTaskContext};
 use crate::device_tasks::device_handles::DeviceHandles;
 use crate::device_tasks::handler::DeviceConnections;
-use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
+use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
 
@@ -130,7 +131,9 @@ impl SystemBluetoothUnits {
                 .collect()
         };
         for device in departed {
-            self.context.send_message(Message::Disconnect(device)).await;
+            self.context
+                .send_message(Message::Lost(Finder::SystemBluetooth, device.uuid))
+                .await;
         }
         for address in in_reach {
             let listed = self.unserved.lock().contains_key(&address);
@@ -269,8 +272,7 @@ async fn list_unserved(
     let announcement = context.reserve_message().await;
     let mut unserved = unserved.lock();
     if let Some(announcement) = announcement {
-        let channels = DeviceChannels { commands: None };
-        announcement.send(Message::Connect(device.clone(), channels));
+        announcement.send(Message::Found(Finder::SystemBluetooth, device.clone()));
     }
     unserved.insert(address, device);
 }
@@ -314,7 +316,7 @@ mod tests {
         assert!(unserved.lock().contains_key(&address));
         assert!(matches!(
             messages.try_recv(),
-            Ok(Message::Connect(unit, _)) if unit.uuid == address
+            Ok(Message::Found(_, unit)) if unit.uuid == address
         ));
     }
 }

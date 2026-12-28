@@ -8,8 +8,9 @@ use tracing::{info, warn};
 
 use super::direct_usb::Probed;
 use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id};
+use crate::device_list::Finder;
 use crate::device_tasks::context::DeviceAddress;
-use crate::device_tasks::messages::{DeviceChannels, Message};
+use crate::device_tasks::messages::Message;
 use crate::firmware::{DFU_CLASS, DFU_SUBCLASS, lists_dfu_mode};
 
 const DFU_PROTOCOL_RUNTIME: u8 = 0x01;
@@ -128,7 +129,7 @@ impl UsbDeviceManager {
         self.dfu_devices
             .insert(direct_usb_id.to_owned(), entry.clone());
         self.context
-            .send_message(Message::Connect(entry, DeviceChannels { commands: None }))
+            .send_message(Message::Found(Finder::Cable, entry))
             .await;
     }
 
@@ -161,7 +162,9 @@ impl UsbDeviceManager {
                 "DFU device missing from scan, disconnecting: uuid={:02x?}",
                 device.uuid
             );
-            self.context.send_message(Message::Disconnect(device)).await;
+            self.context
+                .send_message(Message::Lost(Finder::Cable, device.uuid))
+                .await;
         }
     }
 }

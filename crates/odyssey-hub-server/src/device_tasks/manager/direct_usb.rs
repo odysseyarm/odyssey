@@ -11,12 +11,13 @@ use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use tracing::{debug, info, warn};
 
 use super::{PresentUsbDevices, UsbDeviceManager, read_firmware_identity, usb_id, warn_if_slow};
+use crate::device_list::Finder;
 use crate::device_tasks::connection::{
     Connection, Unserved, classify, firmware_identity, schema_gate,
 };
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::handler::DeviceConnections;
-use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
+use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::netcore_probe::{ProbeLink, spawn_bootloader_probe, spawn_netcore_probe};
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::device_tasks::usb_probe::read_transport_mode;
@@ -344,7 +345,7 @@ impl UsbDeviceManager {
         );
         self.dfu_devices.insert(direct_usb_id, entry.clone());
         self.context
-            .send_message(Message::Connect(entry, DeviceChannels { commands: None }))
+            .send_message(Message::Found(Finder::Cable, entry))
             .await;
     }
 

@@ -782,7 +782,9 @@ mod tests {
         let listed = scan_until(&mut manager, &devices, async {
             let mut listed = HashSet::new();
             while listed.len() < 2 {
-                if let Message::Connect(device, _) = next(&mut messages).await {
+                if let Message::Connect(device, _) | Message::Found(_, device) =
+                    next(&mut messages).await
+                {
                     listed.insert(device.uuid);
                 }
             }
@@ -796,8 +798,10 @@ mod tests {
         let gone = scan_until(&mut manager, &devices, async {
             let mut gone = HashSet::new();
             while gone.len() < 2 {
-                if let Message::Disconnect(device) = next(&mut messages).await {
-                    gone.insert(device.uuid);
+                if let Message::Disconnect(Device { uuid, .. }) | Message::Lost(_, uuid) =
+                    next(&mut messages).await
+                {
+                    gone.insert(uuid);
                 }
             }
             gone

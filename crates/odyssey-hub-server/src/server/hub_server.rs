@@ -526,7 +526,7 @@ mod tests {
         let tracker = crate::device_list::tests::device(1);
         let uuid = tracker.uuid;
         let (commands, mut tracker_task) = mpsc::channel(4);
-        server.device_list.upsert(tracker, Some(commands));
+        server.device_list.serve(tracker, commands);
         for delay_ms in [10, 20] {
             server
                 .set_shot_delay(Request::new(SetShotDelayRequest {

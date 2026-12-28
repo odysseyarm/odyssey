@@ -12,7 +12,7 @@ use crate::device_tasks::connection::{
 };
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::handler::DeviceConnections;
-use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
+use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 
 impl HubManager {
     /// Brings the managed units in line with a snapshot. On a retry (`is_retry`) units that
@@ -184,9 +184,9 @@ impl HubManager {
         tracing::warn!("Dongle unit {address:02x?} is {unserved:?}; listing it without control");
         let name = self.context.remembered_name(address).await;
         let device = unserved_radio_device(address, name, unserved);
-        self.units.insert(address, HubUnit::Listed(device.clone()));
+        self.units.insert(address, HubUnit::Listed(device.uuid));
         self.context
-            .send_message(Message::Connect(device, DeviceChannels { commands: None }))
+            .send_message(Message::Found(self.finder(), device))
             .await;
     }
 

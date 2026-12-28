@@ -14,7 +14,7 @@ use tracing::info;
 
 use super::context::{DeviceAddress, DeviceTaskContext};
 use super::handler::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
-use super::messages::{DeviceChannels, DeviceTaskMessage, Message};
+use super::messages::{DeviceTaskMessage, Message};
 
 /// Capacity of a handler's control channel.
 const HANDLER_CHANNEL_CAPACITY: usize = 32;
@@ -72,10 +72,7 @@ impl DeviceHandles {
         let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
         if let Some(announcement) = announcement {
             // The handler serves commands that need events (like Zero) once events are available.
-            let channels = DeviceChannels {
-                commands: Some(commands.clone()),
-            };
-            announcement.send(Message::Connect(device.clone(), channels));
+            announcement.send(Message::Connect(device.clone(), commands.clone()));
         }
         let uuid = device.uuid;
         let cable_in_use = Arc::new(AtomicBool::new(device.transport == Transport::Usb));

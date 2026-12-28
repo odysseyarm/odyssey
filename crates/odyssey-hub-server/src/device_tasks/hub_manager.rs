@@ -15,7 +15,6 @@ use std::time::Duration;
 use backon::{ConstantBuilder, Retryable as _};
 use futures::stream::{self, BoxStream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
-use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
 use odyssey_usb::Result;
 use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent};
@@ -35,6 +34,7 @@ use super::messages::{
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
 /// manager waits for a fresh snapshot instead of retrying on its own.
 const MAX_HUB_CONNECT_ATTEMPTS: u8 = 5;
+use crate::device_list::Finder;
 
 /// How often devices whose connect failed are retried.
 const RETRY_TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -70,8 +70,8 @@ enum HubUnit {
         uuid: DeviceAddress,
         commands: mpsc::Sender<DeviceTaskMessage>,
     },
-    /// Only in the device list, as it is there.
-    Listed(Device),
+    /// Only in the device list, under this UUID.
+    Listed(DeviceAddress),
 }
 
 /// Manages one dongle: tracks which units it reports over Bluetooth, gives each a
@@ -409,10 +409,16 @@ impl HubManager {
                     )))
                     .await;
             }
-            HubUnit::Listed(device) => {
-                self.context.send_message(Message::Disconnect(device)).await;
+            HubUnit::Listed(uuid) => {
+                self.context
+                    .send_message(Message::Lost(self.finder(), uuid))
+                    .await;
             }
         }
+    }
+
+    fn finder(&self) -> Finder {
+        Finder::Dongle(self.dongle.id.clone())
     }
 
     fn dongle_info(&self) -> DongleInfo {
@@ -644,14 +650,14 @@ mod tests {
 
             dongle.reports(&[SILENT_UNIT]).await;
             assert!(matches!(next(&mut messages).await,
-                Message::Connect(unit, _) if unit.uuid == SILENT_UNIT));
+                Message::Found(_, unit) if unit.uuid == SILENT_UNIT));
             assert_eq!(
                 updated(&mut messages).await.connected_devices,
                 [SILENT_UNIT]
             );
             dongle.reports(&[]).await;
             assert!(matches!(next(&mut messages).await,
-                Message::Disconnect(unit) if unit.uuid == SILENT_UNIT));
+                Message::Lost(_, uuid) if uuid == SILENT_UNIT));
             assert_eq!(updated(&mut messages).await.connected_devices, NO_UNITS);
 
             dongle.reports(&[SILENT_UNIT]).await;
@@ -665,7 +671,7 @@ mod tests {
                 Message::DongleDisconnect(_)
             ));
             assert!(matches!(next(&mut messages).await,
-                Message::Disconnect(unit) if unit.uuid == SILENT_UNIT));
+                Message::Lost(_, uuid) if uuid == SILENT_UNIT));
             task.await.expect("the task ends");
         }
 

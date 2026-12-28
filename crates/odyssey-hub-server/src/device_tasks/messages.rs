@@ -13,6 +13,7 @@ use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::transport_selection::TransportSelection;
+use crate::device_list::Finder;
 
 /// Answer channel of a request: the value, or the reason it failed, as text for the RPC reply.
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, String>>;
@@ -313,12 +314,6 @@ impl DeviceTaskMessage {
     }
 }
 
-/// The channels that reach a device's handler task.
-pub(crate) struct DeviceChannels {
-    /// `None` for a control-only device. A reconnect without one keeps the listed channel.
-    pub commands: Option<mpsc::Sender<DeviceTaskMessage>>,
-}
-
 /// Commands for a dongle's hub manager task.
 pub(crate) enum DongleTaskMessage {
     StartPairing {
@@ -384,10 +379,16 @@ pub(crate) struct DongleInfo {
 
 /// Messages emitted by `device_tasks` to the rest of the system.
 pub(crate) enum Message {
-    Connect(Device, DeviceChannels),
+    /// A handler serves the device and takes commands for it here.
+    Connect(Device, mpsc::Sender<DeviceTaskMessage>),
+    /// The handler of the device ended.
     Disconnect(Device),
     /// Device metadata changed (e.g. capabilities).
     UpdateDevice(Device),
+    /// A device was found that gets no handler.
+    Found(Finder, Device),
+    /// A device that was [`Self::Found`] is gone.
+    Lost(Finder, [u8; 6]),
     /// Only the name of the device with this UUID changed.
     UpdateName([u8; 6], String),
     DongleConnect(DongleInfo, mpsc::Sender<DongleTaskMessage>),

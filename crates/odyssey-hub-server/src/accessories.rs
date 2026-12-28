@@ -1432,6 +1432,7 @@ mod tests {
     use odyssey_hub_common::device::Device;
 
     use super::*;
+    use crate::device_list::Finder;
     use crate::device_list::tests::device;
     use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
 
@@ -1939,12 +1940,12 @@ mod tests {
             },
         };
         manager.apply(reported("0.1.3"));
-        manager.device_list.upsert(board.clone(), None);
+        manager.device_list.add_found(Finder::Cable, board.clone());
         manager.reconcile();
         assert!(manager.marker_updates.contains_key(&address));
 
         board.firmware_identity = "0.1.4".parse().unwrap();
-        manager.device_list.upsert(board, None);
+        manager.device_list.add_found(Finder::Cable, board);
         manager.reconcile();
         assert!(!manager.marker_updates.contains_key(&address));
 
@@ -2076,7 +2077,9 @@ mod tests {
         let (list, mut incoming) = listed_dongle();
         let (mut context, info_sender, _demand) = dongle_session(info, list);
         info_sender.send_replace(HashMap::from([(address, saved)]));
-        context.device_list.upsert(assigned_device(), None);
+        context
+            .device_list
+            .serve(assigned_device(), mpsc::channel(1).0);
         let (event_tx, mut impacts) = broadcast::channel(4);
         context.event_tx = event_tx;
         let stop = context.stop.clone();
@@ -2389,7 +2392,7 @@ mod tests {
     #[test]
     fn a_shot_becomes_an_impact_on_the_assigned_device() {
         let device_list = DeviceList::default();
-        device_list.upsert(assigned_device(), None);
+        device_list.serve(assigned_device(), mpsc::channel(1).0);
 
         let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
         info.assignment = std::num::NonZeroU64::new(u64::from_le_bytes([1, 2, 3, 4, 5, 6, 0, 0]));

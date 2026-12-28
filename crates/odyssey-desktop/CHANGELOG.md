@@ -192,3 +192,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - With a tracker's cable plugged in, the aim no longer stops for up to 15 seconds at a time when its Bluetooth connection doesn't answer.
 - On Windows, Odyssey no longer crashes when a Bluetooth device nearby sends a broken advertisement, and it sees that a marker board is in pairing mode.
 - On Linux, Odyssey finds trackers and accessories faster over this computer's Bluetooth, because it no longer looks for classic Bluetooth devices, such as headphones, at the same time.
+- A tracker that needs a firmware update stays listed over its dongle after you pull its cable. Before, it could disappear until it connected to the dongle again.
