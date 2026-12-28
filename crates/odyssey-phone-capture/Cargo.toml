@@ -1,0 +1,49 @@
+[package]
+name = "odyssey-phone-capture"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The web page that calibrates a screen with a phone, and its link to the computer"
+
+[lints]
+workspace = true
+
+[features]
+default = ["server"]
+# The computer's side. The website builds the phone's side without it, for the browser.
+server = ["dep:axum", "dep:hyper", "dep:parking_lot", "dep:rand", "dep:str0m", "dep:str0m-rust-crypto", "dep:tokio"]
+# Lets the computer fetch a result from the website. Without it, nothing here opens a connection
+# to the internet.
+drop-box = ["server", "dep:reqwest"]
+# The phone's side for JavaScript. The website builds it for the browser.
+web = ["dep:wasm-bindgen"]
+
+[dependencies]
+# The browser makes the random numbers, so this needs none of its own.
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+axum = { version = "0.6", optional = true }
+base64 = "0.22"
+bytes = "1"
+hex = { workspace = true }
+hkdf = "0.13"
+hyper = { version = "0.14", features = ["server", "http1"], optional = true }
+image = { version = "0.25.6", default-features = false, features = ["jpeg"] }
+nalgebra = "0.35"
+odyssey-autocalib = { workspace = true }
+odyssey-common = { workspace = true }
+parking_lot = { workspace = true, optional = true }
+rand = { version = "0.9", optional = true }
+reqwest = { workspace = true, optional = true }
+serde = { version = "1.0.197", features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.11"
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"], optional = true }
+str0m-rust-crypto = { version = "0.7", optional = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"], optional = true }
+tracing = { workspace = true }
+wasm-bindgen = { version = "0.2", optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }

@@ -6,19 +6,21 @@
 //! phone and the room, so a light only has to stand out from what is right around it, and one
 //! photo can't tell a marker from a standby light.
 //!
-//! [`solve()`] puts photos from different places together and tells them apart. The
-//! `phone_bench` example measures all of it on simulated photos.
+//! [`solve()`] puts photos from different places together and tells them apart, or [`Survey`] lets a
+//! person do it. The `phone_bench` example measures all of it on simulated photos.
 
 use image::{Rgb, RgbImage};
 use nalgebra::{Matrix2, Matrix3, Point2, Vector2};
 
 use crate::camera::Intrinsics;
-use crate::pattern::{DetectFailure, Detection, Pattern, detect};
+use crate::pattern::{DetectFailure, Detection, EdgeCheck, Pattern, check_edges, detect};
 use crate::plane::{apply_homography, undistort_pixel};
 
 mod solve;
 
-pub use solve::{PhoneError, PhoneFit, solve};
+pub use solve::{
+    MAX_DEPTH_M, MAX_ERROR_M, PhoneError, PhoneFit, Survey, calibration, solve, viewing_angle,
+};
 
 /// How far beyond the picture's edge a light may be, in meters: across a wide bezel and to the
 /// far side of a marker's housing.
@@ -83,6 +85,9 @@ pub struct Photo {
     /// Lights around the screen, clockwise from the top left: the markers, and anything that
     /// looks like one.
     pub lights: Vec<MarkerLight>,
+    /// Whether the screen shows the whole picture. A TV that crops it also enlarges it, so the
+    /// picture is bigger than the screen.
+    pub edges: EdgeCheck,
     /// Width and height in pixels.
     pub size_px: (u32, u32),
 }
@@ -107,7 +112,9 @@ pub fn read_photo(
         pattern.aspect(),
         screen_height_m,
     );
+    let edges = check_edges(pattern, image, &intrinsics, &screen.homography);
     Ok(Photo {
+        edges,
         screen,
         lights,
         size_px: image.dimensions(),
