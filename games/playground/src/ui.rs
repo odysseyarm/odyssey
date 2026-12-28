@@ -703,13 +703,13 @@ fn not_calibrated(hub: &Hub) -> (Cow<'static, str>, Cow<'static, str>) {
     let Target::Uncalibrated(Some(id)) = hub.target else {
         return (
             "Screen not calibrated".into(),
-            "Calibrate this screen in Odyssey Desktop, then come back.".into(),
+            "Calibrate this screen in Odyssey Desktop. Until then, play with the mouse.".into(),
         );
     };
     let name = screen_label(id);
     (
         format!("{name} not calibrated").into(),
-        format!("Calibrate {name} in Odyssey Desktop, then come back.").into(),
+        format!("Calibrate {name} in Odyssey Desktop. Until then, play with the mouse.").into(),
     )
 }
 

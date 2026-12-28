@@ -432,9 +432,11 @@ impl Hub {
     }
 
     /// The trackers that play on this screen. One that has aimed at another screen for a while
-    /// plays over there.
+    /// plays over there. No aim or shot counts while the game has no screen, or while nobody knows
+    /// where on it the window is.
     fn here(&self) -> impl Iterator<Item = &Tracker> {
-        let trackers = self.trackers.iter().filter(|_| self.pane != Pane::Unknown);
+        let playable = self.chosen.is_some() && self.pane != Pane::Unknown;
+        let trackers = self.trackers.iter().filter(move |_| playable);
         trackers
             .filter(|tracker| tracker.ready() && (!tracker.aim.elsewhere || tracker.aim.stays()))
     }
@@ -966,6 +968,12 @@ mod tests {
         let aimed = hub.trackers[1].aim.latest.unwrap();
         assert!(hub.shot([2; 6], &aimed).is_none());
         assert_eq!(hub.trackers[1].shots, 0);
+        hub.pane = Pane::Whole;
+        assert_eq!(hub.present(&settings), [Shooter::Tracker([2; 6])]);
+        // The screen isn't calibrated, or the player is asked which one it is.
+        hub.chosen = None;
+        assert_eq!(hub.present(&settings), [Shooter::Mouse]);
+        assert_eq!(hub.view(&settings), View::Keyboard);
     }
 
     #[test]

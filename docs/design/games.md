@@ -36,8 +36,8 @@ over bright and dark scenes.
 - A shot counts at the moment the trigger broke, as
   [Scoring shots](../sdk/shots.md) describes. Do not score the latest aim.
 - The mouse always works menus. During play, the mouse is a player when no tracker
-  is connected. A setting, off by default, lets it join as a separate player next
-  to the trackers.
+  can play: none is connected, or the screen is not calibrated. A setting, off by
+  default, lets it join as a separate player next to the trackers.
 - The mouse never shares a score with a tracker.
 
 ## Players
