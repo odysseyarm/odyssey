@@ -90,6 +90,34 @@ impl From<odyssey_hub_client::client::ClientError> for ClientError {
     }
 }
 
+/// How a change to a device's zero ended.
+///
+/// Since: Unreleased.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZeroOutcome {
+    Done,
+    /// Nobody knows where the device is, because its camera doesn't see the markers of a
+    /// calibrated screen. Its zero is as before.
+    NoAim,
+    /// Odyssey Desktop took the request and didn't say how it ended. Versions up to 0.7.5 only
+    /// send a `ZeroResult` device event. Also passed with an error.
+    Unknown,
+}
+
+impl From<odyssey_hub_common::zero::ZeroOutcome> for ZeroOutcome {
+    fn from(outcome: odyssey_hub_common::zero::ZeroOutcome) -> Self {
+        use odyssey_hub_common::zero::ZeroOutcome as Hub;
+
+        match outcome {
+            Hub::Done => Self::Done,
+            Hub::NoAim => Self::NoAim,
+            // The SDK has no call that saves a zero or puts one back.
+            Hub::NotSaved(_) | Hub::NothingToPutBack | Hub::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// Creates a client that is not connected yet.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -427,8 +455,7 @@ pub unsafe extern "C" fn client_flash_settings(
 
 /// Restores the saved zero of `device`, or removes its zero if none is saved.
 ///
-/// `callback` reports only whether the hub accepted the request. The outcome arrives as a
-/// `ZeroResult` device event.
+/// Passes how it ended to `callback`. Every connected app also gets a `ZeroResult` device event.
 ///
 /// # Safety
 ///
@@ -445,7 +472,7 @@ pub unsafe extern "C" fn client_reset_zero(
     client: *mut Client,
     userdata: UserObj,
     device: crate::device::Device,
-    callback: extern "C" fn(UserObj, ClientError),
+    callback: extern "C" fn(UserObj, ClientError, ZeroOutcome),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
     let handle = unsafe { &*handle };
@@ -455,24 +482,20 @@ pub unsafe extern "C" fn client_reset_zero(
 
     tokio::spawn(async move {
         let Some(client) = client else {
-            return callback(userdata, ClientError::NotConnected);
+            return callback(userdata, ClientError::NotConnected, ZeroOutcome::Unknown);
         };
-        let result = client.device(device.into()).reset_zero().await;
-
-        let error = match result {
-            Ok(()) => ClientError::None,
-            Err(error) => ClientError::from(error),
-        };
-
-        callback(userdata, error);
+        match client.device(device.into()).reset_zero().await {
+            Ok(outcome) => callback(userdata, ClientError::None, outcome.into()),
+            Err(error) => callback(userdata, error.into(), ZeroOutcome::Unknown),
+        }
     });
 }
 
 /// Zeroes `device` so that its aimpoint lands on `target`.
 ///
 /// `translation` is where the sight line starts relative to the tracker, in meters.
-/// `callback` reports only whether the hub accepted the request. The outcome arrives as a
-/// `ZeroResult` device event.
+///
+/// Passes how it ended to `callback`. Every connected app also gets a `ZeroResult` device event.
 ///
 /// # Safety
 ///
@@ -491,7 +514,7 @@ pub unsafe extern "C" fn client_zero(
     device: crate::device::Device,
     translation: crate::funny::Vector3f32,
     target: crate::funny::Vector2f32,
-    callback: extern "C" fn(UserObj, ClientError),
+    callback: extern "C" fn(UserObj, ClientError, ZeroOutcome),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
     let handle = unsafe { &*handle };
@@ -511,17 +534,16 @@ pub unsafe extern "C" fn client_zero(
 
     tokio::spawn(async move {
         let Some(client) = client else {
-            return callback(userdata, ClientError::NotConnected);
+            return callback(userdata, ClientError::NotConnected, ZeroOutcome::Unknown);
         };
         let result = client
             .device(device.into())
             .zero(translation, target, None)
             .await;
-        let error = match result {
-            Ok(()) => ClientError::None,
-            Err(error) => ClientError::from(error),
-        };
-        callback(userdata, error);
+        match result {
+            Ok(outcome) => callback(userdata, ClientError::None, outcome.into()),
+            Err(error) => callback(userdata, error.into(), ZeroOutcome::Unknown),
+        }
     });
 }
 

@@ -15,7 +15,7 @@ use odyssey_hub_server_interface::{
     ScreenInfoByIdRequest, ScreenInfoReply, ScreenListReply, ScreenListRequest,
     SetShotDelayRequest, SubscribeAccessoryMapRequest, SubscribeDeviceListRequest,
     SubscribeEventsRequest, SubscribeScreenListRequest, SubscribeShotDelayRequest,
-    WriteRegisterRequest, WriteVendorRequest, ZeroRequest, camera_from_wire,
+    WriteRegisterRequest, WriteVendorRequest, ZeroReply, ZeroRequest, camera_from_wire,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -383,34 +383,37 @@ impl Service for HubServer {
     async fn clear_zero(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let task = self.device_task("clear_zero", uuid_from_bytes(&request.into_inner().uuid)?)?;
-        task.send_now(DeviceTaskMessage::ClearZero)?;
-        Ok(ok_empty())
+        Ok(Response::new(
+            task.request(DeviceTaskMessage::ClearZero).await?.into(),
+        ))
     }
 
     async fn reset_zero(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let task = self.device_task("reset_zero", uuid_from_bytes(&request.into_inner().uuid)?)?;
-        task.send_now(DeviceTaskMessage::ResetZero)?;
-        Ok(ok_empty())
+        Ok(Response::new(
+            task.request(DeviceTaskMessage::ResetZero).await?.into(),
+        ))
     }
 
     async fn save_zero(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let task = self.device_task("save_zero", uuid_from_bytes(&request.into_inner().uuid)?)?;
-        task.send_now(DeviceTaskMessage::SaveZero)?;
-        Ok(ok_empty())
+        Ok(Response::new(
+            task.request(DeviceTaskMessage::SaveZero).await?.into(),
+        ))
     }
 
     async fn zero(
         &self,
         request: tonic::Request<ZeroRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let ZeroRequest {
             device,
             translation,
@@ -430,11 +433,14 @@ impl Service for HubServer {
             .map_err(RpcError::MissingField)?;
 
         let task = self.device_task("zero", uuid)?;
-        task.send_now(DeviceTaskMessage::Zero(
-            Some(nalgebra::Translation3::from(translation)),
-            nalgebra::Point2::from(target),
-            tracking_event,
-        ))?;
-        Ok(ok_empty())
+        let outcome = task
+            .request(|reply| DeviceTaskMessage::Zero {
+                translation: Some(nalgebra::Translation3::from(translation)),
+                target: nalgebra::Point2::from(target),
+                tracking_event,
+                reply,
+            })
+            .await?;
+        Ok(Response::new(outcome.into()))
     }
 }

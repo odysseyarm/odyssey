@@ -22,10 +22,10 @@ service Service {
   rpc ReadRegister(ReadRegisterRequest) returns (ReadRegisterReply) {}
   rpc WriteRegister(WriteRegisterRequest) returns (EmptyReply) {}
   rpc FlashSettings(FlashSettingsRequest) returns (EmptyReply) {}
-  rpc ClearZero(Device) returns (EmptyReply) {}
-  rpc ResetZero(Device) returns (EmptyReply) {}
-  rpc SaveZero(Device) returns (EmptyReply) {}
-  rpc Zero(ZeroRequest) returns (EmptyReply) {}
+  rpc ClearZero(Device) returns (ZeroReply) {}
+  rpc ResetZero(Device) returns (ZeroReply) {}
+  rpc SaveZero(Device) returns (ZeroReply) {}
+  rpc Zero(ZeroRequest) returns (ZeroReply) {}
 
   rpc ResetShotDelay(Device) returns (ResetShotDelayReply) {}
   rpc GetShotDelay(Device) returns (GetShotDelayReply) {}
@@ -39,10 +39,9 @@ service Service {
 service Internal {
   rpc GetSightOffset(Device) returns (SightOffsetReply) {}
   // Keeps the active sight translation. Desktop supplies only a target and optional pose.
-  rpc Rezero(ZeroRequest) returns (EmptyReply) {}
-  // Puts back the zero that the last ResetZero or ClearZero replaced. The result comes as a
-  // ZeroResult event, which is false when there is nothing to put back.
-  rpc UndoZeroChange(Device) returns (EmptyReply) {}
+  rpc Rezero(ZeroRequest) returns (ZeroReply) {}
+  // Puts back the zero that the last ResetZero or ClearZero replaced.
+  rpc UndoZeroChange(Device) returns (ZeroReply) {}
   // The screens this tracker uses, and where it takes its exposure from.
   rpc SubscribeTrackerScreens(Device) returns (stream TrackerScreensReply) {}
   // Moves every tracker to a group, connected or not. New trackers start there too.
@@ -643,6 +642,21 @@ message ZeroRequest {
   Vector3 translation = 2;
   Vector2 target = 3;
   DeviceEvent.TrackingEvent tracking_event = 4;
+}
+
+// How a change to a tracker's zero ended. Every client also gets a ZeroResult or SaveZeroResult
+// event. An older hub only sends the event, and replies with nothing before it makes the change.
+message ZeroReply {
+  ZeroOutcome outcome = 1;
+  string problem = 2; // Why the zero couldn't be saved.
+}
+
+enum ZeroOutcome {
+  ZERO_OUTCOME_UNSPECIFIED = 0; // The hub doesn't say.
+  ZERO_OUTCOME_DONE = 1;
+  ZERO_OUTCOME_NO_AIM = 2; // Nobody knows where the tracker is, so it can't be zeroed.
+  ZERO_OUTCOME_NOTHING_TO_PUT_BACK = 3;
+  ZERO_OUTCOME_NOT_SAVED = 4; // `problem` says why.
 }
 
 message ReadRegisterRequest {

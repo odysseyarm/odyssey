@@ -24,6 +24,8 @@ use std::time::Duration;
 
 use futures::stream::{Fuse, StreamExt as _};
 use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
+use odyssey_hub_common::events::DeviceEventKind;
+use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -334,8 +336,14 @@ impl DeviceHandler {
             DeviceTaskMessage::RemoveEventsDevice(owner) => {
                 return self.on_remove_events_device(owner).await;
             }
-            DeviceTaskMessage::ResetZero => self.on_reset_zero().await,
-            DeviceTaskMessage::SaveZero => self.on_save_zero().await,
+            DeviceTaskMessage::ResetZero(reply) => {
+                self.on_reset_zero().await;
+                self.finish_zero(DeviceEventKind::ZeroResult, ZeroOutcome::Done, reply);
+            }
+            DeviceTaskMessage::SaveZero(reply) => {
+                let outcome = self.on_save_zero().await;
+                self.finish_zero(DeviceEventKind::SaveZeroResult, outcome, reply);
+            }
             DeviceTaskMessage::SubscribeTrackerScreens(reply) => {
                 self.sync_screen_groups().await;
                 let _ = reply.send(Ok(self.screen_groups.subscribe()));
@@ -355,11 +363,23 @@ impl DeviceHandler {
             DeviceTaskMessage::GetSightOffset(reply) => {
                 let _ = reply.send(Ok(self.on_get_sight_offset().await));
             }
-            DeviceTaskMessage::Zero(translation, target, tracking_event) => {
-                self.on_zero(translation, target, tracking_event).await;
+            DeviceTaskMessage::Zero {
+                translation,
+                target,
+                tracking_event,
+                reply,
+            } => {
+                let outcome = self.on_zero(translation, target, tracking_event).await;
+                self.finish_zero(DeviceEventKind::ZeroResult, outcome, reply);
             }
-            DeviceTaskMessage::ClearZero => self.on_clear_zero().await,
-            DeviceTaskMessage::UndoZeroChange => self.on_undo_zero_change().await,
+            DeviceTaskMessage::ClearZero(reply) => {
+                self.on_clear_zero().await;
+                self.finish_zero(DeviceEventKind::ZeroResult, ZeroOutcome::Done, reply);
+            }
+            DeviceTaskMessage::UndoZeroChange(reply) => {
+                let outcome = self.on_undo_zero_change().await;
+                self.finish_zero(DeviceEventKind::ZeroResult, outcome, reply);
+            }
             DeviceTaskMessage::WriteVendor(tag, data) => self.on_write_vendor(tag, &data).await,
             DeviceTaskMessage::MarkerHint(hint) => self.on_marker_hint(hint).await,
             DeviceTaskMessage::OtaExchange { frame, reply } => {

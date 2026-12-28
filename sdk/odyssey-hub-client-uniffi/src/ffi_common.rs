@@ -74,6 +74,38 @@ pub enum Event {
     DonglePairingResult(DonglePairingResult),
 }
 
+/// How a change to a device's zero ended.
+///
+/// Since: Unreleased.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum ZeroOutcome {
+    Done,
+    /// Nobody knows where the device is, because its camera doesn't see the markers of a
+    /// calibrated screen. Its zero is as before.
+    NoAim,
+    /// The zero stays in use, but only until Odyssey Desktop closes. `problem` says why.
+    NotSaved {
+        problem: String,
+    },
+    /// Odyssey Desktop took the request and didn't say how it ended. Versions up to 0.7.5 only
+    /// send a `ZeroResult` or `SaveZeroResult` event.
+    Unknown,
+}
+
+impl From<common::zero::ZeroOutcome> for ZeroOutcome {
+    fn from(outcome: common::zero::ZeroOutcome) -> Self {
+        use common::zero::ZeroOutcome as Hub;
+
+        match outcome {
+            Hub::Done => Self::Done,
+            Hub::NoAim => Self::NoAim,
+            Hub::NotSaved(problem) => Self::NotSaved { problem },
+            // The SDK has no call that puts back a zero.
+            Hub::NothingToPutBack | Hub::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// The outcome of pairing a device with a dongle.
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).

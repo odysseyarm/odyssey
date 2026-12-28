@@ -517,6 +517,43 @@ mod tests {
         assert_eq!(error.code(), Code::InvalidArgument);
     }
 
+    #[tokio::test]
+    async fn a_zero_call_answers_with_what_came_of_it() {
+        use odyssey_hub_common::zero::ZeroOutcome;
+        use odyssey_hub_server_interface::Device;
+        use odyssey_hub_server_interface::internal_server::Internal as _;
+        use odyssey_hub_server_interface::service_server::Service as _;
+        use tonic::Request;
+
+        let full = ZeroOutcome::NotSaved("the disk is full".to_owned());
+        let server = server();
+        let tracker = crate::device_list::tests::device(1);
+        let device = Device {
+            uuid: tracker.uuid.to_vec(),
+            ..Default::default()
+        };
+        let (commands, mut tracker_task) = mpsc::channel(4);
+        server.device_list.serve(tracker, commands);
+        let answer = full.clone();
+        tokio::spawn(async move {
+            while let Some(command) = tracker_task.recv().await {
+                let (reply, outcome) = match command {
+                    DeviceTaskMessage::SaveZero(reply) => (reply, answer.clone()),
+                    DeviceTaskMessage::UndoZeroChange(reply) => {
+                        (reply, ZeroOutcome::NothingToPutBack)
+                    }
+                    other => panic!("nobody sent {other:?}"),
+                };
+                reply.send(Ok(outcome)).expect("the call waits for it");
+            }
+        });
+        let saved = server.save_zero(Request::new(device.clone())).await;
+        assert_eq!(ZeroOutcome::from(saved.unwrap().into_inner()), full);
+        let undone = server.undo_zero_change(Request::new(device)).await;
+        let undone = ZeroOutcome::from(undone.unwrap().into_inner());
+        assert_eq!(undone, ZeroOutcome::NothingToPutBack);
+    }
+
     /// A tracker's task can be seconds behind with its messages. A delay sent through them would
     /// then replace the one that was set after it.
     #[tokio::test]

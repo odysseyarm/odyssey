@@ -12,6 +12,7 @@ use odyssey_common::ScreenId;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
@@ -27,7 +28,7 @@ use super::{CALL_TIMEOUT, DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::context::{
     Calibrations, DeviceTaskContext, SavedSettings, ScreenCalibrations,
 };
-use crate::device_tasks::messages::{DeviceTaskMessage, Message};
+use crate::device_tasks::messages::{DeviceTaskMessage, Message, Reply};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
 use crate::device_tasks::tracking::ZeroBasis;
 use crate::device_tasks::transport_selection::TransportSelection;
@@ -568,6 +569,29 @@ impl Harness {
         result.expect_err("the handler refuses the request");
     }
 
+    /// Makes a change to the zero, whose answer and event have to agree.
+    async fn zero(
+        &mut self,
+        change: impl FnOnce(Reply<ZeroOutcome>) -> DeviceTaskMessage,
+    ) -> ZeroOutcome {
+        let outcome = self.ask(change).await.expect("a change has an outcome");
+        let DeviceEventKind::ZeroResult(done) = self.next_device_event().await else {
+            panic!("everyone else gets a zero result");
+        };
+        assert_eq!(done, outcome == ZeroOutcome::Done);
+        outcome
+    }
+
+    async fn save_zero(&mut self) -> ZeroOutcome {
+        let saved = self.ask(DeviceTaskMessage::SaveZero).await;
+        let outcome = saved.expect("saving has an outcome");
+        let DeviceEventKind::SaveZeroResult(done) = self.next_device_event().await else {
+            panic!("everyone else gets a save result");
+        };
+        assert_eq!(done, outcome == ZeroOutcome::Done);
+        outcome
+    }
+
     async fn send(&self, message: DeviceTaskMessage) {
         self.commands
             .send(message)
@@ -834,19 +858,15 @@ async fn departing_old_dongle_cannot_remove_replacement_events() {
 #[tokio::test]
 async fn zeroing_without_a_pose_reports_failure() {
     let mut harness = start_handler(device(false));
-    harness
-        .commands
-        .send(DeviceTaskMessage::Zero(
-            Some(Translation3::identity()),
-            Point2::new(0.5, 0.5),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(false)
-    ));
+    let outcome = harness
+        .zero(|reply| DeviceTaskMessage::Zero {
+            translation: Some(Translation3::identity()),
+            target: Point2::new(0.5, 0.5),
+            tracking_event: None,
+            reply,
+        })
+        .await;
+    assert_eq!(outcome, ZeroOutcome::NoAim);
     assert!(harness.context.device_offsets.lock().await.is_empty());
 }
 
@@ -878,7 +898,8 @@ fn reset_and_clear_zero_follow_the_saved_offset() {
 #[ignore = "runs inside reset_and_clear_zero_follow_the_saved_offset"]
 async fn zero_scenarios() {
     let root = std::env::var_os(CONFIG_ROOT_ENV).expect("started by the parent test");
-    odyssey_hub_common::config::set_simulation_config_root(root.into()).unwrap();
+    let root = std::path::PathBuf::from(root);
+    odyssey_hub_common::config::set_simulation_config_root(root.clone()).unwrap();
     let saved = Isometry3::translation(0.0, 0.1, 0.0);
     let unsaved = Isometry3::translation(0.0, 0.0, 0.2);
     let mut harness = start_handler(device(false));
@@ -894,11 +915,8 @@ async fn zero_scenarios() {
         .lock()
         .await
         .insert(UUID, unsaved);
-    harness.send(DeviceTaskMessage::ResetZero).await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
+    let outcome = harness.zero(DeviceTaskMessage::ResetZero).await;
+    assert_eq!(outcome, ZeroOutcome::Done);
     assert_eq!(offset(&harness).await, None);
 
     // Saved: reset restores it after an unsaved zero.
@@ -911,19 +929,13 @@ async fn zero_scenarios() {
         .lock()
         .await
         .insert(UUID, unsaved);
-    harness.send(DeviceTaskMessage::ResetZero).await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
+    let outcome = harness.zero(DeviceTaskMessage::ResetZero).await;
+    assert_eq!(outcome, ZeroOutcome::Done);
     assert_eq!(offset(&harness).await, Some(saved));
 
     // Clear removes the offset in memory and keeps the file, with a result that is not a save.
-    harness.send(DeviceTaskMessage::ClearZero).await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
+    let outcome = harness.zero(DeviceTaskMessage::ClearZero).await;
+    assert_eq!(outcome, ZeroOutcome::Done);
     assert_eq!(offset(&harness).await, None);
     let on_disk = odyssey_hub_common::config::device_offsets_async()
         .await
@@ -931,13 +943,10 @@ async fn zero_scenarios() {
     assert_eq!(on_disk.get(&UUID), Some(&saved));
 
     // Undo brings back the removed zero once.
-    for (done, offset_after) in [(true, Some(saved)), (false, Some(saved))] {
-        harness.send(DeviceTaskMessage::UndoZeroChange).await;
-        assert!(matches!(
-            harness.next_device_event().await,
-            DeviceEventKind::ZeroResult(result) if result == done
-        ));
-        assert_eq!(offset(&harness).await, offset_after);
+    for want in [ZeroOutcome::Done, ZeroOutcome::NothingToPutBack] {
+        let outcome = harness.zero(DeviceTaskMessage::UndoZeroChange).await;
+        assert_eq!(outcome, want);
+        assert_eq!(offset(&harness).await, Some(saved));
     }
 
     // It also brings back a zero that was never saved.
@@ -947,25 +956,17 @@ async fn zero_scenarios() {
         .lock()
         .await
         .insert(UUID, unsaved);
-    for command in [
+    for change in [
         DeviceTaskMessage::ResetZero,
         DeviceTaskMessage::UndoZeroChange,
     ] {
-        harness.send(command).await;
-        assert!(matches!(
-            harness.next_device_event().await,
-            DeviceEventKind::ZeroResult(true)
-        ));
+        assert_eq!(harness.zero(change).await, ZeroOutcome::Done);
     }
     assert_eq!(offset(&harness).await, Some(unsaved));
     harness.context.device_offsets.lock().await.remove(&UUID);
 
     // Saving a removed zero removes the saved one too.
-    harness.send(DeviceTaskMessage::SaveZero).await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::SaveZeroResult(true)
-    ));
+    assert_eq!(harness.save_zero().await, ZeroOutcome::Done);
     let disk = odyssey_hub_common::config::device_offsets_async()
         .await
         .into_value();
@@ -985,11 +986,8 @@ async fn zero_scenarios() {
     odyssey_hub_common::config::device_offset_save_async(UUID, Some(fitted))
         .await
         .unwrap();
-    harness.send(DeviceTaskMessage::ResetZero).await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
+    let outcome = harness.zero(DeviceTaskMessage::ResetZero).await;
+    assert_eq!(outcome, ZeroOutcome::Done);
     let screen = (
         ScreenId::new(1),
         odyssey_sim::synthetic_screen_calibration(),
@@ -1009,43 +1007,29 @@ async fn zero_scenarios() {
         distance: 2.5,
         screen_id: ScreenId::new(1),
     };
-    harness
-        .send(DeviceTaskMessage::Zero(
-            None,
-            Point2::new(0.5, 0.5),
-            Some(event),
-        ))
-        .await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
+    let zero = |translation| {
+        move |reply| DeviceTaskMessage::Zero {
+            translation,
+            target: Point2::new(0.5, 0.5),
+            tracking_event: Some(event),
+            reply,
+        }
+    };
+    let outcome = harness.zero(zero(None)).await;
+    assert_eq!(outcome, ZeroOutcome::Done);
     let adjusted = offset(&harness).await.unwrap();
     assert_eq!(adjusted.translation, fitted.translation);
     assert!(adjusted.rotation.angle() > 0.01);
 
     // A boresighted tracker has an offset of zero, which is a measurement like any other.
     for translation in [Some(Translation3::identity()), None] {
-        harness
-            .send(DeviceTaskMessage::Zero(
-                translation,
-                Point2::new(0.5, 0.5),
-                Some(event),
-            ))
-            .await;
-        assert!(matches!(
-            harness.next_device_event().await,
-            DeviceEventKind::ZeroResult(true)
-        ));
+        let outcome = harness.zero(zero(translation)).await;
+        assert_eq!(outcome, ZeroOutcome::Done);
         let (reply, answer) = oneshot::channel();
         harness.send(DeviceTaskMessage::GetSightOffset(reply)).await;
         assert_eq!(answer.await.unwrap().unwrap(), Some([0.0, 0.0]));
     }
-    harness.send(DeviceTaskMessage::SaveZero).await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::SaveZeroResult(true)
-    ));
+    assert_eq!(harness.save_zero().await, ZeroOutcome::Done);
     let disk = odyssey_hub_common::config::device_offsets_async()
         .await
         .into_value();
@@ -1060,16 +1044,16 @@ async fn zero_scenarios() {
         .await
         .insert(UUID, fitted);
     let sight_offset = [fitted.translation.x, fitted.translation.y];
-    for command in [
-        DeviceTaskMessage::ClearZero,
-        DeviceTaskMessage::SaveZero,
-        DeviceTaskMessage::ResetZero,
+    for change in [
+        Some(DeviceTaskMessage::ClearZero as fn(_) -> _),
+        None,
+        Some(DeviceTaskMessage::ResetZero),
     ] {
-        harness.send(command).await;
-        assert!(matches!(
-            harness.next_device_event().await,
-            DeviceEventKind::ZeroResult(true) | DeviceEventKind::SaveZeroResult(true)
-        ));
+        let outcome = match change {
+            Some(change) => harness.zero(change).await,
+            None => harness.save_zero().await,
+        };
+        assert_eq!(outcome, ZeroOutcome::Done);
         assert_eq!(offset(&harness).await, None);
         let (reply, answer) = oneshot::channel();
         harness.send(DeviceTaskMessage::GetSightOffset(reply)).await;
@@ -1079,19 +1063,25 @@ async fn zero_scenarios() {
         .await
         .into_value();
     assert_eq!(disk, HashMap::from([(UUID, fitted.translation)]));
-    harness
-        .send(DeviceTaskMessage::Zero(
-            None,
-            Point2::new(0.5, 0.5),
-            Some(event),
-        ))
-        .await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
+    let outcome = harness.zero(zero(None)).await;
+    assert_eq!(outcome, ZeroOutcome::Done);
     let zero = offset(&harness).await.unwrap();
     assert_eq!(zero.translation, fitted.translation);
+
+    // Nothing can be written once a folder is in the way of the file.
+    let file = root.join("device_offsets.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("folder")).unwrap();
+    let ZeroOutcome::NotSaved(problem) = harness.save_zero().await else {
+        panic!("a zero that can't be written isn't saved");
+    };
+    let prefix = "reading or writing a settings file failed: ";
+    assert!(
+        problem
+            .strip_prefix(prefix)
+            .is_some_and(|cause| !cause.is_empty()),
+        "{problem}"
+    );
 }
 
 /// The next connection starts with other optics, so it has to know how the zero was taken.
@@ -1124,21 +1114,15 @@ async fn a_removed_zero_can_be_put_back_after_the_tracker_reconnects() {
     // The handler's task has not run yet.
     offsets.try_lock().unwrap().insert(UUID, zero);
     bases.try_lock().unwrap().insert(UUID, basis);
-    harness.send(DeviceTaskMessage::ClearZero).await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
+    let outcome = harness.zero(DeviceTaskMessage::ClearZero).await;
+    assert_eq!(outcome, ZeroOutcome::Done);
     assert_eq!(offsets.lock().await.get(&UUID), None);
 
     // It is put back once, however often the tracker reconnects.
-    for done in [true, false] {
+    for want in [ZeroOutcome::Done, ZeroOutcome::NothingToPutBack] {
         harness = harness.reconnect().await;
-        harness.send(DeviceTaskMessage::UndoZeroChange).await;
-        assert!(matches!(
-            harness.next_device_event().await,
-            DeviceEventKind::ZeroResult(result) if result == done
-        ));
+        let outcome = harness.zero(DeviceTaskMessage::UndoZeroChange).await;
+        assert_eq!(outcome, want);
         assert_eq!(offsets.lock().await.get(&UUID), Some(&zero));
     }
 

@@ -42,10 +42,10 @@ If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 
 | Call | Effect |
 |---|---|
-| `zero(device, translation, target)` | Zero `device` against `target`, using its current tracking. The hub answers with a `ZeroResult` event. |
-| `rezero(device, target, tracking_event)` | Zero `device` against `target` and keep its sight offset. C#, Python, and Rust only. The hub answers with `ZeroResult`. |
-| `save_zero(device)` | Save the device's zero so that it survives restarts. C#, Python, and Rust only. The hub answers with a `SaveZeroResult` event. |
-| `reset_zero(device)` | Undo any zero set since the last save: restore the device's saved zero, or remove its zero if none is saved. The hub answers with `ZeroResult`. |
+| `zero(device, translation, target)` | Zero `device` against `target`, using its current tracking. |
+| `rezero(device, target, tracking_event)` | Zero `device` against `target` and keep its sight offset. C#, Python, and Rust only. |
+| `save_zero(device)` | Save the device's zero so that it survives restarts. C#, Python, and Rust only. |
+| `reset_zero(device)` | Undo any zero set since the last save: restore the device's saved zero, or remove its zero if none is saved. |
 
 - `target` is the point being aimed at, in aimpoint coordinates:
   `(0.5, 0.5)` is the center of the screen.
@@ -63,8 +63,17 @@ If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
   can choose or measure another offset there. If the offset doesn't matter for
   your setup, pass `(0, 0, 0)`.
 
-If the device isn't tracking a screen when you call `zero`, the `ZeroResult` is
-`false`.
+Each call returns a `ZeroOutcome` once the hub has made the change:
+
+| Outcome | Meaning |
+|---|---|
+| `Done` | It worked. |
+| `NoAim` | The device can't see the markers of a calibrated screen, so it kept the zero it had. Ask the user to aim at the screen and try again. |
+| `NotSaved` | The zero couldn't be saved, for the reason in `problem`. It stays in use until Odyssey Desktop closes. |
+| `Unknown` | Odyssey Desktop didn't say. Versions up to 0.7.5 take the request and only send the event below. |
+
+Every connected app also gets the outcome as a `ZeroResult` or `SaveZeroResult`
+[event](./tracking.md#other-events), without the reason.
 
 <!-- tabs: lang -->
 
@@ -72,48 +81,57 @@ If the device isn't tracking a screen when you call `zero`, the `ZeroResult` is
 
 ```csharp
 // Zero against the center of the screen, with Odyssey Desktop's offset.
-await client.Zero(
+var outcome = await client.Zero(
     device,
     new Ohc.uniffi.Vector3f32(0f, -0.0635f, 0f),
     new Ohc.uniffi.Vector2f32(0.5f, 0.5f));
+if (outcome is Ohc.uniffi.ZeroOutcome.NoAim)
+{
+    Console.WriteLine("Aim at the screen, then zero again");
+}
 ```
 
 **Python**
 
 ```python
 # Zero against the center of the screen, with Odyssey Desktop's offset.
-await client.zero(device, ohc.Vector3f32(x=0.0, y=-0.0635, z=0.0), ohc.Vector2f32(x=0.5, y=0.5))
+outcome = await client.zero(device, ohc.Vector3f32(x=0.0, y=-0.0635, z=0.0), ohc.Vector2f32(x=0.5, y=0.5))
+if outcome.is_no_aim():
+    print("Aim at the screen, then zero again")
 ```
 
 **C**
 
 ```c
-static void on_zero_sent(struct ohc_UserObj userdata, enum ohc_ClientError error) {
+static void on_zeroed(struct ohc_UserObj userdata, enum ohc_ClientError error,
+                      enum ohc_ZeroOutcome outcome) {
     (void)userdata;
     if (error != OHC_CLIENT_ERROR_NONE) {
         puts("Could not send the zero request");
+    } else if (outcome == OHC_ZERO_OUTCOME_NO_AIM) {
+        puts("Aim at the screen, then zero again");
     }
 }
 
-/* Zero against the center of the screen, with Odyssey Desktop's offset.
-   The outcome arrives as an OHC_DEVICE_EVENT_KIND_ZERO_RESULT event. */
+/* Zero against the center of the screen, with Odyssey Desktop's offset. */
 client_zero(handle, client, (struct ohc_UserObj){NULL}, device,
             (struct ohc_Vector3f32){0.0f, -0.0635f, 0.0f},
             (struct ohc_Vector2f32){0.5f, 0.5f},
-            on_zero_sent);
+            on_zeroed);
 ```
 
 **C++**
 
 ```cpp
 // Zero against the center of the screen, with Odyssey Desktop's offset.
-// The outcome arrives as a ZERO_RESULT device event.
 ohc::client_zero(handle, client, ohc::UserObj{nullptr}, device,
                  ohc::Vector3f32{0.0f, -0.0635f, 0.0f},
                  ohc::Vector2f32{0.5f, 0.5f},
-                 [](ohc::UserObj, ohc::ClientError error) {
+                 [](ohc::UserObj, ohc::ClientError error, ohc::ZeroOutcome outcome) {
                      if (error != ohc::ClientError::NONE) {
                          std::puts("Could not send the zero request");
+                     } else if (outcome == ohc::ZeroOutcome::NO_AIM) {
+                         std::puts("Aim at the screen, then zero again");
                      }
                  });
 ```
@@ -121,14 +139,18 @@ ohc::client_zero(handle, client, ohc::UserObj{nullptr}, device,
 **Rust**
 
 ```rust
+use odyssey_hub_client::client::ZeroOutcome;
 use odyssey_hub_server_interface::{Vector2, Vector3};
 
 // Zero against the center of the screen, with Odyssey Desktop's offset.
 // None zeroes with the device's current tracking.
-client
+let outcome = client
     .device(device.clone())
     .zero(Vector3 { x: 0.0, y: -0.0635, z: 0.0 }, Vector2 { x: 0.5, y: 0.5 }, None)
     .await?;
+if outcome == ZeroOutcome::NoAim {
+    println!("Aim at the screen, then zero again");
+}
 ```
 
 <!-- /tabs -->
@@ -146,8 +168,8 @@ event your app aimed with, so that the hub zeroes on that exact pose.
 
 `rezero` uses a hub service that has no compatibility promise, so a release of
 Odyssey Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it.
-A hub without it fails the call with gRPC status 12 (`UNIMPLEMENTED`) and sends
-no `ZeroResult`. Fall back to `zero` in that case:
+A hub without it fails the call with gRPC status 12 (`UNIMPLEMENTED`). Fall back
+to `zero` in that case:
 
 ```csharp
 try

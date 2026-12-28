@@ -21,8 +21,8 @@ use odyssey_hub_server_interface::{
     ScreenGroupListReply, SetDeviceNameRequest, SetGroupExposureRequest, SetTrackerExposureRequest,
     SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
     SubscribeDongleListRequest, SystemPairingResult, TrackerScreensReply, TrackingExposurePreset,
-    TransportModeReply, UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroRequest,
-    camera_from_wire,
+    TransportModeReply, UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroReply,
+    ZeroRequest, camera_from_wire,
 };
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::mpsc;
@@ -118,7 +118,7 @@ impl Internal for HubServer {
     async fn rezero(
         &self,
         request: tonic::Request<ZeroRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let request = request.into_inner();
         let task = self.device_task("rezero", requested_uuid(request.device)?)?;
         let target = request.target.ok_or(RpcError::MissingField("target"))?;
@@ -127,12 +127,15 @@ impl Internal for HubServer {
             .map(TryInto::try_into)
             .transpose()
             .map_err(RpcError::MissingField)?;
-        task.send_now(DeviceTaskMessage::Zero(
-            None,
-            Point2::new(target.x, target.y),
-            event,
-        ))?;
-        Ok(ok_empty())
+        let outcome = task
+            .request(|reply| DeviceTaskMessage::Zero {
+                translation: None,
+                target: Point2::new(target.x, target.y),
+                tracking_event: event,
+                reply,
+            })
+            .await?;
+        Ok(Response::new(outcome.into()))
     }
 
     async fn subscribe_tracker_screens(
@@ -276,11 +279,11 @@ impl Internal for HubServer {
     async fn undo_zero_change(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let uuid = requested_uuid(Some(request.into_inner()))?;
         let task = self.device_task("undo_zero_change", uuid)?;
-        task.send_now(DeviceTaskMessage::UndoZeroChange)?;
-        Ok(ok_empty())
+        let outcome = task.request(DeviceTaskMessage::UndoZeroChange).await?;
+        Ok(Response::new(outcome.into()))
     }
 
     async fn set_exposure_mode(

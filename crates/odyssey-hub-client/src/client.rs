@@ -11,6 +11,8 @@ use odyssey_hub_common::config::{
     ExposureMode, ScreenExposurePreset, ScreenGroupChange, ScreenGroupId, ScreenId,
 };
 use odyssey_hub_common::screens::{ScreenGroupChanged, ScreenGroupList, TrackerScreens};
+/// Re-exported by this client since: Unreleased.
+pub use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_hub_server_interface as proto;
 /// Re-exported by this client since: Unreleased.
 pub use odyssey_hub_server_interface::SystemPairingResult;
@@ -1255,16 +1257,16 @@ impl DeviceClient {
 
     /// Restores the device's saved zero, or removes its zero if none is saved.
     ///
-    /// The hub reports the outcome as a `ZeroResult` event.
+    /// Every client also gets a `ZeroResult` event.
     ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn reset_zero(&self) -> Result<(), ClientError> {
-        self.rpc.clone().reset_zero(self.device.clone()).await?;
-        Ok(())
+    pub async fn reset_zero(&self) -> Result<ZeroOutcome, ClientError> {
+        let reply = self.rpc.clone().reset_zero(self.device.clone()).await?;
+        Ok(reply.into_inner().into())
     }
 
     /// Whether the tracker's experimental auto exposure is on.
@@ -1385,18 +1387,20 @@ impl DeviceClient {
 
     /// Aims at `target` without replacing the tracker's fitted sight origin.
     ///
+    /// Every client also gets a `ZeroResult` event.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the hub cannot queue the request. Listen for `ZeroResult` for the
-    /// outcome.
+    /// Returns an error if the hub RPC fails.
     ///
     /// Since: Unreleased.
     pub async fn rezero(
         &self,
         target: proto::Vector2,
         tracking_event: Option<common::events::TrackingEvent>,
-    ) -> Result<(), ClientError> {
-        self.internal
+    ) -> Result<ZeroOutcome, ClientError> {
+        let reply = self
+            .internal
             .clone()
             .rezero(proto::ZeroRequest {
                 device: Some(self.device.clone()),
@@ -1405,14 +1409,14 @@ impl DeviceClient {
                 tracking_event: tracking_event.map(Into::into),
             })
             .await?;
-        Ok(())
+        Ok(reply.into_inner().into())
     }
 
     /// Zeroes the device so that its aimpoint lands on `target`.
     ///
     /// `translation` is where the sight line starts relative to the tracker, in meters. With
     /// `tracking_event`, the hub uses that event's pose. With `None`, it uses the device's current
-    /// tracking. The hub reports the outcome as a `ZeroResult` event.
+    /// tracking. Every client also gets a `ZeroResult` event.
     ///
     /// # Errors
     ///
@@ -1424,8 +1428,9 @@ impl DeviceClient {
         translation: proto::Vector3,
         target: proto::Vector2,
         tracking_event: Option<common::events::TrackingEvent>,
-    ) -> Result<(), ClientError> {
-        self.rpc
+    ) -> Result<ZeroOutcome, ClientError> {
+        let reply = self
+            .rpc
             .clone()
             .zero(proto::ZeroRequest {
                 device: Some(self.device.clone()),
@@ -1434,55 +1439,52 @@ impl DeviceClient {
                 tracking_event: tracking_event.map(Into::into),
             })
             .await?;
-        Ok(())
+        Ok(reply.into_inner().into())
     }
 
     /// Saves the device's current zero so that it survives restarts.
     ///
-    /// The hub reports the outcome as a `SaveZeroResult` event.
+    /// Every client also gets a `SaveZeroResult` event.
     ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn save_zero(&self) -> Result<(), ClientError> {
-        self.rpc.clone().save_zero(self.device.clone()).await?;
-        Ok(())
+    pub async fn save_zero(&self) -> Result<ZeroOutcome, ClientError> {
+        let reply = self.rpc.clone().save_zero(self.device.clone()).await?;
+        Ok(reply.into_inner().into())
     }
 
     /// Removes the device's current zero. The saved zero stays until the next
     /// [`save_zero`](Self::save_zero).
     ///
-    /// The hub reports the outcome as a `ZeroResult` event.
+    /// Every client also gets a `ZeroResult` event.
     ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn clear_zero(&self) -> Result<(), ClientError> {
-        self.rpc.clone().clear_zero(self.device.clone()).await?;
-        Ok(())
+    pub async fn clear_zero(&self) -> Result<ZeroOutcome, ClientError> {
+        let reply = self.rpc.clone().clear_zero(self.device.clone()).await?;
+        Ok(reply.into_inner().into())
     }
 
     /// Puts back the zero that the last [`reset_zero`](Self::reset_zero) or
     /// [`clear_zero`](Self::clear_zero) replaced.
     ///
-    /// The hub reports the outcome as a `ZeroResult` event, which is `false` when there is nothing
-    /// to put back.
+    /// Every client also gets a `ZeroResult` event.
     ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
     ///
     /// Since: Unreleased.
-    pub async fn undo_zero_change(&self) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .undo_zero_change(self.device.clone())
-            .await?;
-        Ok(())
+    pub async fn undo_zero_change(&self) -> Result<ZeroOutcome, ClientError> {
+        let mut internal = self.internal.clone();
+        let reply = internal.undo_zero_change(self.device.clone()).await?;
+        Ok(reply.into_inner().into())
     }
 
     /// Sets the device's shot delay back to the default and returns it, in milliseconds.

@@ -7,6 +7,7 @@ use nalgebra::{Point2, Translation3};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Refusal;
@@ -71,7 +72,7 @@ pub(super) fn pairing_failure(error: PairingError) -> &'static str {
 /// Commands for one device's handler task.
 #[derive(Debug)]
 pub(crate) enum DeviceTaskMessage {
-    ResetZero,
+    ResetZero(Reply<ZeroOutcome>),
     /// Capture on the unit's USB events endpoint, under its handler's ownership.
     /// Each `renewals` item extends the device lease. Its end stops capture.
     StartImages {
@@ -82,7 +83,7 @@ pub(crate) enum DeviceTaskMessage {
     Reboot {
         reply: Reply<()>,
     },
-    SaveZero,
+    SaveZero(Reply<ZeroOutcome>),
     /// Whether the experimental auto exposure is on.
     GetAutoExposure {
         reply: Reply<bool>,
@@ -123,14 +124,17 @@ pub(crate) enum DeviceTaskMessage {
         crc: u32,
         reply: Reply<()>,
     },
-    Zero(
-        Option<Translation3<f32>>,
-        Point2<f32>,
-        Option<TrackingEvent>,
-    ),
-    ClearZero,
+    Zero {
+        /// Where the sight line starts on the tracker, or `None` to keep it.
+        translation: Option<Translation3<f32>>,
+        target: Point2<f32>,
+        /// What the user aimed with, or `None` for the tracker's own state.
+        tracking_event: Option<TrackingEvent>,
+        reply: Reply<ZeroOutcome>,
+    },
+    ClearZero(Reply<ZeroOutcome>),
     /// Puts back the zero that the last `ResetZero` or `ClearZero` replaced.
-    UndoZeroChange,
+    UndoZeroChange(Reply<ZeroOutcome>),
     /// Read a sensor register.
     ReadRegister {
         port: Port,
@@ -269,10 +273,10 @@ impl DeviceTaskMessage {
             | Self::SetTransportMode { .. }
             | Self::AddControlDevice { .. }
             | Self::RemoveControlDevice => ImageConflict::EndsImages,
-            Self::ResetZero
+            Self::ResetZero(_)
             | Self::StartImages { .. }
             | Self::Reboot { .. }
-            | Self::SaveZero
+            | Self::SaveZero(_)
             | Self::GetAutoExposure { .. }
             | Self::SubscribeTrackerScreens(_)
             | Self::FollowScreenGroup { .. }
@@ -281,9 +285,9 @@ impl DeviceTaskMessage {
             | Self::GetSightOffset(_)
             | Self::WriteVendor(..)
             | Self::MarkerHint(_)
-            | Self::Zero(..)
-            | Self::ClearZero
-            | Self::UndoZeroChange
+            | Self::Zero { .. }
+            | Self::ClearZero(_)
+            | Self::UndoZeroChange(_)
             | Self::StartPairing { .. }
             | Self::CancelPairing { .. }
             | Self::SetNetCoreVersion(_)

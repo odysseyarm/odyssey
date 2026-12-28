@@ -123,6 +123,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker found at the very end of the pairing time no longer shows as timed out while it still pairs.
 - A tracker on a cable reconnects by itself when its USB connection fails. Before, it stayed listed but stopped aiming until you plugged it in again or restarted Odyssey.
 - A tracker or marker control board on USB that doesn't respond no longer keeps other trackers from showing up, and unplugged trackers leave the list right away.
+- When **Save zero** fails, Zero tracker says why, such as a full disk. When a zero can't be put back, it says that the zero changed since.
 - Saving the zero of one tracker no longer changes the saved zeros of your other trackers. Before, it also saved zeros you had only tried, and deleted the saved zero of a tracker whose zero you had removed.
 - A zero taken from a shot stays right when Odyssey corrects a marker or the camera afterwards. Before, that correction started from where the tracker pointed after the recoil, so the aim could move.
 - Removing a tracker's zero keeps its sight offset for the next zero. Before, zeroing again used the assumed sight offset instead of the one you had set, so the aim was off at other distances.
