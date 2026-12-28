@@ -39,3 +39,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Pairing a tracker again with a dongle that still knows it works. Before, the tracker did not notice that the dongle was back, and dropped the connection when the time to pair ran out.
 - After the computer sleeps and wakes up, the tracker goes on where it was. Before, it could stay silent and refuse every command until you plugged it in again.
 - A tracker whose motion sensor is broken still starts, so you can update it, read its USB diagnostics and turn it off. Before, it restarted endlessly and never showed up on USB.
+- The battery level uses the current that the tracker measures at that moment. Before, the tracker read the result too early and could use the one before.

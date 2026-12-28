@@ -63,7 +63,7 @@ embedded-storage = "0.3"
 
 cortex-m = { version = "0.7.7", features = ["inline-asm"] }
 panic-probe = { version = "1", features = ["defmt", "print-defmt"] }
-icmsg = { git = "https://github.com/0e4ef622/icmsg-rs" }
+icmsg = "0.1.0"
 static_cell = "2.1.1"
 defmt = "1.0.1"
 bt-hci = { version = "0.11", features = ["defmt"] }

@@ -80,7 +80,7 @@ odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = 
 odyssey-version = { path = "../../crates/odyssey-version" }
 
 # ATSlite-specific: Power management
-npm1300-rs = { git = "https://github.com/a6b6f64a/npm1300-rs" }
+npm1300-rs = { git = "https://github.com/thermigo/npm1300-rs", rev = "24ff7ca1985471a563f47c67eae9d0c4c54b4e5c" }
 nrfxlib-sys = { git = "https://github.com/a6b6f64a/nrfxlib-sys", features = ["nrf_fuel_gauge", "nrf5340"] }
 
 # Only sets features: the packet pool sizes of the Bluetooth host in atslite-common
