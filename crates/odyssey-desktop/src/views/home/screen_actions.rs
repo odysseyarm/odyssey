@@ -8,6 +8,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Toggled,
     div, px,
 };
+use odyssey_common::ScreenId;
 use odyssey_hub_common::device::{Availability, Device, DeviceGate, DfuMode};
 
 use super::{HomeEvent, HomeView};
@@ -17,7 +18,7 @@ use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
 use crate::views::device_label::{FEW_TRACKERS, format_address, other_trackers, transport_name};
-use crate::views::look_alikes::{LOOK_ALIKE_REASON, numbered, warning_mark};
+use crate::views::look_alikes::{LOOK_ALIKE_REASON, warning_mark};
 use crate::views::moves::move_card;
 use crate::workspace::{Alignment, Unlinked, Workspace};
 
@@ -32,6 +33,8 @@ enum TrackerStatus {
     NoEvents,
     /// In its bootloader, or held back by a firmware or protocol gate.
     NeedsAttention,
+    /// Plugged in, but the system doesn't let the hub open it.
+    Refused,
     /// Selected, but the hub does not list it.
     Offline,
     /// The hub is unreachable, so its last device list may be stale.
@@ -46,7 +49,12 @@ impl TrackerStatus {
         let Some(device) = device else {
             return Self::Offline;
         };
-        if device.gate != DeviceGate::None
+        if matches!(
+            device.gate,
+            DeviceGate::NoUsbPermission | DeviceGate::UsbInUse
+        ) {
+            Self::Refused
+        } else if device.gate != DeviceGate::None
             || device.dfu == DfuMode::Bootloader
             || device.availability.tracking == Availability::Unavailable
         {
@@ -63,6 +71,7 @@ impl TrackerStatus {
             Self::Ready => "Ready",
             Self::NoEvents => "No aim data",
             Self::NeedsAttention => "Needs update",
+            Self::Refused => "Can't connect",
             Self::Offline => "Offline",
             Self::Unknown => "Status unknown",
         }
@@ -71,7 +80,7 @@ impl TrackerStatus {
     fn color(self, p: &Palette) -> Rgba {
         match self {
             Self::Ready => p.success,
-            Self::NoEvents | Self::NeedsAttention => p.warning,
+            Self::NoEvents | Self::NeedsAttention | Self::Refused => p.warning,
             Self::Offline | Self::Unknown => p.fg_faint,
         }
     }
@@ -103,7 +112,7 @@ fn status_and_action(status: Div, action: Button) -> Div {
 const IF_AIM_IS_OFF: &str = "If your aim is off, calibrate this display.";
 
 /// The chosen display and the calibration of screen `id` have different shapes.
-fn shape_warning(id: u8, advice: &str, p: &Palette) -> Div {
+fn shape_warning(id: ScreenId, advice: &str, p: &Palette) -> Div {
     div().text_sm().text_color(p.warning_ink).child(format!(
         "{} was calibrated on a picture with a different shape from this display. {advice}",
         screen_label(id)
@@ -154,8 +163,8 @@ impl HomeView {
     }
 
     /// The warning when trackers can't tell the selected display's `screen` from another one.
-    fn look_alike_note(&self, screen: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
-        let other = numbered(self.screen_groups.read(cx).looks_like(screen)?);
+    fn look_alike_note(&self, screen: ScreenId, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let other = screen_label(self.screen_groups.read(cx).looks_like(screen)?);
         Some(
             div()
                 .flex()
@@ -367,7 +376,7 @@ impl HomeView {
             };
             answers = answers.child(
                 button(
-                    SharedString::from(format!("use-screen-{id}")),
+                    SharedString::from(format!("use-screen-{}", id.get())),
                     label,
                     kind,
                     p,
@@ -408,7 +417,7 @@ impl HomeView {
             return None;
         }
         let linked = workspace.calibrations.get(&monitor).copied();
-        let others: Vec<u8> = workspace
+        let others: Vec<ScreenId> = workspace
             .saved_calibration_ids
             .iter()
             .copied()
@@ -467,7 +476,7 @@ impl HomeView {
         for id in others {
             row = row.child(
                 button(
-                    SharedString::from(format!("link-screen-{id}")),
+                    SharedString::from(format!("link-screen-{}", id.get())),
                     workspace.screen_name(id, cx),
                     ButtonKind::Secondary,
                     p,
@@ -833,6 +842,8 @@ mod tests {
         let silent = device(DeviceGate::None, DfuMode::Application, false);
         let gated = device(DeviceGate::UpdateRequired, DfuMode::Application, true);
         let bootloader = device(DeviceGate::None, DfuMode::Bootloader, true);
+        let forbidden = device(DeviceGate::NoUsbPermission, DfuMode::None, false);
+        let in_use = device(DeviceGate::UsbInUse, DfuMode::None, false);
         let mut unsupported = ready.clone();
         unsupported.availability.tracking = Availability::Unavailable;
         for (device, hub_connected, want) in [
@@ -841,6 +852,8 @@ mod tests {
             (Some(&gated), true, TrackerStatus::NeedsAttention),
             (Some(&unsupported), true, TrackerStatus::NeedsAttention),
             (Some(&bootloader), true, TrackerStatus::NeedsAttention),
+            (Some(&forbidden), true, TrackerStatus::Refused),
+            (Some(&in_use), true, TrackerStatus::Refused),
             (None, true, TrackerStatus::Offline),
             (Some(&ready), false, TrackerStatus::Unknown),
             (None, false, TrackerStatus::Unknown),

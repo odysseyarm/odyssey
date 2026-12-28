@@ -1,7 +1,8 @@
 use std::time::Instant;
 
-use odyssey_usb::device::MuxDevice;
+use eros::Context as _;
 
+use super::pairing_hardware_tests::dongle_device;
 use super::*;
 
 const FALLBACK_TIMEOUT: Duration = Duration::from_secs(200);
@@ -66,17 +67,9 @@ async fn three_failed_app_trials_fall_back_then_recover() -> eros::Result<()> {
     );
 
     tokio::time::sleep(APP_BOOT_WAIT).await;
-    let info = nusb::list_devices()
-        .await?
-        .find(|info| {
-            info.vendor_id() == USB_VENDOR_ID
-                && info.product_id() == APP_PID
-                && info
-                    .serial_number()
-                    .is_some_and(|id| id.eq_ignore_ascii_case(&serial))
-        })
-        .ok_or_else(|| std::io::Error::other("application lost after recovery deadline"))?;
-    let device = MuxDevice::connect_usb(info).await?.into_device()?;
+    let device = dongle_device(&serial)
+        .await
+        .context("application lost after recovery deadline")?;
     let hello = device.hello();
     let expected = entry.version.parse::<odyssey_protocol::FirmwareVersion>()?;
     eros::ensure!(

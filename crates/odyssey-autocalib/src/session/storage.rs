@@ -4,7 +4,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use odyssey_common::{MAX_SCREEN_ID, ScreenCalibration, screen_file_name};
+use odyssey_common::{MAX_SCREEN_ID, ScreenCalibration, ScreenId, screen_file_name};
 
 /// Serializes calibration as compact JSON in the hub's expected schema.
 ///
@@ -41,11 +41,11 @@ pub fn calibration_from_json(json: &str) -> Result<ScreenCalibration<f32>, json5
     Ok(calibration)
 }
 
-fn check_id(id: u8) -> io::Result<()> {
-    if id > MAX_SCREEN_ID {
+fn check_id(id: ScreenId) -> io::Result<()> {
+    if !id.is_tracked() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("screen id {id} is above {MAX_SCREEN_ID}"),
+            format!("screen id {} is above {MAX_SCREEN_ID}", id.get()),
         ));
     }
     Ok(())
@@ -61,7 +61,7 @@ fn check_id(id: u8) -> io::Result<()> {
 /// operations fail, or calibration serialization fails.
 pub fn save_calibration(
     screens_dir: &Path,
-    id: u8,
+    id: ScreenId,
     calibration: &ScreenCalibration<f32>,
 ) -> io::Result<PathBuf> {
     check_id(id)?;
@@ -91,7 +91,7 @@ fn replace_file(directory: &Path, name: &str, json: &str) -> io::Result<PathBuf>
 ///
 /// Returns an I/O error when `id` exceeds [`MAX_SCREEN_ID`], reading fails, or
 /// the file contains invalid calibration JSON.
-pub fn load_calibration(screens_dir: &Path, id: u8) -> io::Result<ScreenCalibration<f32>> {
+pub fn load_calibration(screens_dir: &Path, id: ScreenId) -> io::Result<ScreenCalibration<f32>> {
     check_id(id)?;
     let json = std::fs::read_to_string(screens_dir.join(screen_file_name(id)))?;
     calibration_from_json(&json).map_err(io::Error::other)
@@ -114,7 +114,7 @@ pub struct MovedMarker {
 /// One change of a saved screen calibration, with the calibration it replaced.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Correction {
-    pub screen_id: u8,
+    pub screen_id: ScreenId,
     /// When it was saved, in milliseconds since the Unix epoch.
     pub at_unix_ms: u64,
     /// Empty when somebody calibrated the screen again.
@@ -124,13 +124,13 @@ pub struct Correction {
 
 impl Correction {
     /// Somebody calibrates the screen again now, in place of `previous`.
-    pub fn recalibration(screen_id: u8, previous: ScreenCalibration<f32>) -> Self {
+    pub fn recalibration(screen_id: ScreenId, previous: ScreenCalibration<f32>) -> Self {
         Self::of_moved_markers(screen_id, previous, Vec::new())
     }
 
     /// The hub corrects the places of `moved` in `previous` now.
     pub fn of_moved_markers(
-        screen_id: u8,
+        screen_id: ScreenId,
         previous: ScreenCalibration<f32>,
         moved: Vec<MovedMarker>,
     ) -> Self {
@@ -150,8 +150,8 @@ impl Correction {
     }
 }
 
-fn history_file_name(id: u8, at_unix_ms: u64) -> String {
-    format!("screen_{id}_{at_unix_ms}.json")
+fn history_file_name(id: ScreenId, at_unix_ms: u64) -> String {
+    format!("screen_{}_{at_unix_ms}.json", id.get())
 }
 
 /// Saves `corrected` as screen `id`'s calibration and keeps the one it replaces.
@@ -197,8 +197,8 @@ pub fn save_history(screens_dir: &Path, correction: &Correction) -> io::Result<(
 /// # Errors
 ///
 /// Returns an I/O error when the history directory exists but cannot be listed.
-pub fn corrections(screens_dir: &Path, id: u8) -> io::Result<Vec<Correction>> {
-    let prefix = format!("screen_{id}_");
+pub fn corrections(screens_dir: &Path, id: ScreenId) -> io::Result<Vec<Correction>> {
+    let prefix = format!("screen_{}_", id.get());
     let entries = match std::fs::read_dir(screens_dir.join(HISTORY_DIR)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -218,7 +218,7 @@ pub fn corrections(screens_dir: &Path, id: u8) -> io::Result<Vec<Correction>> {
 /// What [`restore`] replaced, for [`undo_restore`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Restored {
-    screen_id: u8,
+    screen_id: ScreenId,
     /// The calibration that was in use. `None` if it couldn't be read.
     replaced: Option<ScreenCalibration<f32>>,
     /// The corrections that were forgotten, newest first.
@@ -226,7 +226,7 @@ pub struct Restored {
 }
 
 impl Restored {
-    pub const fn screen_id(&self) -> u8 {
+    pub const fn screen_id(&self) -> ScreenId {
         self.screen_id
     }
 
@@ -285,6 +285,10 @@ mod tests {
     use odyssey_common::ScreenCorners;
 
     use super::*;
+
+    const fn id(id: u8) -> ScreenId {
+        ScreenId::new(id)
+    }
 
     fn sample() -> ScreenCalibration<f32> {
         ScreenCalibration {
@@ -358,24 +362,24 @@ mod tests {
     fn save_and_load_use_the_hub_file_name() {
         let dir = tempfile::tempdir().unwrap();
         let screens = dir.path().join("screens");
-        let path = save_calibration(&screens, 3, &sample()).unwrap();
+        let path = save_calibration(&screens, id(3), &sample()).unwrap();
         assert_eq!(path.file_name().unwrap(), "screen_3.json");
         let mut replacement = sample();
         replacement.object_points[0].x += 0.01;
-        save_calibration(&screens, 3, &replacement).unwrap();
-        let back = load_calibration(&screens, 3).unwrap();
+        save_calibration(&screens, id(3), &replacement).unwrap();
+        let back = load_calibration(&screens, id(3)).unwrap();
         assert_eq!(back.object_points, replacement.object_points);
-        save_calibration(dir.path(), MAX_SCREEN_ID + 1, &sample()).unwrap_err();
+        save_calibration(dir.path(), id(MAX_SCREEN_ID + 1), &sample()).unwrap_err();
     }
 
     #[test]
     fn a_file_edited_by_hand_loads_with_comments_and_trailing_commas() {
         let dir = tempfile::tempdir().unwrap();
-        let path = save_calibration(dir.path(), 0, &sample()).unwrap();
+        let path = save_calibration(dir.path(), id(0), &sample()).unwrap();
         let json = std::fs::read_to_string(&path).unwrap();
         let fields = json.strip_suffix('}').unwrap();
         std::fs::write(&path, format!("// Measured again\n{fields},\n}}\n")).unwrap();
-        assert_eq!(load_calibration(dir.path(), 0).unwrap(), sample());
+        assert_eq!(load_calibration(dir.path(), id(0)).unwrap(), sample());
     }
 
     #[test]
@@ -395,13 +399,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let screens = dir.path();
         let original = sample();
-        save_calibration(screens, 1, &original).unwrap();
+        save_calibration(screens, id(1), &original).unwrap();
         let mut current = original.clone();
         for at in 1..=7u64 {
             let mut corrected = current.clone();
             corrected.object_points[4].x += 0.01;
             let correction = Correction {
-                screen_id: 1,
+                screen_id: id(1),
                 at_unix_ms: at,
                 moved: vec![MovedMarker {
                     marker: 4,
@@ -412,18 +416,18 @@ mod tests {
             save_correction(screens, &corrected, &correction).unwrap();
             current = corrected;
         }
-        assert_eq!(load_calibration(screens, 1).unwrap(), current);
-        let kept = corrections(screens, 1).unwrap();
+        assert_eq!(load_calibration(screens, id(1)).unwrap(), current);
+        let kept = corrections(screens, id(1)).unwrap();
         assert_eq!(
             kept.iter().map(|c| c.at_unix_ms).collect::<Vec<_>>(),
             [7, 6, 5, 4, 3]
         );
-        assert_eq!(corrections(screens, 2).unwrap(), Vec::new());
+        assert_eq!(corrections(screens, id(2)).unwrap(), Vec::new());
 
         let restored = restore(screens, &kept[2]).unwrap();
-        assert_eq!(load_calibration(screens, 1).unwrap(), kept[2].previous);
+        assert_eq!(load_calibration(screens, id(1)).unwrap(), kept[2].previous);
         assert_eq!(
-            corrections(screens, 1)
+            corrections(screens, id(1))
                 .unwrap()
                 .iter()
                 .map(|c| c.at_unix_ms)
@@ -432,7 +436,7 @@ mod tests {
         );
 
         undo_restore(screens, &restored).unwrap();
-        assert_eq!(load_calibration(screens, 1).unwrap(), current);
-        assert_eq!(corrections(screens, 1).unwrap(), kept);
+        assert_eq!(load_calibration(screens, id(1)).unwrap(), current);
+        assert_eq!(corrections(screens, id(1)).unwrap(), kept);
     }
 }

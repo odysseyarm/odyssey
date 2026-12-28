@@ -5,15 +5,17 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures::stream::BoxStream;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
     AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, Device, DeviceListReply,
     DeviceListRequest, EmptyReply, Event, FlashSettingsRequest, GetShotDelayReply,
     HoldMarkersRequest, ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply,
-    ScreenInfoByIdRequest, ScreenInfoReply, SetShotDelayRequest, SubscribeAccessoryMapRequest,
-    SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest,
-    WriteRegisterRequest, WriteVendorRequest, ZeroRequest, camera_from_wire,
+    ScreenInfoByIdRequest, ScreenInfoReply, ScreenListReply, ScreenListRequest,
+    SetShotDelayRequest, SubscribeAccessoryMapRequest, SubscribeDeviceListRequest,
+    SubscribeEventsRequest, SubscribeScreenListRequest, SubscribeShotDelayRequest,
+    WriteRegisterRequest, WriteVendorRequest, ZeroReply, ZeroRequest, camera_from_wire,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -25,6 +27,7 @@ use super::device_uuid::{requested_uuid, uuid_from_bytes};
 use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
 use crate::device_tasks::DeviceTaskMessage;
+use crate::screen_watch::Calibrations;
 
 /// Capacity of the event stream. Tracking events arrive fast, so it is deeper
 /// than the other subscriptions.
@@ -61,10 +64,39 @@ pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Resu
         .ok_or(RpcError::InvalidField(field))
 }
 
+/// The screen a request is about, if the hub tracks it.
+fn requested_screen(id: u32) -> Result<ScreenId, RpcError> {
+    let id = ScreenId::try_from(id).ok().filter(|id| id.is_tracked());
+    id.ok_or(RpcError::InvalidField("screen id"))
+}
+
+/// The corners of a calibrated screen, or `None` if its calibration puts them nowhere.
+fn screen_info(id: ScreenId, calibration: &ScreenCalibration<f32>) -> Option<common::ScreenInfo> {
+    let bounds = calibration.bounds()?;
+    Some(common::ScreenInfo {
+        id,
+        bounds: [
+            bounds.top_left.coords,
+            bounds.top_right.coords,
+            bounds.bottom_left.coords,
+            bounds.bottom_right.coords,
+        ],
+    })
+}
+
+/// The screens an app can use. One without corners is as good as not calibrated.
+fn screen_list_reply(calibrations: &Calibrations) -> ScreenListReply {
+    let screens = calibrations
+        .iter()
+        .filter_map(|(id, calibration)| screen_info(id, calibration));
+    screens.collect::<Vec<_>>().into()
+}
+
 #[tonic::async_trait]
 impl Service for HubServer {
     type SubscribeDeviceListStream = BoxStream<'static, Result<DeviceListReply, Status>>;
     type SubscribeAccessoryMapStream = BoxStream<'static, Result<AccessoryMapReply, Status>>;
+    type SubscribeScreenListStream = BoxStream<'static, Result<ScreenListReply, Status>>;
     type SubscribeEventsStream = EventSubscription;
     type HoldMarkersStream = ReceiverStream<Result<EmptyReply, Status>>;
     type SubscribeShotDelayStream = BoxStream<'static, Result<GetShotDelayReply, Status>>;
@@ -185,29 +217,35 @@ impl Service for HubServer {
         &self,
         request: tonic::Request<ScreenInfoByIdRequest>,
     ) -> Result<Response<ScreenInfoReply>, Status> {
-        let id = request_byte(
-            request.into_inner().id,
-            odyssey_common::MAX_SCREEN_ID,
-            "screen id",
-        )?;
+        let id = requested_screen(request.into_inner().id)?;
         let calibrations = self.screen_calibrations.load();
-        let (_, calibration) = calibrations
-            .iter()
-            .find(|(screen_id, _)| *screen_id == id)
-            .ok_or_else(|| Status::not_found(format!("screen {id} is not calibrated")))?;
-        let bounds = calibration
-            .bounds()
+        let calibration = calibrations
+            .get(id)
+            .ok_or_else(|| Status::not_found(format!("screen {} is not calibrated", id.get())))?;
+        let info = screen_info(id, calibration)
             .ok_or_else(|| Status::failed_precondition("screen calibration has invalid bounds"))?;
-        let info = common::ScreenInfo {
-            id,
-            bounds: [
-                bounds.top_left.coords,
-                bounds.top_right.coords,
-                bounds.bottom_left.coords,
-                bounds.bottom_right.coords,
-            ],
-        };
         Ok(Response::new(info.into()))
+    }
+
+    async fn get_screen_list(
+        &self,
+        request: tonic::Request<ScreenListRequest>,
+    ) -> Result<Response<ScreenListReply>, Status> {
+        let _ = request;
+        Ok(Response::new(screen_list_reply(
+            &self.screen_calibrations.load(),
+        )))
+    }
+
+    async fn subscribe_screen_list(
+        &self,
+        request: tonic::Request<SubscribeScreenListRequest>,
+    ) -> Result<Response<Self::SubscribeScreenListStream>, Status> {
+        let _ = request;
+        Ok(Response::new(reply_stream(
+            self.screen_calibrations.subscribe(),
+            |calibrations| screen_list_reply(&calibrations),
+        )))
     }
 
     async fn subscribe_events(
@@ -215,10 +253,7 @@ impl Service for HubServer {
         request: tonic::Request<SubscribeEventsRequest>,
     ) -> Result<Response<Self::SubscribeEventsStream>, Status> {
         let req = request.into_inner();
-        let screen_id = req
-            .screen_id
-            .map(|id| request_byte(id, odyssey_common::MAX_SCREEN_ID, "screen id"))
-            .transpose()?;
+        let screen_id = req.screen_id.map(requested_screen).transpose()?;
         let demand = (!req.passive_tracking).then(|| self.marker_demand.acquire(screen_id));
         let mut rx = self.event_sender.subscribe();
         let (tx, out) = mpsc::channel::<Result<Event, Status>>(EVENT_SUBSCRIPTION_BUFFER);
@@ -256,19 +291,15 @@ impl Service for HubServer {
         &self,
         request: tonic::Request<HoldMarkersRequest>,
     ) -> Result<Response<Self::HoldMarkersStream>, Status> {
-        let screen_id = request_byte(
-            request.into_inner().screen_id,
-            odyssey_common::MAX_SCREEN_ID,
-            "screen id",
-        )?;
+        let screen_id = requested_screen(request.into_inner().screen_id)?;
         let demand = self.marker_demand.acquire(Some(screen_id));
-        tracing::info!(screen_id, "Marker demand acquired");
+        tracing::info!(screen_id = screen_id.get(), "Marker demand acquired");
         let (tx, out) = mpsc::channel(1);
         // Detached on purpose: ends by itself when the client goes away.
         tokio::spawn(async move {
             tx.closed().await;
             drop(demand);
-            tracing::info!(screen_id, "Marker demand released");
+            tracing::info!(screen_id = screen_id.get(), "Marker demand released");
         });
         Ok(Response::new(ReceiverStream::new(out)))
     }
@@ -352,34 +383,37 @@ impl Service for HubServer {
     async fn clear_zero(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let task = self.device_task("clear_zero", uuid_from_bytes(&request.into_inner().uuid)?)?;
-        task.send_now(DeviceTaskMessage::ClearZero)?;
-        Ok(ok_empty())
+        Ok(Response::new(
+            task.request(DeviceTaskMessage::ClearZero).await?.into(),
+        ))
     }
 
     async fn reset_zero(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let task = self.device_task("reset_zero", uuid_from_bytes(&request.into_inner().uuid)?)?;
-        task.send_now(DeviceTaskMessage::ResetZero)?;
-        Ok(ok_empty())
+        Ok(Response::new(
+            task.request(DeviceTaskMessage::ResetZero).await?.into(),
+        ))
     }
 
     async fn save_zero(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let task = self.device_task("save_zero", uuid_from_bytes(&request.into_inner().uuid)?)?;
-        task.send_now(DeviceTaskMessage::SaveZero)?;
-        Ok(ok_empty())
+        Ok(Response::new(
+            task.request(DeviceTaskMessage::SaveZero).await?.into(),
+        ))
     }
 
     async fn zero(
         &self,
         request: tonic::Request<ZeroRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let ZeroRequest {
             device,
             translation,
@@ -399,11 +433,14 @@ impl Service for HubServer {
             .map_err(RpcError::MissingField)?;
 
         let task = self.device_task("zero", uuid)?;
-        task.send_now(DeviceTaskMessage::Zero(
-            Some(nalgebra::Translation3::from(translation)),
-            nalgebra::Point2::from(target),
-            tracking_event,
-        ))?;
-        Ok(ok_empty())
+        let outcome = task
+            .request(|reply| DeviceTaskMessage::Zero {
+                translation: Some(nalgebra::Translation3::from(translation)),
+                target: nalgebra::Point2::from(target),
+                tracking_event,
+                reply,
+            })
+            .await?;
+        Ok(Response::new(outcome.into()))
     }
 }

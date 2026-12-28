@@ -31,7 +31,10 @@ impl TrackingHistory {
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub fn push(&self, event: TrackingEvent) {
-        self.inner.lock().push(event.into());
+        // Every event that this SDK gives out has a screen number that fits.
+        if let Ok(event) = event.try_into() {
+            self.inner.lock().push(event);
+        }
     }
 
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).

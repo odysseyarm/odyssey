@@ -34,7 +34,7 @@ impl From<common::events::TrackingEvent> for device_event::TrackingEvent {
             pose: Some(e.pose.into()),
             aim_pose: Some(e.aim_pose.into()),
             distance: e.distance,
-            screen_id: e.screen_id,
+            screen_id: e.screen_id.into(),
         }
     }
 }
@@ -62,7 +62,10 @@ impl TryFrom<device_event::TrackingEvent> for common::events::TrackingEvent {
                 .map_err(|()| "tracking_event.aim_pose")?,
             aimpoint: event.aimpoint.ok_or("tracking_event.aimpoint")?.into(),
             distance: event.distance,
-            screen_id: event.screen_id,
+            screen_id: event
+                .screen_id
+                .try_into()
+                .map_err(|_error| "tracking_event.screen_id")?,
         })
     }
 }
@@ -199,6 +202,7 @@ impl TryFrom<Event> for common::events::Event {
                     device_event::DeviceEventOneof::CapabilitiesChanged(_) => {
                         common::events::DeviceEventKind::StateChanged
                     }
+                    #[expect(deprecated, reason = "a hub from before 0.7 can send it")]
                     device_event::DeviceEventOneof::Packet(_) => return Err(()),
                     device_event::DeviceEventOneof::PairingResult(e) => {
                         common::events::DeviceEventKind::PairingResult {

@@ -4,7 +4,7 @@ use nusb::Interface;
 use odyssey_protocol::v1::{Channel, UNIT_USB_RX};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, trace};
+use tracing::{Instrument as _, debug, error, trace};
 
 use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
@@ -105,38 +105,44 @@ impl Transport {
         // Ends when the transport is dropped or the dongle link fails.
         let cancel_writer = cancel.clone();
         let writer_mux = mux.clone();
-        tokio::spawn(async move {
-            loop {
-                let transfer = tokio::select! {
-                    biased;
-                    () = cancel_writer.cancelled() => break,
-                    transfer = writer_rx.recv() => match transfer {
-                        Some(transfer) => transfer,
-                        None => break,
-                    },
-                };
-                trace!("relay writer: sending a transfer to unit {address}");
-                let result = tokio::select! {
-                    biased;
-                    () = cancel_writer.cancelled() => break,
-                    result = writer_mux.send_relay(unit, &transfer, &cancel_writer) => result,
-                };
-                if let Err(e) = result {
-                    error!("relay to {address} failed: {e}");
-                    break;
+        tokio::spawn(
+            async move {
+                loop {
+                    let transfer = tokio::select! {
+                        biased;
+                        () = cancel_writer.cancelled() => break,
+                        transfer = writer_rx.recv() => match transfer {
+                            Some(transfer) => transfer,
+                            None => break,
+                        },
+                    };
+                    trace!("relay writer: sending a transfer to unit {address}");
+                    let result = tokio::select! {
+                        biased;
+                        () = cancel_writer.cancelled() => break,
+                        result = writer_mux.send_relay(unit, &transfer, &cancel_writer) => result,
+                    };
+                    if let Err(e) = result {
+                        error!("relay to {address} failed: {e}");
+                        break;
+                    }
                 }
+                cancel_writer.cancel();
+                debug!("relay writer [ID:{transport_id}] exits");
             }
-            cancel_writer.cancel();
-            debug!("relay writer [ID:{transport_id}] exits");
-        });
+            .in_current_span(),
+        );
 
         // Removes the route once the transport is cancelled.
         let cancel_reader = cancel.clone();
-        tokio::spawn(async move {
-            cancel_reader.cancelled().await;
-            unregister_route(mux.routes(), unit, &registered_route);
-            debug!("relay [ID:{transport_id}] route for {address} removed");
-        });
+        tokio::spawn(
+            async move {
+                cancel_reader.cancelled().await;
+                unregister_route(mux.routes(), unit, &registered_route);
+                debug!("relay [ID:{transport_id}] route for {address} removed");
+            }
+            .in_current_span(),
+        );
 
         Self {
             writer,

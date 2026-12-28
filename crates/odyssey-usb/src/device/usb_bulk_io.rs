@@ -3,23 +3,23 @@
 
 use std::io::{self, ErrorKind};
 
-use nusb::io::{EndpointRead, EndpointWrite};
-use nusb::transfer::{Bulk, In, Out};
-use nusb::{DeviceInfo, Interface};
+use nusb::io::EndpointWrite;
+use nusb::transfer::{Buffer, Bulk, Completion, In, Out};
+use nusb::{DeviceInfo, Endpoint, Interface};
 use odyssey_protocol::link::{BULK_CONTROL_IN, BULK_DATA_IN, BULK_OUT};
 use odyssey_protocol::v1::Channel;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
+use tracing::{Instrument as _, error, info, warn};
 
 use super::transport::Incoming;
 use crate::{Error, Result};
 
 /// Set in the address of an IN endpoint, next to its number.
 const DIRECTION_IN: u8 = 0x80;
-/// Buffering of each endpoint adapter, several full-speed packets deep so a
-/// burst of reports does not wait on the scheduler.
+/// Buffering of each endpoint, several full-speed packets deep so a burst of reports does not
+/// wait on the scheduler.
 const ENDPOINT_BUFFER_SIZE: usize = 4096;
 /// USB interface class of the vendor-specific interface that carries the
 /// protocol.
@@ -53,17 +53,11 @@ pub(super) struct VendorInterface {
 /// A bulk IN endpoint as the reader uses it. Tests play a faulty bus through it.
 pub(super) trait BulkIn: Send + 'static {
     /// Appends one transfer, which a short packet ends, to `buffer`. Stops early once `buffer`
-    /// exceeds [`MAX_TRANSFER_SIZE`].
-    ///
-    /// After an error `buffer` holds the part that arrived, and every further call returns the
-    /// same error until [`Self::discard_failed`].
+    /// exceeds [`MAX_TRANSFER_SIZE`]. After an error, `buffer` holds the part that arrived.
     fn read_transfer(
         &mut self,
         buffer: &mut Vec<u8>,
     ) -> impl Future<Output = io::Result<()>> + Send;
-
-    /// Drops the failed transfer, so the next read asks the device again.
-    fn discard_failed(&mut self);
 }
 
 /// A bulk OUT endpoint as the writer uses it.
@@ -73,36 +67,40 @@ pub(super) trait BulkOut: Send + 'static {
 }
 
 /// A bulk IN endpoint of a USB device.
+///
+/// nusb's `EndpointRead` doesn't tell when the system cancels a transfer, and ends the read as if
+/// all of it had arrived.
 pub(super) struct UsbBulkIn {
-    /// Empty only inside `discard_failed`.
-    reader: Option<EndpointRead<Bulk>>,
+    endpoint: Endpoint<Bulk, In>,
+    /// The buffer of the last read, for the next one.
+    spare: Option<Buffer>,
 }
 
 impl BulkIn for UsbBulkIn {
     async fn read_transfer(&mut self, buffer: &mut Vec<u8>) -> io::Result<()> {
-        let mut transfer = self
-            .reader
-            .as_mut()
-            .expect("discard_failed puts the reader back")
-            .until_short_packet();
-        (&mut transfer)
-            .take((MAX_TRANSFER_SIZE + 1) as u64)
-            .read_to_end(buffer)
-            .await?;
-        if buffer.len() <= MAX_TRANSFER_SIZE {
-            transfer.consume_end().map_err(io::Error::other)?;
+        loop {
+            if self.endpoint.pending() == 0 {
+                let part = self
+                    .spare
+                    .take()
+                    .unwrap_or_else(|| self.endpoint.allocate(ENDPOINT_BUFFER_SIZE));
+                self.endpoint.submit(part);
+            }
+            let read = self.endpoint.next_complete().await;
+            let ended = append(&read, buffer);
+            self.spare = Some(read.buffer);
+            if ended? || buffer.len() > MAX_TRANSFER_SIZE {
+                return Ok(());
+            }
         }
-        Ok(())
     }
+}
 
-    /// `EndpointRead` keeps a failed transfer and has no call to drop it, so this starts a new
-    /// one on the same endpoint. No other transfer is pending on it.
-    fn discard_failed(&mut self) {
-        self.reader = self
-            .reader
-            .take()
-            .map(|reader| reader.into_inner().reader(ENDPOINT_BUFFER_SIZE));
-    }
+/// Appends what `read` got to `buffer`. Returns whether a short packet ended the transfer.
+fn append(read: &Completion, buffer: &mut Vec<u8>) -> io::Result<bool> {
+    buffer.extend_from_slice(&read.buffer);
+    read.status?;
+    Ok(read.buffer.len() < read.buffer.requested_len())
 }
 
 impl BulkOut for EndpointWrite<Bulk> {
@@ -124,7 +122,8 @@ fn open_bulk_in(iface: &Interface, address: u8) -> Result<UsbBulkIn> {
         .endpoint::<Bulk, In>(address)
         .map_err(|source| Error::Endpoint { address, source })?;
     Ok(UsbBulkIn {
-        reader: Some(endpoint.reader(ENDPOINT_BUFFER_SIZE)),
+        endpoint,
+        spare: None,
     })
 }
 
@@ -153,24 +152,27 @@ pub(super) fn spawn_reader(
     cancel: CancellationToken,
 ) {
     let mut reader = TransferReader::new(endpoint, label);
-    tokio::spawn(async move {
-        loop {
-            let transfer = tokio::select! {
-                () = cancel.cancelled() => break,
-                () = incoming.closed() => break,
-                transfer = reader.next_transfer() => match transfer {
-                    Some(transfer) => transfer,
-                    None => break,
-                },
-            };
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                result = incoming.send((channel, transfer)) => if result.is_err() { break; },
+    tokio::spawn(
+        async move {
+            loop {
+                let transfer = tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = incoming.closed() => break,
+                    transfer = reader.next_transfer() => match transfer {
+                        Some(transfer) => transfer,
+                        None => break,
+                    },
+                };
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    result = incoming.send((channel, transfer)) => if result.is_err() { break; },
+                }
             }
+            cancel.cancel();
+            info!("{label} {channel:?} reader exits");
         }
-        cancel.cancel();
-        info!("{label} {channel:?} reader exits");
-    });
+        .in_current_span(),
+    );
 }
 
 /// Writes each transfer from `outgoing`, ending it with a USB short packet or ZLP.
@@ -182,29 +184,32 @@ pub(super) fn spawn_writer(
     label: &'static str,
     cancel: CancellationToken,
 ) {
-    tokio::spawn(async move {
-        loop {
-            let transfer = tokio::select! {
-                biased;
-                () = cancel.cancelled() => break,
-                transfer = outgoing.recv() => match transfer {
-                    Some(transfer) => transfer,
-                    None => break,
-                },
-            };
-            let result = tokio::select! {
-                biased;
-                () = cancel.cancelled() => break,
-                result = endpoint.write_transfer(&transfer) => result,
-            };
-            if let Err(e) = result {
-                error!("{label} bulk write failed: {e}");
-                break;
+    tokio::spawn(
+        async move {
+            loop {
+                let transfer = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    transfer = outgoing.recv() => match transfer {
+                        Some(transfer) => transfer,
+                        None => break,
+                    },
+                };
+                let result = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    result = endpoint.write_transfer(&transfer) => result,
+                };
+                if let Err(e) = result {
+                    error!("{label} bulk write failed: {e}");
+                    break;
+                }
             }
+            cancel.cancel();
+            info!("{label} writer exits");
         }
-        cancel.cancel();
-        info!("{label} writer exits");
-    });
+        .in_current_span(),
+    );
 }
 
 /// What a failed read means for the reader loop.
@@ -236,12 +241,15 @@ impl ReadErrorBudget {
                 self.consecutive = 0;
                 ReadErrorAction::Idle
             }
-            // nusb reports a device that is gone as `ConnectionAborted`, and a stalled endpoint
-            // as `ConnectionReset`.
+            // nusb reports a device that is gone as `ConnectionAborted`, a stalled endpoint as
+            // `ConnectionReset`, and a transfer that the system cancelled as `Interrupted`. The
+            // system does that when the computer sleeps or the port is reset. The device can have
+            // forgotten this host by then, and only a new link says hello again.
             ErrorKind::BrokenPipe
             | ErrorKind::UnexpectedEof
             | ErrorKind::ConnectionAborted
-            | ErrorKind::ConnectionReset => ReadErrorAction::GiveUp,
+            | ErrorKind::ConnectionReset
+            | ErrorKind::Interrupted => ReadErrorAction::GiveUp,
             _ if self.consecutive < MAX_CONSECUTIVE_READ_ERRORS => {
                 self.consecutive += 1;
                 ReadErrorAction::Tolerate
@@ -286,7 +294,6 @@ impl<E: BulkIn> TransferReader<E> {
                     }
                 }
                 self.skip_rest |= !buffer.is_empty();
-                self.endpoint.discard_failed();
                 continue;
             }
             self.budget.on_success();
@@ -310,38 +317,20 @@ pub(super) mod test_bus {
     pub(in crate::device) type Read = (Vec<u8>, Result<(), ErrorKind>);
 
     /// A bulk IN endpoint that ends its reads as told, and waits once nothing is left to tell.
-    /// Like nusb, it repeats an error until the failed transfer is discarded.
-    pub(in crate::device) struct FakeIn {
-        reads: mpsc::UnboundedReceiver<Read>,
-        failed: Option<ErrorKind>,
-    }
+    pub(in crate::device) struct FakeIn(mpsc::UnboundedReceiver<Read>);
 
     pub(in crate::device) fn fake_in() -> (mpsc::UnboundedSender<Read>, FakeIn) {
         let (sender, reads) = mpsc::unbounded_channel();
-        (
-            sender,
-            FakeIn {
-                reads,
-                failed: None,
-            },
-        )
+        (sender, FakeIn(reads))
     }
 
     impl BulkIn for FakeIn {
         async fn read_transfer(&mut self, buffer: &mut Vec<u8>) -> io::Result<()> {
-            if let Some(kind) = self.failed {
-                return Err(kind.into());
-            }
-            let Some((bytes, end)) = self.reads.recv().await else {
+            let Some((bytes, end)) = self.0.recv().await else {
                 return std::future::pending().await;
             };
             buffer.extend(bytes);
-            self.failed = end.err();
             end.map_err(Into::into)
-        }
-
-        fn discard_failed(&mut self) {
-            self.failed = None;
         }
     }
 
@@ -357,6 +346,8 @@ pub(super) mod test_bus {
 
 #[cfg(test)]
 mod tests {
+    use nusb::transfer::TransferError;
+
     use super::*;
 
     #[test]
@@ -368,10 +359,35 @@ mod tests {
     }
 
     #[test]
+    fn a_read_ends_with_a_short_packet_or_an_error() {
+        let read = |bytes: &[u8], status| {
+            let mut part = Buffer::new(4);
+            part.extend_from_slice(bytes);
+            let completion = Completion {
+                buffer: part,
+                actual_len: bytes.len(),
+                status,
+            };
+            let mut buffer = vec![0];
+            let ended = append(&completion, &mut buffer).map_err(|e| e.kind());
+            (buffer, ended)
+        };
+        assert_eq!(read(&[1; 4], Ok(())), (vec![0, 1, 1, 1, 1], Ok(false)));
+        assert_eq!(read(&[1], Ok(())), (vec![0, 1], Ok(true)));
+        assert_eq!(read(&[], Ok(())), (vec![0], Ok(true)));
+        let cancelled = Err(ErrorKind::Interrupted);
+        assert_eq!(
+            read(&[1], Err(TransferError::Cancelled)),
+            (vec![0, 1], cancelled)
+        );
+    }
+
+    #[test]
     fn a_vanished_device_ends_the_reader_at_once() {
-        let gone = io::Error::from(nusb::transfer::TransferError::Disconnected);
+        let kind = |error: TransferError| io::Error::from(error).kind();
         for kind in [
-            gone.kind(),
+            kind(TransferError::Disconnected),
+            kind(TransferError::Cancelled),
             ErrorKind::BrokenPipe,
             ErrorKind::UnexpectedEof,
             ErrorKind::ConnectionReset,

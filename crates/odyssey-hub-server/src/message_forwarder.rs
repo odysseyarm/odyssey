@@ -1,7 +1,7 @@
-use odyssey_hub_common::device::{Device, DeviceGate, Transport};
+use odyssey_hub_common::device::Device;
 use tokio::sync::{mpsc, watch};
 
-use crate::device_list::DeviceList;
+use crate::device_list::{DeviceList, Finder};
 use crate::device_tasks::{self, DeviceTaskMessage, DongleInfo, DongleTaskMessage};
 use crate::dongle_list::DongleList;
 
@@ -20,11 +20,13 @@ pub(crate) struct MessageForwarder {
 impl MessageForwarder {
     pub(crate) fn forward(&self, message: device_tasks::Message) {
         match message {
-            device_tasks::Message::Connect(device, channels) => {
-                self.device_connected(device, channels.commands);
+            device_tasks::Message::Connect(device, commands) => {
+                self.device_connected(device, commands);
             }
-            device_tasks::Message::Disconnect(device) => self.device_disconnected(&device),
+            device_tasks::Message::Disconnect(device) => self.device_disconnected(device.uuid),
             device_tasks::Message::UpdateDevice(device) => self.device_updated(device),
+            device_tasks::Message::Found(finder, device) => self.device_found(finder, device),
+            device_tasks::Message::Lost(finder, uuid) => self.device_lost(&finder, uuid),
             device_tasks::Message::UpdateName(uuid, name) => self.device_renamed(uuid, &name),
             device_tasks::Message::DongleConnect(info, commands) => {
                 self.dongle_connected(info, commands);
@@ -34,40 +36,28 @@ impl MessageForwarder {
         }
     }
 
-    fn device_connected(&self, device: Device, commands: Option<mpsc::Sender<DeviceTaskMessage>>) {
-        if self.radio_warning_shadows_usb(&device) {
-            return;
-        }
-        let uuid = device.uuid;
-        tracing::info!("Processing connect for device {uuid:02x?}");
-        self.device_list.upsert(device, commands);
-        tracing::info!(
-            "Added/updated device {uuid:02x?} in device list, sending list_change notification"
-        );
+    fn device_connected(&self, device: Device, commands: mpsc::Sender<DeviceTaskMessage>) {
+        tracing::info!("Device {:02x?} connected", device.uuid);
+        self.device_list.serve(device, commands);
         self.device_list_changed.send_replace(());
     }
 
-    fn device_disconnected(&self, device: &Device) {
-        if self.radio_warning_shadows_usb(device) {
-            return;
-        }
-        tracing::info!("Processing disconnect for device {:02x?}", device.uuid);
-        self.device_list.remove(device);
-        tracing::info!(
-            "Sending list_change notification for disconnect of {:02x?}",
-            device.uuid
-        );
+    fn device_disconnected(&self, uuid: [u8; 6]) {
+        tracing::info!("Device {uuid:02x?} disconnected");
+        self.device_list.release(uuid);
         self.device_list_changed.send_replace(());
     }
 
-    fn radio_warning_shadows_usb(&self, device: &Device) -> bool {
-        device.transport == Transport::UsbMux
-            && !device.control
-            && device.gate != DeviceGate::None
-            && self
-                .device_list
-                .find(device.uuid)
-                .is_some_and(|listed| listed.transport == Transport::Usb && listed.control)
+    fn device_found(&self, finder: Finder, device: Device) {
+        tracing::info!("{finder:?} found device {:02x?}", device.uuid);
+        self.device_list.add_found(finder, device);
+        self.device_list_changed.send_replace(());
+    }
+
+    fn device_lost(&self, finder: &Finder, uuid: [u8; 6]) {
+        tracing::info!("{finder:?} lost device {uuid:02x?}");
+        self.device_list.remove_found(finder, uuid);
+        self.device_list_changed.send_replace(());
     }
 
     fn device_updated(&self, device: Device) {

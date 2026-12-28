@@ -169,7 +169,7 @@ impl Host {
             DongleRequest::Hello(host) => {
                 let hello = hello(link);
                 let generation = usb::generation();
-                if host.is_compatible() {
+                if hello.accepts(&host) {
                     NORMAL_GENERATION.store(generation, Ordering::Relaxed);
                     OTA_GENERATION.store(u32::MAX, Ordering::Relaxed);
                 } else if hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION {

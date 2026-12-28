@@ -1,0 +1,31 @@
+name: Random commands
+
+# Plays new random orders of plugging, pairing and moving against the simulated hub every day. It
+# isn't part of pull requests, because another change could be the one that meets a bad order.
+# To repeat a failure, run the command below with ODYSSEY_SEED set to the seed it prints.
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  random-commands:
+    if: github.repository == 'odysseyarm/odyssey'
+    runs-on: ubuntu-latest
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@github.com/odysseyarm/odyssey-cv.git
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-nix
+      - name: Play random commands
+        env:
+          ODYSSEY_SECONDS: '1200'
+        run: >-
+          nix develop --command cargo test --locked -p odyssey-hub-server --features sim --lib --
+          --ignored the_lists_are_right_after_random_commands

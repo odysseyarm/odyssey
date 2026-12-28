@@ -1,8 +1,9 @@
 //! Client for the Odyssey hub, the service that runs on the same computer and owns the
 //! connections to trackers, dongles, and accessories.
 //!
-//! [`client::Client`] connects to the hub's local gRPC socket. [`tracking_history`] keeps recent
-//! tracking events and finds the one nearest a timestamp.
+//! [`session::Session`] is for games and other programs with a loop: it connects in the background
+//! and has the newest state for each frame. [`client::Client`] has every call, for async code.
+//! [`tracking_history`] keeps recent tracking events and finds the one nearest a timestamp.
 
 /// The hub connection, per-device calls, and the types they return.
 ///
@@ -10,6 +11,10 @@
 pub mod client;
 mod dongle;
 mod error;
+/// A connection for programs with a loop, such as games.
+///
+/// Since: Unreleased.
+pub mod session;
 /// A ring buffer of recent tracking events.
 ///
 /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).

@@ -583,7 +583,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "ui-automation")]
     #[gpui::test]
     fn the_phone_hears_that_zero_opens(cx: &mut gpui::TestAppContext) {
         crate::test_app::start(cx);

@@ -69,7 +69,7 @@ pub enum Origin {
 
 impl Origin {
     /// The link that this names. `None` for whichever BLE session is up.
-    fn link(self) -> Option<Link> {
+    pub(crate) fn link(self) -> Option<Link> {
         match self {
             Self::UsbBulk { generation } => Some(Link::Usb { generation }),
             Self::Ble { session } => session.map(|session| Link::Ble { session }),

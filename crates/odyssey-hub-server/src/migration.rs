@@ -8,9 +8,10 @@
 //! bootloaders advertise `CAN_DOWNLOAD` without `CAN_UPLOAD`, so the host cannot read
 //! flash back over DFU and has nothing to hash.
 
-use nusb::{DeviceInfo, MaybeFuture as _};
+use nusb::MaybeFuture as _;
+use odyssey_usb::find::{self, UsbDevice, bootloader_id};
 
-use crate::firmware::{DfuError, UsbUnit, bootloader_pid};
+use crate::firmware::{DfuError, UsbUnit};
 
 /// Serial numbers that identify nothing.
 ///
@@ -33,7 +34,7 @@ pub(crate) fn is_placeholder_serial(serial: Option<&str>) -> bool {
 /// Only resolves when exactly one device of that vendor and product is attached. With
 /// a second one present there is no way to tell which was asked for, and guessing
 /// would flash the wrong unit.
-pub(crate) fn single_unidentifiable_device(candidates: Vec<DeviceInfo>) -> Option<DeviceInfo> {
+pub(crate) fn single_unidentifiable_device(candidates: Vec<UsbDevice>) -> Option<UsbDevice> {
     if candidates.len() > 1 {
         tracing::warn!(
             "Several matching devices are attached; refusing to guess which one has the requested UUID"
@@ -41,14 +42,15 @@ pub(crate) fn single_unidentifiable_device(candidates: Vec<DeviceInfo>) -> Optio
         return None;
     }
     let only = candidates.into_iter().next()?;
-    if !is_placeholder_serial(only.serial_number()) {
+    let info = only.info();
+    if !is_placeholder_serial(info.serial_number()) {
         return None;
     }
     tracing::warn!(
         "Device {:04x}:{:04x} reports the placeholder serial {:?}; it is the only one attached, so treating it as the requested device. This accommodation goes away once its bootloader is updated.",
-        only.vendor_id(),
-        only.product_id(),
-        only.serial_number().unwrap_or("<none>"),
+        info.vendor_id(),
+        info.product_id(),
+        info.serial_number().unwrap_or("<none>"),
     );
     Some(only)
 }
@@ -63,12 +65,9 @@ pub(crate) fn single_unidentifiable_device(candidates: Vec<DeviceInfo>) -> Optio
 ///
 /// Only resolves when exactly one such device is attached. Flashing then resolves the
 /// same way through `single_unidentifiable_device`.
-pub(crate) fn recovery_uuid(vid: u16, pid: u16) -> Option<[u8; 6]> {
-    let candidates: Vec<_> = nusb::list_devices()
-        .wait()
-        .ok()?
-        .filter(|dev| dev.vendor_id() == vid && dev.product_id() == pid)
-        .collect();
+pub(crate) fn recovery_uuid(pid: u16) -> Option<[u8; 6]> {
+    let mut candidates = find::list().wait().ok()?;
+    candidates.retain(|device| device.info().product_id() == pid);
     single_unidentifiable_device(candidates)?;
     Some([0xff, 0xff, 0xff, 0xff, (pid >> 8) as u8, pid as u8])
 }
@@ -78,11 +77,11 @@ pub(crate) fn recovery_uuid(vid: u16, pid: u16) -> Option<[u8; 6]> {
 /// Current bootloaders take a product id of their own, so the two modes can be told
 /// apart from the descriptor alone. Older bootloaders still answer on the
 /// application's id, so a device being recovered has to be looked for there too.
-pub(crate) fn find_bootloader_sharing_app_pid(unit: &UsbUnit) -> Result<DeviceInfo, DfuError> {
+pub(crate) fn find_bootloader_sharing_app_pid(unit: &UsbUnit) -> Result<UsbDevice, DfuError> {
     tracing::debug!(
         "No bootloader at {:04x}:{:04x}; looking for one that still shares the application id",
         unit.vid,
-        bootloader_pid(unit.app_pid)
+        bootloader_id(unit.app_pid)
     );
     unit.find_application()
 }

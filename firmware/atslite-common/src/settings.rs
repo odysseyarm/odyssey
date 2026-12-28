@@ -135,12 +135,6 @@ impl Settings {
         self.ble_bonds.infos()
     }
 
-    /// Whether `identity` belongs to a stored bond.
-    pub fn is_bonded_peer(&self, identity: &trouble_host::prelude::Identity) -> bool {
-        self.bond_infos()
-            .any(|bond| bond.identity.match_identity(identity))
-    }
-
     /// Whether every slot holds a bond.
     pub fn bonds_full(&self) -> bool {
         self.ble_bonds.is_full()

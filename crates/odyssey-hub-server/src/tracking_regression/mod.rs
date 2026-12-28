@@ -2,11 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use nalgebra::{Point2, Vector3};
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEvent};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
@@ -19,11 +17,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{broadcast, mpsc};
 
-use super::context::{Calibrations, DeviceTaskContext, SavedSettings};
+use super::context::{Calibrations, DeviceTaskContext, SavedSettings, ScreenCalibrations};
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 use super::tracking::DeviceTracker;
-use crate::screen_watch::SLOTS;
 
+pub mod camera_delay;
 pub mod marker_noise;
 pub mod recording;
 pub mod scenarios;
@@ -70,7 +68,7 @@ pub struct Source {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Screen {
-    pub id: u8,
+    pub id: ScreenId,
     pub calibration: ScreenCalibration<f32>,
 }
 
@@ -175,7 +173,7 @@ pub struct Tracked {
     /// Row-major rotation in the public client coordinate convention.
     pub rotation: [[f64; 3]; 3],
     pub distance_m: f64,
-    pub screen_id: u32,
+    pub screen_id: ScreenId,
 }
 
 impl Tracked {
@@ -369,8 +367,8 @@ impl Trace {
             "need 1..=100000 samples",
         )?;
         require(
-            !self.screens.is_empty() && self.screens.len() <= SLOTS,
-            format!("need 1..={SLOTS} screen calibrations"),
+            !self.screens.is_empty() && self.screens.len() <= ScreenId::COUNT,
+            format!("need 1..={} screen calibrations", ScreenId::COUNT),
         )?;
         let mut ids = HashSet::new();
         let mut settings_by_device = HashMap::new();
@@ -412,7 +410,7 @@ impl Trace {
         let mut screens = HashSet::new();
         for screen in &self.screens {
             require(
-                screen.id <= odyssey_common::MAX_SCREEN_ID && screens.insert(u32::from(screen.id)),
+                screen.id.is_tracked() && screens.insert(screen.id),
                 "duplicate or invalid screen id",
             )?;
             screen
@@ -569,6 +567,25 @@ impl Trace {
 /// capture evaluation failure.
 pub async fn replay(trace: &Trace) -> Result<Report, Error> {
     trace.validate()?;
+    let outputs = drive(trace, |_, _| {}).await?;
+    evaluate(
+        trace,
+        &Capture {
+            schema_version: SCHEMA_VERSION,
+            trace_name: trace.name.clone(),
+            trace_sha256: trace.sha256()?,
+            backend: "production_device_tracker".into(),
+            outputs,
+        },
+    )
+}
+
+/// Feeds the samples of a valid trace to production trackers. `before` sees each one just before
+/// its tracker does.
+async fn drive(
+    trace: &Trace,
+    mut before: impl FnMut(&DeviceTracker, &Input),
+) -> Result<Vec<Output>, Error> {
     let screens: Calibrations = trace
         .screens
         .iter()
@@ -577,7 +594,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
     let (message_channel, _messages) = mpsc::channel(1);
     let (event_sender, mut events) = broadcast::channel(8);
     let saved = SavedSettings {
-        screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
+        screen_calibrations: ScreenCalibrations::new(screens),
         ..SavedSettings::default()
     };
     let context = DeviceTaskContext::new(message_channel, event_sender, saved);
@@ -607,6 +624,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
             gate: DeviceGate::None,
             availability: odyssey_hub_common::device::DeviceAvailability::default(),
         };
+        before(tracker, &sample.input);
         let event = match &sample.input {
             Input::Imu {
                 timestamp,
@@ -672,16 +690,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         }
         outputs.push(output);
     }
-    evaluate(
-        trace,
-        &Capture {
-            schema_version: SCHEMA_VERSION,
-            trace_name: trace.name.clone(),
-            trace_sha256: trace.sha256()?,
-            backend: "production_device_tracker".into(),
-            outputs,
-        },
-    )
+    Ok(outputs)
 }
 
 /// Scores real captures or replay outputs against the same independently supplied truth and limits.
@@ -732,7 +741,7 @@ pub fn evaluate(trace: &Trace, capture: &Capture) -> Result<Report, Error> {
         .iter()
         .map(|s| (s.id.as_str(), s.device_uuid))
         .collect();
-    let screens: HashSet<_> = trace.screens.iter().map(|s| u32::from(s.id)).collect();
+    let screens: HashSet<_> = trace.screens.iter().map(|s| s.id).collect();
     for (index, (sample, output)) in trace.samples.iter().zip(&capture.outputs).enumerate() {
         let device_uuid = devices[sample.source_id.as_str()];
         require(

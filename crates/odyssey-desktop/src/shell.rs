@@ -933,7 +933,7 @@ fn show_corruptions(
     corruption.update(cx, |modal, cx| modal.report(corruptions, cx));
 }
 
-#[cfg(all(test, feature = "ui-automation", not(windows)))]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use gpui::TestAppContext;
 

@@ -58,12 +58,12 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
     let look_alike = groups
         .look_alikes()
         .iter()
-        .find(|found| [found.screen, found.like].contains(&u32::from(saved.screen_id)))
+        .find(|found| [found.screen, found.like].contains(&saved.screen_id))
         .and_then(|found| look_alike_card(groups, found, None, p))
         .map(IntoElement::into_any_element);
     let together = groups
         .group_with(saved.screen_id)
-        .filter(|group| group.screen_ids.len() > 1)
+        .filter(|group| group.screens.len() > 1)
         .map(|group| format!(" A tracker can use {} at once.", group.name));
     // The tracker is still where it was.
     let elsewhere = move_card(

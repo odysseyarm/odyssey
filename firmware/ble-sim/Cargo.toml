@@ -3,7 +3,7 @@ name = "ble-sim"
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
-description = "Marker board and dongle BLE code on BSWorld's simulated radio"
+description = "The Bluetooth code of the marker board, the tracker and the dongle on BSWorld's simulated radio"
 publish = false
 
 [[bin]]
@@ -20,6 +20,8 @@ bt-hci = "0.11.0"
 bt-hci-serial = "0.1"
 critical-section = { version = "1.2.0", features = ["std"] }
 dongle-link = { path = "../dongle-link" }
+hci-commands = { path = "../hci-commands" }
+tracker-link = { path = "../tracker-link", features = ["log"] }
 embassy-futures = "0.1.2"
 embassy-sync = "0.8.0"
 embassy-time = "0.5.1"

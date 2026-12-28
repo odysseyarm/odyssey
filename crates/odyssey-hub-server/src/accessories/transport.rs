@@ -221,8 +221,7 @@ impl Link {
                 if enroll && info.ty == AccessoryType::MarkerControlBoard {
                     native::forget_bond(peripheral).await?;
                 }
-                // Dropping a pending BlueZ Connect leaves it running. Retry completed
-                // failures (e.g. HCI 0x3E), not an in-flight connection.
+                // Retries completed failures (e.g. HCI 0x3E), not an in-flight connection.
                 timed(Duration::from_secs(30), "Bluetooth connect", async {
                     let mut connected = peripheral.connect().await;
                     for _ in 1..CONNECT_ATTEMPTS {
@@ -802,7 +801,7 @@ async fn negotiate_marker(
     writer
         .push(&HostMsg::Request {
             id: 1,
-            body: Request::Hello(HostHello::CURRENT),
+            body: Request::Hello(HostHello::TO_MARKER_BOARD),
         })
         .map_err(|error| error.to_string())?;
     timed(
@@ -1353,12 +1352,19 @@ mod tests {
         let ota = parse_marker_hello(&encode(older, HELLO_KEY)).unwrap();
         check_marker_protocol(&ota, LinkPurpose::Update).unwrap();
         check_marker_protocol(&ota, LinkPurpose::Use).unwrap_err();
-        assert!(marker_update_advice(&ota).is_some());
+        assert_eq!(
+            marker_update_advice(&ota),
+            Some(
+                "Marker board needs a firmware update. Connect it by USB and select Install update in Devices."
+            )
+        );
         let mut newer = hello;
         newer.protocol = [u16::MAX, 0, 0];
         let newer = parse_marker_hello(&encode(newer, HELLO_KEY)).unwrap();
-        assert!(marker_update_advice(&newer).is_some());
-        assert_ne!(marker_update_advice(&ota), marker_update_advice(&newer));
+        assert_eq!(
+            marker_update_advice(&newer),
+            Some("Update Odyssey to use this marker board.")
+        );
     }
 
     #[test]

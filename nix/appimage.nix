@@ -167,6 +167,7 @@ let
       install -Dm644 ${icon} AppDir/usr/share/icons/hicolor/256x256/apps/${mainBinary}.png
       mkdir -p AppDir/usr/share/odyssey
       cp -r --no-preserve=mode ${firmwarePack} AppDir/usr/share/odyssey/firmware
+      install -m644 ${../crates/odyssey-usb/70-odyssey.rules} AppDir/usr/share/odyssey/70-odyssey.rules
       install -m644 ${icon} AppDir/.DirIcon
       ln -s usr/share/icons/hicolor/256x256/apps/${mainBinary}.png AppDir/${mainBinary}.png
       python3 ${./appimage/verify.py} AppDir --policy ${policy}
@@ -228,6 +229,7 @@ let
         reject notices "missing or empty usr/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt" \
           rm usr/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt
         test -s squashfs-root/usr/share/odyssey/firmware/releases.json
+        test -s squashfs-root/usr/share/odyssey/70-odyssey.rules
         touch $out
       '';
 in

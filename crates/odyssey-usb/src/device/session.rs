@@ -119,8 +119,8 @@ pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::v1::{Capabilities, DeviceKind};
-    use odyssey_protocol::{DEVICE_PROTOCOL, FirmwareVersion};
+    use odyssey_protocol::FirmwareVersion;
+    use odyssey_protocol::v1::{Capabilities, DeviceKind, HostHello};
 
     use super::*;
 
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn protocol_updater_and_link_decide_the_session() {
         const UPDATER: u8 = odyssey_protocol::OTA_PROTOCOL_REVISION;
-        let current = DEVICE_PROTOCOL;
+        let current = HostHello::TO_TRACKER.protocol;
         let newer_patch = [current[0], current[1], current[2] + 1];
         let older = [0, 5, 9];
         let newer = [1, 0, 0];
@@ -195,18 +195,16 @@ mod tests {
 
     #[test]
     fn schema_comparison_applies_only_to_compatible_families() {
+        let ours = HostHello::TO_TRACKER.protocol;
         let other_hash = [0xAA; 8];
         assert_eq!(
-            schema_mismatch(&hello(DEVICE_PROTOCOL, other_hash)),
+            schema_mismatch(&hello(ours, other_hash)),
             Some(SchemaMismatch {
                 unit: other_hash,
                 host: DATA_SCHEMA_HASH
             })
         );
-        assert_eq!(
-            schema_mismatch(&hello(DEVICE_PROTOCOL, DATA_SCHEMA_HASH)),
-            None
-        );
+        assert_eq!(schema_mismatch(&hello(ours, DATA_SCHEMA_HASH)), None);
         assert_eq!(schema_mismatch(&hello([0, 5, 9], other_hash)), None);
     }
 }

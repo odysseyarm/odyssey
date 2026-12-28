@@ -24,6 +24,7 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embedded-storage",
+ "hci-commands",
  "icmsg",
  "nrf-mpsl",
  "nrf-sdc",
@@ -94,7 +95,7 @@ dependencies = [
  "btuuid",
  "defmt 1.0.1",
  "embassy-sync",
- "embedded-io 0.7.1",
+ "embedded-io",
  "embedded-io-async",
  "futures-intrusive",
  "heapless",
@@ -107,7 +108,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ffb9819c69cf88877f5eebc8c5ade0ab50f2bf9475bbb3eb714d66c55b0cb64"
 dependencies = [
  "defmt 1.0.1",
- "embedded-io 0.7.1",
+ "embedded-io",
  "embedded-io-async",
 ]
 
@@ -388,7 +389,7 @@ dependencies = [
  "embedded-hal 0.2.7",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
- "embedded-io 0.7.1",
+ "embedded-io",
  "embedded-io-async",
  "embedded-storage",
  "embedded-storage-async",
@@ -488,12 +489,6 @@ dependencies = [
 
 [[package]]
 name = "embedded-io"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
-
-[[package]]
-name = "embedded-io"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9eb1aa714776b75c7e67e1da744b81a129b3ff919c8712b5e1b32252c1f07cc7"
@@ -508,7 +503,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2564b9f813c544241430e147d8bc454815ef9ac998878d30cc3055449f7fd4c0"
 dependencies = [
  "defmt 1.0.1",
- "embedded-io 0.7.1",
+ "embedded-io",
 ]
 
 [[package]]
@@ -584,6 +579,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hci-commands"
+version = "0.0.0"
+dependencies = [
+ "bt-hci",
+]
+
+[[package]]
 name = "heapless"
 version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -595,13 +597,14 @@ dependencies = [
 
 [[package]]
 name = "icmsg"
-version = "0.0.1"
-source = "git+https://github.com/0e4ef622/icmsg-rs#ea048bb93bfec11f83a2e93eefa4b848395bfa58"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09061be001443924b4f2bbbd2fc3a9c1b18906d1c0b24833f08f1fb95cda7fb7"
 dependencies = [
  "elain",
  "embassy-futures",
  "embedded-hal-async",
- "embedded-io 0.6.1",
+ "embedded-io",
  "loom",
 ]
 
@@ -768,7 +771,7 @@ dependencies = [
  "defmt 1.0.1",
  "embassy-nrf",
  "embassy-sync",
- "embedded-io 0.7.1",
+ "embedded-io",
  "embedded-storage",
  "embedded-storage-async",
  "nrf-mpsl-sys",
@@ -803,7 +806,7 @@ dependencies = [
  "defmt 1.0.1",
  "embassy-nrf",
  "embassy-sync",
- "embedded-io 0.7.1",
+ "embedded-io",
  "embedded-io-async",
  "nrf-mpsl",
  "nrf-sdc-sys",

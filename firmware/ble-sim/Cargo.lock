@@ -121,6 +121,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be5eb007b7cacc6c660343e96f650fedf4b5a77512399eb952ca6642cf8d13f7"
 
 [[package]]
+name = "backon"
+version = "1.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb749c29d5eec277b9d87fa91883d43b3c11057adf8c4c6e1a257943ecbcdf9b"
+dependencies = [
+ "embassy-time",
+ "fastrand",
+]
+
+[[package]]
 name = "bare-metal"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -198,11 +208,13 @@ dependencies = [
  "embedded-io-async",
  "embedded-storage-async",
  "env_logger",
+ "hci-commands",
  "libc",
  "log",
  "marker-control-board",
  "marker-link",
  "odyssey-protocol",
+ "tracker-link",
  "trouble-host",
 ]
 
@@ -899,6 +911,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1101,6 +1119,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
 dependencies = [
  "byteorder",
+]
+
+[[package]]
+name = "hci-commands"
+version = "0.0.0"
+dependencies = [
+ "bt-hci",
 ]
 
 [[package]]
@@ -1758,6 +1783,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "report-queue"
+version = "0.0.0"
+dependencies = [
+ "embassy-sync",
+ "heapless 0.9.4",
+ "odyssey-protocol",
+]
+
+[[package]]
 name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2083,6 +2117,26 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "tracker-link"
+version = "0.0.0"
+dependencies = [
+ "backon",
+ "ble-crypto",
+ "bt-hci",
+ "bt-hci-transport",
+ "embassy-futures",
+ "embassy-sync",
+ "embassy-time",
+ "embedded-io",
+ "embedded-io-async",
+ "heapless 0.9.4",
+ "log",
+ "odyssey-protocol",
+ "report-queue",
+ "trouble-host",
 ]
 
 [[package]]

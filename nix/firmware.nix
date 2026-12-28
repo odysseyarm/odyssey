@@ -880,6 +880,16 @@ in
       pname = "dongle-link-tests";
       cargoExtraArgs = "--locked --offline";
     };
+    hci-commands-tests = testArgs {
+      dir = "firmware/hci-commands";
+      pname = "hci-commands-tests";
+      cargoExtraArgs = "--locked --offline";
+    };
+    tracker-link-tests = testArgs {
+      dir = "firmware/tracker-link";
+      pname = "tracker-link-tests";
+      cargoExtraArgs = "--locked --offline --features log";
+    };
     report-queue-tests = testArgs {
       dir = "firmware/report-queue";
       pname = "report-queue-tests";

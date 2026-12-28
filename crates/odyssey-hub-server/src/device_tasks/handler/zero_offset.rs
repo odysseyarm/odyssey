@@ -1,16 +1,33 @@
 //! Zeroing: the per-unit rotation that makes the unit point at a chosen screen target.
 
+use std::error::Error;
+use std::iter::successors;
+
 use nalgebra::{Isometry3, Point2, Translation3, UnitQuaternion};
 use odyssey_cv::helpers as ats_helpers;
 use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
 use odyssey_hub_common::events::{DeviceEventKind, TrackingEvent};
+use odyssey_hub_common::zero::ZeroOutcome;
 use tracing::{debug, info, warn};
 
 use super::DeviceHandler;
+use crate::device_tasks::messages::Reply;
 use crate::device_tasks::tracking::{ReplacedZero, calculate_zero_offset_from_tracking_event};
 use crate::tracker_settings;
 
 impl DeviceHandler {
+    /// Every client gets the event, and `reply` also says why a change failed.
+    pub(super) fn finish_zero(
+        &self,
+        event: fn(bool) -> DeviceEventKind,
+        outcome: ZeroOutcome,
+        reply: Reply<ZeroOutcome>,
+    ) {
+        self.context
+            .emit_device_event(&self.device, event(outcome == ZeroOutcome::Done));
+        let _ = reply.send(Ok(outcome));
+    }
+
     pub(super) async fn on_reset_zero(&mut self) {
         debug!("ResetZero requested for {:02x?}", self.device.uuid);
         let uuid = self.device.uuid;
@@ -66,19 +83,16 @@ impl DeviceHandler {
             .lock()
             .await
             .insert(self.device.uuid, replaced);
-        self.context
-            .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }
 
-    pub(super) async fn on_undo_zero_change(&mut self) {
+    pub(super) async fn on_undo_zero_change(&mut self) -> ZeroOutcome {
         let replaced = self.context.take_replaced_zero(self.device.uuid).await;
-        let done = replaced.is_some();
-        if let Some(ReplacedZero { offset, basis }) = replaced {
-            self.set_offset(offset).await;
-            self.tracker.put_back_zero(basis);
-        }
-        self.context
-            .emit_device_event(&self.device, DeviceEventKind::ZeroResult(done));
+        let Some(ReplacedZero { offset, basis }) = replaced else {
+            return ZeroOutcome::NothingToPutBack;
+        };
+        self.set_offset(offset).await;
+        self.tracker.put_back_zero(basis);
+        ZeroOutcome::Done
     }
 
     /// Returns the offset that was in use.
@@ -96,7 +110,7 @@ impl DeviceHandler {
         (origin != DEFAULT_SIGHT_ORIGIN).then_some([origin.x, origin.y])
     }
 
-    pub(super) async fn on_save_zero(&mut self) {
+    pub(super) async fn on_save_zero(&mut self) -> ZeroOutcome {
         debug!("SaveZero requested for {:02x?}", self.device.uuid);
         // Only this tracker's: the others may have a zero that nobody saved.
         let zero = self
@@ -106,17 +120,21 @@ impl DeviceHandler {
             .await
             .get(&self.device.uuid)
             .copied();
-        let result = self.save_zero(zero).await;
-        if let Err(error) = &result {
-            warn!(
-                "Failed to save the zero of {:02x?}: {error}",
-                self.device.uuid
-            );
+        match self.save_zero(zero).await {
+            Ok(()) => ZeroOutcome::Done,
+            Err(error) => {
+                let causes = successors(Some(&error as &dyn Error), |&cause| cause.source());
+                let problem = causes
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(": ");
+                warn!(
+                    "Failed to save the zero of {:02x?}: {problem}",
+                    self.device.uuid
+                );
+                ZeroOutcome::NotSaved(problem)
+            }
         }
-        self.context.emit_device_event(
-            &self.device,
-            DeviceEventKind::SaveZeroResult(result.is_ok()),
-        );
     }
 
     async fn save_zero(
@@ -136,7 +154,7 @@ impl DeviceHandler {
         translation: Option<Translation3<f32>>,
         target: Point2<f32>,
         tracking_event: Option<TrackingEvent>,
-    ) {
+    ) -> ZeroOutcome {
         let uuid = self.device.uuid;
         let translation = match translation {
             Some(translation) => translation,
@@ -151,9 +169,7 @@ impl DeviceHandler {
         let Some(rotation) = self.zero_rotation(translation, target, tracking_event.as_ref())
         else {
             warn!("Zero offset computation failed for {uuid:02x?} (no valid pose)");
-            self.context
-                .emit_device_event(&self.device, DeviceEventKind::ZeroResult(false));
-            return;
+            return ZeroOutcome::NoAim;
         };
         let offset = Isometry3::from_parts(translation, rotation);
         info!("Zero offset computed for {uuid:02x?}: {offset:?}");
@@ -165,8 +181,7 @@ impl DeviceHandler {
         self.tracker
             .record_zero(translation, target, tracking_event.as_ref());
         self.context.take_replaced_zero(uuid).await;
-        self.context
-            .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
+        ZeroOutcome::Done
     }
 
     /// The client may supply the tracking event it was looking at when the user zeroed.
@@ -188,7 +203,7 @@ impl DeviceHandler {
             None => ats_helpers::calculate_zero_offset_quat(
                 translation,
                 target,
-                &screen_calibrations,
+                screen_calibrations.for_cv(),
                 self.tracker.timeline.now(),
             ),
         }

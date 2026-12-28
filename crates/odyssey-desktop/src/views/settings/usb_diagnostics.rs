@@ -12,9 +12,13 @@ use gpui::{
     ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, div, px,
 };
 use nusb::descriptors::language_id::US_ENGLISH;
+use odyssey_protocol::ProductId;
 use odyssey_protocol::usb_diagnostics::{
-    PRODUCT_SERIAL_INDEX, PRODUCT_SERIAL_PREFIX, STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX,
+    CRASH_INDEX, CRASH_PREFIX, PRODUCT_SERIAL_INDEX, PRODUCT_SERIAL_PREFIX, STARTUP_INDEX,
+    STARTUP_PREFIX, VERSION_INDEX,
 };
+use odyssey_usb::Refusal;
+use odyssey_usb::find::{self, Kind, uuid_from_serial};
 use tokio::time::timeout;
 
 use super::SettingsView;
@@ -22,8 +26,8 @@ use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button, card, card_title};
 use crate::runtime;
 use crate::theme::{Palette, palette};
+use crate::views::device_label::{NO_USB_PERMISSION, USB_IN_USE};
 
-const VID: u16 = 0x1915;
 const USB_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl SettingsView {
@@ -149,30 +153,46 @@ impl Render for UsbDiagnostics {
     }
 }
 
-async fn read_diagnostics() -> String {
-    let Ok(Ok(devices)) = timeout(USB_TIMEOUT, nusb::list_devices()).await else {
+pub(super) async fn read_diagnostics() -> String {
+    let Ok(Ok(devices)) = timeout(USB_TIMEOUT, find::list()).await else {
         return "Couldn't check USB devices. To try again, select Refresh report. If you still can't check USB devices, contact Odyssey support.".into();
     };
     let mut report = String::new();
-    for info in devices {
-        let pid = info.product_id();
-        let (name, serial_len) = match (info.vendor_id(), pid) {
-            (VID, 0x5210) => ("ATS Lite (legacy)", 12),
-            (VID, 0x5211) => ("ATS Lite1", 12),
-            (VID, 0x5212) => ("Odyssey Dongle", 16),
-            (VID, 0x5213) => ("Odyssey Marker Control Board", 12),
-            _ => continue,
+    for found in devices {
+        if found.kind() == Kind::Bootloader {
+            continue;
+        }
+        let name = match found.product() {
+            ProductId::AtsVm => "ATS VM",
+            ProductId::AtsLite => "ATS Lite (legacy)",
+            ProductId::AtsPro => "ATS Lite1",
+            ProductId::Mux => "Odyssey Dongle",
+            ProductId::MarkerBoard => "Odyssey Marker Control Board",
         };
+        let info = found.info();
+        let (vid, pid) = (info.vendor_id(), info.product_id());
         if !report.is_empty() {
             report.push_str("\n\n");
         }
-        let _ = writeln!(report, "{name} (USB {VID:04x}:{pid:04x})");
-        let Ok(Ok(device)) = timeout(USB_TIMEOUT, info.open()).await else {
-            report.push_str("Odyssey couldn't read this device. To try again, select Refresh report. If it still doesn't work, ask Odyssey support to check USB permissions.");
-            continue;
+        let _ = writeln!(report, "{name} (USB {vid:04x}:{pid:04x})");
+        let device = match timeout(USB_TIMEOUT, info.open()).await {
+            Ok(Ok(device)) => device,
+            failed => {
+                let refusal = failed
+                    .ok()
+                    .and_then(Result::err)
+                    .as_ref()
+                    .and_then(Refusal::of);
+                report.push_str(match refusal {
+                    Some(Refusal::NoPermission) => NO_USB_PERMISSION,
+                    Some(Refusal::InUse) => USB_IN_USE,
+                    None => "Odyssey couldn't read this device. To try again, select Refresh report. If it still doesn't work, contact Odyssey support.",
+                });
+                continue;
+            }
         };
         let descriptor = device.device_descriptor();
-        if descriptor.vendor_id() != VID || descriptor.product_id() != pid {
+        if descriptor.vendor_id() != vid || descriptor.product_id() != pid {
             report.push_str(
                 "The device changed during the check. To check again, select Refresh report.",
             );
@@ -183,8 +203,7 @@ async fn read_diagnostics() -> String {
             None => None,
         };
         let Some(serial) = serial.filter(|serial| {
-            serial.len() == serial_len
-                && serial.bytes().all(|byte| byte.is_ascii_hexdigit())
+            uuid_from_serial(found.product(), serial).is_some()
                 && info
                     .serial_number()
                     .is_none_or(|expected| expected.eq_ignore_ascii_case(serial))
@@ -192,33 +211,54 @@ async fn read_diagnostics() -> String {
             report.push_str("Couldn't check the serial number. Unplug the USB cable, then plug it back in and select Refresh report.");
             continue;
         };
-        let version = read_string(
-            &device,
-            const { NonZeroU8::new(VERSION_INDEX).expect("version descriptor index is nonzero") },
-        )
-        .await;
-        let startup = read_string(
-            &device,
-            const { NonZeroU8::new(STARTUP_INDEX).expect("startup descriptor index is nonzero") },
-        )
-        .await;
-        if matches!(pid, 0x5211 | 0x5213) {
-            let index = const {
-                NonZeroU8::new(PRODUCT_SERIAL_INDEX).expect("product serial index is nonzero")
-            };
-            if let Some(label) = read_string(&device, index)
-                .await
-                .as_deref()
-                .and_then(product_serial)
-            {
-                let _ = writeln!(report, "Product serial: {label}");
-            }
+        let descriptors = Descriptors {
+            product_serial: match found.product() {
+                ProductId::AtsPro | ProductId::MarkerBoard => {
+                    read_diagnostic(&device, PRODUCT_SERIAL_INDEX).await
+                }
+                _ => None,
+            },
+            version: read_diagnostic(&device, VERSION_INDEX).await,
+            startup: read_diagnostic(&device, STARTUP_INDEX).await,
+            crash: match found.product() {
+                ProductId::AtsLite | ProductId::AtsPro => {
+                    read_diagnostic(&device, CRASH_INDEX).await
+                }
+                _ => None,
+            },
+        };
+        report.push_str(&descriptors.report(&serial));
+    }
+    if report.is_empty() {
+        "No Odyssey USB devices found. Connect a tracker, dongle or marker board directly to this computer using a USB cable, then select Refresh report. If it's in update mode, finish the update first.".into()
+    } else {
+        report
+    }
+}
+
+/// The diagnostics of one device. `None` for a descriptor that it doesn't have or didn't answer for.
+#[derive(Default)]
+struct Descriptors {
+    product_serial: Option<String>,
+    version: Option<String>,
+    startup: Option<String>,
+    crash: Option<String>,
+}
+
+impl Descriptors {
+    /// The lines about the device with this USB serial number. Older firmware lacks some of the
+    /// descriptors, so each optional one adds a line or is left out.
+    fn report(&self, serial: &str) -> String {
+        let mut report = String::new();
+        if let Some(label) = self.product_serial.as_deref().and_then(product_serial) {
+            let _ = writeln!(report, "Product serial: {label}");
         }
-        let version = version
+        let version = self
+            .version
             .as_deref()
             .and_then(printable_text)
             .unwrap_or("Couldn't read version");
-        let startup = startup.as_deref().map_or(
+        let startup = self.startup.as_deref().map_or(
             "No startup status reported. Older firmware may skip this report.",
             startup_phase,
         );
@@ -226,12 +266,16 @@ async fn read_diagnostics() -> String {
             report,
             "USB serial number: {serial}\nFirmware version: {version}\nStartup status: {startup}"
         );
-    }
-    if report.is_empty() {
-        "No Odyssey USB devices found. Connect a tracker, dongle or marker board directly to this computer using a USB cable, then select Refresh report. If it's in update mode, finish the update first.".into()
-    } else {
+        if let Some(crash) = self.crash.as_deref().and_then(crash_details) {
+            let _ = write!(report, "\nCrash details: {crash}");
+        }
         report
     }
+}
+
+/// Reads one of the descriptors of [`odyssey_protocol::usb_diagnostics`].
+async fn read_diagnostic(device: &nusb::Device, index: u8) -> Option<String> {
+    read_string(device, NonZeroU8::new(index)?).await
 }
 
 async fn read_string(device: &nusb::Device, index: NonZeroU8) -> Option<String> {
@@ -264,9 +308,57 @@ fn startup_phase(descriptor: &str) -> &str {
     }
 }
 
+/// Older firmware can have another string at the same index, so one without the prefix is not a crash.
+fn crash_details(descriptor: &str) -> Option<&str> {
+    printable_text(descriptor.strip_prefix(CRASH_PREFIX)?)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{printable_text, product_serial, startup_phase};
+    use super::{Descriptors, printable_text, product_serial, startup_phase};
+
+    #[test]
+    fn a_crash_adds_its_addresses_to_the_report() {
+        let descriptors = Descriptors {
+            product_serial: Some("ODY-SN:M-0001".into()),
+            version: Some("1.2.3".into()),
+            startup: Some("odyssey-startup-v1:Tracker loop started [ready]".into()),
+            crash: Some(
+                "odyssey-crash-v1:fault pc=0x0002f3a0 lr=0x00021b05 cfsr=0x00010000".into(),
+            ),
+        };
+        assert_eq!(
+            descriptors.report("0123456789ab"),
+            "Product serial: M-0001\n\
+             USB serial number: 0123456789ab\n\
+             Firmware version: 1.2.3\n\
+             Startup status: Tracker loop started [ready]\n\
+             Crash details: fault pc=0x0002f3a0 lr=0x00021b05 cfsr=0x00010000"
+        );
+    }
+
+    #[test]
+    fn older_firmware_without_crash_details_gives_the_rest_of_the_report() {
+        for crash in [
+            None,
+            Some("DFU"),
+            Some("odyssey-crash-v1:"),
+            Some("odyssey-crash-v1:\n"),
+        ] {
+            let descriptors = Descriptors {
+                version: Some("1.2.3".into()),
+                startup: Some("odyssey-startup-v1:Tracker loop started".into()),
+                crash: crash.map(Into::into),
+                ..Descriptors::default()
+            };
+            assert_eq!(
+                descriptors.report("0123456789ab"),
+                "USB serial number: 0123456789ab\n\
+                 Firmware version: 1.2.3\n\
+                 Startup status: Tracker loop started"
+            );
+        }
+    }
 
     #[test]
     fn only_label_serials_can_add_a_report_line() {

@@ -32,7 +32,7 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         vid: USB_VENDOR_ID,
         app_pid: ProductId::AtsLite as u16,
     };
-    let session = VmDevice::connect_usb_any_mode(unit.find_application()?).await?;
+    let session = VmDevice::connect_usb_any_mode(unit.find_application()?.into_info()).await?;
     eros::ensure!(
         matches!(session, Session::UpdateRequired),
         "the assigned unit must run fielded firmware that predates the integrity-header format"
@@ -132,7 +132,7 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let device = VmDevice::connect_usb_any_mode(unit.find_application()?)
+    let device = VmDevice::connect_usb_any_mode(unit.find_application()?.into_info())
         .await?
         .into_device()?;
     let hello = device.hello();
@@ -169,7 +169,7 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let session = VmDevice::connect_usb_any_mode(unit.find_application()?).await?;
+    let session = VmDevice::connect_usb_any_mode(unit.find_application()?.into_info()).await?;
     let Session::Ready { hello: after, .. } = &session else {
         eros::bail!(
             "the unit fell back to firmware that predates postcard format generation 1 after the reboot"

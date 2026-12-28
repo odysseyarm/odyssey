@@ -4,7 +4,8 @@
 # https://github.com/justmoon/dassie/blob/a413f7d8f19c81f5428c8390b872a7a81b441690/nix/rust/default.nix
 # Apache-2.0; the license is in ../LICENSES/dassie-Apache-2.0.txt.
 # Odyssey adaptations: drowse generates the crate graph; nextest uses the default
-# profile; metadata reads the whole source; test selection honours required-features.
+# profile; metadata reads the whole source; test selection honours required-features; tests
+# that open the app's window run on a virtual display.
 {
   pkgs,
   project,
@@ -37,6 +38,13 @@ let
         CARGO_HOME=$TMPDIR cargo metadata --offline --no-deps --format-version 1 > $out
       '';
   triple = pkgs.stdenv.hostPlatform.rust.rustcTarget;
+  native = import ./native.nix { inherit pkgs; };
+  # The sandbox has no graphics card and no fonts.
+  windowEnvironment = lib.toShellVars {
+    LD_LIBRARY_PATH = lib.makeLibraryPath native.runtimeLibraries;
+    VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
+    FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+  };
 in
 members:
 let
@@ -126,7 +134,12 @@ let
     };
   crates = lib.mapAttrs (id: _: buildRustCrateForPkgsFunc pkgs (argsOf id)) crateConfigs;
   runTests =
-    { name, ... }:
+    {
+      name,
+      # Also runs the tests of the `gui` profile, which are ignored without a display.
+      windowTests ? false,
+      ...
+    }:
     let
       packageId = idOf name;
       library = crates.${packageId};
@@ -171,7 +184,8 @@ let
           pkgs.cargo-nextest
           pkgs.jq
           toolchain
-        ];
+        ]
+        ++ lib.optional windowTests pkgs.xvfb-run;
       }
       ''
         cd "$NIX_BUILD_TOP"
@@ -217,11 +231,25 @@ let
           "rust-binaries": (add // {})
         }' rust-binaries.json > binaries.json
         export HOME=$TMPDIR RUST_BACKTRACE=1
-        cargo-nextest nextest run --config-file ${file ".config/nextest.toml"} \
-          --no-tests=fail --color never --show-progress none \
-          --test-threads "$NIX_BUILD_CORES" \
-          --binaries-metadata binaries.json --cargo-metadata ${cargoMetadata} \
+        run=(
+          cargo-nextest nextest run --config-file ${file ".config/nextest.toml"}
+          --no-tests=fail --color never --show-progress none
+          --test-threads "$NIX_BUILD_CORES"
+          --binaries-metadata binaries.json --cargo-metadata ${cargoMetadata}
           --workspace-remap "$NIX_BUILD_TOP/source"
+        )
+        "''${run[@]}"
+        ${lib.optionalString windowTests ''
+          export ODYSSEY_GUI_ARTIFACTS="$NIX_BUILD_TOP/gui"
+          set -a
+          ${windowEnvironment}
+          set +a
+          if ! xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24 -noreset" \
+            "''${run[@]}" --profile gui --run-ignored only; then
+            tail -n 50 "$ODYSSEY_GUI_ARTIFACTS"/*/*.log >&2 || true
+            exit 1
+          fi
+        ''}
         mkdir -p $out
       '';
 in

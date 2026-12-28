@@ -1,5 +1,5 @@
 //! Types shared by the hub server, its client SDKs, and the apps built on them: devices, events,
-//! accessories, firmware versions, and the settings files in the user config directory.
+//! accessories, zeroing, firmware versions, and the settings files in the user config directory.
 
 uniffi::setup_scaffolding!();
 
@@ -10,5 +10,7 @@ pub mod events;
 pub mod firmware_version;
 mod hexkeymap;
 mod screen_info;
+pub mod screens;
+pub mod zero;
 
 pub use screen_info::ScreenInfo;

@@ -60,6 +60,7 @@ When calibrating a screen, select the power your markers use: **Low power** with
 The hub keeps screens and calibrations consistent (`ScreenGroups` in `crates/odyssey-hub-common/src/config/screen_groups.rs`):
 
 - A new screen starts with the exposure of the first group that has the same marker power, so it joins that group unless it looks like one of its screens.
+- Screens with high-power markers use 500 µs and gain 1 until someone sets an exposure, because these markers are too bright for what a tracker starts with. Screens with low-power markers have no exposure of their own until then, so each tracker keeps its own.
 - Groups join as soon as nothing keeps them apart, such as when a marker was moved or the exposures became the same. The trackers of both are then on the joined group.
 - A screen that no longer fits leaves its group, and keeps the exposure. Of two screens that look alike, the first one stays.
 - A screen that gets another marker power takes the exposure of that power. When it is the only one in its group, its trackers stay with it.
@@ -112,6 +113,8 @@ The simulator-control binary connects to a running hub that has the simulator en
 ## GUI smoke test
 
 The ignored native GUI smoke test starts its own desktop process with `--sim --no-discovery --temp-config calibrate --demo --diagonal 55`. It needs a native display, and no other Odyssey hub can be running. The test drives real text inputs, dialogs, and sidebar navigation, and checks widget semantics rather than screen coordinates.
+
+Every pull request runs it on Linux as part of `nix build .#checks.x86_64-linux.host-tests`, on a virtual display with a software graphics driver.
 
 Run it with `cargo nextest` from the repository root:
 

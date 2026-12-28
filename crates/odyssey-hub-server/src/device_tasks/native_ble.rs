@@ -11,11 +11,12 @@ mod bluez {
 
     use bluez_async::{
         AdapterId, AdapterInfo, AddressType, BluetoothError, BluetoothEvent, BluetoothSession,
-        DeviceEvent, DeviceInfo, MacAddress,
+        DeviceEvent, DeviceId, DeviceInfo, DiscoveryFilter, MacAddress, Transport,
     };
     use futures::StreamExt as _;
     use tokio::sync::Mutex;
     use tokio::task::JoinHandle;
+    use tokio_util::task::AbortOnDropHandle;
     use uuid::Uuid;
 
     const TRACKER_SERVICE: Uuid = Uuid::from_u128(odyssey_protocol::control::TRACKER_SERVICE_UUID);
@@ -74,10 +75,16 @@ mod bluez {
     /// The wedge could not be reproduced on demand, so this recovery is untested.
     /// Stopping discovery may not clear it, and restarting the adapter might.
     async fn start_discovery(session: &BluetoothSession, adapter: &AdapterId) -> eros::Result<()> {
+        // Otherwise `BlueZ` looks for classic Bluetooth devices part of the time and misses
+        // trackers. It combines what all programs ask for.
+        let filter = DiscoveryFilter {
+            transport: Some(Transport::Le),
+            ..DiscoveryFilter::default()
+        };
         let first = call(
             "BlueZ discovery",
             BLUEZ_CALL_TIMEOUT,
-            session.start_discovery_on_adapter(adapter),
+            session.start_discovery_on_adapter_with_filter(adapter, &filter),
         )
         .await;
         match first {
@@ -92,7 +99,7 @@ mod bluez {
                 call(
                     "BlueZ discovery",
                     BLUEZ_CALL_TIMEOUT,
-                    session.start_discovery_on_adapter(adapter),
+                    session.start_discovery_on_adapter_with_filter(adapter, &filter),
                 )
                 .await
             }
@@ -178,6 +185,30 @@ mod bluez {
         Ok(())
     }
 
+    /// The D-Bus objects of a device and of its adapter. Their ids print without `/org/bluez/`,
+    /// which D-Bus refuses.
+    fn object_paths(device: &DeviceId) -> (dbus::Path<'static>, dbus::Path<'static>) {
+        (device.clone().into(), device.adapter().into())
+    }
+
+    /// Removes `device` from `BlueZ` with its bond. While `BlueZ` looks for devices, it lists this
+    /// one again as soon as it advertises.
+    ///
+    /// bluez-async has no call for it.
+    pub(crate) async fn remove_device(device: &DeviceId) -> eros::Result<()> {
+        let (resource, connection) = dbus_tokio::connection::new_system_sync()
+            .map_err(|e| eros::error!("BlueZ is unavailable: {e}"))?;
+        // Closes the connection when this ends, also when it is canceled.
+        let _resource = AbortOnDropHandle::new(tokio::spawn(resource));
+        let (device, adapter) = object_paths(device);
+        dbus::nonblock::Proxy::new("org.bluez", adapter, BLUEZ_CALL_TIMEOUT, connection)
+            .method_call::<(), _, _, _>("org.bluez.Adapter1", "RemoveDevice", (device,))
+            .await
+            .map_err(|e| eros::error!("BlueZ device removal: {e}"))
+    }
+
+    /// A unit that `BlueZ` has a bond with is removed first. The unit may have dropped its side,
+    /// and `BlueZ` doesn't pair with a device it has a bond with.
     pub(crate) async fn pair(unit: [u8; 6]) -> eros::Result<()> {
         let session = session().await?;
         let mac = mac_address(odyssey_protocol::control::ble_address(unit));
@@ -192,15 +223,19 @@ mod bluez {
         for adapter in &adapters {
             start_discovery(&session, adapter).await?;
         }
-        let known = call(
+        let (bonded, known): (Vec<_>, Vec<_>) = call(
             "BlueZ device list",
             BLUEZ_CALL_TIMEOUT,
             session.get_devices(),
         )
         .await?
         .into_iter()
-        .find(|device| device.mac_address == mac);
-        let device = if let Some(device) = known {
+        .filter(|device| device.mac_address == mac && adapters.contains(&device.id.adapter()))
+        .partition(|device| device.paired);
+        for device in bonded {
+            remove_device(&device.id).await?;
+        }
+        let device = if let Some(device) = known.into_iter().next() {
             device
         } else {
             let found = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
@@ -331,6 +366,15 @@ mod bluez {
         }
 
         #[test]
+        fn a_device_and_its_adapter_have_whole_paths() {
+            let path = "/org/bluez/hci0/dev_C0_48_4D_00_00_01";
+            let id = serde_json::from_value(serde_json::json!({ "object_path": path }));
+            let (device, adapter) = object_paths(&id.expect("device path"));
+            assert_eq!(&*device, path);
+            assert_eq!(&*adapter, "/org/bluez/hci0");
+        }
+
+        #[test]
         fn the_default_adapter_does_not_depend_on_the_order_bluez_lists_them_in() {
             let chosen = |adapters: &[AdapterInfo]| {
                 default_adapter(adapters).map(|adapter| adapter.id.to_string())
@@ -385,7 +429,7 @@ mod bluez {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use bluez::{BondedUnits, default_adapter, pair_device, session};
+pub(crate) use bluez::{BondedUnits, default_adapter, pair_device, remove_device, session};
 
 /// Pairs the system Bluetooth adapter with the unit whose BLE address is `unit`. The unit
 /// must already be in pairing mode.

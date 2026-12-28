@@ -1,6 +1,6 @@
 use odyssey_hub_common as common;
 
-use crate::{ScreenBounds, ScreenInfoReply, Vector2};
+use crate::{ScreenBounds, ScreenInfoReply, ScreenListReply, Vector2};
 
 impl From<common::ScreenInfo> for ScreenInfoReply {
     fn from(v: common::ScreenInfo) -> Self {
@@ -22,7 +22,10 @@ impl TryFrom<ScreenInfoReply> for common::ScreenInfo {
     fn try_from(v: ScreenInfoReply) -> Result<Self, Self::Error> {
         let bounds = v.bounds.ok_or("screen info missing bounds")?;
         Ok(Self {
-            id: u8::try_from(v.id).map_err(|_conversion_error| "screen id out of range")?,
+            id: v
+                .id
+                .try_into()
+                .map_err(|_conversion_error| "screen id out of range")?,
             bounds: [
                 bounds.tl.ok_or("screen bounds missing top-left")?.into(),
                 bounds.tr.ok_or("screen bounds missing top-right")?.into(),
@@ -33,6 +36,22 @@ impl TryFrom<ScreenInfoReply> for common::ScreenInfo {
                     .into(),
             ],
         })
+    }
+}
+
+impl From<Vec<common::ScreenInfo>> for ScreenListReply {
+    fn from(screens: Vec<common::ScreenInfo>) -> Self {
+        Self {
+            screens: screens.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl TryFrom<ScreenListReply> for Vec<common::ScreenInfo> {
+    type Error = &'static str;
+
+    fn try_from(v: ScreenListReply) -> Result<Self, Self::Error> {
+        v.screens.into_iter().map(TryInto::try_into).collect()
     }
 }
 

@@ -60,6 +60,8 @@ impl From<common::device::Device> for Device {
                 CommonDeviceGate::DesktopUpdateRequired => DeviceGate::DesktopUpdateRequired,
                 CommonDeviceGate::ConnectOverUsb => DeviceGate::ConnectOverUsb,
                 CommonDeviceGate::SchemaMismatch => DeviceGate::SchemaMismatch,
+                CommonDeviceGate::NoUsbPermission => DeviceGate::NoUsbPermission,
+                CommonDeviceGate::UsbInUse => DeviceGate::UsbInUse,
             } as i32,
             events_transport: match d.events_transport {
                 common::device::EventsTransport::Wired => EventsTransport::Wired as i32,
@@ -179,6 +181,8 @@ impl TryFrom<Device> for common::device::Device {
                 Ok(DeviceGate::DesktopUpdateRequired) => CommonDeviceGate::DesktopUpdateRequired,
                 Ok(DeviceGate::ConnectOverUsb) => CommonDeviceGate::ConnectOverUsb,
                 Ok(DeviceGate::SchemaMismatch) => CommonDeviceGate::SchemaMismatch,
+                Ok(DeviceGate::NoUsbPermission) => CommonDeviceGate::NoUsbPermission,
+                Ok(DeviceGate::UsbInUse) => CommonDeviceGate::UsbInUse,
                 Err(_unknown_gate) => CommonDeviceGate::Unknown,
             },
             firmware_version,
@@ -304,6 +308,11 @@ mod tests {
             ),
             (CommonDeviceGate::ConnectOverUsb, DeviceGate::ConnectOverUsb),
             (CommonDeviceGate::SchemaMismatch, DeviceGate::SchemaMismatch),
+            (
+                CommonDeviceGate::NoUsbPermission,
+                DeviceGate::NoUsbPermission,
+            ),
+            (CommonDeviceGate::UsbInUse, DeviceGate::UsbInUse),
         ] {
             let wire = Device {
                 uuid: vec![0; 6],

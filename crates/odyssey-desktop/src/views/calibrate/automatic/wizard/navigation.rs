@@ -172,7 +172,7 @@ impl Wizard {
         }
     }
 }
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 impl Wizard {
     /// Navigation tests need no startup I/O that could wake GPUI from Tokio.
     pub(crate) fn stop_startup_io(&mut self) {
@@ -186,12 +186,12 @@ impl Wizard {
     }
 }
 
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod tests {
     use std::rc::Rc;
 
     use gpui::{App, AppContext as _, Entity, TestAppContext, WindowHandle};
-    use odyssey_common::MarkerPower;
+    use odyssey_common::{MarkerPower, ScreenId};
     use odyssey_hub_common::config::UiState;
 
     use super::{Stage, Wizard};
@@ -296,17 +296,17 @@ mod tests {
             started_on.id = gpui::DisplayId::new(77);
             started_on.key.name = Some("Projector".into());
             wizard.selected = Some(started_on.clone());
-            wizard.remembered_screen = Some(1);
+            wizard.remembered_screen = Some(ScreenId::new(1));
             wizard.stage = Stage::Review;
 
             wizard.sync_selection(cx);
             assert_eq!(wizard.selected, Some(started_on));
             assert_eq!(wizard.selected_monitor_name(), "Projector");
-            assert_eq!(wizard.screen_id(), 1);
+            assert_eq!(wizard.screen_id(), ScreenId::new(1));
 
             wizard.back_to_setup(cx);
             assert_eq!(wizard.selected, Some(attached));
-            assert_eq!(wizard.screen_id(), 0);
+            assert_eq!(wizard.screen_id(), ScreenId::new(0));
         });
     }
 
@@ -339,13 +339,13 @@ mod tests {
         wizard.update(cx, |wizard, cx| {
             let attached = wizard.selected.clone().expect("the test display");
             let answer = |wizard: &mut Wizard| {
-                wizard.screen_choice = Some(3);
+                wizard.screen_choice = Some(ScreenId::new(3));
                 wizard.size_text = "65".into();
                 wizard.kind_choice = Some(DisplayKind::Projector);
                 wizard.power_choice = Some(MarkerPower::High);
             };
             let blank = |wizard: &Wizard, cx: &App| {
-                assert_eq!(wizard.screen_id(), 0);
+                assert_eq!(wizard.screen_id(), ScreenId::new(0));
                 assert!(wizard.entered().is_ok_and(|size| size.is_none()));
                 assert_eq!(wizard.kind(), DisplayKind::Flat);
                 assert_eq!(wizard.marker_power(cx), MarkerPower::Low);
@@ -359,14 +359,18 @@ mod tests {
             answer(wizard);
             wizard.sync_selection(cx);
             assert_eq!(wizard.selected, Some(attached.clone()));
-            assert_eq!(wizard.screen_id(), 3);
+            assert_eq!(wizard.screen_id(), ScreenId::new(3));
 
             wizard.setup_ready = true;
             let mut resized = attached;
             resized.key.width /= 2;
             wizard.selected = Some(resized);
             wizard.sync_selection(cx);
-            assert_eq!(wizard.screen_id(), 3, "it is the same display");
+            assert_eq!(
+                wizard.screen_id(),
+                ScreenId::new(3),
+                "it is the same display"
+            );
 
             wizard.selected = Some(other);
             wizard.sync_selection(cx);

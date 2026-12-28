@@ -290,6 +290,14 @@ pub enum Command {
     DongleInterfaceProtocol {
         protocol: u8,
     },
+    /// The protocol version of the unit's firmware. Changing it re-enumerates the unit.
+    UnitProtocol {
+        protocol: [u16; 3],
+    },
+    /// The protocol version of the dongle's firmware. Changing it re-enumerates the dongle.
+    DongleProtocol {
+        protocol: [u16; 3],
+    },
     /// Whether the unit can reach its dongle, or one it is pairing with.
     BleRange {
         in_range: bool,

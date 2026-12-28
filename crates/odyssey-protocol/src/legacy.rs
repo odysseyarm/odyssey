@@ -30,7 +30,7 @@ pub enum Mode {
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
 #[repr(C)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(from_py_object))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CombinedMarkersReport {
     /// The middle of the near-field exposure, on the clock of

@@ -191,16 +191,19 @@ async fn tracker_info(uuid: &[u8; 6]) -> eros::Result<nusb::DeviceInfo> {
         .ok_or_else(|| std::io::Error::other("assigned Lite1 not found").into())
 }
 
-async fn dongle_device(serial: &str) -> eros::Result<MuxDevice> {
-    let info = nusb::list_devices()
+pub(super) async fn dongle_device(serial: &str) -> eros::Result<MuxDevice> {
+    let dongle = find::list()
         .await?
-        .find(|info| {
-            info.vendor_id() == USB_VENDOR_ID
-                && info.product_id() == APP_PID
-                && info
+        .into_iter()
+        .find(|device| {
+            device.kind() == Kind::Dongle
+                && device
+                    .info()
                     .serial_number()
                     .is_some_and(|found| found.eq_ignore_ascii_case(serial))
         })
         .ok_or_else(|| std::io::Error::other("assigned dongle application not found"))?;
-    Ok(MuxDevice::connect_usb(info).await?.into_device()?)
+    Ok(MuxDevice::connect_usb(dongle.into_info())
+        .await?
+        .into_device()?)
 }

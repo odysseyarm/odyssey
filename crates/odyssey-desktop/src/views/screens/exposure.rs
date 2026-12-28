@@ -2,6 +2,7 @@
 
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Task, Window, div};
 use odyssey_hub_client::client::DeviceClient;
+use odyssey_hub_common::config::ScreenGroupId;
 use odyssey_hub_common::device::Device;
 use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::pag7665::Exposure;
@@ -49,19 +50,19 @@ impl ScreensView {
     /// A group without an exposure starts from what the tracker chosen in Setup uses.
     pub(super) fn edit_exposure(
         &mut self,
-        group: u32,
+        group: ScreenGroupId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.cancel(cx);
         let shown = self.groups.read(cx).group(group);
-        let preset = shown.and_then(|group| group.preset.clone());
+        let preset = shown.and_then(|group| group.exposure);
         self.editing_exposure = Some(group);
         if let Some(preset) = preset {
             self.fill_exposure(preset.exposure_us, preset.gain, window, cx);
         } else {
             let (exposure_us, gain) = DEFAULTS;
-            self.fill_exposure(exposure_us.into(), gain.into(), window, cx);
+            self.fill_exposure(exposure_us, gain, window, cx);
             self.use_current_values(window, cx);
         }
     }
@@ -72,7 +73,7 @@ impl ScreensView {
         let gain = self.gain.read(cx).value().trim().parse::<u8>();
         let typed = (exposure.unwrap_or(DEFAULTS.0), gain.unwrap_or(DEFAULTS.1));
         let (exposure, gain) = stepped(typed, step);
-        self.fill_exposure(exposure.into(), gain.into(), window, cx);
+        self.fill_exposure(exposure, gain, window, cx);
         self.clear_exposure_error(cx);
     }
 
@@ -83,8 +84,8 @@ impl ScreensView {
 
     fn fill_exposure(
         &self,
-        exposure_us: u32,
-        gain: u32,
+        exposure_us: u16,
+        gain: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -111,7 +112,7 @@ impl ScreensView {
                 this.current.busy = false;
                 if let Ok(Ok(live)) = result {
                     let (exposure_us, gain) = (live.exposure.micros(), live.gain.get());
-                    this.fill_exposure(exposure_us.into(), gain.into(), window, cx);
+                    this.fill_exposure(exposure_us, gain, window, cx);
                 } else {
                     tracing::warn!("Could not read the exposure in use");
                     this.current.error =
@@ -122,7 +123,7 @@ impl ScreensView {
         }));
     }
 
-    fn save_exposure(&mut self, group: u32, cx: &mut Context<Self>) {
+    fn save_exposure(&mut self, group: ScreenGroupId, cx: &mut Context<Self>) {
         let (exposure, gain) = (
             self.exposure.read(cx).value().to_string(),
             self.gain.read(cx).value().to_string(),
@@ -139,7 +140,12 @@ impl ScreensView {
         });
     }
 
-    pub(super) fn exposure_form(&self, group: u32, p: &Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn exposure_form(
+        &self,
+        group: ScreenGroupId,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         let groups = self.groups.read(cx);
         let busy = groups.pending() || self.current.busy;
         let error = self
@@ -217,7 +223,7 @@ impl ScreensView {
     }
 }
 
-#[cfg(all(test, feature = "ui-automation"))]
+#[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
 
@@ -230,7 +236,7 @@ mod tests {
         window
             .update(cx, |view, window, cx| {
                 view.current.error = Some("Couldn't read the tracker's exposure.".into());
-                view.edit_exposure(1, window, cx);
+                view.edit_exposure(ScreenGroupId::new(1), window, cx);
                 assert_eq!(view.current.error, None);
             })
             .expect("test window open");

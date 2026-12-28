@@ -36,6 +36,36 @@ pub trait ImuInterrupt {
     fn wait(&mut self) -> impl Future<Output = ()>;
 }
 
+/// `None` stands for an IMU that did not start. It never yields a sample, so object mode serves
+/// the host and the cameras without motion reports.
+impl<I: Imu> Imu for Option<I> {
+    type Error = I::Error;
+
+    async fn read_data(&mut self) -> Result<ImuData, Self::Error> {
+        match self {
+            Some(imu) => imu.read_data().await,
+            None => core::future::pending().await,
+        }
+    }
+
+    fn has_pending_data(&self) -> bool {
+        self.as_ref().is_some_and(Imu::has_pending_data)
+    }
+
+    fn latency_us(&self) -> u32 {
+        self.as_ref().map_or(0, Imu::latency_us)
+    }
+}
+
+impl<I: ImuInterrupt> ImuInterrupt for Option<I> {
+    async fn wait(&mut self) {
+        match self {
+            Some(interrupt) => interrupt.wait().await,
+            None => core::future::pending().await,
+        }
+    }
+}
+
 /// BLE L2CAP channels. Boards without BLE (the VM) supply a mock that never
 /// receives and drops what it sends.
 pub trait L2capChannels: Sized {

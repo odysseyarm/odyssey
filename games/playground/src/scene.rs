@@ -702,7 +702,7 @@ fn light_gate(
     } else {
         0.12 + 0.1 * (time.elapsed_secs() * std::f32::consts::PI).sin()
     };
-    let goal = if hub.online { 1.0 } else { waiting };
+    let goal = if hub.online() { 1.0 } else { waiting };
     let next = *level + (goal - *level) * (1.0 - (-4.0 * time.delta_secs()).exp());
     if (next - *level).abs() > 1e-4
         && let Some(mut material) = materials.get_mut(&gate.0)

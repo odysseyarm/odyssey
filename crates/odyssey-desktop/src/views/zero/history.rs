@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use futures::StreamExt as _;
 use gpui::{Context, Task};
+use odyssey_common::ScreenId;
 use odyssey_hub_client::client::Client;
 use odyssey_hub_client::tracking_history::TrackingHistory;
 use odyssey_hub_common::device::Device;
@@ -34,7 +35,7 @@ fn record(history: &mut HistoryByDevice, uuid: [u8; 6], event: TrackingEvent) {
 
 async fn stream_tracking(
     updates: mpsc::Sender<(Device, TrackingEvent)>,
-    mut screen: watch::Receiver<Option<u8>>,
+    mut screen: watch::Receiver<Option<ScreenId>>,
 ) {
     loop {
         let selected = *screen.borrow_and_update();
@@ -59,7 +60,7 @@ async fn stream_tracking(
                         device,
                         DeviceEventKind::TrackingEvent(tracking),
                     )) = event?
-                        && tracking.screen_id == u32::from(selected)
+                        && tracking.screen_id == selected
                         && updates.send((device, tracking)).await.is_err()
                     {
                         return Ok::<_, eros::ErrorUnion>(());
@@ -87,7 +88,7 @@ async fn stream_tracking(
 
 /// Window-owned RPC stream keeps markers active only while Zero is open.
 pub(super) fn follow_tracking(
-    screen: watch::Receiver<Option<u8>>,
+    screen: watch::Receiver<Option<ScreenId>>,
     cx: &mut Context<ZeroView>,
 ) -> Task<()> {
     let (updates, mut receiver) = mpsc::channel(128);
@@ -103,7 +104,7 @@ pub(super) fn follow_tracking(
                     && zero
                         .tracking_screen
                         .borrow()
-                        .is_some_and(|screen| event.screen_id == u32::from(screen))
+                        .is_some_and(|screen| event.screen_id == screen)
                 {
                     record(&mut zero.history, device.uuid, event);
                     zero.tracking
@@ -159,7 +160,7 @@ pub(super) mod tests {
             pose,
             aim_pose: pose,
             distance: 0.0,
-            screen_id: 0,
+            screen_id: 0.into(),
         }
     }
 

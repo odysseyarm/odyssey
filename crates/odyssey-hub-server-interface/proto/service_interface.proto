@@ -11,6 +11,8 @@ service Service {
   rpc UpdateAccessoryInfoMap(AccessoryInfoMap) returns (EmptyReply) {}
 
   rpc GetScreenInfoById(ScreenInfoByIdRequest) returns (ScreenInfoReply) {}
+  rpc GetScreenList(ScreenListRequest) returns (ScreenListReply) {}
+  rpc SubscribeScreenList(SubscribeScreenListRequest) returns (stream ScreenListReply) {}
 
   rpc SubscribeEvents(SubscribeEventsRequest) returns (stream Event) {}
   // Keeps the markers of one screen lit until the client drops the stream. The stream carries no messages.
@@ -20,10 +22,10 @@ service Service {
   rpc ReadRegister(ReadRegisterRequest) returns (ReadRegisterReply) {}
   rpc WriteRegister(WriteRegisterRequest) returns (EmptyReply) {}
   rpc FlashSettings(FlashSettingsRequest) returns (EmptyReply) {}
-  rpc ClearZero(Device) returns (EmptyReply) {}
-  rpc ResetZero(Device) returns (EmptyReply) {}
-  rpc SaveZero(Device) returns (EmptyReply) {}
-  rpc Zero(ZeroRequest) returns (EmptyReply) {}
+  rpc ClearZero(Device) returns (ZeroReply) {}
+  rpc ResetZero(Device) returns (ZeroReply) {}
+  rpc SaveZero(Device) returns (ZeroReply) {}
+  rpc Zero(ZeroRequest) returns (ZeroReply) {}
 
   rpc ResetShotDelay(Device) returns (ResetShotDelayReply) {}
   rpc GetShotDelay(Device) returns (GetShotDelayReply) {}
@@ -37,11 +39,11 @@ service Service {
 service Internal {
   rpc GetSightOffset(Device) returns (SightOffsetReply) {}
   // Keeps the active sight translation. Desktop supplies only a target and optional pose.
-  rpc Rezero(ZeroRequest) returns (EmptyReply) {}
-  // Puts back the zero that the last ResetZero or ClearZero replaced. The result comes as a
-  // ZeroResult event, which is false when there is nothing to put back.
-  rpc UndoZeroChange(Device) returns (EmptyReply) {}
-  rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
+  rpc Rezero(ZeroRequest) returns (ZeroReply) {}
+  // Puts back the zero that the last ResetZero or ClearZero replaced.
+  rpc UndoZeroChange(Device) returns (ZeroReply) {}
+  // The screens this tracker uses, and where it takes its exposure from.
+  rpc SubscribeTrackerScreens(Device) returns (stream TrackerScreensReply) {}
   // Moves every tracker to a group, connected or not. New trackers start there too.
   rpc MoveAllTrackers(MoveAllTrackersRequest) returns (ScreenGroupChangeReply) {}
   // Moves some trackers to a group, connected or not. The others stay.
@@ -67,8 +69,6 @@ service Internal {
   rpc SetGroupExposure(SetGroupExposureRequest) returns (EmptyReply) {}
   // Whether the tracker's experimental auto exposure is on. Fails on firmware without it.
   rpc GetAutoExposure(Device) returns (AutoExposureReply) {}
-  // Turns auto exposure on or off. Turning it on releases an active screen group.
-  rpc SetAutoExposure(SetAutoExposureRequest) returns (EmptyReply) {}
   rpc GetAccessoryRadios(EmptyRequest) returns (AccessoryRadiosReply) {}
   rpc SubscribeAccessoryRadios(EmptyRequest) returns (stream AccessoryRadiosReply) {}
   rpc EnrollAccessory(EnrollAccessoryRequest) returns (EmptyReply) {}
@@ -162,6 +162,8 @@ enum DeviceGate {
   DEVICE_GATE_DESKTOP_UPDATE_REQUIRED = 2;
   DEVICE_GATE_CONNECT_OVER_USB = 3;
   DEVICE_GATE_SCHEMA_MISMATCH = 4;
+  DEVICE_GATE_NO_USB_PERMISSION = 5; // Plugged in, but the user may not open it.
+  DEVICE_GATE_USB_IN_USE = 6; // Plugged in, but another program uses it.
 }
 
 enum MarkerPower {
@@ -169,17 +171,18 @@ enum MarkerPower {
   MARKER_POWER_HIGH = 1; // Third wire connected.
 }
 
-message ScreenGroupsReply {
-  optional MarkerPower active_power = 1; // Marker power of the active group.
-  repeated ScreenGroup groups = 2;
-  bool presets_supported = 3;
+message TrackerScreensReply {
+  // Unset when no screen is calibrated, or it couldn't take its group's exposure.
+  oneof uses {
+    uint32 group = 1; // Every screen of this group, which SubscribeScreenGroupList describes.
+    ScreenGroup chosen = 2; // Those of chosen_screens that it can use, as a group of its own.
+  }
+  // The screens someone chose for it. Empty when it uses every screen of its group.
+  repeated uint32 chosen_screens = 3;
   repeated uint32 detected_screens = 4;
-  optional string apply_error = 5;
-  ExposureMode exposure_mode = 6;
-  optional uint32 active_group = 7; // The group it is in. Unset when no screen is calibrated.
-  // The screens someone chose for it. They are then an active group that no other list has.
-  // Empty when it uses every screen of its group.
-  repeated uint32 chosen_screens = 8;
+  ExposureMode exposure_mode = 5;
+  bool presets_supported = 6; // Whether its firmware can take a group's exposure.
+  optional string apply_error = 7;
 }
 
 // Where a tracker takes its exposure and gain from. Every mode keeps the active group.
@@ -269,11 +272,6 @@ message TrackingExposurePreset {
 
 message AutoExposureReply {
   bool enabled = 1;
-}
-
-message SetAutoExposureRequest {
-  Device device = 1;
-  bool enabled = 2;
 }
 
 message MoveAllTrackersRequest {
@@ -604,6 +602,13 @@ message ScreenInfoReply {
   ScreenBounds bounds = 2;
 }
 
+message ScreenListRequest {}
+message SubscribeScreenListRequest {}
+// The calibrated screens, by ID.
+message ScreenListReply {
+  repeated ScreenInfoReply screens = 1;
+}
+
 message WriteVendorRequest {
   Device device = 1;
   uint32 tag = 2;
@@ -637,6 +642,37 @@ message ZeroRequest {
   Vector3 translation = 2;
   Vector2 target = 3;
   DeviceEvent.TrackingEvent tracking_event = 4;
+}
+
+// The details of a gRPC status, for the failures that a client can act on. A status without them has
+// only its code and its text.
+message FailureDetails {
+  FailureReason reason = 1;
+}
+
+enum FailureReason {
+  FAILURE_REASON_UNSPECIFIED = 0;
+  // The device isn't in the device list, or left it before the hub was done.
+  FAILURE_REASON_DEVICE_GONE = 1;
+  // The device is listed, but has no link right now that carries the request.
+  FAILURE_REASON_DEVICE_NOT_CONNECTED = 2;
+  // The device uses the exposure of its screen group, which the request would change.
+  FAILURE_REASON_SHARED_EXPOSURE = 3;
+}
+
+// How a change to a tracker's zero ended. Every client also gets a ZeroResult or SaveZeroResult
+// event. An older hub only sends the event, and replies with nothing before it makes the change.
+message ZeroReply {
+  ZeroOutcome outcome = 1;
+  string problem = 2; // Why the zero couldn't be saved.
+}
+
+enum ZeroOutcome {
+  ZERO_OUTCOME_UNSPECIFIED = 0; // The hub doesn't say.
+  ZERO_OUTCOME_DONE = 1;
+  ZERO_OUTCOME_NO_AIM = 2; // Nobody knows where the tracker is, so it can't be zeroed.
+  ZERO_OUTCOME_NOTHING_TO_PUT_BACK = 3;
+  ZERO_OUTCOME_NOT_SAVED = 4; // `problem` says why.
 }
 
 message ReadRegisterRequest {
@@ -705,6 +741,8 @@ enum DongleState {
   DONGLE_STATE_READY = 0;
   DONGLE_STATE_UPDATE_REQUIRED = 1; // Firmware predates postcard format generation 1. Nothing is sent to it.
   DONGLE_STATE_DESKTOP_UPDATE_REQUIRED = 2; // Firmware's minimum supported wire-protocol version exceeds this Desktop build's maximum. Nothing is sent to it.
+  DONGLE_STATE_NO_USB_PERMISSION = 3; // The user may not open it.
+  DONGLE_STATE_USB_IN_USE = 4; // Another program uses it.
 }
 
 message SubscribeDongleListRequest {}

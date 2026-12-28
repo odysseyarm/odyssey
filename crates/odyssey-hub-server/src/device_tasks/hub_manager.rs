@@ -15,26 +15,27 @@ use std::time::Duration;
 use backon::{ConstantBuilder, Retryable as _};
 use futures::stream::{self, BoxStream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
-use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
 use odyssey_usb::Result;
 use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_stream::wrappers::ReceiverStream;
-use tracing::{debug, error, info, warn};
+use tracing::{Instrument as _, debug, error, info, warn};
 
 use self::commands::ControlCommand;
 use self::dongle::DongleIdentity;
 use super::context::{DeviceAddress, DeviceTaskContext};
 use super::device_handles::DeviceHandles;
 use super::messages::{
-    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, pairing_failure,
+    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, TaskError,
+    pairing_failure,
 };
 
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
 /// manager waits for a fresh snapshot instead of retrying on its own.
 const MAX_HUB_CONNECT_ATTEMPTS: u8 = 5;
+use crate::device_list::Finder;
 
 /// How often devices whose connect failed are retried.
 const RETRY_TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -70,8 +71,8 @@ enum HubUnit {
         uuid: DeviceAddress,
         commands: mpsc::Sender<DeviceTaskMessage>,
     },
-    /// Only in the device list, as it is there.
-    Listed(Device),
+    /// Only in the device list, under this UUID.
+    Listed(DeviceAddress),
 }
 
 /// Manages one dongle: tracks which units it reports over Bluetooth, gives each a
@@ -308,18 +309,18 @@ impl HubManager {
                     .hub
                     .start_pairing(timeout_ms)
                     .await
-                    .map_err(|e| e.to_string());
+                    .map_err(TaskError::from);
                 if result.is_ok() {
                     self.spawn_pairing_result_watcher();
                 }
                 let _ = reply.send(result);
             }
             ControlCommand::CancelPairing { reply } => {
-                let result = self.hub.cancel_pairing().await.map_err(|e| e.to_string());
+                let result = self.hub.cancel_pairing().await.map_err(TaskError::from);
                 let _ = reply.send(result);
             }
             ControlCommand::ClearBonds { reply } => {
-                let result = self.hub.clear_bonds().await.map_err(|e| e.to_string());
+                let result = self.hub.clear_bonds().await.map_err(TaskError::from);
                 if result.is_ok() {
                     self.bonded.clear();
                     self.context
@@ -340,39 +341,42 @@ impl HubManager {
         let hub = self.hub.clone();
         let context = self.context.clone();
         let dongle_id = self.dongle.id.clone();
-        tokio::spawn(async move {
-            let (success, paired_address, paired_name, error) = match hub.wait_pairing_event().await
-            {
-                Ok(PairingEvent::Result(device)) => {
-                    (true, device.addr, device.name.to_string(), String::new())
+        tokio::spawn(
+            async move {
+                let (success, paired_address, paired_name, error) =
+                    match hub.wait_pairing_event().await {
+                        Ok(PairingEvent::Result(device)) => {
+                            (true, device.addr, device.name.to_string(), String::new())
+                        }
+                        Ok(PairingEvent::Failed(error)) => {
+                            (false, [0; 6], String::new(), pairing_failure(error).into())
+                        }
+                        // The newer attempt has a watcher of its own.
+                        Err(odyssey_usb::Error::PairingReplaced) => return,
+                        Err(e) => (false, [0; 6], String::new(), e.to_string()),
+                    };
+                if success && !paired_name.is_empty() {
+                    tracing::info!(
+                        "pairing: storing name {:?} for addr={:02x?}",
+                        paired_name,
+                        paired_address
+                    );
+                    context
+                        .bond_names
+                        .lock()
+                        .await
+                        .insert(paired_address, paired_name.clone());
                 }
-                Ok(PairingEvent::Failed(error)) => {
-                    (false, [0; 6], String::new(), pairing_failure(error).into())
-                }
-                // The newer attempt has a watcher of its own.
-                Err(odyssey_usb::Error::PairingReplaced) => return,
-                Err(e) => (false, [0; 6], String::new(), e.to_string()),
-            };
-            if success && !paired_name.is_empty() {
-                tracing::info!(
-                    "pairing: storing name {:?} for addr={:02x?}",
+                let _ = context.event_sender.send(Event::DonglePairingResult {
+                    dongle_id,
+                    success,
+                    paired_address,
                     paired_name,
-                    paired_address
-                );
-                context
-                    .bond_names
-                    .lock()
-                    .await
-                    .insert(paired_address, paired_name.clone());
+                    error,
+                });
             }
-            let _ = context.event_sender.send(Event::DonglePairingResult {
-                dongle_id,
-                success,
-                paired_address,
-                paired_name,
-                error,
-            });
-        });
+            .in_current_span(),
+        );
     }
 
     /// Unregisters the dongle and takes its Bluetooth events away from the units it served.
@@ -409,10 +413,16 @@ impl HubManager {
                     )))
                     .await;
             }
-            HubUnit::Listed(device) => {
-                self.context.send_message(Message::Disconnect(device)).await;
+            HubUnit::Listed(uuid) => {
+                self.context
+                    .send_message(Message::Lost(self.finder(), uuid))
+                    .await;
             }
         }
+    }
+
+    fn finder(&self) -> Finder {
+        Finder::Dongle(self.dongle.id.clone())
     }
 
     fn dongle_info(&self) -> DongleInfo {
@@ -422,16 +432,26 @@ impl HubManager {
 }
 
 /// Lists a dongle the hub does not talk to, as `state` says, until `shutdown` fires or its
-/// sender drops. The dongle list gets a closed channel, so every command to it fails at once.
+/// sender drops.
 pub(super) async fn list_unserved_dongle(
     context: DeviceTaskContext,
     id: String,
     state: DongleState,
     shutdown: oneshot::Receiver<()>,
 ) {
+    context
+        .send_message(unserved_dongle(id.clone(), state))
+        .await;
+    let _ = shutdown.await;
+    context.send_message(Message::DongleDisconnect(id)).await;
+}
+
+/// The message that lists a dongle the hub does not talk to. The dongle list gets a closed
+/// channel, so every command to it fails at once.
+pub(super) fn unserved_dongle(id: String, state: DongleState) -> Message {
     let (commands, _) = mpsc::channel(1);
     let info = DongleInfo {
-        id: id.clone(),
+        id,
         protocol_version: [0, 0, 0],
         firmware_version: [0, 0, 0],
         firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
@@ -439,11 +459,7 @@ pub(super) async fn list_unserved_dongle(
         bonded_devices: Vec::new(),
         state,
     };
-    context
-        .send_message(Message::DongleConnect(info, commands))
-        .await;
-    let _ = shutdown.await;
-    context.send_message(Message::DongleDisconnect(id)).await;
+    Message::DongleConnect(info, commands)
 }
 
 #[cfg(test)]
@@ -644,14 +660,14 @@ mod tests {
 
             dongle.reports(&[SILENT_UNIT]).await;
             assert!(matches!(next(&mut messages).await,
-                Message::Connect(unit, _) if unit.uuid == SILENT_UNIT));
+                Message::Found(_, unit) if unit.uuid == SILENT_UNIT));
             assert_eq!(
                 updated(&mut messages).await.connected_devices,
                 [SILENT_UNIT]
             );
             dongle.reports(&[]).await;
             assert!(matches!(next(&mut messages).await,
-                Message::Disconnect(unit) if unit.uuid == SILENT_UNIT));
+                Message::Lost(_, uuid) if uuid == SILENT_UNIT));
             assert_eq!(updated(&mut messages).await.connected_devices, NO_UNITS);
 
             dongle.reports(&[SILENT_UNIT]).await;
@@ -665,7 +681,7 @@ mod tests {
                 Message::DongleDisconnect(_)
             ));
             assert!(matches!(next(&mut messages).await,
-                Message::Disconnect(unit) if unit.uuid == SILENT_UNIT));
+                Message::Lost(_, uuid) if uuid == SILENT_UNIT));
             task.await.expect("the task ends");
         }
 

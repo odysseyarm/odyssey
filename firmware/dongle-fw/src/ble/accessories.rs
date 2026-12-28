@@ -6,6 +6,7 @@ use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use dongle_link::advertisement::{accessory_profile, local_name, pairing_window};
+use dongle_link::airtime::ACCESSORY_INTERVAL;
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
@@ -25,7 +26,6 @@ use trouble_host::prelude::{
     GattClient, NotificationListener, RequestedConnParams, ScanConfig, ServiceHandle, Stack, Uuid,
 };
 
-use super::central::ACCESSORY_INTERVAL;
 use crate::host::Link;
 use crate::usb;
 
@@ -441,6 +441,7 @@ pub async fn dispatcher(
 }
 
 async fn secure_marker(
+    stack: &Stack<'static, crate::Controller, crate::Pool>,
     conn: &Connection<'static, crate::Pool>,
     settings: &crate::storage::Settings,
     peer: Peer,
@@ -452,9 +453,8 @@ async fn secure_marker(
         .get_accessory_bond(peer.address.addr.into_inner())
         .await
         .filter(|b| b.is_bonded && b.security_level > 0);
-    if let Some(bond) =
-        marker_link::secure(conn, enroll, known.as_ref(), marker_link::SECURITY_TIMEOUT).await?
-    {
+    let timeout = marker_link::SECURITY_TIMEOUT;
+    if let Some(bond) = marker_link::secure(stack, conn, enroll, known.as_ref(), timeout).await? {
         crate::storage::persist_accessory_bond(bond, slot, token)
             .await
             .map_err(|_| Error::BondStorage)?;
@@ -660,8 +660,8 @@ async fn accessory_session(
         let mut central = stack.central();
         let config = ConnectConfig {
             connect_params: RequestedConnParams {
-                min_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL),
-                max_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL),
+                min_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL.into()),
+                max_connection_interval: Duration::from_micros(ACCESSORY_INTERVAL.into()),
                 ..Default::default()
             },
             scan_config: ScanConfig {
@@ -679,6 +679,7 @@ async fn accessory_session(
         let connection = guard.insert(connection);
         if peer.profile == Profile::MarkerControlBoard {
             secure_marker(
+                stack,
                 connection,
                 settings,
                 peer,

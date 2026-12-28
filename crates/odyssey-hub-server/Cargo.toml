@@ -48,7 +48,6 @@ odyssey-common = { path = "../odyssey-common" }
 arrayvec = { workspace = true }
 serde_json = { workspace = true }
 json5 = "0.4.1"
-arc-swap = "1.7.1"
 interprocess = { workspace = true, features = ["tokio"] }
 btleplug = { workspace = true }
 uuid = { workspace = true }
@@ -60,15 +59,15 @@ hex = { workspace = true }
 thiserror = "2.0"
 serialport = { workspace = true, features = ["usbportinfo-location"] }
 crc32fast = "1.5"
-zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 known-folders = "1.4"
 winreg = "0.52"
-windows = { version = "0.61", features = ["Devices_Bluetooth", "Devices_Enumeration", "Devices_Radios", "Foundation"] }
+windows = { version = "0.62", features = ["Devices_Bluetooth", "Devices_Enumeration", "Devices_Radios", "Foundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-bluez-async = "0.8.2"
+bluez-async = "0.9.0"
 dbus = "0.9"
 dbus-tokio = "0.7"
 
@@ -77,6 +76,7 @@ memory-spec = "0.3"
 
 [dev-dependencies]
 expect-test = "1.5"
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "thread_rng"] }
 heapless = { workspace = true }
 odyssey-usb = { workspace = true, features = ["sim"] }
 odyssey-usb-power = { workspace = true }

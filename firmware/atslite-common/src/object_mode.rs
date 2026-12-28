@@ -11,10 +11,11 @@
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use donger_common::streams::StreamInfos;
-use donger_common::usb_device;
+use donger_common::links::{self, Link};
+use donger_common::streams::{StreamSet, Streams};
 pub use donger_common::usb_device::UsbConfigHandle;
 use donger_common::usb_device::UsbTx;
+use donger_common::{usb_connection, usb_device};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::usb::{Endpoint, In, Out};
 use embassy_sync::blocking_mutex::Mutex;
@@ -43,10 +44,10 @@ use odyssey_protocol::{
 };
 use pag7665qn::regs;
 use report_queue::ReportQueue;
+use tracker_link::packing::PACKING_TARGET;
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
 use crate::device_control::{self, Origin};
-use crate::packing::PACKING_TARGET;
 use crate::settings::PagSettings;
 
 mod image_state;
@@ -323,8 +324,8 @@ where
 }
 
 /// Runs object mode forever: the USB reader and the receive, IMU, marker, battery and send
-/// loops run concurrently. Which streams are enabled is one set for the whole device, so a
-/// stream enabled over either transport keeps flowing when reports move to the other.
+/// loops run concurrently. Each host switches its own streams on, and the loops follow those of
+/// the link that carries the reports.
 pub async fn run<P, I, PI, II>(mut ctx: ObjectModeContext<'_, P, I, PI, II>)
 where
     P: PagSensor,
@@ -344,7 +345,12 @@ where
     let (usb_requests, usb_replies, image_requests, image_data) =
         (&USB_REQUESTS, &USB_REPLIES, &IMAGE_REQUESTS, &IMAGE_DATA);
     let image_state = ImageState::new();
-    let stream_infos = StreamInfos::default();
+    let streams = Streams::default();
+    let report_link = || {
+        let usb = usb_device::is_active().then(usb_connection::generation);
+        streams.report_link(usb, l2cap_bridge::session_generation())
+    };
+    let streams_on = || streams.on(report_link());
     let user = crate::settings::with_settings(|s| UserExposure::from_settings(&s.pag));
     USER.lock(|cell| cell.set(user));
 
@@ -354,7 +360,7 @@ where
 
     let recv_task = recv_loop(
         ctx.pag,
-        &stream_infos,
+        &streams,
         &l2cap,
         ctx.ota,
         usb_requests.receiver(),
@@ -372,7 +378,7 @@ where
         &motion_clock,
         &motion,
         &REPORTS,
-        &stream_infos,
+        &streams_on,
     );
 
     let obj_task = obj_loop(
@@ -381,7 +387,7 @@ where
         &motion_clock,
         &motion,
         &REPORTS,
-        &stream_infos,
+        &streams_on,
         image_requests.receiver(),
         usb_replies.sender(),
         image_data,
@@ -391,6 +397,7 @@ where
 
     let stream_task = stream_loop(
         &REPORTS,
+        &report_link,
         usb_replies.receiver(),
         image_data.receiver(),
         &image_state,
@@ -399,7 +406,7 @@ where
         ctx.usb_configured,
     );
 
-    let battery_task = battery_loop(&REPORTS, &stream_infos);
+    let battery_task = battery_loop(&REPORTS, &streams_on);
 
     let mut usb_read_task = core::pin::pin!(usb_read_task);
     let mut recv_task = core::pin::pin!(recv_task);
@@ -421,7 +428,8 @@ where
     embassy_futures::join::join_array(tasks).await;
 }
 
-/// Reads requests from USB bulk OUT into `requests` while a host has the endpoint enabled.
+/// Reads requests from USB bulk OUT into `requests` while a host has the endpoint enabled. A
+/// request that a suspend cuts short is dropped.
 async fn usb_read_loop<const N: usize>(
     usb_rcv: &mut Endpoint<'static, Out>,
     requests: Sender<'_, UsbRequest, N>,
@@ -429,9 +437,10 @@ async fn usb_read_loop<const N: usize>(
 ) {
     let mut usb_buf = [0u8; UNIT_USB_RX];
     loop {
+        usb_configured.wait_until_active().await;
         let generation = usb_configured.generation();
         let transfer = match select(
-            usb_configured.wait_until_generation_changes(generation),
+            usb_configured.wait_until_lost(generation),
             usb_rcv.read_transfer(&mut usb_buf),
         )
         .await
@@ -513,7 +522,7 @@ async fn reply<const R: usize>(
 /// off here: a host may send over BLE while USB carries the reports, and is answered over BLE.
 async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
     pag: &AsyncMutex<NoopRawMutex, P>,
-    stream_infos: &StreamInfos,
+    streams: &Streams,
     l2cap: &L2capChannels,
     ota: ota_channel::OtaHandle,
     usb_requests: Receiver<'_, UsbRequest, Q>,
@@ -705,9 +714,13 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     }
                 }
 
-                Request::StreamUpdate(update) => {
-                    Some(stream_infos.update(update).map(|()| Response::Ok))
-                }
+                Request::StreamUpdate(update) => Some(
+                    origin
+                        .link()
+                        .ok_or(Error::Unsupported)
+                        .and_then(|link| streams.update(link, update))
+                        .map(|()| Response::Ok),
+                ),
 
                 Request::ImageCommand(command) => {
                     let generation = match command {
@@ -848,10 +861,10 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
 }
 
 /// Sends a battery report once a second while the battery stream is enabled.
-async fn battery_loop(reports: &Reports, stream_infos: &StreamInfos) -> ! {
+async fn battery_loop(reports: &Reports, streams_on: &impl Fn() -> StreamSet) -> ! {
     loop {
         Timer::after_secs(1).await;
-        if stream_infos.battery.enabled() {
+        if streams_on().battery {
             let percent = crate::power_state::SOC_PERCENT.load(Ordering::Relaxed);
             let charging = crate::power_state::VBUS_PRESENT.load(Ordering::Relaxed);
             reports.push(UnitMsg::BatteryReport(BatteryReport { percent, charging }));
@@ -859,13 +872,14 @@ async fn battery_loop(reports: &Reports, stream_infos: &StreamInfos) -> ! {
     }
 }
 
-/// Owns the outgoing side. Reports go over USB while a USB host is using the device and to the
-/// L2CAP queues otherwise. Replies to USB requests go over USB or nowhere. A USB write in
+/// Owns the outgoing side. Reports go over the link that `report_link` says: straight to USB, or to
+/// the L2CAP queues. Replies to USB requests go over USB or nowhere. A USB write in
 /// progress is abandoned the moment USB goes away, so reports move to BLE without waiting for
 /// a stalled transfer. Each bulk IN endpoint has its own writer, so a report that the host
 /// does not read cannot hold back a reply.
 async fn stream_loop<const R: usize>(
     reports: &Reports,
+    report_link: &impl Fn() -> Link,
     usb_replies: Receiver<'_, UsbReply, R>,
     image_data: Receiver<'_, UnitMsg, IMAGE_QUEUE>,
     image_state: &ImageState,
@@ -885,6 +899,7 @@ async fn stream_loop<const R: usize>(
         ),
         report_loop(
             reports,
+            report_link,
             image_state,
             l2cap,
             &mut usb_snd.data,
@@ -949,9 +964,10 @@ async fn control_loop<const R: usize>(
     }
 }
 
-/// Writes reports on the data endpoint, or queues them for BLE while no USB host is active.
+/// Writes reports on the data endpoint, or queues them for BLE, whichever `report_link` says.
 async fn report_loop(
     reports: &Reports,
+    report_link: &impl Fn() -> Link,
     image_state: &ImageState,
     l2cap: &L2capChannels,
     endpoint: &mut Endpoint<'static, In>,
@@ -964,12 +980,13 @@ async fn report_loop(
             Some(pkt) => pkt,
             None => reports.receive().await,
         };
-        let generation = usb_configured.generation();
-        match atslite_transport::report_transport(usb_device::is_active()) {
-            TransportMode::Usb => {
-                if !device_control::is_negotiated(Origin::UsbBulk { generation }) {
-                    continue;
-                }
+        let link = report_link();
+        // A report that was waiting when a host left may be of a format the next one doesn't know.
+        if !links::is_negotiated(link) {
+            continue;
+        }
+        match link {
+            Link::Usb { generation } => {
                 held_report = write_usb(
                     pkt,
                     || reports.try_receive(),
@@ -982,21 +999,14 @@ async fn report_loop(
                 )
                 .await;
             }
-            TransportMode::Ble => {
-                let origin = Origin::Ble {
-                    session: Some(l2cap_bridge::session_generation()),
-                };
-                if !device_control::is_negotiated(origin) {
-                    continue;
-                }
-                l2cap.data_tx.push(pkt);
-            }
+            Link::Ble { .. } => l2cap.data_tx.push(pkt),
         }
     }
 }
 
 /// Packs `first` with what `queued` yields into one transfer and writes it on `endpoint`, giving
-/// up when USB connection `generation` ends. Returns the queued message that did not fit.
+/// up when USB connection `generation` ends or is suspended. Returns the queued message that did not
+/// fit.
 #[expect(
     clippy::too_many_arguments,
     reason = "both endpoint writers pass their whole context"
@@ -1015,7 +1025,7 @@ async fn write_usb(
     // the newer ones on USB, so they are dropped. The data queue holds only reports;
     // replies to BLE requests are on the control queue and still go out.
     l2cap.data_tx.clear();
-    let (used, unsent) = match crate::packing::pack_queued(first, queued, buf) {
+    let (used, unsent) = match tracker_link::packing::pack_queued(first, queued, buf) {
         Ok(packed) => packed,
         Err(error) => {
             defmt::error!(
@@ -1026,13 +1036,13 @@ async fn write_usb(
         }
     };
     match select(
-        usb_configured.wait_until_generation_changes(generation),
+        usb_configured.wait_until_lost(generation),
         endpoint.write_transfer(&buf[..used], true),
     )
     .await
     {
         Either::First(()) => {
-            defmt::info!("[stream_loop] USB epoch changed mid-write, packet dropped");
+            defmt::info!("[stream_loop] USB went away mid-write, packet dropped");
         }
         Either::Second(Ok(())) => {}
         Either::Second(Err(e)) => {
@@ -1050,7 +1060,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt>(
     motion_clock: &MotionClock,
     motion: &RefCell<ImuBatcher>,
     reports: &Reports,
-    stream_infos: &StreamInfos,
+    streams_on: &impl Fn() -> StreamSet,
 ) {
     let mut last_impact_ts_micros: Option<u32> = None;
 
@@ -1077,13 +1087,13 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt>(
 
         let batch = motion.borrow_mut().push(ts_micros, accel, gyro);
         if let Some(batch) = batch
-            && stream_infos.imu.enabled()
+            && streams_on().imu
         {
             reports.push(UnitMsg::ImuBatch(batch));
         }
 
         // The threshold is in m/s². Impacts closer together than suppress_ms are dropped.
-        if stream_infos.impact.enabled() {
+        if streams_on().impact {
             let accel_magnitude_ms2 = accel.magnitude();
             let (threshold, suppress_ms) = crate::settings::with_settings(|s| {
                 (s.general.impact_threshold, s.general.suppress_ms)
@@ -1119,7 +1129,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
     motion_clock: &MotionClock,
     motion: &RefCell<ImuBatcher>,
     reports: &Reports,
-    stream_infos: &StreamInfos,
+    streams_on: &impl Fn() -> StreamSet,
     image_requests: Receiver<'_, ImageRequest, 2>,
     usb_replies: Sender<'_, UsbReply, USB_REPLY_QUEUE>,
     image_data: &Channel<UnitMsg, IMAGE_QUEUE>,
@@ -1146,7 +1156,8 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
             image_state.restored(!restore_pending);
         }
         let request = match select(image_requests.receive(), async {
-            if (stream_infos.marker.enabled() || stream_infos.spots.enabled()) && !restore_pending {
+            let on = streams_on();
+            if (on.markers || on.spots) && !restore_pending {
                 let _ = with_timeout(Duration::from_millis(50), pag_int.wait()).await;
             } else {
                 Timer::after_millis(50).await;
@@ -1258,7 +1269,8 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
             }
             continue;
         }
-        if (!stream_infos.marker.enabled() && !stream_infos.spots.enabled()) || restore_pending {
+        let on = streams_on();
+        if (!on.markers && !on.spots) || restore_pending {
             continue;
         }
         let latest = user_setting();
@@ -1291,7 +1303,8 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
                 let exposure_us = u32::from(exposure.setting().exposure) * 100;
                 let taken_at = ready_at.wrapping_sub(OBJECT_READY_DELAY_US + exposure_us / 2);
                 let timestamp = motion_clock.at(taken_at).unwrap_or(taken_at);
-                send_markers(reports, stream_infos, motion, timestamp, &objs[..count]);
+                let on = streams_on();
+                send_markers(reports, on, motion, timestamp, &objs[..count]);
                 for (spot, obj) in spots.iter_mut().zip(&objs[..count]) {
                     *spot = Spot {
                         x: obj.x(),
@@ -1301,7 +1314,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
                         is_circle: obj.is_circle(),
                     };
                 }
-                if stream_infos.spots.enabled() {
+                if on.spots {
                     let setting = exposure.setting();
                     let features = spots[..count]
                         .iter()
@@ -1535,13 +1548,13 @@ async fn restore_image_settings<P: PagSensor>(
 /// between, because nothing here awaits, so it finds both and packs them into one transfer.
 fn send_markers(
     reports: &Reports,
-    streams: &StreamInfos,
+    on: StreamSet,
     motion: &RefCell<ImuBatcher>,
     timestamp: u32,
     objs: &[pag7665qn::types::Object],
 ) {
-    if streams.marker.enabled() {
-        if streams.imu.enabled()
+    if on.markers {
+        if on.imu
             && let Some(batch) = motion.borrow_mut().take()
         {
             reports.push(UnitMsg::ImuBatch(batch));
@@ -1589,7 +1602,7 @@ async fn image_wait<F: Future>(
         match select3(
             select3(
                 state.abort.wait(),
-                usb.wait_until_generation_changes(session.usb_generation),
+                usb.wait_until_lost(session.usb_generation),
                 Timer::at(*lease),
             ),
             requests.receive(),

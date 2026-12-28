@@ -7,7 +7,7 @@ use crate::DeviceName;
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BondRecord {
     /// Identity address of the bonded host.
@@ -29,7 +29,7 @@ pub struct BondRecord {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BondRef {
     /// Identity address of the bonded host.
@@ -41,7 +41,7 @@ pub struct BondRef {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BondSlot {
     /// Identity address of the bonded host.
@@ -55,7 +55,7 @@ pub struct BondSlot {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BondedDevice {
     /// Identity address or uuid of the peer.
@@ -69,7 +69,7 @@ pub struct BondedDevice {
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
-#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all, from_py_object))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingStart {
     /// How long the unit accepts a new host, in milliseconds.

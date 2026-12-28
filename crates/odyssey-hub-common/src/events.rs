@@ -69,7 +69,7 @@ pub struct TrackingEvent {
     /// Equal to `pose` without a zero, or from a hub that does not send it.
     pub aim_pose: Pose,
     pub distance: f32,
-    pub screen_id: u32,
+    pub screen_id: odyssey_common::ScreenId,
 }
 
 #[repr(C)]

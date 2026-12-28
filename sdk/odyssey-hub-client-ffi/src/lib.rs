@@ -13,23 +13,27 @@
 //!
 //! Asynchronous operations keep their own client state, so the client handle
 //! may be freed after scheduling them. Callbacks run on runtime worker threads.
-//! Userdata must be thread-safe and must remain valid until the operation's final
-//! callback. Keep the runtime alive until all required callbacks have completed.
-//! Freeing it cancels pending work, so terminal callbacks can be lost.
-//! Callbacks that are already running may finish after `rt_free` returns.
 //!
-//! Event callback payloads are initialized only when the error is `None`.
-//! `NotConnected` means no connection has been established. `RpcFailure` means
-//! a request or stream failed. `StreamEnd` means a stream closed without an error.
+//! Userdata must be thread-safe. The SDK calls its `release` function exactly
+//! once, after the operation's last callback. `rt_free` cancels pending work, so
+//! the last callback can be missing, but the release still comes. Callbacks and
+//! releases that are already running may finish after `rt_free` returns if it is
+//! called on a runtime worker thread.
+//!
+//! What a callback is lent, such as an error, an event, a list or a text, is valid
+//! until the callback returns. An error is null when the operation worked.
 //!
 //! A client's connection runs on the runtime passed to `client_connect`. After
-//! that runtime is freed, calls on the client fail with `RpcFailure` until the
+//! that runtime is freed, calls on the client fail with `ConnectFailure` until the
 //! client connects again on a live runtime.
-//! The C event ABI omits event kinds it cannot represent.
 //!
 //! Headers are generated with the `odyssey-hub-common` dependency parsed, so
 //! shared device layouts come from their Rust definitions, not from copies.
 
+/// The accessories that a user added in Odyssey Desktop.
+///
+/// Since: Unreleased.
+pub mod accessory;
 /// The client handle and the calls it makes to the hub.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -44,10 +48,17 @@ pub mod event;
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod funny;
+/// A connection for apps with a loop, such as games.
+///
+/// Since: Unreleased.
+pub mod session;
+mod text;
 /// A history of one device's recent tracking events.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod tracking_history;
+
+use std::io::Write as _;
 
 /// A runtime that runs client calls and their callbacks.
 ///
@@ -62,11 +73,56 @@ impl std::fmt::Debug for Handle {
     }
 }
 
-/// Creates a runtime. Returns null if the worker threads cannot be started.
+/// This library's version as `OHC_VERSION` has it: a byte each for major, minor and patch.
+const VERSION: u32 = u32::from_be_bytes([
+    0,
+    number(env!("CARGO_PKG_VERSION_MAJOR")),
+    number(env!("CARGO_PKG_VERSION_MINOR")),
+    number(env!("CARGO_PKG_VERSION_PATCH")),
+]);
+
+const fn number(digits: &str) -> u8 {
+    match u8::from_str_radix(digits, 10) {
+        Ok(number) => number,
+        Err(_) => panic!("a version number fits in a byte"),
+    }
+}
+
+/// Why an app built with the header of version `header` can't use this library, if so. Structs and
+/// functions only change with the minor version.
+fn version_problem(header: u32) -> Option<String> {
+    let [_, major, minor, patch] = header.to_be_bytes();
+    (header >> 8 != VERSION >> 8).then(|| {
+        format!(
+            "Odyssey SDK: this app was built with the header of version {major}.{minor}.{patch}, \
+             but the ohc library is version {}. Use the header and the library of the same \
+             release, and rebuild the app.",
+            env!("CARGO_PKG_VERSION"),
+        )
+    })
+}
+
+/// Whether an app built with the header of version `header` can use this library. If not, it prints
+/// why, because the app can't get an error that it understands.
+fn fits_header(header: u32) -> bool {
+    let problem = version_problem(header);
+    if let Some(problem) = &problem {
+        let _ = writeln!(std::io::stderr(), "{problem}");
+    }
+    problem.is_none()
+}
+
+/// Creates a runtime. Pass `OHC_VERSION`.
+///
+/// Returns null if the worker threads cannot be started, or if the header that the app was built
+/// with doesn't fit this library. In that case it also prints both versions to standard error.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_init() -> *mut Handle {
+pub extern "C" fn rt_init(header_version: u32) -> *mut Handle {
+    if !fits_header(header_version) {
+        return std::ptr::null_mut();
+    }
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -107,12 +163,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runtime_can_be_released_from_its_worker_thread() {
-        fn release(userdata: client::UserObj) {
-            // SAFETY: `userdata.ptr` stores the owned handle. The callback runs once.
-            unsafe { rt_free(userdata.ptr as *mut Handle) };
+    fn an_app_with_another_header_is_told_so() {
+        assert_eq!(version_problem(VERSION), None);
+        assert_eq!(version_problem(VERSION ^ 1), None, "another patch release");
+        // Apps built with 0.1.3 and older pass nothing, so the number can be anything.
+        for header in [0, u32::MAX, VERSION ^ 0x100, VERSION ^ 0x1_0000] {
+            assert!(rt_init(header).is_null());
         }
+        let problem = version_problem(0x0009_0800).expect("another version");
+        assert!(problem.contains("version 9.8.0,"), "{problem}");
+        assert!(problem.contains(env!("CARGO_PKG_VERSION")), "{problem}");
+    }
 
+    #[test]
+    fn runtime_can_be_released_from_its_worker_thread() {
         let handle = Box::into_raw(Box::new(Handle {
             tokio_rt: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
@@ -120,13 +184,14 @@ mod tests {
                 .build()
                 .expect("test runtime"),
         }));
-        let userdata = client::UserObj { ptr: handle.cast() };
+        let owned = handle.expose_provenance();
         let (start, started) = tokio::sync::oneshot::channel();
         let (done, completed) = std::sync::mpsc::channel();
         // SAFETY: The test retains the owned runtime until this spawn returns.
         unsafe { &*handle }.tokio_rt.spawn(async move {
             if started.await.is_ok() {
-                release(userdata);
+                // SAFETY: The test gave up the handle when it sent the start.
+                unsafe { rt_free(std::ptr::with_exposed_provenance_mut(owned)) };
                 let _ = done.send(());
             }
         });

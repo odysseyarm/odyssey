@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use serde::{Deserialize, Serialize};
 
 pub const SCENE_SCHEMA_VERSION: u32 = 1;
@@ -29,7 +29,7 @@ pub struct SceneDescription {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneScreen {
-    pub id: u8,
+    pub id: ScreenId,
     /// Planar fit plus, optionally, the measured display surface the tracker uses.
     pub calibration: ScreenCalibration<f32>,
     /// Stable identities, in `calibration.object_points` order. Geometry is not duplicated.
@@ -38,11 +38,11 @@ pub struct SceneScreen {
 
 impl SceneScreen {
     /// A calibrated screen with marker identities derived from its ID.
-    pub fn from_calibration(id: u8, calibration: ScreenCalibration<f32>) -> Self {
+    pub fn from_calibration(id: ScreenId, calibration: ScreenCalibration<f32>) -> Self {
         Self {
             id,
             calibration,
-            marker_ids: std::array::from_fn(|index| format!("screen-{id}-marker-{index}")),
+            marker_ids: std::array::from_fn(|index| format!("screen-{}-marker-{index}", id.get())),
         }
     }
 }
@@ -105,7 +105,7 @@ pub struct ScenePose {
 pub struct SceneTruth {
     pub aimpoint: [f64; 2],
     pub position_m: Option<[f64; 3]>,
-    pub screen_id: u32,
+    pub screen_id: ScreenId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -150,7 +150,7 @@ impl SceneDescription {
         let mut screen_ids = HashSet::new();
         let mut marker_ids = HashSet::new();
         for screen in &self.screens {
-            if !screen_ids.insert(u32::from(screen.id)) {
+            if !screen_ids.insert(screen.id) {
                 return Err(DatasetError::Geometry);
             }
             screen.geometry()?;
@@ -266,7 +266,7 @@ impl SceneDescription {
             let target = self
                 .screens
                 .iter()
-                .position(|s| u32::from(s.id) == frame.truth.screen_id)
+                .position(|s| s.id == frame.truth.screen_id)
                 .ok_or(DatasetError::Frame)?;
             let hit = geometries[target]
                 .raycast(pose.position_m, direction)?

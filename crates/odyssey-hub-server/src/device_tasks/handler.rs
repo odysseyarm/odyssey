@@ -24,18 +24,21 @@ use std::time::Duration;
 
 use futures::stream::{Fuse, StreamExt as _};
 use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
+use odyssey_hub_common::events::DeviceEventKind;
+use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
-use tracing::{debug, info, warn};
+use tracing::{Instrument as _, debug, info, warn};
 
 use super::connection::streams_refused;
 use super::context::DeviceTaskContext;
-use super::messages::{DeviceTaskMessage, ImageConflict, Message};
+use super::messages::{DeviceTaskMessage, ImageConflict, Message, TaskError};
 use super::sensor_streams::{DeviceStreamEvent, SensorStreams, StreamRestartTimers};
 use super::tracking::DeviceTracker;
 use super::transport_selection::TransportSelection;
+use crate::log_spans;
 
 /// Default budget for one request/response round trip to a unit.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -109,7 +112,8 @@ impl DeviceHandler {
     /// Runs a handler for `init` on its own task. The task is owned by the caller, which
     /// watches for it finishing (see [`DeviceHandles`](super::device_handles::DeviceHandles)).
     pub(super) fn spawn(init: DeviceHandlerInit) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move { Box::pin(Self::start(init).await.run()).await })
+        let span = log_spans::device(init.device.uuid);
+        tokio::spawn(async move { Box::pin(Self::start(init).await.run()).await }.instrument(span))
     }
 
     /// Reads the unit's config and starts its sensor streams. That can take seconds, so it
@@ -145,7 +149,7 @@ impl DeviceHandler {
         let mut screen_groups = screen_groups::ScreenGroups::new(
             uuid,
             context.screen_groups.current(),
-            context.screen_calibrations.load_full(),
+            context.screen_calibrations.load(),
         );
         screen_groups
             .restore(
@@ -305,9 +309,9 @@ impl DeviceHandler {
                 self.stop_image_session(None).await;
                 let result = match self.connections.control_device.clone() {
                     Some(device) => tokio::time::timeout(CALL_TIMEOUT, device.reboot()).await
-                        .map_err(|error| format!("Device reboot acknowledgement timed out: {error}; power-cycle and reconnect if it does not return."))
-                        .and_then(|result| result.map_err(|error| error.to_string())),
-                    None => Err("No USB control endpoint; power-cycle the device and reconnect.".to_owned()),
+                        .map_err(|error| format!("Device reboot acknowledgement timed out: {error}; power-cycle and reconnect if it does not return.").into())
+                        .and_then(|result| Ok(result?)),
+                    None => Err(TaskError::not_connected("No USB control endpoint; power-cycle the device and reconnect.")),
                 };
                 let accepted = result.is_ok();
                 let _ = reply.send(result);
@@ -332,9 +336,15 @@ impl DeviceHandler {
             DeviceTaskMessage::RemoveEventsDevice(owner) => {
                 return self.on_remove_events_device(owner).await;
             }
-            DeviceTaskMessage::ResetZero => self.on_reset_zero().await,
-            DeviceTaskMessage::SaveZero => self.on_save_zero().await,
-            DeviceTaskMessage::SubscribeScreenGroups(reply) => {
+            DeviceTaskMessage::ResetZero(reply) => {
+                self.on_reset_zero().await;
+                self.finish_zero(DeviceEventKind::ZeroResult, ZeroOutcome::Done, reply);
+            }
+            DeviceTaskMessage::SaveZero(reply) => {
+                let outcome = self.on_save_zero().await;
+                self.finish_zero(DeviceEventKind::SaveZeroResult, outcome, reply);
+            }
+            DeviceTaskMessage::SubscribeTrackerScreens(reply) => {
                 self.sync_screen_groups().await;
                 let _ = reply.send(Ok(self.screen_groups.subscribe()));
             }
@@ -350,22 +360,26 @@ impl DeviceHandler {
             DeviceTaskMessage::GetAutoExposure { reply } => {
                 let _ = reply.send(self.get_auto_exposure().await);
             }
-            DeviceTaskMessage::SetAutoExposure { enabled, reply } => {
-                let mode = if enabled {
-                    odyssey_hub_common::config::ExposureMode::Auto
-                } else {
-                    odyssey_hub_common::config::ExposureMode::Fixed
-                };
-                let _ = reply.send(self.set_exposure_mode(mode).await);
-            }
             DeviceTaskMessage::GetSightOffset(reply) => {
                 let _ = reply.send(Ok(self.on_get_sight_offset().await));
             }
-            DeviceTaskMessage::Zero(translation, target, tracking_event) => {
-                self.on_zero(translation, target, tracking_event).await;
+            DeviceTaskMessage::Zero {
+                translation,
+                target,
+                tracking_event,
+                reply,
+            } => {
+                let outcome = self.on_zero(translation, target, tracking_event).await;
+                self.finish_zero(DeviceEventKind::ZeroResult, outcome, reply);
             }
-            DeviceTaskMessage::ClearZero => self.on_clear_zero().await,
-            DeviceTaskMessage::UndoZeroChange => self.on_undo_zero_change().await,
+            DeviceTaskMessage::ClearZero(reply) => {
+                self.on_clear_zero().await;
+                self.finish_zero(DeviceEventKind::ZeroResult, ZeroOutcome::Done, reply);
+            }
+            DeviceTaskMessage::UndoZeroChange(reply) => {
+                let outcome = self.on_undo_zero_change().await;
+                self.finish_zero(DeviceEventKind::ZeroResult, outcome, reply);
+            }
             DeviceTaskMessage::WriteVendor(tag, data) => self.on_write_vendor(tag, &data).await,
             DeviceTaskMessage::MarkerHint(hint) => self.on_marker_hint(hint).await,
             DeviceTaskMessage::OtaExchange { frame, reply } => {
@@ -588,16 +602,16 @@ fn log_config_read(
     }
 }
 
-/// Runs `call` for at most `limit`, flattening a failure or a timeout into the error string
-/// that RPC replies carry.
-async fn call_with_timeout<T, E: ToString>(
+/// Runs `call` for at most `limit`, flattening a failure or a timeout into the error that RPC
+/// replies carry.
+async fn call_with_timeout<T>(
     limit: Duration,
     call_name: &str,
-    call: impl Future<Output = Result<T, E>>,
-) -> Result<T, String> {
+    call: impl Future<Output = odyssey_usb::Result<T>>,
+) -> Result<T, TaskError> {
     match tokio::time::timeout(limit, call).await {
-        Ok(result) => result.map_err(|e| e.to_string()),
-        Err(_) => Err(format!("{call_name} timed out")),
+        Ok(result) => Ok(result?),
+        Err(_) => Err(format!("{call_name} timed out").into()),
     }
 }
 
@@ -609,12 +623,14 @@ async fn call_over_links<T, Call, Fut>(
     limit: Duration,
     call_name: &str,
     call: Call,
-) -> Result<T, String>
+) -> Result<T, TaskError>
 where
     Call: Fn(VmDevice) -> Fut,
     Fut: Future<Output = odyssey_usb::Result<T>>,
 {
-    let mut result = Err(format!("{call_name}: no device available"));
+    let mut result = Err(TaskError::not_connected(format!(
+        "{call_name}: no device available"
+    )));
     for (attempt, link) in links.iter().enumerate() {
         if let Err(e) = &result
             && attempt > 0

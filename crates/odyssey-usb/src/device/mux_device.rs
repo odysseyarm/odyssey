@@ -16,7 +16,7 @@ use odyssey_protocol::v1::{
 use odyssey_protocol::{DeviceName, List};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::{CancellationToken, DropGuard};
-use tracing::{debug, trace};
+use tracing::{Instrument as _, debug, trace};
 
 use super::control_transfer::{QUICK_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
 use super::mux_accessory::AccessoryDispatcher;
@@ -218,21 +218,24 @@ impl MuxDevice {
             cancel: cancel.clone(),
             ancestors,
         });
-        tokio::spawn(dispatch(
-            incoming,
-            requests,
-            routes,
-            accessories,
-            changes_tx,
-            pairing,
-            cancel.clone(),
-        ));
+        tokio::spawn(
+            dispatch(
+                incoming,
+                requests,
+                routes,
+                accessories,
+                changes_tx,
+                pairing,
+                cancel.clone(),
+            )
+            .in_current_span(),
+        );
         let device = Self {
             core,
             _lifetime: Arc::new(cancel.drop_guard()),
         };
         let hello = match device
-            .request(DongleRequest::Hello(HostHello::CURRENT))
+            .request(DongleRequest::Hello(HostHello::TO_DONGLE))
             .await?
         {
             DongleResponse::Hello(hello) => hello,
@@ -651,11 +654,14 @@ pub(super) mod test_dongle {
             replies,
             keys: HashMap::new(),
         };
-        let connecting = tokio::spawn(MuxDevice::connect_simulated(
-            odyssey_protocol::USB_INTERFACE_PROTOCOL,
-            outgoing,
-            incoming,
-        ));
+        let connecting = tokio::spawn(
+            MuxDevice::connect_simulated(
+                odyssey_protocol::USB_INTERFACE_PROTOCOL,
+                outgoing,
+                incoming,
+            )
+            .in_current_span(),
+        );
         let (id, body) = dongle.request().await;
         assert!(matches!(body, DongleRequest::Hello(_)));
         dongle.answer(id, Ok(DongleResponse::Hello(hello))).await;
@@ -737,6 +743,7 @@ mod tests {
     use super::*;
     use crate::device::transport::LinkKind;
     use crate::device::vm_device::VmDevice;
+    use crate::device::vm_device::test_peer::hello as unit_hello;
 
     #[tokio::test]
     async fn the_interface_protocol_decides_before_any_message_is_sent() {
@@ -1111,9 +1118,6 @@ mod tests {
             panic!("expected a relayed transfer");
         };
         assert_eq!((relayed, channel), (unit, Channel::Control));
-        let mut unit_hello = dongle_hello();
-        unit_hello.kind = odyssey_protocol::v1::DeviceKind::Tracker;
-        unit_hello.max_message = 251;
         // The relayed bytes are a transfer of the unit's own protocol.
         let Some(Item::Message(HostMsg::Request {
             id,
@@ -1126,7 +1130,7 @@ mod tests {
             &odyssey_protocol::v1::UnitMsg::Response {
                 id,
                 key: HELLO_KEY,
-                result: Ok(odyssey_protocol::v1::Response::Hello(unit_hello)),
+                result: Ok(odyssey_protocol::v1::Response::Hello(unit_hello(251))),
             },
             251,
         )
@@ -1166,8 +1170,7 @@ mod tests {
         else {
             panic!("expected tracker Hello request");
         };
-        let mut hello = dongle_hello();
-        hello.kind = odyssey_protocol::v1::DeviceKind::Tracker;
+        let mut hello = unit_hello(251);
         hello.protocol = [0, 5, 0];
         hello.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
         let answer = encode(

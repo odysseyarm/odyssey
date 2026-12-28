@@ -74,6 +74,38 @@ pub enum Event {
     DonglePairingResult(DonglePairingResult),
 }
 
+/// How a change to a device's zero ended.
+///
+/// Since: Unreleased.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum ZeroOutcome {
+    Done,
+    /// Nobody knows where the device is, because its camera doesn't see the markers of a
+    /// calibrated screen. Its zero is as before.
+    NoAim,
+    /// The zero stays in use, but only until Odyssey Desktop closes. `problem` says why.
+    NotSaved {
+        problem: String,
+    },
+    /// Odyssey Desktop took the request and didn't say how it ended. Versions up to 0.7.5 only
+    /// send a `ZeroResult` or `SaveZeroResult` event.
+    Unknown,
+}
+
+impl From<common::zero::ZeroOutcome> for ZeroOutcome {
+    fn from(outcome: common::zero::ZeroOutcome) -> Self {
+        use common::zero::ZeroOutcome as Hub;
+
+        match outcome {
+            Hub::Done => Self::Done,
+            Hub::NoAim => Self::NoAim,
+            Hub::NotSaved(problem) => Self::NotSaved { problem },
+            // The SDK has no call that puts back a zero.
+            Hub::NothingToPutBack | Hub::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// The outcome of pairing a device with a dongle.
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
@@ -311,7 +343,7 @@ impl From<common::accessory::AccessoryInfo> for AccessoryInfo {
             name: info.name,
             ty: info.ty.into(),
             assignment: info.assignment.map(std::num::NonZero::get),
-            screen_id: info.screen_id,
+            screen_id: info.screen_id.map(Into::into),
             radio: match info.radio {
                 common::accessory::AccessoryRadio::System => None,
                 common::accessory::AccessoryRadio::Native { id } => {
@@ -350,7 +382,7 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
                 })
             })
             .transpose()?;
-        result.screen_id = info.screen_id;
+        result.screen_id = info.screen_id.map(Into::into);
         result.radio = match info.radio {
             None => common::accessory::AccessoryRadio::System,
             Some(AccessoryRadio::Native { id }) => common::accessory::AccessoryRadio::Native { id },
@@ -372,7 +404,7 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
 impl From<common::ScreenInfo> for ScreenInfo {
     fn from(screen_info: common::ScreenInfo) -> Self {
         Self {
-            id: screen_info.id,
+            id: screen_info.id.into(),
             tl: screen_info.bounds[0].into(),
             tr: screen_info.bounds[1].into(),
             bl: screen_info.bounds[2].into(),
@@ -389,21 +421,26 @@ impl From<common::events::TrackingEvent> for TrackingEvent {
             pose: e.pose.into(),
             aim_pose: e.aim_pose.into(),
             distance: e.distance,
-            screen_id: e.screen_id,
+            screen_id: e.screen_id.into(),
         }
     }
 }
 
-impl From<TrackingEvent> for common::events::TrackingEvent {
-    fn from(e: TrackingEvent) -> Self {
-        Self {
+impl TryFrom<TrackingEvent> for common::events::TrackingEvent {
+    type Error = crate::client::ClientError;
+
+    fn try_from(e: TrackingEvent) -> Result<Self, Self::Error> {
+        let screen_id = e.screen_id.try_into();
+        Ok(Self {
             timestamp: e.timestamp,
             aimpoint: e.aimpoint.into(),
             pose: e.pose.into(),
             aim_pose: e.aim_pose.into(),
             distance: e.distance,
-            screen_id: e.screen_id,
-        }
+            screen_id: screen_id.map_err(|_too_high| Self::Error::InvalidArgument {
+                message: "tracking event screen_id must be at most 255".to_string(),
+            })?,
+        })
     }
 }
 
@@ -446,16 +483,19 @@ impl From<common::device::Device> for Device {
     }
 }
 
+pub(crate) fn uuid(bytes: Vec<u8>) -> Result<[u8; 6], crate::client::ClientError> {
+    bytes
+        .try_into()
+        .map_err(|_length| crate::client::ClientError::InvalidArgument {
+            message: "device UUID must contain exactly 6 bytes".to_string(),
+        })
+}
+
 impl TryFrom<Device> for common::device::Device {
     type Error = crate::client::ClientError;
 
     fn try_from(device: Device) -> Result<Self, Self::Error> {
-        let uuid = device
-            .uuid
-            .try_into()
-            .map_err(|_length| Self::Error::InvalidArgument {
-                message: "device UUID must contain exactly 6 bytes".to_string(),
-            })?;
+        let uuid = uuid(device.uuid)?;
         let firmware_version = device
             .firmware_version
             .map(|version| {
@@ -666,7 +706,7 @@ mod tests {
         // The hub checks the screen range, which a later Odyssey Desktop can extend.
         let reported = common::accessory::AccessoryInfo {
             radio: common::accessory::AccessoryRadio::Unknown,
-            screen_id: Some(u8::MAX),
+            screen_id: Some(u8::MAX.into()),
             ..common::accessory::AccessoryInfo::with_defaults(
                 "accessory",
                 common::accessory::AccessoryType::Unknown,
@@ -696,7 +736,7 @@ mod tests {
             screen_id: 7,
         };
         let wire = odyssey_hub_server_interface::device_event::TrackingEvent::from(
-            common::events::TrackingEvent::from(event.clone()),
+            common::events::TrackingEvent::try_from(event.clone()).expect("a known screen"),
         );
         assert_eq!(wire.timestamp, event.timestamp);
         assert_eq!(wire.screen_id, event.screen_id);

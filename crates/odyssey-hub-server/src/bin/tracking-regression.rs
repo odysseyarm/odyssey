@@ -14,7 +14,7 @@ use odyssey_sim::dataset::SceneDescription;
 use odyssey_sim::scene_asset::SceneAsset;
 use serde::Serialize;
 
-const USAGE: &str = "tracking-regression dump FILE.cbor | replay TRACE.cbor [REPORT.json] | capture TRACE.cbor CAPTURE.cbor | evaluate TRACE.cbor CAPTURE.cbor [REPORT.json] | evaluate-report TRACE.cbor REPORT.json [OUTPUT.json] | suite [REPORT.json] | surface-suite [REPORT.json] | generate DIRECTORY | scenes DIRECTORY | validate-scene SCENE.json | validate-trace TRACE.cbor | validate-asset ASSET.glb | relabel-scene INPUT.json OUTPUT.json [--asset ASSET.glb] | import-recording RECORDING TEMPLATE.json OUTPUT.cbor | measure-marker-noise TRACE.cbor MODEL.json | apply-marker-noise TRACE.cbor MODEL.json SEED OUTPUT.cbor";
+const USAGE: &str = "tracking-regression dump FILE.cbor | replay TRACE.cbor [REPORT.json] | capture TRACE.cbor CAPTURE.cbor | evaluate TRACE.cbor CAPTURE.cbor [REPORT.json] | evaluate-report TRACE.cbor REPORT.json [OUTPUT.json] | suite [REPORT.json] | surface-suite [REPORT.json] | generate DIRECTORY | scenes DIRECTORY | validate-scene SCENE.json | validate-trace TRACE.cbor | validate-asset ASSET.glb | relabel-scene INPUT.json OUTPUT.json [--asset ASSET.glb] | import-recording RECORDING TEMPLATE.json OUTPUT.cbor | measure-camera-delay TRACE.cbor [REPORT.json] | measure-marker-noise TRACE.cbor MODEL.json | apply-marker-noise TRACE.cbor MODEL.json SEED OUTPUT.cbor";
 
 #[derive(Serialize)]
 struct SuiteReport {
@@ -64,6 +64,12 @@ async fn run(args: &[String]) -> Result<bool, Error> {
             let trace = regression::recording::import_recording(Path::new(recording), template)?;
             save_cbor(&trace, Path::new(output))?;
             Ok(true)
+        }
+        [command, trace] | [command, trace, _] if command == "measure-camera-delay" => {
+            let trace: Trace = load_cbor(trace)?;
+            let measured = regression::camera_delay::measure(&trace).await?;
+            save(&measured, args.get(2).map(Path::new))?;
+            Ok(measured.problems.is_empty())
         }
         [command, trace, model] if command == "measure-marker-noise" => {
             let trace: Trace = load_cbor(trace)?;

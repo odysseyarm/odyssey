@@ -6,6 +6,7 @@ use gpui::{App, AppContext as _, Context, Task, Window};
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::display::{DisplayLookup, LookupNote, LookupSource};
 use odyssey_autocalib::session::SessionOptions;
+use odyssey_common::ScreenId;
 use odyssey_hub_common::config;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -256,7 +257,7 @@ impl Wizard {
     }
 }
 
-fn linked_screen(monitor: &MonitorInfo, cx: &App) -> Option<u8> {
+fn linked_screen(monitor: &MonitorInfo, cx: &App) -> Option<ScreenId> {
     let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
     workspace.calibrations.get(&monitor.id).copied()
 }

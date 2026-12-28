@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 
 use nalgebra::{Matrix3, Point2, Rotation3, UnitVector3, Vector3};
 use odyssey_autocalib::placement::tracker_order;
-use odyssey_common::ScreenCalibration;
+use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_cv::foveated::identify_markers_from_screen_calibration;
 use odyssey_hub_common::config::{CalibratedScreens, ScreenGroups};
 use parking_lot::Mutex;
@@ -40,9 +40,9 @@ type Screen = ScreenCalibration<f32>;
 /// A screen that looks like an earlier one to a tracker that should be able to use both.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LookAlike {
-    pub screen: u8,
+    pub screen: ScreenId,
     /// The first screen it looks like.
-    pub like: u8,
+    pub like: ScreenId,
     /// `None` when no single marker makes the difference.
     pub fix: Option<MarkerMove>,
 }
@@ -61,14 +61,14 @@ pub(crate) struct MarkerMove {
 pub(crate) fn calibrated_screens(calibrations: &Calibrations) -> CalibratedScreens {
     let powers = calibrations
         .iter()
-        .map(|(id, screen)| (*id, screen.marker_power))
+        .map(|(id, screen)| (id, screen.marker_power))
         .collect();
     let mut pairs = Vec::new();
     for (index, (a, first)) in calibrations.iter().enumerate() {
-        for (b, second) in &calibrations[index + 1..] {
+        for (b, second) in calibrations.iter().skip(index + 1) {
             // A tracker holds one exposure, so it never looks for both kinds of markers.
             if first.marker_power == second.marker_power && look_alike(first, second) {
-                pairs.push((*a, *b));
+                pairs.push((a, b));
             }
         }
     }
@@ -79,7 +79,7 @@ pub(crate) fn calibrated_screens(calibrations: &Calibrations) -> CalibratedScree
 /// also keeps the screen different from all the others, with the fixes before it made.
 pub(crate) fn look_alikes(groups: &ScreenGroups, calibrations: &Calibrations) -> Vec<LookAlike> {
     static LAST: Mutex<Option<(ScreenPairs, Calibrations, Vec<LookAlike>)>> = Mutex::new(None);
-    type ScreenPairs = Vec<(u8, u8)>;
+    type ScreenPairs = Vec<(ScreenId, ScreenId)>;
 
     let pairs = groups.kept_apart(&calibrated_screens(calibrations));
     if pairs.is_empty() {
@@ -92,7 +92,10 @@ pub(crate) fn look_alikes(groups: &ScreenGroups, calibrations: &Calibrations) ->
     {
         return answer.clone();
     }
-    let mut fixed = calibrations.clone();
+    let mut fixed: Vec<(ScreenId, Screen)> = calibrations
+        .iter()
+        .map(|(id, screen)| (id, screen.clone()))
+        .collect();
     let mut answer: Vec<LookAlike> = Vec::new();
     for index in 0..fixed.len() {
         let (screen, calibration) = fixed[index].clone();
@@ -343,7 +346,7 @@ mod tests {
     }
 
     fn numbered(screens: impl IntoIterator<Item = Screen>) -> Calibrations {
-        (0..).zip(screens).collect()
+        ScreenId::all().zip(screens).collect()
     }
 
     fn found(screens: &Calibrations) -> Vec<LookAlike> {
@@ -441,7 +444,7 @@ mod tests {
     fn fixed(mut screens: Calibrations) -> Calibrations {
         for LookAlike { screen, fix, .. } in found(&screens) {
             let fix = fix.expect("one marker is enough");
-            let (_, calibration) = screens.iter_mut().find(|(id, _)| *id == screen).unwrap();
+            let calibration = screens.get_mut(screen).unwrap();
             let marker = calibration.object_points[fix.marker].xy().cast::<f64>();
             assert!(((fix.to - marker).norm() - fix.distance_m).abs() < 1e-6);
             let (width, _) = calibration.picture_size().unwrap();
@@ -469,7 +472,7 @@ mod tests {
             let screens = numbered(screens);
             let asked: Vec<_> = found(&screens)
                 .iter()
-                .map(|found| (found.screen, found.like))
+                .map(|found| (found.screen.get(), found.like.get()))
                 .collect();
             assert_eq!(asked, change);
             assert_eq!(calibrated_screens(&fixed(screens)).look_alikes(), []);
@@ -490,7 +493,7 @@ mod tests {
         };
         let mut named = 0;
         for turn in 0..2_000 {
-            let (id, shown) = &screens[turn % 2];
+            let (id, shown) = screens.iter().nth(turn % 2).unwrap();
             let markers = shown.object_points.map(|p| p.coords.cast::<f64>());
             let center = markers.iter().sum::<Vector3<f64>>() / 6.0;
             let distance =
@@ -503,8 +506,8 @@ mod tests {
                 point.x += (0.002 * noise()) as f32;
                 point.y += (0.002 * noise()) as f32;
             }
-            if let Some((_, _, screen)) = identify_markers(&seen, gravity, &screens) {
-                assert_eq!(screen, *id, "seen from {camera}");
+            if let Some((_, _, screen)) = identify_markers(&seen, gravity, screens.for_cv()) {
+                assert_eq!(screen, id.get(), "seen from {camera}");
                 named += 1;
             }
         }

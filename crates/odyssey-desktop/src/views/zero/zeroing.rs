@@ -1,11 +1,11 @@
 //! Zero operations for the selected tracker: taking the sample from the moment of the shot,
-//! sending the command, and waiting for the hub to report the result.
+//! sending the command, and saying what came of it.
 
-use futures::StreamExt as _;
 use gpui::{Context, Entity, Task};
-use odyssey_hub_client::client::Client;
+use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_common::device::Device;
-use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEvent};
+use odyssey_hub_common::events::TrackingEvent;
+use odyssey_hub_common::zero::ZeroOutcome;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
@@ -15,96 +15,75 @@ use super::{ANSWER_TIMEOUT, ZERO_TARGET, ZeroView};
 use crate::hub::Hub;
 
 pub(super) async fn run_operation(
-    client: Client,
-    device: Device,
+    tracker: DeviceClient,
     operation: Operation,
     sample: Option<TrackingEvent>,
     origin: Option<[f32; 2]>,
     unsaved: bool,
     disconnected: CancellationToken,
 ) -> Result<(), Failure> {
-    let mut dispatched = false;
-    let result = tokio::time::timeout(ANSWER_TIMEOUT, async {
-        let mut events = client.subscribe_events().await.map_err(|error| error.to_string())?;
-        let tracker = client.device(device.clone());
-        // RPC success only means queued. Subscribe first so a fast result cannot be lost.
-        dispatched = true;
+    let target = ZERO_TARGET.into();
+    let change = async {
         match operation {
             Operation::Apply => match origin {
-                Some([x, y]) => tracker.zero(nalgebra::Vector3::new(x, y, 0.0).into(), ZERO_TARGET.into(), sample).await,
-                None => tracker.rezero(ZERO_TARGET.into(), sample).await,
+                Some([x, y]) => {
+                    let translation = nalgebra::Vector3::new(x, y, 0.0).into();
+                    tracker.zero(translation, target, sample).await
+                }
+                None => tracker.rezero(target, sample).await,
             },
             Operation::Save => tracker.save_zero().await,
             Operation::Reset => tracker.reset_zero().await,
             Operation::Clear => tracker.clear_zero().await,
             Operation::Undo => tracker.undo_zero_change().await,
-        }.map_err(|error| error.to_string())?;
-        loop {
-            tokio::select! {
-                () = disconnected.cancelled() => return Err("The tracker disconnected before it answered, so the zero may be wrong. Reconnect it, then zero again.".to_owned()),
-                event = events.next() => {
-                    let event = event.ok_or("Odyssey lost its connection to the tracker, so the zero may be wrong. Zero again.".to_owned())?
-                        .map_err(|error| error.to_string())?;
-                    if let Event::DeviceEvent(DeviceEvent(source, kind)) = event
-                        && source.uuid == device.uuid
-                        && let Some(success) = acknowledged_result(operation, &kind)
-                    {
-                        return Ok(success);
-                    }
-                }
-            }
         }
-    }).await;
-    match result {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Ok(false)) => Err(Failure {
-            message: refused(operation, unsaved).to_owned(),
-            unknown: false,
-        }),
-        Ok(Err(message)) => Err(Failure {
-            message,
-            unknown: dispatched,
-        }),
-        Err(_) => Err(Failure {
-            message: format!(
+    };
+    let message = tokio::select! {
+        () = disconnected.cancelled() => "The tracker disconnected before it answered, so the zero may be wrong. Reconnect it, then zero again.".to_owned(),
+        answer = tokio::time::timeout(ANSWER_TIMEOUT, change) => match answer {
+            Ok(Ok(outcome)) => return result(outcome, unsaved),
+            Ok(Err(error)) => error.to_string(),
+            Err(_elapsed) => format!(
                 "The tracker didn't answer within {} seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.",
                 ANSWER_TIMEOUT.as_secs()
             ),
-            unknown: dispatched,
-        }),
-    }
+        },
+    };
+    Err(Failure {
+        message,
+        unknown: true,
+    })
 }
 
-/// What to do when the hub says that `operation` didn't work. **Go back to saved zero** is only
-/// there while the zero in use is `unsaved`.
-fn refused(operation: Operation, unsaved: bool) -> &'static str {
-    match operation {
-        Operation::Apply => {
+/// What to do about a change that didn't work. **Go back to saved zero** is only there while the
+/// zero in use is `unsaved`.
+fn result(outcome: ZeroOutcome, unsaved: bool) -> Result<(), Failure> {
+    let known = |message: String| Failure {
+        message,
+        unknown: false,
+    };
+    Err(match outcome {
+        ZeroOutcome::Done => return Ok(()),
+        ZeroOutcome::NoAim => known(
             "Couldn't zero. Make sure the tracker can see the screen's markers, then zero again."
-        }
-        Operation::Save => "Couldn't save the zero. Stay on this screen and select Try again.",
-        Operation::Reset => {
-            "Couldn't go back to the saved zero. Make sure the tracker is connected, then select Try again."
-        }
-        Operation::Undo if unsaved => {
-            "Couldn't put the zero back. Zero again, or select Go back to saved zero."
-        }
-        Operation::Undo => "Couldn't put the zero back. Zero again.",
-        Operation::Clear => {
-            "Couldn't remove the zero. Make sure the tracker is connected, then select Try again."
-        }
-    }
-}
-
-fn acknowledged_result(operation: Operation, event: &DeviceEventKind) -> Option<bool> {
-    match (operation, event) {
-        (
-            Operation::Apply | Operation::Reset | Operation::Clear | Operation::Undo,
-            DeviceEventKind::ZeroResult(success),
-        )
-        | (Operation::Save, DeviceEventKind::SaveZeroResult(success)) => Some(*success),
-        _ => None,
-    }
+                .to_owned(),
+        ),
+        ZeroOutcome::NothingToPutBack => known(format!(
+            "Couldn't put the zero back, because it changed again since. Zero again{}.",
+            if unsaved {
+                ", or select Go back to saved zero"
+            } else {
+                ""
+            }
+        )),
+        ZeroOutcome::NotSaved(problem) => known(format!(
+            "Couldn't save the zero. Stay on this screen and select Try again. ({problem})"
+        )),
+        ZeroOutcome::Unknown => Failure {
+            message: "An unknown error occurred, so the zero may be wrong. Zero again.".to_owned(),
+            unknown: true,
+        },
+    })
 }
 
 impl ZeroView {
@@ -178,41 +157,26 @@ pub(super) fn zero_on_impact(hub: &Entity<Hub>, cx: &mut Context<ZeroView>) -> T
 mod tests {
     use super::*;
 
+    fn message(outcome: ZeroOutcome, unsaved: bool) -> String {
+        let failure = result(outcome, unsaved).unwrap_err();
+        assert!(!failure.unknown, "the zero is as before");
+        failure.message
+    }
+
     #[test]
     fn a_failed_undo_names_only_a_button_that_is_there() {
         for unsaved in [true, false] {
-            let message = refused(Operation::Undo, unsaved);
+            let message = message(ZeroOutcome::NothingToPutBack, unsaved);
             assert_eq!(message.contains("Go back to saved zero"), unsaved);
         }
     }
 
     #[test]
-    fn queue_acceptance_cannot_stand_in_for_device_result() {
-        assert_eq!(
-            acknowledged_result(Operation::Apply, &DeviceEventKind::SaveZeroResult(true)),
-            None
-        );
-        assert_eq!(
-            acknowledged_result(Operation::Save, &DeviceEventKind::ZeroResult(true)),
-            None
-        );
-        for operation in [Operation::Reset, Operation::Clear] {
-            assert_eq!(
-                acknowledged_result(operation, &DeviceEventKind::ZeroResult(true)),
-                Some(true)
-            );
-            assert_eq!(
-                acknowledged_result(operation, &DeviceEventKind::SaveZeroResult(true)),
-                None
-            );
-        }
-        assert_eq!(
-            acknowledged_result(Operation::Apply, &DeviceEventKind::ZeroResult(false)),
-            Some(false)
-        );
-        assert_eq!(
-            acknowledged_result(Operation::Save, &DeviceEventKind::SaveZeroResult(false)),
-            Some(false)
-        );
+    fn a_failed_change_says_what_the_hub_found() {
+        assert!(result(ZeroOutcome::Done, true).is_ok());
+        assert!(message(ZeroOutcome::NoAim, true).contains("markers"));
+        let full = ZeroOutcome::NotSaved("no space left on device".into());
+        assert!(message(full, true).contains("no space left on device"));
+        assert!(result(ZeroOutcome::Unknown, true).is_err_and(|failure| failure.unknown));
     }
 }

@@ -14,14 +14,15 @@ use std::time::{Duration, Instant};
 use backon::{ConstantBuilder, Retryable as _};
 use eframe::egui;
 use eros::{Context as _, Result};
-use nusb::{DeviceId, DeviceInfo};
+use nusb::DeviceId;
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
 use odyssey_protocol::wire::CameraCalibrationParams;
-use odyssey_protocol::{AccelConfig, GyroConfig, Port, USB_VENDOR_ID, defaults, paj7025};
+use odyssey_protocol::{AccelConfig, GyroConfig, Port, defaults, paj7025};
 use odyssey_usb::device::{
     GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
 };
+use odyssey_usb::find::{self, Kind, UsbDevice};
 use opencv_ros_camera::{RosOpenCvIntrinsics, RosOpenCvIntrinsicsPod};
 use pag_sensor_settings::{PagAction, PagSensorSettingsForm, PagSettings};
 use paj_sensor_settings::PajSensorSettingsForm;
@@ -1659,23 +1660,21 @@ async fn scan_devices(
     mut existing_muxes: Vec<ExistingMux>,
     open_unit: Option<DeviceId>,
 ) -> Result<ScannedDevices> {
-    let usb_devices: Vec<DeviceInfo> = nusb::list_devices()
-        .await?
-        .filter(|info| info.vendor_id() == USB_VENDOR_ID)
-        .collect();
+    let usb_devices = find::list().await?;
 
     // Muxes are collected separately. Direct vision modules are probed for
     // their transport mode.
     let mut vm_connections: Vec<VmConnectionInfo> = Vec::new();
-    let mut hub_devices: Vec<DeviceInfo> = Vec::new();
+    let mut hub_devices: Vec<UsbDevice> = Vec::new();
 
-    for info in usb_devices {
-        match ProductId::from_u16(info.product_id()) {
+    for device in usb_devices {
+        match device.kind() {
             // Its interface is already claimed, so a probe would fail and drop it from the list.
-            Some(product) if product.is_tracker() && open_unit == Some(info.id()) => {
-                vm_connections.push(VmConnectionInfo::DirectUsb(info));
+            Kind::Tracker if open_unit == Some(device.id()) => {
+                vm_connections.push(VmConnectionInfo::DirectUsb(device.into_info()));
             }
-            Some(product) if product.is_tracker() => {
+            Kind::Tracker => {
+                let info = device.into_info();
                 match VmDevice::probe_transport_mode(&info).await {
                     Ok(TransportMode::Usb) => {
                         vm_connections.push(VmConnectionInfo::DirectUsb(info));
@@ -1697,8 +1696,8 @@ async fn scan_devices(
                     }
                 }
             }
-            Some(ProductId::Mux) => hub_devices.push(info),
-            _ => {}
+            Kind::Dongle => hub_devices.push(device),
+            Kind::MarkerBoard | Kind::Bootloader => {}
         }
     }
 
@@ -1717,7 +1716,7 @@ async fn scan_devices(
             existing_muxes.swap_remove(index)
         } else {
             let id = hub_info.id();
-            let mux = match MuxDevice::connect_usb(hub_info)
+            let mux = match MuxDevice::connect_usb(hub_info.into_info())
                 .await
                 .and_then(Session::into_device)
             {
@@ -1853,7 +1852,7 @@ async fn load_sensor_settings(device: &VmDevice, product_id: u16) -> Result<Sens
             tracing::debug!("PAG settings loaded successfully");
             Ok(SensorSettings::Pro(pag))
         }
-        Some(ProductId::Mux) | None => Ok(SensorSettings::Unsupported),
+        Some(ProductId::Mux | ProductId::MarkerBoard) | None => Ok(SensorSettings::Unsupported),
     }
 }
 

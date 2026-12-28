@@ -19,6 +19,8 @@ This file records user-visible changes in each release. The format follows [Keep
 - To change several trackers at once, tick them on Devices and choose a screen or where their exposure comes from. **Undo** puts each one back to what it had.
 - With more than five trackers, the lists in Setup and Zero tracker have a search, scroll in their own space and keep the chosen tracker at the top.
 - USB diagnostics moved from Devices to Settings. Devices links to them when nothing is connected. Settings also shows when a newer Odyssey app is available.
+- After an ATS Lite crashed, USB diagnostics show where, as **Crash details**. Send the report to Odyssey support. The tracker needs the firmware that comes with this version.
+- USB diagnostics also reports ATS VMs.
 - Accessories sorts by what an accessory does: marker boards light a screen, and shot sensors report shots for a tracker. Your paired ones come first. The connection, **Pair again**, **Reset automatic mode** and **Forget accessory** are under each accessory's **Settings**.
 - A tracker stays on its screen until you move it. The Screens page has a card for the screens that a tracker can aim at without being moved. It draws each screen with its markers and the trackers under it. Aim at a screen and both light up, so you can see that it works and which tracker you are holding. **Move all trackers here** brings every tracker to a screen. Select a tracker to open it on Devices, where you can move only that one. Each screen's calibration history is in the card's menu. Each move offers **Undo**. Trackers that aim at no screen get a warning at the top of the page.
 - Odyssey puts screens together only when a tracker can tell them apart. Before, it did so with every screen that had the same marker power, and a tracker could take one screen for another.
@@ -30,6 +32,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Zero tracker keeps **Save zero**, **Go back to saved zero** and **Remove zero** together under the zero button. The sight offset and shot delay are below them.
 - The sight offset drawing on Zero tracker shows the tracker mounted on a pistol, with the distances to your line of sight. Drag it to look from another side. While you edit the sight offset, the drawing follows the numbers you type.
 - The trackers on the same screens share one exposure and gain. Change them with **Edit exposure** in a card's menu on Screens, which needs no tracker, or in a tracker's settings. Trackers that aren't connected get them when they connect.
+- Screens with high-power markers start with 500 µs and gain 1, because these markers are too bright for a tracker's usual exposure. Screens you already calibrated get it too, unless you set an exposure for them. Trackers with a custom or auto exposure keep it.
 - **Exposure mode** in a tracker's settings picks what sets its exposure: **Shared** (the default), **Custom** for this tracker alone, or **Auto**, which is experimental. The values in use always show. Exposure and gain have their own save button, so **Save tracker settings** doesn't change them. A custom exposure stays with the tracker when you move it, and the message after the move offers **Use shared exposure**. A tracker with older firmware shows only the choices it supports.
 - Groups and exposures from earlier nightly builds carry over, and trackers stay in the group they used. Screens that shared a group stay together unless they look the same to a tracker. **Group screens** and **Edit** are gone. Select **Switch to automatic** on a group you made to let Odyssey decide instead.
 - With more than one screen, Setup shows which one each tracker is on. It also marks trackers with a custom or auto exposure.
@@ -62,9 +65,12 @@ This file records user-visible changes in each release. The format follows [Keep
 - Setup links to the release page when a newer Odyssey app is available. Stable builds check Stable releases. Nightly builds check both channels. Offline mode and the full Windows installer skip the check.
 - Desktop shows Bluetooth controls for marker boards it detects over Bluetooth. Standard boards use USB for diagnostics and firmware updates.
 - The bar at the top of every page shows a mark for each tracker, dongle and accessory: green when connected, gray when ready, blue while connecting, an amber exclamation mark when it needs a firmware update, an app update or a USB cable, and a red cross for an error. Hover a mark for its name, its status and the specific problem, or click it to open its page. When the marks don't fit, the largest kind becomes a single count.
+- Apps made with the Odyssey SDK can get all calibrated screens at once, and hear about a new calibration while they run. They need an SDK that has `get_screen_list` and `subscribe_screen_list`.
+- **Save support file** in Settings puts the app's logs and the versions of your system, trackers and dongles in one file, to send when something doesn't work. The logs say which app and system they are from, and no longer grow without limit.
 
 ### Fixed
 
+- Tracking starts with one of the six markers covered, turned off or out of the camera's view. This works when only one screen is calibrated, and only while the camera sees nothing else bright, such as a lamp or a reflection. Before, tracking didn't start until all six were in view.
 - Odyssey starts on Windows computers without the Visual C++ runtime. Before, Windows showed an error that `VCRUNTIME140.dll` was not found.
 - Zero tracker uses the right aim for shot delays longer than about 0.7 seconds. Before, Odyssey didn't keep the aim for long enough and took one from too close to the shot.
 - With one screen above another, a tracker now switches between them when you aim from one to the other. Before, it stayed on the first one. When the two are close together, it also takes one for the other much less often.
@@ -118,6 +124,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker found at the very end of the pairing time no longer shows as timed out while it still pairs.
 - A tracker on a cable reconnects by itself when its USB connection fails. Before, it stayed listed but stopped aiming until you plugged it in again or restarted Odyssey.
 - A tracker or marker control board on USB that doesn't respond no longer keeps other trackers from showing up, and unplugged trackers leave the list right away.
+- When **Save zero** fails, Zero tracker says why, such as a full disk. When a zero can't be put back, it says that the zero changed since.
 - Saving the zero of one tracker no longer changes the saved zeros of your other trackers. Before, it also saved zeros you had only tried, and deleted the saved zero of a tracker whose zero you had removed.
 - A zero taken from a shot stays right when Odyssey corrects a marker or the camera afterwards. Before, that correction started from where the tracker pointed after the recoil, so the aim could move.
 - Removing a tracker's zero keeps its sight offset for the next zero. Before, zeroing again used the assumed sight offset instead of the one you had set, so the aim was off at other distances.
@@ -183,3 +190,14 @@ This file records user-visible changes in each release. The format follows [Keep
 - The log file no longer grows by about 12 MB an hour for each tracker that you use. Before, it listed every hint about marker positions, and an update wrote the whole firmware into it.
 - The camera settings of a tracker no longer accept numbers that its sensor can't track with, such as an **Area threshold max** of 0 or one below **Area threshold min**. The Vision Tool has the same limits now. It takes a gain of 1 to 8 for an ATS Lite1, and a frame period of up to 104.8575 ms for an ATS VM or a legacy ATS Lite.
 - On Windows, Odyssey stays offline when it can't read `OfflineMode` or `FirmwarePackDir` in the registry, for example because `OfflineMode` is text instead of a DWORD, and **Setup** says which one is wrong. Before, it ignored the value and went online. A changed `ProgramData` variable no longer hides the policy file either.
+- On Linux, a marker board pairs again with this computer's Bluetooth. Before, it failed every time until you removed the board in the computer's Bluetooth settings.
+- On Linux, **Pair this computer** works for a tracker that the computer still knows, such as after **Forget pairing**. Before, it timed out after 2 minutes, every time.
+- Starting to pair a tracker that is connected to this computer over Bluetooth says to plug it in. Before, it said that pairing failed while the tracker was still waiting for a dongle.
+- A tracker or dongle on a cable reconnects by itself when the computer's sleep or a USB reset ended its connection. Before, it could stay listed without tracking until you plugged it in again.
+- With a tracker's cable plugged in, the aim no longer stops for up to 15 seconds at a time when its Bluetooth connection doesn't answer.
+- On Windows, Odyssey no longer crashes when a Bluetooth device nearby sends a broken advertisement, and it sees that a marker board is in pairing mode.
+- On Linux, Odyssey finds trackers and accessories faster over this computer's Bluetooth, because it no longer looks for classic Bluetooth devices, such as headphones, at the same time.
+- A tracker that needs a firmware update stays listed over its dongle after you pull its cable. Before, it could disappear until it connected to the dongle again.
+- A tracker, dongle or marker board that is plugged in but can't be opened is listed with the reason: another program uses it, or Linux needs the [USB rules](https://github.com/odysseyarm/odyssey/blob/master/docs/install/linux.md#usb-access), which the AppImage now contains. It connects by itself once it can. Before, it didn't show up at all.
+- After a moment in which the computer was too busy to keep up with a tracker, the aim goes on from the newest reports. Before, Odyssey first worked through old ones and had lost the newest.
+- Libraries with known security problems are updated: the ones that read zip files, load web addresses and secure the remote control.

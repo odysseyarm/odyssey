@@ -5,27 +5,31 @@
 //! the subscriber is dropped. One subscriber can take several kinds, and then gets the reports
 //! of a transfer together and in order.
 
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::task::{Context, Poll};
+use std::time::Duration;
 
+use futures::stream;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{HostMsg, Request, Stream as WireStream, StreamAction, StreamUpdate};
 use odyssey_protocol::{
     BatteryReport, ImpactReport, ImuBatch, ImuReport, MarkersReport, SpotsReport,
 };
 use parking_lot::Mutex;
-use tokio::sync::mpsc;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast, mpsc};
+use tokio::time::Instant;
 use tokio_stream::Stream;
-use tokio_stream::wrappers::ReceiverStream;
-use tracing::{debug, warn};
+use tracing::{Instrument as _, warn};
 
 use super::Core;
 use crate::{Error, Result};
 
-/// Transfers a subscriber may have queued before the reports of new ones are dropped.
-const STREAM_REPLY_BUFFER: usize = 100;
+/// Transfers that wait for a subscriber before the oldest ones are dropped.
+pub(super) const STREAM_BUFFER: usize = 128;
+
+/// How often the log says that a subscriber is still too slow.
+const LOSS_REPEAT: Duration = Duration::from_secs(10);
 const KINDS: usize = 5;
 
 /// A report stream of a unit. Marker reports of every form, including the two-sensor legacy
@@ -108,7 +112,9 @@ impl Report {
 #[derive(Debug)]
 struct Subscription {
     generation: u64,
-    sender: mpsc::Sender<Vec<Report>>,
+    /// The newest transfers push out the oldest, as in the unit's own queue: a subscriber that
+    /// comes back needs to know how things are now.
+    sender: broadcast::Sender<Vec<Report>>,
 }
 
 #[derive(Debug, Default)]
@@ -137,9 +143,8 @@ impl Streams {
             }
         }
         for (subscription, share) in shares {
-            if let Err(error) = subscription.sender.try_send(share) {
-                debug!("reports of a transfer dropped: {error}");
-            }
+            // Fails only if the subscriber was dropped, which frees the slot next.
+            let _ = subscription.sender.send(share);
         }
     }
 
@@ -159,11 +164,16 @@ impl Core {
     pub(super) async fn open_streams(
         self: &Arc<Self>,
         kinds: &[StreamKind],
-    ) -> (ReportStream, Vec<(StreamKind, Error)>) {
-        let (sender, receiver) = mpsc::channel(STREAM_REPLY_BUFFER);
+    ) -> (
+        impl Stream<Item = Vec<Report>> + Send + Sync + use<>,
+        Vec<(StreamKind, Error)>,
+    ) {
+        let (sender, receiver) = broadcast::channel(STREAM_BUFFER);
         let generation = self.streams.next_generation.fetch_add(1, Ordering::Relaxed);
-        let mut stream = ReportStream {
-            receiver: ReceiverStream::new(receiver),
+        let mut subscriber = Subscriber {
+            unit: self.hello.get().map(|hello| hello.serial),
+            receiver,
+            loss: None,
             guards: Vec::new(),
         };
         let mut failed = Vec::new();
@@ -173,11 +183,14 @@ impl Core {
                 sender: sender.clone(),
             };
             match self.subscribe(kind, subscription).await {
-                Ok(guard) => stream.guards.push(guard),
+                Ok(guard) => subscriber.guards.push(guard),
                 Err(error) => failed.push((kind, error)),
             }
         }
-        (stream, failed)
+        let stream = stream::unfold(subscriber, async |mut subscriber| {
+            Some((subscriber.next().await?, subscriber))
+        });
+        (Box::pin(stream), failed)
     }
 
     async fn subscribe(
@@ -214,19 +227,57 @@ impl Core {
     }
 }
 
-/// The reports of one subscriber, those of a transfer together. Dropping it tells the unit to
-/// stop sending them.
-#[derive(Debug)]
-pub(super) struct ReportStream {
-    receiver: ReceiverStream<Vec<Report>>,
+/// Transfers that were dropped because their subscriber was too slow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Loss {
+    transfers: u64,
+    /// When the first of them was missed.
+    since: Instant,
+}
+
+impl Loss {
+    fn add(loss: &mut Option<Self>, transfers: u64) {
+        let loss = loss.get_or_insert_with(|| Self {
+            transfers: 0,
+            since: Instant::now(),
+        });
+        loss.transfers += transfers;
+    }
+
+    /// Takes what the log has to tell: everything once the subscriber caught up, and what was lost
+    /// so far every now and then until it does.
+    fn take_due(loss: &mut Option<Self>, caught_up: bool) -> Option<u64> {
+        loss.take_if(|loss| caught_up || loss.since.elapsed() >= LOSS_REPEAT)
+            .map(|loss| loss.transfers)
+    }
+}
+
+/// Reads the reports of one subscriber, those of a transfer together. Dropping it tells the unit
+/// to stop sending them.
+struct Subscriber {
+    unit: Option<[u8; 6]>,
+    receiver: broadcast::Receiver<Vec<Report>>,
+    loss: Option<Loss>,
     guards: Vec<StreamGuard>,
 }
 
-impl Stream for ReportStream {
-    type Item = Vec<Report>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Vec<Report>>> {
-        Pin::new(&mut self.get_mut().receiver).poll_next(cx)
+impl Subscriber {
+    async fn next(&mut self) -> Option<Vec<Report>> {
+        loop {
+            if let Some(lost) = Loss::take_due(&mut self.loss, self.receiver.is_empty()) {
+                let kinds: Vec<_> = self.guards.iter().map(|guard| guard.kind).collect();
+                warn!(
+                    "Lost the oldest {lost} transfers with {kinds:?} reports of unit {:02x?}, \
+                     because they were read too slowly",
+                    self.unit
+                );
+            }
+            match self.receiver.recv().await {
+                Ok(reports) => return Some(reports),
+                Err(RecvError::Lagged(transfers)) => Loss::add(&mut self.loss, transfers),
+                Err(RecvError::Closed) => return None,
+            }
+        }
     }
 }
 
@@ -283,19 +334,48 @@ impl Drop for StreamGuard {
             return;
         };
         let (kind, generation) = (self.kind, self.generation);
-        runtime.spawn(async move {
-            let permit = core.tx.writer.reserve().await;
-            let mut slots = core.streams.slots.lock();
-            // A global reset may have superseded this subscription during the wait.
-            if slots[kind.index()]
-                .as_ref()
-                .is_some_and(|subscription| subscription.generation == generation)
-            {
-                if let Ok(permit) = permit {
-                    permit.send(transfer);
+        runtime.spawn(
+            async move {
+                let permit = core.tx.writer.reserve().await;
+                let mut slots = core.streams.slots.lock();
+                // A global reset may have superseded this subscription during the wait.
+                if slots[kind.index()]
+                    .as_ref()
+                    .is_some_and(|subscription| subscription.generation == generation)
+                {
+                    if let Ok(permit) = permit {
+                        permit.send(transfer);
+                    }
+                    slots[kind.index()] = None;
                 }
-                slots[kind.index()] = None;
             }
-        });
+            .in_current_span(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_loss_is_told_once_it_is_over_and_every_ten_seconds_until_then() {
+        let mut loss = None;
+        assert_eq!(Loss::take_due(&mut loss, true), None);
+
+        Loss::add(&mut loss, 3);
+        assert_eq!(Loss::take_due(&mut loss, false), None);
+        Loss::add(&mut loss, 4);
+        assert_eq!(Loss::take_due(&mut loss, true), Some(7));
+        assert_eq!(Loss::take_due(&mut loss, true), None, "told already");
+
+        let mut told = Vec::new();
+        for second in 0..25 {
+            Loss::add(&mut loss, 1);
+            told.extend(Loss::take_due(&mut loss, false).map(|lost| (second, lost)));
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        assert_eq!(told, [(10, 11), (21, 11)]);
+        assert_eq!(Loss::take_due(&mut loss, true), Some(3));
     }
 }

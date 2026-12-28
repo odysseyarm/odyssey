@@ -3,13 +3,15 @@
 //!
 //! `latest.log` is this run's log. The run before it is kept as `previous.log`, since
 //! a problem is often looked at after the app was restarted. Opening the app while it is
-//! already running adds to the running log instead. The folder and files are owner-only
-//! on Unix: a log can name devices and screens.
+//! already running adds to the running log instead. A log that gets too long becomes
+//! `previous.log` while the app runs. The folder and files are owner-only on Unix: a log can
+//! name devices and screens.
 
 use std::fs::{self, File, TryLockError};
-use std::io;
-use std::path::Path;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 
+use parking_lot::Mutex;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -23,17 +25,112 @@ const PREVIOUS: &str = "previous.log";
 /// log itself can't be locked: on Windows nobody could then read it.
 const LOCK: &str = "log.lock";
 
+/// The size at which a log is full. Zipped, two of them fit in an email.
+const MAX_SIZE: u64 = 10 * 1024 * 1024;
+
 struct LogFile {
-    file: File,
+    dir: PathBuf,
+    current: Mutex<Current>,
     _lock: File,
 }
 
+struct Current {
+    file: File,
+    size: u64,
+}
+
+impl Current {
+    /// Opens `latest.log` in `dir`. A new one starts with what the app and the system are, since
+    /// that is the first thing to know about a problem.
+    fn open(dir: &Path) -> io::Result<Self> {
+        // Append, because a second app writes to the same file.
+        let mut file = private_file().open(dir.join(LATEST))?;
+        if file.metadata()?.len() == 0 {
+            writeln!(file, "{}", about())?;
+        }
+        let size = file.metadata()?.len();
+        Ok(Self { file, size })
+    }
+}
+
+impl LogFile {
+    fn write(&self, line: &[u8], max_size: u64) -> io::Result<usize> {
+        let mut current = self.current.lock();
+        if current.size >= max_size {
+            // If it can't be moved, the log goes on in the same file until this much more is in it.
+            current.size = 0;
+            if keep_as_previous(&self.dir).is_ok() {
+                *current = Current::open(&self.dir)?;
+            }
+        }
+        let written = current.file.write(line)?;
+        current.size += written as u64;
+        Ok(written)
+    }
+}
+
+impl io::Write for &LogFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        LogFile::write(self, buf, MAX_SIZE)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl<'a> MakeWriter<'a> for LogFile {
-    type Writer = &'a File;
+    type Writer = &'a Self;
 
     fn make_writer(&'a self) -> Self::Writer {
-        &self.file
+        self
     }
+}
+
+/// The app's version and the system it runs on.
+pub(crate) fn about() -> String {
+    format!(
+        "Odyssey {} on {} ({})",
+        env!("ODYSSEY_BUILD_VERSION"),
+        system().unwrap_or_else(|| std::env::consts::OS.to_owned()),
+        std::env::consts::ARCH
+    )
+}
+
+/// The name and version of the system, if it tells.
+fn system() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let release = fs::read_to_string("/etc/os-release").ok()?;
+        let name = release
+            .lines()
+            .find_map(|line| line.strip_prefix("PRETTY_NAME="))?;
+        Some(name.trim_matches('"').to_owned())
+    }
+    #[cfg(windows)]
+    {
+        // The registry calls Windows 11 "Windows 10" too, so only the build tells them apart.
+        let version = windows_registry::LOCAL_MACHINE
+            .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+            .ok()?;
+        let build = version.get_string("CurrentBuild").ok()?;
+        let update = version.get_u32("UBR").ok()?;
+        Some(format!("Windows build {build}.{update}"))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    None
+}
+
+/// The logs that there are, the older one first.
+pub(crate) fn files() -> Vec<PathBuf> {
+    let Some(dir) = paths::log_dir() else {
+        return Vec::new();
+    };
+    [PREVIOUS, LATEST]
+        .map(|name| dir.join(name))
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect()
 }
 
 /// Starts logging to the terminal and, when its folder can be made, to `latest.log`.
@@ -83,36 +180,54 @@ fn open_log_file(dir: &Path) -> io::Result<LogFile> {
     };
     folder.create(dir)?;
 
-    // Append, because a second app writes to the same file.
+    // Windows refuses to lock a file that is open only for appending.
+    let lock = private_file().read(true).open(dir.join(LOCK))?;
+    // Where files can't be locked, every start counts as the only one.
+    let in_use = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
+    if !in_use && dir.join(LATEST).exists() {
+        let _ = keep_as_previous(dir);
+    }
+    Ok(LogFile {
+        dir: dir.to_owned(),
+        current: Mutex::new(Current::open(dir)?),
+        _lock: lock,
+    })
+}
+
+fn keep_as_previous(dir: &Path) -> io::Result<()> {
+    // A rename over an existing file replaces it on every platform the app ships on.
+    fs::rename(dir.join(LATEST), dir.join(PREVIOUS))
+}
+
+/// Options for a file that is made if it doesn't exist, appended to, and private to the user.
+fn private_file() -> fs::OpenOptions {
     let mut options = fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600)
+        options.mode(0o600);
     };
-    // Windows refuses to lock a file that is open only for appending.
-    let lock = options.clone().read(true).open(dir.join(LOCK))?;
-    // Where files can't be locked, every start counts as the only one.
-    let in_use = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
-    let latest = dir.join(LATEST);
-    if !in_use && latest.exists() {
-        // A rename over an existing file replaces it on every platform the app ships on.
-        let _ = fs::rename(&latest, dir.join(PREVIOUS));
-    }
-    Ok(LogFile {
-        file: options.open(latest)?,
-        _lock: lock,
-    })
+    options
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
-
     use super::*;
 
-    fn scratch(name: &str) -> std::path::PathBuf {
+    /// A log's lines, after the first one, which every log has.
+    fn lines(path: PathBuf) -> Vec<String> {
+        let log = fs::read_to_string(path).unwrap();
+        let mut lines = log.lines().map(str::to_owned);
+        assert_eq!(lines.next(), Some(about()));
+        lines.collect()
+    }
+
+    fn write(mut log: &LogFile, line: &str) {
+        writeln!(log, "{line}").unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("odyssey-logging-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -122,44 +237,46 @@ mod tests {
     #[test]
     fn the_last_run_is_kept_beside_the_current_one() {
         let dir = scratch("rotate");
-        writeln!(open_log_file(&dir).unwrap().file, "first run").unwrap();
-        writeln!(open_log_file(&dir).unwrap().file, "second run").unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.join(LATEST)).unwrap(),
-            "second run\n"
-        );
-        assert_eq!(
-            fs::read_to_string(dir.join(PREVIOUS)).unwrap(),
-            "first run\n"
-        );
+        write(&open_log_file(&dir).unwrap(), "first run");
+        write(&open_log_file(&dir).unwrap(), "second run");
+        assert_eq!(lines(dir.join(LATEST)), ["second run"]);
+        assert_eq!(lines(dir.join(PREVIOUS)), ["first run"]);
         // Only two runs are kept: a third replaces the oldest.
-        writeln!(open_log_file(&dir).unwrap().file, "third run").unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.join(PREVIOUS)).unwrap(),
-            "second run\n"
-        );
+        write(&open_log_file(&dir).unwrap(), "third run");
+        assert_eq!(lines(dir.join(PREVIOUS)), ["second run"]);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_second_app_adds_to_the_log_of_the_running_one() {
         let dir = scratch("second");
-        writeln!(open_log_file(&dir).unwrap().file, "earlier run").unwrap();
-        let mut running = open_log_file(&dir).unwrap();
-        writeln!(running.file, "running").unwrap();
+        write(&open_log_file(&dir).unwrap(), "earlier run");
+        let running = open_log_file(&dir).unwrap();
+        write(&running, "running");
         for _ in 0..2 {
-            writeln!(open_log_file(&dir).unwrap().file, "second app").unwrap();
+            write(&open_log_file(&dir).unwrap(), "second app");
         }
-        writeln!(running.file, "still running").unwrap();
+        write(&running, "still running");
         assert_eq!(
-            fs::read_to_string(dir.join(LATEST)).unwrap(),
-            "running\nsecond app\nsecond app\nstill running\n"
+            lines(dir.join(LATEST)),
+            ["running", "second app", "second app", "still running"]
         );
-        assert_eq!(
-            fs::read_to_string(dir.join(PREVIOUS)).unwrap(),
-            "earlier run\n"
-        );
+        assert_eq!(lines(dir.join(PREVIOUS)), ["earlier run"]);
         drop(running);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_log_makes_room_for_the_newest_lines() {
+        let dir = scratch("full");
+        let log = open_log_file(&dir).unwrap();
+        let max_size = about().len() as u64 + 10;
+        for line in ["line 1\n", "line 2\n", "line 3\n", "line 4\n", "line 5\n"] {
+            log.write(line.as_bytes(), max_size).unwrap();
+        }
+        assert_eq!(lines(dir.join(PREVIOUS)), ["line 3", "line 4"]);
+        assert_eq!(lines(dir.join(LATEST)), ["line 5"]);
+        drop(log);
         fs::remove_dir_all(dir).unwrap();
     }
 

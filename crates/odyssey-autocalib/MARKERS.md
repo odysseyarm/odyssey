@@ -30,6 +30,9 @@ matching image points by testing every triple against these rules (`odyssey-cv` 
 - The tracker then checks every candidate against all six markers, and with a pose solve over all
   six.
 
+If only one screen is calibrated, tracking also starts when the camera sees exactly five markers and
+nothing else. The order doesn't matter then, because the tracker tries all of them.
+
 `placement::tracker_order` applies the same tests in the screen's frame, with these margins:
 
 - The middle marker must reach straightness 0.9 rather than 0.8.
@@ -58,6 +61,12 @@ says which marker to move and how far.
 
 Screens with different marker power or exposure can use the same arrangement, because a tracker
 looks for only one of them at a time.
+
+Two screens that differ in one marker have the other five in common. That is enough, because with
+more than one calibrated screen, in any group, a tracker needs all six markers to start. Odyssey
+doesn't know the screens of another computer. If a tracker can see one, make at least two markers
+different. Otherwise, a tracker whose computer has one screen can take the other for its own while
+the marker that differs is covered.
 
 ## What was tested
 

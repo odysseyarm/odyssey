@@ -1,123 +1,109 @@
-﻿#include <ohc.hpp>
+// Connects to Odyssey Desktop and prints the devices and their events until the connection ends.
+#include <ohc.hpp>
 
-#include <iostream>
-#include <thread>
-#include <atomic>
-#include <memory>
-#include <chrono>
 #include <cstdio>
+#include <future>
+#include <memory>
 
-std::atomic_bool end_flag(false);
+// Passes a promise to the SDK, which frees it after the last callback.
+static ohc::UserObj userdata(std::promise<bool> promise) {
+    return {new std::promise<bool>(std::move(promise)),
+            [](void *promise) { delete static_cast<std::promise<bool> *>(promise); }};
+}
 
-class ClientState {
-public:
-    std::shared_ptr<ohc::Handle> handle;
-    std::shared_ptr<ohc::Client> client;
-
-    ClientState() : handle(ohc::rt_init(), ohc::rt_free),
-                    client(ohc::client_new(), ohc::client_free) {}
-};
-
-void clientConnectCallback(ohc::UserObj userdata, ohc::ClientError error);
-void startStreams(std::shared_ptr<ohc::Handle> handle, std::shared_ptr<ohc::Client> client);
-void streamCallback(ohc::UserObj, ohc::ClientError error, ohc::Event event);
-void deviceListCallback(ohc::UserObj, ohc::ClientError error, ohc::Device *devices, uintptr_t len);
-void handleDeviceEvent(const ohc::DeviceEvent &event);
-
-static void printUuid(const uint8_t uuid[6]) {
+static void print_uuid(const ohc::Device &device) {
+    const uint8_t *uuid = device.uuid;
     std::printf("%02x:%02x:%02x:%02x:%02x:%02x", uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5]);
 }
 
-void handleConnectEvent(ClientState *state) {
-    ohc::client_connect(state->handle.get(), state->client.get(), ohc::UserObj{state}, clientConnectCallback);
-}
+static void print_device_event(const ohc::DeviceEvent &event) {
+    using Kind = ohc::DeviceEventKind::Tag;
 
-void clientConnectCallback(ohc::UserObj userdata, ohc::ClientError error) {
-    auto *state = const_cast<ClientState *>(static_cast<const ClientState *>(userdata.ptr));
-    if (error == ohc::ClientError::NONE) {
-        std::cout << "Connected to hub" << std::endl;
-        startStreams(state->handle, state->client);
-        ohc::client_subscribe_device_list(state->handle.get(), state->client.get(), ohc::UserObj{nullptr}, deviceListCallback);
-    } else {
-        switch (error) {
-        case ohc::ClientError::CONNECT_FAILURE:
-            std::cout << "Connection failure" << std::endl;
-            break;
-        default:
-            std::cout << "Unknown error" << std::endl;
-            break;
-        }
-        end_flag.store(true);
-    }
-}
-
-void startStreams(std::shared_ptr<ohc::Handle> handle, std::shared_ptr<ohc::Client> client) {
-    ohc::client_start_stream(handle.get(), client.get(), ohc::UserObj{nullptr}, streamCallback);
-}
-
-void deviceListCallback(ohc::UserObj, ohc::ClientError error, ohc::Device *devices, uintptr_t len) {
-    if (error != ohc::ClientError::NONE) {
+    // IMU events arrive hundreds of times a second and would hide the others.
+    if (event.kind.tag == Kind::IMU_EVENT) {
         return;
     }
-    std::cout << "Device list updated (" << len << " devices):" << std::endl;
-    for (uintptr_t i = 0; i < len; i++) {
-        std::cout << "  ";
-        printUuid(devices[i].uuid);
-        std::cout << " pid=0x" << std::hex << devices[i].product_id << std::dec;
-        std::cout << " fw=" << devices[i].firmware_version[0] << "."
-                  << devices[i].firmware_version[1] << "."
-                  << devices[i].firmware_version[2];
-        std::cout << std::endl;
-    }
-}
-
-void streamCallback(ohc::UserObj, ohc::ClientError error, ohc::Event event) {
-    if (error != ohc::ClientError::NONE) {
-        end_flag.store(true);
-        return;
-    }
-
-    if (event.tag == ohc::Event::Tag::DEVICE_EVENT) {
-        handleDeviceEvent(event.DEVICE_EVENT._0);
-    }
-}
-
-void handleDeviceEvent(const ohc::DeviceEvent &event) {
-    std::cout << "Device ";
-    printUuid(event.device.uuid);
+    std::printf("Device ");
+    print_uuid(event.device);
 
     switch (event.kind.tag) {
-    case ohc::DeviceEventKind::Tag::TRACKING_EVENT:
-        std::cout << " Tracking: aimpoint " << event.kind.TRACKING_EVENT._0.aimpoint.x << " "
-                  << event.kind.TRACKING_EVENT._0.aimpoint.y << ", screen_id "
-                  << event.kind.TRACKING_EVENT._0.screen_id;
-        break;
-    case ohc::DeviceEventKind::Tag::IMPACT_EVENT:
-        std::cout << " Impact";
-        break;
-    case ohc::DeviceEventKind::Tag::IMU_EVENT:
-        break;
-    case ohc::DeviceEventKind::Tag::ZERO_RESULT:
-        std::cout << " Zero result: " << (event.kind.ZERO_RESULT._0 ? "success" : "failure");
-        break;
-    case ohc::DeviceEventKind::Tag::STATE_CHANGED:
-        std::cout << " Device state changed";
-        break;
-    default:
+    case Kind::TRACKING_EVENT: {
+        const ohc::TrackingEvent &tracking = event.kind.TRACKING_EVENT._0;
+        std::printf(": aimpoint (%.3f, %.3f) on screen %u\n", tracking.aimpoint.x, tracking.aimpoint.y,
+                    tracking.screen_id);
         break;
     }
-    std::cout << std::endl;
+    case Kind::IMPACT_EVENT:
+        std::puts(": impact");
+        break;
+    case Kind::ZERO_RESULT:
+        std::puts(event.kind.ZERO_RESULT._0 ? ": zeroed" : ": could not zero");
+        break;
+    case Kind::STATE_CHANGED:
+        std::puts(": state changed");
+        break;
+    case Kind::BATTERY_EVENT:
+        std::printf(": battery at %u%%\n", event.kind.BATTERY_EVENT._0.percent);
+        break;
+    default:
+        std::puts(": other event");
+        break;
+    }
+}
+
+// The SDK calls the callbacks on its own threads. What they get is only valid until they return.
+static void on_connect(void *connected, const ohc::Error *error) {
+    if (error) {
+        std::printf("Could not connect to Odyssey Desktop: %s\n", error->message);
+    }
+    static_cast<std::promise<bool> *>(connected)->set_value(!error);
+}
+
+static void on_devices(void *, const ohc::Error *error, const ohc::Device *devices, uintptr_t len) {
+    if (error) {
+        return;
+    }
+    std::printf("%zu devices\n", static_cast<size_t>(len));
+    for (uintptr_t i = 0; i < len; i++) {
+        std::printf("  ");
+        print_uuid(devices[i]);
+        std::printf(" with firmware %u.%u.%u\n", devices[i].firmware_version[0], devices[i].firmware_version[1],
+                    devices[i].firmware_version[2]);
+    }
+}
+
+static void on_event(void *ended, const ohc::Error *error, const ohc::Event *event) {
+    if (error) {
+        std::printf("The connection to Odyssey Desktop ended: %s\n", error->message);
+        static_cast<std::promise<bool> *>(ended)->set_value(true);
+        return;
+    }
+    if (event->tag == ohc::Event::Tag::DEVICE_EVENT) {
+        print_device_event(event->DEVICE_EVENT._0);
+    }
 }
 
 int main() {
-    ClientState state;
+    std::unique_ptr<ohc::Handle, decltype(&ohc::rt_free)> handle(ohc::rt_init(OHC_VERSION), ohc::rt_free);
+    if (!handle) {
+        return 1;
+    }
+    std::unique_ptr<ohc::Client, decltype(&ohc::client_free)> client(ohc::client_new(), ohc::client_free);
+    using Subscription = std::unique_ptr<ohc::Subscription, decltype(&ohc::subscription_free)>;
 
-    std::thread connectThread(handleConnectEvent, &state);
-    connectThread.detach();
-
-    while (!end_flag.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::promise<bool> connect;
+    std::future<bool> connected = connect.get_future();
+    ohc::client_connect(handle.get(), client.get(), userdata(std::move(connect)), on_connect);
+    if (!connected.get()) {
+        return 0;
     }
 
+    std::promise<bool> end;
+    std::future<bool> ended = end.get_future();
+    Subscription devices(ohc::client_subscribe_device_list(handle.get(), client.get(), {nullptr, nullptr}, on_devices),
+                         ohc::subscription_free);
+    Subscription events(ohc::client_subscribe_events(handle.get(), client.get(), userdata(std::move(end)), on_event),
+                        ohc::subscription_free);
+    ended.wait();
     return 0;
 }

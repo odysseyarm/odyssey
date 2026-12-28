@@ -1,6 +1,4 @@
 {
-  "git+https://github.com/0e4ef622/icmsg-rs#05ace2732af1993c00f1e3e5fd9765979b7823eb": "sha256-GkQPdBrA6AKRWxcQQok9/UECptrBBp+RLfPB94K01YQ=",
-  "git+https://github.com/0e4ef622/icmsg-rs#ea048bb93bfec11f83a2e93eefa4b848395bfa58": "sha256-xBVTSoKd2DBhDblbMMvo2qGnnV7+cV5ofiERzfp8Tqc=",
   "git+https://github.com/0e4ef622/sqpnp.git?branch=f32#1eac65c2df70802227bd79a989b23ba6bbe7e63b": "sha256-4R9J1ivtZXTPPaF+ph8c2+eKigcFYqcM0rtuEaTu0CA=",
   "git+https://github.com/a6b6f64a/bmi2?branch=async#7c54df8575c9db97875e2dd6b37044f2cd3f2395": "sha256-SpIWCD3zqdwXmRUT4VmYBDloxcNkFj7BW3xbOa913AU=",
   "git+https://github.com/a6b6f64a/embassy?rev=71081eb31c0c185c8af712dc739f2f79bf84e0d0#71081eb31c0c185c8af712dc739f2f79bf84e0d0": "sha256-9aH8jRHh+8dfp2MUClhic+ryh6t+bCCFgVFWTe0EXVA=",
@@ -8,9 +6,8 @@
   "git+https://github.com/zed-industries/gpui?rev=caca30157250c60601844cf71fe7319fc75059d8#caca30157250c60601844cf71fe7319fc75059d8": "sha256-PYTObTio+1Osfe7lsmfm1hibwTBSBDiY2nB6UbmSTSc=",
   "git+https://github.com/zed-industries/wasm_thread?rev=0cf96c7708dfb97ccf3da50347e25edcf75d6937#0cf96c7708dfb97ccf3da50347e25edcf75d6937": "sha256-+lRLCIk0S6Y5ORYjDKsYYHia2FtoSoh+rWkQh7mnPBE=",
   "git+https://github.com/a6b6f64a/icm426xx?branch=integration#ea4712c21a885ec7da5d49889555ae1946c1ff64": "sha256-0JXdfq5PmaRiAqS0erHkKyWNgWOHhhSqnKFiXLZ+KRU=",
-  "git+https://github.com/a6b6f64a/kdl-rs?rev=bb49e5a671f4186046a2acb2df0342e4c0a498ab#bb49e5a671f4186046a2acb2df0342e4c0a498ab": "sha256-+utT2xiXWR5kYEcb/a0WK9UabFnw33yQXwM7/+ChdvA=",
   "git+https://github.com/a6b6f64a/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb": "sha256-EN5T63immfJ7jqSWnZlnFNgkegaLpAqDbvdA3+iCiCo=",
-  "git+https://github.com/a6b6f64a/npm1300-rs#44c1cd3c2640ce58ee1b74548692d5a621053d5b": "sha256-YkQk9mdKCjYrM0KGbPMF3VxlLoUZXnKiqvwQT9Lp77Q=",
+  "git+https://github.com/thermigo/npm1300-rs?rev=24ff7ca1985471a563f47c67eae9d0c4c54b4e5c#24ff7ca1985471a563f47c67eae9d0c4c54b4e5c": "sha256-rO5C+A8yivxIUqhnHMdMuaZStk2dSH2788SB1J23Ayo=",
   "git+https://github.com/a6b6f64a/nrf-fuel-gauge#28ed72c712c75aee5f8c2246682a8bcaa517fa59": "sha256-5F7zSdUy8WU30Q5+4yqFVdUPjEWKQE8O4VhZ7iAtGFo=",
   "git+https://github.com/a6b6f64a/nrfxlib-sys#28d358b5cedb49bf9478ffb93831005d59da01bb": "sha256-AlMhf/G837MpAsyEOJfwcaq6pbbD2LWOm8EyJvjQaEc=",
   "git+https://github.com/a6b6f64a/opencv-ros-camera#1a77df9eae538594ea1c7f544971b8e17f2852f8": "sha256-QJqxBpLrU+WvnbYC486MdcCop/zNgRNZDgtZtbwNhxc=",

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use futures::stream::BoxStream;
 use nalgebra::Point2;
 use odyssey_hub_common as common;
+use odyssey_hub_common::config::{ScreenGroupChange, ScreenGroupId};
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
     AutoExposureReply, Bond, CancelDonglePairingRequest, CancelPairingRequest,
@@ -17,11 +18,11 @@ use odyssey_hub_server_interface::{
     ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MoveAllTrackersRequest,
     MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
     ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
-    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetDeviceNameRequest,
-    SetGroupExposureRequest, SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
-    StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
-    SystemPairingResult, TrackingExposurePreset, TransportModeReply, UndoScreenGroupChangeRequest,
-    Vector2, WriteConfigRequest, ZeroRequest, camera_from_wire,
+    ScreenGroupListReply, SetDeviceNameRequest, SetGroupExposureRequest, SetTrackerExposureRequest,
+    SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
+    SubscribeDongleListRequest, SystemPairingResult, TrackerScreensReply, TrackingExposurePreset,
+    TransportModeReply, UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroReply,
+    ZeroRequest, camera_from_wire,
 };
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::mpsc;
@@ -74,23 +75,23 @@ impl HubServer {
         if reasons.is_empty() {
             return Ok(());
         }
-        Err(RpcError::TaskFailed(format!(
-            "Not every connected tracker changed. {}",
-            reasons.join(" ")
+        let reasons = reasons.join(" ");
+        Err(RpcError::Failed(format!(
+            "Not every connected tracker changed. {reasons}"
         )))
     }
 
     /// Has the connected trackers follow a change to the groups that is already made and saved.
     async fn changed_groups(
         &self,
-        group: u32,
-        change: u64,
+        group: ScreenGroupId,
+        change: ScreenGroupChange,
     ) -> Result<ScreenGroupChangeReply, RpcError> {
         self.save_screen_groups().await?;
         let problem = self.follow_groups().await.err();
         Ok(ScreenGroupChangeReply {
-            group,
-            change,
+            group: group.into(),
+            change: change.into(),
             problem: problem.map(|error| error.to_string()),
         })
     }
@@ -98,7 +99,7 @@ impl HubServer {
     async fn save_screen_groups(&self) -> Result<(), RpcError> {
         self.screen_groups.save().await.map_err(|error| {
             tracing::warn!(%error, "Could not save the screen groups");
-            RpcError::TaskFailed(
+            RpcError::Failed(
                 "The change is made, but Odyssey couldn't save it for next time. Make it again to retry.".into(),
             )
         })
@@ -112,12 +113,12 @@ impl Internal for HubServer {
     type SubscribeDongleListStream = BoxStream<'static, Result<DongleListReply, Status>>;
     type StreamImagesStream = crate::device_tasks::image_stream::ImageResponseStream;
     type SubscribeScreenGroupListStream = ReceiverStream<Result<ScreenGroupListReply, Status>>;
-    type SubscribeScreenGroupsStream = BoxStream<'static, Result<ScreenGroupsReply, Status>>;
+    type SubscribeTrackerScreensStream = BoxStream<'static, Result<TrackerScreensReply, Status>>;
 
     async fn rezero(
         &self,
         request: tonic::Request<ZeroRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let request = request.into_inner();
         let task = self.device_task("rezero", requested_uuid(request.device)?)?;
         let target = request.target.ok_or(RpcError::MissingField("target"))?;
@@ -126,33 +127,36 @@ impl Internal for HubServer {
             .map(TryInto::try_into)
             .transpose()
             .map_err(RpcError::MissingField)?;
-        task.send_now(DeviceTaskMessage::Zero(
-            None,
-            Point2::new(target.x, target.y),
-            event,
-        ))?;
-        Ok(ok_empty())
+        let outcome = task
+            .request(|reply| DeviceTaskMessage::Zero {
+                translation: None,
+                target: Point2::new(target.x, target.y),
+                tracking_event: event,
+                reply,
+            })
+            .await?;
+        Ok(Response::new(outcome.into()))
     }
 
-    async fn subscribe_screen_groups(
+    async fn subscribe_tracker_screens(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<Self::SubscribeScreenGroupsStream>, Status> {
+    ) -> Result<Response<Self::SubscribeTrackerScreensStream>, Status> {
         let task = self.device_task(
-            "subscribe_screen_groups",
+            "subscribe_tracker_screens",
             requested_uuid(Some(request.into_inner()))?,
         )?;
-        let groups = task
-            .request(DeviceTaskMessage::SubscribeScreenGroups)
+        let screens = task
+            .request(DeviceTaskMessage::SubscribeTrackerScreens)
             .await?;
-        Ok(Response::new(reply_stream(groups, |groups| groups)))
+        Ok(Response::new(reply_stream(screens, |screens| screens)))
     }
 
     async fn move_all_trackers(
         &self,
         request: tonic::Request<MoveAllTrackersRequest>,
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
-        let group = request.into_inner().group;
+        let group = request.into_inner().group.into();
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
@@ -167,14 +171,13 @@ impl Internal for HubServer {
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let request = request.into_inner();
         let trackers = requested_trackers(&request.trackers)?;
+        let group = request.group.into();
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
-            .change(|groups| groups.move_trackers(&trackers, request.group, &screens))
+            .change(|groups| groups.move_trackers(&trackers, group, &screens))
             .map_err(RpcError::ScreenGroup)?;
-        Ok(Response::new(
-            self.changed_groups(request.group, change).await?,
-        ))
+        Ok(Response::new(self.changed_groups(group, change).await?))
     }
 
     async fn choose_screens(
@@ -186,7 +189,11 @@ impl Internal for HubServer {
         let chosen = request
             .screen_ids
             .iter()
-            .map(|id| u8::try_from(*id).map_err(|_error| RpcError::InvalidField("screen_ids")))
+            .map(|id| {
+                (*id)
+                    .try_into()
+                    .map_err(|_error| RpcError::InvalidField("screen_ids"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let (group, change) = self
@@ -216,14 +223,14 @@ impl Internal for HubServer {
     ) -> Result<Response<Self::SubscribeScreenGroupListStream>, Status> {
         let _ = request;
         let mut groups = self.screen_groups.subscribe();
-        let calibrations = Arc::clone(&self.screen_calibrations);
+        let mut calibrations = self.screen_calibrations.subscribe();
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
             let mut sent = None;
             loop {
                 let (current, screens) = (
                     Arc::clone(&groups.borrow_and_update()),
-                    calibrations.load_full(),
+                    Arc::clone(&calibrations.borrow_and_update()),
                 );
                 // Finding out which marker to move takes a while.
                 let list = tokio::task::spawn_blocking(move || wire_list(&current, &screens));
@@ -234,12 +241,10 @@ impl Internal for HubServer {
                     }
                     sent = Some(list);
                 }
-                // Calibrations are swapped without a signal, so they are looked at as often as
-                // the hub looks at their files.
                 tokio::select! {
                     () = tx.closed() => break,
                     changed = groups.changed() => if changed.is_err() { break; },
-                    () = tokio::time::sleep(crate::screen_watch::POLL_INTERVAL) => {}
+                    changed = calibrations.changed() => if changed.is_err() { break; },
                 }
             }
         });
@@ -250,7 +255,7 @@ impl Internal for HubServer {
         &self,
         request: tonic::Request<RemoveScreenGroupRequest>,
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
-        let id = request.into_inner().id;
+        let id = request.into_inner().id.into();
         let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
@@ -264,7 +269,7 @@ impl Internal for HubServer {
         request: tonic::Request<UndoScreenGroupChangeRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         self.screen_groups
-            .undo(request.into_inner().change)
+            .undo(request.into_inner().change.into())
             .map_err(RpcError::ScreenGroup)?;
         self.save_screen_groups().await?;
         self.follow_groups().await?;
@@ -274,11 +279,11 @@ impl Internal for HubServer {
     async fn undo_zero_change(
         &self,
         request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ZeroReply>, Status> {
         let uuid = requested_uuid(Some(request.into_inner()))?;
         let task = self.device_task("undo_zero_change", uuid)?;
-        task.send_now(DeviceTaskMessage::UndoZeroChange)?;
-        Ok(ok_empty())
+        let outcome = task.request(DeviceTaskMessage::UndoZeroChange).await?;
+        Ok(Response::new(outcome.into()))
     }
 
     async fn set_exposure_mode(
@@ -313,10 +318,10 @@ impl Internal for HubServer {
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
         let preset = requested_exposure(request.preset)?;
-        check_exposure(preset).map_err(Status::invalid_argument)?;
+        check_exposure(preset).map_err(|error| Status::invalid_argument(error.to_string()))?;
         let screens = calibrated_screens(&self.screen_calibrations.load());
         self.screen_groups
-            .edit(|groups| groups.set_exposure(request.group, preset, &screens))
+            .edit(|groups| groups.set_exposure(request.group.into(), preset, &screens))
             .map_err(RpcError::ScreenGroup)?;
         self.save_screen_groups().await?;
         self.follow_groups().await?;
@@ -335,20 +340,6 @@ impl Internal for HubServer {
             .request(|reply| DeviceTaskMessage::GetAutoExposure { reply })
             .await?;
         Ok(Response::new(AutoExposureReply { enabled }))
-    }
-
-    async fn set_auto_exposure(
-        &self,
-        request: tonic::Request<SetAutoExposureRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let request = request.into_inner();
-        let task = self.device_task("set_auto_exposure", requested_uuid(request.device)?)?;
-        task.request(|reply| DeviceTaskMessage::SetAutoExposure {
-            enabled: request.enabled,
-            reply,
-        })
-        .await?;
-        Ok(ok_empty())
     }
 
     async fn get_sight_offset(

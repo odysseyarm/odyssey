@@ -52,8 +52,8 @@ moved since. [Scoring shots](./shots.md) shows how to find where it was aimed.
 
 | Event | Meaning |
 |---|---|
-| `ZeroResult(bool)` | Reply to a request to [zero](./zeroing.md) a device, reset its zero, or clear it: whether it worked. |
-| `SaveZeroResult(bool)` | Reply to a request to save a zero: whether it was saved. |
+| `ZeroResult(bool)` | An app [zeroed](./zeroing.md) the device, reset its zero, or removed it: whether it worked. |
+| `SaveZeroResult(bool)` | An app saved the device's zero: whether it worked. |
 | `ImuEvent` | Raw motion: `accel` in m/s² and `gyro`, in the device's sensor axes, and the device `timestamp`. `euler_angles` is not filled in. |
 | `BatteryEvent` | `percent` charged, and whether it is `charging`. |
 | `StateChanged` | A snapshot of the tracker's state after a change, such as losing or regaining its tracking connection. Replace any cached state with this snapshot. |
@@ -70,11 +70,19 @@ to 0 about every 71 minutes; compare them modulo 2³².
 
 ## Screens
 
-`get_screen_info_by_id(id)` returns the four corners of a calibrated screen in
-meters: `tl`, `tr`, `bl`, and `br` (in C, `bounds[0]` to `bounds[3]` in that
-order). They come from the screen calibration, whose y axis points **down**;
-see [Screen corners](./coordinate-systems.md#screen-corners) before using them
-with a pose.
+`get_screen_list()` returns every calibrated screen with its `id` and its four
+corners in meters: `tl`, `tr`, `bl`, and `br` (in C, `bounds[0]` to `bounds[3]`
+in that order). A screen that isn't in the list isn't calibrated. The corners
+come from the screen calibration, whose y axis points **down**; see
+[Screen corners](./coordinate-systems.md#screen-corners) before using them with
+a pose.
+
+`subscribe_screen_list()` gives you the same list at once, and again after every
+calibration, so your app notices when someone calibrates a screen while it runs.
+
+Both need an Odyssey Desktop newer than 0.7.5. An older one fails the call, with
+`DesktopTooOld` as the [reason](./errors.md). It has `get_screen_info_by_id(id)`,
+which returns one screen, or an error if that screen isn't calibrated.
 
 ## Marker illumination
 

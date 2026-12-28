@@ -7,7 +7,7 @@
 //! for units without a plant.
 
 use nalgebra::{Matrix3, Point2, Point3, UnitQuaternion, Vector3};
-use odyssey_common::{EDGE_MARKERS, MARKER_PATTERN_LEN, ScreenCalibration};
+use odyssey_common::{EDGE_MARKERS, MARKER_PATTERN_LEN, ScreenCalibration, ScreenId};
 use odyssey_protocol::MarkersReport;
 use odyssey_protocol::v1::CameraConfig;
 
@@ -17,7 +17,7 @@ use crate::dataset::{ScenePose, SceneScreen, project_world};
 const WIDTH: f32 = 1.2;
 const HEIGHT: f32 = 0.675;
 const AIM_DISTANCE_M: f64 = 2.0;
-const MAX_SCREENS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
+const MAX_SCREENS: usize = ScreenId::COUNT;
 
 /// Screen ID 0 of a simulator nobody has given screens. No user calibration files
 /// should be overwritten. `Aim` views its physical XY plane from two meters away.
@@ -73,7 +73,7 @@ impl World {
 
     pub(crate) fn synthetic() -> Self {
         Self::new(vec![SceneScreen::from_calibration(
-            0,
+            ScreenId::new(0),
             synthetic_screen_calibration(),
         )])
         .expect("the synthetic screen is a valid calibration")
@@ -83,7 +83,7 @@ impl World {
     #[cfg(test)]
     pub(crate) fn sized(width: f32, height: f32) -> Self {
         Self::new(vec![SceneScreen::from_calibration(
-            0,
+            ScreenId::new(0),
             screen_calibration(width, height),
         )])
         .expect("a positive screen size is a valid calibration")
@@ -180,7 +180,11 @@ mod tests {
     fn a_rotated_screen_is_aimed_at_along_its_own_normal() {
         let mut calibration = synthetic_screen_calibration();
         calibration.rotation = UnitQuaternion::from_euler_angles(0.2, -0.4, 0.1);
-        let rotated = World::new(vec![SceneScreen::from_calibration(0, calibration)]).unwrap();
+        let rotated = World::new(vec![SceneScreen::from_calibration(
+            ScreenId::new(0),
+            calibration,
+        )])
+        .unwrap();
         let flat = World::synthetic();
         let pose = rotated.aim_pose([0.3, 0.55]).unwrap();
         assert_eq!(
@@ -192,11 +196,18 @@ mod tests {
 
     #[test]
     fn invalid_worlds_are_rejected() {
-        let screen = SceneScreen::from_calibration(0, synthetic_screen_calibration());
+        let screen =
+            SceneScreen::from_calibration(ScreenId::new(0), synthetic_screen_calibration());
         assert!(World::new(vec![screen.clone(), screen]).is_err());
         let mut degenerate = synthetic_screen_calibration();
         degenerate.object_points = [Point3::origin(); 6];
-        assert!(World::new(vec![SceneScreen::from_calibration(0, degenerate)]).is_err());
+        assert!(
+            World::new(vec![SceneScreen::from_calibration(
+                ScreenId::new(0),
+                degenerate
+            )])
+            .is_err()
+        );
         assert!(
             World::new(Vec::new())
                 .unwrap()

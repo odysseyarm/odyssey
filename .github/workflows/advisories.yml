@@ -1,0 +1,21 @@
+name: Advisories
+
+# Looks for known security problems in the libraries of every lock file. It runs every day and not
+# in pull requests, because it is the database that changes. An exception goes in
+# .cargo/audit.toml with its reason.
+on:
+  schedule:
+    - cron: '11 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    if: github.repository == 'odysseyarm/odyssey'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-nix
+      - run: nix shell --inputs-from . nixpkgs#cargo-audit --command .github/scripts/audit.sh --quiet

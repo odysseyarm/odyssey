@@ -3,7 +3,7 @@
 //!
 //! The stage2 descriptor set is manufacturer 1, product 2, serial 3, version 4, then the DFU
 //! alternate-setting names 5 to 7 (app bank, `NET`, `BOOTLOADER <version>`). The two strings
-//! here follow at 8 and 9. Application firmware does not serve them, and indices 5 and 6 mean
+//! here follow at 8 and 9. Application firmware does not serve them, and indices 5 to 7 mean
 //! something else there (see [`crate::usb_diagnostics`]).
 //!
 //! Since: Unreleased.

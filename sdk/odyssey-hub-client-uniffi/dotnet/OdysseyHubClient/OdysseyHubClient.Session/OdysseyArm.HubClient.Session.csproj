@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Platforms>AnyCPU;x64</Platforms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OdysseyHubClient/OdysseyArm.HubClient.csproj" />
+    <!-- An app that uses the NuGet package gets the native library from it. -->
+    <None Include="../../../target/x86_64-pc-windows-msvc/release/ohc_uniffi.dll" Condition="Exists('../../../target/x86_64-pc-windows-msvc/release/ohc_uniffi.dll')" Link="ohc_uniffi.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../target/x86_64-unknown-linux-gnu/release/libohc_uniffi.so" Condition="Exists('../../../target/x86_64-unknown-linux-gnu/release/libohc_uniffi.so')" Link="libohc_uniffi.so" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -1,12 +1,11 @@
-//! Diagnosis of frames that show a full marker pattern while the filter has no pose.
+//! Diagnosis of frames that show enough markers to start while the filter has no pose.
 
 use std::time::{Duration, Instant};
 
-use arrayvec::ArrayVec;
-use nalgebra::{Point2, UnitVector3, Vector3};
-use odyssey_cv::foveated::identify_markers_from_screen_calibration;
+use nalgebra::{UnitVector3, Vector3};
+use odyssey_cv::foveated::{Marker, identify_markers_nf_wf2};
 
-use super::Calibrations;
+use super::{Calibrations, MARKERS};
 
 /// Acquiring a screen takes a few frames, so a shorter wait is normal.
 const FIRST_REPORT: Duration = Duration::from_millis(500);
@@ -20,7 +19,7 @@ pub(super) struct UnmatchedFrames {
 }
 
 impl UnmatchedFrames {
-    /// Records one frame. Returns how long full patterns have gone unmatched if a report is due.
+    /// Records one frame. Returns how long the markers have gone unmatched if a report is due.
     pub(super) fn record(&mut self, unmatched: bool, now: Instant) -> Option<Duration> {
         if !unmatched {
             *self = Self::default();
@@ -36,16 +35,24 @@ impl UnmatchedFrames {
 }
 
 /// Compares the matcher's answer for the filtered gravity with its answer for the accelerometer
-/// alone, which points down whenever the unit is still.
+/// alone, which points down whenever the unit is still. `other_screens` is whether there are
+/// calibrated screens that the tracker doesn't follow.
 pub(super) fn reason(
-    points: &ArrayVec<Point2<f32>, 16>,
+    markers: &[Marker],
     gravity: UnitVector3<f32>,
     accel: Vector3<f32>,
     calibrations: &Calibrations,
+    other_screens: bool,
 ) -> &'static str {
+    if markers.len() < MARKERS && (other_screens || calibrations.iter().len() > 1) {
+        return "one marker is missing, and with several screens tracking needs all six to start";
+    }
     let fits = |gravity| {
-        calibrations.iter().any(|(_, calibration)| {
-            identify_markers_from_screen_calibration(points, gravity, calibration, 0.0).is_some()
+        calibrations.for_cv().iter().any(|screen| {
+            let screen = std::slice::from_ref(screen);
+            identify_markers_nf_wf2(markers, &[], gravity, screen)
+                .1
+                .is_some()
         })
     };
     if fits(gravity) {

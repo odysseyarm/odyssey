@@ -75,7 +75,10 @@ USB hardware ID. The bootloader does not read the manufacturing page.
 
 The report includes the last startup phase reached on the current boot. It
 also shows the phase of a previous crash if its record survived the reset in
-RAM. Unplugging or losing power can clear that record.
+RAM. Unplugging or losing power can clear that record. For a crash of an ATS Lite,
+**Crash details** gives the addresses `pc` and `lr` and the fault register `cfsr`.
+[Releases](releases.md) explains how to turn an address into a line of code.
+Firmware before this feature leaves that line out, as do dongles and marker boards.
 
 Trackers and marker boards add `[ready]` to that phase once they have started
 everything they need. A tracker whose motion sensor fails never shows it. The
@@ -91,12 +94,10 @@ application core stalls and stops answering USB requests. Those failures still
 need SWD debugging where probe access is available.
 
 The Lite1 and legacy ATS Lite network cores configure two peripheral links with
-six 251-byte TX buffers and six RX buffers per link, and long packets (data
-length extension). The controller required 11,864 bytes of static memory with
-this configuration before long packets, measured on Lite1. The allocation is
-16 KiB, because the need with long packets is not measured. The controller logs
-it at startup. A smaller allocation than required returns `EINVAL` before BLE
-starts. USB startup can still complete.
+six 251-byte TX buffers and six RX buffers per link, long packets (data length
+extension) and shorter connection intervals. The allocation is 13,008 bytes,
+exactly what the controller requires for this configuration. A smaller one
+returns `EINVAL` before BLE starts. USB startup can still complete.
 
 The shared ATS settings worker retries a failed write after garbage collection before
 it reports a completed flush.
@@ -122,15 +123,21 @@ unify across applications.
   boards only.
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
+- `tracker-link` is the Bluetooth side of both ATS Lite trackers: advertising, pairing and the
+  message channels. It also decides when a tracker that nobody uses turns off. `atslite-common`
+  gives it the stored bonds, so it also runs in the pairing simulation.
 - `atslite-net-core` is the network-core firmware of both ATS Lite trackers. `lite1-net-core` and
   `legacy-atslite-net-core` only add their memory map and version.
+- `hci-commands` runs the Bluetooth commands of the application core on Nordic's controller and
+  answers each one, with host tests.
 - `legacy-common` shares PAJ tracking, image mode, and USB handling between legacy ATS Lite
   and VM. Its `Platform` trait delegates board-specific behavior, including which store the
   settings are in.
 - `ota-channel` owns the HAL-independent OTA request/reply service. Chip libraries supply
   `better_ota::Slots`. Applications only start the task and wire its handle. VM's `Platform`
   declares no BLE OTA service.
-- `dongle-link` holds the dongle's rules for its Bluetooth links as plain state, with host tests.
+- `dongle-link` holds the dongle's rules for its Bluetooth links as plain state, with host tests,
+  and how the links share the radio's time.
   `dongle-fw` owns the tasks, the radio, and the flash.
 - `report-queue` holds the reports that a tracker has yet to send, with host tests. When it is
   full, it drops the oldest camera frame or motion, and never a shot.
@@ -234,6 +241,13 @@ On both ATS Lites, a 304 ms press of the power button turns the unit on. To turn
 it off, release the button, then press it for another 304 ms. The unit powers
 off when you let go. The PMIC sets the hold time for waking from ship mode, and
 the application uses the same value everywhere else.
+
+A unit without USB power also turns itself off when nobody has used it for 15
+minutes, or when its battery is empty. Its light blinks red quickly for a second
+first. Reports and requests over Bluetooth count as use, and so does a pairing
+that is under way. A connection alone does not. `tracker-link` decides this in
+[`unused.rs`](tracker-link/src/unused.rs), with host tests. The legacy VM can't
+turn itself off.
 
 `wake-lite1` and `off-lite1` power a Lite1 on and off when it sits on a YKUSH3
 port with an SWD probe attached:
@@ -500,9 +514,9 @@ P5, green on P6, and blue on P7 without PWM (schematic 117-27606 rev B).
 Pairing is LE Secure Connections Just Works. The link is encrypted and bonded,
 but it does not keep out an active attacker who races the three-minute window.
 The lease limits stale demand after a host failure. A host keeps its stale OS
-bond when a board is enrolled elsewhere, so forget the board in the OS before
-you enroll it again. Desktop connects to a board only while its screen has demand or
-during enrollment, and it disconnects after acknowledging OFF.
+bond when a board is enrolled elsewhere, and replaces it when you enroll the
+board there again. Desktop connects to a board only while its screen has demand
+or during enrollment, and it disconnects after acknowledging OFF.
 
 ### Pairing simulation
 
@@ -514,6 +528,18 @@ update, and forgets a cleared bond. It runs once with a fixed dongle address and
 once with private addresses. A run covers about 200 simulated seconds and takes
 a few seconds. A second test connects one dongle to two boards at the same time,
 and a third finds a board by scanning while two trackers are off.
+
+`test_tracker_pairing.py` does the same for an ATS Lite tracker (`tracker-link`) and
+a dongle. It pairs them for the first time, again while they are connected, and
+after one of them forgot the other. A stand-in for the network core answers the
+tracker's Bluetooth commands with `hci-commands`, as the real one does.
+
+Two more tests there cover the short interval between the two: the link gets 2.5 ms
+when both support it, and stays at 7.5 ms with an older tracker. BSWorld's controller
+does not have shorter connection intervals, so `short_intervals.py` adds them. The
+tests show that our firmware asks for the interval and that the link holds with it.
+They cannot show how Nordic's controllers agree on it, or how they divide the
+radio's time between the tracker, accessories and the scan.
 
 The radio comes from [BSWorld](https://github.com/XiaoMi/bsworld) and BabbleSim.
 Follow the BSWorld README to set up a checkout and build BabbleSim, then run:
@@ -527,12 +553,13 @@ export BSWORLD_ROOT="$PWD" PYTHONPATH="$PWD"
 export BSIM_OUT_PATH="$PWD/.cache/babblesim/build"
 export BSIM_COMPONENTS_PATH="$PWD/.cache/babblesim/components"
 python -m pytest -p bsworld.plugin -c pyproject.toml --rootdir "$sim" \
-  "$sim/test_marker_pairing.py"
+  "$sim"
 ```
 
 CI builds the simulator but does not run it, because BSWorld is not packaged
-there. The simulation leaves out the SoftDevice Controller, the USB link, and the
-rest of the dongle firmware.
+there. The unit tests of `tracker-link` and `hci-commands` run in CI. The
+simulation leaves out the SoftDevice Controller, the USB link, and the rest of the
+dongle and tracker firmware.
 
 ### Standard builds and USB updates
 
@@ -702,12 +729,13 @@ skips the images the record lists. Desktop tries the resume once each time the
 unit enters DFU mode. A unit without a record, or with a record for a different
 release, waits for **Recover tracker**.
 
-### A new application that cannot start the motion sensor
+### A new application that cannot start a sensor
 
-Lite1 brings up the IMU after the PAG sensor. When that fails, the application
-still starts USB, Bluetooth and the OTA receiver, without motion reports, so the
-host can read why. It confirms nothing, and every OTA frame is answered with
-`Code::SensorFailed` instead of `Starting`.
+When the camera of a Lite1 or the motion sensor of any tracker does not start,
+the application still starts USB, and on an ATS Lite Bluetooth and the OTA
+receiver, without that sensor's reports, so the host can read why. An ATS Lite
+confirms nothing then, and answers every OTA frame with `Code::SensorFailed`
+instead of `Starting`.
 
 Something is on trial when stage1 has not confirmed stage2
 (`better_boot::stage1_state_confirmed`) or when the running application bank is

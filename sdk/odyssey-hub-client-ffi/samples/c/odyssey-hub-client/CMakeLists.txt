@@ -13,14 +13,16 @@ project(odyssey-hub-client LANGUAGES C CXX)
 
 find_package(odyssey_hub_client CONFIG REQUIRED)
 
-add_executable(odyssey-hub-client src/odyssey-hub-client.c)
-set_target_properties(odyssey-hub-client PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
-if(MSVC)
-  # MSVC has <stdatomic.h> only behind this option.
-  target_compile_options(odyssey-hub-client PRIVATE /experimental:c11atomics)
-endif()
-
-target_link_libraries(odyssey-hub-client PRIVATE ohc)
+# `session` is for apps with a loop, such as games. `odyssey-hub-client` uses callbacks.
+foreach(sample session odyssey-hub-client)
+  add_executable(${sample} src/${sample}.c)
+  set_target_properties(${sample} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+  if(MSVC)
+    # MSVC has <stdatomic.h> only behind this option.
+    target_compile_options(${sample} PRIVATE /experimental:c11atomics)
+  endif()
+  target_link_libraries(${sample} PRIVATE ohc)
+endforeach()
 
 # Windows looks for the DLL beside the executable.
 get_target_property(OHC_TYPE ohc TYPE)

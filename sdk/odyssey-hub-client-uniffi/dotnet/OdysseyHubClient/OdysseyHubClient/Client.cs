@@ -140,6 +140,37 @@ namespace OdysseyArm.HubClient
             });
         }
 
+        /// <summary>
+        /// Writes the list of calibrated screens to <paramref name="channelWriter"/>, once at the
+        /// start and again after every calibration. A calibration can leave the corners as they
+        /// were. An error is written, then the channel is completed. It needs the same Odyssey
+        /// Desktop as <see cref="GetScreenList"/>.
+        /// </summary>
+        /// <since>Unreleased.</since>
+        public Task SubscribeScreenList(ChannelWriter<(uniffi.ScreenInfo[]?, uniffi.ClientException?)> channelWriter)
+        {
+            return Task.Run(async () =>
+            {
+                try
+                {
+                    using var stream = await _inner.SubscribeScreenList();
+                    while (true)
+                    {
+                        var screens = await stream.Next();
+                        await channelWriter.WriteAsync((screens, null));
+                    }
+                }
+                catch (uniffi.ClientException error)
+                {
+                    await channelWriter.WriteAsync((null, error));
+                }
+                finally
+                {
+                    channelWriter.TryComplete();
+                }
+            });
+        }
+
         /// <summary>Streams shot-delay updates from device.</summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
         public Task SubscribeShotDelay(uniffi.Device device, ChannelWriter<(ushort?, uniffi.ClientException?)> channelWriter)
@@ -175,38 +206,43 @@ namespace OdysseyArm.HubClient
             return _inner.WriteVendor(device, tag, data);
         }
 
-        /// <summary>Resets device zeroing.</summary>
+        /// <summary>
+        /// Goes back to the device's saved zero, or removes its zero if none is saved, and returns
+        /// how it ended.
+        /// </summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task ResetZero(uniffi.Device device)
+        public Task<uniffi.ZeroOutcome> ResetZero(uniffi.Device device)
         {
             return _inner.ResetZero(device);
         }
 
-        /// <summary>Sets device zeroing offset and target.</summary>
+        /// <summary>
+        /// Zeroes against target and returns how it ended. translation is where the sight line
+        /// starts relative to the tracker, in meters.
+        /// </summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task Zero(uniffi.Device device, uniffi.Vector3f32 translation, uniffi.Vector2f32 target)
+        public Task<uniffi.ZeroOutcome> Zero(uniffi.Device device, uniffi.Vector3f32 translation, uniffi.Vector2f32 target)
         {
             return _inner.Zero(device, translation, target);
         }
 
         /// <summary>
-        /// Zeroes against target, keeping the device's sight offset. trackingEvent is the aim to
-        /// use; null means the device's current tracking. A hub without this call, such as
+        /// Zeroes against target, keeping the device's sight offset, and returns how it ended.
+        /// trackingEvent is the aim to use; null means the device's current tracking. A hub without this call, such as
         /// Odyssey Desktop 0.7.5 or earlier, throws ClientException.RpcFailure with status code
         /// 12 (UNIMPLEMENTED), and Zero is the fallback.
         /// </summary>
         /// <since>UniFFI SDK 0.4.2.</since>
-        public Task Rezero(uniffi.Device device, uniffi.Vector2f32 target, uniffi.TrackingEvent? trackingEvent = null)
+        public Task<uniffi.ZeroOutcome> Rezero(uniffi.Device device, uniffi.Vector2f32 target, uniffi.TrackingEvent? trackingEvent = null)
         {
             return _inner.Rezero(device, target, trackingEvent);
         }
 
         /// <summary>
-        /// Saves the device's zero so that it survives restarts. The outcome arrives as a
-        /// SaveZeroResult device event.
+        /// Saves the device's zero so that it survives restarts, and returns how it ended.
         /// </summary>
         /// <since>UniFFI SDK 0.4.2.</since>
-        public Task SaveZero(uniffi.Device device)
+        public Task<uniffi.ZeroOutcome> SaveZero(uniffi.Device device)
         {
             return _inner.SaveZero(device);
         }
@@ -244,6 +280,17 @@ namespace OdysseyArm.HubClient
         public Task<uniffi.ScreenInfo> GetScreenInfoById(byte screenId)
         {
             return _inner.GetScreenInfoById(screenId);
+        }
+
+        /// <summary>
+        /// Every calibrated screen, by ID, with its corners in meters. Odyssey Desktop 0.7.5 and
+        /// earlier don't have this call, so it throws ClientException.RpcFailure with status code
+        /// 12 (UNIMPLEMENTED).
+        /// </summary>
+        /// <since>Unreleased.</since>
+        public Task<uniffi.ScreenInfo[]> GetScreenList()
+        {
+            return _inner.GetScreenList();
         }
 
         /// <summary>

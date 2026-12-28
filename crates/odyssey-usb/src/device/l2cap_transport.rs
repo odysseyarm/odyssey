@@ -15,7 +15,7 @@ use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, warn};
+use tracing::{Instrument as _, debug, error, info, warn};
 
 use self::sys::Socket;
 use crate::{Error, Result};
@@ -300,12 +300,10 @@ pub(super) fn spawn(
 ) {
     let L2capLink { control, data } = link;
     let (control, data) = (Arc::new(control), Arc::new(data));
-    tokio::spawn(write_transfers(
-        Arc::clone(&control),
-        writer_rx,
-        cancel.clone(),
-    ));
-    tokio::spawn(read_transfers(control, data, incoming_tx, cancel.clone()));
+    tokio::spawn(
+        write_transfers(Arc::clone(&control), writer_rx, cancel.clone()).in_current_span(),
+    );
+    tokio::spawn(read_transfers(control, data, incoming_tx, cancel.clone()).in_current_span());
 }
 
 async fn read_transfers(
