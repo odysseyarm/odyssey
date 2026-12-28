@@ -7,18 +7,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, RenderImage, SharedString, Task};
-use odyssey_autocalib::pattern::Pattern;
+use odyssey_autocalib::pattern::{Pattern, Picture};
+use odyssey_autocalib::phone::max_error_m;
 use odyssey_autocalib::solve::SolveError;
 use odyssey_common::ScreenCalibration;
 use odyssey_phone_capture::code::CodeError;
-use odyssey_phone_capture::{Accuracy, Event, Reach, Report, Screen, Solved};
+use odyssey_phone_capture::{Accuracy, Event, Reach, Report, Screen, Solved, Target};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{CameraList, Found, Review, Stage, Wizard};
 use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
-use crate::views::calibrate::automatic::kind::SizeOrigin;
+use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
 use crate::views::calibrate::automatic::method::{Method, Network, networks};
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::quality::Verdict;
@@ -30,8 +31,7 @@ pub(crate) struct Phone {
     pub url: Option<SharedString>,
     /// The page on this computer, for a phone without internet. One address for each network.
     pub local_urls: Vec<SharedString>,
-    /// Width and height of the picture in meters.
-    size_m: [f64; 2],
+    pub target: Target,
     pub opened: bool,
     /// The latest photo from the left, the middle and the right.
     pub reports: [Option<Report>; 3],
@@ -77,10 +77,14 @@ impl PhoneResult {
 
     /// Never poor, because the solver gives no result then. The phone judged a typed code.
     pub(crate) fn verdict(&self) -> Verdict {
-        /// Up to this expected error of the least certain marker, in meters, a calibration is
-        /// good. The solver refuses anything above 4 mm.
-        const GOOD_M: f64 = 0.003;
-        if self.accuracy.is_none_or(|a| a.error_m <= GOOD_M) {
+        /// Up to this share of what the solver still accepts, a calibration is good.
+        const GOOD: f64 = 0.75;
+        let picture = match self.calibration.surface {
+            Some(_) => Picture::Projected,
+            None => Picture::Flat,
+        };
+        let good_m = GOOD * max_error_m(picture);
+        if self.accuracy.is_none_or(|a| a.error_m <= good_m) {
             Verdict::Good
         } else {
             Verdict::Fair
@@ -155,6 +159,13 @@ fn drop_box() -> Option<String> {
     online.then(|| odyssey_phone_capture::invite::PAGE_URL.to_owned())
 }
 
+fn picture_of(kind: DisplayKind) -> Picture {
+    match kind {
+        DisplayKind::Flat => Picture::Flat,
+        DisplayKind::Projector => Picture::Projected,
+    }
+}
+
 impl Wizard {
     /// What Setup shows as chosen: the picked method, else the depth camera if one is plugged
     /// in, else a phone.
@@ -226,9 +237,10 @@ impl Wizard {
 
         let screen = Screen {
             size_m,
-            pattern: Pattern::with_code(aspect),
+            pattern: Pattern::with_code(aspect, picture_of(self.kind())),
             whole_picture: plan.require_visible_edges,
         };
+        let target = screen.target();
         let (events, mut received) = mpsc::channel(16);
         let (joined, addresses) = watch::channel(addresses_of(&self.networks));
         runtime::spawn(watch_networks(joined));
@@ -264,7 +276,7 @@ impl Wizard {
         self.phone = Some(Phone {
             url: None,
             local_urls: Vec::new(),
-            size_m,
+            target,
             opened: false,
             reports: [None, None, None],
             problem: None,
@@ -299,7 +311,7 @@ impl Wizard {
     /// Returns what is wrong with it.
     pub(crate) fn use_code(&mut self, code: &str, cx: &mut Context<Self>) -> Result<(), CodeError> {
         if let Some(phone) = &self.phone {
-            let solved = Solved::from_code(phone.size_m, code)?;
+            let solved = Solved::from_code(phone.target, code)?;
             self.take_solved(&solved, cx);
         }
         Ok(())
@@ -334,7 +346,9 @@ impl Wizard {
     }
 
     fn show_phone_pattern(&mut self, url: SharedString, cx: &mut Context<Self>) {
-        if self.open_pattern(PatternMode::Phone { url }, cx) {
+        let Some(phone) = &self.phone else { return };
+        let picture = phone.target.picture;
+        if self.open_pattern(PatternMode::Phone { url, picture }, cx) {
             return;
         }
         self.back_to_setup(cx);
@@ -358,13 +372,14 @@ impl Wizard {
         match event {
             Event::Ready { url, local_urls } => {
                 let url: SharedString = url.into();
+                let picture = phone.target.picture;
                 let first = phone.url.replace(url.clone()).is_none();
                 phone.local_urls = local_urls.into_iter().map(Into::into).collect();
                 if first {
                     self.show_phone_pattern(url, cx);
                 } else {
                     // The computer joined or left a network. The dots stay the same.
-                    self.pattern.show(PatternMode::Phone { url }, cx);
+                    self.pattern.show(PatternMode::Phone { url, picture }, cx);
                 }
             }
             Event::Opened => phone.opened = true,

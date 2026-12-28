@@ -6,11 +6,12 @@
 use std::sync::Arc;
 
 use nalgebra::Point3;
+use odyssey_common::ScreenSurface;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::decode;
 use crate::invite::VERSION;
-use crate::solved::{Accuracy, Solved};
+use crate::solved::{Accuracy, Solved, Target};
 use crate::{Event, MARKERS, Place, Report};
 
 /// What to do about a result in a newer format.
@@ -35,6 +36,9 @@ pub(crate) enum Message {
     /// before this message.
     Solved {
         markers_m: [[f64; 3]; MARKERS],
+        /// The shape of a projected picture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<ScreenSurface>,
         error_m: f64,
         rms_px: f64,
         spread_deg: f64,
@@ -85,6 +89,7 @@ impl Message {
         let (accuracy, (_, report)) = (solved.accuracy?, solved.photo.as_ref()?);
         Some(Self::Solved {
             markers_m: solved.markers_m.map(|m| [m.x, m.y, m.z]),
+            surface: solved.surface.clone(),
             error_m: accuracy.error_m,
             rms_px: accuracy.rms_px,
             spread_deg: accuracy.spread_deg,
@@ -97,12 +102,8 @@ impl Message {
     }
 }
 
-/// Reads a message for a screen of `size_m`. `photo` is what arrived before it.
-pub(crate) fn receive(
-    size_m: [f64; 2],
-    line: &str,
-    photo: &[u8],
-) -> (Option<Event>, Option<Answer>) {
+/// Reads a message about `target`. `photo` is what arrived before it.
+pub(crate) fn receive(target: Target, line: &str, photo: &[u8]) -> (Option<Event>, Option<Answer>) {
     match serde_json::from_str::<Version>(line) {
         Ok(Version { v }) if v > VERSION => {
             return (Some(Event::Refused(UPDATE.into())), Some(Answer::Update));
@@ -111,7 +112,7 @@ pub(crate) fn receive(
         _ => return (None, Some(Answer::Invalid)),
     }
     let event = match serde_json::from_str::<Versioned<Message>>(line) {
-        Ok(Versioned { content, .. }) => event(size_m, content, photo),
+        Ok(Versioned { content, .. }) => event(target, content, photo),
         Err(_) => None,
     };
     let answer = match &event {
@@ -122,7 +123,7 @@ pub(crate) fn receive(
     (event, answer)
 }
 
-fn event(size_m: [f64; 2], message: Message, photo: &[u8]) -> Option<Event> {
+fn event(target: Target, message: Message, photo: &[u8]) -> Option<Event> {
     match message {
         Message::Photo { mut report } => {
             report.problem = report.problem.map(short);
@@ -131,6 +132,7 @@ fn event(size_m: [f64; 2], message: Message, photo: &[u8]) -> Option<Event> {
         Message::Refused { problem } => Some(Event::Refused(short(problem))),
         Message::Solved {
             markers_m,
+            surface,
             error_m,
             rms_px,
             spread_deg,
@@ -147,8 +149,8 @@ fn event(size_m: [f64; 2], message: Message, photo: &[u8]) -> Option<Event> {
                 return None;
             }
             let markers_m = markers_m.map(Point3::from);
-            let solved =
-                Solved::check(size_m, markers_m, Some(accuracy), Some((image, report))).ok()?;
+            let photo = Some((image, report));
+            let solved = Solved::check(target, markers_m, surface, Some(accuracy), photo).ok()?;
             Some(Event::Solved(Box::new(solved)))
         }
     }
@@ -191,13 +193,14 @@ fn short(text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::tests::{SIZE_M, photo, resized, same_markers, solve_three};
+    use crate::Picture;
+    use crate::capture::tests::{bent, photo, resized, same_markers, solve_three, target};
 
     #[test]
     fn a_calibration_arrives_as_it_was_sent() {
         let solved = solve_three();
         let line = Message::solved(&solved).unwrap().to_line();
-        let (event, answer) = receive(SIZE_M, &line, &photo(0.0));
+        let (event, answer) = receive(target(), &line, &photo(0.0));
         assert_eq!(answer, Some(Answer::Received));
         let Some(Event::Solved(received)) = event else {
             panic!("no calibration");
@@ -210,7 +213,7 @@ mod tests {
 
         // A smaller photo saves time. What is marked in it moves along.
         let small = resized(&photo(0.0), 800);
-        let (Some(Event::Solved(received)), _) = receive(SIZE_M, &line, &small) else {
+        let (Some(Event::Solved(received)), _) = receive(target(), &line, &small) else {
             panic!("no calibration");
         };
         let (image, smaller) = received.photo.unwrap();
@@ -218,14 +221,43 @@ mod tests {
         for (a, b) in smaller.lights.iter().zip(&report.lights) {
             assert!((2.0 * a[0] - b[0]).abs() < 1e-6 && (2.0 * a[1] - b[1]).abs() < 1e-6);
         }
-        let (event, _) = receive(SIZE_M, &line, &resized(&photo(0.0), 700));
+        let (event, _) = receive(target(), &line, &resized(&photo(0.0), 700));
         assert!(event.is_none(), "another shape");
+    }
+
+    #[test]
+    fn a_projected_pictures_shape_arrives_with_it() {
+        let projected = Target {
+            picture: Picture::Projected,
+            ..target()
+        };
+        let solved = Solved {
+            surface: Some(bent()),
+            ..solve_three()
+        };
+        let send = |target, solved: &Solved| {
+            let line = Message::solved(solved).unwrap().to_line();
+            assert!(line.len() < MAX_LINE_BYTES, "{} bytes", line.len());
+            receive(target, &line, &photo(0.0)).0
+        };
+        let Some(Event::Solved(received)) = send(projected, &solved) else {
+            panic!("no calibration");
+        };
+        assert_eq!(received.surface, solved.surface);
+        received.calibration().validate().unwrap();
+
+        assert!(send(target(), &solved).is_none(), "a TV is flat");
+        for (vertex, moved) in [(0, 0.4), (40, 0.1)] {
+            let mut wrong = solved.clone();
+            wrong.surface.as_mut().unwrap().positions_m[vertex][0] += moved;
+            assert!(send(projected, &wrong).is_none(), "far off, or folded");
+        }
     }
 
     #[test]
     fn a_newer_page_asks_for_an_update() {
         let line = format!(r#"{{"v":{},"type":"something new"}}"#, VERSION + 1);
-        let (event, answer) = receive(SIZE_M, &line, &[]);
+        let (event, answer) = receive(target(), &line, &[]);
         assert!(matches!(event, Some(Event::Refused(why)) if why.contains("Update Odyssey")));
         assert_eq!(answer, Some(Answer::Update));
     }
@@ -234,24 +266,34 @@ mod tests {
     fn turns_away_what_is_not_a_calibration_of_the_screen() {
         let solved = solve_three();
         let jpeg = photo(0.0);
-        let send = |size_m, solved: &Solved, photo: &[u8]| {
-            receive(size_m, &Message::solved(solved).unwrap().to_line(), photo)
+        let send = |target, solved: &Solved, photo: &[u8]| {
+            receive(target, &Message::solved(solved).unwrap().to_line(), photo)
         };
         let invalid = |(event, answer): (Option<Event>, Option<Answer>)| {
             assert!(event.is_none());
             assert_eq!(answer, Some(Answer::Invalid));
         };
-        invalid(send(SIZE_M, &solved, b"not a photo"));
+        invalid(send(target(), &solved, b"not a photo"));
         // Measured for a much bigger screen.
-        invalid(send([0.6, 0.34], &solved, &jpeg));
+        let small = Target {
+            size_m: [0.6, 0.34],
+            ..target()
+        };
+        invalid(send(small, &solved, &jpeg));
+        // A projected picture's shape is missing.
+        let projected = Target {
+            picture: Picture::Projected,
+            ..target()
+        };
+        invalid(send(projected, &solved, &jpeg));
         let mut far = solved.clone();
         far.markers_m[0].z = 0.5;
-        invalid(send(SIZE_M, &far, &jpeg));
+        invalid(send(target(), &far, &jpeg));
         let mut unsure = solved;
         unsure.accuracy.as_mut().unwrap().error_m = 0.02;
-        invalid(send(SIZE_M, &unsure, &jpeg));
-        for line in ["", "{}", r#"{"v":1}"#, r#"{"v":1,"type":"other"}"#] {
-            invalid(receive(SIZE_M, line, &[]));
+        invalid(send(target(), &unsure, &jpeg));
+        for line in ["", "{}", r#"{"v":2}"#, r#"{"v":2,"type":"other"}"#] {
+            invalid(receive(target(), line, &[]));
         }
     }
 }

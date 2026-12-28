@@ -61,7 +61,7 @@ impl<V: 'static> PatternSlot<V> {
             return false;
         };
         let pattern = match mode {
-            PatternMode::Phone { .. } => Pattern::with_code(aspect),
+            PatternMode::Phone { picture, .. } => Pattern::with_code(aspect, picture),
             _ => Pattern::new(aspect),
         };
         let (events, mut received) = unbounded_channel();

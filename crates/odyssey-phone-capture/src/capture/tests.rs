@@ -1,7 +1,8 @@
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use nalgebra::{Matrix3, Rotation3, Vector2, Vector3};
-use odyssey_autocalib::pattern::Pattern;
+use odyssey_autocalib::pattern::{Pattern, Picture};
+use odyssey_common::ScreenSurface;
 
 use super::*;
 
@@ -19,9 +20,30 @@ const MARKERS: [[f64; 2]; 6] = [
 pub(crate) fn screen() -> Screen {
     Screen {
         size_m: SIZE_M,
-        pattern: Pattern::with_code(SIZE_M[0] / SIZE_M[1]),
+        pattern: Pattern::with_code(SIZE_M[0] / SIZE_M[1], Picture::Flat),
         whole_picture: true,
     }
+}
+
+/// The shape of a picture on a screen with waves, as fine as one that was measured.
+pub(crate) fn bent() -> ScreenSurface {
+    let (columns, rows) = (37, 21);
+    let vertex = |column: u32, row: u32| {
+        let x = SIZE_M[0] * f64::from(column) / f64::from(columns - 1);
+        let y = SIZE_M[1] * f64::from(row) / f64::from(rows - 1);
+        [x, y, 0.005 * (6.0 * x).sin()].map(|v| (v * 1e5).round() / 1e5)
+    };
+    ScreenSurface {
+        columns,
+        rows,
+        positions_m: (0..rows)
+            .flat_map(|row| (0..columns).map(move |column| vertex(column, row)))
+            .collect(),
+    }
+}
+
+pub(crate) fn target() -> Target {
+    screen().target()
 }
 
 /// A photo of the screen and `markers` from `side` degrees to the right, as the page sends it.

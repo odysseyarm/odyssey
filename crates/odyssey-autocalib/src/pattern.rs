@@ -40,6 +40,9 @@ const MIN_GRID_SIDE: usize = 4;
 const GRID_MARGIN_H: f64 = 0.1;
 /// Distance between neighboring dots, as a fraction of the screen height.
 const GRID_SPACING_H: f64 = 0.1;
+/// Distance from the edge to the outer dots of a projected picture, as a fraction of its height.
+/// Its shape is only guessed beyond them, so they are as far out as the corner brackets allow.
+const PROJECTED_MARGIN_H: f64 = 0.07;
 /// Radius of a normal dot as a fraction of the screen height.
 const DOT_RADIUS_H: f64 = 0.02;
 /// Radius of an anchor dot as a fraction of the screen height.
@@ -57,6 +60,10 @@ const BRACKET_LENGTH_H: f64 = 0.05;
 /// Side of the square kept free for a QR code, quiet zone included, as a fraction of the
 /// screen's shorter side.
 const CODE_SIDE: f64 = 0.5;
+/// The same for a projected picture, whose shape is only guessed under the code. Projected
+/// pictures are big, so the code still is. This is as big as it can be without covering another
+/// row of dots.
+const PROJECTED_CODE_SIDE: f64 = 0.205;
 /// Smallest gap between the code's square and a dot that is still shown, as a fraction of the
 /// screen height.
 const CODE_CLEARANCE_H: f64 = 0.02;
@@ -70,6 +77,9 @@ const MIN_DOTS: usize = 8;
 /// Inliers of refits lie within this share of the dot spacing of the model, and within at
 /// least [`MIN_INLIER_PX`].
 const INLIER_SPACING_SHARE: f64 = 0.08;
+/// The same for a projected picture. Waves in its screen move a dot by up to a few centimeters,
+/// and its dots are more than ten apart.
+const PROJECTED_INLIER_SPACING_SHARE: f64 = 0.3;
 /// Smallest inlier distance in pixels, the noise floor of a centroid.
 const MIN_INLIER_PX: f64 = 1.0;
 /// Dot spacing assumed for the inlier distance when the homography cannot place the center
@@ -121,10 +131,56 @@ impl Dot {
     }
 }
 
+/// How a picture lies on its screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picture {
+    /// A TV's or monitor's picture: a flat rectangle.
+    Flat,
+    /// A projector's: it can be crooked, and its screen can have waves.
+    Projected,
+}
+
+/// Where the grid's columns or rows are, in screen heights.
+struct Lines {
+    count: usize,
+    first: f64,
+    spacing: f64,
+}
+
+impl Lines {
+    /// As many as fit across `extent` with [`GRID_SPACING_H`] between them, in its middle.
+    fn centered(extent: f64) -> Self {
+        // The epsilon keeps floor() from dropping a row to float error (0.8/0.1).
+        let cells = ((extent - 2.0 * GRID_MARGIN_H) / GRID_SPACING_H + 1e-9).floor() as usize;
+        let count = (cells + 1).max(MIN_GRID_SIDE);
+        Self {
+            count,
+            first: (extent - (count - 1) as f64 * GRID_SPACING_H) / 2.0,
+            spacing: GRID_SPACING_H,
+        }
+    }
+
+    /// From one edge of a projected picture to the other, about [`GRID_SPACING_H`] apart.
+    fn to_edges(extent: f64) -> Self {
+        let length = extent - 2.0 * PROJECTED_MARGIN_H;
+        let count = ((length / GRID_SPACING_H).round() as usize + 1).max(MIN_GRID_SIDE);
+        Self {
+            count,
+            first: PROJECTED_MARGIN_H,
+            spacing: length / (count - 1) as f64,
+        }
+    }
+
+    fn at(&self, index: usize) -> f64 {
+        self.first + index as f64 * self.spacing
+    }
+}
+
 /// The grid of dots for a screen of a given width-to-height ratio. The same
 /// description serves every resolution: the renderer scales it to pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pattern {
+    picture: Picture,
     aspect: f64,
     cols: usize,
     rows: usize,
@@ -133,8 +189,12 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// `aspect` is screen width divided by screen height.
+    /// For a flat picture. `aspect` is screen width divided by screen height.
     pub fn new(aspect: f64) -> Self {
+        Self::of(aspect, Picture::Flat)
+    }
+
+    fn of(aspect: f64, picture: Picture) -> Self {
         let aspect = if aspect.is_finite() && aspect > 0.0 {
             aspect
         } else {
@@ -142,25 +202,20 @@ impl Pattern {
         };
         // Beyond these limits the grid keeps its columns and stretches with the screen.
         let layout = aspect.clamp(MIN_ASPECT, MAX_ASPECT);
-        // The epsilon keeps floor() from dropping a row to float error (0.8/0.1).
-        let count = |extent: f64| {
-            (((extent - 2.0 * GRID_MARGIN_H) / GRID_SPACING_H + 1e-9).floor() as usize + 1)
-                .max(MIN_GRID_SIDE)
+        let lines = match picture {
+            Picture::Flat => Lines::centered,
+            Picture::Projected => Lines::to_edges,
         };
-        let cols = count(layout);
-        let rows = count(1.0);
-
-        // The grid is centered, so the margin is the same on opposite sides.
-        let x0 = (layout - (cols - 1) as f64 * GRID_SPACING_H) / 2.0;
-        let y0 = (1.0 - (rows - 1) as f64 * GRID_SPACING_H) / 2.0;
+        let (across, down) = (lines(layout), lines(1.0));
+        let (cols, rows) = (across.count, down.count);
         let mut dots = Vec::with_capacity(cols * rows);
         for row in 0..rows {
             for col in 0..cols {
                 let anchor =
                     row == 0 && (col == 0 || col == cols - 1) || row == rows - 1 && col == 0;
                 dots.push(Dot {
-                    u: (x0 + col as f64 * GRID_SPACING_H) / layout,
-                    v: y0 + row as f64 * GRID_SPACING_H,
+                    u: across.at(col) / layout,
+                    v: down.at(row),
                     radius_h: if anchor {
                         ANCHOR_RADIUS_H
                     } else {
@@ -172,6 +227,7 @@ impl Pattern {
             }
         }
         Self {
+            picture,
             aspect,
             cols,
             rows,
@@ -180,12 +236,15 @@ impl Pattern {
         }
     }
 
-    /// Like [`Pattern::new`] with a square for a QR code in the middle. The dots it touches
+    /// The dots for a phone, with a square for a QR code in the middle. The dots it touches
     /// are marked [`Dot::covered`].
-    pub fn with_code(aspect: f64) -> Self {
-        let mut pattern = Self::new(aspect);
+    pub fn with_code(aspect: f64, picture: Picture) -> Self {
+        let mut pattern = Self::of(aspect, picture);
         let aspect = pattern.aspect;
-        let side = CODE_SIDE * aspect.min(1.0);
+        let side = match picture {
+            Picture::Flat => CODE_SIDE,
+            Picture::Projected => PROJECTED_CODE_SIDE,
+        } * aspect.min(1.0);
         let code = FrameRect {
             x: (aspect - side) / 2.0,
             y: (1.0 - side) / 2.0,
@@ -214,6 +273,10 @@ impl Pattern {
             dot.radius_h *= scale;
         }
         pattern
+    }
+
+    pub fn picture(&self) -> Picture {
+        self.picture
     }
 
     pub fn aspect(&self) -> f64 {
@@ -399,7 +462,11 @@ fn median_spacing(pattern: &Pattern, h: &Matrix3<f64>) -> Option<f64> {
 /// with how large the screen appears, and never below the centroid noise floor.
 fn inlier_threshold(pattern: &Pattern, h: &Matrix3<f64>) -> f64 {
     let spacing = median_spacing(pattern, h).unwrap_or(FALLBACK_SPACING_PX);
-    (INLIER_SPACING_SHARE * spacing).max(MIN_INLIER_PX)
+    let share = match pattern.picture {
+        Picture::Flat => INLIER_SPACING_SHARE,
+        Picture::Projected => PROJECTED_INLIER_SPACING_SHARE,
+    };
+    (share * spacing).max(MIN_INLIER_PX)
 }
 
 /// RANSAC homography fit of `src` (pattern positions) to `dst` (pixels).

@@ -87,9 +87,10 @@ impl Phone {
         Some(drop_box.seal(&self.solved()?, photo, nonce))
     }
 
-    /// The calibration as a code to type, once there is one.
+    /// The calibration as a code to type, once there is one. A code can't hold the shape of a
+    /// projected picture.
     pub fn code(&self) -> Option<String> {
-        let solved = self.solved.as_ref()?;
+        let solved = self.solved.as_ref().filter(|s| s.surface.is_none())?;
         code::encode(solved.size_m, &solved.markers_m)
     }
 
@@ -102,13 +103,15 @@ impl Phone {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::tests::{SIZE_M, image, photo};
+    use crate::Picture;
+    use crate::capture::tests::{SIZE_M, bent, image, photo, target};
 
     #[test]
     fn a_phone_measures_a_screen_it_knows_from_the_code() {
         let invite = Invite {
             size_m: SIZE_M,
             aspect: SIZE_M[0] / SIZE_M[1],
+            picture: Picture::Flat,
             whole_picture: true,
             drop_box: true,
             key: [7; 6],
@@ -122,7 +125,7 @@ mod tests {
         }
         phone.add(Place::Right, image(35.0));
         let solved = phone.solved.as_ref().unwrap();
-        let typed = Solved::from_code(SIZE_M, &phone.code().unwrap()).unwrap();
+        let typed = Solved::from_code(target(), &phone.code().unwrap()).unwrap();
         for (typed, measured) in typed.markers_m.iter().zip(&solved.markers_m) {
             assert!((typed - measured).norm() < 0.005);
         }
@@ -134,6 +137,10 @@ mod tests {
         let drop_box = DropBox::new(invite.key, &invite.fingerprint);
         let (line, jpeg) = drop_box.open(&sealed).unwrap();
         assert_eq!((Some(line), jpeg), (phone.solved(), photo(0.0)));
+
+        // A code is too short for the shape of a projected picture.
+        phone.solved.as_mut().unwrap().surface = Some(bent());
+        assert_eq!(phone.code(), None);
 
         // Taking a photo again takes the calibration back.
         phone.forget(Place::Left);

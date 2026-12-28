@@ -10,7 +10,7 @@ use odyssey_autocalib::phone::{self, PhoneError, PhoneFit, Photo, Survey};
 use serde::{Deserialize, Serialize};
 
 use crate::live::{Live, Look};
-use crate::{MARKERS, Screen, Solved};
+use crate::{MARKERS, Screen, Solved, Target};
 
 /// A photo from the side must be at least this far to it, in degrees. The page asks for about
 /// 35, and the solver needs 20 between the outer two.
@@ -246,7 +246,8 @@ impl Capture {
             self.outcome = Some(Outcome::problem(CROPPED));
             return None;
         }
-        let survey = match Survey::new(self.screen.size_m, &photos) {
+        let Target { size_m, picture } = self.screen.target();
+        let survey = match Survey::new(size_m, picture, &photos) {
             Ok(survey) => survey,
             Err(error) => {
                 self.refuse(&error);
@@ -511,6 +512,9 @@ fn advice(error: &PhoneError) -> String {
         }
         PhoneError::Inconsistent { .. } => {
             "The photos don't fit the screen's size. Check the size on the computer, then take all three photos again."
+        }
+        PhoneError::Folded => {
+            "The dots don't fit one picture. Make sure nothing covers the screen or reflects in it, then take all three photos again."
         }
         PhoneError::Uncertain { .. } => {
             "The markers can't be measured well enough. Step closer so the screen fills the photo, then take all three photos again."

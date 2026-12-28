@@ -43,13 +43,14 @@ fn render_cropped(pattern: &Pattern, intr: &Intrinsics, h: &Matrix3<f64>, crop: 
             let mut value: f64 = if inside { 5.0 } else { 70.0 };
             if inside {
                 let first = pattern.dots()[0];
+                let last = pattern.dots()[pattern.dots().len() - 1];
                 let (cols, rows) = pattern.grid();
-                let c = (((uv.x - first.u) * pattern.aspect() / GRID_SPACING_H)
-                    .round()
-                    .max(0.0) as usize)
-                    .min(cols - 1);
-                let r =
-                    (((uv.y - first.v) / GRID_SPACING_H).round().max(0.0) as usize).min(rows - 1);
+                let nearest = |at: f64, first: f64, last: f64, count: usize| {
+                    let share = (at - first) / (last - first);
+                    ((share * (count - 1) as f64).round().max(0.0) as usize).min(count - 1)
+                };
+                let c = nearest(uv.x, first.u, last.u, cols);
+                let r = nearest(uv.y, first.v, last.v, rows);
                 let d = pattern.dots()[r * cols + c];
                 let dx = (uv.x - d.u) * pattern.aspect();
                 let dy = uv.y - d.v;
@@ -152,8 +153,9 @@ fn pattern_grid_matches_aspect() {
 
 #[test]
 fn the_code_covers_only_middle_dots() {
-    for aspect in [0.5625, 4.0 / 3.0, 16.0 / 9.0, 3.6] {
-        let p = Pattern::with_code(aspect);
+    let aspects = [0.5625, 4.0 / 3.0, 16.0 / 9.0, 3.6];
+    let both = |aspect| [Picture::Flat, Picture::Projected].map(|p| Pattern::with_code(aspect, p));
+    for (aspect, p) in aspects.into_iter().flat_map(|a| both(a).map(|p| (a, p))) {
         let code = p.code_rect().unwrap();
         let center = (code.x + code.width / 2.0, code.y + code.height / 2.0);
         assert!((center.0 - p.aspect() / 2.0).abs() < 1e-9 && (center.1 - 0.5).abs() < 1e-9);
@@ -164,7 +166,9 @@ fn the_code_covers_only_middle_dots() {
         }
         assert!(p.shown_dots() * 2 > p.dots().len(), "aspect {aspect}");
     }
-    assert_eq!(Pattern::with_code(16.0 / 9.0).shown_dots(), 114);
+    let shown = |picture| Pattern::with_code(16.0 / 9.0, picture).shown_dots();
+    assert_eq!(shown(Picture::Flat), 114);
+    assert_eq!(shown(Picture::Projected), 164);
     let plain = Pattern::new(16.0 / 9.0);
     assert_eq!((plain.shown_dots(), plain.code_rect()), (144, None));
 }
@@ -190,6 +194,53 @@ fn detects_a_tilted_pattern_and_orders_it_by_the_anchors() {
     let corner = apply_homography(&h, Point2::new(0.0, 0.0)).unwrap();
     let est = apply_homography(&det.homography, Point2::new(0.0, 0.0)).unwrap();
     assert!((corner - est).norm() < 1.0);
+}
+
+/// A projected picture's dots go farther out, but not into the corner brackets.
+#[test]
+fn a_projected_pictures_dots_reach_its_edges() {
+    for aspect in [4.0 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
+        let p = Pattern::with_code(aspect, Picture::Projected);
+        let (first, last) = (p.dots()[0], p.dots()[p.dots().len() - 1]);
+        for margin in [
+            first.u * aspect,
+            first.v,
+            (1.0 - last.u) * aspect,
+            1.0 - last.v,
+        ] {
+            assert!((margin - PROJECTED_MARGIN_H).abs() < 1e-9, "{margin}");
+        }
+        for (dot, rect) in p
+            .dots()
+            .iter()
+            .flat_map(|d| p.frame_rects().into_iter().map(move |r| (d, r)))
+        {
+            let gap = rect.distance(dot.u * aspect, dot.v) - dot.radius_h;
+            assert!(gap > 0.01, "{dot:?} is {gap} from {rect:?}");
+        }
+    }
+}
+
+/// Waves in the screen move the dots off their grid, by up to a fifth of their spacing here.
+#[test]
+fn finds_all_dots_of_a_projected_picture_on_a_wavy_screen() {
+    let intr = intrinsics();
+    let found = |picture| {
+        let pattern = Pattern::with_code(16.0 / 9.0, picture);
+        let straight = render(&pattern, &intr, &pose_homography(&pattern, 0.35, 0.1, 1.6));
+        let wavy = RgbImage::from_fn(intr.width, intr.height, |x, y| {
+            let (x, y) = (f64::from(x), f64::from(y));
+            let wave = 7.0 * (x / 45.0).sin();
+            let at = |v: f64, end: u32| v.round().clamp(0.0, f64::from(end - 1)) as u32;
+            *straight.get_pixel(at(x, intr.width), at(y + wave, intr.height))
+        });
+        let quality = detect(&pattern, &wavy, &intr).map(|found| found.quality);
+        (quality.map_or(0, |q| q.matched), pattern.shown_dots())
+    };
+    let (matched, shown) = found(Picture::Projected);
+    assert_eq!(matched, shown);
+    let (matched, shown) = found(Picture::Flat);
+    assert!(matched < shown);
 }
 
 #[test]

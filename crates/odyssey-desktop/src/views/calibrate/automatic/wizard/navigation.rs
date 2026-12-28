@@ -198,7 +198,7 @@ mod tests {
     use gpui::{App, AppContext as _, Entity, TestAppContext, WindowHandle};
     use odyssey_common::{MarkerPower, ScreenId};
     use odyssey_hub_common::config::UiState;
-    use odyssey_phone_capture::{Accuracy, Solved};
+    use odyssey_phone_capture::{Accuracy, Picture, Solved};
 
     use super::{MainAction, Stage, Wizard};
     use crate::cli::CalibrateArgs;
@@ -483,6 +483,7 @@ mod tests {
         let marker = |x: f64, y: f64| nalgebra::Point3::new(x, y, 0.0);
         Solved {
             size_m: [1.6, 0.9],
+            surface: None,
             markers_m: [
                 marker(0.0, 0.0),
                 marker(0.8, 0.0),
@@ -507,8 +508,11 @@ mod tests {
             // The dots are on another display, so they stay up beside the result.
             wizard.update(cx, |wizard, cx| {
                 wizard.take_solved(&from_phone(0.001), cx);
-                let url = "https://example.com".into();
-                assert!(wizard.open_pattern(PatternMode::Phone { url }, cx));
+                let dots = PatternMode::Phone {
+                    url: "https://example.com".into(),
+                    picture: Picture::Flat,
+                };
+                assert!(wizard.open_pattern(dots, cx));
                 wizard.set_stage(stage, cx);
             });
             cx.run_until_parked();

@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use odyssey_autocalib::pattern::Pattern;
+use odyssey_autocalib::pattern::{Pattern, Picture};
 use serde::Serialize;
 
 use crate::Screen;
@@ -21,7 +21,7 @@ pub const PAGE_URL: &str = "https://odysseyarm.com/tools/calibrate/";
 ///
 /// All of them change together. The page on the website is newer than many apps, so it has to go on
 /// reading every version that is still in use.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// More addresses than this would make the QR code too fine to scan from a distance.
 #[cfg(feature = "server")]
@@ -39,6 +39,7 @@ const SIZE_BYTES: usize = 3;
 const ADDRESS_BYTES: usize = 6;
 const WHOLE_PICTURE: u8 = 1;
 const DROP_BOX: u8 = 2;
+const PROJECTED: u8 = 4;
 
 /// Which screen to measure and how to reach the computer.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +50,8 @@ pub struct Invite {
     /// tiny difference can change how many dots fit. A measured size gives a slightly different
     /// shape.
     pub aspect: f64,
+    /// How the picture lies on the screen, which also places the dots.
+    pub picture: Picture,
     /// See [`Screen::whole_picture`].
     pub whole_picture: bool,
     /// Whether the computer looks for the result in the [drop box](crate::drop_box) too.
@@ -127,6 +130,7 @@ impl Invite {
         for (set, flag) in [
             (self.whole_picture, WHOLE_PICTURE),
             (self.drop_box, DROP_BOX),
+            (self.picture == Picture::Projected, PROJECTED),
         ] {
             flags |= u8::from(set) * flag;
         }
@@ -179,6 +183,11 @@ impl Invite {
         Ok(Self {
             size_m,
             aspect,
+            picture: if flags & PROJECTED != 0 {
+                Picture::Projected
+            } else {
+                Picture::Flat
+            },
             whole_picture: flags & WHOLE_PICTURE != 0,
             drop_box: flags & DROP_BOX != 0,
             key,
@@ -191,7 +200,7 @@ impl Invite {
     pub fn screen(&self) -> Screen {
         Screen {
             size_m: self.size_m,
-            pattern: Pattern::with_code(self.aspect),
+            pattern: Pattern::with_code(self.aspect, self.picture),
             whole_picture: self.whole_picture,
         }
     }
@@ -223,6 +232,11 @@ mod tests {
         Invite {
             size_m: [1.43921, 0.80956],
             aspect: 16.0 / 9.0,
+            picture: if addresses % 3 == 0 {
+                Picture::Projected
+            } else {
+                Picture::Flat
+            },
             whole_picture: true,
             drop_box: addresses % 2 == 0,
             key: [1, 2, 3, 250, 251, 252],
@@ -272,16 +286,18 @@ mod tests {
             (3440, 1440),
             (1080, 1920),
         ] {
-            let shown = Pattern::with_code(f64::from(width) / f64::from(height));
-            let invite = Invite {
-                // Measured by hand, so not quite the shape of the pixels.
-                size_m: [0.601, 0.337],
-                aspect: shown.aspect(),
-                ..invite(0)
-            };
-            let expected = Invite::decode(&invite.encode()).unwrap().screen().pattern;
-            assert_eq!(expected.aspect().to_bits(), shown.aspect().to_bits());
-            assert_eq!(expected.dots().len(), shown.dots().len());
+            for picture in [Picture::Flat, Picture::Projected] {
+                let shown = Pattern::with_code(f64::from(width) / f64::from(height), picture);
+                let invite = Invite {
+                    // Measured by hand, so not quite the shape of the pixels.
+                    size_m: [0.601, 0.337],
+                    aspect: shown.aspect(),
+                    picture,
+                    ..invite(0)
+                };
+                let expected = Invite::decode(&invite.encode()).unwrap().screen().pattern;
+                assert_eq!(expected, shown);
+            }
         }
     }
 }

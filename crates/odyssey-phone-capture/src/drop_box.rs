@@ -115,8 +115,8 @@ mod collect {
     use tokio::time::sleep;
 
     use super::{DropBox, OpenError};
-    use crate::Event;
     use crate::message::{UPDATE, receive};
+    use crate::{Event, Target};
 
     const LOOK_EVERY: Duration = Duration::from_secs(2);
     /// While the website can't be reached or says that this is too often.
@@ -129,7 +129,7 @@ mod collect {
     pub(crate) async fn collect(
         drop_box: DropBox,
         website: String,
-        size_m: [f64; 2],
+        target: Target,
         events: mpsc::Sender<Event>,
     ) {
         let client = Client::builder()
@@ -151,7 +151,7 @@ mod collect {
                 Ok(None) => LOOK_EVERY,
                 Ok(Some(sealed)) => {
                     let drop_box = Arc::clone(&drop_box);
-                    let read = spawn_blocking(move || read(&drop_box, size_m, &sealed));
+                    let read = spawn_blocking(move || read(&drop_box, target, &sealed));
                     if let Ok(Some(event)) = read.await {
                         let _ = events.send(event).await;
                     }
@@ -197,9 +197,9 @@ mod collect {
         Ok(Some(sealed))
     }
 
-    fn read(drop_box: &DropBox, size_m: [f64; 2], sealed: &[u8]) -> Option<Event> {
+    fn read(drop_box: &DropBox, target: Target, sealed: &[u8]) -> Option<Event> {
         match drop_box.open(sealed) {
-            Ok((line, photo)) => receive(size_m, &line, &photo).0,
+            Ok((line, photo)) => receive(target, &line, &photo).0,
             Err(OpenError::Newer(_)) => Some(Event::Refused(UPDATE.into())),
             Err(error) => {
                 tracing::warn!("couldn't read what was in the drop box: {error}");

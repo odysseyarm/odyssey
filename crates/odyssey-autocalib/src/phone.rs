@@ -19,7 +19,7 @@ use crate::plane::{apply_homography, undistort_pixel};
 mod solve;
 
 pub use solve::{
-    MAX_DEPTH_M, MAX_ERROR_M, PhoneError, PhoneFit, Survey, calibration, solve, viewing_angle,
+    MAX_DEPTH_M, PhoneError, PhoneFit, Survey, calibration, max_error_m, solve, viewing_angle,
 };
 
 /// How far beyond the picture's edge a light may be, in meters: across a wide bezel and to the

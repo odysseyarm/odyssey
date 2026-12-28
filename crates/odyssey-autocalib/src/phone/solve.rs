@@ -1,10 +1,11 @@
 //! Fits the phone's lens, where each photo was taken from, and the markers' positions to
 //! everything the photos show at once.
 //!
-//! The screen is flat and its size is known, so its dots are the ruler:
+//! The picture's size is known, so its dots are the ruler:
 //!
 //! 1. The dots alone fix the lens and the camera positions. A few badly placed dots have little
-//!    say, because their pull stops growing with their distance.
+//!    say, because their pull stops growing with their distance. A projected picture can be
+//!    crooked and its screen can have waves, so there each dot's place is an unknown too.
 //! 2. Lights in different photos are the same light if the rays toward them meet in one point.
 //!    That drops reflections, which move with the phone, and lamps behind the screen.
 //! 3. Six of those points are the markers. They all look the same, which tells them from a
@@ -14,15 +15,19 @@
 //! Every step that finds too little or too much evidence is an error, so a doubtful
 //! calibration is never returned.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nalgebra::{
-    DMatrix, DVector, Matrix3, Point2, Point3, Rotation3, UnitQuaternion, Vector2, Vector3,
+    DMatrix, DVector, Dyn, Matrix2x3, Matrix3, OMatrix, Point2, Point3, Rotation3, U7,
+    UnitQuaternion, Vector2, Vector3,
 };
-use odyssey_common::{MARKER_PATTERN_LEN, MarkerPower, ScreenCalibration};
+use normal::Normal;
+use odyssey_common::{MARKER_PATTERN_LEN, MarkerPower, ScreenCalibration, ScreenSurface};
 
 use super::{Photo, nominal_intrinsics};
+use crate::pattern::Picture;
 use crate::placement::{Circle, PlacementError, tracker_order};
+use crate::surface;
 
 /// The most a light may miss the point its rays meet in, as a share of the photo's longer side.
 /// This allows for a light that seems to move inside its housing when seen from the side.
@@ -54,8 +59,19 @@ const MIN_SPREAD_DEG: f64 = 20.0;
 /// The most the dots may typically miss their fitted positions, as a share of the photo's longer
 /// side. More means the screen isn't flat or a photo shows something else.
 const MAX_DOT_SD: f64 = 0.0008;
-/// The largest expected error of a marker's position that is still a calibration, in meters.
-pub const MAX_ERROR_M: f64 = 0.004;
+/// The largest [`PhoneFit::error_m`] that is still a calibration, in meters.
+///
+/// A flat picture tells where everything is and how big, and a marker's error is one against it. A
+/// projected picture is measured together with the markers and can't be as exact, because a lens
+/// that sits a little off its middle makes a picture look crooked. How all of it lies and how big
+/// it is then depends on the size that was typed in. That doesn't count as an error: a tracker
+/// works out its own place from the markers, so it moves no aim.
+pub const fn max_error_m(picture: Picture) -> f64 {
+    match picture {
+        Picture::Flat => 0.004,
+        Picture::Projected => 0.01,
+    }
+}
 
 /// Expected error of a dot's center in pixels. Raised to what the photos show if that is more.
 const DOT_SD_PX: f64 = 0.25;
@@ -70,17 +86,26 @@ const FOCAL_SD: f64 = 0.15;
 const DISTORTION_SD: f64 = 0.1;
 /// Expected change of the focal length between photos, from refocusing, as a share of it.
 const REFOCUS_SD: f64 = 0.01;
-/// Expected shift of the image center, from stabilization, as a share of the longer side.
-const CENTER_SD: f64 = 0.01;
+/// Expected shift of the image center as a share of the longer side. Most of it comes from
+/// stabilization and is different in each photo.
+const CENTER_SD: f64 = 0.013;
 /// Expected distance of a marker from where its light appears on the glass, in meters: along
 /// the glass and away from it.
 const MARKER_SD_M: [f64; 3] = [0.1, 0.1, 0.03];
+/// Expected range of each unknown that makes a projected picture crooked, see [`Crooked`].
+const CROOKED_SD: f64 = 0.02;
+/// Expected distance of a projected dot from its place in the crooked picture, in picture
+/// heights: along the screen and away from it. A projector right below its screen throws the
+/// light so flat that a wave moves a dot along the screen by several times the wave's height.
+const DOT_SD_H: [f64; 3] = [0.06, 0.06, 0.02];
 /// Expected error of a photo's first pose, in radians and in meters. Loose, so that only the
 /// photos decide.
 const POSE_SD: [f64; 2] = [1.0, 5.0];
 
 /// Unknowns of the lens: focal length and two distortion terms.
 const LENS: usize = 3;
+/// Unknowns of a crooked picture.
+const CROOKED: usize = 8;
 /// Unknowns of one photo: focal length change, image center, rotation and translation.
 const PER_PHOTO: usize = 9;
 
@@ -104,8 +129,10 @@ pub enum PhoneError {
     Hidden { photo: usize },
     #[error("the photos are only {degrees:.0} degrees apart")]
     TooClose { degrees: f64 },
-    #[error("the photos don't fit one flat screen, its dots are {miss_px:.1} px off")]
+    #[error("the photos don't fit one screen, its dots are {miss_px:.1} px off")]
     Inconsistent { miss_px: f64 },
+    #[error("the dots give no picture without folds")]
+    Folded,
     #[error("a marker could be {:.0} mm off", error_m * 1e3)]
     Uncertain { error_m: f64 },
     #[error("the six markers cannot be told apart for tracking: {0}")]
@@ -125,7 +152,11 @@ pub struct PhoneFit {
     pub lights: Vec<[Option<usize>; MARKER_PATTERN_LEN]>,
     /// See [`crate::session::Review::seed_circle`].
     pub seed_circle: Option<Circle>,
+    /// The measured shape of a projected picture. `None` for a flat one.
+    pub surface: Option<ScreenSurface>,
     /// Expected error of the least certain marker's position in meters, one standard deviation.
+    /// For a projected picture, only the shape that the markers make counts, see
+    /// [`max_error_m`].
     pub error_m: f64,
     /// Root-mean-square distance between what the photos show and the fit, in pixels.
     pub rms_px: f64,
@@ -137,37 +168,41 @@ impl PhoneFit {
     /// The calibration to save. Photos don't show which way is down, so the screen counts as
     /// upright.
     pub fn calibration(&self) -> ScreenCalibration<f32> {
-        calibration(self.size_m, &self.markers_m)
+        calibration(self.size_m, &self.markers_m, self.surface.clone())
     }
 }
 
-/// The calibration of a flat, upright screen with a picture `size_m` meters wide and high, and
-/// `markers_m` in the order of [`PhoneFit::markers_m`].
+/// The calibration of an upright screen with a picture `size_m` meters wide and high, and
+/// `markers_m` in the order of [`PhoneFit::markers_m`]. The picture is flat without a `surface`.
 pub fn calibration(
     size_m: [f64; 2],
     markers_m: &[Point3<f64>; MARKER_PATTERN_LEN],
+    surface: Option<ScreenSurface>,
 ) -> ScreenCalibration<f32> {
     let [width, height] = size_m;
+    let rectangle = Matrix3::from_diagonal(&Vector3::new(width.recip(), height.recip(), 1.0));
+    let homography = surface.as_ref().and_then(surface::planar_fit);
     ScreenCalibration {
         marker_power: MarkerPower::default(),
         rotation: UnitQuaternion::identity(),
-        homography: Matrix3::from_diagonal(&Vector3::new(width.recip(), height.recip(), 1.0))
-            .cast(),
+        homography: homography.unwrap_or(rectangle).cast(),
         object_points: markers_m.map(nalgebra::OPoint::cast),
-        surface: None,
+        surface,
     }
 }
 
-/// Measures the markers of a screen `size_m` meters wide and high from `photos`, all taken
-/// with the same camera from different places.
+/// Measures the markers of a screen `size_m` meters wide and high from `photos`.
+///
+/// All photos must be from the same camera, in different places. For a projected picture,
+/// `size_m` is about its size, and its shape is measured too.
 ///
 /// # Errors
 ///
 /// Returns [`PhoneError`] when the size is unusable, when the photos were taken too close
-/// together or don't fit one flat screen, when they don't show exactly six markers, or when
+/// together or don't fit one screen, when they don't show exactly six markers, or when
 /// the result would not be accurate enough.
-pub fn solve(size_m: [f64; 2], photos: &[Photo]) -> Result<PhoneFit, PhoneError> {
-    let survey = Survey::new(size_m, photos)?;
+pub fn solve(size_m: [f64; 2], picture: Picture, photos: &[Photo]) -> Result<PhoneFit, PhoneError> {
+    let survey = Survey::new(size_m, picture, photos)?;
     survey.measure(survey.markers()?)
 }
 
@@ -178,6 +213,7 @@ pub fn solve(size_m: [f64; 2], photos: &[Photo]) -> Result<PhoneFit, PhoneError>
 #[derive(Debug, Clone)]
 pub struct Survey {
     size_m: [f64; 2],
+    picture: Picture,
     fit: Fit,
     cameras: DVector<f64>,
     points: Vec<tracks::MeetingPoint>,
@@ -192,8 +228,8 @@ impl Survey {
     /// # Errors
     ///
     /// Returns [`PhoneError`] when the size is unusable, or when the photos were taken too close
-    /// together or don't fit one flat screen.
-    pub fn new(size_m: [f64; 2], photos: &[Photo]) -> Result<Self, PhoneError> {
+    /// together or don't fit one screen with such a `picture`.
+    pub fn new(size_m: [f64; 2], picture: Picture, photos: &[Photo]) -> Result<Self, PhoneError> {
         if !size_m.iter().all(|s| s.is_finite() && *s > 0.0) {
             return Err(PhoneError::Size);
         }
@@ -213,7 +249,10 @@ impl Survey {
         }
 
         let mut fit = Fit {
+            dots: dots_in(size_m, photos),
             views,
+            free_dots: picture == Picture::Projected,
+            size_m,
             markers: Vec::new(),
             dot_sd: DOT_SD_PX,
         };
@@ -221,8 +260,8 @@ impl Survey {
         let miss_px = fit.typical_dot_miss(&cameras);
         let long_side = photos.iter().map(long_side).fold(f64::INFINITY, f64::min);
         // Comparisons with NaN are false, so a miss that is not a number fails too.
-        let flat = miss_px <= MAX_DOT_SD * long_side;
-        if !flat {
+        let fits = miss_px <= MAX_DOT_SD * long_side;
+        if !fits {
             return Err(PhoneError::Inconsistent { miss_px });
         }
         fit.dot_sd = miss_px.max(DOT_SD_PX);
@@ -241,6 +280,7 @@ impl Survey {
         };
         Ok(Self {
             size_m,
+            picture,
             fit,
             cameras,
             points,
@@ -285,13 +325,22 @@ impl Survey {
         let unknowns = fit.run_from(start);
 
         let error_m = fit.marker_error(&unknowns);
-        let accurate = error_m <= MAX_ERROR_M;
+        let accurate = error_m <= max_error_m(self.picture);
         if !accurate {
             return Err(PhoneError::Uncertain { error_m });
         }
         let places = fit.marker_places(&unknowns);
         let places: [Point3<f64>; MARKER_PATTERN_LEN] = std::array::from_fn(|i| places[i]);
         let order = tracker_order(&places.map(|m| m.xy()))?;
+        let surface = fit
+            .free_dots
+            .then(|| {
+                let dots = fit.measured_dots(&unknowns);
+                surface::through(&dots, self.size_m[0] / self.size_m[1])
+                    .filter(|surface| surface.validate().is_ok())
+                    .ok_or(PhoneError::Folded)
+            })
+            .transpose()?;
         let misses = fit.misses(&unknowns);
         let squares: f64 = misses.iter().map(Vector2::norm_squared).sum();
         Ok(PhoneFit {
@@ -301,6 +350,7 @@ impl Survey {
                 .map(|photo| order.order.map(|i| fit.markers[i].lights[photo]))
                 .collect(),
             seed_circle: order.seed_circle,
+            surface,
             error_m,
             rms_px: (squares / misses.len() as f64).sqrt(),
             spread_deg: self.spread_deg,
@@ -341,8 +391,9 @@ impl Pose {
 /// What the fit uses of one photo.
 #[derive(Debug, Clone)]
 struct View {
-    /// Dots on the glass, in meters, with their pixels.
-    dots: Vec<(Point3<f64>, Point2<f64>)>,
+    /// The dots it shows, by their index in [`Pattern::dots`](crate::pattern::Pattern::dots),
+    /// with their pixels.
+    dots: Vec<(usize, Point2<f64>)>,
     /// Nominal focal length in pixels.
     focal: f64,
     center: Vector2<f64>,
@@ -360,10 +411,7 @@ impl View {
             .screen
             .correspondences
             .iter()
-            .map(|c| {
-                let on_glass = Point3::new(c.pattern.x * width, c.pattern.y * height, 0.0);
-                (on_glass, c.pixel)
-            })
+            .map(|c| (c.index, c.pixel))
             .collect();
         let to_camera = Matrix3::new(lens.fx, 0.0, lens.cx, 0.0, lens.fy, lens.cy, 0.0, 0.0, 1.0)
             .try_inverse()?
@@ -377,6 +425,22 @@ impl View {
             pose: pose_of_plane(&to_camera)?,
         })
     }
+}
+
+/// The dots that `photos` show, by their index in the pattern.
+fn dots_in(size_m: [f64; 2], photos: &[Photo]) -> BTreeMap<usize, Dot> {
+    let mut dots = BTreeMap::new();
+    for seen in photos.iter().flat_map(|p| &p.screen.correspondences) {
+        let next = dots.len();
+        let dot = dots.entry(seen.index).or_insert_with(|| Dot {
+            number: next,
+            uv: seen.pattern,
+            flat: Point3::new(seen.pattern.x * size_m[0], seen.pattern.y * size_m[1], 0.0),
+            photos: 0,
+        });
+        dot.photos += 1;
+    }
+    dots
 }
 
 /// The pose whose first two rotation columns and translation are `h`, up to scale.
@@ -395,6 +459,24 @@ fn pose_of_plane(h: &Matrix3<f64>) -> Option<Pose> {
     })
 }
 
+/// Takes small errors of `points`, three numbers each, to what is left of them once the points are
+/// moved, turned and scaled to fit as well as they can. `None` if the points don't fix that.
+fn shape_only(points: &[Point3<f64>]) -> Option<DMatrix<f64>> {
+    let count = points.len() as f64;
+    let middle = points.iter().map(|p| p.coords).sum::<Vector3<f64>>() / count;
+    let mut moves = OMatrix::<f64, Dyn, U7>::zeros(3 * points.len());
+    for (i, point) in points.iter().enumerate() {
+        let arm = point.coords - middle;
+        let mut own = moves.fixed_rows_mut::<3>(3 * i);
+        own.fixed_columns_mut::<3>(0).fill_with_identity();
+        own.fixed_columns_mut::<3>(3).copy_from(&arm.cross_matrix());
+        own.set_column(6, &arm);
+    }
+    let along = moves.tr_mul(&moves).try_inverse()?;
+    let all = DMatrix::identity(3 * points.len(), 3 * points.len());
+    Some(all - &moves * along * moves.transpose())
+}
+
 /// The widest angle between two cameras, seen from the middle of the screen, in degrees.
 fn spread_deg(size_m: [f64; 2], views: &[View]) -> f64 {
     let middle = Point3::new(size_m[0] / 2.0, size_m[1] / 2.0, 0.0);
@@ -406,6 +488,19 @@ fn spread_deg(size_m: [f64; 2], views: &[View]) -> f64 {
         }
     }
     widest.to_degrees()
+}
+
+/// A dot in the fit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Dot {
+    /// Counts the dots in the order the photos showed them.
+    number: usize,
+    /// Its place in the picture.
+    uv: Point2<f64>,
+    /// Where it is if the picture is a flat rectangle, in meters.
+    flat: Point3<f64>,
+    /// How many photos show it.
+    photos: usize,
 }
 
 /// A marker in the fit.
@@ -451,31 +546,122 @@ impl Camera {
     }
 }
 
+/// Something that a photo shows, and where it is as the unknowns have it.
+struct Sight {
+    pixel: Point2<f64>,
+    place: Point3<f64>,
+    /// Its number among the points that are unknown, if it is one.
+    point: Option<usize>,
+}
+
+/// Where a crooked picture has its dots: a projective map of the flat rectangle that leaves the
+/// middle about where it is.
+struct Crooked {
+    middle: Vector2<f64>,
+    height: f64,
+    /// A shift, how far each axis turns and stretches, and how much smaller the picture gets
+    /// across and down. All in picture heights.
+    by: [f64; CROOKED],
+}
+
+impl Crooked {
+    fn place(&self, flat: &Point3<f64>) -> Point3<f64> {
+        let p = (flat.xy().coords - self.middle) / self.height;
+        let [right, down, xx, xy, yx, yy, across, along] = self.by;
+        let moved = Vector2::new(
+            right + (1.0 + xx) * p.x + xy * p.y,
+            down + yx * p.x + (1.0 + yy) * p.y,
+        ) / (1.0 + across * p.x + along * p.y);
+        Point3::from((self.middle + moved * self.height).push(flat.z))
+    }
+}
+
 /// The least-squares problem. Each unknown is stored as its distance from a starting value: the
-/// lens, then each photo's, then each marker's.
+/// lens, then each photo's, then the crooked picture's, then each point's. A flat picture has
+/// none of the latter, and its only points are the markers. Otherwise the dots are points too.
 #[derive(Debug, Clone)]
 struct Fit {
     views: Vec<View>,
+    dots: BTreeMap<usize, Dot>,
+    /// Width and height of the picture in meters.
+    size_m: [f64; 2],
+    /// Whether the picture can be crooked and uneven, instead of a flat rectangle.
+    free_dots: bool,
     markers: Vec<Marker>,
     /// Expected error of a dot in pixels.
     dot_sd: f64,
 }
 
 impl Fit {
-    fn first_marker(&self) -> usize {
+    /// How many unknowns come before the points'.
+    fn shared(&self) -> usize {
+        self.first_crooked() + if self.free_dots { CROOKED } else { 0 }
+    }
+
+    fn first_crooked(&self) -> usize {
         LENS + PER_PHOTO * self.views.len()
     }
 
+    fn crooked(&self, unknowns: &DVector<f64>) -> Crooked {
+        let [width, height] = self.size_m;
+        Crooked {
+            middle: Vector2::new(width, height) / 2.0,
+            height,
+            by: if self.free_dots {
+                std::array::from_fn(|i| unknowns[self.first_crooked() + i])
+            } else {
+                [0.0; CROOKED]
+            },
+        }
+    }
+
+    /// The number of the first marker among the points.
+    fn first_marker(&self) -> usize {
+        if self.free_dots { self.dots.len() } else { 0 }
+    }
+
+    fn points(&self) -> usize {
+        self.first_marker() + self.markers.len()
+    }
+
     fn unknowns(&self) -> usize {
-        self.first_marker() + 3 * self.markers.len()
+        self.shared() + 3 * self.points()
+    }
+
+    /// How far a point is from its starting place.
+    fn moved(&self, point: usize, unknowns: &DVector<f64>) -> Vector3<f64> {
+        unknowns
+            .fixed_rows::<3>(self.shared() + 3 * point)
+            .into_owned()
     }
 
     fn marker_places(&self, unknowns: &DVector<f64>) -> Vec<Point3<f64>> {
         let first = self.first_marker();
-        let moved = |i: usize| unknowns.fixed_rows::<3>(first + 3 * i);
-        (0..self.markers.len())
-            .map(|i| self.markers[i].start + moved(i))
+        let markers = self.markers.iter().enumerate();
+        markers
+            .map(|(i, marker)| marker.start + self.moved(first + i, unknowns))
             .collect()
+    }
+
+    /// Where the dots are that enough photos show, with their places in the picture.
+    fn measured_dots(&self, unknowns: &DVector<f64>) -> Vec<(Point2<f64>, Point3<f64>)> {
+        /// Rays from one photo alone don't meet.
+        const NEEDED: usize = 2;
+        let crooked = self.crooked(unknowns);
+        self.dots
+            .values()
+            .filter(|dot| dot.photos >= NEEDED)
+            .map(|dot| (dot.uv, self.place_of(dot, &crooked, unknowns)))
+            .collect()
+    }
+
+    /// Where `dot` is, in a picture as `crooked` as `unknowns` have it.
+    fn place_of(&self, dot: &Dot, crooked: &Crooked, unknowns: &DVector<f64>) -> Point3<f64> {
+        if self.free_dots {
+            crooked.place(&dot.flat) + self.moved(dot.number, unknowns)
+        } else {
+            dot.flat
+        }
     }
 
     fn camera(&self, index: usize, unknowns: &DVector<f64>) -> Camera {
@@ -501,27 +687,55 @@ impl Fit {
             ranges.extend([POSE_SD[0]; 3]);
             ranges.extend([POSE_SD[1]; 3]);
         }
+        if self.free_dots {
+            ranges.extend([CROOKED_SD; CROOKED]);
+        }
+        for _ in 0..self.first_marker() {
+            ranges.extend(DOT_SD_H.map(|sd| sd * self.size_m[1]));
+        }
         for _ in &self.markers {
             ranges.extend(MARKER_SD_M);
         }
         DVector::from_vec(ranges)
     }
 
+    fn dots_in(&self, index: usize, unknowns: &DVector<f64>) -> impl Iterator<Item = Sight> {
+        let crooked = self.crooked(unknowns);
+        self.views[index].dots.iter().map(move |(dot, pixel)| {
+            let dot = &self.dots[dot];
+            Sight {
+                pixel: *pixel,
+                place: self.place_of(dot, &crooked, unknowns),
+                point: self.free_dots.then_some(dot.number),
+            }
+        })
+    }
+
+    fn lights_in(&self, index: usize, unknowns: &DVector<f64>) -> impl Iterator<Item = Sight> {
+        let markers = self.markers.iter().enumerate();
+        markers.filter_map(move |(i, marker)| {
+            let point = self.first_marker() + i;
+            Some(Sight {
+                pixel: marker.pixels[index]?,
+                place: marker.start + self.moved(point, unknowns),
+                point: Some(point),
+            })
+        })
+    }
+
     /// How far each dot of a photo is from where the photo shows it, in pixels.
     fn dot_misses(&self, index: usize, unknowns: &DVector<f64>) -> Vec<Vector2<f64>> {
         let camera = self.camera(index, unknowns);
-        let dots = self.views[index].dots.iter();
-        dots.map(|(point, pixel)| pixel - camera.project(point))
+        self.dots_in(index, unknowns)
+            .map(|dot| dot.pixel - camera.project(&dot.place))
             .collect()
     }
 
     /// The same for the markers the photo shows.
     fn light_misses(&self, index: usize, unknowns: &DVector<f64>) -> Vec<Vector2<f64>> {
         let camera = self.camera(index, unknowns);
-        self.markers
-            .iter()
-            .zip(self.marker_places(unknowns))
-            .filter_map(|(marker, place)| Some(marker.pixels[index]? - camera.project(&place)))
+        self.lights_in(index, unknowns)
+            .map(|light| light.pixel - camera.project(&light.place))
             .collect()
     }
 
@@ -541,51 +755,68 @@ impl Fit {
             .flat_map(|i| self.dot_misses(i, unknowns))
             .flat_map(|miss| [miss.x.abs(), miss.y.abs()])
             .collect();
+        // Free dots move toward what the photos show, which hides a part of the error.
+        let shown = sizes.len() as f64;
+        let hidden = if self.free_dots {
+            3.0 * self.dots.len() as f64
+        } else {
+            0.0
+        };
+        let share = ((shown - hidden) / shown).max(0.1).sqrt();
         // 1.48 turns the median distance into a standard deviation.
-        super::median(&mut sizes).map_or(f64::INFINITY, |middle| 1.48 * middle)
+        super::median(&mut sizes).map_or(f64::INFINITY, |middle| 1.48 * middle / share)
     }
 
-    /// The misses of one photo in units of their expected error. A dot far off counts for less,
-    /// so that the sum of squares is Huber's loss.
+    /// The misses of one photo in units of their expected error, two for each dot and then two
+    /// for each light.
     fn residuals(&self, index: usize, unknowns: &DVector<f64>) -> DVector<f64> {
-        let dots = self.dot_misses(index, unknowns).into_iter().map(|miss| {
-            let miss = miss / self.dot_sd;
-            let size = miss.norm();
-            if size <= DOT_PULL_LIMIT {
-                miss
-            } else {
-                miss * ((2.0 * size - DOT_PULL_LIMIT) * DOT_PULL_LIMIT).sqrt() / size
-            }
-        });
-        let lights = self.light_misses(index, unknowns);
+        let dots = self.dot_misses(index, unknowns).into_iter();
+        let lights = self.light_misses(index, unknowns).into_iter();
         let scaled: Vec<f64> = dots
-            .chain(lights.into_iter().map(|miss| miss / LIGHT_SD_PX))
+            .map(|miss| miss / self.dot_sd)
+            .chain(lights.map(|miss| miss / LIGHT_SD_PX))
             .flat_map(|miss| [miss.x, miss.y])
             .collect();
         DVector::from_vec(scaled)
     }
 
+    /// How far the dot or light number `i` of `residuals` is off, if it is a dot far off, which
+    /// counts for less.
+    fn far_off(&self, index: usize, residuals: &DVector<f64>, i: usize) -> Option<f64> {
+        let size = residuals.fixed_rows::<2>(2 * i).norm();
+        (i < self.views[index].dots.len() && size > DOT_PULL_LIMIT).then_some(size)
+    }
+
+    /// Huber's loss for the dots, and the sum of squares for the rest.
     fn cost(&self, unknowns: &DVector<f64>, ranges: &DVector<f64>) -> f64 {
         let photos: f64 = (0..self.views.len())
-            .map(|i| self.residuals(i, unknowns).norm_squared())
+            .map(|index| {
+                let residuals = self.residuals(index, unknowns);
+                (0..residuals.len() / 2)
+                    .map(|i| match self.far_off(index, &residuals, i) {
+                        Some(size) => (2.0 * size - DOT_PULL_LIMIT) * DOT_PULL_LIMIT,
+                        None => residuals.fixed_rows::<2>(2 * i).norm_squared(),
+                    })
+                    .sum::<f64>()
+            })
             .sum();
         photos + unknowns.component_div(ranges).norm_squared()
     }
 
     /// Expected error of the least certain marker's position in meters, one standard deviation.
     fn marker_error(&self, unknowns: &DVector<f64>) -> f64 {
-        let (normal, _) = self.linearize(unknowns, &self.ranges());
-        let Some(factor) = normal.cholesky() else {
+        let normal = self.linearize(unknowns, &self.ranges());
+        let Some(mut covariance) = normal.covariance(self.first_marker()) else {
             return f64::INFINITY;
         };
-        let covariance = factor.inverse();
-        let first = self.first_marker();
+        if self.free_dots {
+            let Some(shape) = shape_only(&self.marker_places(unknowns)) else {
+                return f64::INFINITY;
+            };
+            covariance = &shape * covariance * &shape;
+        }
         let largest = (0..self.markers.len())
-            .map(|i| {
-                covariance
-                    .fixed_view::<3, 3>(first + 3 * i, first + 3 * i)
-                    .trace()
-            })
+            .map(|i| covariance.fixed_view::<3, 3>(3 * i, 3 * i).trace())
             .fold(0.0, f64::max);
         // If the lights fit worse than expected, so does the expected error.
         let misses: Vec<Vector2<f64>> = (0..self.views.len())
@@ -598,38 +829,71 @@ impl Fit {
     }
 
     /// The normal equations at `unknowns`.
-    fn linearize(
-        &self,
-        unknowns: &DVector<f64>,
-        ranges: &DVector<f64>,
-    ) -> (DMatrix<f64>, DVector<f64>) {
+    fn linearize(&self, unknowns: &DVector<f64>, ranges: &DVector<f64>) -> Normal {
         let weights = ranges.map(|r| (r * r).recip());
-        let mut normal = DMatrix::from_diagonal(&weights);
-        let mut downhill = -unknowns.component_mul(&weights);
+        let mut normal = Normal::new(&weights, unknowns, self.shared());
         for index in 0..self.views.len() {
             let own = LENS + PER_PHOTO * index;
             let columns: Vec<usize> = (0..LENS)
                 .chain(own..own + PER_PHOTO)
-                .chain(self.first_marker()..self.unknowns())
+                .chain(self.first_crooked()..self.shared())
                 .collect();
             let here = self.residuals(index, unknowns);
+            // With these weights, the squares pull as hard as the loss does.
+            let weights = DVector::from_fn(here.len(), |row, _| {
+                let far_off = self.far_off(index, &here, row / 2);
+                far_off.map_or(1.0, |size| (DOT_PULL_LIMIT / size).sqrt())
+            });
+            let far = here.clone();
+            let slope_of = |moved: &DVector<f64>| {
+                (self.residuals(index, moved) - &far).component_mul(&weights)
+            };
             let mut slopes = DMatrix::zeros(here.len(), columns.len());
             for (column, &unknown) in columns.iter().enumerate() {
                 let step = DERIVATIVE_STEP * ranges[unknown];
                 let mut moved = unknowns.clone();
                 moved[unknown] += step;
-                slopes.set_column(column, &((self.residuals(index, &moved) - &here) / step));
+                slopes.set_column(column, &(slope_of(&moved) / step));
             }
+            let here = here.component_mul(&weights);
             let square = slopes.tr_mul(&slopes);
             let pull = slopes.tr_mul(&here);
             for (a, &row) in columns.iter().enumerate() {
-                downhill[row] -= pull[a];
+                normal.downhill[row] -= pull[a];
                 for (b, &column) in columns.iter().enumerate() {
-                    normal[(row, column)] += square[(a, b)];
+                    normal.cameras[(row, column)] += square[(a, b)];
+                }
+            }
+
+            let sights: Vec<Sight> = self
+                .dots_in(index, unknowns)
+                .chain(self.lights_in(index, unknowns))
+                .collect();
+            // Each pixel depends on one point, so all of them can move at once.
+            let toward: [DVector<f64>; 3] = std::array::from_fn(|axis| {
+                let mut moved = unknowns.clone();
+                for unknown in (self.shared() + axis..unknowns.len()).step_by(3) {
+                    moved[unknown] += DERIVATIVE_STEP * ranges[unknown];
+                }
+                slope_of(&moved)
+            });
+            for (i, sight) in sights.iter().enumerate() {
+                let Some(point) = sight.point else { continue };
+                let first = self.shared() + 3 * point;
+                let slope = Matrix2x3::from_fn(|row, axis| {
+                    toward[axis][2 * i + row] / (DERIVATIVE_STEP * ranges[first + axis])
+                });
+                let part = &mut normal.points[point];
+                part.own += slope.transpose() * slope;
+                part.downhill -= slope.transpose() * here.fixed_rows::<2>(2 * i);
+                let with_cameras = slope.transpose() * slopes.fixed_rows::<2>(2 * i);
+                for (a, &column) in columns.iter().enumerate() {
+                    let mut across = part.with_cameras.column_mut(column);
+                    across += with_cameras.column(a);
                 }
             }
         }
-        (normal, downhill)
+        normal
     }
 
     /// Levenberg-Marquardt from the starting values.
@@ -642,17 +906,11 @@ impl Fit {
         let mut cost = self.cost(&unknowns, &ranges);
         let mut damping = 1e-3;
         for _ in 0..MAX_STEPS {
-            let (normal, downhill) = self.linearize(&unknowns, &ranges);
+            let normal = self.linearize(&unknowns, &ranges);
             let mut before = cost;
             // Raise the damping until a step helps.
             while damping < 1e9 {
-                let mut damped = normal.clone();
-                for i in 0..damped.nrows() {
-                    damped[(i, i)] *= 1.0 + damping;
-                }
-                let next = damped
-                    .cholesky()
-                    .map(|factor| &unknowns + factor.solve(&downhill));
+                let next = normal.step(damping).map(|step| &unknowns + step);
                 if let Some(next) = next {
                     let next_cost = self.cost(&next, &ranges);
                     if next_cost < cost {
@@ -672,6 +930,7 @@ impl Fit {
     }
 }
 
+mod normal;
 mod tracks;
 
 #[cfg(test)]

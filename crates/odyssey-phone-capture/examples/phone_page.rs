@@ -16,7 +16,7 @@
 
 use std::net::Ipv4Addr;
 
-use odyssey_autocalib::pattern::Pattern;
+use odyssey_autocalib::pattern::{Pattern, Picture};
 use odyssey_phone_capture::{Event, Reach, Screen, run};
 use tokio::sync::{mpsc, watch};
 
@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (ip, size_m): (Ipv4Addr, [f64; 2]) = (ip.parse()?, [width.parse()?, height.parse()?]);
     let screen = Screen {
         size_m,
-        pattern: Pattern::with_code(size_m[0] / size_m[1]),
+        pattern: Pattern::with_code(size_m[0] / size_m[1], Picture::Flat),
         whole_picture: true,
     };
     let addresses = watch::Sender::new(vec![ip]);
