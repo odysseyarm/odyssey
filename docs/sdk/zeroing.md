@@ -168,15 +168,16 @@ event your app aimed with, so that the hub zeroes on that exact pose.
 
 `rezero` uses a hub service that has no compatibility promise, so a release of
 Odyssey Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it.
-A hub without it fails the call with gRPC status 12 (`UNIMPLEMENTED`). Fall back
-to `zero` in that case:
+Without it, the call fails with `DesktopTooOld` as the [reason](./errors.md).
+Fall back to `zero` in that case:
 
 ```csharp
 try
 {
     await client.Rezero(device, target, trackingEvent);
 }
-catch (Ohc.uniffi.ClientException.RpcFailure error) when (error.source.Code() == 12)
+catch (Ohc.uniffi.ClientException.RpcFailure error)
+    when (error.source.Reason() == Ohc.uniffi.FailureReason.DesktopTooOld)
 {
     await client.Zero(device, translation, target);
 }

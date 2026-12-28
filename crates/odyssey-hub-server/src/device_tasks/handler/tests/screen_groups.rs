@@ -17,6 +17,7 @@ use super::{
     ScreenGroupStore, WAIT, WireError, device, hello, oneshot, start_handler_with_screens,
 };
 use crate::device_tasks::handler::screen_groups::EXPOSURE_RETRY_DELAY;
+use crate::device_tasks::messages::TaskError;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::wire_list;
@@ -127,20 +128,20 @@ impl Room {
         subscribe(&self.harness).await;
     }
 
-    async fn follow(&self) -> Result<(), String> {
+    async fn follow(&self) -> Result<(), TaskError> {
         self.ask(|reply| DeviceTaskMessage::FollowScreenGroup { reply })
             .await
     }
 
-    async fn take_exposure_from(&self, mode: ExposureMode) -> Result<(), String> {
+    async fn take_exposure_from(&self, mode: ExposureMode) -> Result<(), TaskError> {
         self.ask(|reply| DeviceTaskMessage::SetExposureMode { mode, reply })
             .await
     }
 
     async fn ask<T>(
         &self,
-        message: impl FnOnce(oneshot::Sender<Result<T, String>>) -> DeviceTaskMessage,
-    ) -> Result<T, String> {
+        message: impl FnOnce(oneshot::Sender<Result<T, TaskError>>) -> DeviceTaskMessage,
+    ) -> Result<T, TaskError> {
         self.harness.ask(message).await
     }
 
@@ -161,7 +162,7 @@ impl Room {
         groups.tracker(super::UUID).expect("it was here").clone()
     }
 
-    async fn write_register(&self, address: u8, data: u8) -> Result<(), String> {
+    async fn write_register(&self, address: u8, data: u8) -> Result<(), TaskError> {
         self.ask(|reply| DeviceTaskMessage::WriteRegister {
             port: odyssey_protocol::Port::Nf,
             bank: 0,
@@ -172,7 +173,7 @@ impl Room {
         .await
     }
 
-    async fn flash(&self) -> Result<(), String> {
+    async fn flash(&self) -> Result<(), TaskError> {
         self.ask(|reply| DeviceTaskMessage::FlashSettings { reply })
             .await
     }
@@ -402,6 +403,9 @@ async fn a_tracker_follows_its_groups_exposure() {
     room.follow().await.unwrap();
     assert_eq!(room.exposures(), [(60, 5), (20, 2)]);
     assert_eq!(room.saved().own, Some(FACTORY));
+    // The frame rate limits the exposure that every tracker of the group shares.
+    let frame_rate = room.write_register(FRAME_RATE_REGISTER, 1).await;
+    assert_eq!(frame_rate, Err(TaskError::SharedExposure));
 
     // The second screen has no exposure, so the tracker goes back to its own.
     room.move_all(SECOND);

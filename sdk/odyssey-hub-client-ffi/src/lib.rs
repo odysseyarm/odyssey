@@ -19,11 +19,11 @@
 //! Callbacks that are already running may finish after `rt_free` returns.
 //!
 //! Event callback payloads are initialized only when the error is `None`.
-//! `NotConnected` means no connection has been established. `RpcFailure` means
-//! a request or stream failed. `StreamEnd` means a stream closed without an error.
+//! `NotConnected` means no connection has been established. `StreamEnd` means a
+//! stream closed without an error.
 //!
 //! A client's connection runs on the runtime passed to `client_connect`. After
-//! that runtime is freed, calls on the client fail with `RpcFailure` until the
+//! that runtime is freed, calls on the client fail with `ConnectFailure` until the
 //! client connects again on a live runtime.
 //! The C event ABI omits event kinds it cannot represent.
 //!

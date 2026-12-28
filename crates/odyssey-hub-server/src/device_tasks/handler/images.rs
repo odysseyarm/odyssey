@@ -53,7 +53,8 @@ fn image_error(error: odyssey_usb::Error) -> Status {
         }
         odyssey_usb::Error::ImageUnsupported
         | odyssey_usb::Error::ImageStatus(ImageStatusCode::Unsupported) => {
-            Status::unimplemented("device firmware does not support live images")
+            // Not "unimplemented", which tells a client that the hub is too old for the call.
+            Status::failed_precondition("device firmware does not support live images")
         }
         odyssey_usb::Error::ImageStatus(ImageStatusCode::UnsupportedCamera) => {
             Status::invalid_argument("camera is not supported by this device")

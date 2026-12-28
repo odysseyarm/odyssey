@@ -33,5 +33,5 @@ pub(crate) use manager::Simulation;
 pub(crate) use manager::device_tasks;
 pub(crate) use messages::{
     AccessoryReply, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals,
-    Message, SystemPairingOutcome,
+    Message, Reply, SystemPairingOutcome, TaskError,
 };

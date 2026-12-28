@@ -21,6 +21,7 @@ use tokio::time::Instant;
 
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 use crate::device_tasks::context::Calibrations;
+use crate::device_tasks::messages::TaskError;
 use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::{ScreenGroupStore, usable_group, wire_group};
@@ -428,7 +429,7 @@ impl DeviceHandler {
             && !self.screen_groups.waits_to_retry()
             && let Err(error) = self.apply_group_exposure().await
         {
-            tracing::warn!(error, "Could not apply the screen group's exposure");
+            tracing::warn!(%error, "Could not apply the screen group's exposure");
         }
         let scope = self.screen_groups.scope();
         if self.tracker.screen_scope() != scope {
@@ -439,7 +440,7 @@ impl DeviceHandler {
 
     /// Brings the tracker in line with its group and says why it couldn't. Its screens have to be
     /// checked again.
-    pub(super) async fn follow_screen_group(&mut self) -> Result<(), String> {
+    pub(super) async fn follow_screen_group(&mut self) -> Result<(), TaskError> {
         self.refresh_screen_groups();
         let result = self.apply_group_exposure().await;
         self.tracker.select_screen_scope(self.screen_groups.scope());
@@ -449,7 +450,7 @@ impl DeviceHandler {
 
     /// Gives the tracker the exposure it should have, unless it has it: its group's, or its own
     /// when the group has none or the tracker doesn't use the group's.
-    async fn apply_group_exposure(&mut self) -> Result<(), String> {
+    async fn apply_group_exposure(&mut self) -> Result<(), TaskError> {
         let groups = &self.screen_groups;
         if !groups.supported {
             return Ok(());
@@ -485,7 +486,9 @@ impl DeviceHandler {
             if let Some(link) = links.first() {
                 self.screen_groups.keep_own_exposure(link, &store).await;
             } else if wanted.is_some() {
-                return Err("Reconnect the tracker before you move it to another screen.".into());
+                return Err(TaskError::not_connected(
+                    "Reconnect the tracker before you move it to another screen.",
+                ));
             }
         }
         let target = match wanted {
@@ -543,7 +546,7 @@ impl DeviceHandler {
     }
 
     /// Why the exposure can't change right now, if so.
-    fn exposure_in_use(&self) -> Result<(), String> {
+    fn exposure_in_use(&self) -> Result<(), TaskError> {
         if self.is_in_image_mode() {
             return Err(
                 "Close the camera preview and restore tracking before changing the exposure."
@@ -555,7 +558,7 @@ impl DeviceHandler {
 
     /// Chooses where the tracker takes its exposure from and saves the choice. A group with no
     /// saved exposure can't supply one, so the tracker keeps its own until it does.
-    pub(super) async fn set_exposure_mode(&mut self, mode: ExposureMode) -> Result<(), String> {
+    pub(super) async fn set_exposure_mode(&mut self, mode: ExposureMode) -> Result<(), TaskError> {
         self.exposure_in_use()?;
         self.refresh_screen_groups();
         if mode == ExposureMode::Group && self.screen_groups.mode == ExposureMode::Group {
@@ -599,7 +602,7 @@ impl DeviceHandler {
     pub(super) async fn set_own_exposure(
         &mut self,
         preset: ScreenExposurePreset,
-    ) -> Result<(), String> {
+    ) -> Result<(), TaskError> {
         self.exposure_in_use()?;
         self.refresh_screen_groups();
         self.write_own_exposure(preset).await?;
@@ -642,7 +645,7 @@ impl DeviceHandler {
     pub(super) async fn edit_own_exposure(
         &mut self,
         edit: impl FnOnce(&mut ScreenExposurePreset),
-    ) -> Result<(), String> {
+    ) -> Result<(), TaskError> {
         let changed = self
             .screen_groups
             .note(&self.context.screen_groups, |saved| {
@@ -660,7 +663,7 @@ impl DeviceHandler {
     /// has to make way for its own first. Returns what to put back.
     pub(super) async fn own_exposure_for_saving(
         &mut self,
-    ) -> Result<Option<ScreenExposurePreset>, String> {
+    ) -> Result<Option<ScreenExposurePreset>, TaskError> {
         let Some((own, group)) = self.screen_groups.replaced_exposure() else {
             return Ok(None);
         };
@@ -679,15 +682,15 @@ impl DeviceHandler {
 const GROUP_NOT_SAVED: &str =
     "The change is active, but Odyssey couldn't save it for next time. Make it again to retry.";
 
-async fn save(groups: &ScreenGroupStore) -> Result<(), String> {
+async fn save(groups: &ScreenGroupStore) -> Result<(), TaskError> {
     groups.save().await.map_err(|error| {
         tracing::warn!(%error, "Could not save the screen groups");
-        GROUP_NOT_SAVED.to_owned()
+        GROUP_NOT_SAVED.into()
     })
 }
 
 /// Why no tracker can use this exposure and gain, if so.
-pub(crate) fn check_exposure(preset: ScreenExposurePreset) -> Result<(), String> {
+pub(crate) fn check_exposure(preset: ScreenExposurePreset) -> Result<(), TaskError> {
     exposure_request(preset)?;
     Ok(())
 }
@@ -705,7 +708,7 @@ fn exposure_request(preset: ScreenExposurePreset) -> Result<Request, ExposureErr
 }
 
 /// The exposure and gain someone set, from the registers that auto exposure doesn't move.
-async fn read_configured(device: &VmDevice) -> Result<ScreenExposurePreset, String> {
+async fn read_configured(device: &VmDevice) -> Result<ScreenExposurePreset, TaskError> {
     call_with_timeout(
         CALL_TIMEOUT,
         "Reading tracker exposure",
@@ -752,9 +755,12 @@ impl ExposureError {
     }
 }
 
-impl From<ExposureError> for String {
+impl From<ExposureError> for TaskError {
     fn from(error: ExposureError) -> Self {
-        error.to_string()
+        match error {
+            ExposureError::NoLink => Self::not_connected(error.to_string()),
+            _ => Self::Other(error.to_string()),
+        }
     }
 }
 

@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use futures_util::stream::StreamExt as _;
-use odyssey_hub_client::client::Client as NativeClient;
+use odyssey_hub_client::client::{Client as NativeClient, FailureReason};
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -76,17 +76,53 @@ pub enum ClientError {
     NotConnected,
     /// A stream closed without an error.
     StreamEnd,
-    /// Connecting to the hub failed.
+    /// Odyssey Desktop isn't running, or closed before it answered.
     ConnectFailure,
-    /// A request or stream failed.
+    /// A request or stream failed for another reason.
     ///
     /// Since: FFI SDK 0.1.1.
     RpcFailure,
+    /// This Odyssey Desktop is too old for the call. Ask the user to update it.
+    ///
+    /// Since: Unreleased.
+    DesktopTooOld,
+    /// The device isn't in the device list, or left it before the call was done.
+    ///
+    /// Since: Unreleased.
+    DeviceGone,
+    /// The device is in the list, but has no connection right now that the call can use.
+    ///
+    /// Since: Unreleased.
+    DeviceNotConnected,
+    /// The device uses the exposure that its screens share, which the call would change. Give the
+    /// device an exposure of its own in Odyssey Desktop first.
+    ///
+    /// Since: Unreleased.
+    SharedExposure,
+}
+
+impl From<Option<FailureReason>> for ClientError {
+    fn from(reason: Option<FailureReason>) -> Self {
+        match reason {
+            Some(FailureReason::HubNotRunning) => Self::ConnectFailure,
+            Some(FailureReason::HubTooOld) => Self::DesktopTooOld,
+            Some(FailureReason::DeviceGone) => Self::DeviceGone,
+            Some(FailureReason::DeviceNotConnected) => Self::DeviceNotConnected,
+            Some(FailureReason::SharedExposure) => Self::SharedExposure,
+            None => Self::RpcFailure,
+        }
+    }
 }
 
 impl From<odyssey_hub_client::client::ClientError> for ClientError {
-    fn from(_: odyssey_hub_client::client::ClientError) -> Self {
-        Self::RpcFailure
+    fn from(error: odyssey_hub_client::client::ClientError) -> Self {
+        error.reason().into()
+    }
+}
+
+impl From<odyssey_hub_client::client::RpcError> for ClientError {
+    fn from(error: odyssey_hub_client::client::RpcError) -> Self {
+        error.reason().into()
     }
 }
 
@@ -292,12 +328,8 @@ pub unsafe extern "C" fn client_start_stream(
                             );
                             break;
                         }
-                        Some(Err(_)) => {
-                            callback(
-                                userdata,
-                                ClientError::RpcFailure,
-                                std::mem::MaybeUninit::uninit(),
-                            );
+                        Some(Err(error)) => {
+                            callback(userdata, error.into(), std::mem::MaybeUninit::uninit());
                             break;
                         }
                     }
@@ -715,7 +747,7 @@ pub unsafe extern "C" fn client_get_screen_info_by_id(
 /// The array is borrowed only for the duration of the callback. To keep any screens, copy them
 /// before the callback returns. Do not free the array. An empty list is passed as null.
 ///
-/// Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with `RpcFailure`.
+/// Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with `DesktopTooOld`.
 ///
 /// # Safety
 ///
@@ -756,7 +788,7 @@ pub unsafe extern "C" fn client_get_screen_list(
 /// The array is borrowed only for the duration of its callback. To keep any screens, copy them
 /// before the callback returns. Do not free the array. An empty list is passed as null.
 ///
-/// Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with `RpcFailure`.
+/// Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with `DesktopTooOld`.
 ///
 /// # Safety
 ///
@@ -792,7 +824,7 @@ pub unsafe extern "C" fn client_subscribe_screen_list(
         let end = loop {
             match stream.next().await {
                 Some(Ok(screens)) => pass_screens(userdata, callback, screens),
-                Some(Err(_)) => break ClientError::RpcFailure,
+                Some(Err(error)) => break error.into(),
                 None => break ClientError::StreamEnd,
             }
         };
@@ -867,8 +899,8 @@ pub unsafe extern "C" fn client_subscribe_device_list(
                             callback(userdata, ClientError::StreamEnd, std::ptr::null_mut(), 0);
                             break;
                         }
-                        Some(Err(_)) => {
-                            callback(userdata, ClientError::RpcFailure, std::ptr::null_mut(), 0);
+                        Some(Err(error)) => {
+                            callback(userdata, error.into(), std::ptr::null_mut(), 0);
                             break;
                         }
                     }
@@ -924,8 +956,8 @@ pub unsafe extern "C" fn client_subscribe_shot_delay(
                             callback(userdata, ClientError::StreamEnd, 0);
                             break;
                         }
-                        Some(Err(_)) => {
-                            callback(userdata, ClientError::RpcFailure, 0);
+                        Some(Err(error)) => {
+                            callback(userdata, error.into(), 0);
                             break;
                         }
                     }
@@ -940,6 +972,7 @@ pub unsafe extern "C" fn client_subscribe_shot_delay(
 
 #[cfg(test)]
 mod tests {
+    use odyssey_hub_client::client;
     use odyssey_hub_common as common;
 
     use super::*;
@@ -993,6 +1026,17 @@ mod tests {
             pass_screens(userdata, keep_ids, screens.collect());
             assert_eq!(seen, ids);
         }
+    }
+
+    #[test]
+    fn a_failure_says_what_an_app_can_do() {
+        let error = |status| ClientError::from(client::ClientError::from(status));
+        let missing_call = error(tonic::Status::unimplemented(""));
+        assert_eq!(missing_call, ClientError::DesktopTooOld);
+        let broken = error(tonic::Status::from_error("the connection broke".into()));
+        assert_eq!(broken, ClientError::ConnectFailure);
+        let other = error(tonic::Status::internal("the flash is full"));
+        assert_eq!(other, ClientError::RpcFailure);
     }
 
     #[test]

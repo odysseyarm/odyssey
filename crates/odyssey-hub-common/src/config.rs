@@ -19,10 +19,6 @@ use crate::hexkeymap::HexKeyMapN;
 
 mod screen_groups;
 
-/// Why the hub refuses to write the exposure, gain or frame rate of a tracker that uses the
-/// exposure of its screens. Desktop looks for this text to explain what to do.
-pub const SHARED_EXPOSURE_REFUSED: &str = "This tracker uses the shared exposure. Change it on Screens, or give the tracker a custom one.";
-
 pub use screen_groups::{
     Arrangement, CalibratedScreens, ScreenGroup, ScreenGroupChange, ScreenGroupError,
     ScreenGroupId, ScreenGroups, ScreenPower, TrackerGroups, screens_label,

@@ -34,7 +34,7 @@ use tracing::{Instrument as _, debug, info, warn};
 
 use super::connection::streams_refused;
 use super::context::DeviceTaskContext;
-use super::messages::{DeviceTaskMessage, ImageConflict, Message};
+use super::messages::{DeviceTaskMessage, ImageConflict, Message, TaskError};
 use super::sensor_streams::{DeviceStreamEvent, SensorStreams, StreamRestartTimers};
 use super::tracking::DeviceTracker;
 use super::transport_selection::TransportSelection;
@@ -309,9 +309,9 @@ impl DeviceHandler {
                 self.stop_image_session(None).await;
                 let result = match self.connections.control_device.clone() {
                     Some(device) => tokio::time::timeout(CALL_TIMEOUT, device.reboot()).await
-                        .map_err(|error| format!("Device reboot acknowledgement timed out: {error}; power-cycle and reconnect if it does not return."))
-                        .and_then(|result| result.map_err(|error| error.to_string())),
-                    None => Err("No USB control endpoint; power-cycle the device and reconnect.".to_owned()),
+                        .map_err(|error| format!("Device reboot acknowledgement timed out: {error}; power-cycle and reconnect if it does not return.").into())
+                        .and_then(|result| Ok(result?)),
+                    None => Err(TaskError::not_connected("No USB control endpoint; power-cycle the device and reconnect.")),
                 };
                 let accepted = result.is_ok();
                 let _ = reply.send(result);
@@ -602,16 +602,16 @@ fn log_config_read(
     }
 }
 
-/// Runs `call` for at most `limit`, flattening a failure or a timeout into the error string
-/// that RPC replies carry.
-async fn call_with_timeout<T, E: ToString>(
+/// Runs `call` for at most `limit`, flattening a failure or a timeout into the error that RPC
+/// replies carry.
+async fn call_with_timeout<T>(
     limit: Duration,
     call_name: &str,
-    call: impl Future<Output = Result<T, E>>,
-) -> Result<T, String> {
+    call: impl Future<Output = odyssey_usb::Result<T>>,
+) -> Result<T, TaskError> {
     match tokio::time::timeout(limit, call).await {
-        Ok(result) => result.map_err(|e| e.to_string()),
-        Err(_) => Err(format!("{call_name} timed out")),
+        Ok(result) => Ok(result?),
+        Err(_) => Err(format!("{call_name} timed out").into()),
     }
 }
 
@@ -623,12 +623,14 @@ async fn call_over_links<T, Call, Fut>(
     limit: Duration,
     call_name: &str,
     call: Call,
-) -> Result<T, String>
+) -> Result<T, TaskError>
 where
     Call: Fn(VmDevice) -> Fut,
     Fut: Future<Output = odyssey_usb::Result<T>>,
 {
-    let mut result = Err(format!("{call_name}: no device available"));
+    let mut result = Err(TaskError::not_connected(format!(
+        "{call_name}: no device available"
+    )));
     for (attempt, link) in links.iter().enumerate() {
         if let Err(e) = &result
             && attempt > 0

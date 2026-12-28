@@ -7,11 +7,13 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
-- `client_get_screen_list` gets every calibrated screen with its corners, and `client_subscribe_screen_list` also calls back when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. With an older one they fail with `RpcFailure`, so call `client_get_screen_info_by_id` for each screen instead.
+- `client_get_screen_list` gets every calibrated screen with its corners, and `client_subscribe_screen_list` also calls back when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. With an older one they fail with `DESKTOP_TOO_OLD`, so call `client_get_screen_info_by_id` for each screen instead.
 - `ohc_DeviceGate` has two new values. `NO_USB_PERMISSION` means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all.
+- `ohc_ClientError` says why a request failed when your app can do something about it: `DESKTOP_TOO_OLD`, `DEVICE_GONE`, `DEVICE_NOT_CONNECTED` or `SHARED_EXPOSURE`. The Errors page of the SDK docs says what to do about each.
 
 ### Changed
 
+- A request that fails because Odyssey Desktop closed gets `CONNECT_FAILURE`. Before, it got `RPC_FAILURE`, like every other failure.
 - **Breaking:** The callbacks of `client_zero` and `client_reset_zero` get an `ohc_ZeroOutcome` after the error: `DONE`, or `NO_AIM` when the device can't see a calibrated screen. Before, your app had to wait for the `ZERO_RESULT` event, which still arrives. Odyssey Desktop 0.7.5 and earlier only send the event, and the outcome is `UNKNOWN` with them.
 
 ### Fixed

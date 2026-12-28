@@ -28,7 +28,8 @@ use self::dongle::DongleIdentity;
 use super::context::{DeviceAddress, DeviceTaskContext};
 use super::device_handles::DeviceHandles;
 use super::messages::{
-    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, pairing_failure,
+    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, TaskError,
+    pairing_failure,
 };
 
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
@@ -308,18 +309,18 @@ impl HubManager {
                     .hub
                     .start_pairing(timeout_ms)
                     .await
-                    .map_err(|e| e.to_string());
+                    .map_err(TaskError::from);
                 if result.is_ok() {
                     self.spawn_pairing_result_watcher();
                 }
                 let _ = reply.send(result);
             }
             ControlCommand::CancelPairing { reply } => {
-                let result = self.hub.cancel_pairing().await.map_err(|e| e.to_string());
+                let result = self.hub.cancel_pairing().await.map_err(TaskError::from);
                 let _ = reply.send(result);
             }
             ControlCommand::ClearBonds { reply } => {
-                let result = self.hub.clear_bonds().await.map_err(|e| e.to_string());
+                let result = self.hub.clear_bonds().await.map_err(TaskError::from);
                 if result.is_ok() {
                     self.bonded.clear();
                     self.context

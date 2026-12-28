@@ -1,3 +1,28 @@
+use std::error::Error as _;
+
+use odyssey_hub_server_interface as proto;
+
+/// Why a call failed, for the cases that a program can act on.
+///
+/// Every other failure has only its text, which is for people.
+///
+/// Since: Unreleased.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureReason {
+    /// Odyssey Desktop isn't running, or closed before it answered. Connect again.
+    HubNotRunning,
+    /// This Odyssey Desktop is too old for the call.
+    HubTooOld,
+    /// The device isn't in the device list, or left it before the call was done.
+    DeviceGone,
+    /// The device is in the list, but has no connection right now that the call can use. Calls for
+    /// pairing need a USB cable.
+    DeviceNotConnected,
+    /// The device uses the exposure of its screen group, which the call would change. Give it an
+    /// exposure of its own first.
+    SharedExposure,
+}
+
 /// An error from a hub call, with its gRPC status kept.
 ///
 /// Its `Display` output is only the message the server sent. The `Display` impl of
@@ -10,6 +35,28 @@
 pub struct RpcError(tonic::Status);
 
 impl RpcError {
+    /// Returns why the call failed, or `None` if all a program can do is show the message.
+    ///
+    /// Odyssey Desktop 0.7.5 and older only give [`FailureReason::HubNotRunning`] and
+    /// [`FailureReason::HubTooOld`].
+    ///
+    /// Since: Unreleased.
+    pub fn reason(&self) -> Option<FailureReason> {
+        // The hub's answers have no source. tonic sets it when the connection breaks.
+        if self.0.source().is_some() {
+            return Some(FailureReason::HubNotRunning);
+        }
+        if self.0.code() == tonic::Code::Unimplemented {
+            return Some(FailureReason::HubTooOld);
+        }
+        match proto::failure_reason(&self.0)? {
+            proto::FailureReason::Unspecified => None,
+            proto::FailureReason::DeviceGone => Some(FailureReason::DeviceGone),
+            proto::FailureReason::DeviceNotConnected => Some(FailureReason::DeviceNotConnected),
+            proto::FailureReason::SharedExposure => Some(FailureReason::SharedExposure),
+        }
+    }
+
     /// Consumes the error, returning its gRPC status.
     ///
     /// Since: Odyssey Desktop 0.6.3.
@@ -58,6 +105,20 @@ pub enum ClientError {
     Io(#[from] std::io::Error),
 }
 
+impl ClientError {
+    /// Returns why the call failed, or `None` if all a program can do is show the message. See
+    /// [`RpcError::reason`].
+    ///
+    /// Since: Unreleased.
+    pub fn reason(&self) -> Option<FailureReason> {
+        match self {
+            Self::Rpc(error) => error.reason(),
+            Self::Transport(_) => Some(FailureReason::HubNotRunning),
+            Self::Io(_) => None,
+        }
+    }
+}
+
 /// Lets RPC methods use `?` directly on a `tonic::Status`.
 impl From<tonic::Status> for ClientError {
     fn from(status: tonic::Status) -> Self {
@@ -79,6 +140,23 @@ mod tests {
     fn displays_the_code_when_the_message_is_blank() {
         let error = RpcError::from(tonic::Status::new(tonic::Code::Unavailable, "  "));
         assert_eq!(error.to_string(), tonic::Code::Unavailable.to_string());
+    }
+
+    #[test]
+    fn a_program_can_tell_the_failures_apart() {
+        let reason = |status: tonic::Status| ClientError::from(status).reason();
+        let gone = proto::status_with_reason(
+            tonic::Code::NotFound,
+            "device not found".to_owned(),
+            proto::FailureReason::DeviceGone,
+        );
+        assert_eq!(reason(gone), Some(FailureReason::DeviceGone));
+        // tonic answers this for a method that the hub doesn't have.
+        let missing = tonic::Status::new(tonic::Code::Unimplemented, "");
+        assert_eq!(reason(missing), Some(FailureReason::HubTooOld));
+        let broken = tonic::Status::from_error("the connection broke".into());
+        assert_eq!(reason(broken), Some(FailureReason::HubNotRunning));
+        assert_eq!(reason(tonic::Status::internal("the flash is full")), None);
     }
 
     #[test]

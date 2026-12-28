@@ -5,7 +5,7 @@ use gpui::{
 };
 use odyssey_hub_common::device::{Device, EventsTransport};
 
-use super::op_status::{OpStatus, rpc_failure, status_line};
+use super::op_status::{NoHub, OpStatus, rpc_failure, status_line};
 use super::product_ids::supports_transport_switching;
 use crate::components::ui::{ButtonKind, button};
 use crate::hub::HubHandle;
@@ -71,10 +71,7 @@ impl TransportModePanel {
         let Some(client) = cx.global::<HubHandle>().0.read(cx).client() else {
             tracing::warn!("set_transport_mode failed: not connected to the hub");
             self.user_pending_usb = None;
-            self.status = rpc_failure(
-                "change how the tracker connects",
-                &"not connected to the hub",
-            );
+            self.status = rpc_failure("change how the tracker connects", &NoHub.into());
             self.switching = false;
             return;
         };
@@ -102,12 +99,12 @@ impl TransportModePanel {
                     Ok(Err(error)) => {
                         tracing::error!("set_transport_mode failed: {error:#}");
                         this.user_pending_usb = None;
-                        this.status = rpc_failure("change how the tracker connects", &error);
+                        this.status = rpc_failure("change how the tracker connects", &error.into());
                     }
                     Err(error) => {
                         tracing::error!("set_transport_mode task failed: {error}");
                         this.user_pending_usb = None;
-                        this.status = rpc_failure("change how the tracker connects", &error);
+                        this.status = rpc_failure("change how the tracker connects", &error.into());
                     }
                 }
                 this.switching = false;

@@ -7,6 +7,39 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ffi_common::{Device, Event, ScreenInfo, ZeroOutcome};
 
+/// Why a call failed, for the cases that an app can act on.
+///
+/// Since: Unreleased.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureReason {
+    /// Odyssey Desktop isn't running, or closed before it answered. Connect again with a new
+    /// client.
+    DesktopNotRunning,
+    /// This Odyssey Desktop is too old for the call. Ask the user to update it.
+    DesktopTooOld,
+    /// The device isn't in the device list, or left it before the call was done.
+    DeviceGone,
+    /// The device is in the list, but has no connection right now that the call can use.
+    DeviceNotConnected,
+    /// The device uses the exposure that its screens share, which the call would change. Give the
+    /// device an exposure of its own in Odyssey Desktop first.
+    SharedExposure,
+}
+
+impl From<odyssey_hub_client::client::FailureReason> for FailureReason {
+    fn from(reason: odyssey_hub_client::client::FailureReason) -> Self {
+        use odyssey_hub_client::client::FailureReason as Hub;
+
+        match reason {
+            Hub::HubNotRunning => Self::DesktopNotRunning,
+            Hub::HubTooOld => Self::DesktopTooOld,
+            Hub::DeviceGone => Self::DeviceGone,
+            Hub::DeviceNotConnected => Self::DeviceNotConnected,
+            Hub::SharedExposure => Self::SharedExposure,
+        }
+    }
+}
+
 /// A gRPC failure, with the original typed status kept as its error source.
 ///
 /// Since: UniFFI SDK 0.3.0.
@@ -15,6 +48,7 @@ use crate::ffi_common::{Device, Event, ScreenInfo, ZeroOutcome};
 pub struct RpcFailure {
     #[source]
     source: tonic::Status,
+    reason: Option<FailureReason>,
 }
 
 #[uniffi::export]
@@ -31,6 +65,15 @@ impl RpcFailure {
     /// Since: UniFFI SDK 0.3.0.
     pub fn code(&self) -> u32 {
         self.source.code() as u32
+    }
+
+    /// Returns why the call failed, or nothing if all an app can do is show the message.
+    ///
+    /// Odyssey Desktop 0.7.5 and older only give `DesktopNotRunning` and `DesktopTooOld`.
+    ///
+    /// Since: Unreleased.
+    pub fn reason(&self) -> Option<FailureReason> {
+        self.reason
     }
 }
 
@@ -103,6 +146,7 @@ impl From<RpcError> for ClientError {
     fn from(error: RpcError) -> Self {
         Self::RpcFailure {
             source: Arc::new(RpcFailure {
+                reason: error.reason().map(Into::into),
                 source: error.into_status(),
             }),
         }
@@ -625,9 +669,9 @@ impl Client {
     /// device event.
     ///
     /// This call uses a hub service that has no compatibility promise, so a release of Odyssey
-    /// Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it. A hub without it
-    /// returns `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`). Call `zero` in that case,
-    /// which replaces the sight offset.
+    /// Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it. Without it, the
+    /// call fails with `DesktopTooOld` as the reason. Call `zero` in that case, which replaces the
+    /// sight offset.
     ///
     /// # Errors
     ///
@@ -748,7 +792,7 @@ impl Client {
     ///
     /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
     /// connection failure. Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with
-    /// `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`).
+    /// `DesktopTooOld` as the reason.
     ///
     /// Since: Unreleased.
     #[uniffi::method]
@@ -765,7 +809,7 @@ impl Client {
     ///
     /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
     /// connection failure. Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with
-    /// `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`).
+    /// `DesktopTooOld` as the reason.
     ///
     /// Since: Unreleased.
     #[uniffi::method]
@@ -904,6 +948,15 @@ mod tests {
             }
             assert!(matches!(stream.next().await, Err(ClientError::StreamEnd)));
         });
+    }
+
+    #[test]
+    fn a_failure_says_what_an_app_can_do() {
+        let missing_call = RpcError::from(tonic::Status::unimplemented(""));
+        let ClientError::RpcFailure { source } = missing_call.into() else {
+            panic!("the hub answered");
+        };
+        assert_eq!(source.reason(), Some(FailureReason::DesktopTooOld));
     }
 
     #[test]

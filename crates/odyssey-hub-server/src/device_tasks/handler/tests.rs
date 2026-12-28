@@ -28,7 +28,7 @@ use super::{CALL_TIMEOUT, DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::context::{
     Calibrations, DeviceTaskContext, SavedSettings, ScreenCalibrations,
 };
-use crate::device_tasks::messages::{DeviceTaskMessage, Message, Reply};
+use crate::device_tasks::messages::{DeviceTaskMessage, Message, Reply, TaskError};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
 use crate::device_tasks::tracking::ZeroBasis;
 use crate::device_tasks::transport_selection::TransportSelection;
@@ -544,8 +544,8 @@ async fn radio_update_is_refused_before_any_traffic_on_a_unit_without_the_ota_ca
 impl Harness {
     async fn ask<T>(
         &self,
-        message: impl FnOnce(oneshot::Sender<Result<T, String>>) -> DeviceTaskMessage,
-    ) -> Result<T, String> {
+        message: impl FnOnce(oneshot::Sender<Result<T, TaskError>>) -> DeviceTaskMessage,
+    ) -> Result<T, TaskError> {
         let (reply, answer) = oneshot::channel();
         self.send(message(reply)).await;
         tokio::time::timeout(WAIT, answer)
@@ -1856,7 +1856,7 @@ async fn a_tracker_gets_the_same_time_to_save_over_either_link() {
 async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images() {
     use futures::StreamExt as _;
 
-    type Ask<T> = fn(oneshot::Sender<Result<T, String>>) -> DeviceTaskMessage;
+    type Ask<T> = fn(oneshot::Sender<Result<T, TaskError>>) -> DeviceTaskMessage;
 
     let mut usb = FakeLink::with_images(true);
     let mut connected = device(true);
@@ -1899,11 +1899,11 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
     ];
     for request in reads {
         let refused = harness.ask(request).await.expect_err("refused");
-        assert!(refused.contains("reboot"), "{refused}");
+        assert!(refused.to_string().contains("reboot"), "{refused}");
     }
     for request in writes {
         let refused = harness.ask(request).await.expect_err("refused");
-        assert!(refused.contains("reboot"), "{refused}");
+        assert!(refused.to_string().contains("reboot"), "{refused}");
     }
     let ended = images.next().await.expect("the stream says why it ends");
     assert_eq!(
@@ -1935,7 +1935,7 @@ async fn rejected_image_start_restores_sensor_subscriptions() {
     let error = request_images(&harness)
         .await
         .expect_err("the unit refuses image capture");
-    assert_eq!(error.code(), tonic::Code::Unimplemented);
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     usb.report_impact(813).await;
     harness.expect_impact(813).await;
 }
@@ -2062,7 +2062,8 @@ async fn pairing_is_refused_over_the_bluetooth_link_that_it_would_end() {
             reply,
         })
         .await;
-    started.await.unwrap().expect_err("needs the cable");
+    let refused = started.await.unwrap();
+    assert!(matches!(refused, Err(TaskError::NotConnected(_))));
     let mut requests = link.requests().into_iter();
     assert!(!requests.any(|request| matches!(request, Request::StartPairing(_))));
 }
@@ -2075,7 +2076,8 @@ async fn bond_requests_without_a_control_link_are_refused() {
     });
     let (reply, answer) = oneshot::channel();
     harness.send(DeviceTaskMessage::ListBonds { reply }).await;
-    answer.await.unwrap().expect_err("no control link");
+    let refused = answer.await.unwrap();
+    assert!(matches!(refused, Err(TaskError::NotConnected(_))));
     let (reply, answer) = oneshot::channel();
     harness
         .send(DeviceTaskMessage::RemoveBond {
@@ -2104,7 +2106,7 @@ mod bonds {
         )
     }
 
-    async fn list(harness: &Harness) -> Result<Vec<BondInfo>, String> {
+    async fn list(harness: &Harness) -> Result<Vec<BondInfo>, TaskError> {
         let (reply, answer) = oneshot::channel();
         harness.send(DeviceTaskMessage::ListBonds { reply }).await;
         tokio::time::timeout(WAIT, answer)
@@ -2113,7 +2115,7 @@ mod bonds {
             .expect("handler replies")
     }
 
-    async fn remove(harness: &Harness, bd_addr: [u8; 6]) -> Result<(), String> {
+    async fn remove(harness: &Harness, bd_addr: [u8; 6]) -> Result<(), TaskError> {
         let (reply, answer) = oneshot::channel();
         harness
             .send(DeviceTaskMessage::RemoveBond { bd_addr, reply })

@@ -644,6 +644,22 @@ message ZeroRequest {
   DeviceEvent.TrackingEvent tracking_event = 4;
 }
 
+// The details of a gRPC status, for the failures that a client can act on. A status without them has
+// only its code and its text.
+message FailureDetails {
+  FailureReason reason = 1;
+}
+
+enum FailureReason {
+  FAILURE_REASON_UNSPECIFIED = 0;
+  // The device isn't in the device list, or left it before the hub was done.
+  FAILURE_REASON_DEVICE_GONE = 1;
+  // The device is listed, but has no link right now that carries the request.
+  FAILURE_REASON_DEVICE_NOT_CONNECTED = 2;
+  // The device uses the exposure of its screen group, which the request would change.
+  FAILURE_REASON_SHARED_EXPOSURE = 3;
+}
+
 // How a change to a tracker's zero ended. Every client also gets a ZeroResult or SaveZeroResult
 // event. An older hub only sends the event, and replies with nothing before it makes the change.
 message ZeroReply {

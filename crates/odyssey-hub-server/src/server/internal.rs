@@ -75,9 +75,9 @@ impl HubServer {
         if reasons.is_empty() {
             return Ok(());
         }
-        Err(RpcError::TaskFailed(format!(
-            "Not every connected tracker changed. {}",
-            reasons.join(" ")
+        let reasons = reasons.join(" ");
+        Err(RpcError::Failed(format!(
+            "Not every connected tracker changed. {reasons}"
         )))
     }
 
@@ -99,7 +99,7 @@ impl HubServer {
     async fn save_screen_groups(&self) -> Result<(), RpcError> {
         self.screen_groups.save().await.map_err(|error| {
             tracing::warn!(%error, "Could not save the screen groups");
-            RpcError::TaskFailed(
+            RpcError::Failed(
                 "The change is made, but Odyssey couldn't save it for next time. Make it again to retry.".into(),
             )
         })
@@ -318,7 +318,7 @@ impl Internal for HubServer {
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
         let preset = requested_exposure(request.preset)?;
-        check_exposure(preset).map_err(Status::invalid_argument)?;
+        check_exposure(preset).map_err(|error| Status::invalid_argument(error.to_string()))?;
         let screens = calibrated_screens(&self.screen_calibrations.load());
         self.screen_groups
             .edit(|groups| groups.set_exposure(request.group.into(), preset, &screens))

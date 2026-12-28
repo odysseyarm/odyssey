@@ -23,7 +23,7 @@ use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
 pub use crate::dongle::{DongleInfo, DongleState};
-pub use crate::error::{ClientError, RpcError};
+pub use crate::error::{ClientError, FailureReason, RpcError};
 
 /// Connection to the hub's local gRPC socket.
 ///
@@ -690,7 +690,7 @@ impl Client {
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the reply is malformed. A hub from before this call
-    /// answers with [`tonic::Code::Unimplemented`].
+    /// fails it with [`FailureReason::HubTooOld`].
     ///
     /// Since: Unreleased.
     pub async fn get_screen_list(&self) -> Result<Vec<common::ScreenInfo>, ClientError> {
@@ -708,8 +708,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns an error if the subscription request fails. A hub from before this call answers with
-    /// [`tonic::Code::Unimplemented`].
+    /// Returns an error if the subscription request fails. A hub from before this call fails
+    /// it with [`FailureReason::HubTooOld`].
     ///
     /// Since: Unreleased.
     pub async fn subscribe_screen_list(

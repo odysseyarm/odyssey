@@ -13,7 +13,7 @@ use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::WatchStream;
 use tonic::Status;
 
-use super::rpc_error::RpcError;
+use super::rpc_error::{RpcError, Task};
 use super::shot_delays::ShotDelays;
 use super::task_sender::TaskSender;
 use crate::device_list::DeviceList;
@@ -67,9 +67,9 @@ impl HubServer {
     ) -> Result<TaskSender<DeviceTaskMessage>, RpcError> {
         let Some(sender) = self.device_list.task_sender(uuid) else {
             tracing::warn!("{rpc}: device {uuid:02x?} not found in device list");
-            return Err(RpcError::NotFound { task: "device" });
+            return Err(RpcError::NotFound(Task::Device));
         };
-        Ok(TaskSender::new("device", sender))
+        Ok(TaskSender::new(Task::Device, sender))
     }
 
     /// The command channel of a listed dongle's task.
@@ -77,8 +77,8 @@ impl HubServer {
         let sender = self
             .dongle_list
             .task_sender(id)
-            .ok_or(RpcError::NotFound { task: "dongle" })?;
-        Ok(TaskSender::new("dongle", sender))
+            .ok_or(RpcError::NotFound(Task::Dongle))?;
+        Ok(TaskSender::new(Task::Dongle, sender))
     }
 
     pub(super) fn device_list_reply(&self) -> DeviceListReply {
@@ -120,7 +120,7 @@ impl HubServer {
         accessories: AccessoryInfoMap,
     ) -> Result<(), RpcError> {
         save_accessory_info(&accessories).await.map_err(|error| {
-            RpcError::TaskFailed(format!("failed to save accessory info map: {error}"))
+            RpcError::Failed(format!("failed to save accessory info map: {error}"))
         })?;
         self.merge_accessory_info(accessories.clone());
         self.accessory_info_sender.send_replace(accessories);

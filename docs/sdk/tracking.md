@@ -80,9 +80,9 @@ a pose.
 `subscribe_screen_list()` gives you the same list at once, and again after every
 calibration, so your app notices when someone calibrates a screen while it runs.
 
-Both need an Odyssey Desktop newer than 0.7.5. An older one fails the call with
-gRPC status 12 (`UNIMPLEMENTED`). It has `get_screen_info_by_id(id)`, which
-returns one screen, or an error if that screen isn't calibrated.
+Both need an Odyssey Desktop newer than 0.7.5. An older one fails the call, with
+`DesktopTooOld` as the [reason](./errors.md). It has `get_screen_info_by_id(id)`,
+which returns one screen, or an error if that screen isn't calibrated.
 
 ## Marker illumination
 

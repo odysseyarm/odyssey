@@ -52,4 +52,5 @@ example, `screen_id` in Rust, Python, and C is `ScreenId` in C#.
 - [Tracking events](./tracking.md): every event the hub sends, field by field.
 - [Scoring shots](./shots.md): find where a device was aimed at the moment it fired.
 - [Zeroing](./zeroing.md): make each device's aimpoint land where its shots do.
+- [Errors](./errors.md): find out why a call failed, and what to do about it.
 <!-- /cards -->
