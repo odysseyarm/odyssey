@@ -277,6 +277,10 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
             .expect("destination page appears");
         pages.push(node.path.last().expect("page has native identity").clone());
         if page == "settings" {
+            // It is in the last card, which is out of view in a window of the default size.
+            client
+                .scroll(Selector::id("settings"), [0.0, 3000.0])
+                .expect("scroll to the end of Settings");
             client
                 .wait_visible(&Selector::id("offline-status"), Duration::from_secs(5))
                 .expect("offline status is available in Settings");
