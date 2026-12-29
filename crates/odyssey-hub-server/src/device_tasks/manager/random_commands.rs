@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use odyssey_protocol::control::ble_address;
 use odyssey_sim::{Command, DONGLE_UUID, Simulator, Target, UNIT_UUID, dongle_uuid, unit_uuid};
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom as _;
@@ -24,7 +25,7 @@ use crate::message_forwarder::MessageForwarder;
 
 const COMMANDS: usize = 30;
 
-/// Which trackers have reports coming in, and which trackers each dongle has.
+/// Which trackers have reports coming in, and the Bluetooth addresses of those each dongle has.
 #[derive(Debug, PartialEq)]
 struct Links {
     trackers: BTreeMap<DeviceAddress, bool>,
@@ -135,7 +136,7 @@ async fn play(seed: u64) -> Result<(), String> {
                     .filter(|unit| unit.dongle == Some(dongle));
                 (
                     format!("SIM-{}", odyssey_sim::uuid_text::format(&dongle)),
-                    connected.map(|unit| unit.uuid).collect(),
+                    connected.map(|unit| ble_address(unit.uuid)).collect(),
                 )
             })
             .into(),
