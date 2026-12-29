@@ -886,6 +886,26 @@ in
       pname = "tracker-link-tests";
       cargoExtraArgs = "--locked --offline --features log";
     };
+    ble-crypto-tests = testArgs {
+      dir = "firmware/ble-crypto";
+      pname = "ble-crypto-tests";
+      cargoExtraArgs = "--locked --offline";
+    };
+    donger-common-tests = testArgs {
+      dir = "firmware/donger-common";
+      pname = "donger-common-tests";
+      cargoExtraArgs = "--locked --offline --features settings";
+    };
+    paj7025-tests = testArgs {
+      dir = "firmware/paj7025";
+      pname = "paj7025-tests";
+      cargoExtraArgs = "--locked --offline";
+    };
+    pag7665qn-tests = testArgs {
+      dir = "firmware/pag7665qn";
+      pname = "pag7665qn-tests";
+      cargoExtraArgs = "--locked --offline";
+    };
     report-queue-tests = testArgs {
       dir = "firmware/report-queue";
       pname = "report-queue-tests";

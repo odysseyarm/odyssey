@@ -277,6 +277,7 @@ version = "0.1.0"
 dependencies = [
  "better-dfu",
  "cfg-noodle",
+ "critical-section",
  "defmt",
  "embassy-executor",
  "embassy-futures",

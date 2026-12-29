@@ -495,7 +495,6 @@ dependencies = [
  "embassy-time",
  "embassy-usb",
  "odyssey-protocol",
- "odyssey-version",
 ]
 
 [[package]]

@@ -20,10 +20,9 @@ impl<S> Pag7665QnSpi<S> {
 impl<S: SpiDevice> Interface for Pag7665QnSpi<S> {
     type Error = S::Error;
     async fn write(&mut self, address: u8, data: &[u8]) -> Result<(), S::Error> {
-        defmt::trace!(
+        trace!(
             "Pag7665QnSpi::write(addr: {=u8:#04X}, data: {=[u8]})",
-            address,
-            data
+            address, data
         );
         self.spi
             .transaction(&mut [Operation::Write(&[address]), Operation::Write(data)])
@@ -32,7 +31,7 @@ impl<S: SpiDevice> Interface for Pag7665QnSpi<S> {
     }
 
     async fn read(&mut self, address: u8, data: &mut [u8]) -> Result<(), S::Error> {
-        defmt::trace!(
+        trace!(
             "Pag7665QnSpi::read(addr: {=u8:#04X}, len: {=usize})",
             address,
             data.len()
@@ -43,7 +42,7 @@ impl<S: SpiDevice> Interface for Pag7665QnSpi<S> {
         self.spi
             .transaction(&mut [Operation::Write(&[address | 0x80]), Operation::Read(data)])
             .await?;
-        defmt::trace!("read result: {=[u8]}", data);
+        trace!("read result: {=[u8]}", data);
         Ok(())
     }
 }
