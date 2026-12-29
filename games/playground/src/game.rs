@@ -54,7 +54,7 @@ impl Screen {
     }
 
     pub(crate) const fn traits(self) -> Traits {
-        let (buttons, plays, lagoon) = match self {
+        let (buttons, plays, lagoon, game) = match self {
             Self::Title
             | Self::Games
             | Self::Connection
@@ -62,15 +62,16 @@ impl Screen {
             | Self::Loads
             | Self::Results
             | Self::Quit
-            | Self::Choose => (true, false, true),
-            Self::Playing => (false, true, true),
-            Self::Range => (true, true, false),
-            Self::Shotgun | Self::Dungeon => (false, true, false),
+            | Self::Choose => (true, false, true, false),
+            Self::Playing => (false, true, true, true),
+            Self::Range => (true, true, false, false),
+            Self::Shotgun | Self::Dungeon => (false, true, false, true),
         };
         Traits {
             buttons,
             plays,
             lagoon,
+            game,
         }
     }
 }
@@ -83,6 +84,8 @@ pub(crate) struct Traits {
     pub(crate) plays: bool,
     /// The lagoon is behind it, and not a place of its own.
     pub(crate) lagoon: bool,
+    /// It has an end, and no buttons. The range is not a game.
+    pub(crate) game: bool,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]

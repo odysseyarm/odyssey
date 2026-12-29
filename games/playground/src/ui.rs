@@ -646,13 +646,38 @@ fn rebuild(
             Screen::Choose => choose(root, &mut ui, &hub),
         })
         .with_children(|root| {
-            // The range has it beside its controls.
-            let shows = layout.screen.traits().plays && layout.screen != Screen::Range;
-            if let Some(notice) = nobody(&hub, &settings).filter(|_| shows) {
+            // The range has both beside its controls.
+            if !layout.screen.traits().game {
+                return;
+            }
+            way_out(root, &ui);
+            if let Some(notice) = nobody(&hub, &settings) {
                 notice.show_over_game(root, &ui);
             }
         });
     *built = Some(layout);
+}
+
+/// Says how to leave a game, which has no button for it that a stray shot could hit. The line fits
+/// above the scores, where no game draws anything.
+fn way_out(root: &mut ChildSpawnerCommands, ui: &Builder) {
+    root.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: vw(5.0),
+            top: vh(0.8),
+            padding: UiRect::axes(vh(1.2), vh(0.3)),
+            border_radius: BorderRadius::all(vh(1.0)),
+            ..default()
+        },
+        BackgroundColor(theme::BACKING),
+    ))
+    .with_child(ui.text(
+        "Press Esc to leave the game",
+        theme::CAPTION,
+        theme::FG_MUTED,
+        false,
+    ));
 }
 
 /// The players in the HUD: everyone connected, and everyone with a score.
@@ -2176,16 +2201,16 @@ mod tests {
             shown(Screen::Results, Clays::new(1)),
         ];
         expect![[r#"
-            Mouse | 700 ×2 | 1:00 | 3
+            Mouse | 700 ×2 | 1:00 | 3 | Press Esc to leave the game
             Skim results | Mouse | 700 | 100% accuracy | 0 in a row | 0 skip shots | Play again | Choose a game | Main menu
-            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | 3
-            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | Nobody is shooting. Ending in 5
+            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | 3 | Press Esc to leave the game
+            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | Nobody is shooting. Ending in 5 | Press Esc to leave the game
             Steady results | No shots fired | Play again | Choose a game | Main menu
-            Mouse | 0 | ♥♥♥♥♥ | Tunnel 1 of 5 | Shoot every creature
+            Mouse | 0 | ♥♥♥♥♥ | Tunnel 1 of 5 | Shoot every creature | Press Esc to leave the game
             You reached tunnel 1 of 5 | No shots fired | Play again | Choose a game | Main menu
-            Mouse | 0 | 2 shells left | Slug, target 1 of 4 | 64 yd
+            Mouse | 0 | 2 shells left | Slug, target 1 of 4 | 64 yd | Press Esc to leave the game
             Slug results | No shots fired | Play again | Choose a game | Main menu
-            Mouse | 0 | 2 shells left | Stand 1 of 5, one clay | Crosser
+            Mouse | 0 | 2 shells left | Stand 1 of 5, one clay | Crosser | Press Esc to leave the game
             Clays results | No shots fired | Play again | Choose a game | Main menu"#]].assert_eq(&shown.join("\n"));
     }
 

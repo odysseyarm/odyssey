@@ -744,8 +744,8 @@ pub(crate) struct Room {
     effort: u32,
     /// Seconds until the next attack.
     rest: f32,
-    /// The group lost a heart here.
-    hurt: bool,
+    /// Attacks that arrived here, without those that a late report stopped.
+    hurts: u32,
 }
 
 impl Room {
@@ -763,7 +763,7 @@ impl Room {
             doors: Vec::new(),
             effort: 0,
             rest: 0.0,
-            hurt: false,
+            hurts: 0,
         }
     }
 
@@ -990,9 +990,7 @@ impl Run {
             return fight.goal();
         }
         match self.stage {
-            Stage::Fighting if self.threats().next().is_some() => {
-                "Shoot the ring to stop the attack"
-            }
+            Stage::Fighting if self.threats().next().is_some() => "Shoot the attacker in the ring",
             Stage::Fighting
                 if self
                     .room
@@ -1086,7 +1084,7 @@ impl Run {
                     self.dice.shuffle(&mut prizes);
                     prizes.truncate(3);
                     self.room.prizes = prizes;
-                    if !self.room.hurt {
+                    if self.room.hurts == 0 {
                         self.group.hurry();
                     }
                     self.begin(Stage::Prizes);
@@ -1182,7 +1180,7 @@ impl Run {
                 Act::Striking if !creature.struck && creature.since >= attack.hit => {
                     creature.struck = true;
                     self.room.rest = pause;
-                    self.room.hurt = true;
+                    self.room.hurts += 1;
                     if self.group.hearts > 0 {
                         self.group.hurt();
                         events.push(Event::Hurt(id));
@@ -1326,6 +1324,7 @@ impl Run {
             self.room.rest = pause;
             if creature.struck {
                 self.group.spare();
+                self.room.hurts -= 1;
             }
         }
         if killed {

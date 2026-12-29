@@ -3,7 +3,7 @@
 The `games/playground/` directory contains Odyssey Playground, one app that holds small
 games for Odyssey trackers, and a shooting range. Skim and Steady take place in a lagoon
 behind the glass of the player's screen. Any number of people can play. Choose **Play**
-to pick a game:
+to pick a game, and press **Esc** to leave it:
 
 - **Skim** is a 60-second round. Targets float, sink, hide behind pillars, or show only
   in the water's reflection.
@@ -13,8 +13,8 @@ to pick a game:
   Players share a plate only when their own would be too small.
 - **Dungeon** is a run through five dark rooms that everyone plays together. Each tracker has
   a gun light. Clear a room, shoot one of three prizes, and shoot a door to choose the next
-  room. When a ring closes around an attacker, shoot it to stop the attack. The group shares
-  its hearts, and starts with five. The jailer waits in the last room. Break the three
+  room. When a ring closes around an attacker, shoot the attacker to stop it. The group
+  shares its hearts, and starts with five. The jailer waits in the last room. Break the three
   locks on its cage, and then shoot its head. The rooms are different in every run.
 - **Sewer** is a run through five dark tunnels, with the same prizes, hearts, and rings as
   Dungeon. Rats come out of the pipes, roaches crawl on the arch, and worms rise where rings

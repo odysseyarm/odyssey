@@ -154,10 +154,10 @@ fn attacks_follow_how_well_the_group_plays() {
     let slower = attack_time(&mut run);
     assert!(slower > normal * 1.1, "{slower}");
 
-    for (hurt, faster) in [(true, false), (false, true)] {
+    for (hurts, faster) in [(1, false), (0, true)] {
         let mut run = Run::new(Site::Dungeon, 1, 1);
         run.room.creatures.clear();
-        run.room.hurt = hurt;
+        run.room.hurts = hurts;
         assert_eq!(run.advance(FRAME, 1), [Event::Cleared]);
         assert_eq!(run.group.pace < 1.0, faster);
     }
@@ -404,6 +404,24 @@ fn a_shot_that_is_reported_late_still_stops_the_attack() {
         assert_eq!(run.group.hearts, u32::from(stops));
         run.advance(LATEST, 1);
         assert_eq!(run.stage == Stage::Lost, !stops);
+    }
+}
+
+#[test]
+fn a_late_stop_gives_back_the_pace_and_the_clean_room() {
+    // The slowest pace does not change with a lost heart, so it cannot be worked out backward.
+    for pace in [1.0, 1.7, 1.8] {
+        let mut run = facing(Kind::Skeleton);
+        run.group.pace = pace;
+        run.advance(WARNING - Kind::Skeleton.attack().hit, 1);
+        let events = run.advance(Kind::Skeleton.attack().hit + 0.1, 1);
+        assert_eq!(events, [Event::Hurt(0)]);
+        assert!(run.group.pace >= pace);
+        run.shoot(ONE, BODY, 0.2);
+        assert_eq!((run.group.pace, run.room.hurts), (pace, 0));
+        run.room.creatures.clear();
+        assert_eq!(run.advance(FRAME, 1), [Event::Cleared]);
+        assert!(run.group.pace < pace);
     }
 }
 

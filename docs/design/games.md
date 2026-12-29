@@ -40,6 +40,8 @@ over bright and dark scenes.
 - When nobody can play, say why and what to do, on the page where players choose a
   game and over a running game.
 - The mouse never shares a score with a tracker.
+- Say on the screen during a game which key leaves it. Do not make it a button, because a stray
+  shot would hit it.
 
 ## Players
 
