@@ -5,7 +5,7 @@
 //! [`poll_event`](Phones::poll_event) until both are empty, and
 //! [`poll_timeout`](Phones::poll_timeout) for when to call again at the latest.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::net::{SocketAddr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
@@ -65,6 +65,8 @@ pub(super) struct Phones {
     /// Where this computer can be reached.
     addresses: Vec<SocketAddrV4>,
     peers: Vec<Peer>,
+    /// The names of connections that were there and ended. The page takes a new name for each.
+    over: HashSet<String>,
     transmits: VecDeque<Transmit>,
     events: VecDeque<Event>,
 }
@@ -83,6 +85,7 @@ impl Phones {
             login: Invite::login(key),
             addresses: Vec::new(),
             peers: Vec::new(),
+            over: HashSet::new(),
             transmits: VecDeque::new(),
             events: VecDeque::new(),
         })
@@ -155,7 +158,7 @@ impl Phones {
     /// Tells the phones that nobody listens any more.
     pub(super) fn close(&mut self, now: Instant) {
         for peer in &mut self.peers {
-            let _ = peer.rtc.close();
+            peer.leave();
         }
         self.settle(now);
     }
@@ -180,8 +183,13 @@ impl Phones {
         for peer in &mut self.peers {
             peer.settle(&mut self.transmits, &mut self.events);
         }
-        self.peers
-            .retain(|peer| peer.rtc.is_alive() && peer.give_up().is_none_or(|at| now < at));
+        let ended =
+            |peer: &mut Peer| !peer.rtc.is_alive() || peer.give_up().is_some_and(|at| at <= now);
+        for peer in self.peers.extract_if(.., ended) {
+            if peer.channel.is_some() {
+                self.over.insert(peer.name);
+            }
+        }
     }
 
     fn rtc(&self, now: Instant) -> Rtc {
@@ -220,11 +228,16 @@ impl Phones {
         Some(phone)
     }
 
-    /// Makes room for a phone that says hello for the first time.
+    /// Makes room for a phone that says hello for the first time. `None` if that connection has
+    /// ended: with an answer to its pings, the phone would believe that it goes on.
     fn welcome(&mut self, name: &str, now: Instant) -> Option<usize> {
+        if self.over.contains(name) {
+            return None;
+        }
         if self.peers.len() == MAX_PEERS {
             let waiting = self.peers.iter().position(|peer| peer.channel.is_none());
-            self.peers.remove(waiting.unwrap_or(0));
+            self.peers[waiting.unwrap_or(0)].leave();
+            self.settle(now);
         }
         let rtc = self
             .connect(name, now)
@@ -264,6 +277,13 @@ impl Phones {
 }
 
 impl Peer {
+    /// Ends the connection and tells the phone, which connects again if it still needs to.
+    fn leave(&mut self) {
+        if self.rtc.close().is_err() {
+            self.rtc.disconnect();
+        }
+    }
+
     /// When to drop it, unless it connects before.
     fn give_up(&self) -> Option<Instant> {
         self.channel.is_none().then(|| self.since + CONNECT_TIMEOUT)
@@ -311,12 +331,12 @@ impl Peer {
             }
             str0m::Event::ChannelClose(_)
             | str0m::Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
-                self.rtc.disconnect();
+                self.leave();
             }
             str0m::Event::ChannelData(data) if data.binary => {
                 if self.photo.len() + data.data.len() > MAX_PHOTO_BYTES {
                     tracing::warn!("a phone sent too much");
-                    self.rtc.disconnect();
+                    self.leave();
                 } else {
                     self.photo.extend(&data.data);
                 }

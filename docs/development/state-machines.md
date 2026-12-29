@@ -30,7 +30,15 @@ Leave to the driver what `async` already does well. For example, it stops a conn
 
 ## Tests
 
-Test the struct with a time that the test counts up. Cover lost and repeated messages, every order that can happen, and the moment just before and at each deadline. Then test the driver once with real I/O.
+Test the struct with a time that the test counts up, and play the driver:
+
+- Write a named test for each rule, including lost and repeated messages, and the moment just before and at each deadline.
+- Write a property test with [`proptest`](https://proptest-rs.github.io/proptest/) for what must always hold, whatever happens in whatever order. For example, no accessory ever has two connections, and every request gets exactly one answer. Check it after every step.
+- Break the struct on purpose once, to see that the tests notice.
+
+When a property test fails, the code or the rule in the test is wrong. Fix it, and keep the case as a named test with the shortest steps that show it. Git ignores the `proptest-regressions` folders, because their seeds mean something else after the next change to the test.
+
+Then test the driver once with real I/O.
 
 ## Examples
 

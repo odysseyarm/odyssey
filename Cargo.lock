@@ -10004,6 +10004,7 @@ dependencies = [
  "odyssey-autocalib",
  "odyssey-common",
  "parking_lot",
+ "proptest",
  "rand 0.9.5",
  "reqwest",
  "serde",

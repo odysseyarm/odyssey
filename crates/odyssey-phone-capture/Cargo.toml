@@ -47,6 +47,7 @@ tracing = { workspace = true }
 wasm-bindgen = { version = "0.2", optional = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 tempfile = "3"
 ts-rs = "12"
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }

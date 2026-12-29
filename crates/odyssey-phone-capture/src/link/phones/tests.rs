@@ -1,5 +1,7 @@
 //! Runs the phones and the computer without a network, in simulated time.
 
+use proptest::prelude::*;
+
 use super::*;
 use crate::Picture;
 
@@ -16,6 +18,8 @@ pub(in crate::link) struct Page {
     channel: ChannelId,
     pub(in crate::link) open: bool,
     pub(in crate::link) closed: bool,
+    /// Nobody answers its pings.
+    unanswered: bool,
     pub(in crate::link) answers: Vec<String>,
 }
 
@@ -53,6 +57,7 @@ impl Page {
             channel,
             open: false,
             closed: false,
+            unanswered: false,
             answers: Vec::new(),
         }
     }
@@ -70,6 +75,10 @@ impl Page {
                 }),
                 Ok(Output::Event(str0m::Event::ChannelOpen(..))) => self.open = true,
                 Ok(Output::Event(str0m::Event::ChannelClose(_))) => self.closed = true,
+                // Like a browser, it is connected again when somebody answers its pings later.
+                Ok(Output::Event(str0m::Event::IceConnectionStateChange(state))) => {
+                    self.unanswered = state == IceConnectionState::Disconnected;
+                }
                 Ok(Output::Event(str0m::Event::ChannelData(data))) => {
                     self.answers.push(String::from_utf8(data.data).unwrap());
                 }
@@ -77,6 +86,11 @@ impl Page {
                 Err(_) => return (transmits, None),
             }
         }
+    }
+
+    /// Whether it believes that the computer is there. If not, the page connects again.
+    fn is_connected(&self) -> bool {
+        self.open && !self.closed && !self.unanswered && self.rtc.is_alive()
     }
 
     /// Returns whether it is still there.
@@ -99,7 +113,19 @@ impl Page {
     }
 }
 
-type Loses = Box<dyn FnMut(&[u8]) -> bool>;
+/// Decides what becomes of a packet: when each copy of it arrives. None means it is lost.
+type Network = Box<dyn FnMut(&[u8]) -> Vec<Duration>>;
+
+/// Loses the packets that `loses` picks and delivers the others at once.
+fn losing(mut loses: impl FnMut(&[u8]) -> bool + 'static) -> Network {
+    Box::new(move |packet| {
+        if loses(packet) {
+            vec![]
+        } else {
+            vec![Duration::ZERO]
+        }
+    })
+}
 
 /// A computer and the phones around it.
 struct Home {
@@ -108,8 +134,9 @@ struct Home {
     pages: Vec<Page>,
     /// What the computer noticed.
     events: Vec<Event>,
-    /// Which packets the network loses.
-    loses: Loses,
+    network: Network,
+    /// Packets on their way, and when they arrive.
+    on_the_way: Vec<(Instant, Transmit)>,
     /// How many phones said hello and went away.
     hellos: u16,
     invite: Invite,
@@ -135,7 +162,8 @@ impl Home {
             phones,
             pages: Vec::new(),
             events: Vec::new(),
-            loses: Box::new(|_| false),
+            network: losing(|_| false),
+            on_the_way: Vec::new(),
             hellos: 0,
             invite,
         }
@@ -165,44 +193,54 @@ impl Home {
         }
     }
 
-    /// Delivers packets until nobody has any, and returns when somebody wants to be called again.
+    /// Hands `packets` to the network.
+    fn send_off(&mut self, packets: Vec<Transmit>) {
+        for packet in packets {
+            for delay in (self.network)(&packet.contents) {
+                let copy = Transmit {
+                    contents: packet.contents.clone(),
+                    ..packet
+                };
+                self.on_the_way.push((self.now + delay, copy));
+            }
+        }
+    }
+
+    /// Delivers packets until none is left for now, and returns when there is more to do.
     fn deliver(&mut self) -> Option<Instant> {
         loop {
-            let mut quiet = true;
-            let mut wake = None;
+            let mut wake = self.phones.poll_timeout();
             for number in 0..self.pages.len() {
                 let (packets, at) = self.pages[number].poll();
                 wake = [wake, at].into_iter().flatten().min();
-                for packet in packets {
-                    quiet = false;
-                    if !(self.loses)(&packet.contents) {
-                        self.phones.handle_packet(
-                            self.now,
-                            packet.source,
-                            COMPUTER,
-                            &packet.contents,
-                        );
-                    }
-                }
+                self.send_off(packets);
             }
-            while let Some(packet) = self.phones.poll_transmit() {
-                quiet = false;
-                assert_eq!(packet.source, SocketAddr::V4(COMPUTER));
-                let to = self.pages.iter().position(|p| p.own == packet.destination);
-                if !(self.loses)(&packet.contents)
-                    && let Some(to) = to
-                {
-                    self.pages[to].receive(self.now, packet.source, &packet.contents);
-                }
-            }
+            let packets: Vec<_> = std::iter::from_fn(|| self.phones.poll_transmit()).collect();
+            let own = SocketAddr::V4(COMPUTER);
+            assert!(packets.iter().all(|packet| packet.source == own));
+            self.send_off(packets);
             while let Some(event) = self.phones.poll_event() {
                 self.events.push(event);
             }
-            if quiet {
-                return [wake, self.phones.poll_timeout()]
-                    .into_iter()
-                    .flatten()
-                    .min();
+            assert!(self.phones.peers.len() <= MAX_PEERS);
+
+            let due = |(at, _): &mut (Instant, Transmit)| *at <= self.now;
+            let arrived: Vec<_> = self.on_the_way.extract_if(.., due).collect();
+            if arrived.is_empty() {
+                let next = self.on_the_way.iter().map(|(at, _)| *at).min();
+                return [wake, next].into_iter().flatten().min();
+            }
+            for (_, packet) in arrived {
+                if packet.destination == own {
+                    self.phones
+                        .handle_packet(self.now, packet.source, COMPUTER, &packet.contents);
+                } else if let Some(page) = self
+                    .pages
+                    .iter_mut()
+                    .find(|page| page.own == packet.destination)
+                {
+                    page.receive(self.now, packet.source, &packet.contents);
+                }
             }
         }
     }
@@ -261,7 +299,7 @@ fn a_photo_arrives_with_its_message_and_gets_an_answer() {
     for lose_one_in in [None, Some(20), Some(6)] {
         let mut home = Home::new();
         let mut sent = 0_usize;
-        home.loses = Box::new(move |_| {
+        home.network = losing(move |_| {
             sent += 1;
             lose_one_in.is_some_and(|n| sent.is_multiple_of(n))
         });
@@ -317,7 +355,7 @@ fn a_phone_that_never_finishes_connecting_is_dropped() {
     assert!(home.connect(connected));
 
     // The second one's connection attempts arrive, and nothing of the encryption (RFC 7983).
-    home.loses = Box::new(|packet| (20..64).contains(&packet[0]));
+    home.network = losing(|packet| (20..64).contains(&packet[0]));
     let start = home.now;
     let stuck = home.open(&home.invite.clone());
     assert!(home.run(LONG, |home| home.phones.peers.len() == 2));
@@ -328,7 +366,7 @@ fn a_phone_that_never_finishes_connecting_is_dropped() {
 
     // The one that is connected stays.
     home.pages.truncate(stuck);
-    home.loses = Box::new(|_| false);
+    home.network = losing(|_| false);
     home.send(connected, false, b"still here");
     assert_eq!(home.said().1, "still here");
 }
@@ -374,9 +412,199 @@ fn phones_hear_that_the_computer_stops_listening() {
     assert!(home.connect(page));
     home.phones.close(home.now);
     let start = home.now;
-    assert!(home.run(LONG, |home| {
-        home.pages[page].closed || !home.pages[page].rtc.is_alive()
-    }));
+    assert!(home.run(LONG, |home| !home.pages[page].is_connected()));
     // At once, so nothing has to stay open for it.
     assert_eq!(home.now, start);
+}
+
+#[test]
+fn a_phone_that_is_dropped_hears_it_and_can_come_back() {
+    let mut home = Home::new();
+    let page = home.open(&home.invite.clone());
+    assert!(home.connect(page));
+    let start = home.now;
+    home.phones.peers[0].leave();
+    home.phones.handle_timeout(start);
+    assert!(home.run(LONG, |home| !home.pages[page].is_connected()));
+    assert_eq!(home.now, start);
+
+    let again = home.open(&home.invite.clone());
+    assert!(home.connect(again));
+    home.send(again, false, b"here again");
+    assert_eq!(home.said().1, "here again");
+}
+
+#[test]
+fn a_phone_that_was_out_of_reach_notices_that_it_was_dropped() {
+    let mut home = Home::new();
+    let page = home.open(&home.invite.clone());
+    assert!(home.connect(page));
+    // The goodbye is lost too.
+    home.network = losing(|_| true);
+    assert!(home.run(LONG, |home| home.phones.peers.is_empty()));
+    home.network = losing(|_| false);
+    // With an answer to its pings, it would believe that the connection goes on.
+    home.run(LONG, |_| false);
+    assert!(!home.pages[page].is_connected());
+    assert!(home.phones.peers.is_empty());
+}
+
+#[test]
+fn the_ninth_phone_replaces_the_first_one_which_hears_it() {
+    let mut home = Home::new();
+    for _ in 0..=MAX_PEERS {
+        let page = home.open(&home.invite.clone());
+        assert!(home.connect(page));
+    }
+    assert!(home.run(LONG, |home| !home.pages[0].is_connected()));
+    assert!(home.pages[1..].iter().all(Page::is_connected));
+}
+
+/// Anything that can happen between a computer and the phones around it.
+#[derive(Clone, Debug)]
+enum Happening {
+    /// Another phone opens the page.
+    Open,
+    /// A phone sends a photo of this many bytes, and then a message.
+    Say(usize, usize),
+    /// A phone is gone without a word.
+    Leave(usize),
+    /// Something else sends a packet to the computer.
+    Stray(Vec<u8>),
+    Wait(u64),
+    /// Nothing gets through for this many milliseconds.
+    Gap(u64),
+}
+
+fn happening() -> impl Strategy<Value = Happening> {
+    prop_oneof![
+        2 => Just(Happening::Open),
+        5 => (0..MAX_PEERS, 0..16_000_usize)
+            .prop_map(|(phone, size)| Happening::Say(phone, size)),
+        1 => (0..MAX_PEERS).prop_map(Happening::Leave),
+        1 => prop::collection::vec(any::<u8>(), 0..200).prop_map(Happening::Stray),
+        3 => (0..3000_u64).prop_map(Happening::Wait),
+        1 => (0..30_000_u64).prop_map(Happening::Gap),
+    ]
+}
+
+/// What becomes of the packets, one after the other and then from the start again.
+fn network() -> impl Strategy<Value = Vec<Vec<Duration>>> {
+    let delay = || (0..80_u64).prop_map(Duration::from_millis);
+    let fate = prop_oneof![
+        12 => Just(vec![Duration::ZERO]),
+        2 => delay().prop_map(|delay| vec![delay]),
+        1 => (delay(), delay()).prop_map(|(first, second)| vec![first, second]),
+        1 => Just(vec![]),
+    ];
+    prop::collection::vec(fate, 1..80)
+}
+
+/// What one phone said, with the photo that belongs to each message.
+#[derive(Default)]
+struct Spoken {
+    messages: Vec<(String, Vec<u8>)>,
+    /// A photo whose message didn't fit into the link any more.
+    photo: Vec<u8>,
+}
+
+/// Whatever the network does, messages arrive once and in order, and a phone whose messages don't
+/// arrive notices that it lost the computer.
+fn check(happenings: Vec<Happening>, fates: Vec<Vec<Duration>>) {
+    let mut home = Home::new();
+    let invite = home.invite.clone();
+    let mut fates = fates.into_iter().cycle();
+    home.network = Box::new(move |_| fates.next().unwrap());
+    let mut spoken: Vec<Spoken> = Vec::new();
+    for happening in happenings {
+        let connected = |home: &Home, phone: usize| {
+            let phones: Vec<_> = (0..home.pages.len())
+                .filter(|&page| home.pages[page].is_connected())
+                .collect();
+            (!phones.is_empty()).then(|| phones[phone % phones.len()])
+        };
+        match happening {
+            Happening::Open if home.pages.len() < MAX_PEERS => {
+                let page = home.open(&invite);
+                spoken.push(Spoken::default());
+                home.run(Duration::from_secs(5), |home| home.pages[page].open);
+            }
+            Happening::Open => {}
+            Happening::Say(phone, size) => {
+                let Some(page) = connected(&home, phone) else {
+                    continue;
+                };
+                let said = &mut spoken[page];
+                let number = said.messages.len();
+                let photo = vec![u8::try_from(number).unwrap(); size];
+                // Like the page, it sends no pieces of an empty photo. (After an empty message,
+                // str0m 0.26 gets nothing across any more. Browsers send a byte for it.)
+                if !photo.is_empty() && home.pages[page].write(true, &photo) {
+                    said.photo.extend(photo);
+                }
+                let text = format!("{page} says {number}");
+                if home.pages[page].write(false, text.as_bytes()) {
+                    said.messages.push((text, std::mem::take(&mut said.photo)));
+                }
+            }
+            Happening::Leave(phone) => {
+                if let Some(page) = connected(&home, phone) {
+                    // Nobody is at this address any more.
+                    home.pages[page].own = SocketAddr::from(([192, 168, 1, 99], 1));
+                    home.pages[page].rtc.disconnect();
+                }
+            }
+            Happening::Stray(packet) => {
+                let from = SocketAddr::from(([192, 168, 1, 50], 7000));
+                home.phones.handle_packet(home.now, from, COMPUTER, &packet);
+            }
+            Happening::Wait(time) => {
+                home.run(Duration::from_millis(time), |_| false);
+            }
+            Happening::Gap(time) => {
+                let network = std::mem::replace(&mut home.network, losing(|_| true));
+                home.run(Duration::from_millis(time), |_| false);
+                home.network = network;
+            }
+        }
+    }
+    home.network = losing(|_| false);
+    home.run(LONG, |_| false);
+
+    for (page, spoken) in spoken.into_iter().enumerate() {
+        let prefix = format!("{page} says ");
+        let heard: Vec<_> = home
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Said { text, photo, .. } if text.starts_with(&prefix) => {
+                    Some((text.clone(), photo.clone()))
+                }
+                Event::Said { .. } | Event::Opened => None,
+            })
+            .collect();
+        assert!(spoken.messages.starts_with(&heard), "phone {page}");
+        if home.pages[page].is_connected() {
+            assert_eq!(heard.len(), spoken.messages.len(), "phone {page}");
+        }
+    }
+    home.pages.clear();
+    home.run(LONG, |home| home.phones.peers.is_empty());
+    assert!(home.phones.poll_timeout().is_none(), "nobody is forgotten");
+}
+
+proptest! {
+    // Each case is a handful of encrypted connections.
+    #![proptest_config(ProptestConfig {
+        cases: ProptestConfig::default().cases / 8,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn whatever_the_network_does_messages_arrive_or_the_phone_notices(
+        happenings in prop::collection::vec(happening(), 1..20),
+        fates in network(),
+    ) {
+        check(happenings, fates);
+    }
 }
