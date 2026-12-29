@@ -1,5 +1,5 @@
 //! The "Paired computers and dongles" part of a tracker's settings: the unit's stored BLE bonds,
-//! removing one, and pairing this computer's Bluetooth adapter.
+//! removing one, and pairing with this computer's Bluetooth adapter.
 
 use gpui::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
@@ -36,16 +36,16 @@ fn pairing_notice(outcome: Result<SystemPairingResult, String>) -> Notice {
         Ok(SystemPairingResult::Paired) => Notice::Text("Paired with this computer".into()),
         Ok(SystemPairingResult::BondsFull) => Notice::Full,
         Ok(SystemPairingResult::Timeout) => Notice::Text(
-            "Pairing timed out. Make sure the tracker is within range of this computer, then select Pair this computer again."
+            "Pairing timed out. Make sure the tracker is within range of this computer, then select Pair with this computer again."
                 .into(),
         ),
         Ok(SystemPairingResult::Cancelled) => Notice::Text("Pairing cancelled".into()),
         Ok(SystemPairingResult::NotBleMode) => Notice::Text(
-            "The tracker must use Bluetooth to pair with this computer. Under How the tracker connects, select Use Bluetooth. Then select Pair this computer again."
+            "The tracker must use Bluetooth to pair with this computer. Under How the tracker connects, select Use Bluetooth. Then select Pair with this computer again."
                 .into(),
         ),
         Err(error) => Notice::Text(format!(
-            "Couldn't pair with this computer. Make sure Bluetooth is turned on in your computer's settings, then select Pair this computer again. ({error})"
+            "Couldn't pair with this computer. Make sure Bluetooth is turned on in your computer's settings, then select Pair with this computer again. ({error})"
         )),
     }
 }
@@ -314,8 +314,8 @@ impl Render for BondsPanel {
         section = section.child(
             div().flex().child(
                 button(
-                    "pair-this-computer",
-                    "Pair this computer",
+                    "pair-with-this-computer",
+                    "Pair with this computer",
                     ButtonKind::Secondary,
                     p,
                 )

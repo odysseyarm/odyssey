@@ -385,7 +385,7 @@ impl Render for PairingCard {
                 .child(Self::close_button("pairing-close", "Cancel", ButtonKind::Secondary, p, cx)),
         )
         .child(
-            muted("No dongle? To use this computer's Bluetooth instead, open the tracker's settings and select Pair this computer.".into())
+            muted("No dongle? To use this computer's Bluetooth instead, open the tracker's settings and select Pair with this computer.".into())
                 .text_xs(),
         )
     }
