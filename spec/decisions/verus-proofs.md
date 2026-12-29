@@ -12,7 +12,7 @@
 ## Decision
 
 - **A rule is proved with Verus if breaking it would lose or mix up something for good, and no single function shows that it holds.** The first is that a tracker's own exposure survives a group's, in `crates/odyssey-tracker-exposure`.
-- **A proof assumes nothing.** The verifier rejects unproved assumptions. Only code that turns an error into text is left out.
+- **A proof assumes nothing.** The verifier rejects unproved assumptions.
 
 ## Accepted
 

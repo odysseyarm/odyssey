@@ -204,7 +204,7 @@ impl ScreenGroups {
             exposure_mode: wire::ExposureMode::from(self.exposure.mode()).into(),
             presets_supported: self.exposure.is_supported(),
             detected_screens,
-            apply_error: self.exposure.error().map(|error| error.to_string()),
+            apply_error: self.exposure.error().map(explain),
             chosen_screens: self
                 .shared
                 .tracker(self.uuid)
@@ -510,9 +510,39 @@ async fn read_configured_exposure(device: &VmDevice) -> odyssey_usb::Result<Scre
 impl From<ExposureError> for TaskError {
     fn from(error: ExposureError) -> Self {
         match error {
-            ExposureError::NoLink => Self::not_connected(error.to_string()),
-            _ => Self::Other(error.to_string()),
+            ExposureError::NoLink => Self::not_connected(explain(error)),
+            _ => Self::Other(explain(error)),
         }
+    }
+}
+
+/// What to tell the user.
+fn explain(error: ExposureError) -> String {
+    match error {
+        ExposureError::OutOfRange => {
+            let (shortest, longest) = Exposure::MICROS.into_inner();
+            let (lowest, highest) = Gain::RANGE.into_inner();
+            format!(
+                "Use an exposure from {shortest} to {longest} µs in steps of {} µs, and a gain \
+                 from {lowest} to {highest}.",
+                Exposure::STEP_MICROS
+            )
+        }
+        ExposureError::TooLong => {
+            "This exposure is too long for the tracker's frame rate. Shorten it and try again."
+                .into()
+        }
+        ExposureError::Unsupported => {
+            "This needs newer tracker firmware. Update the tracker and try again.".into()
+        }
+        ExposureError::Busy => {
+            "The tracker is busy. Close the camera preview and try again.".into()
+        }
+        ExposureError::Unconfirmed => {
+            "The tracker didn't confirm the exposure change. Check the connection and try again."
+                .into()
+        }
+        ExposureError::NoLink => "Reconnect the tracker before changing its exposure.".into(),
     }
 }
 

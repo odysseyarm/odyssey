@@ -8,9 +8,18 @@ use super::number_field::limited_row;
 use super::tracker_exposure::ExposureGain;
 use crate::theme::Palette;
 
-const EXPOSURE_ISSUE: &str = "Enter 100 to 12,700 microseconds in steps of 100.";
 const GAIN_MULTIPLIER_PER_STEP: u8 = 4;
-const GAIN_ISSUE: &str = "Enter a whole number from 1 to 8.";
+
+fn exposure_issue() -> String {
+    let (min, max) = Exposure::MICROS.into_inner();
+    let step = Exposure::STEP_MICROS;
+    format!("Enter {min} to {max} microseconds in steps of {step}.")
+}
+
+fn gain_issue() -> String {
+    let (min, max) = Gain::RANGE.into_inner();
+    format!("Enter a whole number from {min} to {max}.")
+}
 
 /// The exposure in microseconds as milliseconds, for display next to the field.
 fn exposure_hint(raw: &str) -> String {
@@ -20,9 +29,15 @@ fn exposure_hint(raw: &str) -> String {
 
 /// The amplification a gain register value gives, for display next to the field.
 fn gain_hint(raw: &str) -> String {
+    let amplification = |gain| gain * GAIN_MULTIPLIER_PER_STEP;
+    let (min, max) = Gain::RANGE.into_inner();
     match parse_gain(raw) {
-        Some(gain) => format!("1 to 8 ({}x)", gain.get() * GAIN_MULTIPLIER_PER_STEP),
-        None => "1 to 8 (4x to 32x)".into(),
+        Some(gain) => format!("{min} to {max} ({}x)", amplification(gain.get())),
+        None => format!(
+            "{min} to {max} ({}x to {}x)",
+            amplification(min),
+            amplification(max)
+        ),
     }
 }
 
@@ -38,12 +53,12 @@ fn parse_gain(raw: &str) -> Option<Gain> {
 pub(crate) fn parse_exposure_gain(
     exposure: &str,
     gain: &str,
-) -> Result<ExposureGain, [Option<&'static str>; 2]> {
+) -> Result<ExposureGain, [Option<String>; 2]> {
     match (parse_exposure(exposure), parse_gain(gain)) {
         (Some(exposure), Some(gain)) => Ok(ExposureGain { exposure, gain }),
         (exposure, gain) => Err([
-            exposure.is_none().then_some(EXPOSURE_ISSUE),
-            gain.is_none().then_some(GAIN_ISSUE),
+            exposure.is_none().then(exposure_issue),
+            gain.is_none().then(gain_issue),
         ]),
     }
 }
@@ -74,7 +89,7 @@ pub(crate) fn exposure_rows(
             "Exposure",
             exposure,
             Some(format!("microseconds ({})", exposure_hint(&exposure_text))),
-            exposure_issue.map(Into::into),
+            exposure_issue,
             read_only,
             palette,
         ))
@@ -82,7 +97,7 @@ pub(crate) fn exposure_rows(
             "Gain",
             gain,
             Some(gain_hint(&gain_text)),
-            gain_issue.map(Into::into),
+            gain_issue,
             read_only,
             palette,
         ))
@@ -98,6 +113,17 @@ mod tests {
     }
 
     #[test]
+    fn the_texts_name_what_the_sensor_takes() {
+        assert_eq!(
+            exposure_issue(),
+            "Enter 100 to 12700 microseconds in steps of 100."
+        );
+        assert_eq!(gain_issue(), "Enter a whole number from 1 to 8.");
+        assert_eq!(gain_hint(""), "1 to 8 (4x to 32x)");
+        assert_eq!(gain_hint("3"), "1 to 8 (12x)");
+    }
+
+    #[test]
     fn whole_hundreds_of_microseconds_and_a_gain_of_one_to_eight_are_taken() {
         let values = |exposure, gain| {
             let typed = parse_exposure_gain(exposure, gain).unwrap();
@@ -107,23 +133,23 @@ mod tests {
         assert_eq!(values(" 12700 ", "8"), (12_700, 8));
         assert_eq!(
             parse_exposure_gain("4050", "4").err().unwrap()[0],
-            Some(EXPOSURE_ISSUE)
+            Some(exposure_issue())
         );
         assert_eq!(
             parse_exposure_gain("12800", "4").err().unwrap()[0],
-            Some(EXPOSURE_ISSUE)
+            Some(exposure_issue())
         );
         assert_eq!(
             parse_exposure_gain("4000", "0").err().unwrap()[1],
-            Some(GAIN_ISSUE)
+            Some(gain_issue())
         );
         assert_eq!(
             parse_exposure_gain("4000", "9").err().unwrap()[1],
-            Some(GAIN_ISSUE)
+            Some(gain_issue())
         );
         assert_eq!(
             parse_exposure_gain("", "").err().unwrap(),
-            [Some(EXPOSURE_ISSUE), Some(GAIN_ISSUE)]
+            [Some(exposure_issue()), Some(gain_issue())]
         );
     }
 }

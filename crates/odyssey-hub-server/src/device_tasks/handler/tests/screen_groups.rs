@@ -18,6 +18,7 @@ use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
     ScreenGroupStore, WAIT, WireError, device, hello, oneshot, start_handler_with_screens,
 };
+use crate::device_tasks::handler::check_exposure;
 use crate::device_tasks::messages::TaskError;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::look_alikes::calibrated_screens;
@@ -681,4 +682,16 @@ async fn a_cable_that_goes_in_gets_the_groups_exposure() {
             .collect();
         assert_eq!(exposures, [(20, 2)]);
     }
+}
+
+#[test]
+fn a_refused_exposure_names_what_the_sensor_takes() {
+    let refusal = check_exposure(ScreenExposurePreset {
+        exposure_us: 12_800,
+        gain: 1,
+    });
+    assert_eq!(
+        refusal.unwrap_err().to_string(),
+        "Use an exposure from 100 to 12700 µs in steps of 100 µs, and a gain from 1 to 8."
+    );
 }

@@ -24,8 +24,6 @@
 
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
-use core::fmt;
-
 #[cfg(verus_only)]
 use proofs::{Actual, is_honest};
 #[cfg(verus_only)]
@@ -75,39 +73,19 @@ pub struct Time {
 #[cfg_attr(verus_only, verus_verify, derive(Structural))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExposureError {
+    /// No tracker can use this exposure and gain.
     OutOfRange,
+    /// The exposure doesn't fit the tracker's frame rate.
     TooLong,
+    /// The tracker's firmware is too old.
     Unsupported,
+    /// The tracker is taking pictures.
     Busy,
-    /// It may have taken it all the same.
+    /// The tracker didn't answer. It may have taken the exposure all the same.
     Unconfirmed,
+    /// The tracker isn't connected.
     NoLink,
 }
-
-#[cfg_attr(verus_only, verifier::external)]
-impl fmt::Display for ExposureError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::OutOfRange => {
-                "Use an exposure from 100 to 12,700 µs in steps of 100 µs, and a gain from 1 to 8."
-            }
-            Self::TooLong => {
-                "This exposure is too long for the tracker's frame rate. Shorten it and try again."
-            }
-            Self::Unsupported => {
-                "This needs newer tracker firmware. Update the tracker and try again."
-            }
-            Self::Busy => "The tracker is busy. Close the camera preview and try again.",
-            Self::Unconfirmed => {
-                "The tracker didn't confirm the exposure change. Check the connection and try again."
-            }
-            Self::NoLink => "Reconnect the tracker before changing its exposure.",
-        })
-    }
-}
-
-#[cfg_attr(verus_only, verifier::external)]
-impl core::error::Error for ExposureError {}
 
 #[cfg_attr(verus_only, verus_verify)]
 impl ExposureError {
