@@ -4,8 +4,9 @@ use gpui::{App, Context, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_common::{MarkerPower, ScreenId};
 use odyssey_hub_common::config::MonitorKey;
+use odyssey_phone_capture::Place;
 
-use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
+use super::{CAMERA_POLL_INTERVAL, CameraList, SPOTS, Wizard};
 use crate::components::screen_picker::MonitorInfo;
 use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizeOrigin, SizePlan};
 use crate::views::calibrate::automatic::method::Method;
@@ -78,6 +79,7 @@ impl Wizard {
         self.size_field = SizeField::Diagonal;
         self.kind_choice = None;
         self.power_choice = None;
+        self.one_spot = false;
     }
 
     /// Forgets a typed size and closes the field it was typed in.
@@ -92,15 +94,35 @@ impl Wizard {
         cx.notify();
     }
 
-    /// Answers "What are you calibrating?". Switching kind clears the size typed
-    /// for the other kind.
+    /// Answers "What are you calibrating?". Switching kind clears the size typed for the other
+    /// kind, and goes back to three spots, because one has other drawbacks there.
     pub(crate) fn set_kind(&mut self, kind: DisplayKind, cx: &mut Context<Self>) {
         if self.kind() != kind {
             self.clear_typed_size();
             self.size_field = SizeField::Diagonal;
+            self.one_spot = false;
         }
         self.kind_choice = Some(kind);
         cx.notify();
+    }
+
+    /// Whether the depth camera measures from one spot only. It then takes the screen to be flat
+    /// and the markers to be level with it.
+    pub(crate) fn one_spot(&self) -> bool {
+        self.one_spot
+    }
+
+    /// Answers "How many spots do you want to measure from?".
+    pub(crate) fn set_one_spot(&mut self, one_spot: bool, cx: &mut Context<Self>) {
+        self.one_spot = one_spot;
+        cx.notify();
+    }
+
+    /// The place the depth camera measures from now, if it does so from several.
+    pub(crate) fn place(&self) -> Option<Place> {
+        (!self.one_spot())
+            .then(|| SPOTS.get(self.spots).copied())
+            .flatten()
     }
 
     /// The field the size box takes: flat screens are sold by diagonal, a

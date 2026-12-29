@@ -17,6 +17,9 @@ pub(crate) enum Stage {
 impl Stage {
     pub(crate) const STEPS: [&'static str; 5] =
         ["Setup", "Position", "Measure", "Markers", "Review"];
+    /// With a depth camera that measures from several spots. The screen and its markers are
+    /// measured together at each one.
+    pub(crate) const SPOT_STEPS: [&'static str; 5] = ["Setup", "Middle", "Left", "Right", "Review"];
     pub(crate) const PHONE_STEPS: [&'static str; 3] = ["Setup", "Photos", "Review"];
 
     /// Index into [`Self::STEPS`]. `Saved` is one past the end, so every step
@@ -29,6 +32,14 @@ impl Stage {
             Self::Markers | Self::MeasuringMarkers => 3,
             Self::Review => 4,
             Self::Saved => 5,
+        }
+    }
+
+    /// Index into [`Self::SPOT_STEPS`], like [`Self::step`], with `spots` finished ones.
+    pub(crate) fn spot_step(self, spots: usize) -> usize {
+        match self {
+            Self::Position | Self::Measuring | Self::Markers | Self::MeasuringMarkers => 1 + spots,
+            _ => self.step(),
         }
     }
 

@@ -27,6 +27,8 @@ use crate::solve::{
     self, BURST_FRAMES, ScreenFit, SolveError, SolveOptions, build_calibration, solve_screen,
 };
 pub use crate::solve::{KnownSize, SizeCheck, SizeSource};
+pub use crate::spots::SpotsError;
+use crate::spots::{self, Spot};
 
 mod analysis;
 mod storage;
@@ -96,6 +98,8 @@ pub enum SessionError {
     Solve(#[from] SolveError),
     #[error(transparent)]
     Markers(#[from] MarkerError),
+    #[error(transparent)]
+    Spots(#[from] SpotsError),
     #[error("the screen has not been measured yet")]
     ScreenNotMeasured,
     #[error("the markers have not been measured yet")]
@@ -147,6 +151,9 @@ pub struct Preview {
     pub depth_coverage: Option<f32>,
     /// Distance from the camera to the screen in meters.
     pub distance_m: Option<f32>,
+    /// How far to the side of the screen's middle the camera is, in degrees. 0 is straight in
+    /// front, and positive is to the right for someone who faces the screen.
+    pub side_deg: Option<f64>,
     pub tilt: Option<Tilt>,
     /// Whether the pattern's border ring is visible: `Cropped` means the
     /// display shows less than the whole image (overscan). Only blocks
@@ -248,6 +255,12 @@ pub struct Review {
     pub seed_circle: Option<Circle>,
     /// Whether IMU data aligned the result to gravity.
     pub gravity_aligned: bool,
+    /// How far a projector's screen is from flat, from its highest to its lowest part, in meters.
+    /// Only known after measuring from several spots.
+    pub uneven_m: Option<f64>,
+    /// Expected error of the least certain marker in meters, one standard deviation. Only known
+    /// after measuring from several spots.
+    pub marker_error_m: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -268,9 +281,35 @@ struct ScreenMeasurement {
     markers: Option<MarkerMeasurement>,
 }
 
+/// What a [`Session`] measured from finished spots, see [`Session::take_spots`].
+pub struct Spots {
+    geometry: CameraGeometry,
+    measured: Vec<ScreenMeasurement>,
+}
+
+impl fmt::Debug for Spots {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Spots")
+            .field("measured", &self.measured.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Spots {
+    pub fn len(&self) -> usize {
+        self.measured.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.measured.is_empty()
+    }
+}
+
 struct MarkerMeasurement {
     summary: MarkerSummary,
     marker_px: [Point2<f32>; 6],
+    /// Their centers in the infrared image, in the order of `summary`.
+    marker_ir: [Point2<f64>; 6],
     /// Blobs of each measured frame, kept for the same reason as the screen's
     /// frames: markers are located against a fit, and a new fit moves them.
     bursts: Vec<Vec<MarkerBlob>>,
@@ -282,9 +321,10 @@ fn average_markers(
     geometry: &CameraGeometry,
     fit: &ScreenFit,
     bursts: &[Vec<MarkerBlob>],
-) -> Result<(MarkerSummary, [Point2<f32>; 6]), SessionError> {
+) -> Result<LocatedMarkers, SessionError> {
     let mut reference: Option<MarkerFit> = None;
     let mut sums = [Vector2::<f64>::zeros(); MARKER_COUNT];
+    let mut sums_ir = sums;
     let mut successes = 0usize;
     let mut last_error = None;
     for blobs in bursts {
@@ -297,18 +337,19 @@ fn average_markers(
         };
         // Each frame is ordered on its own, and the markers do not move, so the
         // later frames take the labels of the first one.
-        let points = match &reference {
-            None => located.points_m,
+        let labels = match &reference {
+            None => std::array::from_fn(|i| i),
             Some(first) => {
-                let Some(points) = markers::relabel(&first.points_m, &located.points_m) else {
+                let Some(labels) = markers::relabel(&first.points_m, &located.points_m) else {
                     continue;
                 };
-                points
+                labels
             }
         };
         successes += 1;
-        for (sum, p) in sums.iter_mut().zip(points) {
-            *sum += p.coords;
+        for ((sum, sum_ir), label) in sums.iter_mut().zip(&mut sums_ir).zip(labels) {
+            *sum += located.points_m[label].coords;
+            *sum_ir += blobs[located.blob_for_marker[label]].center.coords;
         }
         reference.get_or_insert(located);
     }
@@ -318,14 +359,23 @@ fn average_markers(
         ));
     }
     let points_m = sums.map(|s| Point2::from(s / successes as f64));
-    let marker_px = points_m.map(|p| fit.screen_to_color_px(p).map_or_else(Point2::origin, pt32));
-    Ok((
-        MarkerSummary {
+    Ok(LocatedMarkers {
+        summary: MarkerSummary {
             points_m,
             seed_circle: crate::placement::circumcircle(points_m[0], points_m[1], points_m[2]),
         },
-        marker_px,
-    ))
+        px: points_m.map(|p| fit.screen_to_color_px(p).map_or_else(Point2::origin, pt32)),
+        ir: sums_ir.map(|s| Point2::from(s / successes as f64)),
+    })
+}
+
+/// The markers in a burst, averaged.
+struct LocatedMarkers {
+    summary: MarkerSummary,
+    /// In the color image.
+    px: [Point2<f32>; 6],
+    /// In the infrared image.
+    ir: [Point2<f64>; 6],
 }
 
 /// What an attempt looked at: the frames the solver and the marker search used.
@@ -344,10 +394,14 @@ pub struct Session {
     stream: Box<dyn CameraStream>,
     geometry: CameraGeometry,
     geometry_checked: bool,
+    /// Width over height of the picture.
+    aspect: f64,
     pattern: Pattern,
     options: SessionOptions,
     gravity: GravityEstimator,
     screen: Option<ScreenMeasurement>,
+    /// What was measured from earlier spots, markers included.
+    spots: Vec<ScreenMeasurement>,
     marker_mode: bool,
     /// Owner-set stop request; see [`Session::set_cancellation_flag`].
     cancellation: Option<Arc<AtomicBool>>,
@@ -441,10 +495,12 @@ impl Session {
             stream,
             geometry,
             geometry_checked: false,
+            aspect,
             pattern: Pattern::without_code(aspect, options.picture),
             options,
             gravity: GravityEstimator::new(),
             screen: None,
+            spots: Vec::new(),
             marker_mode: false,
             cancellation: None,
             settle_remaining: 0,
@@ -637,6 +693,7 @@ impl Session {
             dots_expected: self.pattern.dots().len(),
             depth_coverage: None,
             distance_m: None,
+            side_deg: None,
             tilt,
             edges: EdgeCheck::Unknown,
             hint: Hint::ScreenNotFound,
@@ -660,6 +717,7 @@ impl Session {
         let depth = analysis::depth_stats(&self.geometry, &frames, &detection.homography);
         preview.depth_coverage = depth.coverage;
         preview.distance_m = depth.distance_m;
+        preview.side_deg = spots::side_deg(&self.geometry, self.aspect, &detection);
 
         preview.edges = check_edges(
             &self.pattern,
@@ -832,18 +890,147 @@ impl Session {
             .screen
             .as_ref()
             .ok_or(SessionError::ScreenNotMeasured)?;
-        let (summary, marker_px) = average_markers(&self.geometry, &screen.fit, &bursts)?;
+        let LocatedMarkers { summary, px, ir } =
+            average_markers(&self.geometry, &screen.fit, &bursts)?;
         self.check_cancellation()?;
         self.screen
             .as_mut()
             .ok_or(SessionError::ScreenNotMeasured)?
             .markers = Some(MarkerMeasurement {
             summary,
-            marker_px,
+            marker_px: px,
+            marker_ir: ir,
             bursts,
         });
         progress(Step::Done);
         Ok(summary)
+    }
+
+    /// Keeps what was measured from here, for the camera to measure the same screen again from
+    /// another spot. [`finish`](Self::finish) then puts all spots together, which also measures
+    /// how far the markers and the parts of a projected picture are in front of the screen's
+    /// plane or behind it. Returns how many spots are kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::ScreenNotMeasured`] or
+    /// [`SessionError::MarkersNotMeasured`] if either measurement is missing, and
+    /// [`SessionError::Spots`] if this spot doesn't fit the earlier ones. Those stay, so only
+    /// this one has to be measured again.
+    pub fn keep_spot(&mut self) -> Result<usize, SessionError> {
+        self.measurements()?;
+        if !self.spots.is_empty() {
+            match self.finish_together(self.options.known_size.is_some()) {
+                // The next spots make it more certain.
+                Ok(_)
+                | Err(SessionError::Spots(
+                    SpotsError::Uncertain { .. } | SpotsError::TooClose { .. },
+                )) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(mut spot) = self.screen.take() {
+            // Only solving this spot alone needs its images again, and they are large.
+            spot.frames = Vec::new();
+            self.spots.push(spot);
+        }
+        Ok(self.spots.len())
+    }
+
+    /// The kept spots, for another session with the same camera to
+    /// [go on from](Self::go_on_from).
+    pub fn take_spots(&mut self) -> Spots {
+        Spots {
+            geometry: self.geometry,
+            measured: std::mem::take(&mut self.spots),
+        }
+    }
+
+    /// Continues with the spots of an earlier session. Returns how many are kept, which is none
+    /// if another camera measured them.
+    pub fn go_on_from(&mut self, spots: Spots) -> usize {
+        if spots.geometry == self.geometry {
+            self.spots = spots.measured;
+        }
+        self.spots.len()
+    }
+
+    /// The calibration from all spots, the current one included. Its size is the declared one if
+    /// `as_declared`, and otherwise what depth measured from all of them.
+    fn finish_together(&self, as_declared: bool) -> Result<Calibration, SessionError> {
+        let last = self.measurements()?.0;
+        let measured: Vec<(&ScreenMeasurement, &MarkerMeasurement)> = self
+            .spots
+            .iter()
+            .chain([last])
+            .map(|spot| {
+                Ok((
+                    spot,
+                    spot.markers
+                        .as_ref()
+                        .ok_or(SessionError::MarkersNotMeasured)?,
+                ))
+            })
+            .collect::<Result<_, SessionError>>()?;
+        let (first, first_markers) = measured[0];
+        let size_m = if as_declared {
+            first.fit.size_m
+        } else {
+            let mean = |axis: usize| {
+                let sizes = measured
+                    .iter()
+                    .map(|(spot, _)| spot.fit.measured_size_m[axis]);
+                sizes.sum::<f64>() / measured.len() as f64
+            };
+            [mean(0), mean(1)]
+        };
+        let spots = measured
+            .iter()
+            .map(|(screen, markers)| {
+                let places = markers.summary.points_m;
+                let in_picture = places.map(|p| spots::in_picture(&screen.fit.unit_to_screen, p));
+                let mut markers_uv = [Point2::origin(); MARKER_COUNT];
+                for (to, from) in markers_uv.iter_mut().zip(in_picture) {
+                    *to = from.ok_or(SolveError::DotsInconsistent)?;
+                }
+                Ok(Spot {
+                    dots: &screen.fit.dots,
+                    unit_to_pixel: screen.fit.unit_to_pixel,
+                    markers: markers_uv,
+                    markers_ir: markers.marker_ir,
+                    camera_to_aligned: screen.fit.camera_to_aligned,
+                })
+            })
+            .collect::<Result<Vec<_>, SessionError>>()?;
+        let together = spots::together(&self.geometry, size_m, self.options.picture, &spots)?;
+        let markers = MarkerSummary {
+            points_m: together
+                .calibration
+                .object_points
+                .map(|p| Point2::new(f64::from(p.x), f64::from(p.y))),
+            seed_circle: together.seed_circle,
+        };
+        let marker_px = together.order.map(|i| first_markers.marker_px[i]);
+        let one = self.assemble(first, &first.fit, first_markers.summary, marker_px)?;
+        Ok(Calibration {
+            calibration: together.calibration,
+            review: Review {
+                size_m,
+                diagonal_in: size_m[0].hypot(size_m[1]) / solve::METERS_PER_INCH,
+                size_source: if as_declared {
+                    one.review.size_source
+                } else {
+                    SizeSource::Measured
+                },
+                size_check: one.review.size_check.filter(|_| as_declared),
+                dots_used: together.dots,
+                seed_circle: markers.seed_circle,
+                gravity_aligned: measured.iter().all(|(spot, _)| spot.gravity_aligned),
+                uneven_m: together.uneven_m,
+                marker_error_m: Some(together.error_m),
+                ..one.review
+            },
+        })
     }
 
     /// The screen and marker measurements, once both are made.
@@ -868,6 +1055,9 @@ impl Session {
     /// or [`SessionError::Solve`] if calibration construction fails.
     pub fn finish(&self) -> Result<Calibration, SessionError> {
         let (screen, markers) = self.measurements()?;
+        if !self.spots.is_empty() {
+            return self.finish_together(self.options.known_size.is_some());
+        }
         self.assemble(screen, &screen.fit, markers.summary, markers.marker_px)
     }
 
@@ -889,6 +1079,9 @@ impl Session {
         if self.options.known_size.is_none() {
             return self.finish();
         }
+        if !self.spots.is_empty() {
+            return self.finish_together(false);
+        }
         let alignment = screen.fit.camera_to_aligned;
         let fit = solve_screen(
             &self.geometry,
@@ -897,8 +1090,8 @@ impl Session {
             &alignment,
             &SolveOptions::default(),
         )?;
-        let (summary, marker_px) = average_markers(&self.geometry, &fit, &markers.bursts)?;
-        self.assemble(screen, &fit, summary, marker_px)
+        let markers = average_markers(&self.geometry, &fit, &markers.bursts)?;
+        self.assemble(screen, &fit, markers.summary, markers.px)
     }
 
     fn assemble(
@@ -925,6 +1118,8 @@ impl Session {
             dots_expected: self.pattern.dots().len(),
             seed_circle: markers.seed_circle,
             gravity_aligned: screen.gravity_aligned,
+            uneven_m: None,
+            marker_error_m: None,
         };
         Ok(Calibration {
             calibration,

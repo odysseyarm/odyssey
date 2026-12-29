@@ -190,6 +190,10 @@ impl Render for MarkersStep {
         ];
 
         let (title, subtitle) = match &board {
+            _ if state.spots > 0 => (
+                "Hold the camera still",
+                "The screen is now dark. Odyssey measures the markers as soon as the camera sees all six.".to_owned(),
+            ),
             Board::None => (
                 "Turn on the tracker markers",
                 "The screen is now dark. Turn on all six markers. If the board's light is yellow, press its button once to turn it green. Keep the camera where it is.".to_owned(),

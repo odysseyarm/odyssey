@@ -1,6 +1,6 @@
 //! Why a session ended, in categories coarse enough to give advice on.
 
-use odyssey_autocalib::session::{SessionError, SideSet};
+use odyssey_autocalib::session::{SessionError, SideSet, SpotsError};
 use odyssey_autocalib::solve::SolveError;
 
 use crate::views::calibrate::automatic::kind::SizeOrigin;
@@ -35,6 +35,12 @@ pub(crate) enum FailureKind {
     Markers,
     /// The display cuts off the picture's border on these sides.
     EdgesCropped(SideSet),
+    /// All spots are too close together.
+    SpotsTooClose,
+    /// The spots fit each other, but not well enough for an exact result.
+    SpotsUncertain,
+    /// The spots don't show the same thing, so something moved in between.
+    SpotsDisagree,
     /// The declared size is not a usable size.
     SizeInvalid,
     /// The declared size has a different shape than the picture.
@@ -46,7 +52,10 @@ pub(crate) enum FailureKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NextStep {
     Setup,
+    /// Measure again from the same spot.
     Position,
+    /// Measure all spots again.
+    FirstSpot,
     Markers,
 }
 
@@ -60,7 +69,11 @@ impl Failure {
             | FailureKind::ScreenDepth
             | FailureKind::ScreenGeometry
             | FailureKind::Markers
-            | FailureKind::EdgesCropped(_) => NextStep::Position,
+            | FailureKind::EdgesCropped(_)
+            | FailureKind::SpotsTooClose
+            | FailureKind::SpotsUncertain => NextStep::Position,
+            // Nobody knows which of the spots is the wrong one.
+            FailureKind::SpotsDisagree => NextStep::FirstSpot,
             // The size lives in Setup. Trying again would meet the same error.
             FailureKind::SizeInvalid | FailureKind::SizeShape | FailureKind::Internal => {
                 NextStep::Setup
@@ -90,6 +103,14 @@ impl FailureKind {
             SessionError::Solve(e) => Self::of_solve(e),
             SessionError::Markers(_) => Self::Markers,
             SessionError::EdgesCropped(sides) => Self::EdgesCropped(*sides),
+            SessionError::Spots(SpotsError::TooClose { .. }) => Self::SpotsTooClose,
+            SessionError::Spots(SpotsError::Uncertain { .. }) => Self::SpotsUncertain,
+            SessionError::Spots(
+                SpotsError::Inconsistent { .. }
+                | SpotsError::OtherMarkers
+                | SpotsError::Folded
+                | SpotsError::Placement(_),
+            ) => Self::SpotsDisagree,
             SessionError::Cancelled
             | SessionError::ScreenNotMeasured
             | SessionError::MarkersNotMeasured => Self::Internal,
@@ -137,6 +158,12 @@ mod tests {
             }),
             FailureKind::SizeShape
         );
+        let spots = |e| FailureKind::of_session(&SessionError::Spots(e));
+        assert_eq!(
+            spots(SpotsError::TooClose { degrees: 5.0 }),
+            FailureKind::SpotsTooClose
+        );
+        assert_eq!(spots(SpotsError::OtherMarkers), FailureKind::SpotsDisagree);
         let sides = SideSet {
             top: true,
             left: true,

@@ -8,13 +8,16 @@
 //! | Check                 | Good           | Fair            | Poor      |
 //! |-----------------------|----------------|-----------------|-----------|
 //! | Plane fit RMSE        | up to 5 mm     | up to 10 mm     | above     |
+//! | Marker accuracy       | 75 % of limit  | up to the limit | never     |
 //! | Dots used             | 90 % and up    | 70 % and up     | below     |
 //! | Size agreement        | within 2 %     | any larger gap  | never     |
 //!
-//! - *Plane fit RMSE* is the depth noise left after fitting the screen plane,
-//!   and the waves of a projector's screen.
+//! - *Plane fit RMSE* is the depth noise left after fitting the screen plane.
 //!   The live preview already refuses 15 mm. 5 mm is typical of a camera at
-//!   2 m on a well lit screen.
+//!   2 m on a well lit screen. It counts for one spot only.
+//! - *Marker accuracy* takes its place for photos and for several spots, whose
+//!   rays show where the markers and the screen's waves are. The limit is what
+//!   the solver still accepts, [`max_error_m`].
 //! - *Dots used* is the share of the pattern's dots that agreed with each
 //!   other. A few misses from glare are normal. A large loss means the
 //!   pattern was partly hidden.
@@ -24,7 +27,9 @@
 //!   the declared size is wrong. Either way the result is amber, never green:
 //!   it is not clear which number is right, and the tech decides.
 
-use odyssey_autocalib::session::Review;
+use odyssey_autocalib::pattern::Picture;
+use odyssey_autocalib::phone::max_error_m;
+use odyssey_autocalib::session::Calibration;
 use odyssey_autocalib::solve::{SIZE_DISAGREEMENT, SizeCheck};
 
 use super::kind::SizeOrigin;
@@ -69,6 +74,7 @@ pub(crate) enum Verdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckKind {
     Depth,
+    Markers,
     Dots,
     Size,
 }
@@ -77,6 +83,7 @@ impl CheckKind {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Depth => "Depth accuracy",
+            Self::Markers => "Expected marker accuracy",
             Self::Dots => "Dots recognised",
             Self::Size => "Size agreement",
         }
@@ -101,6 +108,9 @@ pub(crate) struct Quality {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Measures {
     pub plane_rmse_m: f64,
+    /// Expected error of the least certain marker and the picture it is for, when several spots
+    /// were measured.
+    pub marker_error: Option<(f64, Picture)>,
     pub dots_used: usize,
     pub dots_expected: usize,
     /// The larger relative gap between the depth measurement and the declared
@@ -108,10 +118,16 @@ pub(crate) struct Measures {
     pub size_disagreement: Option<f64>,
 }
 
-impl From<&Review> for Measures {
-    fn from(r: &Review) -> Self {
+impl From<&Calibration> for Measures {
+    fn from(done: &Calibration) -> Self {
+        let r = &done.review;
+        let picture = match done.calibration.surface {
+            Some(_) => Picture::Projected,
+            None => Picture::Flat,
+        };
         Self {
             plane_rmse_m: r.plane_rmse_m,
+            marker_error: r.marker_error_m.map(|error_m| (error_m, picture)),
             dots_used: r.dots_used,
             dots_expected: r.dots_expected,
             size_disagreement: r
@@ -133,6 +149,18 @@ fn grade_low(value: f64, good: f64, fair: f64) -> Verdict {
     }
 }
 
+/// Grades how far off the least certain marker may be. Never poor, because the solver gives no
+/// result then.
+pub(crate) fn grade_markers(error_m: f64, picture: Picture) -> Verdict {
+    /// Up to this share of what the solver still accepts, a calibration is good.
+    const GOOD: f64 = 0.75;
+    if error_m <= GOOD * max_error_m(picture) {
+        Verdict::Good
+    } else {
+        Verdict::Fair
+    }
+}
+
 pub(crate) fn assess(m: &Measures) -> Quality {
     let dots_share = if m.dots_expected == 0 {
         0.0
@@ -140,12 +168,20 @@ pub(crate) fn assess(m: &Measures) -> Quality {
         m.dots_used as f64 / m.dots_expected as f64
     };
 
-    let mut checks = vec![
-        Check {
+    let place = match m.marker_error {
+        Some((error_m, picture)) => Check {
+            kind: CheckKind::Markers,
+            value: format!("{:.1} mm", error_m * 1000.0),
+            verdict: grade_markers(error_m, picture),
+        },
+        None => Check {
             kind: CheckKind::Depth,
             value: format!("{:.1} mm", m.plane_rmse_m * 1000.0),
             verdict: grade_low(m.plane_rmse_m, RMSE_GOOD_M, RMSE_FAIR_M),
         },
+    };
+    let mut checks = vec![
+        place,
         Check {
             kind: CheckKind::Dots,
             value: format!("{} of {}", m.dots_used, m.dots_expected),
@@ -199,6 +235,9 @@ impl Quality {
                 CheckKind::Depth => {
                     "For a more accurate result, select Recalibrate and hold the camera a little closer, away from reflections."
                 }
+                CheckKind::Markers => {
+                    "For a more accurate result, select Recalibrate. Hold the camera closer to the screen, and take it farther to the sides."
+                }
                 CheckKind::Size => {
                     "The screen sizes don't match. Check the difference below before saving."
                 }
@@ -213,7 +252,9 @@ impl Quality {
                 CheckKind::Dots => {
                     "Too many dots were hidden. Select Recalibrate and keep the whole screen in view with no glare on it."
                 }
-                CheckKind::Size => "Select Recalibrate to measure the screen again.",
+                CheckKind::Markers | CheckKind::Size => {
+                    "Select Recalibrate to measure the screen again."
+                }
             },
         }
     }
@@ -226,6 +267,7 @@ mod tests {
     fn good() -> Measures {
         Measures {
             plane_rmse_m: 0.003,
+            marker_error: None,
             dots_used: 54,
             dots_expected: 54,
             size_disagreement: None,
@@ -295,6 +337,20 @@ mod tests {
             ..good()
         });
         assert_eq!(q.verdict, Verdict::Poor);
+    }
+
+    #[test]
+    fn waves_do_not_count_against_several_spots() {
+        let wavy = |error_m| {
+            assess(&Measures {
+                plane_rmse_m: 0.02,
+                marker_error: Some((error_m, Picture::Projected)),
+                ..good()
+            })
+        };
+        assert_eq!(wavy(0.004).verdict, Verdict::Good);
+        assert_eq!(wavy(0.009).verdict, Verdict::Fair);
+        assert_eq!(wavy(0.009).weakest().kind, CheckKind::Markers);
     }
 
     #[test]

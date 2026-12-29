@@ -62,7 +62,8 @@ impl Wizard {
         if stage != Stage::Problem {
             self.step = match self.method() {
                 Method::Phone => stage.phone_step(),
-                Method::DepthCamera => stage.step(),
+                Method::DepthCamera if self.one_spot() => stage.step(),
+                Method::DepthCamera => stage.spot_step(self.spots),
             };
         }
         self.sync_marker_light(cx);
@@ -77,8 +78,10 @@ impl Wizard {
     pub(super) fn sync_marker_light(&mut self, cx: &mut Context<Self>) {
         let wanted = !self.demo
             && match self.stage {
-                Stage::Measuring => self.progress == Some(Step::Solving),
+                Stage::Measuring => self.spots > 0 || self.progress == Some(Step::Solving),
                 Stage::Phone | Stage::Markers | Stage::MeasuringMarkers => true,
+                // They stay on from the first spot to the last.
+                Stage::Position if self.spots > 0 => true,
                 // A photo can be taken again while the result is reviewed.
                 Stage::Review => self.phone.is_some(),
                 _ => false,
@@ -173,7 +176,8 @@ impl Wizard {
                 self.enter_markers(cx);
             }
             NextStep::Setup => self.back_to_setup(cx),
-            NextStep::Position => self.begin_position(cx),
+            NextStep::Position => self.position(cx),
+            NextStep::FirstSpot => self.begin_position(cx),
         }
     }
 }
@@ -195,10 +199,10 @@ impl Wizard {
 mod tests {
     use std::rc::Rc;
 
-    use gpui::{App, AppContext as _, Entity, TestAppContext, WindowHandle};
+    use gpui::{App, AppContext as _, Context, Entity, TestAppContext, WindowHandle, point, px};
     use odyssey_common::{MarkerPower, ScreenId};
     use odyssey_hub_common::config::UiState;
-    use odyssey_phone_capture::{Accuracy, Solved};
+    use odyssey_phone_capture::{Accuracy, Place, Solved};
 
     use super::{MainAction, Stage, Wizard};
     use crate::cli::CalibrateArgs;
@@ -207,7 +211,10 @@ mod tests {
     use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
     use crate::views::calibrate::automatic::pattern_window::PatternMode;
     use crate::views::calibrate::automatic::reference::{Method, Reference};
-    use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind, Worker};
+    use crate::views::calibrate::automatic::wizard::CameraList;
+    use crate::views::calibrate::automatic::worker::{
+        Backend, Command, Event, Failure, FailureKind, SessionEvent, Worker,
+    };
 
     /// The calibration page with a wizard in demo mode.
     fn open_wizard(
@@ -289,6 +296,131 @@ mod tests {
                 "{sent:?}"
             );
             assert!(wizard.ir_exposure_change.is_none());
+        });
+    }
+
+    /// What the camera thread would report, for the session that the wizard is in.
+    fn report(wizard: &mut Wizard, event: SessionEvent, cx: &mut Context<Wizard>) {
+        let session = wizard.session;
+        wizard.on_event(Event::Session { session, event }, cx);
+    }
+
+    /// A wizard at the step for the first spot, and what it asks the camera thread for.
+    fn at_first_spot(
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<CalibrateAutomaticView>,
+        Entity<Wizard>,
+        std::sync::mpsc::Receiver<Command>,
+    ) {
+        let (window, wizard) = open_wizard(cx);
+        let (worker, commands) = Worker::without_thread();
+        let demo = Backend::Demo {
+            overscan_fraction: 0.0,
+        };
+        let cameras = demo.list().expect("the simulated camera");
+        wizard.update(cx, |wizard, cx| {
+            wizard.worker = Rc::new(worker);
+            wizard.cameras = CameraList::Found(cameras);
+            wizard.begin_position(cx);
+        });
+        (window, wizard, commands)
+    }
+
+    /// Whether the last camera session that was asked for goes on from finished spots.
+    fn goes_on(commands: &std::sync::mpsc::Receiver<Command>) -> Option<bool> {
+        let opened = commands.try_iter().filter_map(|command| match command {
+            Command::Open { request, .. } => Some(request.keep_spots),
+            _ => None,
+        });
+        opened.last()
+    }
+
+    #[gpui::test]
+    fn a_depth_camera_measures_from_three_spots(cx: &mut TestAppContext) {
+        let (_window, wizard, commands) = at_first_spot(cx);
+        wizard.update(cx, |wizard, cx| {
+            assert_eq!(goes_on(&commands), Some(false));
+            for (place, spots) in [(Place::Middle, 0), (Place::Left, 1), (Place::Right, 2)] {
+                assert_eq!(wizard.stage, Stage::Position);
+                assert_eq!((wizard.place(), wizard.step), (Some(place), 1 + spots));
+                report(wizard, SessionEvent::Opened { spots }, cx);
+                report(wizard, SessionEvent::ScreenMeasured, cx);
+                assert_eq!((wizard.stage, wizard.step), (Stage::Markers, 1 + spots));
+                goes_on(&commands);
+                report(wizard, SessionEvent::MarkersMeasured, cx);
+                let asked: Vec<_> = commands.try_iter().collect();
+                if spots < 2 {
+                    assert!(matches!(asked[..], [Command::KeepSpot]), "{asked:?}");
+                    report(wizard, SessionEvent::SpotKept(spots + 1), cx);
+                    assert_eq!(goes_on(&commands), Some(true));
+                } else {
+                    assert!(matches!(asked[..], [Command::Finish]), "{asked:?}");
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn one_spot_is_enough_if_asked_for(cx: &mut TestAppContext) {
+        let (_window, wizard, commands) = at_first_spot(cx);
+        wizard.update(cx, |wizard, cx| {
+            for kind in [DisplayKind::Flat, DisplayKind::Projector] {
+                wizard.set_kind(kind, cx);
+                assert!(!wizard.one_spot(), "{kind:?} starts with three");
+                wizard.set_one_spot(true, cx);
+                wizard.begin_position(cx);
+                assert_eq!(wizard.place(), None);
+                goes_on(&commands);
+                report(wizard, SessionEvent::MarkersMeasured, cx);
+                let asked: Vec<_> = commands.try_iter().collect();
+                assert!(matches!(asked[..], [Command::Finish]), "{asked:?}");
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn finished_spots_stay_when_the_next_one_fails(cx: &mut TestAppContext) {
+        let (_window, wizard, commands) = at_first_spot(cx);
+        let failure = |kind, camera_open| {
+            SessionEvent::Failed(Failure {
+                kind,
+                details: "It failed.".into(),
+                camera_open,
+                size_origin: None,
+            })
+        };
+        wizard.update(cx, |wizard, cx| {
+            report(wizard, SessionEvent::SpotKept(1), cx);
+            goes_on(&commands);
+            wizard.restart_camera(cx);
+            assert_eq!(
+                goes_on(&commands),
+                Some(true),
+                "after changing the brightness"
+            );
+            for (kind, camera_open) in [
+                (FailureKind::ScreenDots, true),
+                (FailureKind::CameraLost, false),
+                (FailureKind::SpotsUncertain, true),
+            ] {
+                report(wizard, failure(kind, camera_open), cx);
+                assert_eq!(wizard.stage, Stage::Problem);
+                wizard.retry(cx);
+                assert_eq!(wizard.place(), Some(Place::Left), "{kind:?}");
+                assert_eq!(goes_on(&commands), Some(true), "{kind:?}");
+            }
+
+            report(wizard, failure(FailureKind::SpotsDisagree, true), cx);
+            wizard.retry(cx);
+            assert_eq!(wizard.place(), Some(Place::Middle));
+            assert_eq!(goes_on(&commands), Some(false));
+
+            // Another camera can't use what the first one measured.
+            report(wizard, SessionEvent::SpotKept(1), cx);
+            assert_eq!(wizard.step, 2);
+            report(wizard, SessionEvent::Opened { spots: 0 }, cx);
+            assert_eq!((wizard.place(), wizard.step), (Some(Place::Middle), 1));
         });
     }
 
@@ -558,6 +690,27 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "escape");
         wizard.read_with(cx, |wizard, _| assert_eq!(wizard.stage, Stage::Setup));
+    }
+
+    #[gpui::test]
+    fn a_page_opens_at_its_top(cx: &mut TestAppContext) {
+        let (window, wizard) = open_wizard(cx);
+        cx.run_until_parked();
+        let offset = |cx: &mut TestAppContext| {
+            let view = window.read_with(cx, |view, _| view.scroll.offset().y);
+            view.expect("test window remains open")
+        };
+        window
+            .update(cx, |view, _, cx| {
+                view.scroll.set_offset(point(px(0.0), px(-120.0)));
+                cx.notify();
+            })
+            .expect("test window remains open");
+        cx.run_until_parked();
+        assert_eq!(offset(cx), px(-120.0), "Setup is longer than the window");
+        wizard.update(cx, |wizard, cx| wizard.set_stage(Stage::Position, cx));
+        cx.run_until_parked();
+        assert_eq!(offset(cx), px(0.0));
     }
 
     #[gpui::test]

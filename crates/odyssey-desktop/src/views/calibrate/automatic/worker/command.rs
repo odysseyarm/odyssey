@@ -16,7 +16,8 @@ pub(crate) enum Mode {
 pub(crate) enum Command {
     ListCameras,
     /// Closes any open session, opens the camera and starts previewing. Events
-    /// that follow carry `session`.
+    /// that follow carry `session`. Spots that earlier sessions finished stay if the request
+    /// says so.
     Open {
         session: u64,
         request: OpenRequest,
@@ -25,6 +26,8 @@ pub(crate) enum Command {
     SetIrExposure(u32),
     MeasureScreen,
     MeasureMarkers,
+    /// Finishes this spot, to measure the same screen from another one.
+    KeepSpot,
     /// Computes the result, then closes the camera.
     Finish,
     Close,

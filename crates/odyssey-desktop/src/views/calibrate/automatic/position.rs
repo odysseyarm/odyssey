@@ -10,7 +10,7 @@ use gpui::{
 };
 use odyssey_autocalib::session::Hint;
 
-use super::hints::{OVERSCAN_HELP, screen_hint};
+use super::hints::{OVERSCAN_HELP, screen_hint, spot_words, way_hint};
 use super::settings::{COLOR_EXPOSURE_RANGE_US, COLOR_EXPOSURE_STEP_US};
 use super::ui::{act, camera_placeholder, details, fact, open_state, step_page};
 use super::wizard::Wizard;
@@ -88,10 +88,20 @@ impl Render for PositionStep {
         self.frame
             .show(state.preview.as_ref().map(|f| &f.image), window);
 
-        let subtitle = if same_monitor {
-            "Aim the camera at the screen, then select Start. After the countdown, the dot pattern fills this window."
-        } else {
-            "Hold the camera in front of the screen so the whole dot pattern is in view."
+        let (title, place) = state.place().map_or(
+            (
+                "Point the camera at the screen",
+                "Hold the camera in front of the screen so the whole dot pattern is in view.",
+            ),
+            spot_words,
+        );
+        let countdown = "After the countdown, the dot pattern fills this window.";
+        let subtitle = match (same_monitor, state.place()) {
+            (true, Some(_)) => format!("{place} Then select Start. {countdown}"),
+            (true, None) => {
+                format!("Aim the camera at the screen, then select Start. {countdown}")
+            }
+            (false, _) => place.to_owned(),
         };
 
         let (id, label) = if same_monitor {
@@ -138,13 +148,7 @@ impl Render for PositionStep {
             position_details(p, state, camera, exposure, &details_open, cx),
         ];
 
-        step_page(
-            p,
-            "Point the camera at the screen",
-            Some(subtitle.into()),
-            content,
-            footer,
-        )
+        step_page(p, title, Some(subtitle.into()), content, footer)
     }
 }
 
@@ -184,7 +188,10 @@ fn banner(p: &Palette, wizard: &Wizard) -> AnyElement {
         .into_any_element();
     };
 
-    let message = if frame.hint == Hint::Ready && !wizard.position_ready() {
+    let way = wizard.way().filter(|_| frame.hint == Hint::Ready);
+    let message = if let Some(way) = way {
+        way_hint(way)
+    } else if frame.hint == Hint::Ready && !wizard.position_ready() {
         // Ready for a moment is not ready yet. Asking for a still hand avoids a
         // measurement started on a passing glimpse.
         let mut hold = screen_hint(Hint::ScreenNotFound);
@@ -202,7 +209,7 @@ fn live_preview(p: &Palette, wizard: &Wizard) -> AnyElement {
     let Some(frame) = wizard.preview.as_ref() else {
         return camera_placeholder(p, "Waiting for the camera…").into_any_element();
     };
-    let color = if frame.hint == Hint::Ready {
+    let color = if frame.hint == Hint::Ready && wizard.way().is_none() {
         p.success
     } else {
         p.warning
@@ -273,6 +280,14 @@ fn position_details(
     if let Some(frame) = preview {
         let (distance, coverage) = depth_text(frame);
         body.push(fact(p, "Distance to screen", distance));
+        body.push(fact(
+            p,
+            "Angle to the screen",
+            frame.side_deg.map_or("Unavailable".into(), |side| {
+                let way = if side < 0.0 { "left" } else { "right" };
+                format!("{:.0}° to the {way}", side.abs())
+            }),
+        ));
         body.push(fact(p, "Depth coverage on screen", coverage));
         body.push(fact(
             p,

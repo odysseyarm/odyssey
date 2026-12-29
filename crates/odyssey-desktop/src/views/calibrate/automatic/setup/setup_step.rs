@@ -11,6 +11,7 @@ use super::kind_chooser::kind_chooser;
 use super::method_chooser::{method_chooser, no_network_note};
 use super::size_box::SizeBox;
 use super::size_section::size_section;
+use super::spots_chooser::spots_chooser;
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card};
@@ -45,6 +46,7 @@ pub(in crate::views::calibrate::automatic) struct SetupStep {
     sdk_download: Entity<DownloadSdk>,
     method_focus: [FocusHandle; 2],
     kind_focus: [FocusHandle; 2],
+    spots_focus: [FocusHandle; 2],
     opens: Opens,
     _subscriptions: Vec<Subscription>,
 }
@@ -67,6 +69,7 @@ impl SetupStep {
             sdk_download: cx.new(|cx| DownloadSdk::new(wizard.clone(), cx)),
             method_focus: [cx.focus_handle(), cx.focus_handle()],
             kind_focus: [cx.focus_handle(), cx.focus_handle()],
+            spots_focus: [cx.focus_handle(), cx.focus_handle()],
             opens: Opens {
                 camera: cx.new(|_| false),
                 size: cx.new(|_| false),
@@ -249,6 +252,13 @@ impl Render for SetupStep {
                 }))
                 .into_any_element(),
         );
+        if method == Method::DepthCamera {
+            content.push(
+                Self::section(p, "7. How many spots do you want to measure from?", true)
+                    .child(spots_chooser(p, &wizard, &self.spots_focus, cx))
+                    .into_any_element(),
+            );
+        }
 
         step_page(
             p,

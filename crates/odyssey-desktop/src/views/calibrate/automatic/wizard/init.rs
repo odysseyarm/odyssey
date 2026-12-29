@@ -107,6 +107,8 @@ impl Wizard {
             kind_choice: args.kind,
             camera_size_choice: None,
             power_choice: None,
+            one_spot: false,
+            spots: 0,
             screen_groups,
             finding: None,
             manual_size: args.diagonal_in.is_some(),

@@ -14,6 +14,10 @@
 //! ```
 //!
 //! With a depth camera, Position and Markers stream previews; the measuring stages capture bursts.
+//! It measures from the middle, the left and the right, so `MeasuringMarkers` leads back to
+//! Position until the last spot. A projector needs that, and for other screens one spot is
+//! enough if someone chooses it. The camera thread keeps the finished spots when the camera is
+//! opened again, so changing the brightness or trying again only costs the current one.
 //! Leaving the flow closes the session. A measurement failure may retain an
 //! idle camera for retry, but no countdown task may advance the failed flow.
 //!
@@ -43,6 +47,7 @@ use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::Step;
 use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::UiState;
+use odyssey_phone_capture::Place;
 pub(super) use phone::area_of;
 use phone::picture_of;
 pub(crate) use phone::{Files, Phone, PhoneResult};
@@ -61,6 +66,8 @@ use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
 use crate::workspace::Workspace;
 
+/// Where a depth camera measures from, in order.
+const SPOTS: [Place; 3] = [Place::Middle, Place::Left, Place::Right];
 /// How long the screen must read "ready" before Next lights up, so a hint that
 /// flickers at the edge of acceptable never enables a measurement.
 pub(crate) const READY_HOLD: Duration = Duration::from_millis(400);
@@ -196,6 +203,10 @@ pub(crate) struct Wizard {
     /// Whether the camera measures flat screens, if it was chosen here. Until then the remembered
     /// setting shows.
     camera_size_choice: Option<bool>,
+    /// The answer to "How many spots do you want to measure from?" is one.
+    one_spot: bool,
+    /// How many spots the depth camera has finished.
+    pub spots: usize,
     /// The tech's answer to "How are the markers powered?"; until then Setup
     /// keeps the screen's own or suggests one from the kind.
     power_choice: Option<odyssey_common::MarkerPower>,

@@ -15,6 +15,10 @@ use crate::views::calibrate::automatic::kind::SizeOrigin;
 /// demo needs a truth that a wrong declaration can disagree with.
 pub(crate) const DEMO_DIAGONAL_IN: f64 = 55.0;
 
+/// Where the simulated camera stands for each spot, in degrees to the right of the screen's
+/// middle.
+const DEMO_SPOTS_DEG: [f64; 3] = [3.0, -34.0, 36.0];
+
 /// Which cameras the worker offers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Backend {
@@ -48,7 +52,7 @@ fn list_hardware() -> Result<Vec<CameraInfo>, ListError> {
 }
 
 impl Backend {
-    pub(super) fn list(self) -> Result<Vec<CameraInfo>, ListError> {
+    pub(crate) fn list(self) -> Result<Vec<CameraInfo>, ListError> {
         match self {
             Self::Demo { .. } => SyntheticBackend::default()
                 .list()
@@ -57,7 +61,8 @@ impl Backend {
         }
     }
 
-    pub(super) fn open(self, request: &OpenRequest) -> Result<Session, CameraError> {
+    /// `spots` is how many are finished. The simulated camera then stands at the next one.
+    pub(super) fn open(self, request: &OpenRequest, spots: usize) -> Result<Session, CameraError> {
         let stream = match self {
             Self::Demo { overscan_fraction } => {
                 let mut scene = demo_scene(
@@ -66,6 +71,7 @@ impl Backend {
                     request.pattern_visible,
                     overscan_fraction,
                 );
+                scene.screen_yaw_deg = DEMO_SPOTS_DEG[spots % DEMO_SPOTS_DEG.len()];
                 if request.options.picture == Picture::Projected {
                     scene.projection = demo_projection(scene.screen_size_m);
                 }
@@ -145,6 +151,8 @@ pub(crate) struct OpenRequest {
     /// Where the declared size in `options` came from, for the words of a
     /// failure and the review.
     pub size_origin: Option<SizeOrigin>,
+    /// Go on from the spots that earlier sessions finished.
+    pub keep_spots: bool,
 }
 
 #[cfg(test)]

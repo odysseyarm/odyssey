@@ -275,16 +275,13 @@ pub fn locate(
     })
 }
 
-/// Orders later-frame `points` by nearest match to each `reference` marker.
-/// Returns `None` when multiple reference markers claim one point.
+/// Finds each `reference` marker among later-frame `points` by nearest match, as an index into
+/// them. Returns `None` when multiple reference markers claim one point.
 ///
 /// Markers stay fixed between frames, so labels follow the first frame's tracker order.
-pub fn relabel(
-    reference: &[Point2<f64>; 6],
-    points: &[Point2<f64>; 6],
-) -> Option<[Point2<f64>; 6]> {
+pub fn relabel(reference: &[Point2<f64>; 6], points: &[Point2<f64>; 6]) -> Option<[usize; 6]> {
     let mut taken = [false; MARKER_COUNT];
-    let mut out = [Point2::origin(); MARKER_COUNT];
+    let mut out = [0; MARKER_COUNT];
     for (slot, r) in out.iter_mut().zip(reference) {
         let (n, _) = points
             .iter()
@@ -294,7 +291,7 @@ pub fn relabel(
         if std::mem::replace(&mut taken[n], true) {
             return None;
         }
-        *slot = points[n];
+        *slot = n;
     }
     Some(out)
 }
@@ -328,7 +325,7 @@ mod tests {
         .map(|p| p + nalgebra::Vector2::new(0.003, -0.002));
         let got = relabel(&reference, &later).unwrap();
         for (g, r) in got.iter().zip(&reference) {
-            assert!((g - r).norm() < 0.005);
+            assert!((later[*g] - r).norm() < 0.005);
         }
         // Two reference markers closest to the same point are not a labeling.
         let mut merged = later;

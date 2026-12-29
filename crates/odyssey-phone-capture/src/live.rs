@@ -103,6 +103,32 @@ impl Live {
     }
 }
 
+/// Which way to go to get to a [`Place`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Way {
+    /// "left" or "right", for someone who faces the screen.
+    pub to: &'static str,
+    /// Whether it is only a small step.
+    pub little: bool,
+}
+
+impl Place {
+    /// Which way to go for a good picture from this place, from `angle` degrees to the side of
+    /// the screen's middle. Positive is to the right. `None` if it is already good.
+    pub fn way(self, angle: f64) -> Option<Way> {
+        let there = match self {
+            Self::Left => SIDE_DEG.contains(&-angle),
+            Self::Middle => angle.abs() <= MIDDLE_DEG,
+            Self::Right => SIDE_DEG.contains(&angle),
+        };
+        let off = off(self, angle);
+        (!there).then(|| Way {
+            to: if off > 0.0 { "left" } else { "right" },
+            little: off.abs() <= 15.0,
+        })
+    }
+}
+
 /// How far `angle` is from the best one for `place`, in degrees. Positive is too far right.
 fn off(place: Place, angle: f64) -> f64 {
     angle
@@ -115,23 +141,9 @@ fn off(place: Place, angle: f64) -> f64 {
 
 /// What still keeps `photo` from being the one from `place`, seen from `angle`.
 fn problem(screen: &Screen, photo: &Photo, place: Place, angle: f64) -> Option<String> {
-    let there = match place {
-        Place::Left => SIDE_DEG.contains(&-angle),
-        Place::Middle => angle.abs() <= MIDDLE_DEG,
-        Place::Right => SIDE_DEG.contains(&angle),
-    };
-    if !there {
-        let way = if off(place, angle) > 0.0 {
-            "left"
-        } else {
-            "right"
-        };
-        let how = if off(place, angle).abs() > 15.0 {
-            "Step"
-        } else {
-            "Step a little"
-        };
-        return Some(format!("{how} to the {way}, and keep the screen in view."));
+    if let Some(Way { to, little }) = place.way(angle) {
+        let how = if little { "Step a little" } else { "Step" };
+        return Some(format!("{how} to the {to}, and keep the screen in view."));
     }
     if !fits(screen, &photo.screen, photo.size_px) {
         return Some("Step back until the screen and all six markers fit.".into());
