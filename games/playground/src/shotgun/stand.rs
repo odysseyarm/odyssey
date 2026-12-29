@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 use super::clays::{CALL, Clays, DISC, Event, Phase, THICK, View};
 use super::{beyond_glass, diagram, on_screen};
+use crate::curtain;
 use crate::game::Screen;
 use crate::players::{Hub, Shot};
 use crate::range::{FLOOR, LAYER};
@@ -66,7 +67,8 @@ impl Plugin for StandPlugin {
             Update,
             (play, move_clays, draw_trails, close_rings, scatter_pieces)
                 .chain()
-                .run_if(in_state(Screen::Shotgun).and_then(resource_exists::<Clays>)),
+                .run_if(in_state(Screen::Shotgun).and_then(resource_exists::<Clays>))
+                .run_if(curtain::open),
         );
     }
 }

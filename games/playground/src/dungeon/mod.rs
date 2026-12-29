@@ -35,10 +35,11 @@ use hurtbox::Hurtbox;
 use look::{FLOOR, LANTERN, NIGHT};
 use rooms::{Lives, Passed};
 use rules::{Event, Part};
-use run::Aimed;
+use run::{Aimed, Prize};
 pub(crate) use run::{ROOMS, Run, Site, THREATS};
 use sounds::{Bank, EARS};
 
+use crate::curtain::{self, Curtain};
 use crate::flashlight::{self, Flashlights};
 use crate::game::Screen;
 use crate::mips;
@@ -122,6 +123,11 @@ struct Wall;
 /// Everything in the room with this number.
 #[derive(Component)]
 struct Place(usize);
+
+/// Something that appears later in the room. It stands behind the curtain until the room starts, so
+/// that the graphics card can draw it by then.
+#[derive(Component)]
+struct Sample;
 
 /// Where the hurtbox of a creature was in the last moments, because the report of a shot arrives
 /// late. The newest place is the last.
@@ -283,6 +289,7 @@ impl Plugin for DungeonPlugin {
                 Update,
                 (
                     build,
+                    clear_samples.run_if(curtain::open),
                     play,
                     (react, rooms::respond, props::smash, effects::splash),
                     (
@@ -395,6 +402,8 @@ fn build(
     places: Query<(Entity, &Place)>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut curtain: ResMut<Curtain>,
+    shapes: Res<effects::Shapes>,
     mut sharpened: Local<bool>,
 ) {
     let loaded = |(_, model): &(_, Handle<Gltf>)| assets.is_loaded_with_dependencies(model);
@@ -412,6 +421,7 @@ fn build(
         *sharpened = true;
         sharpen(&assets, &mut images, &mut materials);
     }
+    curtain.close();
     for (old, _) in &places {
         commands.entity(old).despawn();
     }
@@ -426,6 +436,19 @@ fn build(
         commands: &mut commands,
         kits,
     };
+    let ahead = Vec3::new(0.0, -FLOOR, -5.0);
+    for prize in Prize::ALL {
+        pieces.put(place, prize.piece(), ahead, 0.0).insert(Sample);
+    }
+    for sample in shapes.samples(&mut materials) {
+        pieces.commands.spawn((
+            ChildOf(place),
+            Sample,
+            RenderLayers::layer(LAYER),
+            sample,
+            Transform::from_translation(ahead),
+        ));
+    }
     if run.site == Site::Sewer {
         sewer::fill(&mut pieces, place, &run);
         return;
@@ -454,6 +477,12 @@ fn build(
         ))
         .observe(furnish)
         .observe(assemble);
+}
+
+fn clear_samples(mut commands: Commands, samples: Query<Entity, With<Sample>>) {
+    for sample in &samples {
+        commands.entity(sample).despawn();
+    }
 }
 
 /// Adds the smaller copies that glTF textures lack.
@@ -628,6 +657,7 @@ fn play(
     hub: Res<Hub>,
     settings: Res<Settings>,
     kit: Res<Kit>,
+    curtain: Res<Curtain>,
     places: Query<&Place>,
     bodies: Query<&Body>,
     mut run: ResMut<Run>,
@@ -640,7 +670,7 @@ fn play(
 ) {
     let built = places.iter().any(|place| place.0 == run.room.number);
     let stands = !bodies.is_empty() && bodies.iter().all(|body| body.player.is_some());
-    if !built || !(run.room.started || stands) {
+    if !built || !(run.room.started || stands && curtain.is_open()) {
         shots.clear();
         return;
     }

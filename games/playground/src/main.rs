@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod beam;
+mod curtain;
 mod dice;
 mod dungeon;
 mod flashlight;
@@ -86,6 +87,7 @@ fn main() -> AppExit {
         shotgun::ShotgunPlugin,
         dungeon::DungeonPlugin,
         scene::ScenePlugin,
+        curtain::CurtainPlugin,
         ui::UiPlugin,
         sound::SoundPlugin,
     ));

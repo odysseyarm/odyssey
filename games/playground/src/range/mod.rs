@@ -20,6 +20,7 @@ use rules::{Mark, Steel, SteelRange, mark};
 use world::{Built, Hinge, Lane, Only, Plate, Sheet, Solid};
 pub(crate) use world::{FLOOR, Grounds, LAYER, Lit, Look, build as build_grounds, light};
 
+use crate::curtain::{self, Curtain};
 use crate::flashlight::{self, Flashlights};
 use crate::game::{Action, Screen};
 use crate::players::{Hub, Link, Mouse, Shooter, Shot, Tracker, Zero, playing_aims};
@@ -98,7 +99,7 @@ impl Plugin for RangePlugin {
                     build,
                     relight,
                     (zero, move_paper, raise_steel),
-                    shoot,
+                    shoot.run_if(curtain::open),
                     shine,
                 )
                     .chain()
@@ -273,6 +274,7 @@ fn relight(
     look: Option<Res<Look>>,
     shown: Option<Res<Shown>>,
     camera: Single<Entity, With<Camera3d>>,
+    mut curtain: ResMut<Curtain>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut lights: Query<(&Lit, Option<&mut DirectionalLight>, Option<&mut SpotLight>)>,
@@ -284,6 +286,7 @@ fn relight(
     let Some(look) = look.filter(|_| shown.is_none_or(|shown| *shown != wanted)) else {
         return;
     };
+    curtain.close();
     light(
         range.night,
         range.place,
