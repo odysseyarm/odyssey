@@ -1,11 +1,12 @@
 <!-- order: 6 -->
-<!-- description: Line up each device's aimpoint with where its shots land. -->
+<!-- description: Line up each device's aimpoint with its sights. -->
 
 # Zeroing
 
 The Odyssey tracker sits below or beside the bore, and it is never exactly
 parallel to it. **Zeroing** measures that difference once, so that a device's
-[aimpoint](./coordinate-systems.md#2d-the-aimpoint) lands where its shots do.
+[aimpoint](./coordinate-systems.md#2d-the-aimpoint) is where its sights point.
+This corrects every aimpoint, and with it the live aim as well as shots.
 
 ![Side view. The Odyssey tracker sits below the bore and its line of sight is not parallel to it, so before zeroing, the aimpoint misses the target. Zeroing records the offset from the tracker to the sight line and the angle that makes that line pass through the target.](./images/zeroing.svg)
 
