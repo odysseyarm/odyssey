@@ -433,11 +433,11 @@ impl HubManager {
             // Disconnect itself if it has no remaining connections.
             HubUnit::Served { uuid, commands } => {
                 tracing::info!(
-                    "Sending RemoveEventsDevice for addr {address:02x?} (UUID {uuid:02x?}, may \
+                    "Sending RemoveRadio for addr {address:02x?} (UUID {uuid:02x?}, may \
                      still have USB control)"
                 );
                 let _ = commands
-                    .send(DeviceTaskMessage::RemoveEventsDevice(Arc::clone(
+                    .send(DeviceTaskMessage::RemoveRadio(Arc::clone(
                         &self.events_owner,
                     )))
                     .await;

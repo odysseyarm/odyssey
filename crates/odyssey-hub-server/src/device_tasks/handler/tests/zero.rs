@@ -8,14 +8,14 @@ use odyssey_common::ScreenId;
 use odyssey_hub_common::zero::ZeroOutcome;
 use tokio::sync::oneshot;
 
-use super::{Harness, UUID, device, start_handler};
+use super::{Harness, UUID, start_handler};
 use crate::device_tasks::context::Calibrations;
 use crate::device_tasks::messages::DeviceTaskMessage;
 use crate::device_tasks::tracking::ZeroBasis;
 
 #[tokio::test]
 async fn zeroing_without_a_pose_reports_failure() {
-    let mut harness = start_handler(device(false));
+    let mut harness = start_handler();
     let outcome = harness
         .zero(|reply| DeviceTaskMessage::Zero {
             translation: Some(Translation3::identity()),
@@ -59,7 +59,7 @@ async fn zero_scenarios() {
     odyssey_hub_common::config::set_simulation_config_root(root.clone()).unwrap();
     let saved = Isometry3::translation(0.0, 0.1, 0.0);
     let unsaved = Isometry3::translation(0.0, 0.0, 0.2);
-    let mut harness = start_handler(device(false));
+    let mut harness = start_handler();
     let offset = |harness: &Harness| {
         let offsets = Arc::clone(&harness.context.device_offsets);
         async move { offsets.lock().await.get(&UUID).copied() }
@@ -247,7 +247,7 @@ async fn a_tracker_that_comes_back_knows_how_its_zero_was_taken() {
     let rotation = nalgebra::UnitQuaternion::from_euler_angles(0.1, 0.2, 0.0);
     let basis = ZeroBasis::moved_to(rotation);
     let expected = format!("{basis:?}");
-    let harness = start_handler(device(false));
+    let harness = start_handler();
     let bases = Arc::clone(&harness.context.zero_bases);
     // The handler's task has not run yet.
     bases.try_lock().unwrap().insert(UUID, basis);
@@ -265,7 +265,7 @@ async fn a_removed_zero_can_be_put_back_after_the_tracker_reconnects() {
     let rotation = nalgebra::UnitQuaternion::from_euler_angles(0.1, 0.2, 0.0);
     let basis = ZeroBasis::moved_to(rotation);
     let expected = format!("{basis:?}");
-    let mut harness = start_handler(device(false));
+    let mut harness = start_handler();
     let offsets = Arc::clone(&harness.context.device_offsets);
     let bases = Arc::clone(&harness.context.zero_bases);
     // The handler's task has not run yet.

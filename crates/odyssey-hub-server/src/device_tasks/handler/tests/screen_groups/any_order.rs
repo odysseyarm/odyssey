@@ -181,13 +181,9 @@ fn start(tracker: &Arc<Mutex<Tracker>>, store: &ScreenGroupStore) -> Harness {
         screen(MarkerPower::Low),
         screen(MarkerPower::High),
     ];
-    let mut connected = device(false);
-    connected.events_connected = true;
     start_handler_with_screens(
-        connected,
-        None,
-        None,
-        Some(connect(tracker)),
+        device(),
+        over_dongle(connect(tracker)),
         ScreenId::all().zip(screens).collect(),
         store.clone(),
     )

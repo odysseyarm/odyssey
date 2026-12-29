@@ -5,14 +5,13 @@
 
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
-use odyssey_hub_common::device::EventsTransport;
 use odyssey_protocol::ProductId;
 use odyssey_protocol::image::{ImageFrame, ImageStatusCode, ImageStreamConfig};
 use odyssey_usb::image::ImageStream;
 use tonic::Status;
 use tracing::warn;
 
-use super::DeviceHandler;
+use super::{DeviceHandler, Link};
 use crate::device_tasks::image_stream::{ImageDelivery, ImageResponseStream};
 
 // Budget for starting or stopping an image session. A start can need a status wait and a
@@ -116,21 +115,14 @@ impl DeviceHandler {
                 "image FPS must be between 1 and 15",
             ));
         }
-        if self.device.events_transport != EventsTransport::Wired
-            || !self.device.events_connected
-            || self.connections.control_device.is_none()
-        {
+        let Some(device) = (self.links.cable())
+            .filter(|cable| cable.can_stream())
+            .map(|cable: &Link| cable.device.clone())
+        else {
             return Err(Status::failed_precondition(
                 "image capture requires connected USB events transport",
             ));
-        }
-        // Control and event endpoints can differ. Only the active wired events link
-        // owns image packets. Never select USB control merely because it exists.
-        let device = self
-            .connections
-            .events_device
-            .clone()
-            .ok_or_else(|| Status::failed_precondition("USB events endpoint is unavailable"))?;
+        };
         // Firmware owns marker/image interleaving. Keep IMU, impact and battery
         // subscriptions alive rather than disabling every sensor for diagnostics.
         if self.stream_timers.is_paused() {
@@ -205,7 +197,7 @@ impl DeviceHandler {
         };
         session.delivery.finish(error.or(cleanup_error));
         drop(session);
-        // The streams restart through the handler's normal lifecycle, standby links and
+        // The streams restart through the handler's normal lifecycle, every link and
         // retries included, the same way as after a rejected start.
         if !self.image_reboot_required {
             self.on_streams_resume_due().await;

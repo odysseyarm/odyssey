@@ -7,14 +7,13 @@ use crate::device_tasks::messages::TaskError;
 
 impl DeviceHandler {
     pub(super) async fn get_auto_exposure(&mut self) -> Result<bool, TaskError> {
-        let links = self.packet_links();
-        let link = links.first().ok_or_else(|| {
+        let link = self.links.in_use().ok_or_else(|| {
             TaskError::not_connected("Reconnect the tracker before reading auto exposure.")
         })?;
         match call_with_timeout(
             CALL_TIMEOUT,
             "Reading auto exposure",
-            link.request(Request::GetAutoExposure),
+            link.device.request(Request::GetAutoExposure),
         )
         .await?
         {

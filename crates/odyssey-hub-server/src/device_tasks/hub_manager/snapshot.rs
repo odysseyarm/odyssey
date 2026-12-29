@@ -12,7 +12,7 @@ use crate::device_tasks::connection::{
     Connection, Unserved, classify, radio_device, unserved_radio_device,
 };
 use crate::device_tasks::context::DeviceAddress;
-use crate::device_tasks::handler::DeviceConnections;
+use crate::device_tasks::handler::Links;
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::log_spans;
 
@@ -102,17 +102,11 @@ impl HubManager {
             availability,
         );
 
-        // The handler gets the link with AddEventsDevice, whether it was just started or a cable
-        // created it. Starting with the events device races: startup reads config before
-        // streaming and leaves the vm_device stale.
-        let connections = DeviceConnections {
-            control_device: None,
-            events_device: None,
-        };
-        let hub_device = Some((self.hub.clone(), address));
+        // The handler gets the link with AddRadio, whether it was just started or a cable created
+        // it.
         let commands = match self
             .device_handles
-            .start(&self.context, device, connections, hub_device)
+            .start(&self.context, device, Links::default())
             .await
         {
             Ok(commands) => {
@@ -125,14 +119,14 @@ impl HubManager {
             }
         };
         let result = commands
-            .send(DeviceTaskMessage::AddEventsDevice {
+            .send(DeviceTaskMessage::AddRadio {
                 device: vm_device,
                 hub: self.hub.clone(),
                 address,
                 owner: Arc::clone(&self.events_owner),
             })
             .await;
-        tracing::info!("AddEventsDevice message sent for {uuid:02x?}, result: {result:?}");
+        tracing::info!("AddRadio message sent for {uuid:02x?}, result: {result:?}");
         if result.is_err() {
             return;
         }

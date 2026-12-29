@@ -193,9 +193,7 @@ pub(crate) mod tests {
         list.add_found(Finder::Cable, device(1));
 
         let sender = list.task_sender(device(1).uuid).expect("it is listed");
-        sender
-            .try_send(DeviceTaskMessage::RemoveControlDevice)
-            .unwrap();
+        sender.try_send(DeviceTaskMessage::RemoveCable).unwrap();
         received.try_recv().expect("the message was forwarded");
     }
 

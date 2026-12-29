@@ -1,13 +1,12 @@
 //! What a tracker runs, and updating it over the air.
 
-use odyssey_hub_common::device::Device;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::{Capabilities, Request};
 use tokio::sync::oneshot;
 
 use super::{
-    ALL_CAPABILITIES, FakeLink, IDENTITY, WAIT, device, hello, start_handler,
-    start_handler_with_links, start_unit_over_ble,
+    ALL_CAPABILITIES, FakeLink, IDENTITY, Links, WAIT, device, hello, start_handler,
+    start_handler_with_device, start_unit_over_ble,
 };
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 
@@ -45,9 +44,7 @@ async fn ota_uses_usb_instead_of_standby_bluetooth_after_the_cable_goes_in() {
 #[tokio::test]
 async fn radio_update_is_refused_before_any_traffic_on_a_unit_without_the_ota_capability() {
     let mut ble = FakeLink::with_capabilities(false, Capabilities::default());
-    let mut connected = device(false);
-    connected.events_connected = true;
-    let harness = start_handler_with_links(connected, None, None, Some(ble.device.clone()));
+    let harness = start_unit_over_ble(&ble);
 
     let (reply, answer) = oneshot::channel();
     harness
@@ -71,7 +68,7 @@ fn version(text: &str) -> FirmwareVersion {
 
 #[tokio::test]
 async fn net_core_version_is_published_once_per_change() {
-    let mut harness = start_handler(device(false));
+    let mut harness = start_handler();
     harness
         .commands
         .send(DeviceTaskMessage::SetNetCoreVersion(version("0.1.1-dev")))
@@ -95,7 +92,7 @@ async fn net_core_version_is_published_once_per_change() {
 
 #[tokio::test]
 async fn bootloader_version_is_published_once_per_change() {
-    let mut harness = start_handler(device(false));
+    let mut harness = start_handler();
     harness
         .commands
         .send(DeviceTaskMessage::SetBootloaderVersion(version("0.2.1")))
@@ -118,15 +115,7 @@ async fn bootloader_version_is_published_once_per_change() {
 #[tokio::test]
 async fn firmware_identity_from_hello_updates_device_on_usb_reconnect() {
     let mut usb = FakeLink::with_hello(false, hello(ALL_CAPABILITIES, IDENTITY));
-    let mut harness = start_handler_with_links(
-        Device {
-            events_connected: true,
-            ..device(false)
-        },
-        None,
-        None,
-        Some(FakeLink::new().device),
-    );
+    let mut harness = start_handler();
     harness.plug_usb(&usb).await;
 
     let updated = harness.next_update().await;
@@ -141,14 +130,12 @@ async fn firmware_identity_from_hello_updates_device_on_usb_reconnect() {
 
 #[tokio::test]
 async fn a_hello_without_an_identity_keeps_the_known_identity() {
-    let mut connected = device(false);
-    connected.events_connected = true;
+    let mut connected = device();
     connected.firmware_identity = IDENTITY.parse().unwrap();
     let mut unidentified = hello(ALL_CAPABILITIES, IDENTITY);
     unidentified.firmware_version = odyssey_protocol::FirmwareVersion::Unknown;
     let usb = FakeLink::with_hello(false, unidentified);
-    let mut harness =
-        start_handler_with_links(connected.clone(), None, None, Some(FakeLink::new().device));
+    let mut harness = start_handler_with_device(connected.clone(), Links::default());
     harness.plug_usb(&usb).await;
 
     let updated = harness.next_update().await;
