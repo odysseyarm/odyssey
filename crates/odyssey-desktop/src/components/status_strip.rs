@@ -113,7 +113,7 @@ pub(crate) fn items(hub: &Hub) -> Vec<Item> {
         let detail = dongle_message(dongle.state);
         Item {
             kind: Kind::Dongle,
-            label: format!("Dongle {}", dongle.id),
+            label: hub.dongle_name(&dongle.id),
             health: if detail.is_some() {
                 Health::NeedsAction
             } else {

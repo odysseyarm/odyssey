@@ -5,19 +5,19 @@
 use std::collections::BTreeSet;
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, Context, Div, ElementId, FontWeight, IntoElement as _, ParentElement as _,
+    Styled as _, div, px,
 };
 use odyssey_hub_client::client::DongleInfo;
 use odyssey_hub_common::accessory::{AccessoryRadio, AccessoryRadioInfo};
 
-use super::{DevicesEvent, DevicesView, MONO_FONT};
+use super::{DevicesEvent, DevicesView};
 use crate::components::firmware_update::dongle_updates;
 use crate::components::ui::{ButtonKind, button, card, card_title};
 use crate::theme::{Palette, RADIUS};
 use crate::views::accessories::radios::{connection_name, radio_error_summary, radio_value};
-use crate::views::device_label::format_address;
-use crate::views::{device_label_in, dongle_message};
+use crate::views::device_label::{bonded_tracker_name, format_address};
+use crate::views::dongle_message;
 
 /// One row of the section: a Bluetooth radio, a dongle, or a dongle the hub
 /// lists as a radio.
@@ -71,7 +71,7 @@ fn connections<'a>(
 }
 
 fn tracker_summary(dongle: &DongleInfo) -> &'static str {
-    if dongle.bonded_devices.is_empty() {
+    if dongle.bonded_trackers.is_empty() {
         "No tracker paired"
     } else if dongle.connected_devices.is_empty() {
         "Tracker not connected"
@@ -103,8 +103,20 @@ impl DevicesView {
                 ))
                 .into_any_element();
         }
+        let ids: Vec<String> = list
+            .iter()
+            .filter_map(|connection| match &connection.radio {
+                AccessoryRadio::Dongle { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
         let mut rows = Vec::new();
         for connection in list {
+            let name = connection_name(&connection.radio, |id| {
+                self.hub
+                    .read(cx)
+                    .dongle_name_among(id, ids.iter().map(String::as_str))
+            });
             let update = match &connection.radio {
                 AccessoryRadio::Dongle { id } => updates
                     .iter_mut()
@@ -112,7 +124,7 @@ impl DevicesView {
                     .and_then(|(_, content)| content.take()),
                 _ => None,
             };
-            rows.push(self.connection(&connection, update, p, cx));
+            rows.push(self.connection(&connection, name, update, p, cx));
         }
         // Side by side where they fit, so several dongles take little height.
         panel
@@ -131,19 +143,10 @@ impl DevicesView {
     fn paired_tracker(&self, dongle: &DongleInfo, p: &Palette, cx: &Context<'_, Self>) -> Div {
         let hub = self.hub.read(cx);
         let mut list = div().flex().flex_col().gap_1();
-        for address in &dongle.bonded_devices {
-            let connected = dongle.connected_devices.contains(address);
-            let label = hub
-                .devices
-                .iter()
-                .find(|device| {
-                    device.uuid == *address
-                        || odyssey_protocol::control::ble_address(device.uuid) == *address
-                })
-                .map_or_else(
-                    || format_address(*address),
-                    |device| device_label_in(device, &hub.devices),
-                );
+        for tracker in &dongle.bonded_trackers {
+            let connected = dongle.connected_devices.contains(&tracker.address);
+            let label = bonded_tracker_name(tracker, &hub.devices)
+                .unwrap_or_else(|| format_address(tracker.address));
             list = list.child(
                 div()
                     .flex()
@@ -190,7 +193,7 @@ impl DevicesView {
                     p,
                 )
                 .small()
-                .disabled(self.pairing.is_some())
+                .disabled(self.pairing_card(cx).is_some())
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.open_pairing(Some(dongle.clone()), cx)),
                 ),
@@ -217,6 +220,7 @@ impl DevicesView {
     fn connection(
         &self,
         connection: &Connection<'_>,
+        name: String,
         update: Option<AnyElement>,
         p: &Palette,
         cx: &mut Context<'_, Self>,
@@ -259,7 +263,7 @@ impl DevicesView {
                             .min_w_0()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.fg_strong)
-                            .child(connection_name(&connection.radio)),
+                            .child(name),
                     )
                     .child(details_button),
             );
@@ -325,7 +329,7 @@ impl DevicesView {
                 .border_color(p.line)
                 .children(
                     working
-                        .filter(|dongle| !dongle.bonded_devices.is_empty())
+                        .filter(|dongle| !dongle.bonded_trackers.is_empty())
                         .map(|dongle| self.paired_tracker(dongle, p, cx)),
                 )
                 .child(self.pair_buttons(connection, &stable_id, working.is_some(), p, cx))
@@ -337,15 +341,10 @@ impl DevicesView {
                         format!("Firmware {major}.{minor}.{patch}")
                     })
                 }))
-                .child(
-                    div()
-                        .id((ElementId::from(stable_id.clone()), "connection-stable-id"))
-                        .overflow_x_scroll()
-                        .text_xs()
-                        .font_family(MONO_FONT)
-                        .text_color(p.fg_muted)
-                        .child(stable_id),
-                );
+                .children(match &connection.radio {
+                    AccessoryRadio::Dongle { id } => Some(muted(format!("Serial number {id}"))),
+                    _ => None,
+                });
             if let Some(info) = connection.info {
                 details = details
                     .child(muted(format!(
@@ -378,7 +377,7 @@ impl DevicesView {
                 AccessoryRadio::Dongle { id } => self
                     .forget
                     .get(id)
-                    .filter(|_| working.is_some_and(|dongle| !dongle.bonded_devices.is_empty())),
+                    .filter(|_| working.is_some_and(|dongle| !dongle.bonded_trackers.is_empty())),
                 _ => None,
             };
             if let Some(forget) = forget {
@@ -398,6 +397,8 @@ impl DevicesView {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_hub_client::client::BondedTracker;
+
     use super::*;
 
     fn radio(radio: AccessoryRadio) -> AccessoryRadioInfo {
@@ -425,7 +426,7 @@ mod tests {
             firmware_version: [0; 3],
             firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
             connected_devices: Vec::new(),
-            bonded_devices: Vec::new(),
+            bonded_trackers: Vec::new(),
             state: odyssey_hub_client::client::DongleState::default(),
         }
     }
@@ -434,7 +435,10 @@ mod tests {
     fn a_dongles_line_says_whether_its_tracker_is_connected() {
         let mut dongle = dongle("A");
         assert_eq!(tracker_summary(&dongle), "No tracker paired");
-        dongle.bonded_devices = vec![[1; 6]];
+        dongle.bonded_trackers = vec![BondedTracker {
+            address: [1; 6],
+            name: String::new(),
+        }];
         assert_eq!(tracker_summary(&dongle), "Tracker not connected");
         dongle.connected_devices = vec![[1; 6]];
         assert_eq!(tracker_summary(&dongle), "Tracker connected");

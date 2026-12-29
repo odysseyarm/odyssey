@@ -6,7 +6,9 @@ use std::sync::Arc;
 use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
-use odyssey_hub_server_interface::{DeviceListReply, Dongle, DongleListReply, FirmwareVersion};
+use odyssey_hub_server_interface::{
+    BondedTracker, DeviceListReply, Dongle, DongleListReply, FirmwareVersion,
+};
 use odyssey_usb::Refusal;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::StreamExt as _;
@@ -200,7 +202,14 @@ fn dongle_list_reply_from(dongles: &[DongleInfo]) -> DongleListReply {
                     .map(|addr| addr.to_vec())
                     .collect(),
                 protocol_version: reported_version(d.protocol_version),
-                bonded_devices: d.bonded_devices.iter().map(|addr| addr.to_vec()).collect(),
+                bonded_trackers: d
+                    .bonded_trackers
+                    .iter()
+                    .map(|tracker| BondedTracker {
+                        address: tracker.address.to_vec(),
+                        name: tracker.name.clone(),
+                    })
+                    .collect(),
                 state: wire_state(d.state) as i32,
                 control_protocol_version: None,
                 firmware_version_string: d.firmware_identity.known().map(|v| v.to_string()),

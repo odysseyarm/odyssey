@@ -8,15 +8,12 @@ use gpui::{
 use odyssey_hub_client::client::{Bond, SystemPairingResult};
 use odyssey_hub_common::device::Device;
 
-use super::{NOT_CONNECTED, on_runtime};
+use super::{MAX_BONDS, NOT_CONNECTED, on_runtime};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::theme::palette;
 use crate::views::device_label::format_address;
 use crate::views::devices::MONO_FONT;
-
-/// Bond slots of an ATS Lite.
-const MAX_BONDS: usize = 4;
 
 /// How long the tracker waits for this computer's Bluetooth.
 const PAIRING_TIMEOUT_MS: u32 = 120_000;

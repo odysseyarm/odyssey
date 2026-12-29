@@ -17,6 +17,7 @@ use crate::hub::{Hub, HubHandle};
 use crate::screen_groups::ScreenGroups;
 use crate::theme;
 use crate::views::app_update_notice::AppUpdateModel;
+use crate::views::devices::PairingOffer;
 use crate::workspace::{Workspace, WorkspaceHandle};
 
 /// Where the page asks the shell to go.
@@ -34,6 +35,7 @@ pub(crate) struct HomeView {
     workspace: Entity<Workspace>,
     hub: Entity<Hub>,
     app_update: Entity<AppUpdateModel>,
+    pairing_offer: Entity<PairingOffer>,
     selection: Entity<MonitorSelection>,
     picker: Entity<ScreenPicker>,
     screen_groups: Entity<ScreenGroups>,
@@ -45,6 +47,7 @@ impl HomeView {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         let app_update = cx.new(AppUpdateModel::new);
+        let pairing_offer = PairingOffer::global(cx);
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let selection = workspace.read(cx).monitors.clone();
         let picker = cx.new(|cx| {
@@ -61,6 +64,7 @@ impl HomeView {
             cx.observe(&tracker_search, |_, _, cx| cx.notify()),
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&app_update, |_, _, cx| cx.notify()),
+            cx.observe(&pairing_offer, |_, _, cx| cx.notify()),
             cx.observe(&selection, |_, _, cx| cx.notify()),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
             cx.observe(&screen_groups, |_, _, cx| cx.notify()),
@@ -69,6 +73,7 @@ impl HomeView {
             workspace,
             hub,
             app_update,
+            pairing_offer,
             selection,
             picker,
             screen_groups,
@@ -84,6 +89,8 @@ impl Render for HomeView {
         let mut children = Vec::new();
         children.extend(offline_notice(p));
         children.extend(self.app_update.read(cx).notice(p));
+        let offer = self.pairing_offer.read(cx).card();
+        children.extend(offer.map(IntoElement::into_any_element));
         children.push(self.screen_actions(p, cx));
         page(
             "home",

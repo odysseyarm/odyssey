@@ -114,6 +114,10 @@ Settings
 
 - Pair one thing with another, and name both: "Pair with this computer", "Pair a
   tracker with a dongle". Not "Pair this computer" or "Pair to".
+- An offer that Odyssey makes by itself says what it is good for, and is turned
+  down with "Not now" instead of "Cancel", because nobody started anything.
+- Call a device by its name. Show a serial number or address only in its
+  details, or its last four characters when two devices have the same name.
 - Pairing-mode steps take one shape: "Press and hold the [button] for [N]
   seconds, until the [light] blinks." Name the button and what the person will
   see. Only write the light and the time once the firmware confirms them.

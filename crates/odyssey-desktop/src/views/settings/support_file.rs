@@ -138,7 +138,7 @@ fn details(devices: &[Device], dongles: &[DongleInfo]) -> String {
             dongle.firmware_identity,
             dongle.state,
             dongle.connected_devices.len(),
-            dongle.bonded_devices.len(),
+            dongle.bonded_trackers.len(),
         );
     }
     text

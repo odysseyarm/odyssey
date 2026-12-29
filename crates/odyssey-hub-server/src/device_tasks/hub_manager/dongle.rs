@@ -7,7 +7,7 @@ use tracing::info;
 
 use super::HubManager;
 use crate::device_tasks::context::DeviceAddress;
-use crate::device_tasks::messages::{DongleInfo, DongleState};
+use crate::device_tasks::messages::{BondedTracker, DongleInfo, DongleState};
 
 /// A dongle as it identifies itself.
 pub(super) struct DongleIdentity {
@@ -44,7 +44,7 @@ impl DongleIdentity {
     pub(super) fn info(
         &self,
         connected_devices: Vec<DeviceAddress>,
-        bonded_devices: Vec<DeviceAddress>,
+        bonded_trackers: Vec<BondedTracker>,
     ) -> DongleInfo {
         DongleInfo {
             id: self.id.clone(),
@@ -52,7 +52,7 @@ impl DongleIdentity {
             firmware_version: self.firmware_version,
             firmware_identity: self.firmware_identity,
             connected_devices,
-            bonded_devices,
+            bonded_trackers,
             state: self.state,
         }
     }

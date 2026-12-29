@@ -4,13 +4,18 @@
 mod bonds_panel;
 mod card;
 mod forget;
+mod offer;
 
 use odyssey_hub_client::client::ClientError;
 
 pub(super) use self::bonds_panel::BondsPanel;
-pub(super) use self::card::{PairingCard, PairingEvent};
+pub(super) use self::card::{PairingCard, PairingEvent, Picked};
 pub(super) use self::forget::{Forget, Paired, PairingsForgotten};
+pub(crate) use self::offer::PairingOffer;
 use crate::runtime;
+
+/// Bond slots of an ATS Lite.
+const MAX_BONDS: usize = 4;
 
 /// The UI-facing reason a call could not be made without a hub connection.
 const NOT_CONNECTED: &str = "Odyssey isn't ready yet. Wait a moment and try again.";

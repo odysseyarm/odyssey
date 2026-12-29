@@ -38,20 +38,25 @@ pub(super) fn find_radio<'a>(
     })
 }
 
-pub(crate) fn connection_name(radio: &AccessoryRadio) -> String {
+/// What a connection is called. `dongle_name` names a dongle by its id.
+pub(crate) fn connection_name(
+    radio: &AccessoryRadio,
+    dongle_name: impl FnOnce(&str) -> String,
+) -> String {
     match radio {
         AccessoryRadio::System => "This computer's Bluetooth".into(),
         AccessoryRadio::Native { id } => format!("This computer's Bluetooth ({id})"),
-        AccessoryRadio::Dongle { id } => format!("Odyssey Dongle ({id})"),
+        AccessoryRadio::Dongle { id } => dongle_name(id),
         AccessoryRadio::Unknown => "Unknown radio".into(),
     }
 }
 
-fn radio_label(radios: &[AccessoryRadioInfo], selected: &AccessoryRadio) -> String {
+fn radio_label(hub: &Hub, radios: &[AccessoryRadioInfo], selected: &AccessoryRadio) -> String {
+    let name = |radio| connection_name(radio, |id| hub.dongle_name(id));
     match find_radio(radios, selected) {
         Some(info) => format!(
             "{}{}",
-            connection_name(&info.radio),
+            name(&info.radio),
             if !info.available {
                 " (unavailable)"
             } else if !info.accessory_supported {
@@ -60,7 +65,7 @@ fn radio_label(radios: &[AccessoryRadioInfo], selected: &AccessoryRadio) -> Stri
                 ""
             }
         ),
-        None => format!("{} (unavailable)", connection_name(selected)),
+        None => format!("{} (unavailable)", name(selected)),
     }
 }
 
@@ -162,16 +167,19 @@ impl AccessoriesView {
                 })
                 .map(|radio| Choice {
                     value: radio_value(&radio.radio),
-                    label: radio_label(radios, &radio.radio).into(),
+                    label: radio_label(self.hub.read(cx), radios, &radio.radio).into(),
                 })
                 .collect();
             if !choices.iter().any(|choice| choice.value == wanted_value) {
                 choices.push(Choice {
                     value: wanted_value.clone(),
-                    label: if discovered.is_some() {
-                        format!("{} (can't see this accessory)", radio_label(radios, wanted)).into()
-                    } else {
-                        radio_label(radios, wanted).into()
+                    label: {
+                        let label = radio_label(self.hub.read(cx), radios, wanted);
+                        if discovered.is_some() {
+                            format!("{label} (can't see this accessory)").into()
+                        } else {
+                            label.into()
+                        }
                     },
                 });
             }
@@ -276,7 +284,7 @@ impl AccessoriesView {
             )
             .child(div().text_xs().text_color(p.fg_muted).child(format!(
                 "Saved Bluetooth connection: {}",
-                radio_label(radios, &info.radio),
+                radio_label(self.hub.read(cx), radios, &info.radio),
             )))
             .into_any_element()
     }

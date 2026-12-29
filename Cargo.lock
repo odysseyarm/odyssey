@@ -9808,6 +9808,7 @@ dependencies = [
  "odyssey-usb",
  "odyssey-version",
  "parking_lot",
+ "proptest",
  "qrcodegen",
  "rand 0.9.5",
  "raw-window-handle",

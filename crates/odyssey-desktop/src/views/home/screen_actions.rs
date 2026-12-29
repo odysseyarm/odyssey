@@ -590,7 +590,7 @@ impl HomeView {
                 .flex()
                 .flex_wrap()
                 .gap_3()
-                .child(
+                .children(self.pairing_offer.read(cx).card().is_none().then(|| {
                     button(
                         "pair-tracker",
                         "Pair tracker",
@@ -602,8 +602,8 @@ impl HomeView {
                         p,
                     )
                     .small()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Pairing))),
-                )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Pairing)))
+                }))
                 .child(
                     button("manage-devices", "Manage devices", ButtonKind::Ghost, p)
                         .small()

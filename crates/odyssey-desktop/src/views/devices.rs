@@ -25,7 +25,8 @@ use self::changes::Notice;
 use self::device_row::ConnectedDeviceRow;
 use self::entry::Filter;
 use self::firmware_state::FirmwareManifestModel;
-use self::pairing::{Forget, Paired, PairingCard, PairingEvent};
+pub(crate) use self::pairing::PairingOffer;
+use self::pairing::{Forget, Paired, PairingCard, PairingEvent, Picked};
 use self::screen_choice::Draft;
 use crate::components::firmware_update::FirmwareUpdateManager;
 use crate::components::page::page;
@@ -85,6 +86,7 @@ pub(crate) struct DevicesView {
     forget: HashMap<String, Entity<Forget>>,
     /// Someone is pairing a tracker with a dongle.
     pairing: Option<Entity<PairingCard>>,
+    offer: Entity<PairingOffer>,
     /// Connections whose details are open.
     expanded_connections: HashSet<AccessoryRadio>,
     scroll: ScrollHandle,
@@ -106,7 +108,12 @@ impl DevicesView {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search by name, screen, exposure or address")
         });
+        let offer = PairingOffer::global(cx);
         let subscriptions = vec![
+            cx.observe(&offer, |_, _, cx| cx.notify()),
+            cx.subscribe(&offer, |this, _, tracker, cx| {
+                this.reload_bonds(*tracker, cx);
+            }),
             cx.observe(&groups, |_, _, cx| cx.notify()),
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe_in(&hub, window, |this, _, window, cx| this.sync(window, cx)),
@@ -131,6 +138,7 @@ impl DevicesView {
             rows: HashMap::new(),
             forget: HashMap::new(),
             pairing: None,
+            offer,
             expanded_connections: HashSet::new(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -211,15 +219,16 @@ impl DevicesView {
 impl DevicesView {
     /// Opens the pairing card at the top of the page. `dongle` is the one to pair.
     fn open_pairing(&mut self, dongle: Option<String>, cx: &mut Context<'_, Self>) {
-        let card = cx.new(|cx| PairingCard::new(self.hub.clone(), dongle, cx));
+        let picked = Picked {
+            tracker: None,
+            dongle,
+        };
+        let card = cx.new(|cx| PairingCard::new(self.hub.clone(), picked, cx));
         cx.subscribe(&card, |this, _, event, cx| match event {
-            PairingEvent::Paired(tracker) => {
-                if let Some(row) = this.rows.get(tracker) {
-                    row.update(cx, |row, cx| row.reload_bonds(cx));
-                }
-            }
+            PairingEvent::Paired(tracker) => this.reload_bonds(*tracker, cx),
             PairingEvent::Closed => {
                 this.pairing = None;
+                this.offer.update(cx, PairingOffer::decline);
                 cx.notify();
             }
         })
@@ -227,6 +236,18 @@ impl DevicesView {
         self.pairing = Some(card);
         self.scroll.set_offset(gpui::Point::default());
         cx.notify();
+    }
+
+    /// A tracker has another pairing now.
+    fn reload_bonds(&self, tracker: [u8; 6], cx: &mut Context<'_, Self>) {
+        if let Some(row) = self.rows.get(&tracker) {
+            row.update(cx, |row, cx| row.reload_bonds(cx));
+        }
+    }
+
+    /// The card at the top of the page: the one somebody opened, or else the one Odyssey offers.
+    fn pairing_card(&self, cx: &gpui::App) -> Option<Entity<PairingCard>> {
+        self.pairing.clone().or_else(|| self.offer.read(cx).card())
     }
 
     /// Keeps the button of each dongle for as long as it is listed.
@@ -255,9 +276,7 @@ impl Render for DevicesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let p = &theme::palette(cx);
         let mut children = Vec::new();
-        if let Some(pairing) = &self.pairing {
-            children.push(pairing.clone().into_any_element());
-        }
+        children.extend(self.pairing_card(cx).map(IntoElement::into_any_element));
         children.push(self.connected_devices(window, p, cx));
         children.push(self.connections(p, cx));
         children.extend(self.updates_unavailable(p, cx));

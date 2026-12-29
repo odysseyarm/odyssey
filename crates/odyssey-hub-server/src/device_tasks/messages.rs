@@ -423,6 +423,15 @@ pub(crate) enum DongleState {
     Refused(Refusal),
 }
 
+/// A tracker that a dongle is paired with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BondedTracker {
+    /// Its BLE address.
+    pub address: [u8; 6],
+    /// Empty if it has no name, or nobody knows it.
+    pub name: String,
+}
+
 /// A dongle as the dongle list shows it.
 #[derive(Clone, Debug)]
 pub(crate) struct DongleInfo {
@@ -435,8 +444,7 @@ pub(crate) struct DongleInfo {
     pub firmware_identity: FirmwareVersion,
     /// BLE addresses of the connected ATS units.
     pub connected_devices: Vec<[u8; 6]>,
-    /// BLE addresses of the bonded ATS units.
-    pub bonded_devices: Vec<[u8; 6]>,
+    pub bonded_trackers: Vec<BondedTracker>,
     pub state: DongleState,
 }
 
