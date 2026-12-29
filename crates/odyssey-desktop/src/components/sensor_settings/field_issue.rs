@@ -16,7 +16,7 @@ pub(super) struct FieldIssue {
 /// Turns the text of an unsigned field into the setting that `build` makes of the number, so a typo
 /// is reported instead of silently turning into a default that gets written to the sensor. `range`
 /// tells the user which numbers `build` takes.
-fn parse<T, S>(
+pub(super) fn parse<T, S>(
     field: &'static str,
     raw: &str,
     range: &RangeInclusive<T>,
@@ -25,19 +25,47 @@ fn parse<T, S>(
 where
     T: Display + TryFrom<u32>,
 {
-    let issue = |message| FieldIssue { field, message };
     let (min, max) = (range.start(), range.end());
+    parse_one_of(field, raw, &format!("from {min} to {max}"), build)
+}
+
+/// The same for a field that only takes every `step`th number of the range.
+pub(super) fn parse_in_steps<T, S>(
+    field: &'static str,
+    raw: &str,
+    range: &RangeInclusive<T>,
+    step: &T,
+    build: impl FnOnce(T) -> Option<S>,
+) -> Result<S, FieldIssue>
+where
+    T: Display + TryFrom<u32>,
+{
+    let (min, max) = (range.start(), range.end());
+    let numbers = format!("from {min} to {max} in steps of {step}");
+    parse_one_of(field, raw, &numbers, build)
+}
+
+fn parse_one_of<T, S>(
+    field: &'static str,
+    raw: &str,
+    numbers: &str,
+    build: impl FnOnce(T) -> Option<S>,
+) -> Result<S, FieldIssue>
+where
+    T: TryFrom<u32>,
+{
+    let issue = |message| FieldIssue { field, message };
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(issue("Enter a value.".into()));
     }
     let Ok(number) = raw.parse::<u32>() else {
-        return Err(issue(format!("Enter a whole number from {min} to {max}.")));
+        return Err(issue(format!("Enter a whole number {numbers}.")));
     };
     T::try_from(number)
         .ok()
         .and_then(build)
-        .ok_or_else(|| issue(format!("Enter a number from {min} to {max}.")))
+        .ok_or_else(|| issue(format!("Enter a number {numbers}.")))
 }
 
 pub(super) fn issue_for<'a>(issues: &'a [FieldIssue], field: &str) -> Option<&'a str> {
