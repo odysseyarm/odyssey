@@ -14,7 +14,7 @@ use super::ui::link_button;
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button};
 use crate::scale_board::{self, Board};
-use crate::theme::{Palette, RADIUS_XL, palette};
+use crate::theme::{PALETTE, Palette, RADIUS_XL};
 
 fn board_label(board: Board) -> &'static str {
     match board {
@@ -100,7 +100,7 @@ fn bullet(p: &Palette, text: &'static str) -> gpui::Div {
 
 impl Render for ScaleBoardInfo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let link = link_button(
             "scale-board-open",
             p,

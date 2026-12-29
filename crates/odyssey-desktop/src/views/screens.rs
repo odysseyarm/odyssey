@@ -12,7 +12,6 @@ use std::collections::HashSet;
 
 use aim::Sights;
 use exposure::CurrentExposure;
-use gpui::component::input::InputState;
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement,
     ParentElement as _, Render, ScrollAnchor, ScrollHandle, Styled as _, Subscription, Task,
@@ -23,10 +22,11 @@ use odyssey_hub_common::accessory::AccessoryType;
 use odyssey_hub_common::config::ScreenGroupId;
 
 use crate::components::page::page;
+use crate::components::sensor_settings::ExposureSliders;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::hub::{Hub, HubHandle};
 use crate::screen_groups::{Changed, ScreenGroups};
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::look_alikes::{look_alike_card, select_display, warning_mark};
 use crate::views::moves::done_notice;
@@ -35,8 +35,8 @@ use crate::workspace::{Workspace, WorkspaceHandle};
 /// Where the page asks the shell to go.
 #[derive(Clone, Copy)]
 pub(crate) enum ScreensEvent {
-    /// Setup, where screens are calibrated and trackers chosen.
-    Setup,
+    /// Home, where screens are calibrated and trackers chosen.
+    Home,
     /// The trackers on Devices, or only the ones in a group.
     Devices(Option<ScreenGroupId>),
     /// A tracker's settings on Devices, which choose where its exposure comes from.
@@ -66,10 +66,7 @@ pub(crate) struct ScreensView {
     /// The group whose exposure is being edited.
     editing_exposure: Option<ScreenGroupId>,
     current: CurrentExposure,
-    /// A save was tried with a bad value, so the fields show what to fix.
-    save_tried: bool,
-    exposure: Entity<InputState>,
-    gain: Entity<InputState>,
+    exposure: ExposureSliders,
     open_histories: HashSet<ScreenId>,
     /// What was just opened, here or by a link from another page. The page scrolls to it once it is
     /// there.
@@ -81,7 +78,7 @@ pub(crate) struct ScreensView {
 }
 
 impl ScreensView {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace.clone(), cx));
@@ -107,9 +104,7 @@ impl ScreensView {
             checking: None,
             editing_exposure: None,
             current: CurrentExposure::default(),
-            save_tried: false,
-            exposure: cx.new(|cx| InputState::new(window, cx)),
-            gain: cx.new(|cx| InputState::new(window, cx)),
+            exposure: ExposureSliders::new(cx),
             open_histories: linked.into_iter().collect(),
             opened: linked.map(Part::History),
             opened_at: ScrollAnchor::for_handle(scroll.clone()),
@@ -121,7 +116,6 @@ impl ScreensView {
 
     fn close_form(&mut self) {
         self.editing_exposure = None;
-        self.save_tried = false;
         self.current = CurrentExposure::default();
     }
 
@@ -158,7 +152,7 @@ impl ScreensView {
             )
             .on_click(cx.listener(move |_, _, _, cx| {
                 select_display(screen, cx);
-                cx.emit(ScreensEvent::Setup);
+                cx.emit(ScreensEvent::Home);
             }));
             look_alike_card(self.groups.read(cx), found, Some(again), p)
         });
@@ -193,7 +187,7 @@ impl ScreensView {
 
 impl Render for ScreensView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let mut children: Vec<AnyElement> = Vec::new();
         if let Some(error) = &self.workspace.read(cx).calibration_error {
             children.push(
@@ -213,14 +207,17 @@ impl Render for ScreensView {
                     ui::card(p)
                         .gap_3()
                         .child(ui::card_title(p, "No calibrated screens yet"))
-                        .child(div().text_sm().text_color(p.fg_muted).child(
-                            "Choose a display in Setup and calibrate it. It then shows up here.",
-                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(p.fg_muted)
+                                .child("Calibrate a display on Home. It then shows up here."),
+                        )
                         .child(
                             div().flex().child(
-                                button("screens-calibrate", "Go to Setup", ButtonKind::Primary, p)
+                                button("screens-calibrate", "Go to Home", ButtonKind::Primary, p)
                                     .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(ScreensEvent::Setup)),
+                                        cx.listener(|_, _, _, cx| cx.emit(ScreensEvent::Home)),
                                     ),
                             ),
                         )
@@ -241,7 +238,6 @@ impl Render for ScreensView {
         }
         page(
             "screens",
-            1240.0,
             p,
             "Screens",
             Some("Aim a tracker at a screen and it lights up here.".into()),
@@ -283,7 +279,7 @@ impl ScreensView {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .children(self.checking.and_then(|_| self.chosen_tracker(p, cx)))
             .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
             .children(done.map(|done| ui::card(p).child(done)))
@@ -292,7 +288,7 @@ impl ScreensView {
                     .flex()
                     .flex_wrap()
                     .items_start()
-                    .gap_3()
+                    .gap_4()
                     .children(cards),
             )
     }

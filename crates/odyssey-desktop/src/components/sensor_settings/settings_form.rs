@@ -21,7 +21,6 @@ use super::paj_state::{
 };
 use super::product_ids::SensorFamily;
 use super::registers::{NEAR_FIELD_PORT, WIDE_FIELD_PORT};
-use super::tracker_exposure::ExposureGain;
 
 /// Factory value the form is filled with for both general config fields.
 const DEFAULT_GENERAL_VALUE: &str = "25";
@@ -80,10 +79,6 @@ pub(super) struct SettingsForm {
     pub(super) paj_near_field: PajState,
     pub(super) paj_wide_field: PajState,
     pub(super) pag: PagState,
-    /// The exposure and gain have their own save, because they can be the group's.
-    pub(super) exposure_us: String,
-    pub(super) gain: String,
-    shown_exposure: Option<ExposureGain>,
     pub(super) status: OpStatus,
     pub(super) loading: bool,
     pub(super) hydrated: bool,
@@ -190,26 +185,6 @@ impl SettingsForm {
             "Defaults filled in. To use them, select Try without saving or Save tracker settings."
                 .into(),
         );
-    }
-
-    /// Puts what the tracker or its group uses in the exposure and gain fields.
-    pub(super) fn show_exposure(&mut self, values: ExposureGain) {
-        self.exposure_us = values.exposure.micros().to_string();
-        self.gain = values.gain.get().to_string();
-        self.shown_exposure = Some(values);
-    }
-
-    /// Lets the next read replace what is in the exposure and gain fields.
-    pub(super) fn forget_exposure(&mut self) {
-        self.shown_exposure = None;
-    }
-
-    /// Whether the exposure or gain was changed and not saved.
-    pub(super) fn exposure_edited(&self) -> bool {
-        self.shown_exposure.is_some_and(|shown| {
-            self.exposure_us != shown.exposure.micros().to_string()
-                || self.gain != shown.gain.get().to_string()
-        })
     }
 
     /// Marks the form busy and describes what to read from the device.

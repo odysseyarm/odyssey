@@ -1,12 +1,12 @@
 //! A tracker's sight offset and shot delay. They show with its settings, and Zero tracker changes
 //! them, because a new sight offset needs a new zero.
 
-use gpui::{Context, Div, Entity, ParentElement as _, Styled as _, Subscription, Task, div};
+use gpui::{AnyElement, Context, Entity, IntoElement as _, Subscription, Task};
 use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
 use odyssey_hub_common::device::Device;
 
 use crate::components::sight_offset::position;
-use crate::components::ui::Button;
+use crate::components::ui::{self, Button};
 use crate::hub::Hub;
 use crate::runtime;
 use crate::theme::Palette;
@@ -79,20 +79,12 @@ impl Mount {
         }));
     }
 
-    /// `change` opens Zero tracker.
-    pub(super) fn show(&self, change: Button, p: &Palette) -> Option<Div> {
-        let line = |label: &'static str, value: String| {
-            div()
-                .w_full()
-                .flex()
-                .gap_2()
-                .child(div().flex_shrink_0().text_color(p.fg_muted).child(label))
-                .child(div().flex_1().min_w_0().text_color(p.fg).child(value))
+    /// The sight offset and the shot delay. `changes` open Zero tracker.
+    pub(super) fn rows(&self, changes: [Button; 2], p: &Palette) -> Vec<AnyElement> {
+        let Some(values) = self.values.filter(|_| self.device.events_connected) else {
+            return Vec::new();
         };
-        if !self.device.events_connected {
-            return None;
-        }
-        let lines = match self.values? {
+        let notes = match values {
             Ok(Values { sight, delay_ms }) => {
                 let default: [f32; 2] = DEFAULT_SIGHT_ORIGIN.xy().into();
                 let (across, height) = position(sight.unwrap_or(default));
@@ -101,26 +93,20 @@ impl Mount {
                 } else {
                     ""
                 };
-                vec![
-                    line("Sight offset:", format!("{across}, {height}{assumed}")),
-                    line("Shot delay:", format!("{delay_ms} milliseconds")),
+                [
+                    format!("{across}, {height}{assumed}"),
+                    format!("{delay_ms} ms"),
                 ]
             }
-            Err(()) => vec![
-                div()
-                    .text_color(p.fg_muted)
-                    .child("Couldn't read the sight offset and shot delay."),
-            ],
+            Err(()) => ["Couldn't read it.", "Couldn't read it."].map(Into::into),
         };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap_2()
-                .text_sm()
-                .children(lines)
-                .child(change),
-        )
+        ["Sight offset", "Shot delay"]
+            .into_iter()
+            .zip(notes)
+            .zip(changes)
+            .map(|((label, note), change)| {
+                ui::row(p, label, Some(note.into()), change).into_any_element()
+            })
+            .collect()
     }
 }

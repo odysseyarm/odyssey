@@ -131,8 +131,8 @@ impl ScreensView {
             .collect();
         let mut card = ui::card(p)
             .gap_4()
-            // The padding and border of a card.
-            .flex_basis(px(room + 42.0))
+            // The padding of a card.
+            .flex_basis(px(room + 40.0))
             .flex_grow(1.)
             .min_w_0()
             .when(screens.len() < 2, |card| card.max_w(px(620.)))

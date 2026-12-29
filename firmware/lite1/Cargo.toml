@@ -63,7 +63,6 @@ path = "src/bin/usb_test.rs"
 pag7665qn = { path = "../pag7665qn", features = ["defmt"] }
 donger-common = { path = "../donger-common", features = ["atslite", "defmt"] }
 atslite-common = { path = "../atslite-common", features = ["secure-boot", "oberon"] }
-atslite-transport = { path = "../atslite-transport" }
 ota-channel = { path = "../ota-channel" }
 lite1-boot-api = { path = "../lite1-boot-api" }
 firmware-image = { path = "../firmware-image", default-features = false }

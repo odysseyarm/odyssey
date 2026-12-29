@@ -14,7 +14,7 @@ use super::{markers, measuring, phone, position, problem, review, setup};
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button};
 use crate::components::wizard::{FrameSlot, stepper};
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 
 /// Open/closed state of the collapsibles on the stages drawn without a view of
 /// their own.
@@ -95,7 +95,7 @@ impl CalibrateAutomaticView {
 
 impl Render for CalibrateAutomaticView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let wizard = self.wizard.clone();
         let (stage, step, steps, demo, hidden) = {
             let state = wizard.read(cx);
@@ -230,7 +230,7 @@ fn header(p: &Palette, wizard: &Entity<Wizard>, demo: bool) -> impl IntoElement 
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                .bg(p.accent_soft)
+                .bg(p.control)
                 .text_color(p.accent_ink)
                 .child("Demo · simulated camera")
                 .tooltip(|window, cx| {

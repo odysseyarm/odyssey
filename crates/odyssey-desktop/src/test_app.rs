@@ -8,21 +8,18 @@ use odyssey_hub_common::firmware_version::FirmwareVersion;
 use tokio::sync::watch;
 
 use crate::hub::{Hub, HubHandle};
-use crate::runtime;
-use crate::theme::{ActivePalette, Palette};
 use crate::ui_state::UiStateWriter;
 use crate::workspace::{Workspace, WorkspaceHandle};
+use crate::{runtime, theme};
 
-/// Sets up what every view reads: the palette, a hub that isn't connected and the workspace.
+/// Sets up what every view reads: the theme, a hub that isn't connected and the workspace.
 pub(crate) fn start(cx: &mut TestAppContext) {
     // Reads that Tokio finishes wake GPUI from its threads.
     cx.executor().allow_parking();
     runtime::start().expect("Tokio runtime starts");
     cx.update(gpui::init);
     cx.update(|cx| {
-        cx.set_global(ActivePalette(Palette::for_appearance(
-            gpui::WindowAppearance::Light,
-        )));
+        theme::apply(cx);
         cx.set_global(UiStateWriter::start());
         let (_, server_ready) = watch::channel(false);
         let hub = cx.new(|cx| Hub::new(server_ready, cx));
@@ -39,7 +36,6 @@ pub(crate) fn tracker(uuid: [u8; 6]) -> Device {
         transport: Transport::Usb,
         control: true,
         dfu: DfuMode::None,
-        auto_transport: false,
         availability: DeviceAvailability::default(),
         gate: DeviceGate::None,
         firmware_identity: FirmwareVersion::default(),

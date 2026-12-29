@@ -10,9 +10,6 @@ pub struct Device {
     pub control: bool,
     /// The USB firmware update mode available on this link.
     pub dfu: common::device::DfuMode,
-    /// The firmware selects USB while plugged into a computer and Bluetooth otherwise.
-    /// `SetTransportMode` only reports the link in use.
-    pub auto_transport: bool,
     /// The full application version reported by the device, or from its USB descriptor
     /// when the protocol does not expose it. The numeric core may differ from
     /// `firmware_version`: a runtime-only DFU application reports only its major there.
@@ -51,7 +48,6 @@ impl From<common::device::Device> for Device {
             transport: d.transport,
             control: d.control,
             dfu: d.dfu,
-            auto_transport: d.auto_transport,
             firmware_identity: d.firmware_identity,
             firmware_version: d.firmware_version,
             events_transport: d.events_transport,
@@ -73,7 +69,6 @@ impl From<Device> for common::device::Device {
             transport: d.transport,
             control: d.control,
             dfu: d.dfu,
-            auto_transport: d.auto_transport,
             firmware_identity: d.firmware_identity,
             firmware_version: d.firmware_version,
             events_transport: d.events_transport,

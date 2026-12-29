@@ -1,9 +1,12 @@
 //! How the app names a device or a Bluetooth address, and what it says about a device that needs
 //! something.
 
+use std::collections::HashMap;
+
 use gpui::ElementId;
-use odyssey_hub_client::client::DongleState;
+use odyssey_hub_client::client::{BondedTracker, DongleInfo, DongleState};
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
+use odyssey_protocol::control::ble_address;
 
 use crate::components::ui::{Button, ButtonKind, button};
 use crate::theme::Palette;
@@ -75,6 +78,101 @@ pub(crate) fn device_name_in(device: &Device, devices: &[Device]) -> String {
     } else {
         base.to_owned()
     }
+}
+
+/// Whether `address` is the Bluetooth address of `device`.
+pub(crate) fn has_address(device: &Device, address: [u8; 6]) -> bool {
+    device.uuid == address || ble_address(device.uuid) == address
+}
+
+/// The trackers of every dongle that was ready since the app started, by the dongle's id.
+///
+/// A dongle that restarts for an update isn't listed meanwhile, and keeps its name this way.
+#[derive(Debug, Default)]
+pub(crate) struct DongleTrackers(HashMap<String, Vec<BondedTracker>>);
+
+impl DongleTrackers {
+    pub(crate) fn note(&mut self, dongles: &[DongleInfo]) {
+        for dongle in dongles {
+            if dongle.state == DongleState::Ready {
+                self.0.insert(
+                    dongle.id.to_ascii_lowercase(),
+                    dongle.bonded_trackers.clone(),
+                );
+            }
+        }
+    }
+
+    fn of(&self, id: &str) -> &[BondedTracker] {
+        self.0
+            .get(&id.to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What a tracker that a dongle is paired with is called, also while it is turned off. `None` if
+/// it isn't connected and nobody named it.
+pub(crate) fn bonded_tracker_name(tracker: &BondedTracker, devices: &[Device]) -> Option<String> {
+    devices
+        .iter()
+        .find(|device| has_address(device, tracker.address))
+        .map(|device| device_name_in(device, devices))
+        .or_else(|| (!tracker.name.is_empty()).then(|| tracker.name.clone()))
+}
+
+/// What a dongle is called: after its tracker, so nobody has to name both. Without a tracker that
+/// has a name, it goes by its product. The end of its serial number tells it apart from another of
+/// the `listed` ids that would be called the same.
+pub(crate) fn dongle_name<'a>(
+    id: &str,
+    listed: impl IntoIterator<Item = &'a str>,
+    trackers: &DongleTrackers,
+    devices: &[Device],
+) -> String {
+    let base = dongle_base(id, trackers, devices);
+    let mut same = listed
+        .into_iter()
+        .filter(|other| {
+            !other.eq_ignore_ascii_case(id) && dongle_base(other, trackers, devices) == base
+        })
+        .peekable();
+    if same.peek().is_none() {
+        base
+    } else if same.any(|other| id_end(other) == id_end(id)) {
+        format!("{base} ({id})")
+    } else {
+        format!("{base} · {}", id_end(id))
+    }
+}
+
+fn dongle_base(id: &str, trackers: &DongleTrackers, devices: &[Device]) -> String {
+    let named: Vec<String> = trackers
+        .of(id)
+        .iter()
+        .filter(|tracker| {
+            // A tracker without a name would only lend the dongle its own number, and only while
+            // it is connected.
+            let listed = devices
+                .iter()
+                .find(|device| has_address(device, tracker.address));
+            !listed
+                .map_or(tracker.name.as_str(), Device::name)
+                .is_empty()
+        })
+        .filter_map(|tracker| bonded_tracker_name(tracker, devices))
+        .collect();
+    if named.is_empty() {
+        "Odyssey Dongle".into()
+    } else {
+        let named: Vec<&str> = named.iter().map(String::as_str).collect();
+        format!("Dongle for {}", name_some(&named))
+    }
+}
+
+/// The last four characters of a dongle's id.
+fn id_end(id: &str) -> String {
+    let start = id.char_indices().rev().nth(3).map_or(0, |(start, _)| start);
+    id[start..].to_uppercase()
 }
 
 /// Whether every word of `search` is somewhere in `parts`.
@@ -226,7 +324,6 @@ mod tests {
             transport: Transport::Usb,
             control: false,
             dfu: DfuMode::Bootloader,
-            auto_transport: false,
             availability: DeviceAvailability::default(),
             gate,
             firmware_identity: FirmwareVersion::default(),
@@ -239,6 +336,107 @@ mod tests {
             netcore_known: false,
             bootloader_version: FirmwareVersion::default(),
         }
+    }
+
+    #[test]
+    fn a_dongle_is_called_after_its_tracker_and_tells_itself_apart_only_if_it_has_to() {
+        let named = |last: u8, name: &str| {
+            let mut device = device(DeviceGate::None);
+            device.uuid = [1, 2, 3, 4, 5, last];
+            device.name = Device::name_bytes(name);
+            device
+        };
+        let paired = |id: &str, last: u8, name: &str| DongleInfo {
+            id: id.into(),
+            protocol_version: [0; 3],
+            firmware_version: [0; 3],
+            firmware_identity: FirmwareVersion::default(),
+            connected_devices: Vec::new(),
+            bonded_trackers: vec![BondedTracker {
+                address: ble_address([1, 2, 3, 4, 5, last]),
+                name: name.into(),
+            }],
+            state: DongleState::Ready,
+        };
+        let unpaired = |id: &str| DongleInfo {
+            bonded_trackers: Vec::new(),
+            ..paired(id, 0, "")
+        };
+        let names = |dongles: &[DongleInfo], devices: &[Device]| -> Vec<String> {
+            let mut trackers = DongleTrackers::default();
+            trackers.note(dongles);
+            let ids = || dongles.iter().map(|dongle| dongle.id.as_str());
+            ids()
+                .map(|id| dongle_name(id, ids(), &trackers, devices))
+                .collect()
+        };
+
+        assert_eq!(names(&[unpaired("9f03ab12")], &[]), ["Odyssey Dongle"]);
+        assert_eq!(
+            names(
+                &[
+                    unpaired("9f03ab12"),
+                    unpaired("9f03cd34"),
+                    paired("9f03ef56", 1, "Rifle"),
+                ],
+                &[],
+            ),
+            [
+                "Odyssey Dongle · AB12",
+                "Odyssey Dongle · CD34",
+                "Dongle for Rifle"
+            ]
+        );
+        // The list of trackers has the latest name. One that has none lends none.
+        assert_eq!(
+            names(&[paired("a1", 1, "Rifle")], &[named(1, "Left gun")]),
+            ["Dongle for Left gun"]
+        );
+        assert_eq!(
+            names(&[paired("a1", 1, "")], &[named(1, "")]),
+            ["Odyssey Dongle"]
+        );
+        // One tracker can be paired with two dongles.
+        assert_eq!(
+            names(&[paired("a1", 1, "Rifle"), paired("b1", 1, "Rifle")], &[]),
+            ["Dongle for Rifle · A1", "Dongle for Rifle · B1"]
+        );
+        assert_eq!(
+            names(&[unpaired("1ab12"), unpaired("2ab12")], &[]),
+            ["Odyssey Dongle (1ab12)", "Odyssey Dongle (2ab12)"]
+        );
+    }
+
+    #[test]
+    fn a_dongle_keeps_its_name_while_it_restarts_for_an_update() {
+        let ready = DongleInfo {
+            id: "9f03ab12".into(),
+            protocol_version: [0; 3],
+            firmware_version: [0; 3],
+            firmware_identity: FirmwareVersion::default(),
+            connected_devices: Vec::new(),
+            bonded_trackers: vec![BondedTracker {
+                address: [1; 6],
+                name: "Rifle".into(),
+            }],
+            state: DongleState::Ready,
+        };
+        let mut trackers = DongleTrackers::default();
+        trackers.note(std::slice::from_ref(&ready));
+        trackers.note(&[]);
+        trackers.note(&[DongleInfo {
+            bonded_trackers: Vec::new(),
+            state: DongleState::UpdateRequired,
+            ..ready.clone()
+        }]);
+        // The updater reads the id from USB, where its case can differ.
+        let name = |trackers: &_| dongle_name("9F03AB12", [], trackers, &[]);
+        assert_eq!(name(&trackers), "Dongle for Rifle");
+        trackers.note(&[DongleInfo {
+            bonded_trackers: Vec::new(),
+            ..ready
+        }]);
+        assert_eq!(name(&trackers), "Odyssey Dongle");
     }
 
     #[test]

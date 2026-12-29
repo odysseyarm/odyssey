@@ -172,7 +172,6 @@ pub(super) fn cable_entry(device: &UsbDevice, uuid: DeviceAddress) -> Device {
         transport: Transport::Usb,
         control: false,
         dfu: DfuMode::None,
-        auto_transport: false,
         firmware_identity: FirmwareVersion::default(),
         firmware_version: [0; 3],
         events_transport: EventsTransport::Wired,

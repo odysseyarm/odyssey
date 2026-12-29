@@ -16,8 +16,10 @@ use backon::{ConstantBuilder, Retryable as _};
 use futures::stream::{self, BoxStream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
 use odyssey_hub_common::events::Event;
+use odyssey_hub_server_interface::DonglePairing;
+use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Result;
-use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent};
+use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent, VmDevice};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_stream::wrappers::ReceiverStream;
@@ -28,8 +30,8 @@ use self::dongle::DongleIdentity;
 use super::context::{DeviceAddress, DeviceTaskContext};
 use super::device_handles::DeviceHandles;
 use super::messages::{
-    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, TaskError,
-    pairing_failure,
+    BondedTracker, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message,
+    TaskError, pairing_failure,
 };
 
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
@@ -144,7 +146,10 @@ impl HubManager {
         let (commands_tx, commands_rx) = mpsc::channel(DONGLE_COMMAND_CHANNEL_CAPACITY);
         manager
             .context
-            .send_message(Message::DongleConnect(manager.dongle_info(), commands_tx))
+            .send_message(Message::DongleConnect(
+                manager.dongle_info().await,
+                commands_tx,
+            ))
             .await;
         tracing::info!("Registered dongle '{}' in dongle list", manager.dongle.id);
         (manager, commands_rx, shutdown)
@@ -319,17 +324,41 @@ impl HubManager {
                 let result = self.hub.cancel_pairing().await.map_err(TaskError::from);
                 let _ = reply.send(result);
             }
+            ControlCommand::PairTracker { tracker, reply } => {
+                let _ = reply.send(self.pair_tracker(&tracker).await);
+            }
             ControlCommand::ClearBonds { reply } => {
                 let result = self.hub.clear_bonds().await.map_err(TaskError::from);
                 if result.is_ok() {
-                    self.bonded.clear();
-                    self.context
-                        .send_message(Message::DongleUpdate(self.dongle_info()))
-                        .await;
+                    self.publish_bonds(Vec::new()).await;
                 }
                 let _ = reply.send(result);
             }
         }
+    }
+
+    async fn pair_tracker(&mut self, tracker: &VmDevice) -> Result<DonglePairing, TaskError> {
+        let paired = match self.hub.pair_tracker(tracker).await {
+            Ok(paired) => paired,
+            Err(odyssey_usb::Error::Pairing(PairingError::BondsFull)) => {
+                return Ok(DonglePairing::BondsFull);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.device_name(tracker, paired.tracker).await;
+        self.publish_bonds(vec![paired.tracker]).await;
+        Ok(if paired.connected_elsewhere {
+            DonglePairing::ConnectedElsewhere
+        } else {
+            DonglePairing::Paired
+        })
+    }
+
+    async fn publish_bonds(&mut self, bonded: Vec<DeviceAddress>) {
+        self.bonded = bonded;
+        self.context
+            .send_message(Message::DongleUpdate(self.dongle_info().await))
+            .await;
     }
 
     /// Reports the outcome of a pairing attempt as a `DonglePairingResult` event once the
@@ -404,11 +433,11 @@ impl HubManager {
             // Disconnect itself if it has no remaining connections.
             HubUnit::Served { uuid, commands } => {
                 tracing::info!(
-                    "Sending RemoveEventsDevice for addr {address:02x?} (UUID {uuid:02x?}, may \
+                    "Sending RemoveRadio for addr {address:02x?} (UUID {uuid:02x?}, may \
                      still have USB control)"
                 );
                 let _ = commands
-                    .send(DeviceTaskMessage::RemoveEventsDevice(Arc::clone(
+                    .send(DeviceTaskMessage::RemoveRadio(Arc::clone(
                         &self.events_owner,
                     )))
                     .await;
@@ -425,9 +454,14 @@ impl HubManager {
         Finder::Dongle(self.dongle.id.clone())
     }
 
-    fn dongle_info(&self) -> DongleInfo {
+    async fn dongle_info(&self) -> DongleInfo {
+        let names = self.context.bond_names.lock().await;
+        let bonded = self.bonded.iter().map(|address| BondedTracker {
+            address: *address,
+            name: names.get(address).cloned().unwrap_or_default(),
+        });
         self.dongle
-            .info(self.units.keys().copied().collect(), self.bonded.clone())
+            .info(self.units.keys().copied().collect(), bonded.collect())
     }
 }
 
@@ -456,7 +490,7 @@ pub(super) fn unserved_dongle(id: String, state: DongleState) -> Message {
         firmware_version: [0, 0, 0],
         firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
         connected_devices: Vec::new(),
-        bonded_devices: Vec::new(),
+        bonded_trackers: Vec::new(),
         state,
     };
     Message::DongleConnect(info, commands)

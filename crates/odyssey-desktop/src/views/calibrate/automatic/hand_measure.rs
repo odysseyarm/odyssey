@@ -24,7 +24,7 @@ use super::ui::{amber_alert, segmented};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::components::ui::{ButtonKind, button};
 use crate::components::wizard::{Icon, icon, with_alpha};
-use crate::theme::{Palette, RADIUS_LG, palette};
+use crate::theme::{PALETTE, Palette, RADIUS_LG};
 
 /// How far the slider may sit from the model's value before it is moved.
 const SLIDER_EPSILON: f32 = 1e-4;
@@ -412,7 +412,7 @@ const NO_PICTURE: &str = "Couldn't show the line or frame on the chosen display.
 
 impl Render for HandMeasure {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let panel = self.open.clone().map(|open| {
             self.sync(&open, window, cx);
             self.panel(p, &open, cx)

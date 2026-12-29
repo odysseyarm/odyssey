@@ -9,24 +9,21 @@ mod dialog;
 mod frame;
 mod session;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, TitlebarOptions, WeakEntity, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Div, Entity, SharedString, TitlebarOptions,
+    WeakEntity, WindowBounds, WindowOptions, px, size,
 };
 use odyssey_hub_common::device::Device;
 
 use self::dialog::ImageDialog;
-use crate::components::ui::{ButtonKind, button};
+use crate::components::ui::{self, ButtonKind, button};
 use crate::hub::HubHandle;
-use crate::theme::palette;
+use crate::theme::Palette;
 
 const DIALOG_WIDTH: f32 = 820.0;
 const DIALOG_HEIGHT: f32 = 760.0;
 
-/// The "Image / IR" button of one device row. The capture itself runs in a
-/// window of its own.
+/// Opens the camera preview of one device. The capture itself runs in a window of its own.
 pub(crate) struct ImageViewer {
     device: Device,
     is_updating: bool,
@@ -139,35 +136,25 @@ impl ImageViewer {
     }
 }
 
-impl Render for ImageViewer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Keep the action reachable even over BLE so the USB requirement is visible.
-        let known_sensor = matches!(self.device.product_id, 0x520f..=0x5211);
-        if !known_sensor {
-            return div();
+impl ImageViewer {
+    /// The row that opens the preview. `None` for a device without a camera. It shows over
+    /// Bluetooth too, so people learn that the preview needs USB.
+    pub(crate) fn row(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        if !matches!(self.device.product_id, 0x520f..=0x5211) {
+            return None;
         }
-        let palette = &palette(cx);
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                button(
-                    SharedString::from(format!("image-ir-{}", self.key)),
-                    "Open camera preview",
-                    ButtonKind::Secondary,
-                    palette,
-                )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| this.open(cx))),
-            )
-            .when(*self.needs_reboot.read(cx), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(palette.warning_ink)
-                        .child("Restart the tracker to track again."),
-                )
-            })
+        let note = self
+            .needs_reboot
+            .read(cx)
+            .then(|| "Restart the tracker to track again.".into());
+        let open = button(
+            SharedString::from(format!("image-ir-{}", self.key)),
+            "Open",
+            ButtonKind::Secondary,
+            p,
+        )
+        .small()
+        .on_click(cx.listener(|this, _, _, cx| this.open(cx)));
+        Some(ui::row(p, "Camera preview", note, open))
     }
 }

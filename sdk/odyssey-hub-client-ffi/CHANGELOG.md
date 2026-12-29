@@ -27,6 +27,7 @@ This release changes every callback. [What to change in your app](#what-to-chang
 - **Breaking:** Each subscribe call returns an `ohc_Subscription`. End that one subscription with `subscription_free`.
 - **Breaking:** `client_start_stream` is now `client_subscribe_events`, like the other subscribe calls.
 - **Breaking:** The callbacks of `client_zero` and `client_reset_zero` get an `ohc_ZeroOutcome` after the error: `DONE`, or `NO_AIM` when the device can't see a calibrated screen. Before, your app had to wait for the `ZERO_RESULT` event, which still arrives. Odyssey Desktop 0.7.5 and earlier only send the event, and the outcome is `UNKNOWN` with them.
+- **Breaking:** `ohc_Device` has no `auto_transport` anymore. It was true for every tracker that Odyssey Desktop can use, because each one picks between USB and Bluetooth on its own. `transport` still says which one it uses.
 - **Breaking:** In CMake, `find_package(odyssey_hub_client 0.2)` only accepts a 0.2 release. Before, it accepted every later 0.x release, although those can change functions and structs.
 - A request that fails because Odyssey Desktop closed gets `CONNECT_FAILURE`. Before, it got `RPC_FAILURE`, like every other failure.
 

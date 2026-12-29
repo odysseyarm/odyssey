@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::v1::{Hello, Prop, PropId, TransportMode};
+use odyssey_protocol::v1::{Hello, Prop, PropId};
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use odyssey_usb::find::{DFU_CLASS, UsbDevice};
 use tracing::{Instrument as _, Span, debug, info, warn};
@@ -16,11 +16,9 @@ use crate::device_tasks::connection::{
     Connection, Unserved, classify, firmware_identity, schema_gate,
 };
 use crate::device_tasks::context::DeviceAddress;
-use crate::device_tasks::handler::DeviceConnections;
+use crate::device_tasks::handler::{Link, Links};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::netcore_probe::{ProbeLink, spawn_bootloader_probe, spawn_netcore_probe};
-use crate::device_tasks::transport_selection::TransportSelection;
-use crate::device_tasks::usb_probe::read_transport_mode;
 use crate::log_spans;
 
 /// Discovery metadata independent of the USB enumerator.
@@ -48,8 +46,6 @@ pub(super) struct ProbedUsbDevice {
     name: Option<[u8; 33]>,
     hello: Hello,
     firmware_identity: Option<FirmwareVersion>,
-    transport_mode: TransportMode,
-    transport_selection: TransportSelection,
     dfu: bool,
     availability: odyssey_hub_common::device::DeviceAvailability,
     vm_device: VmDevice,
@@ -70,8 +66,6 @@ impl ProbedUsbDevice {
             hello.firmware_version
         );
         let firmware_identity = firmware_identity(&hello).or(descriptor_identity);
-        let transport_selection = TransportSelection::for_hello(&hello);
-        let transport_mode = read_transport_mode(&vm_device, uuid).await;
         let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
         let name = match vm_device.read_prop(PropId::Name).await {
             Ok(Prop::Name(name)) => Some(Device::name_bytes(name.as_str())),
@@ -82,19 +76,10 @@ impl ProbedUsbDevice {
             name,
             hello,
             firmware_identity,
-            transport_mode,
-            transport_selection,
             dfu,
             availability,
             vm_device,
         }
-    }
-
-    /// Whether the unit streams over USB. Firmware that picks its own transport streams over
-    /// USB whenever a host has the cable configured, which the probe itself proves.
-    fn streams_over_usb(&self) -> bool {
-        self.transport_selection == TransportSelection::Automatic
-            || self.transport_mode == TransportMode::Usb
     }
 }
 
@@ -121,7 +106,7 @@ pub(super) enum Probed {
     },
 }
 
-/// Connects and reads the transport mode. The connection is kept for the unit's handler.
+/// Connects. The connection is kept for the unit's handler.
 async fn probe_unit(device: UsbDevice) -> Probed {
     let info = device.info();
     let descriptor_identity = read_firmware_identity(info).await;
@@ -311,16 +296,11 @@ impl UsbDeviceManager {
         self.direct_usb_id_to_uuid.insert(direct_usb_id, uuid);
         self.last_uuid_by_pid.insert(pid, uuid);
 
-        // A unit in USB transport mode streams events over the same connection it is
-        // controlled over. In BLE mode only control comes over USB.
-        let connections = DeviceConnections {
-            control_device: Some(probed.vm_device.clone()),
-            events_device: probed.streams_over_usb().then(|| probed.vm_device.clone()),
-        };
+        let links = Links::over_cable(Link::new(probed.vm_device.clone()), metadata.dfu);
         let device = direct_usb_device(&metadata, &probed);
         let started = self
             .device_handles
-            .start(&self.context, device, connections, None)
+            .start(&self.context, device, links)
             .await;
         let commands = match started {
             Ok(commands) => {
@@ -329,23 +309,20 @@ impl UsbDeviceManager {
             }
             Err(running) => {
                 if running.cable_in_use.load(Ordering::Relaxed) && !replace_control {
-                    // Sending AddControlDevice to an established direct-USB handler on every
-                    // scan would re-read the transport mode on stale VmDevice instances and
-                    // corrupt the handler's state. Dropping `probed` closes the connection that
-                    // was only opened to find that out.
-                    info!("Device {uuid:02x?} already has its cable, skipping AddControlDevice");
+                    // Dropping `probed` closes the connection that was only opened to find that
+                    // out.
+                    info!("Device {uuid:02x?} already has its cable, skipping AddCable");
                     return;
                 }
                 running.cable_in_use.store(true, Ordering::Relaxed);
                 let result = running
                     .commands
-                    .send(DeviceTaskMessage::AddControlDevice {
+                    .send(DeviceTaskMessage::AddCable {
                         device: probed.vm_device.clone(),
                         dfu: probed.dfu,
-                        transport_selection: probed.transport_selection,
                     })
                     .await;
-                info!("AddControlDevice message sent for {uuid:02x?}, result: {result:?}");
+                info!("AddCable message sent for {uuid:02x?}, result: {result:?}");
                 running.commands
             }
         };
@@ -411,13 +388,10 @@ impl UsbDeviceManager {
                 continue;
             };
             info!(
-                "Direct USB device missing from scan, sending RemoveControlDevice: id={} uuid={:02x?}",
+                "Direct USB device missing from scan, sending RemoveCable: id={} uuid={:02x?}",
                 id, uuid
             );
-            let _ = handler
-                .commands
-                .send(DeviceTaskMessage::RemoveControlDevice)
-                .await;
+            let _ = handler.commands.send(DeviceTaskMessage::RemoveCable).await;
         }
     }
 }
@@ -425,9 +399,7 @@ impl UsbDeviceManager {
 /// The device-list entry for a unit that is plugged in over USB.
 fn direct_usb_device(metadata: &DirectUsbMetadata, probed: &ProbedUsbDevice) -> Device {
     let hello = &probed.hello;
-    let in_usb_mode = probed.streams_over_usb();
     let gate = schema_gate(probed.uuid, hello);
-    let events = in_usb_mode && gate != DeviceGate::SchemaMismatch;
     Device {
         uuid: probed.uuid,
         transport: Transport::Usb,
@@ -437,16 +409,11 @@ fn direct_usb_device(metadata: &DirectUsbMetadata, probed: &ProbedUsbDevice) -> 
         } else {
             DfuMode::None
         },
-        auto_transport: probed.transport_selection == TransportSelection::Automatic,
         gate,
         firmware_version: hello.firmware_version.core(),
         firmware_identity: probed.firmware_identity.unwrap_or_default(),
-        events_transport: if in_usb_mode {
-            EventsTransport::Wired
-        } else {
-            EventsTransport::Bluetooth
-        },
-        events_connected: events,
+        events_transport: EventsTransport::Wired,
+        events_connected: gate != DeviceGate::SchemaMismatch,
         product_id: hello.product_id,
         name: probed
             .name
@@ -479,7 +446,6 @@ fn unserved_usb_device(
         } else {
             DfuMode::None
         },
-        auto_transport: false,
         availability: odyssey_hub_common::device::DeviceAvailability::default(),
         gate: unserved.gate(),
         firmware_version: firmware_identity
@@ -617,7 +583,6 @@ mod listing_tests {
         assert_eq!(device.dfu, DfuMode::None);
         assert!(!device.control);
         assert!(!device.events_connected);
-        assert!(!device.auto_transport);
         assert!(!device.netcore_known);
     }
 }
@@ -652,8 +617,6 @@ mod hello_listing_tests {
             vm_device: VmDevice::from_hello_channels(hello.clone(), writer, incoming),
             hello,
             firmware_identity: None,
-            transport_mode: TransportMode::Usb,
-            transport_selection: TransportSelection::Manual,
             dfu: true,
         }
     }

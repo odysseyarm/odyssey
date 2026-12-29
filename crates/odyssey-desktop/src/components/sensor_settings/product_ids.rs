@@ -22,8 +22,3 @@ impl SensorFamily {
         }
     }
 }
-
-/// Only ATS Lite (0x5210) and Lite1 (0x5211) can switch between BLE and USB.
-pub(super) fn supports_transport_switching(product_id: u16) -> bool {
-    product_id == PID_ATS_LITE || product_id == PID_ATS_PRO
-}

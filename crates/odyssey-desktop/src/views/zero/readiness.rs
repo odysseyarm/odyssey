@@ -49,10 +49,10 @@ impl Readiness {
             }
             Self::CheckingCalibration => "Checking the screen calibration…",
             Self::NotCalibrated { others: false } => {
-                "This display isn't calibrated yet. Go back to Setup and calibrate it."
+                "This display isn't calibrated yet. Go back to Home and calibrate it."
             }
             Self::NotCalibrated { others: true } => {
-                "This display isn't calibrated yet. Go back to Setup, then calibrate it or choose the display you calibrated."
+                "This display isn't calibrated yet. Go back to Home, then calibrate it or choose the display you calibrated."
             }
             Self::GettingReady => "Getting ready…",
             Self::DelayUnknown => "Couldn't read the shot delay. Select Reload shot delay below.",

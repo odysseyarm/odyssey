@@ -12,18 +12,20 @@ use odyssey_hub_common::config::{ExposureMode, ScreenGroupId};
 use odyssey_hub_common::screens::ScreenGroupInfo;
 
 use super::{ScreensEvent, ScreensView};
+use crate::components::art::{self, picture};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::ScreenGroups;
-use crate::theme::{ART, Palette, RADIUS, RADIUS_SM};
+use crate::theme::{Palette, RADIUS};
 use crate::views::device_label::format_address;
 use crate::views::name_some;
 
 /// How many trackers a screen has room for. With more, the last place counts the rest.
 const ROOM: usize = 8;
 const WIDTH: f32 = 112.0;
+const PICTURE_WIDTH: f32 = 68.0;
 /// A tracker with a name of two lines. The room is kept free, so a card stays as high as it is when a
 /// tracker turns to another screen.
-pub(super) const HEIGHT: f32 = 80.0;
+pub(super) const HEIGHT: f32 = 100.0;
 
 /// A tracker as a card shows it.
 #[derive(Clone)]
@@ -47,38 +49,6 @@ fn shown(aiming: &[bool]) -> Vec<usize> {
         order.sort_unstable();
     }
     order
-}
-
-/// The tracker's body with its lens, which lights up while it aims at a screen.
-fn drawing(aiming: bool, p: &Palette) -> Div {
-    let lens = div()
-        .size(px(18.))
-        .rounded_full()
-        .bg(ART.recess)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .size(px(11.))
-                .rounded_full()
-                .bg(if aiming { p.accent } else { ART.glass }),
-        );
-    let body = div()
-        .w(px(40.))
-        .h(px(24.))
-        .rounded(px(RADIUS_SM))
-        .bg(ART.tracker)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(lens);
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(body)
-        .child(div().w(px(20.)).h(px(6.)).rounded_b(px(3.)).bg(ART.screw))
 }
 
 /// These trackers side by side. Selecting one opens its settings on Devices.
@@ -122,13 +92,17 @@ pub(super) fn tracker_row(
         };
         let id = format!("screen-tracker-{}-{}", group.get(), format_address(uuid));
         place(ElementId::Name(id.into()), label)
-            .child(drawing(tracker.aiming, p))
+            .child(picture(art::Device::Tracker, PICTURE_WIDTH).dimmed(!tracker.aiming))
             .child(
                 div()
                     .w_full()
                     .line_clamp(2)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.fg)
+                    .text_color(if tracker.aiming {
+                        p.fg_strong
+                    } else {
+                        p.fg_muted
+                    })
                     .child(name),
             )
             .children(
@@ -318,7 +292,7 @@ impl ScreensView {
             div()
                 .text_sm()
                 .text_color(p.fg_muted)
-                .child(format!("Check uses {label}, the tracker chosen in Setup."))
+                .child(format!("Check uses {label}, the tracker chosen on Home."))
         })
     }
 }

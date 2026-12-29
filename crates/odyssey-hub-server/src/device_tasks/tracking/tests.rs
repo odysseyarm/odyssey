@@ -767,7 +767,6 @@ fn connected(
         transport: Transport::UsbMux,
         control: true,
         dfu: DfuMode::None,
-        auto_transport: false,
         firmware_identity: FirmwareVersion::default(),
         firmware_version: [0, 0, 0],
         events_transport: EventsTransport::Bluetooth,

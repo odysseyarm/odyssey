@@ -15,18 +15,17 @@ use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
     Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response,
-    Stream, StreamAction, TrackingExposure, TransportMode, UnitMsg,
+    Stream, StreamAction, TrackingExposure, UnitMsg,
 };
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
+use super::{DeviceHandler, DeviceHandlerInit, Link, Links, Owner, Radio};
 use crate::device_tasks::context::{
     Calibrations, DeviceTaskContext, SavedSettings, ScreenCalibrations,
 };
 use crate::device_tasks::messages::{DeviceTaskMessage, Message, Reply, TaskError};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
-use crate::device_tasks::transport_selection::TransportSelection;
 use crate::screen_group_store::ScreenGroupStore;
 
 mod firmware;
@@ -55,13 +54,13 @@ struct Harness {
     cable_in_use: Arc<AtomicBool>,
 }
 
-fn device(control: bool) -> Device {
+/// What a unit is listed as before it has a link.
+fn device() -> Device {
     Device {
         uuid: UUID,
         transport: Transport::UsbMux,
-        control,
+        control: false,
         dfu: DfuMode::None,
-        auto_transport: false,
         firmware_identity: FirmwareVersion::default(),
         firmware_version: [0, 0, 0],
         events_transport: EventsTransport::Bluetooth,
@@ -123,7 +122,6 @@ fn encode(message: &UnitMsg) -> (Channel, Vec<u8>) {
 #[derive(Clone, Copy, Debug, Default)]
 struct FakeUnit {
     images: bool,
-    usb_mode: bool,
     /// Whether it takes the exposure and gain of a screen group.
     presets: bool,
     /// The one exposure it doesn't take, and what it answers.
@@ -200,9 +198,6 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
                 },
             }))
         }
-        Request::GetTransportMode if unit.usb_mode => {
-            Ok(Response::TransportMode(TransportMode::Usb))
-        }
         Request::SupportedEndpoints if unit.presets => {
             let preset = Request::SetTrackingExposure(TrackingExposure {
                 exposure: 1,
@@ -278,15 +273,6 @@ impl FakeLink {
     fn with_hello(images: bool, hello: Hello) -> Self {
         let unit = FakeUnit {
             images,
-            ..FakeUnit::default()
-        };
-        Self::spawn(unit, hello)
-    }
-
-    /// A unit that reports its transport mode as USB, as manual-selection firmware does.
-    fn with_usb_mode(hello: Hello) -> Self {
-        let unit = FakeUnit {
-            usb_mode: true,
             ..FakeUnit::default()
         };
         Self::spawn(unit, hello)
@@ -381,25 +367,37 @@ impl FakeLink {
     }
 }
 
-fn start_handler(device: Device) -> Harness {
-    start_handler_with_device(device, None)
+fn over_cable(link: VmDevice) -> Links {
+    Links::over_cable(Link::new(link), false)
 }
 
-fn start_handler_with_device(device: Device, owner: Option<Arc<()>>) -> Harness {
-    start_handler_with_links(device, owner, None, None)
+/// The computer's own Bluetooth `controls` a unit, and a dongle doesn't.
+fn over_radio(link: VmDevice, owner: &Owner, controls: bool) -> Links {
+    Links::over_radio(Radio {
+        link: Link::new(link),
+        owner: Arc::clone(owner),
+        controls,
+        dongle: None,
+    })
 }
 
-fn start_handler_with_links(
-    device: Device,
-    owner: Option<Arc<()>>,
-    control_device: Option<VmDevice>,
-    events_device: Option<VmDevice>,
-) -> Harness {
+fn over_dongle(link: VmDevice) -> Links {
+    over_radio(link, &Owner::default(), false)
+}
+
+/// A handler that has no link yet.
+fn start_handler() -> Harness {
+    start_handler_with_links(Links::default())
+}
+
+fn start_handler_with_links(links: Links) -> Harness {
+    start_handler_with_device(device(), links)
+}
+
+fn start_handler_with_device(device: Device, links: Links) -> Harness {
     start_handler_with_screens(
         device,
-        owner,
-        control_device,
-        events_device,
+        links,
         Calibrations::default(),
         ScreenGroupStore::default(),
     )
@@ -407,9 +405,7 @@ fn start_handler_with_links(
 
 fn start_handler_with_screens(
     device: Device,
-    owner: Option<Arc<()>>,
-    control_device: Option<VmDevice>,
-    events_device: Option<VmDevice>,
+    links: Links,
     screens: Calibrations,
     screen_groups: ScreenGroupStore,
 ) -> Harness {
@@ -421,18 +417,8 @@ fn start_handler_with_screens(
         ..SavedSettings::default()
     };
     let context = DeviceTaskContext::new(message_channel, event_sender, saved);
-    let connections = DeviceConnections {
-        control_device,
-        events_device,
-    };
     let cable_in_use = Arc::default();
-    let (commands, task) = spawn_handler(
-        device,
-        owner,
-        connections,
-        context.clone(),
-        Arc::clone(&cable_in_use),
-    );
+    let (commands, task) = spawn_handler(device, links, context.clone(), Arc::clone(&cable_in_use));
     Harness {
         commands,
         messages,
@@ -445,35 +431,25 @@ fn start_handler_with_screens(
 
 fn spawn_handler(
     device: Device,
-    owner: Option<Arc<()>>,
-    connections: DeviceConnections,
+    links: Links,
     context: DeviceTaskContext,
     cable_in_use: Arc<AtomicBool>,
 ) -> (mpsc::Sender<DeviceTaskMessage>, tokio::task::JoinHandle<()>) {
     let (commands, control_rx) = mpsc::channel(16);
-    let init = DeviceHandlerInit {
-        connections,
+    let task = DeviceHandler::spawn(DeviceHandlerInit {
+        links,
         device,
         control_rx,
         context,
-        hub_device: None,
         self_tx: commands.downgrade(),
         cable_in_use,
-    };
-    let task = tokio::spawn(async move {
-        let mut handler = DeviceHandler::start(init).await;
-        handler.events_owner = owner;
-        Box::pin(handler.run()).await;
     });
     (commands, task)
 }
 
-/// A unit with automatic transport that is connected over BLE only, streaming.
-fn start_auto_unit_over_ble(ble: &FakeLink) -> Harness {
-    let mut connected = device(false);
-    connected.auto_transport = true;
-    connected.events_connected = true;
-    start_handler_with_links(connected, None, None, Some(ble.device.clone()))
+/// A unit that is connected over BLE only, streaming.
+fn start_unit_over_ble(ble: &FakeLink) -> Harness {
+    start_handler_with_links(over_dongle(ble.device.clone()))
 }
 
 impl Harness {
@@ -534,11 +510,10 @@ impl Harness {
             .expect("handler is running");
     }
 
-    async fn plug_usb(&self, usb: &FakeLink, transport_selection: TransportSelection) {
-        self.send(DeviceTaskMessage::AddControlDevice {
+    async fn plug_usb(&self, usb: &FakeLink) {
+        self.send(DeviceTaskMessage::AddCable {
             device: usb.device.clone(),
             dfu: false,
-            transport_selection,
         })
         .await;
     }
@@ -555,14 +530,9 @@ impl Harness {
         } = self;
         drop(commands);
         task.await.expect("the handler ends");
-        let connections = DeviceConnections {
-            control_device: None,
-            events_device: None,
-        };
         let (commands, task) = spawn_handler(
-            device(false),
-            None,
-            connections,
+            device(),
+            Links::default(),
             context.clone(),
             Arc::clone(&cable_in_use),
         );
@@ -648,14 +618,14 @@ impl Harness {
 
 #[tokio::test]
 async fn closing_the_control_channel_ends_the_handler_with_a_disconnect() {
-    let harness = start_handler(device(true));
+    let harness = start_handler();
     let device = harness.finish().await;
     assert_eq!(device.uuid, UUID);
 }
 
 #[tokio::test]
 async fn unknown_config_kind_is_refused() {
-    let harness = start_handler(device(false));
+    let harness = start_handler();
     let (reply, answer) = oneshot::channel();
     harness
         .commands
@@ -676,15 +646,13 @@ fn reads_config(request: &Request) -> bool {
 #[tokio::test(start_paused = true)]
 async fn a_camera_calibration_that_could_not_be_read_is_asked_for_again() {
     let mut link = FakeLink::new();
-    let harness = start_handler_with_links(device(false), None, None, Some(link.device.clone()));
+    let harness = start_handler_with_links(over_dongle(link.device.clone()));
     for _ in 0..3 {
         assert!(link.receives(reads_config).await);
         tokio::time::sleep(STREAMS_RETRY_INTERVAL).await;
     }
     let mut cable = FakeLink::new();
-    harness
-        .plug_usb(&cable, TransportSelection::Automatic)
-        .await;
+    harness.plug_usb(&cable).await;
     assert!(cable.receives(reads_config).await);
 }
 
@@ -696,7 +664,7 @@ async fn streams_start_again_when_the_markers_did_not() {
         ..FakeUnit::default()
     };
     let mut link = FakeLink::spawn(unit, hello(ALL_CAPABILITIES, IDENTITY));
-    let _harness = start_handler_with_links(device(false), None, None, Some(link.device.clone()));
+    let _harness = start_handler_with_links(over_dongle(link.device.clone()));
     for _ in 0..3 {
         assert!(
             link.receives(|request| matches!(
@@ -714,7 +682,7 @@ async fn streams_start_again_when_the_markers_did_not() {
 #[tokio::test(start_paused = true)]
 async fn reports_come_back_after_a_refused_request() {
     let mut ble = FakeLink::new();
-    let harness = start_auto_unit_over_ble(&ble);
+    let harness = start_unit_over_ble(&ble);
     harness.barrier().await;
     ble.requests();
     harness

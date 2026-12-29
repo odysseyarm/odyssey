@@ -1,15 +1,11 @@
-//! `bond`: writes a matching bond entry to a dongle and a device by hand.
+//! `bond`: pairs a dongle and a device that are both plugged in, without a pairing window.
 
 use clap::Args;
 use eros::Context as _;
-use odyssey_protocol::v1::{BondRecord, Capabilities};
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use odyssey_usb::find::UsbDevice;
 
 use crate::usb_discovery::{format_bd_addr, list_muxes, list_vm_usb_devices};
-
-/// BLE security level 2: encrypted and authenticated.
-const SECURITY_LEVEL_ENCRYPTED_AUTHENTICATED: u8 = 2;
 
 #[derive(Args)]
 pub(crate) struct BondArgs {
@@ -26,7 +22,7 @@ async fn list_vm_devices() -> eros::Result<Vec<UsbDevice>> {
     let mut devices = Vec::new();
     for device in list_vm_usb_devices()? {
         let info = device.info();
-        match VmDevice::probe_transport_mode(info).await {
+        match VmDevice::probe_usb(info).await {
             Ok(_) => devices.push(device),
             Err(e) => eprintln!(
                 "Skipping {:04X}:{:04X}: probe failed: {e}",
@@ -38,7 +34,7 @@ async fn list_vm_devices() -> eros::Result<Vec<UsbDevice>> {
     Ok(devices)
 }
 
-async fn pick_mux(index: Option<usize>) -> eros::Result<(MuxDevice, [u8; 6])> {
+async fn pick_mux(index: Option<usize>) -> eros::Result<MuxDevice> {
     let muxes = list_muxes()?;
     if muxes.is_empty() {
         eros::bail!("No dongle found (VID:0x1915 PID:0x5212)");
@@ -60,16 +56,11 @@ async fn pick_mux(index: Option<usize>) -> eros::Result<(MuxDevice, [u8; 6])> {
             .next()
             .ok_or_else(|| eros::error!("No dongle found"))?
     };
-    let uuid = dongle
-        .uuid()
-        .ok_or_else(|| eros::error!("The dongle's USB serial number is not its address"))?;
-    let dongle_bd_addr = odyssey_protocol::control::ble_address(uuid);
-    let mux = MuxDevice::connect_usb(dongle.into_info())
+    MuxDevice::connect_usb(dongle.into_info())
         .await
         .context("Failed to connect to dongle")?
         .into_device()
-        .map_err(|error| eros::error!("{error}"))?;
-    Ok((mux, dongle_bd_addr))
+        .map_err(|error| eros::error!("{error}"))
 }
 
 async fn pick_device(index: Option<usize>) -> eros::Result<VmDevice> {
@@ -98,76 +89,29 @@ async fn pick_device(index: Option<usize>) -> eros::Result<VmDevice> {
             .next()
             .ok_or_else(|| eros::error!("No device found"))?
     };
-    VmDevice::connect_usb_any_mode(device.into_info())
+    VmDevice::open_usb(device.into_info())
         .await
         .context("Failed to connect to device")?
         .into_device()
         .map_err(|error| eros::error!("{error}"))
 }
 
-fn bond_entry(bd_addr: [u8; 6], ltk: [u8; 16], irk: [u8; 16]) -> BondRecord {
-    BondRecord {
-        addr: bd_addr,
-        ltk,
-        security_level: SECURITY_LEVEL_ENCRYPTED_AUTHENTICATED,
-        bonded: true,
-        irk: Some(irk),
-    }
-}
-
 pub(crate) async fn handle_bond(args: BondArgs) -> eros::Result<()> {
-    use rand::RngCore as _;
-
-    let (mux, dongle_bd_addr) = pick_mux(args.mux).await?;
+    let mux = pick_mux(args.mux).await?;
     let device = pick_device(args.device).await?;
-
-    let uuid: [u8; 6] = device
-        .read_uuid()
+    let paired = mux
+        .pair_tracker(&device)
         .await
-        .context("Failed to read device UUID")?;
-    if !device
-        .hello()
-        .capabilities
-        .contains(Capabilities::DERIVED_BLE_ADDRESS)
-    {
-        eros::bail!("this unit's BLE address is not derived from its uuid");
-    }
-    let device_bd_addr = odyssey_protocol::control::ble_address(uuid);
-
-    println!("Dongle BD addr: {}", format_bd_addr(dongle_bd_addr));
-    println!("Device BD addr: {}", format_bd_addr(device_bd_addr));
-
-    // Both sides of the bond hold the same LTK and IRK.
-    let mut rng = rand::thread_rng();
-    let mut ltk = [0u8; 16];
-    let mut irk = [0u8; 16];
-    rng.fill_bytes(&mut ltk);
-    rng.fill_bytes(&mut irk);
-
-    // The dongle's entry names the device it connects to.
-    let dongle_entry = bond_entry(device_bd_addr, ltk, irk);
-
-    // The device's entry names the dongle it expects to connect to it.
-    let device_entry = bond_entry(dongle_bd_addr, ltk, irk);
-
-    // The dongle forgets the tracker it had, so it goes last.
-    println!("Sending bond to device...");
-    device
-        .add_bond(device_entry)
-        .await
-        .context("Failed to add bond to device")?;
-    println!("Device: bond added");
-
-    println!("Sending bond to dongle...");
-    mux.add_bond(dongle_entry)
-        .await
-        .context("Failed to add bond to dongle")?;
-    println!("Dongle: bond added");
-
+        .context("Failed to pair the device with the dongle")?;
     println!(
         "Bond created successfully: dongle {} <-> device {}",
-        format_bd_addr(dongle_bd_addr),
-        format_bd_addr(device_bd_addr)
+        format_bd_addr(paired.dongle),
+        format_bd_addr(paired.tracker)
     );
+    if paired.connected_elsewhere {
+        println!(
+            "The device is still connected to another host. It connects to the dongle once that link ends."
+        );
+    }
     Ok(())
 }

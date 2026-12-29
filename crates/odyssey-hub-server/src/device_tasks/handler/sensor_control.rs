@@ -13,24 +13,19 @@ impl DeviceHandler {
     /// access arrives while that lock is held, `recv_loop` blocks for the whole call. So the
     /// streams are cleared first (`clear_all_streams` sends `DisableAll` and waits for the `Ack`,
     /// which guarantees the firmware has processed it before the register access reaches it).
-    /// The standby link's streams stop too, so the reports don't come over that one meanwhile.
+    /// The streams of every link stop, so the reports don't come over another one meanwhile.
     ///
     /// Only the first access of a batch stops them. `run` starts them again once no access has
     /// arrived for a short while, instead of cycling around every individual access.
     pub(super) async fn pause_sensor_streams(&mut self, links: &[VmDevice], operation: &str) {
-        let standby_running = self
-            .standby
-            .as_ref()
-            .is_some_and(|link| link.sensors.is_running());
-        let running = self.sensors.is_running() || standby_running;
+        let running = self.links.are_streaming();
         if running || self.stream_timers.is_paused() {
             self.stream_timers.pause();
         }
         if !running {
             return;
         }
-        self.sensors.stop();
-        if let Some(link) = &mut self.standby {
+        for link in self.links.iter_mut() {
             link.sensors.stop();
         }
         // A cable pulled mid-batch fails the DisableAll over USB. The reports come over the next
@@ -66,61 +61,45 @@ impl DeviceHandler {
     }
 
     /// Subscribes again on every attached link whose streams are not running, and reads the camera
-    /// calibration if it is missing. The events device goes first: it is the link the reports come
+    /// calibration if it is missing. The link in use goes first: it is the one the reports come
     /// over.
     async fn start_stopped_streams(&mut self) {
         if self.image_reboot_required {
             return;
         }
-        let uuid = self.device.uuid;
-        if !self.sensors.is_running()
-            && let Some(events_device) = self.connections.events_device.as_ref()
-        {
-            self.sensors = SensorStreams::start(events_device, uuid).await;
-        }
+        self.start_streams_in_use().await;
         if !self.tracker.has_cameras()
-            && let Some(events_device) = self.connections.events_device.clone()
+            && let Some(link) = self.links.in_use().map(|link| link.device.clone())
         {
-            self.read_cameras(&events_device).await;
+            self.read_cameras(&link).await;
         }
-        if let Some(link) = &mut self.standby
+        let uuid = self.device.uuid;
+        for link in self.links.iter_mut().skip(1) {
+            if !link.sensors.is_running() {
+                link.sensors = SensorStreams::start_when_polled(link.device.clone(), uuid);
+            }
+        }
+    }
+
+    /// Starts the streams of the link in use, unless they are running.
+    pub(super) async fn start_streams_in_use(&mut self) {
+        let uuid = self.device.uuid;
+        if let Some(link) = self.links.iter_mut().next()
             && !link.sensors.is_running()
         {
-            link.sensors = SensorStreams::start_when_polled(link.device.clone(), uuid);
+            link.sensors = SensorStreams::start(&link.device, uuid).await;
         }
     }
 
-    /// `None` means every stream ended.
+    /// `None` means that every stream of a link ended.
     pub(super) async fn on_sensor_reports(&mut self, reports: Option<Vec<DeviceStreamEvent>>) {
-        let Some(reports) = reports else {
-            info!(
-                "Sensor streams ended for device {:02x?}, will retry in 5s",
-                self.device.uuid
-            );
+        if let Some(reports) = reports {
+            self.handle_reports(reports).await;
+        } else {
             // The handler stays alive so the device stays listed and can still be
             // flashed over DFU. `run` notices when the cable's link closes.
-            self.sensors.stop();
             self.stream_timers.delay_retry();
-            return;
-        };
-        self.handle_reports(reports).await;
-    }
-
-    /// Reports reach the standby link once the firmware has moved off USB, which can be
-    /// before the USB scan sees the cable go. They are forwarded like any other.
-    pub(super) async fn on_standby_reports(&mut self, reports: Option<Vec<DeviceStreamEvent>>) {
-        let Some(reports) = reports else {
-            info!(
-                "Standby BLE streams ended for device {:02x?}, will retry in 5s",
-                self.device.uuid
-            );
-            if let Some(link) = &mut self.standby {
-                link.sensors.stop();
-            }
-            self.stream_timers.delay_retry();
-            return;
-        };
-        self.handle_reports(reports).await;
+        }
     }
 
     /// Processes the reports of one transfer.

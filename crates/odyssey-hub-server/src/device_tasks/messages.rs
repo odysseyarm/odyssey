@@ -8,13 +8,13 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_common::zero::ZeroOutcome;
+use odyssey_hub_server_interface::DonglePairing;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Refusal;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::transport_selection::TransportSelection;
 use crate::device_list::Finder;
 
 /// Answer channel of a request: the value, or why it failed.
@@ -58,6 +58,7 @@ impl From<odyssey_usb::Error> for TaskError {
         let message = error.to_string();
         match error {
             odyssey_usb::Error::Closed => Self::NotConnected(message),
+            odyssey_usb::Error::Pairing(error) => Self::Other(pairing_failure(error).to_owned()),
             _ => Self::Other(message),
         }
     }
@@ -95,7 +96,6 @@ pub(crate) enum SystemPairingOutcome {
     BondsFull,
     Timeout,
     Cancelled,
-    NotBleMode,
 }
 
 /// Why a pairing made no bond, as text for the user.
@@ -103,7 +103,6 @@ pub(super) fn pairing_failure(error: PairingError) -> &'static str {
     match error {
         PairingError::Timeout => "Pairing timed out",
         PairingError::Cancelled => "Pairing cancelled",
-        PairingError::NotBleMode => "The tracker isn't using Bluetooth",
         PairingError::BondsFull => {
             "The tracker can't keep any more pairings. Forget one of them first"
         }
@@ -221,6 +220,10 @@ pub(crate) enum DeviceTaskMessage {
     CancelPairing {
         reply: Reply<()>,
     },
+    /// The unit's USB cable, for the dongle to pair with it.
+    PairingLink {
+        reply: Reply<VmDevice>,
+    },
     /// The net core version read back from the application. Sent by the
     /// probe that starts when the control endpoint attaches, because the
     /// application only learns it once its BLE controller has answered. Marks the
@@ -251,36 +254,28 @@ pub(crate) enum DeviceTaskMessage {
     ClearBond {
         reply: Reply<()>,
     },
-    /// Set the transport mode (USB or BLE). Firmware with a manual transport persists
-    /// it and applies it after a reboot. For automatic firmware the handler answers
-    /// with the link in use and sends nothing to the unit.
-    SetTransportMode {
-        usb_mode: bool,
-        reply: Reply<bool>,
-    },
     /// The device firmware persists the name to flash and updates its BLE advertising.
     SetDeviceName {
         name: String,
         reply: Reply<()>,
     },
     /// Attach an events device (BLE mux) to a handler, which enables its sensor streams.
-    /// For automatic firmware on USB it becomes the standby link.
-    AddEventsDevice {
+    /// While the unit is plugged in, it becomes the standby link.
+    AddRadio {
         device: VmDevice,
         hub: MuxDevice,
         address: [u8; 6],
         owner: Arc<()>,
     },
-    /// Attach a control device (direct USB, also in BLE transport mode) to a handler.
-    AddControlDevice {
+    /// Attach a USB cable to a handler, for control and events.
+    AddCable {
         device: VmDevice,
         dfu: bool,
-        transport_selection: TransportSelection,
     },
     /// The direct USB connection went away.
-    RemoveControlDevice,
+    RemoveCable,
     /// The BLE mux connection went away.
-    RemoveEventsDevice(Arc<()>),
+    RemoveRadio(Arc<()>),
 }
 
 /// What a message does to a camera that sends images.
@@ -314,9 +309,8 @@ impl DeviceTaskMessage {
             | Self::FlashSettings { .. } => ImageConflict::NeedsSettings,
             Self::OtaExchange { .. }
             | Self::WriteOtaObject { .. }
-            | Self::SetTransportMode { .. }
-            | Self::AddControlDevice { .. }
-            | Self::RemoveControlDevice => ImageConflict::EndsImages,
+            | Self::AddCable { .. }
+            | Self::RemoveCable => ImageConflict::EndsImages,
             Self::ResetZero(_)
             | Self::StartImages { .. }
             | Self::Reboot { .. }
@@ -334,6 +328,7 @@ impl DeviceTaskMessage {
             | Self::UndoZeroChange(_)
             | Self::StartPairing { .. }
             | Self::CancelPairing { .. }
+            | Self::PairingLink { .. }
             | Self::SetNetCoreVersion(_)
             | Self::SetBootloaderVersion(_)
             | Self::ListBonds { .. }
@@ -341,8 +336,8 @@ impl DeviceTaskMessage {
             | Self::PairSystemBluetooth { .. }
             | Self::ClearBond { .. }
             | Self::SetDeviceName { .. }
-            | Self::AddEventsDevice { .. }
-            | Self::RemoveEventsDevice(_) => ImageConflict::None,
+            | Self::AddRadio { .. }
+            | Self::RemoveRadio(_) => ImageConflict::None,
         }
     }
 
@@ -371,6 +366,11 @@ pub(crate) enum DongleTaskMessage {
     },
     CancelPairing {
         reply: Reply<()>,
+    },
+    /// Pairs the dongle with a unit that is plugged in, too.
+    PairTracker {
+        tracker: VmDevice,
+        reply: Reply<DonglePairing>,
     },
     ClearBonds {
         reply: Reply<()>,
@@ -411,6 +411,15 @@ pub(crate) enum DongleState {
     Refused(Refusal),
 }
 
+/// A tracker that a dongle is paired with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BondedTracker {
+    /// Its BLE address.
+    pub address: [u8; 6],
+    /// Empty if it has no name, or nobody knows it.
+    pub name: String,
+}
+
 /// A dongle as the dongle list shows it.
 #[derive(Clone, Debug)]
 pub(crate) struct DongleInfo {
@@ -423,8 +432,7 @@ pub(crate) struct DongleInfo {
     pub firmware_identity: FirmwareVersion,
     /// BLE addresses of the connected ATS units.
     pub connected_devices: Vec<[u8; 6]>,
-    /// BLE addresses of the bonded ATS units.
-    pub bonded_devices: Vec<[u8; 6]>,
+    pub bonded_trackers: Vec<BondedTracker>,
     pub state: DongleState,
 }
 

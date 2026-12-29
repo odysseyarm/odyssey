@@ -7,13 +7,12 @@ use std::sync::atomic::AtomicBool;
 
 use odyssey_hub_common::device::{Device, Transport};
 use odyssey_protocol::control::ble_address;
-use odyssey_usb::device::MuxDevice;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::info;
 
 use super::context::{DeviceAddress, DeviceTaskContext};
-use super::handler::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
+use super::handler::{DeviceHandler, DeviceHandlerInit, Links};
 use super::messages::{DeviceTaskMessage, Message};
 
 /// Capacity of a handler's control channel.
@@ -53,10 +52,10 @@ impl DeviceHandles {
     pub(super) async fn start(
         &self,
         context: &DeviceTaskContext,
-        device: Device,
-        connections: DeviceConnections,
-        hub_device: Option<(MuxDevice, DeviceAddress)>,
+        mut device: Device,
+        links: Links,
     ) -> Result<mpsc::Sender<DeviceTaskMessage>, RunningHandler> {
+        links.describe(&mut device);
         // Nothing a handler sends may come before its unit's Connect: the device list drops an
         // update for a unit it doesn't have. So the Connect is queued before anyone can reach the
         // handler, and its place is reserved here, because nothing can wait under the lock.
@@ -77,11 +76,10 @@ impl DeviceHandles {
         let uuid = device.uuid;
         let cable_in_use = Arc::new(AtomicBool::new(device.transport == Transport::Usb));
         let task = DeviceHandler::spawn(DeviceHandlerInit {
-            connections,
+            links,
             device,
             control_rx,
             context: context.clone(),
-            hub_device,
             self_tx: commands.downgrade(),
             cable_in_use: Arc::clone(&cable_in_use),
         });
@@ -133,13 +131,6 @@ mod tests {
     use crate::device_list::tests::device;
     use crate::device_tasks::context::SavedSettings;
 
-    fn no_links() -> DeviceConnections {
-        DeviceConnections {
-            control_device: None,
-            events_device: None,
-        }
-    }
-
     fn context(message_channel: mpsc::Sender<Message>) -> DeviceTaskContext {
         DeviceTaskContext::new(
             message_channel,
@@ -159,7 +150,7 @@ mod tests {
         let handles = DeviceHandles::default();
         let unit = device(1);
 
-        let mut starting = pin!(handles.start(&context, unit.clone(), no_links(), None));
+        let mut starting = pin!(handles.start(&context, unit.clone(), Links::default()));
         assert!(poll!(starting.as_mut()).is_pending(), "the channel is full");
         assert!(handles.running(unit.uuid).is_none());
 
@@ -179,7 +170,7 @@ mod tests {
         let handles = DeviceHandles::default();
         let unit = device(1);
         handles
-            .start(&context(message_channel), unit.clone(), no_links(), None)
+            .start(&context(message_channel), unit.clone(), Links::default())
             .await
             .expect("no other handler serves the unit");
         assert!(handles.running(unit.uuid).is_some());

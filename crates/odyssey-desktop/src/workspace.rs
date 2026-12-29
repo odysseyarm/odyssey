@@ -69,7 +69,7 @@ impl SavedCalibrations {
     }
 }
 
-/// The last link the user made on Setup, kept while it can be undone.
+/// The last link the user made on Home, kept while it can be undone.
 pub(crate) struct Linked {
     pub(crate) monitor: DisplayId,
     pub(crate) screen: ScreenId,
@@ -390,7 +390,7 @@ impl Workspace {
         })
     }
 
-    /// What Setup asks about `display`, which no screen is linked to.
+    /// What Home asks about `display`, which no screen is linked to.
     pub(crate) fn unlinked(&self, display: &MonitorInfo, cx: &App) -> Unlinked {
         let attached = self.monitors.read(cx).monitors();
         Unlinked::new(&self.saved_calibration_ids, &self.calibrations, |lost| {
@@ -718,7 +718,7 @@ pub(crate) fn linked_display<'a>(
         .find(|(_, monitor)| calibrations.get(&monitor.id) == Some(&id))
 }
 
-/// What Setup asks about a display that no screen is linked to.
+/// What Home asks about a display that no screen is linked to.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Unlinked {
     /// Every calibrated screen has its display, so this one is new.

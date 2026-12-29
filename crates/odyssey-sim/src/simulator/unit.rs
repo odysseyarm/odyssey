@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use nalgebra::{UnitQuaternion, Vector3};
-use odyssey_protocol::control::{BondEntry, MAX_BONDS};
+use odyssey_protocol::control::{BondEntry, MAX_BONDS, ble_address};
 use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::image::{
     IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
@@ -21,7 +21,7 @@ use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
     BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, DeviceKind, Error, Hello,
     HostHello, HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop, PropId, Request,
-    Response, Stream, StreamAction, TransportMode, UnitMsg,
+    Response, Stream, StreamAction, UnitMsg,
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
@@ -196,11 +196,8 @@ pub(crate) struct Unit {
     /// The dongle this unit is connected to over BLE.
     pub(crate) link: Option<Uuid>,
     pub(crate) ble_host: Host,
-    /// The bond the simulated dongle link uses.
-    pub(crate) bond: Option<BondEntry>,
-    /// Bonds of other hosts, such as the desktop's own adapter. Together with `bond`
-    /// they fill the same `MAX_BONDS` slots the firmware has.
-    pub(crate) host_bonds: Vec<BondEntry>,
+    /// The hosts it is paired with, at most `MAX_BONDS` as in the firmware.
+    pub(crate) bonds: Vec<BondEntry>,
     pub(crate) pairing_deadline: Option<u64>,
     pub(crate) ble_resume: u64,
     aim: Option<[f32; 2]>,
@@ -262,8 +259,7 @@ impl Unit {
             link: None,
             ble_host: Host::default(),
             usb: None,
-            bond: None,
-            host_bonds: Vec::new(),
+            bonds: Vec::new(),
             pairing_deadline: None,
             ble_resume: 0,
             aim: Some([0.5, 0.5]),
@@ -415,24 +411,24 @@ impl Unit {
         }
         match link {
             Link::Usb => send(self.usb.as_ref(), transfer),
-            Link::Ble => relay(self.uuid, transfer, ble),
+            Link::Ble => relay(self.address(), transfer, ble),
         }
     }
 
-    fn bond_count(&self) -> usize {
-        usize::from(self.bond.is_some()) + self.host_bonds.len()
+    /// The Bluetooth address, which is how a dongle knows the unit.
+    pub(crate) const fn address(&self) -> Uuid {
+        ble_address(self.uuid)
     }
 
-    /// Forgets every bond, `bond` included.
     pub(crate) fn clear_bonds(&mut self) {
-        self.bond = None;
-        self.host_bonds.clear();
+        self.bonds.clear();
     }
 
     fn bond_slots(&self) -> List<BondSlot, MAX_BONDS> {
         let mut slots = List::default();
-        for entry in self.bond.iter().chain(&self.host_bonds) {
-            let connected = self.link == Some(entry.bd_addr);
+        let host = self.link.map(ble_address);
+        for entry in &self.bonds {
+            let connected = host == Some(entry.bd_addr);
             // At most MAX_BONDS bonds are ever stored, so the push cannot overflow.
             let _ = slots.0.push(BondSlot {
                 addr: entry.bd_addr,
@@ -442,17 +438,12 @@ impl Unit {
         slots
     }
 
-    fn add_bond(&mut self, entry: BondEntry) -> Result<(), Error> {
-        if self.bond.is_none_or(|bond| bond.bd_addr == entry.bd_addr) {
-            self.bond = Some(entry);
-        } else if let Some(existing) = self
-            .host_bonds
-            .iter_mut()
-            .find(|bond| bond.bd_addr == entry.bd_addr)
-        {
+    pub(crate) fn add_bond(&mut self, entry: BondEntry) -> Result<(), Error> {
+        let known = |bond: &&mut BondEntry| bond.bd_addr == entry.bd_addr;
+        if let Some(existing) = self.bonds.iter_mut().find(known) {
             *existing = entry;
-        } else if self.bond_count() < MAX_BONDS {
-            self.host_bonds.push(entry);
+        } else if self.bonds.len() < MAX_BONDS {
+            self.bonds.push(entry);
         } else {
             return Err(Error::Failed);
         }
@@ -460,13 +451,12 @@ impl Unit {
     }
 
     fn remove_bond(&mut self, addr: Uuid) -> Result<(), Error> {
-        if self.bond.is_some_and(|bond| bond.bd_addr == addr) {
-            self.bond = None;
-        } else if let Some(index) = self.host_bonds.iter().position(|bond| bond.bd_addr == addr) {
-            self.host_bonds.remove(index);
-        } else {
-            return Err(Error::InvalidArgument);
-        }
+        let index = self
+            .bonds
+            .iter()
+            .position(|bond| bond.bd_addr == addr)
+            .ok_or(Error::InvalidArgument)?;
+        self.bonds.remove(index);
         Ok(())
     }
 
@@ -639,7 +629,6 @@ impl Unit {
     fn capabilities(&self) -> Capabilities {
         let common = Capabilities::BATTERY_STREAM
             | Capabilities::NETCORE_VERSION
-            | Capabilities::AUTO_TRANSPORT
             | Capabilities::BOOTLOADER_VERSION
             | Capabilities::BOND_MANAGEMENT
             | Capabilities::DERIVED_BLE_ADDRESS
@@ -783,14 +772,6 @@ impl Unit {
                 Response::Hello(hello)
             }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
-            Request::GetTransportMode
-            | Request::SetTransportMode(TransportMode::Usb | TransportMode::Ble) => {
-                Response::TransportMode(if self.plugged {
-                    TransportMode::Usb
-                } else {
-                    TransportMode::Ble
-                })
-            }
             Request::ReadConfig(id) => Response::Config(self.configs.read(id)?),
             Request::WriteConfig(value) => {
                 self.configs.write(value);
@@ -831,7 +812,7 @@ impl Unit {
             }
             Request::StartPairing(start) => {
                 // A repeated request only restarts the timeout.
-                if self.pairing_deadline.is_none() && self.bond_count() >= MAX_BONDS {
+                if self.pairing_deadline.is_none() && self.bonds.len() >= MAX_BONDS {
                     *follow_up = Some(UnitMsg::PairingResult(PairingResult {
                         result: Err(PairingError::BondsFull),
                     }));
@@ -948,10 +929,7 @@ impl Unit {
                 return Err(Error::Unsupported);
             }
             // No update slot to stage an image in, and no power switch to cut.
-            Request::Ota(_)
-            | Request::NrfDfu(_)
-            | Request::PowerOff
-            | Request::SetTransportMode(TransportMode::Unknown(_)) => {
+            Request::Ota(_) | Request::NrfDfu(_) | Request::PowerOff => {
                 return Err(Error::Unsupported);
             }
         })

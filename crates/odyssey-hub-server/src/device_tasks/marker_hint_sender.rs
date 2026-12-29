@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn a_full_control_queue_drops_the_hint() {
         let (tx, _rx) = mpsc::channel(1);
-        tx.try_send(DeviceTaskMessage::RemoveControlDevice)
+        tx.try_send(DeviceTaskMessage::RemoveCable)
             .expect("room for one message");
         let mut sender = MarkerHintSender::default();
         sender.set_sink(tx.downgrade());

@@ -38,20 +38,25 @@ pub(super) fn find_radio<'a>(
     })
 }
 
-pub(crate) fn connection_name(radio: &AccessoryRadio) -> String {
+/// What a connection is called. `dongle_name` names a dongle by its id.
+pub(crate) fn connection_name(
+    radio: &AccessoryRadio,
+    dongle_name: impl FnOnce(&str) -> String,
+) -> String {
     match radio {
         AccessoryRadio::System => "This computer's Bluetooth".into(),
         AccessoryRadio::Native { id } => format!("This computer's Bluetooth ({id})"),
-        AccessoryRadio::Dongle { id } => format!("Odyssey Dongle ({id})"),
+        AccessoryRadio::Dongle { id } => dongle_name(id),
         AccessoryRadio::Unknown => "Unknown radio".into(),
     }
 }
 
-fn radio_label(radios: &[AccessoryRadioInfo], selected: &AccessoryRadio) -> String {
+fn radio_label(hub: &Hub, radios: &[AccessoryRadioInfo], selected: &AccessoryRadio) -> String {
+    let name = |radio| connection_name(radio, |id| hub.dongle_name(id));
     match find_radio(radios, selected) {
         Some(info) => format!(
             "{}{}",
-            connection_name(&info.radio),
+            name(&info.radio),
             if !info.available {
                 " (unavailable)"
             } else if !info.accessory_supported {
@@ -60,7 +65,7 @@ fn radio_label(radios: &[AccessoryRadioInfo], selected: &AccessoryRadio) -> Stri
                 ""
             }
         ),
-        None => format!("{} (unavailable)", connection_name(selected)),
+        None => format!("{} (unavailable)", name(selected)),
     }
 }
 
@@ -162,16 +167,19 @@ impl AccessoriesView {
                 })
                 .map(|radio| Choice {
                     value: radio_value(&radio.radio),
-                    label: radio_label(radios, &radio.radio).into(),
+                    label: radio_label(self.hub.read(cx), radios, &radio.radio).into(),
                 })
                 .collect();
             if !choices.iter().any(|choice| choice.value == wanted_value) {
                 choices.push(Choice {
                     value: wanted_value.clone(),
-                    label: if discovered.is_some() {
-                        format!("{} (can't see this accessory)", radio_label(radios, wanted)).into()
-                    } else {
-                        radio_label(radios, wanted).into()
+                    label: {
+                        let label = radio_label(self.hub.read(cx), radios, wanted);
+                        if discovered.is_some() {
+                            format!("{label} (can't see this accessory)").into()
+                        } else {
+                            label.into()
+                        }
                     },
                 });
             }
@@ -217,7 +225,8 @@ impl AccessoriesView {
         }
     }
 
-    pub(super) fn radio_controls(
+    /// Which connection an accessory uses, and the button that pairs it with another one.
+    pub(super) fn radio_row(
         &self,
         id: [u8; 6],
         info: &AccessoryInfo,
@@ -226,59 +235,44 @@ impl AccessoriesView {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let draft = self.radio_drafts.get(&id).unwrap_or(&info.radio);
+        let moves = *draft != info.radio;
         let available = find_radio(radios, draft)
             .is_some_and(|radio| radio.available && radio.accessory_supported);
         let expires = pairing_expiry(radios, draft, id);
-        let can_enroll = info.ty != AccessoryType::MarkerControlBoard
-            || pairing_window(expires, unix_time_ms()) == PairingWindow::Open;
-        let mut controls = div().flex().flex_col().gap_2().child(
-            div()
-                .text_xs()
-                .text_color(p.fg_muted)
-                .child("Bluetooth connection"),
-        );
-        if let Some(select) = self.radio_selects.get(&id) {
-            controls = controls.child(
-                Select::new(&select.state)
-                    .small()
-                    .w(px(240.0))
-                    .menu_width(px(320.0))
-                    .disabled(self.edit_pending)
-                    .accessibility_label(format!("Bluetooth connection for {}", info.name)),
-            );
-        }
-        if info.ty == AccessoryType::MarkerControlBoard {
-            controls = controls.child(pairing_hint(expires, p));
-        }
+        let is_board = info.ty == AccessoryType::MarkerControlBoard;
+        let ready = !is_board || pairing_window(expires, unix_time_ms()) == PairingWindow::Open;
+        let select = self
+            .radio_selects
+            .get(&id)
+            .map(|select| self.dropdown(select, format!("Bluetooth connection for {}", info.name)));
         let mut next = info.clone();
         next.radio = draft.clone();
-        controls
-            .child(
-                div().flex().child(
-                    button(
-                        (ElementId::from(format_address(id)), "enroll-radio"),
-                        if self.enrolling == Some(id) {
-                            "Pairing…"
-                        } else if *draft == info.radio {
-                            "Pair again"
-                        } else {
-                            "Move to this connection"
-                        },
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .small()
-                    .disabled(self.edit_pending || !available || !can_enroll)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.enroll(id, next.clone(), cx);
-                    })),
-                ),
-            )
-            .child(div().text_xs().text_color(p.fg_muted).child(format!(
-                "Saved Bluetooth connection: {}",
-                radio_label(radios, &info.radio),
-            )))
-            .into_any_element()
+        let label = if self.enrolling == Some(id) {
+            "Pairing…"
+        } else if moves {
+            "Move"
+        } else {
+            "Pair again"
+        };
+        let pair = button("enroll-radio", label, ButtonKind::Secondary, p)
+            .small()
+            .disabled(self.edit_pending || !available || !ready)
+            .on_click(cx.listener(move |this, _, _, cx| this.enroll(id, next.clone(), cx)));
+        let hint = if is_board {
+            Some(pairing_hint(expires, p).0)
+        } else {
+            moves.then(|| {
+                let saved = radio_label(self.hub.read(cx), radios, &info.radio);
+                format!("Now on {saved}")
+            })
+        };
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(select)
+            .child(pair);
+        ui::row(p, "Connection", hint.map(Into::into), controls).into_any_element()
     }
 }
 

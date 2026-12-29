@@ -4,7 +4,7 @@ use odyssey_protocol_macros::protocol_type;
 
 use super::{
     BondRecord, BondRef, BondSlot, ConfigId, ConfigValue, Error, Hello, HostHello, OtaRequest,
-    OtaStatus, PairingResult, PairingStart, PropId, Stream, StreamAction, TransportMode, Vendor,
+    OtaStatus, PairingResult, PairingStart, PropId, Stream, StreamAction, Vendor,
 };
 use crate::control::MAX_BONDS;
 use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
@@ -110,11 +110,6 @@ pub enum Request {
     /// [`UnitMsg::PairingResult`] follows with
     /// [`PairingError::Cancelled`](super::PairingError::Cancelled).
     CancelPairing,
-    /// Reads the transport mode. Answered with [`Response::TransportMode`].
-    GetTransportMode,
-    /// Requests a transport mode. Answered with [`Response::TransportMode`], the mode in effect,
-    /// which can differ from the one requested.
-    SetTransportMode(TransportMode),
     /// Restarts the unit. Answered with [`Response::Ok`] before the unit resets.
     Reboot,
     /// Enables or disables report streams. Answered with [`Response::Ok`].
@@ -189,8 +184,6 @@ pub enum Response {
     Config(ConfigValue),
     /// Answers [`Request::ListBonds`].
     Bonds(List<BondSlot, MAX_BONDS>),
-    /// Answers both [`Request::GetTransportMode`] and [`Request::SetTransportMode`].
-    TransportMode(TransportMode),
     /// Answers [`Request::ReadRegister`].
     Register(ReadRegisterResponse),
     /// Answers [`Request::Ota`].

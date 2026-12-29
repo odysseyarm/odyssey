@@ -1,4 +1,4 @@
-//! Where trackers are, as Setup, Screens, Games and the end of a calibration show it: the offer to
+//! Where trackers are, as Home, Screens, Games and the end of a calibration show it: the offer to
 //! move them to a screen, and what the last change did, with its Undo.
 
 use gpui::{App, Div, Entity, ParentElement as _, SharedString, Styled as _, div};
@@ -120,7 +120,14 @@ pub(crate) fn done_notice(model: &Entity<ScreenGroups>, p: &Palette, cx: &App) -
     )
 }
 
-/// Offers to bring the tracker chosen in Setup to `screen` when it is somewhere else, and says what
+/// Whether the tracker chosen on Home aims at other screens than `screen`.
+pub(crate) fn is_elsewhere(groups: &ScreenGroups, screen: ScreenId) -> bool {
+    let place = groups.selected().and_then(|tracker| groups.place(tracker));
+    groups.group_with(screen).is_some()
+        && place.is_some_and(|group| !group.screens.contains(&screen))
+}
+
+/// Offers to bring the tracker chosen on Home to `screen` when it is somewhere else, and says what
 /// that did. `None` when it is there already. `here` is what the page calls the screen.
 pub(crate) fn move_card(
     title: impl Into<SharedString>,

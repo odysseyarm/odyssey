@@ -163,6 +163,11 @@ mod served {
         }
     }
 
+    fn bonded(dongle: &DongleInfo) -> Vec<DeviceAddress> {
+        let trackers = dongle.bonded_trackers.iter();
+        trackers.map(|tracker| tracker.address).collect()
+    }
+
     fn init(hub: MuxDevice) -> (HubManagerInit, mpsc::Receiver<Message>, oneshot::Sender<()>) {
         let (message_channel, messages) = mpsc::channel(64);
         let (shutdown, shutdown_rx) = oneshot::channel();
@@ -227,27 +232,27 @@ mod served {
         let Message::DongleConnect(connected, commands) = next(&mut messages).await else {
             panic!("expected DongleConnect");
         };
-        assert_eq!(connected.bonded_devices, [SILENT_UNIT]);
+        assert_eq!(bonded(&connected), [SILENT_UNIT]);
         let clear_bonds = async || {
             let (reply, answer) = oneshot::channel();
             let sent = commands.send(DongleTaskMessage::ClearBonds { reply }).await;
             sent.expect("the hub manager runs");
             answer.await.expect("the hub manager answers")
         };
-        assert_eq!(updated(&mut messages).await.bonded_devices, [SILENT_UNIT]);
+        assert_eq!(bonded(&updated(&mut messages).await), [SILENT_UNIT]);
 
         dongle.bonds_fail.store(true, Ordering::Relaxed);
         dongle.reports(&[]).await;
-        assert_eq!(updated(&mut messages).await.bonded_devices, [SILENT_UNIT]);
+        assert_eq!(bonded(&updated(&mut messages).await), [SILENT_UNIT]);
         clear_bonds().await.expect_err("the dongle fails");
         dongle.reports(&[]).await;
-        assert_eq!(updated(&mut messages).await.bonded_devices, [SILENT_UNIT]);
+        assert_eq!(bonded(&updated(&mut messages).await), [SILENT_UNIT]);
 
         dongle.bonds_fail.store(false, Ordering::Relaxed);
         clear_bonds().await.expect("the dongle clears them");
-        assert_eq!(updated(&mut messages).await.bonded_devices, NO_UNITS);
+        assert_eq!(bonded(&updated(&mut messages).await), NO_UNITS);
         dongle.bonds_fail.store(true, Ordering::Relaxed);
         dongle.reports(&[]).await;
-        assert_eq!(updated(&mut messages).await.bonded_devices, NO_UNITS);
+        assert_eq!(bonded(&updated(&mut messages).await), NO_UNITS);
     }
 }

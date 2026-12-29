@@ -91,8 +91,7 @@ impl Render for PatternView {
             x: f32::from(viewport.width) / self.pixels.0.max(1) as f32,
             y: f32::from(viewport.height) / self.pixels.1.max(1) as f32,
         };
-        // The instructions' gray is the same in both themes and legible on black.
-        let hint = theme::palette(cx).fg_faint;
+        let hint = theme::PALETTE.fg_faint;
         let picture = match self.mode {
             PatternMode::Pattern => pattern_picture(Rc::clone(&self.pattern)),
             PatternMode::Phone { ref url } => phone_picture(scale, &self.pattern, url.as_deref()),
@@ -110,6 +109,7 @@ impl Render for PatternView {
         div()
             .id("pattern")
             .size_full()
+            .font_family(theme::font(cx))
             .bg(black())
             .overflow_hidden()
             .track_focus(&self.focus)

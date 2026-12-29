@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Subscription, Window, div, px,
 };
 
-use crate::theme::palette;
+use crate::theme::PALETTE;
 use crate::views::calibrate::automatic::kind::{DisplayKind, Finding};
 use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::settings::{
@@ -59,7 +59,7 @@ impl SizeBox {
 
 impl Render for SizeBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let wizard = self.wizard.read(cx);
         let field = wizard.field();
         let label = match (wizard.kind(), field) {

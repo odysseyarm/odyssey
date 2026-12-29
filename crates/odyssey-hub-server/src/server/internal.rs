@@ -16,13 +16,13 @@ use odyssey_hub_server_interface::{
     ChooseScreensRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply,
     EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureMode, ListBondsReply,
     ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MoveAllTrackersRequest,
-    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
-    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
-    ScreenGroupListReply, SetDeviceNameRequest, SetGroupExposureRequest, SetTrackerExposureRequest,
-    SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
-    SubscribeDongleListRequest, SystemPairingResult, TrackerScreensReply, TrackingExposurePreset,
-    TransportModeReply, UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroReply,
-    ZeroRequest, camera_from_wire,
+    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, PairWithDongleReply,
+    PairWithDongleRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
+    RemoveScreenGroupRequest, ScreenGroupChangeReply, ScreenGroupListReply, SetDeviceNameRequest,
+    SetGroupExposureRequest, SetTrackerExposureRequest, SightOffsetReply,
+    StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
+    SystemPairingResult, TrackerScreensReply, TrackingExposurePreset, UndoScreenGroupChangeRequest,
+    Vector2, WriteConfigRequest, ZeroReply, ZeroRequest, camera_from_wire,
 };
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::mpsc;
@@ -645,33 +645,10 @@ impl Internal for HubServer {
             SystemPairingOutcome::BondsFull => SystemPairingResult::BondsFull,
             SystemPairingOutcome::Timeout => SystemPairingResult::Timeout,
             SystemPairingOutcome::Cancelled => SystemPairingResult::Cancelled,
-            SystemPairingOutcome::NotBleMode => SystemPairingResult::NotBleMode,
         };
         Ok(Response::new(PairSystemBluetoothReply {
             result: result.into(),
         }))
-    }
-
-    async fn set_transport_mode(
-        &self,
-        request: tonic::Request<SetTransportModeRequest>,
-    ) -> Result<Response<TransportModeReply>, Status> {
-        let inner = request.into_inner();
-        let uuid = requested_uuid(inner.device)?;
-        tracing::info!(
-            "set_transport_mode RPC for device {uuid:02x?}, usb_mode={}",
-            inner.usb_mode
-        );
-        let task = self.device_task("set_transport_mode", uuid)?;
-        let usb_mode = task
-            .request(|reply| DeviceTaskMessage::SetTransportMode {
-                usb_mode: inner.usb_mode,
-                reply,
-            })
-            .await
-            .inspect_err(|error| tracing::warn!("set_transport_mode: {error}"))?;
-        tracing::info!("set_transport_mode: reply ok usb_mode={usb_mode}");
-        Ok(Response::new(TransportModeReply { usb_mode }))
     }
 
     async fn subscribe_dongle_list(
@@ -694,6 +671,26 @@ impl Internal for HubServer {
         })
         .await?;
         Ok(ok_empty())
+    }
+
+    async fn pair_with_dongle(
+        &self,
+        request: tonic::Request<PairWithDongleRequest>,
+    ) -> Result<Response<PairWithDongleReply>, Status> {
+        let PairWithDongleRequest { device, dongle_id } = request.into_inner();
+        let uuid = requested_uuid(device)?;
+        tracing::info!("pair_with_dongle RPC for device {uuid:02x?} and dongle {dongle_id}");
+        let dongle = self.dongle_task(&dongle_id)?;
+        let tracker = self
+            .device_task("pair_with_dongle", uuid)?
+            .request(|reply| DeviceTaskMessage::PairingLink { reply })
+            .await?;
+        let result = dongle
+            .request(|reply| DongleTaskMessage::PairTracker { tracker, reply })
+            .await?;
+        Ok(Response::new(PairWithDongleReply {
+            result: result.into(),
+        }))
     }
 
     async fn cancel_dongle_pairing(

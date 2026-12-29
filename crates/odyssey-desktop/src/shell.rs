@@ -1,19 +1,16 @@
 //! The main window: sidebar, current page, and the app-wide services that live
 //! as long as it does (hub server, hub connection, tray, UI-state writer).
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::FutureExt as _;
 use futures::future::Shared;
 use gpui::base::FocusTrapElement as _;
-use gpui::component::scroll::ScrollbarMode;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, FocusHandle, Image, ImageFormat,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, TestSupportExt as _, Window,
     WindowOptions, div, img, px, size,
 };
 use odyssey_hub_common::config::{self, ConfigCorruptionEvent, ConfigFileType};
@@ -21,39 +18,39 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::components::scroll::scroll_area;
-use crate::components::status_strip::{self, Open};
 use crate::components::ui::{self, ButtonKind, button};
+use crate::components::wizard::{Icon, icon};
 use crate::config_corruption::ConfigCorruptionModal;
 use crate::hub::{Hub, HubHandle};
 use crate::server_status::{ServerExit, ShellMessage, handle_server_status};
-use crate::theme::{self, ActivePalette, Palette, RADIUS};
+use crate::theme::{self, PALETTE, Palette, RADIUS_SM};
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::CalibrateAutomaticView;
 use crate::views::calibrate::automatic::wizard::{Stage, Wizard};
 use crate::workspace::{Workspace, WorkspaceHandle};
-use crate::{cli, runtime, tray, views, window_visibility};
+use crate::{attention, cli, runtime, tray, views, window_visibility};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Home,
     Screens,
-    Accessories,
     Devices,
     Games,
     Settings,
 }
 
 impl Page {
-    /// Every page in the sidebar, in order.
-    const ALL: [(&'static str, Self); 6] = [
-        ("Setup", Self::Home),
-        ("Screens", Self::Screens),
-        ("Devices", Self::Devices),
-        ("Accessories", Self::Accessories),
-        ("Games", Self::Games),
-        ("Settings", Self::Settings),
+    /// Every page in the menu, in order. The last one is at the bottom.
+    const ALL: [(&'static str, Icon, Self); 5] = [
+        ("Home", Icon::Home, Self::Home),
+        ("Screens", Icon::Screen, Self::Screens),
+        ("Devices", Icon::Tracker, Self::Devices),
+        ("Games", Icon::Game, Self::Games),
+        ("Settings", Icon::Settings, Self::Settings),
     ];
 }
+
+const MENU_WIDTH: f32 = 80.0;
 
 /// A part of a page that another page links to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,10 +79,8 @@ struct Shell {
     close_requested: bool,
     /// Another Odyssey is open and doesn't respond, so this one can only close.
     already_open: bool,
-    _appearance: Subscription,
-    /// Width the context bar leaves the status strip, as the strip last measured it.
-    strip_width: Rc<Cell<f32>>,
-    _context: Vec<Subscription>,
+    _title_bar: Subscription,
+    _hub: Subscription,
 }
 
 impl Shell {
@@ -95,15 +90,7 @@ impl Shell {
     }
 
     fn around(view: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        apply_appearance(window, cx);
-        let workspace = cx.global::<WorkspaceHandle>().0.clone();
-        let monitors = workspace.read(cx).monitors.clone();
         let hub = cx.global::<HubHandle>().0.clone();
-        let context = vec![
-            cx.observe(&workspace, |_, _, cx| cx.notify()),
-            cx.observe(&monitors, |_, _, cx| cx.notify()),
-            cx.observe(&hub, |_, _, cx| cx.notify()),
-        ];
         Self {
             page: Page::Home,
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, tray::LOGO_PNG.to_vec())),
@@ -117,9 +104,8 @@ impl Shell {
             link: None,
             close_requested: false,
             already_open: false,
-            strip_width: Rc::default(),
-            _context: context,
-            _appearance: window.observe_window_appearance(apply_appearance),
+            _hub: cx.observe(&hub, |_, _, cx| cx.notify()),
+            _title_bar: window_visibility::keep_title_bar_dark(window),
         }
     }
 
@@ -144,6 +130,11 @@ impl Shell {
                                 Page::Devices
                             }
                             views::HomeEvent::Devices => Page::Devices,
+                            views::HomeEvent::Tracker(uuid) => {
+                                this.link = Some(Link::Devices(views::DevicesLink::Tracker(*uuid)));
+                                Page::Devices
+                            }
+                            views::HomeEvent::Games => Page::Games,
                             views::HomeEvent::Screens => Page::Screens,
                         };
                         this.navigate(page, window, cx);
@@ -163,7 +154,6 @@ impl Shell {
                     window,
                     |this, _, event: &views::DevicesEvent, window, cx| {
                         let page = match event {
-                            views::DevicesEvent::Accessories => Page::Accessories,
                             views::DevicesEvent::UsbDiagnostics => {
                                 this.link = Some(Link::UsbDiagnostics);
                                 Page::Settings
@@ -182,7 +172,7 @@ impl Shell {
                     window,
                     |this, _, event: &views::screens::ScreensEvent, window, cx| {
                         let page = match event {
-                            views::screens::ScreensEvent::Setup => Page::Home,
+                            views::screens::ScreensEvent::Home => Page::Home,
                             views::screens::ScreensEvent::Devices(group) => {
                                 this.link = group
                                     .map(|group| Link::Devices(views::DevicesLink::Group(group)));
@@ -199,13 +189,12 @@ impl Shell {
                 .detach();
                 screens.into()
             }
-            Page::Accessories => cx.new(|cx| views::AccessoriesView::new(window, cx)).into(),
             Page::Games => {
                 let games = cx.new(views::GamesView::new);
                 cx.subscribe_in(
                     &games,
                     window,
-                    |this, _, _: &views::games::OpenSetup, window, cx| {
+                    |this, _, _: &views::games::OpenHome, window, cx| {
                         this.navigate(Page::Home, window, cx);
                     },
                 )
@@ -424,153 +413,17 @@ impl Shell {
     }
 }
 
-/// Points the app palette and the gpui-component widgets at the window's
-/// appearance. Other windows read the same globals, so this runs from the main
-/// window's observer rather than from any one render.
-fn apply_appearance(window: &mut Window, cx: &mut App) {
-    cx.set_global(ActivePalette(Palette::for_appearance(window.appearance())));
-    gpui::component::Theme::sync_system_appearance(Some(window), cx);
-    let input_border = theme::palette(cx).fg_muted.into();
-    gpui::component::Theme::update(cx, |theme| {
-        theme.colors.input = input_border;
-        // The rest of the time, or where the system hides scrollbars until something
-        // scrolls, pointing at the right edge shows the scrollbar.
-        if theme.scrollbar_mode == ScrollbarMode::Scrolling {
-            theme.scrollbar_mode = ScrollbarMode::Hover;
-        }
-    });
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The wizard takes the keyboard when a step gets ready, also behind the prompt.
         if self.pending_page.is_some() && !self.leave_focus.contains_focused(window, cx) {
             window.focus(&self.leave_focus, cx);
         }
-        let palette = &theme::palette(cx);
-        let hub = cx.global::<HubHandle>().0.read(cx);
-        let look_alikes = hub
-            .screens
-            .as_ref()
-            .is_some_and(|screens| !screens.look_alikes.is_empty());
-        let links = Page::ALL.into_iter().fold(
-            div().flex().flex_col().gap_1().text_sm(),
-            |links, (label, page)| {
-                let active = self.page == page;
-                let attention = page == Page::Screens && look_alikes;
-                links.child(
-                    div()
-                        .id(label)
-                        .test_support()
-                        .role(gpui::Role::Button)
-                        .aria_label(if attention {
-                            format!("{label}, needs attention")
-                        } else {
-                            label.to_owned()
-                        })
-                        .aria_selected(active)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(RADIUS))
-                        .cursor_pointer()
-                        .font_weight(if active {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
-                            gpui::FontWeight::MEDIUM
-                        })
-                        .when(active, |link| {
-                            link.bg(palette.accent_soft).text_color(palette.accent_ink)
-                        })
-                        .when(!active, |link| {
-                            link.text_color(palette.fg_muted).hover(|link| {
-                                link.bg(palette.surface_hover).text_color(palette.fg_strong)
-                            })
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.navigate(page, window, cx);
-                        }))
-                        .child(label)
-                        .when(attention, |link| {
-                            link.child(views::look_alikes::warning_mark(
-                                "screens-attention",
-                                "Two screens look the same to your trackers. Open Screens to see which marker to move.",
-                                palette,
-                            ))
-                        }),
-                )
-            },
-        );
+        let palette = &PALETTE;
+        let menu = self.menu(palette, cx);
         let content = self.calibration.as_ref().unwrap_or(&self.view).clone();
         let leave_prompt = self.pending_page.map(|_| self.leave_prompt(palette, cx));
-        let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
-        let monitors = workspace.monitors.read(cx);
-        let display_label = monitors.selected().map_or_else(
-            || "No display selected".to_owned(),
-            |index| format!("Display {}", index + 1),
-        );
-        let hub = cx.global::<HubHandle>().0.read(cx);
-        let tracker_label = workspace.selected_device.map_or_else(
-            || "No tracker selected".to_owned(),
-            |uuid| {
-                hub.devices
-                    .iter()
-                    .find(|device| device.uuid == uuid)
-                    .map_or_else(
-                        || "Tracker offline".to_owned(),
-                        |device| views::device_label_in(device, &hub.devices),
-                    )
-            },
-        );
-        let shell = cx.entity().downgrade();
-        let open: Open = Rc::new(move |kind, window, cx| {
-            let page = if kind.on_accessories_page() {
-                Page::Accessories
-            } else {
-                Page::Devices
-            };
-            let _ = shell.update(cx, |this, cx| this.navigate(page, window, cx));
-        });
-        let strip =
-            status_strip::render(status_strip::items(hub), &self.strip_width, palette, &open);
-        let context_bar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .border_b_1()
-            .border_color(palette.line)
-            .bg(palette.surface)
-            .px_6()
-            .py_3()
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .text_color(palette.fg_muted)
-                    .child(format!("{display_label} · {tracker_label}")),
-            )
-            .child(strip)
-            // Setup already shows both choices.
-            .children(
-                (self.page != Page::Home || self.calibration.is_some()).then(|| {
-                    button(
-                        "change-context",
-                        "Change display or tracker",
-                        ButtonKind::Ghost,
-                        palette,
-                    )
-                    .small()
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.navigate(Page::Home, window, cx)),
-                    )
-                }),
-            );
-
-        let frame = div().flex_1().min_h_0().h_0();
+        let frame = div().flex_1().min_w_0().h_full();
         let body = div().id("page").size_full().child(content);
         div()
             .relative()
@@ -578,42 +431,115 @@ impl Render for Shell {
             .flex()
             .bg(palette.canvas)
             .text_color(palette.fg)
-            .child(
-                div()
-                    .w(px(144.0))
-                    .h_full()
-                    .flex_none()
-                    .bg(palette.surface_alt)
-                    .border_r_1()
-                    .border_color(palette.line)
-                    .px_3()
-                    .py_4()
-                    .child(
-                        div()
-                            .px_3()
-                            .pb_4()
-                            .child(img(Arc::clone(&self.logo)).size(px(40.0))),
-                    )
-                    .child(links),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(context_bar)
-                    .child(if self.calibration.is_some() {
-                        // Calibration scrolls itself.
-                        frame.child(body.overflow_hidden()).into_any_element()
-                    } else {
-                        scroll_area("page-scroll", frame, body).into_any_element()
-                    }),
-            )
+            .child(menu)
+            .child(if self.calibration.is_some() {
+                // Calibration scrolls itself.
+                frame.child(body.overflow_hidden()).into_any_element()
+            } else {
+                scroll_area("page-scroll", frame, body).into_any_element()
+            })
             .child(self.corruption.clone())
             .children(leave_prompt)
             .children(self.already_open.then(|| Self::already_open_alert(palette)))
+    }
+}
+
+impl Shell {
+    fn menu(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let hub = cx.global::<HubHandle>().0.read(cx);
+        let look_alikes = hub
+            .screens
+            .as_ref()
+            .is_some_and(|screens| !screens.look_alikes.is_empty());
+        let problems = attention::problems(hub).join("\n");
+        div()
+            .w(px(MENU_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .py_4()
+            .bg(p.surface_alt)
+            .child(img(Arc::clone(&self.logo)).mb_4().size(px(40.0)))
+            .children(Page::ALL.into_iter().map(|(label, glyph, page)| {
+                let attention = match page {
+                    Page::Screens if look_alikes => Some(
+                        "Two screens look the same to your trackers. Open Screens to see which marker to move."
+                            .to_owned(),
+                    ),
+                    Page::Devices if !problems.is_empty() => Some(problems.clone()),
+                    _ => None,
+                };
+                self.menu_item(label, glyph, page, attention, p, cx)
+            }))
+    }
+
+    fn menu_item(
+        &self,
+        label: &'static str,
+        glyph: Icon,
+        page: Page,
+        attention: Option<String>,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let active = self.page == page;
+        let ink = if active { p.fg_strong } else { p.fg_muted };
+        let (hover, ring) = (p.surface, p.accent_ink);
+        div()
+            .id(label)
+            .test_support()
+            .role(gpui::Role::Button)
+            .aria_label(if attention.is_some() {
+                format!("{label}, needs attention")
+            } else {
+                label.to_owned()
+            })
+            .aria_selected(active)
+            .tab_index(0)
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .w_full()
+            .h(px(60.0))
+            .when(page == Page::Settings, Styled::mt_auto)
+            .cursor_pointer()
+            .text_xs()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(ink)
+            .hover(move |item| item.bg(hover))
+            .focus_visible(move |item| item.border_2().border_color(ring))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.navigate(page, window, cx);
+            }))
+            .when(active, |item| {
+                item.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(12.0))
+                        .bottom(px(12.0))
+                        .w(px(3.0))
+                        .rounded_r(px(RADIUS_SM))
+                        .bg(p.accent),
+                )
+            })
+            .child(icon(glyph, 22.0, ink))
+            .child(label)
+            .children(attention.map(|reason| {
+                div().absolute().top(px(8.0)).right(px(16.0)).child(
+                    views::look_alikes::warning_mark(
+                        (gpui::ElementId::from(label), "attention"),
+                        reason,
+                        p,
+                    ),
+                )
+            }))
     }
 }
 
@@ -638,7 +564,7 @@ fn open_main_window(cx: &App) -> Option<Main> {
     cx.try_global::<MainWindow>()?.open.clone()
 }
 
-/// Runs `f` on the main window and brings it forward, opening a new window on Setup when the
+/// Runs `f` on the main window and brings it forward, opening a new window on Home when the
 /// last one was closed. Requests that arrive while it opens share that one window.
 fn with_main(cx: &mut App, f: impl FnOnce(&Entity<Shell>, &mut Window, &mut App) + 'static) {
     let Some(main) = cx.try_global::<MainWindow>() else {
@@ -779,10 +705,7 @@ fn should_close(window: &mut Window, cx: &mut App) -> bool {
 /// Opens the main window and starts the services behind it.
 pub(crate) fn launch(cx: &mut App) {
     gpui::init(cx);
-    theme::load_ui_font(cx);
-    cx.set_global(ActivePalette(Palette::for_appearance(
-        cx.window_appearance(),
-    )));
+    theme::apply(cx);
     cx.set_global(UiStateWriter::start());
     let corruption = cx.new(|_| ConfigCorruptionModal::new());
     cx.set_global(CorruptionModal(corruption.clone()));
@@ -935,6 +858,9 @@ fn show_corruptions(
 
 #[cfg(all(test, not(windows)))]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use gpui::TestAppContext;
 
     use super::*;

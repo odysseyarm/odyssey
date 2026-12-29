@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eros::Context as _;
-use odyssey_hub_common::device::{Device, DeviceGate};
+use odyssey_hub_common::device::Device;
 use odyssey_protocol::v1::Capabilities;
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use parking_lot::Mutex;
@@ -19,11 +19,11 @@ use tracing::{Instrument as _, debug, info, warn};
 
 use crate::device_list::Finder;
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
+    Connection, Unserved, classify, radio_device, unserved_radio_device,
 };
 use crate::device_tasks::context::{DeviceAddress, DeviceTaskContext};
 use crate::device_tasks::device_handles::DeviceHandles;
-use crate::device_tasks::handler::DeviceConnections;
+use crate::device_tasks::handler::{Link, Links, Owner, Radio};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
@@ -164,6 +164,7 @@ impl SystemBluetoothUnits {
 /// What a registered link needs to be watched until it ends.
 struct Registered {
     vm_device: VmDevice,
+    owner: Owner,
     commands: mpsc::Sender<DeviceTaskMessage>,
 }
 
@@ -186,14 +187,14 @@ async fn serve_unit(
     match register(address, &context, &handles, &unserved).await {
         Ok(Outcome::Linked(Registered {
             vm_device,
+            owner,
             commands,
         })) => {
             tokio::select! {
                 () = vm_device.closed() => {
                     info!("System Bluetooth link to {address:02x?} closed");
-                    // The handler took no owner for this link, so any owner detaches it.
                     let _ = commands
-                        .send(DeviceTaskMessage::RemoveEventsDevice(Arc::new(())))
+                        .send(DeviceTaskMessage::RemoveRadio(owner))
                         .await;
                 }
                 () = commands.closed() => {}
@@ -208,7 +209,7 @@ async fn serve_unit(
     tokio::time::sleep(RELINK_BACKOFF).await;
 }
 
-/// Connects to the unit and gives it a handler whose events device is the new link, or lists it
+/// Connects to the unit and gives it a handler with the new link, or lists it
 /// when its gate says it cannot be served.
 ///
 /// A handler that already serves the unit (its uuid can differ from the address it advertises
@@ -229,26 +230,20 @@ async fn register(
         }
     };
     let update_only = !hello.protocol_compatibility().is_eq();
-    if !update_only && keeps_streams_per_link(&hello) {
-        vm_device
-            .clear_all_streams()
-            .await
-            .context("Clearing the streams of a previous session failed")?;
-    }
 
     context.reported_name(&vm_device, address).await;
     let name = context.remembered_name(address).await;
     let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
-    let mut device = radio_device(&hello, update_only, name, availability);
-    device.control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
-    device.events_connected = !update_only && device.gate != DeviceGate::SchemaMismatch;
-
-    // The link is both: control frames ride the packet link for units that carry them.
-    let connections = DeviceConnections {
-        control_device: device.control.then(|| vm_device.clone()),
-        events_device: Some(vm_device.clone()),
-    };
-    let Ok(commands) = handles.start(context, device, connections, None).await else {
+    let device = radio_device(&hello, update_only, name, availability);
+    let owner = Owner::default();
+    let links = Links::over_radio(Radio {
+        link: Link::new(vm_device.clone()),
+        owner: Arc::clone(&owner),
+        // Control frames ride the packet link for units that carry them.
+        controls: !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL),
+        dongle: None,
+    });
+    let Ok(commands) = handles.start(context, device, links).await else {
         return Ok(Outcome::ServedElsewhere);
     };
     // No cable, so the net core and the bootloader can only be read over this link.
@@ -257,6 +252,7 @@ async fn register(
     }
     Ok(Outcome::Linked(Registered {
         vm_device,
+        owner,
         commands,
     }))
 }

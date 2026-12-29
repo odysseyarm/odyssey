@@ -63,7 +63,6 @@ unused_workspace_dependencies = "deny"
 [dependencies]
 # Local crates
 donger-common = { path = "../donger-common", features = ["atslite", "defmt", "settings"] }
-atslite-transport = { path = "../atslite-transport" }
 
 # Core
 defmt = "1.0.1"

@@ -1,4 +1,4 @@
-//! Finds the newest published Odyssey app, so Setup can point at it.
+//! Finds the newest published Odyssey app, so Home can point at it.
 
 use semver::Version;
 
@@ -9,7 +9,7 @@ pub(crate) struct Newer {
     pub url: String,
 }
 
-/// Shares the first lookup across Setup views, including a failed lookup.
+/// Shares the first lookup across Home views, including a failed lookup.
 #[cfg(feature = "update-check")]
 pub(crate) async fn check() -> Option<Newer> {
     static ANSWER: tokio::sync::OnceCell<Option<Newer>> = tokio::sync::OnceCell::const_new();
