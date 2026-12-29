@@ -26,15 +26,6 @@ pub(crate) struct DropBox {
     cipher: Aes256Gcm,
 }
 
-/// Why something from the drop box can't be used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum OpenError {
-    #[error("not encrypted with this key")]
-    Damaged,
-    #[error("left by a page of the newer version {0}")]
-    Newer(u8),
-}
-
 impl DropBox {
     /// Takes both secrets of an invite. The website never sees either: `key` alone would be short
     /// enough to guess for someone who has the result.
@@ -75,29 +66,21 @@ impl DropBox {
         [&[VERSION], nonce.as_slice(), &sealed].concat()
     }
 
-    /// The message and the photo in what [`DropBox::seal`] made.
-    pub(crate) fn open(&self, sealed: &[u8]) -> Result<(String, Vec<u8>), OpenError> {
-        let (&version, rest) = sealed.split_first().ok_or(OpenError::Damaged)?;
-        let (nonce, sealed) = rest
-            .split_first_chunk::<{ size_of::<Nonce>() }>()
-            .ok_or(OpenError::Damaged)?;
-        if version > VERSION {
-            return Err(OpenError::Newer(version));
+    /// The message and the photo in what [`DropBox::seal`] made with the same key and version.
+    pub(crate) fn open(&self, sealed: &[u8]) -> Option<(String, Vec<u8>)> {
+        let (version, rest) = sealed.split_first()?;
+        let (nonce, sealed) = rest.split_first_chunk::<{ size_of::<Nonce>() }>()?;
+        if *version != VERSION {
+            return None;
         }
         let payload = Payload {
             msg: sealed,
-            aad: &[version],
+            aad: &[VERSION],
         };
-        let content = self
-            .cipher
-            .decrypt(&(*nonce).into(), payload)
-            .map_err(|_error| OpenError::Damaged)?;
-        let split = || {
-            let (length, rest) = content.split_first_chunk::<LENGTH_BYTES>()?;
-            let (line, photo) = rest.split_at_checked(u32::from_be_bytes(*length) as usize)?;
-            Some((str::from_utf8(line).ok()?.to_owned(), photo.to_vec()))
-        };
-        split().ok_or(OpenError::Damaged)
+        let content = self.cipher.decrypt(&(*nonce).into(), payload).ok()?;
+        let (length, rest) = content.split_first_chunk::<LENGTH_BYTES>()?;
+        let (line, photo) = rest.split_at_checked(u32::from_be_bytes(*length) as usize)?;
+        Some((str::from_utf8(line).ok()?.to_owned(), photo.to_vec()))
     }
 }
 
@@ -115,8 +98,8 @@ mod collect {
     use tokio::task::spawn_blocking;
     use tokio::time::sleep;
 
-    use super::{DropBox, OpenError};
-    use crate::message::{UPDATE, receive};
+    use super::DropBox;
+    use crate::message::receive;
     use crate::{Event, Target};
 
     const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -216,14 +199,11 @@ mod collect {
     }
 
     fn read(drop_box: &DropBox, target: Target, sealed: &[u8]) -> Option<Event> {
-        match drop_box.open(sealed) {
-            Ok((line, photo)) => receive(target, &line, &photo).0,
-            Err(OpenError::Newer(_)) => Some(Event::Refused(UPDATE.into())),
-            Err(error) => {
-                tracing::warn!("couldn't read what was in the drop box: {error}");
-                None
-            }
-        }
+        let Some((line, photo)) = drop_box.open(sealed) else {
+            tracing::warn!("couldn't read what was in the drop box");
+            return None;
+        };
+        receive(target, &line, &photo).0
     }
 }
 
@@ -236,13 +216,13 @@ mod tests {
         let drop_box = DropBox::new([1; 6], &[2; 32]);
         let sealed = drop_box.seal("a line", b"a photo", [3; 12]);
         let opened = drop_box.open(&sealed);
-        assert_eq!(opened, Ok(("a line".to_owned(), b"a photo".to_vec())));
+        assert_eq!(opened, Some(("a line".to_owned(), b"a photo".to_vec())));
         for other in [
             DropBox::new([1; 6], &[9; 32]),
             DropBox::new([9; 6], &[2; 32]),
         ] {
             assert_ne!(other.id(), drop_box.id());
-            assert_eq!(other.open(&sealed), Err(OpenError::Damaged));
+            assert_eq!(other.open(&sealed), None);
         }
         // The website only sees where it is and how long.
         assert!(!sealed.windows(4).any(|part| part == b"line"));
@@ -250,18 +230,15 @@ mod tests {
     }
 
     #[test]
-    fn notices_changes_and_newer_pages() {
+    fn notices_changes() {
         let drop_box = DropBox::new([1; 6], &[2; 32]);
         let sealed = drop_box.seal("a line", b"a photo", [3; 12]);
-        for i in 1..sealed.len() {
+        for i in 0..sealed.len() {
             let mut changed = sealed.clone();
             changed[i] ^= 1;
-            assert_eq!(drop_box.open(&changed), Err(OpenError::Damaged));
-            assert_eq!(drop_box.open(&sealed[..i]), Err(OpenError::Damaged));
+            assert_eq!(drop_box.open(&changed), None);
+            assert_eq!(drop_box.open(&sealed[..i]), None);
         }
-        let mut newer = sealed;
-        newer[0] = VERSION + 1;
-        assert_eq!(drop_box.open(&newer), Err(OpenError::Newer(VERSION + 1)));
     }
 
     /// The website, with what is in the drop box and how often the computer may still fail to

@@ -137,11 +137,18 @@ fn says_what_is_wrong_with_a_code() {
     assert_eq!(decode(SIZE_M, &odd), Err(CodeError::Character('?')));
     // For a screen of another size.
     assert_eq!(decode([1.44, 0.82], &code), Err(CodeError::Mismatch));
-    // A newer format may be longer or shorter.
-    for newer in ["Z", "G2345 6789A BCDEF 2345"] {
-        assert_eq!(decode(SIZE_M, newer), Err(CodeError::Newer));
-    }
+    // No code starts like this.
+    let typo = format!("Z{}", &code[1..]);
+    assert_eq!(decode(SIZE_M, &typo), Err(CodeError::Mismatch));
     let mut far = markers();
     far[2].x = 3.0;
     assert_eq!(encode(SIZE_M, &far), None);
+}
+
+#[test]
+fn the_format_stays_the_same() {
+    // The website's page and Desktop only fit together with the same format. If this has to change,
+    // `invite::VERSION` has to change too.
+    let code = encode(SIZE_M, &markers()).unwrap();
+    assert_eq!(code, "2NTXB 2PFM6 42VFG Q29TM");
 }

@@ -23,10 +23,10 @@ const GROUP: usize = 5;
 /// Crockford's Base32.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const BITS_PER_CHARACTER: usize = 5;
-/// The first bit is 0. A newer format has a 1 there, and may be longer or shorter.
-const NEWER_BITS: usize = 1;
 const CHECK_BITS: usize = 10;
-const VALUE_BITS: usize = LENGTH * BITS_PER_CHARACTER - NEWER_BITS - CHECK_BITS;
+const VALUE_BITS: usize = LENGTH * BITS_PER_CHARACTER - CHECK_BITS;
+/// The value is small enough that its first bit is always 0.
+const SPARE_BITS: usize = 1;
 
 /// How many times deeper than wide a box is. A marker's distance from the glass matters less.
 const DEEPER: u32 = 2;
@@ -48,8 +48,6 @@ pub enum CodeError {
     Length(usize),
     #[error("{0:?} is never part of a code")]
     Character(char),
-    #[error("a code of a newer version")]
-    Newer,
     #[error("the checksum doesn't fit")]
     Mismatch,
 }
@@ -75,7 +73,6 @@ pub fn encode(size_m: [f64; 2], markers_m: &[Point3<f64>; MARKERS]) -> Option<St
     debug_assert!(boxes.arrangements() <= share, "the boxes were made to fit");
 
     let mut bits = Bits::default();
-    bits.push(0, NEWER_BITS);
     bits.push(index as u128 * share + rank(cells), VALUE_BITS);
     bits.push(checksum(&bits, size_m).into(), CHECK_BITS);
     let mut code = String::new();
@@ -111,17 +108,14 @@ pub fn decode(size_m: [f64; 2], text: &str) -> Result<[Point3<f64>; MARKERS], Co
     if let Some(character) = wrong {
         return Err(CodeError::Character(character));
     }
-    if bits.0.first() == Some(&true) {
-        return Err(CodeError::Newer);
-    }
     if length != LENGTH {
         return Err(CodeError::Length(length));
     }
-    let check = number(&bits.0.split_off(NEWER_BITS + VALUE_BITS));
+    let check = number(&bits.0.split_off(VALUE_BITS));
     if check != u128::from(checksum(&bits, size_m)) {
         return Err(CodeError::Mismatch);
     }
-    let value = number(&bits.0[NEWER_BITS..]);
+    let value = number(&bits.0);
     let layouts = Layout::all(size_m);
     let share = share(layouts.len());
     let layout = usize::try_from(value / share).ok();
@@ -348,7 +342,7 @@ fn place(at: i64, length: u32, count: u64) -> Option<u64> {
 
 /// How many numbers each layout gets.
 fn share(layouts: usize) -> u128 {
-    (1 << VALUE_BITS) / layouts as u128
+    (1 << (VALUE_BITS - SPARE_BITS)) / layouts as u128
 }
 
 /// `n` over `k`, for `n` up to a few million.

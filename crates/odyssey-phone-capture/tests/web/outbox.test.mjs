@@ -186,16 +186,6 @@ test('a refused result stays refused, and the next one is sent', async () => {
   assert.equal(outbox.status(), 'received');
 });
 
-test('an old Odyssey asks for an update', async () => {
-  const { outbox } = await start();
-  channels[0].open();
-  outbox.tell('about a photo');
-  await settle();
-  channels[0].answer('update');
-  outbox.send(result('first'));
-  assert.equal(outbox.status(), 'outdated');
-});
-
 test('without a link the drop box takes it once and the page notices when it is gone', async () => {
   const { outbox, states } = await start({ box: 'drop/x' });
   const answers = { PUT: [500, 204], HEAD: [200, 429, 503, 410] };
