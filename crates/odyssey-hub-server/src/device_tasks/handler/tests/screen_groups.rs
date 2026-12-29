@@ -16,7 +16,8 @@ use tokio::sync::watch;
 
 use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
-    ScreenGroupStore, WAIT, WireError, device, hello, oneshot, start_handler_with_screens,
+    ScreenGroupStore, WAIT, WireError, device, hello, oneshot, over_dongle,
+    start_handler_with_screens,
 };
 use crate::device_tasks::handler::check_exposure;
 use crate::device_tasks::messages::TaskError;
@@ -109,13 +110,9 @@ impl Room {
             screen(MarkerPower::Low),
             screen(MarkerPower::High),
         ];
-        let mut connected = device(false);
-        connected.events_connected = true;
         let harness = start_handler_with_screens(
-            connected,
-            None,
-            None,
-            Some(link.device.clone()),
+            device(),
+            over_dongle(link.device.clone()),
             ScreenId::all().zip(screens).collect(),
             store.clone(),
         );
