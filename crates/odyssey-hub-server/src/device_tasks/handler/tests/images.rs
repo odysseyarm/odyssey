@@ -1,11 +1,13 @@
 //! Camera pictures, and the reports before and after them.
 
-use odyssey_hub_common::device::{EventsTransport, Transport};
 use odyssey_protocol::image::ImageCommand;
 use odyssey_protocol::v1::{Request, UnitMsg};
 use tokio::sync::oneshot;
 
-use super::{FakeLink, Harness, WAIT, device, encode, start_handler_with_links};
+use super::{
+    FakeLink, Harness, Owner, WAIT, device, encode, over_cable, over_radio,
+    start_handler_with_device, start_handler_with_links, start_unit_over_ble,
+};
 use crate::device_tasks::messages::{DeviceTaskMessage, TaskError};
 
 async fn request_images(
@@ -30,18 +32,10 @@ async fn request_images(
 }
 
 #[tokio::test]
-async fn image_capture_rejects_usb_control_with_bluetooth_events() {
-    let usb = FakeLink::with_images(true);
+async fn bluetooth_carries_no_images() {
     let ble = FakeLink::with_images(true);
-    let mut connected = device(true);
-    connected.events_connected = true;
-    connected.transport = Transport::Usb;
-    let harness = start_handler_with_links(
-        connected,
-        None,
-        Some(usb.device.clone()),
-        Some(ble.device.clone()),
-    );
+    let links = over_radio(ble.device.clone(), &Owner::default(), true);
+    let harness = start_handler_with_links(links);
     let error = request_images(&harness)
         .await
         .expect_err("BLE is not an image transport");
@@ -51,16 +45,7 @@ async fn image_capture_rejects_usb_control_with_bluetooth_events() {
 #[tokio::test]
 async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
     let mut usb = FakeLink::with_images(true);
-    let mut connected = device(true);
-    connected.transport = Transport::Usb;
-    connected.events_transport = EventsTransport::Wired;
-    connected.events_connected = true;
-    let mut harness = start_handler_with_links(
-        connected,
-        None,
-        Some(usb.device.clone()),
-        Some(usb.device.clone()),
-    );
+    let mut harness = start_handler_with_links(over_cable(usb.device.clone()));
     let images = request_images(&harness).await.expect("image stream starts");
     let error = request_images(&harness)
         .await
@@ -90,17 +75,9 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
     type Ask<T> = fn(oneshot::Sender<Result<T, TaskError>>) -> DeviceTaskMessage;
 
     let mut usb = FakeLink::with_images(true);
-    let mut connected = device(true);
-    connected.product_id = odyssey_protocol::ProductId::AtsLite as u16;
-    connected.transport = Transport::Usb;
-    connected.events_transport = EventsTransport::Wired;
-    connected.events_connected = true;
-    let harness = start_handler_with_links(
-        connected,
-        None,
-        Some(usb.device.clone()),
-        Some(usb.device.clone()),
-    );
+    let mut older = device();
+    older.product_id = odyssey_protocol::ProductId::AtsLite as u16;
+    let harness = start_handler_with_device(older, over_cable(usb.device.clone()));
     let mut images = request_images(&harness).await.expect("image stream starts");
     usb.requests();
 
@@ -153,16 +130,7 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
 async fn rejected_image_start_restores_sensor_subscriptions() {
     // A unit without image support refuses the command.
     let usb = FakeLink::new();
-    let mut connected = device(true);
-    connected.transport = Transport::Usb;
-    connected.events_transport = EventsTransport::Wired;
-    connected.events_connected = true;
-    let mut harness = start_handler_with_links(
-        connected,
-        None,
-        Some(usb.device.clone()),
-        Some(usb.device.clone()),
-    );
+    let mut harness = start_handler_with_links(over_cable(usb.device.clone()));
     let error = request_images(&harness)
         .await
         .expect_err("the unit refuses image capture");
@@ -172,39 +140,30 @@ async fn rejected_image_start_restores_sensor_subscriptions() {
 }
 
 #[tokio::test]
-async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
+async fn image_frames_use_the_cable_and_end_when_it_is_pulled() {
     use futures::StreamExt as _;
     use odyssey_protocol::image::{IMAGE_CHUNK_CAPACITY, ImageChunk};
 
-    let control = FakeLink::new();
-    let mut events = FakeLink::with_images(true);
-    let mut connected = device(true);
-    connected.transport = Transport::Usb;
-    connected.events_transport = EventsTransport::Wired;
-    connected.events_connected = true;
-    let harness = start_handler_with_links(
-        connected,
-        None,
-        Some(control.device.clone()),
-        Some(events.device.clone()),
-    );
+    let mut ble = FakeLink::new();
+    let mut usb = FakeLink::with_images(true);
+    let harness = start_unit_over_ble(&ble);
+    harness.plug_usb(&usb).await;
     let mut images = request_images(&harness)
         .await
-        .expect("wired events endpoint supports images");
+        .expect("the cable supports images");
     let generation = tokio::time::timeout(WAIT, async {
         loop {
-            let request = events.sent.recv().await.expect("events endpoint is open");
+            let request = usb.sent.recv().await.expect("the cable is open");
             if let Request::ImageCommand(ImageCommand::Start { generation, .. }) = request {
                 break generation;
             }
         }
     })
     .await
-    .expect("Start is sent to events, not control");
+    .expect("Start is sent over the cable");
     for offset in (0..98 * 98).step_by(IMAGE_CHUNK_CAPACITY) {
         let len = IMAGE_CHUNK_CAPACITY.min(98 * 98 - offset);
-        events
-            .to_host
+        usb.to_host
             .send(encode(&UnitMsg::ImageChunk(ImageChunk {
                 generation,
                 frame_id: 7,
@@ -219,7 +178,7 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
                 data: [27; IMAGE_CHUNK_CAPACITY],
             })))
             .await
-            .expect("events packet delivered");
+            .expect("the packet is delivered");
     }
     let frame = tokio::time::timeout(WAIT, images.next())
         .await
@@ -229,7 +188,7 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
     assert_eq!(frame.frame_id, 7);
     assert_eq!(frame.pixels, vec![27; 98 * 98]);
     assert_eq!(frame.objects_timestamp_us, 490);
-    harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+    harness.send(DeviceTaskMessage::RemoveCable).await;
     let error = tokio::time::timeout(WAIT, images.next())
         .await
         .expect("disconnect terminates stream")
@@ -237,4 +196,9 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
         .expect_err("USB detach invalidates image session");
     assert_eq!(error.code(), tonic::Code::Aborted);
     assert!(images.next().await.is_none());
+    assert!(
+        !ble.requests()
+            .iter()
+            .any(|request| matches!(request, Request::ImageCommand(_)))
+    );
 }

@@ -261,21 +261,21 @@ pub(crate) enum DeviceTaskMessage {
     },
     /// Attach an events device (BLE mux) to a handler, which enables its sensor streams.
     /// While the unit is plugged in, it becomes the standby link.
-    AddEventsDevice {
+    AddRadio {
         device: VmDevice,
         hub: MuxDevice,
         address: [u8; 6],
         owner: Arc<()>,
     },
     /// Attach a USB cable to a handler, for control and events.
-    AddControlDevice {
+    AddCable {
         device: VmDevice,
         dfu: bool,
     },
     /// The direct USB connection went away.
-    RemoveControlDevice,
+    RemoveCable,
     /// The BLE mux connection went away.
-    RemoveEventsDevice(Arc<()>),
+    RemoveRadio(Arc<()>),
 }
 
 /// What a message does to a camera that sends images.
@@ -309,8 +309,8 @@ impl DeviceTaskMessage {
             | Self::FlashSettings { .. } => ImageConflict::NeedsSettings,
             Self::OtaExchange { .. }
             | Self::WriteOtaObject { .. }
-            | Self::AddControlDevice { .. }
-            | Self::RemoveControlDevice => ImageConflict::EndsImages,
+            | Self::AddCable { .. }
+            | Self::RemoveCable => ImageConflict::EndsImages,
             Self::ResetZero(_)
             | Self::StartImages { .. }
             | Self::Reboot { .. }
@@ -336,8 +336,8 @@ impl DeviceTaskMessage {
             | Self::PairSystemBluetooth { .. }
             | Self::ClearBond { .. }
             | Self::SetDeviceName { .. }
-            | Self::AddEventsDevice { .. }
-            | Self::RemoveEventsDevice(_) => ImageConflict::None,
+            | Self::AddRadio { .. }
+            | Self::RemoveRadio(_) => ImageConflict::None,
         }
     }
 

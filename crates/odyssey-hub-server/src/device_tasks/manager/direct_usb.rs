@@ -16,7 +16,7 @@ use crate::device_tasks::connection::{
     Connection, Unserved, classify, firmware_identity, schema_gate,
 };
 use crate::device_tasks::context::DeviceAddress;
-use crate::device_tasks::handler::DeviceConnections;
+use crate::device_tasks::handler::{Link, Links};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::netcore_probe::{ProbeLink, spawn_bootloader_probe, spawn_netcore_probe};
 use crate::log_spans;
@@ -296,15 +296,11 @@ impl UsbDeviceManager {
         self.direct_usb_id_to_uuid.insert(direct_usb_id, uuid);
         self.last_uuid_by_pid.insert(pid, uuid);
 
-        // A plugged-in unit streams over the cable, too.
-        let connections = DeviceConnections {
-            control_device: Some(probed.vm_device.clone()),
-            events_device: Some(probed.vm_device.clone()),
-        };
+        let links = Links::over_cable(Link::new(probed.vm_device.clone()), metadata.dfu);
         let device = direct_usb_device(&metadata, &probed);
         let started = self
             .device_handles
-            .start(&self.context, device, connections, None)
+            .start(&self.context, device, links)
             .await;
         let commands = match started {
             Ok(commands) => {
@@ -315,18 +311,18 @@ impl UsbDeviceManager {
                 if running.cable_in_use.load(Ordering::Relaxed) && !replace_control {
                     // Dropping `probed` closes the connection that was only opened to find that
                     // out.
-                    info!("Device {uuid:02x?} already has its cable, skipping AddControlDevice");
+                    info!("Device {uuid:02x?} already has its cable, skipping AddCable");
                     return;
                 }
                 running.cable_in_use.store(true, Ordering::Relaxed);
                 let result = running
                     .commands
-                    .send(DeviceTaskMessage::AddControlDevice {
+                    .send(DeviceTaskMessage::AddCable {
                         device: probed.vm_device.clone(),
                         dfu: probed.dfu,
                     })
                     .await;
-                info!("AddControlDevice message sent for {uuid:02x?}, result: {result:?}");
+                info!("AddCable message sent for {uuid:02x?}, result: {result:?}");
                 running.commands
             }
         };
@@ -392,13 +388,10 @@ impl UsbDeviceManager {
                 continue;
             };
             info!(
-                "Direct USB device missing from scan, sending RemoveControlDevice: id={} uuid={:02x?}",
+                "Direct USB device missing from scan, sending RemoveCable: id={} uuid={:02x?}",
                 id, uuid
             );
-            let _ = handler
-                .commands
-                .send(DeviceTaskMessage::RemoveControlDevice)
-                .await;
+            let _ = handler.commands.send(DeviceTaskMessage::RemoveCable).await;
         }
     }
 }

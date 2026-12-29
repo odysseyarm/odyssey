@@ -295,15 +295,15 @@ impl DeviceHandler {
     }
 
     fn can_change_exposure(&self) -> bool {
-        let link = self.packet_links().into_iter().next();
-        self.exposure_in_use().is_ok() && link.is_some_and(|link| link.control_ready())
+        let link = self.links.in_use();
+        self.exposure_in_use().is_ok() && link.is_some_and(|link| link.device.control_ready())
     }
 
     /// Brings the tracker in line with its group and says why it couldn't.
     pub(super) async fn follow_screen_group(&mut self) -> Result<(), TaskError> {
         self.refresh_screen_groups();
         let exposure = &mut self.screen_groups.exposure;
-        if !exposure.is_supported() && self.packet_or_control_links().is_empty() {
+        if !exposure.is_supported() && self.links.is_empty() {
             self.check_screens_again();
             return Ok(());
         }
@@ -336,7 +336,7 @@ impl DeviceHandler {
                 }
                 Step::Ask(question) => question,
             };
-            let links = self.packet_or_control_links();
+            let links = self.request_links();
             if matches!(question, Question::Use(_) | Question::Auto(_)) {
                 self.pause_sensor_streams(&links, "exposure change").await;
             }
