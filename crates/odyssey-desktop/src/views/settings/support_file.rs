@@ -5,13 +5,13 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div};
+use gpui::{AnyElement, Context, IntoElement as _};
 use odyssey_hub_client::client::DongleInfo;
 use odyssey_hub_common::device::Device;
 use zip::write::SimpleFileOptions;
 
 use super::{SettingsView, usb_diagnostics};
-use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title};
+use crate::components::ui::{self, AlertKind, ButtonKind, alert, button};
 use crate::hub::HubHandle;
 use crate::theme::Palette;
 use crate::views::device_label::{device_type, format_address, transport_name};
@@ -28,7 +28,7 @@ pub(super) enum SupportFile {
 }
 
 impl SettingsView {
-    pub(super) fn support_file_card(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn support_file_row(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let saving = matches!(self.support_file, SupportFile::Saving);
         let outcome = match &self.support_file {
             SupportFile::None | SupportFile::Saving => None,
@@ -41,28 +41,16 @@ impl SettingsView {
                 Some(alert(AlertKind::Danger, p, text).into_any_element())
             }
         };
-        card(p)
-            .gap_2()
-            .child(card_title(p, "Support"))
-            .child(div().text_sm().text_color(p.fg_muted).child(
-                "Save the app's logs and the versions of your system, trackers and dongles in one \
-                 file to send to Odyssey support. The logs can contain the names of your trackers.",
-            ))
-            .child(
-                div().flex().child(
-                    button(
-                        "save-support-file",
-                        "Save support file",
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .small()
-                    .disabled(saving)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_support_file(cx))),
-                ),
-            )
-            .children(outcome)
-            .into_any_element()
+        let save = button("save-support-file", "Save file", ButtonKind::Secondary, p)
+            .small()
+            .disabled(saving)
+            .on_click(cx.listener(|this, _, _, cx| this.save_support_file(cx)));
+        let note = "One file for Odyssey support, with the app's logs and the versions of your system, trackers and dongles. The logs can contain the names of your trackers.";
+        ui::row_with(
+            ui::row(p, "Support file", Some(note.into()), save),
+            outcome.into_iter().collect(),
+        )
+        .into_any_element()
     }
 
     fn save_support_file(&mut self, cx: &mut Context<Self>) {

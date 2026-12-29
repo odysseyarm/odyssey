@@ -2,9 +2,9 @@
 //! source of truth. Each widget mirrors one of them, writing edits back and
 //! being refilled by `push_*` after the form changes underneath it.
 
+use gpui::component::IndexPath;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::select::{Select, SelectEvent, SelectState};
-use gpui::component::{IndexPath, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString,
@@ -176,7 +176,7 @@ pub(super) fn limited_row(
                 .child(outlined(
                     issue.is_some(),
                     palette,
-                    Input::new(input).small().disabled(read_only),
+                    Input::new(input).disabled(read_only),
                 ))
                 .children(hint.map(|hint| {
                     div()
@@ -201,11 +201,7 @@ pub(super) fn select_row(
         .flex()
         .flex_col()
         .gap_0p5()
-        .child(outlined(
-            issue.is_some(),
-            palette,
-            Select::new(select).small(),
-        ))
+        .child(outlined(issue.is_some(), palette, Select::new(select)))
         .children(issue_line(issue, palette));
     row(label, field, palette)
 }

@@ -4,7 +4,7 @@
 mod support_file;
 mod usb_diagnostics;
 
-use gpui::component::checkbox::Checkbox;
+use gpui::component::switch::Switch;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, TestSupportExt as _, Window, div,
@@ -12,8 +12,8 @@ use gpui::{
 
 use self::support_file::SupportFile;
 use self::usb_diagnostics::UsbDiagnostics;
-use crate::components::ui::{card, card_title, page};
-use crate::theme::palette;
+use crate::components::ui::{self, page};
+use crate::theme::PALETTE;
 use crate::views::app_update_notice::AppUpdateModel;
 
 pub(crate) struct SettingsView {
@@ -39,60 +39,64 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &palette(cx);
-        let motion = card(p).gap_2().child(card_title(p, "Motion")).child(
-            Checkbox::new("reduce-motion")
-                .label("Reduce animation and transitions")
-                .checked(cx.reduce_motion())
-                .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                    let reduce_motion = *checked;
-                    cx.set_reduce_motion(reduce_motion);
-                    let writer = cx.global::<crate::ui_state::UiStateWriter>().clone();
-                    crate::runtime::spawn(async move {
-                        if let Err(error) = writer
-                            .update(move |state| state.reduce_motion = Some(reduce_motion))
-                            .await
-                        {
-                            tracing::error!("Could not save motion preference: {error:#}");
-                        }
-                    });
-                    cx.notify();
-                })),
+        let p = &PALETTE;
+        let motion = Switch::new("reduce-motion")
+            .checked(cx.reduce_motion())
+            .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                let reduce_motion = *checked;
+                cx.set_reduce_motion(reduce_motion);
+                let writer = cx.global::<crate::ui_state::UiStateWriter>().clone();
+                crate::runtime::spawn(async move {
+                    if let Err(error) = writer
+                        .update(move |state| state.reduce_motion = Some(reduce_motion))
+                        .await
+                    {
+                        tracing::error!("Could not save motion preference: {error:#}");
+                    }
+                });
+                cx.notify();
+            }));
+        let motion = ui::row(
+            p,
+            "Reduce motion",
+            Some("Turns animations and transitions off.".into()),
+            motion,
         );
 
-        let mut about = card(p).gap_1().child(card_title(p, "About")).child(
-            div()
-                .text_sm()
-                .text_color(p.fg_muted)
-                .child(format!("Odyssey app v{}", env!("ODYSSEY_BUILD_VERSION"))),
-        );
-        about = about.children(self.app_update.read(cx).notice(p));
+        let mut about = vec![];
+        about.extend(self.app_update.read(cx).notice(p));
         if odyssey_hub_server::policy::offline() {
-            about = about.child(
+            about.push(
                 div()
                     .id("offline-status")
                     .test_support()
-                    .text_sm()
                     .text_color(p.fg_muted)
                     .child(format!(
                         "Offline · Firmware pack: {}",
                         odyssey_hub_server::policy::firmware_pack_dir().display()
-                    )),
+                    ))
+                    .into_any_element(),
             );
         }
 
+        let version = env!("ODYSSEY_BUILD_VERSION");
+        let about = ui::row_with(
+            ui::row(p, "Version", None, div().text_sm().child(version)),
+            about,
+        );
+
         let remote = cx.global::<crate::remote::RemoteHandle>().0.clone();
-        let mut cards = vec![
+        let mut rows = vec![
             remote.into_any_element(),
-            self.usb_diagnostics_card(p, cx),
-            self.support_file_card(p, cx),
+            self.usb_diagnostics_row(p, cx),
+            self.support_file_row(p, cx),
             motion.into_any_element(),
             about.into_any_element(),
         ];
         if self.diagnostics_first {
-            cards.swap(0, 1);
+            rows.swap(0, 1);
         }
-        page(p, "Settings", None, cards)
+        page(p, "Settings", None, [ui::rows(p, rows).into_any_element()])
             .id("settings")
             .test_support()
     }

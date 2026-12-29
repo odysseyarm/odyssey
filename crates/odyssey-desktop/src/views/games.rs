@@ -3,17 +3,17 @@
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _,
-    Window, div,
+    Window, div, px,
 };
 use odyssey_common::ScreenId;
 
 use crate::components::ui::{
-    AlertKind, Button, ButtonKind, alert, button, card, card_title, page, progress_bar,
+    self, AlertKind, Button, ButtonKind, alert, button, card, card_title, page, progress_bar,
 };
 use crate::games::{Action, Catalog, FileStep, Games, Installed, Job, Listed, Pending, Reason};
 use crate::hub::HubHandle;
 use crate::screen_groups::ScreenGroups;
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::moves::{done_notice, names};
 use crate::workspace::WorkspaceHandle;
@@ -21,8 +21,8 @@ use crate::workspace::WorkspaceHandle;
 /// The address shown to a computer that can't download games.
 const GAMES_PAGE: &str = "https://github.com/odysseyarm";
 
-/// The page asks the shell to open Setup, where a display is given its screen.
-pub(crate) struct OpenSetup;
+/// The page asks the shell to open Home, where a display is given its screen.
+pub(crate) struct OpenHome;
 
 pub(crate) struct GamesView {
     games: Entity<Games>,
@@ -41,7 +41,7 @@ enum Trackers {
     Moved(String),
 }
 
-impl EventEmitter<OpenSetup> for GamesView {}
+impl EventEmitter<OpenHome> for GamesView {}
 
 impl GamesView {
     pub(crate) fn new(cx: &mut Context<'_, Self>) -> Self {
@@ -302,28 +302,22 @@ impl GamesView {
             return None;
         }
         let chosen = games.screen_for(id, calibrated);
-        let mut choice = div()
+        let buttons = calibrated.iter().map(|&screen| {
+            let kind = ButtonKind::choice(chosen == Some(screen));
+            let game = id.to_owned();
+            let label = workspace.screen_name(screen, cx);
+            self.on_click(
+                button(key(&format!("screen-{}", screen.get()), id), label, kind, p),
+                move |games, cx| games.choose_screen(&game, screen, cx),
+            )
+        });
+        let choice = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
-            .child(muted(p, "Play on:"));
-        for &screen in calibrated {
-            let kind = if chosen == Some(screen) {
-                ButtonKind::Selected
-            } else {
-                ButtonKind::Secondary
-            };
-            let game = id.to_owned();
-            let label = workspace.screen_name(screen, cx);
-            choice = choice.child(
-                self.on_click(
-                    button(key(&format!("screen-{}", screen.get()), id), label, kind, p),
-                    move |games, cx| games.choose_screen(&game, screen, cx),
-                )
-                .small(),
-            );
-        }
+            .gap_3()
+            .child(muted(p, "Play on"))
+            .child(ui::choices(p, buttons));
         Some(choice)
     }
 
@@ -343,7 +337,7 @@ impl GamesView {
             return None;
         }
         let line = format!(
-            "{} has no display. Choose it in Setup.",
+            "{} has no display. Choose it on Home.",
             screen_label(screen)
         );
         Some(
@@ -354,9 +348,9 @@ impl GamesView {
                 .gap_2()
                 .child(muted(p, line))
                 .child(
-                    button(key("setup", id), "Go to Setup", ButtonKind::Ghost, p)
+                    button(key("home", id), "Go to Home", ButtonKind::Ghost, p)
                         .small()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSetup))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenHome))),
                 ),
         )
     }
@@ -373,45 +367,48 @@ impl GamesView {
             .cloned()
             .unwrap_or_default();
 
-        let mut heading = div().flex_1().min_w_0().child(card_title(p, name.clone()));
+        let mut heading = div()
+            .flex_1()
+            .min_w(px(260.0))
+            .child(card_title(p, name.clone()));
         if let Some(game) = listed {
             heading = heading.child(muted(p, game.summary.clone()));
         }
-        let mut row = card(p).gap_3().child(heading);
-        let buttons = div().flex().flex_wrap().gap_3();
+        let mut actions = div().flex_none().flex().flex_wrap().gap_3();
+        let mut more = Vec::new();
         match running.map(|running| &running.job) {
             Some(Job::Downloading {
                 received, total, ..
             }) => {
                 let percent = received.saturating_mul(100) / (*total).max(1);
                 let game = id.to_owned();
-                row = row
-                    .child(muted(
-                        p,
-                        format!(
-                            "Downloading… {} of {}",
-                            received / BYTES_PER_MB,
-                            megabytes(*total)
-                        ),
-                    ))
-                    .child(progress_bar(p, usize::try_from(percent).unwrap_or(100)))
-                    .child(buttons.child(self.on_click(
-                        button(key("cancel", id), "Cancel", ButtonKind::Secondary, p),
-                        move |games, _| games.cancel(&game),
-                    )));
+                heading = heading.child(muted(
+                    p,
+                    format!(
+                        "Downloading… {} of {}",
+                        received / BYTES_PER_MB,
+                        megabytes(*total)
+                    ),
+                ));
+                let percent = usize::try_from(percent).unwrap_or(100);
+                more.push(progress_bar(p, percent).into_any_element());
+                actions = actions.child(self.on_click(
+                    button(key("cancel", id), "Cancel", ButtonKind::Secondary, p),
+                    move |games, _| games.cancel(&game),
+                ));
             }
-            Some(Job::Installing) => row = row.child(muted(p, "Installing…")),
-            Some(Job::Removing) => row = row.child(muted(p, "Removing…")),
+            Some(Job::Installing) => heading = heading.child(muted(p, "Installing…")),
+            Some(Job::Removing) => heading = heading.child(muted(p, "Removing…")),
             None => {
-                row = row.child(muted(p, status(listed, installed)));
+                heading = heading.child(muted(p, status(listed, installed)));
                 if installed.is_some() {
-                    row = row
-                        .children(self.screen_choice(games, id, p, cx))
-                        .children(Self::missing_display(games, id, p, cx));
+                    let choice = self.screen_choice(games, id, p, cx);
+                    more.extend(choice.map(IntoElement::into_any_element));
+                    let missing = Self::missing_display(games, id, p, cx);
+                    more.extend(missing.map(IntoElement::into_any_element));
                 }
-                row = row
-                    .child(self.actions(games, id, listed, installed, p, cx))
-                    .children(self.trackers_step(id, p, cx));
+                actions = actions.children(self.actions(games, id, listed, installed, p, cx));
+                more.extend(self.trackers_step(id, p, cx));
             }
         }
         if let Some((action, failure)) = failed {
@@ -425,7 +422,7 @@ impl GamesView {
                 Reason::Crashed => format!("{name} closed unexpectedly."),
                 _ => format!("Couldn't {verb} {name}. {}", failure.advice()),
             };
-            row = row.child(
+            more.push(
                 div()
                     .flex()
                     .flex_col()
@@ -433,10 +430,23 @@ impl GamesView {
                     .text_sm()
                     .text_color(p.danger_ink)
                     .child(message)
-                    .child(div().text_xs().child(failure.detail.clone())),
+                    .child(div().text_xs().child(failure.detail.clone()))
+                    .into_any_element(),
             );
         }
-        row.into_any_element()
+        card(p)
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_4()
+                    .child(heading.flex().flex_col().gap_1())
+                    .child(actions),
+            )
+            .children(more)
+            .into_any_element()
     }
 
     fn actions(
@@ -447,7 +457,7 @@ impl GamesView {
         installed: Option<&Installed>,
         p: &Palette,
         cx: &Context<Self>,
-    ) -> gpui::Div {
+    ) -> Vec<Button> {
         let failed = games.failures.get(id).map(|(action, _)| *action);
         let install = |action: Action, label: &'static str, kind: ButtonKind| {
             let label = if failed == Some(action) {
@@ -461,27 +471,27 @@ impl GamesView {
                 move |games, cx| games.install(&game, cx),
             )
         };
-        let mut buttons = div().flex().flex_wrap().gap_3();
         let downloadable = listed.filter(|game| game.build.is_some());
         let Some(installed) = installed else {
-            if downloadable.is_some() {
-                buttons = buttons.child(install(Action::Install, "Install", ButtonKind::Primary));
-            }
-            return buttons;
+            let offer =
+                downloadable.map(|_| install(Action::Install, "Install", ButtonKind::Primary));
+            return offer.into_iter().collect();
         };
         let game = id.to_owned();
-        buttons = buttons.child(
-            button(key("play", id), "Play", ButtonKind::Primary, p)
-                .on_click(cx.listener(move |this, _, _, cx| this.play(&game, cx))),
-        );
-        if downloadable.is_some_and(|game| newer(game, installed)) {
-            buttons = buttons.child(install(Action::Update, "Update", ButtonKind::Secondary));
-        }
+        let play = button(key("play", id), "Play", ButtonKind::Primary, p)
+            .on_click(cx.listener(move |this, _, _, cx| this.play(&game, cx)));
+        let update = downloadable
+            .filter(|game| newer(game, installed))
+            .map(|_| install(Action::Update, "Update", ButtonKind::Secondary));
         let game = id.to_owned();
-        buttons.child(self.on_click(
+        let remove = self.on_click(
             button(key("remove", id), "Remove", ButtonKind::Secondary, p),
             move |games, cx| games.remove(&game, cx),
-        ))
+        );
+        std::iter::once(play)
+            .chain(update)
+            .chain([remove])
+            .collect()
     }
 }
 
@@ -543,7 +553,7 @@ fn row_ids(games: &Games) -> Vec<&str> {
 
 impl Render for GamesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let games = self.games.read(cx);
         let mut children: Vec<AnyElement> = Vec::new();
         children.extend(self.file_step(games, p));

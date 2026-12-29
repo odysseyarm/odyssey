@@ -1,23 +1,23 @@
-//! Solids for the sight offset drawing, built from a few outlines.
+//! Solids for the drawings of devices, built from a few outlines.
 //!
 //! Millimeters: x to the right, y down and z toward the screen.
 
 use std::collections::HashMap;
 
-pub(super) type Vec3 = [f32; 3];
+pub(in crate::components) type Vec3 = [f32; 3];
 
 /// Corners between sides that meet at less than about 40 degrees are shaded as one curve.
 const SMOOTH_COS: f32 = 0.77;
 
-pub(super) fn sub(a: Vec3, b: Vec3) -> Vec3 {
+pub(in crate::components) fn sub(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|axis| a[axis] - b[axis])
 }
 
-pub(super) fn add(a: Vec3, b: Vec3) -> Vec3 {
+pub(in crate::components) fn add(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|axis| a[axis] + b[axis])
 }
 
-pub(super) fn dot(a: Vec3, b: Vec3) -> f32 {
+pub(in crate::components) fn dot(a: Vec3, b: Vec3) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
@@ -29,26 +29,26 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
     ]
 }
 
-pub(super) fn normalize(v: Vec3) -> Vec3 {
+pub(in crate::components) fn normalize(v: Vec3) -> Vec3 {
     let length = dot(v, v).sqrt().max(1e-9);
     v.map(|part| part / length)
 }
 
 /// A corner of a triangle: where it is and which way the surface faces there.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Corner {
-    pub(super) at: Vec3,
-    pub(super) normal: Vec3,
+pub(in crate::components) struct Corner {
+    pub(in crate::components) at: Vec3,
+    pub(in crate::components) normal: Vec3,
 }
 
-pub(super) type Triangle = [Corner; 3];
+pub(in crate::components) type Triangle = [Corner; 3];
 
 /// Points of an outline in the plane it is swept through.
 type Outline = Vec<[f32; 2]>;
 
 /// Rounds each corner of a closed outline by its radius: `[x, y, radius]`.
-pub(super) fn rounded(corners: &[[f32; 3]]) -> Outline {
-    const STEPS: usize = 4;
+pub(in crate::components) fn rounded(corners: &[[f32; 3]]) -> Outline {
+    const STEPS: usize = 6;
     let count = corners.len();
     let mut outline = Vec::new();
     for at in 0..count {
@@ -78,7 +78,7 @@ pub(super) fn rounded(corners: &[[f32; 3]]) -> Outline {
 }
 
 /// A rectangle around `center`, with the corners at its top and bottom rounded separately.
-pub(super) fn rectangle(
+pub(in crate::components) fn rectangle(
     [x, y]: [f32; 2],
     [width, height]: [f32; 2],
     top: f32,
@@ -93,8 +93,8 @@ pub(super) fn rectangle(
     ])
 }
 
-pub(super) fn circle([x, y]: [f32; 2], radius: f32) -> Outline {
-    const STEPS: usize = 20;
+pub(in crate::components) fn circle([x, y]: [f32; 2], radius: f32) -> Outline {
+    const STEPS: usize = 32;
     (0..STEPS)
         .map(|step| {
             let (sin, cos) = (std::f32::consts::TAU * step as f32 / STEPS as f32).sin_cos();
@@ -281,18 +281,35 @@ fn smooth(triangles: Vec<[Vec3; 3]>, flip: bool) -> Vec<Triangle> {
 }
 
 /// A bar along z whose cross section is `outline`, `[x, y]`.
-pub(super) fn bar(outline: &[[f32; 2]], ends: [f32; 2], bevel: f32) -> Vec<Triangle> {
+pub(in crate::components) fn bar(
+    outline: &[[f32; 2]],
+    ends: [f32; 2],
+    bevel: f32,
+) -> Vec<Triangle> {
     sweep(outline, ends, bevel, |[x, y], z| [x, y, z])
 }
 
 /// A plate seen from the side: `outline` is `[z, y]` and `ends` its left and right.
-pub(super) fn plate(outline: &[[f32; 2]], ends: [f32; 2], bevel: f32) -> Vec<Triangle> {
+pub(in crate::components) fn plate(
+    outline: &[[f32; 2]],
+    ends: [f32; 2],
+    bevel: f32,
+) -> Vec<Triangle> {
     sweep(outline, ends, bevel, |[z, y], x| [x, y, z])
+}
+
+/// A slab seen from above: `outline` is `[x, z]` and `ends` its top and bottom.
+pub(in crate::components) fn slab(
+    outline: &[[f32; 2]],
+    ends: [f32; 2],
+    bevel: f32,
+) -> Vec<Triangle> {
+    sweep(outline, ends, bevel, |[x, z], y| [x, y, z])
 }
 
 /// A bar with a round opening in its front that narrows from `wide` to `narrow` over `deep`.
 /// `front` is how far forward the bar reaches at each height.
-pub(super) fn windowed(
+pub(in crate::components) fn windowed(
     outline: &[[f32; 2]],
     back: f32,
     front: impl Fn(f32) -> f32,
@@ -344,8 +361,8 @@ fn divided(outline: &[[f32; 2]], step: f32) -> Outline {
 }
 
 /// Turns an outline `[radius, z]` around a line along z at `[x, y]`.
-pub(super) fn turned([x, y]: [f32; 2], outline: &[[f32; 2]]) -> Vec<Triangle> {
-    const STEPS: usize = 32;
+pub(in crate::components) fn turned([x, y]: [f32; 2], outline: &[[f32; 2]]) -> Vec<Triangle> {
+    const STEPS: usize = 48;
     let ring = |[radius, z]: [f32; 2]| -> Vec<Vec3> {
         (0..STEPS)
             .map(|step| {
@@ -359,7 +376,7 @@ pub(super) fn turned([x, y]: [f32; 2], outline: &[[f32; 2]]) -> Vec<Triangle> {
 }
 
 /// A band `width` wide and `thick` through that follows `path`, `[z, y]`, in the plane x = 0.
-pub(super) fn band(path: &[[f32; 2]], width: f32, thick: f32) -> Vec<Triangle> {
+pub(in crate::components) fn band(path: &[[f32; 2]], width: f32, thick: f32) -> Vec<Triangle> {
     let section = rectangle([0.0; 2], [width, thick], thick * 0.45, thick * 0.45);
     let rings: Vec<Vec<Vec3>> = (0..path.len())
         .map(|at| {
@@ -385,7 +402,7 @@ pub(super) fn band(path: &[[f32; 2]], width: f32, thick: f32) -> Vec<Triangle> {
 }
 
 /// An open path with its corners rounded: `[z, y, radius]`.
-pub(super) fn bent(corners: &[[f32; 3]]) -> Outline {
+pub(in crate::components) fn bent(corners: &[[f32; 3]]) -> Outline {
     let mut path = rounded(corners);
     // `rounded` closes the outline, so its first and last corners must have no radius.
     path.dedup();
@@ -393,7 +410,7 @@ pub(super) fn bent(corners: &[[f32; 3]]) -> Outline {
 }
 
 /// Stacks level cross sections from top to bottom: `[y, z of the front, z of the back, width]`.
-pub(super) fn stacked(levels: &[[f32; 4]]) -> Vec<Triangle> {
+pub(in crate::components) fn stacked(levels: &[[f32; 4]]) -> Vec<Triangle> {
     let rings: Vec<Vec<Vec3>> = levels
         .iter()
         .map(|[y, front, back, width]| {
@@ -409,7 +426,10 @@ pub(super) fn stacked(levels: &[[f32; 4]]) -> Vec<Triangle> {
 }
 
 /// Fills in a smooth run of values between the given ones.
-pub(super) fn curve<const N: usize>(points: &[[f32; N]], steps: usize) -> Vec<[f32; N]> {
+pub(in crate::components) fn curve<const N: usize>(
+    points: &[[f32; N]],
+    steps: usize,
+) -> Vec<[f32; N]> {
     let last = points.len() - 1;
     (0..=last * steps)
         .map(|step| {
@@ -429,7 +449,7 @@ pub(super) fn curve<const N: usize>(points: &[[f32; N]], steps: usize) -> Vec<[f
 }
 
 /// A round wire from `from` to `to`.
-pub(super) fn wire(from: Vec3, to: Vec3, radius: f32) -> Vec<Triangle> {
+pub(in crate::components) fn wire(from: Vec3, to: Vec3, radius: f32) -> Vec<Triangle> {
     let along = normalize(sub(to, from));
     let aside = if along[1].abs() < 0.8 {
         [0.0, 1.0, 0.0]
@@ -450,7 +470,7 @@ pub(super) fn wire(from: Vec3, to: Vec3, radius: f32) -> Vec<Triangle> {
 }
 
 /// A ball, for the end of a wire.
-pub(super) fn ball([x, y, z]: Vec3, radius: f32) -> Vec<Triangle> {
+pub(in crate::components) fn ball([x, y, z]: Vec3, radius: f32) -> Vec<Triangle> {
     let arc: Vec<[f32; 2]> = (0..=6)
         .map(|step| {
             let (sin, cos) = (std::f32::consts::PI * step as f32 / 6.0).sin_cos();

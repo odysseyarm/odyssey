@@ -672,7 +672,7 @@ fn screen_label(id: ScreenId) -> String {
 }
 
 /// What keeps the trackers from playing, or `None` when one can. The screen comes before the
-/// tracker, as on Odyssey Desktop's Setup page.
+/// tracker, as on Odyssey Desktop's Home page.
 fn problem(hub: &Hub, settings: &Settings) -> Option<Notice> {
     let (heading, step): (Cow<'static, str>, Cow<'static, str>) = match hub.desktop {
         Desktop::NotRunning => (

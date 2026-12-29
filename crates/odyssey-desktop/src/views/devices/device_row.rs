@@ -3,12 +3,10 @@
 //! An entity of its own so the rename field and the settings panels keep their
 //! state while the device list around them changes.
 
-use gpui::component::input::{Input, InputEvent, InputState};
-use gpui::prelude::FluentBuilder as _;
+use gpui::component::input::{InputEvent, InputState};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, div, pulsating_between, px,
+    AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Styled as _, Subscription, Window, div,
 };
 use odyssey_hub_common::device::{
     Availability, Device, DeviceGate, DfuMode, EventsTransport, Transport,
@@ -17,17 +15,19 @@ use odyssey_hub_common::device::{
 use super::firmware_state::FirmwareManifestModel;
 use super::mount::Mount;
 use super::pairing::{BondsPanel, Forget, Paired, PairingsForgotten};
+use super::sheet::{fact, rename_field};
 use crate::components::firmware_update::{
     FirmwareUpdateManager, UpdateTicker, device_firmware_update,
 };
 use crate::components::image_viewer::ImageViewer;
 use crate::components::sensor_settings::{SensorSettings, TransportModePanel};
-use crate::components::ui::{Button, ButtonKind, button};
+use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
+use crate::components::wizard::Icon;
 use crate::hub::Hub;
 use crate::runtime;
-use crate::theme::{MOTION_STATUS_PULSE, Palette};
+use crate::theme::Palette;
 use crate::views::device_label::{
-    can_pair, format_address, gate_message, linux_guide_button, transport_name,
+    can_pair, device_name_in, format_address, gate_message, linux_guide_button, transport_name,
 };
 
 /// The firmware version shown for a device until it reports its own.
@@ -255,289 +255,194 @@ impl ConnectedDeviceRow {
         cx.notify();
     }
 
-    fn status_dot(&self, p: &Palette, reduce_motion: bool) -> AnyElement {
-        let dot = || div().size_2().rounded_full();
-        let id = SharedString::from(format!("dot-{:02x?}", self.device.uuid));
-        let pulse = |color| {
-            let dot = dot().id(id.clone()).bg(color);
-            if reduce_motion {
-                dot.into_any_element()
-            } else {
-                dot.with_animation(
-                    id.clone(),
-                    Animation::new(MOTION_STATUS_PULSE)
-                        .repeat()
-                        .with_easing(pulsating_between(0.4, 1.0)),
-                    Styled::opacity,
-                )
-                .into_any_element()
-            }
-        };
-        if self.is_updating {
-            pulse(p.accent)
-        } else if self.device.dfu == DfuMode::Bootloader || self.device.gate != DeviceGate::None {
-            pulse(p.warning)
-        } else {
-            dot().bg(p.success).into_any_element()
-        }
-    }
-
-    /// The device's label, which turns into a text field to rename it.
-    fn device_name(&self, p: &Palette, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// Its name, which turns into a text field to rename it.
+    pub(super) fn title(&self, p: &Palette, cx: &mut Context<'_, Self>) -> AnyElement {
         if self.editing && self.device.gate != DeviceGate::Unknown {
-            return div()
-                .flex()
-                .items_center()
-                .gap_3()
+            let save = button("save-name", "Save", ButtonKind::Primary, p)
+                .on_click(cx.listener(|this, _, _, cx| this.submit_rename(cx)));
+            let cancel = button("cancel-rename", "Cancel", ButtonKind::Ghost, p).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.editing = false;
+                    cx.notify();
+                }),
+            );
+            return rename_field(&self.name_input, save, cancel)
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
                         this.editing = false;
                         cx.notify();
                     }
                 }))
-                .child(div().w(px(192.0)).child(Input::new(&self.name_input)))
-                .child(
-                    div()
-                        .id("cancel-rename")
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(p.fg_muted)
-                        .hover(|s| s.text_color(p.fg_strong))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.editing = false;
-                            cx.notify();
-                        }))
-                        .child("✕"),
-                )
                 .into_any_element();
         }
-
         let hub = self.hub.read(cx);
-        let label = crate::views::device_label_in(&self.device, &hub.devices);
-        let mut name = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(div().text_sm().text_color(p.fg).child(label));
-        if self.device.gate != DeviceGate::Unknown
+        let name = device_name_in(&self.device, &hub.devices);
+        let can_rename = self.device.gate != DeviceGate::Unknown
             && self.device.control
-            && self.device.availability.rename != Availability::Unavailable
-        {
-            let pending = self.rename_pending;
-            let mut pencil = div()
-                .id("rename")
-                .text_xs()
-                .text_color(p.fg_muted)
-                .child("✎");
-            pencil = if pending {
-                pencil.opacity(0.5)
-            } else {
-                pencil
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(p.accent_ink))
+            && self.device.availability.rename != Availability::Unavailable;
+        let note = match &self.rename_error {
+            Some(error) => Some((error.clone(), p.danger_ink)),
+            None if self.renamed => Some((
+                "The new name appears after the tracker restarts.".into(),
+                p.fg_muted,
+            )),
+            None => None,
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(ui::page_title(p, name))
+            .children(can_rename.then(|| {
+                button("rename", "Rename", ButtonKind::Ghost, p)
+                    .icon_only(Icon::Edit)
+                    .disabled(self.rename_pending)
                     .on_click(cx.listener(|this, _, window, cx| this.start_rename(window, cx)))
-            };
-            name = name.child(pencil);
-        } else if self.device.availability.rename == Availability::Unavailable {
-            name = name.child(
-                div()
-                    .text_xs()
-                    .text_color(p.warning_ink)
-                    .child("This firmware doesn’t support renaming."),
-            );
-        }
-        if self.renamed {
-            name = name.child(
-                div()
-                    .text_xs()
-                    .italic()
-                    .text_color(p.warning_ink)
-                    .child("The new name appears after the device restarts"),
-            );
-        }
-        if let Some(error) = &self.rename_error {
-            name = name.child(
-                div()
-                    .text_xs()
-                    .text_color(p.danger_ink)
-                    .child(error.clone()),
-            );
-        }
-        name.into_any_element()
+            }))
+            .children(note.map(|(text, ink)| div().text_sm().text_color(ink).child(text)))
+            .into_any_element()
     }
 }
 
 impl ConnectedDeviceRow {
-    /// Its name, how it connects, its firmware and any update, and its battery.
-    pub(super) fn summary(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Div {
+    /// Its battery, how it connects and its firmware.
+    pub(super) fn facts(
+        &self,
+        p: &Palette,
+        cx: &Context<'_, Self>,
+    ) -> Vec<(&'static str, AnyElement)> {
         let device = &self.device;
-        let firmware_version = device.firmware_version;
         let battery = self.hub.read(cx).battery_states.get(&device.uuid).copied();
+        let mut facts = Vec::new();
+        if let Some((percent, charging)) = battery {
+            let battery = ui::battery(percent, charging, p).text_color(p.fg);
+            facts.push(("Battery", battery.into_any_element()));
+        } else if device.availability.battery == Availability::Unavailable {
+            facts.push(("Battery", fact("Not reported")));
+        }
+        facts.push((
+            "Connection",
+            fact(format!(
+                "{}{}",
+                transport_name(device.transport),
+                transport_suffix(device)
+            )),
+        ));
+        let firmware = if let Some(version) = device.firmware_identity.known() {
+            version.to_string()
+        } else if device.firmware_version != UNKNOWN_FIRMWARE_VERSION {
+            let [major, minor, patch] = device.firmware_version;
+            format!("{major}.{minor}.{patch}")
+        } else {
+            "Not available".into()
+        };
+        facts.push(("Firmware", fact(firmware)));
+        facts
+    }
 
-        let firmware_row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_xs()
-            .child(div().text_color(p.fg_muted).child("Firmware:"))
-            .child(if let Some(version) = device.firmware_identity.known() {
-                div().text_color(p.fg).child(version.to_string())
-            } else if firmware_version != UNKNOWN_FIRMWARE_VERSION {
-                div().text_color(p.fg).child(format!(
-                    "{}.{}.{}",
-                    firmware_version[0], firmware_version[1], firmware_version[2]
-                ))
-            } else {
-                div().italic().text_color(p.fg_muted).child("Not available")
-            });
-
+    /// What keeps it from working, and its firmware update.
+    pub(super) fn notices(&self, p: &Palette, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let device = &self.device;
+        let mut notices = Vec::new();
+        if let Some(message) =
+            gate_message(device.gate).filter(|_| device.gate != DeviceGate::UpdateRequired)
+        {
+            notices.push(ui::alert(AlertKind::Warning, p, message).into_any_element());
+        }
+        if device.gate == DeviceGate::NoUsbPermission {
+            let guide = linux_guide_button("linux-guide", p);
+            notices.push(div().flex().child(guide).into_any_element());
+        }
         let manifest = self.manifest.read(cx).manifest.clone();
-        let update = device_firmware_update(
+        notices.push(device_firmware_update(
             device,
             manifest.as_ref(),
             &self.manager,
             self.hub.read(cx).client(),
             p,
-        );
-
-        let mut row = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(self.status_dot(p, cx.reduce_motion()))
-                            .child(self.device_name(p, cx)),
-                    )
-                    .child(div().text_xs().text_color(p.fg_muted).child(format!(
-                        "{}{}",
-                        transport_name(device.transport),
-                        transport_suffix(device)
-                    ))),
-            )
-            .child(firmware_row);
-        if let Some(message) =
-            gate_message(device.gate).filter(|_| device.gate != DeviceGate::UpdateRequired)
-        {
-            row = row.child(div().text_xs().text_color(p.warning_ink).child(message));
-        }
-        if device.gate == DeviceGate::NoUsbPermission {
-            row = row.child(div().flex().child(linux_guide_button("linux-guide", p)));
-        }
-        if let Some((percent, charging)) = battery {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .child(div().text_color(p.fg_muted).child("Battery:"))
-                    .child(div().text_color(p.fg).child(format!("{percent}%")))
-                    .child(
-                        div()
-                            .text_color(if charging { p.success_ink } else { p.fg_muted })
-                            .child(if charging { "Charging" } else { "Not charging" }),
-                    ),
-            );
-        } else if device.availability.battery == Availability::Unavailable {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(p.fg_muted)
-                    .child("This tracker can’t report its battery level to this app."),
-            );
-        }
-        row.child(update)
+        ));
+        notices
     }
 
-    /// Its exposure and mount, then everything most people never need. `zero` opens Zero tracker, and
-    /// `screens` chooses the screens it uses.
+    /// A row for each setting. The two buttons change the sight offset and the shot delay.
     pub(super) fn settings(
         &self,
-        zero: Button,
-        screens: Option<Div>,
+        changes: [Button; 2],
         p: &Palette,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Div> {
+    ) -> Vec<AnyElement> {
         let device = &self.device;
         if device.gate != DeviceGate::None {
-            return None;
+            return Vec::new();
         }
-        let exposure = if device.availability.camera_settings == Availability::Unavailable {
-            Some(
-                div()
-                    .text_sm()
-                    .text_color(p.warning_ink)
-                    .child("This firmware doesn’t support changing camera settings in this app."),
-            )
+        let mut rows = if device.availability.camera_settings == Availability::Unavailable {
+            let note = "This firmware doesn't support changing camera settings in this app.";
+            vec![ui::row(p, "Exposure", Some(note.into()), div()).into_any_element()]
         } else {
             self.sensor_settings
                 .update(cx, |settings, cx| settings.exposure(p, cx))
         };
-        let mount = self
-            .mount
-            .as_ref()
-            .and_then(|mount| mount.read(cx).show(zero, p));
-        let label = if self.advanced_open {
-            "▾ Advanced settings"
+        if device.dfu != DfuMode::Application || device.control {
+            let preview = self.image_viewer.update(cx, |viewer, cx| viewer.row(p, cx));
+            rows.extend(preview.map(gpui::IntoElement::into_any_element));
+        }
+        if let Some(mount) = &self.mount {
+            rows.extend(mount.read(cx).rows(changes, p));
+        }
+        let (label, glyph) = if self.advanced_open {
+            ("Hide details", Icon::Back)
         } else {
-            "▸ Advanced settings"
+            ("Show details", Icon::Forward)
         };
         let toggle = button("advanced-settings", label, ButtonKind::Secondary, p)
             .small()
+            .icon_only(glyph)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_advanced(cx)));
-        let divided = || div().border_t_1().border_color(p.line).pt_3();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .children(exposure.map(|exposure| divided().child(exposure)))
-                .children(mount.map(|mount| divided().child(mount)))
-                .child(divided().flex().child(toggle))
-                .when(self.advanced_open, |settings| {
-                    settings.children(screens).children(self.advanced(p, cx))
-                }),
-        )
+        let note = "Camera, shot detection and pairings";
+        rows.push(ui::row(p, "Details", Some(note.into()), toggle).into_any_element());
+        rows
     }
 
-    /// How it sees and detects shots, then how it connects and what it is paired with.
-    fn advanced(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+    /// The screens it uses, how it sees and detects shots, and what it is paired with.
+    pub(super) fn details(
+        &self,
+        screens: Option<Div>,
+        p: &Palette,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<AnyElement> {
         let device = &self.device;
-        let mut parts = Vec::new();
+        if !self.advanced_open || device.gate != DeviceGate::None {
+            return Vec::new();
+        }
+        let mut parts: Vec<AnyElement> = screens
+            .map(gpui::IntoElement::into_any_element)
+            .into_iter()
+            .collect();
         if device.availability.camera_settings != Availability::Unavailable {
             parts.push(self.sensor_settings.clone().into_any_element());
         }
-        if device.dfu != DfuMode::Application || device.control {
-            parts.push(self.image_viewer.clone().into_any_element());
-        }
-        parts.push(self.transport_panel.clone().into_any_element());
+        let mut pairing = ui::card(p)
+            .child(ui::card_title(p, "Pairings"))
+            .child(self.transport_panel.clone());
         if let Some(bonds) = &self.bonds {
             let (forget_all, status) = self.forget.update(cx, |forget, cx| {
                 (forget.button(p, cx), forget.status().to_owned())
             });
-            parts.push(bonds.clone().into_any_element());
-            if bonds.read(cx).offers_forget_all() {
-                parts.push(forget_all.into_any_element());
-            }
-            if !status.is_empty() {
-                let status = div().text_xs().text_color(p.fg_muted).child(status);
-                parts.push(status.into_any_element());
-            }
+            pairing = pairing
+                .child(bonds.clone())
+                .children(bonds.read(cx).offers_forget_all().then_some(forget_all))
+                .children(
+                    (!status.is_empty())
+                        .then(|| div().text_sm().text_color(p.fg_muted).child(status)),
+                );
         }
         let address = format!("Address: {}", format_address(device.uuid));
-        let address = div().text_xs().text_color(p.fg_muted).child(address);
-        parts.push(address.into_any_element());
+        parts.push(
+            pairing
+                .child(div().text_sm().text_color(p.fg_muted).child(address))
+                .into_any_element(),
+        );
         parts
     }
 }

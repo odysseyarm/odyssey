@@ -13,6 +13,7 @@
 use std::io::Write as _;
 
 mod app_update;
+mod attention;
 mod cli;
 mod components;
 mod config_corruption;

@@ -1,7 +1,7 @@
 use gpui::test::TestWindowExt as _;
 use gpui::{
     AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Point, Render, Styled as _,
-    TestAppContext, Window, WindowAppearance, WindowBounds, WindowOptions, div, px, size,
+    TestAppContext, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use odyssey_hub_common::device::{
     Device, DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
@@ -10,7 +10,7 @@ use odyssey_hub_common::firmware_version::FirmwareVersion;
 
 use super::{Offer, update_available};
 use crate::components::firmware_update::{FirmwareUpdateManager, device_firmware_update};
-use crate::theme::Palette;
+use crate::theme::PALETTE;
 
 struct OfferPreview {
     current: [u32; 3],
@@ -20,7 +20,7 @@ struct OfferPreview {
 
 impl Render for OfferPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::for_appearance(WindowAppearance::Dark);
+        let p = PALETTE;
         let device = Device {
             uuid: [0; 6],
             transport: self.transport,

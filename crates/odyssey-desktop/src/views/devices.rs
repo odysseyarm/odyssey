@@ -1,22 +1,25 @@
-//! The Devices page: connected trackers, the dongles and Bluetooth that reach them, pairing one
-//! with the other, and their firmware.
+//! The Devices page: trackers, dongles, marker boards and shot sensors, the settings of each, and
+//! pairing a new one.
 
 mod changes;
 mod connections;
 mod device_row;
 mod entry;
 mod firmware_state;
+mod grid;
 mod mount;
 mod pairing;
 mod screen_choice;
+mod sheet;
 mod tracker_list;
+mod tracker_sheet;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use gpui::component::input::InputState;
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, ScrollHandle,
-    Subscription, Window,
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    ScrollHandle, Styled as _, Subscription, Window, div,
 };
 use odyssey_hub_common::accessory::AccessoryRadio;
 use odyssey_hub_common::config::ScreenGroupId;
@@ -28,8 +31,12 @@ use self::firmware_state::FirmwareManifestModel;
 pub(crate) use self::pairing::PairingOffer;
 use self::pairing::{Forget, Paired, PairingCard, PairingEvent, Picked};
 use self::screen_choice::Draft;
+pub(super) use self::sheet::{Sheet, fact};
+use super::accessories::AccessoriesView;
 use crate::components::firmware_update::FirmwareUpdateManager;
-use crate::components::page::page;
+use crate::components::page::framed;
+use crate::components::ui::{self, ButtonKind, button};
+use crate::components::wizard::Icon;
 use crate::hub::{Hub, HubHandle};
 use crate::screen_groups::ScreenGroups;
 use crate::theme;
@@ -56,9 +63,19 @@ pub(crate) enum DevicesLink {
 /// Where the page asks the shell to go.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DevicesEvent {
-    Accessories,
     /// The USB diagnostics in Settings, for a device that doesn't show up here.
     UsbDiagnostics,
+}
+
+/// What shows instead of all devices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Open {
+    /// Pairing something new.
+    Add,
+    Tracker([u8; 6]),
+    /// A dongle, or this computer's Bluetooth.
+    Connection(AccessoryRadio),
+    Accessory([u8; 6]),
 }
 
 impl EventEmitter<DevicesEvent> for DevicesView {}
@@ -70,8 +87,10 @@ pub(crate) struct DevicesView {
     groups: Entity<ScreenGroups>,
     search: Entity<InputState>,
     filter: Filter,
-    /// The device whose settings show beside the list.
-    open: Option<[u8; 6]>,
+    open: Option<Open>,
+    /// Whether the trackers show as a table. `None` until somebody chose.
+    list: Option<bool>,
+    accessories: Entity<AccessoriesView>,
     /// The devices a change to several applies to.
     ticked: BTreeSet<[u8; 6]>,
     /// Trackers are changing their group or exposure.
@@ -87,8 +106,6 @@ pub(crate) struct DevicesView {
     /// Someone is pairing a tracker with a dongle.
     pairing: Option<Entity<PairingCard>>,
     offer: Entity<PairingOffer>,
-    /// Connections whose details are open.
-    expanded_connections: HashSet<AccessoryRadio>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -109,12 +126,14 @@ impl DevicesView {
             InputState::new(window, cx).placeholder("Search by name, screen, exposure or address")
         });
         let offer = PairingOffer::global(cx);
+        let accessories = cx.new(AccessoriesView::new);
         let subscriptions = vec![
             cx.observe(&offer, |_, _, cx| cx.notify()),
             cx.subscribe(&offer, |this, _, tracker, cx| {
                 this.reload_bonds(*tracker, cx);
             }),
             cx.observe(&groups, |_, _, cx| cx.notify()),
+            cx.observe(&accessories, |_, _, cx| cx.notify()),
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe_in(&hub, window, |this, _, window, cx| this.sync(window, cx)),
             cx.observe(&ticker, |_, _, cx| cx.notify()),
@@ -131,6 +150,8 @@ impl DevicesView {
                 _ => Filter::All,
             },
             open: None,
+            list: matches!(link, Some(DevicesLink::Group(_))).then_some(true),
+            accessories,
             ticked: BTreeSet::new(),
             changing: false,
             notice: None,
@@ -139,7 +160,6 @@ impl DevicesView {
             forget: HashMap::new(),
             pairing: None,
             offer,
-            expanded_connections: HashSet::new(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -147,30 +167,28 @@ impl DevicesView {
         if link == Some(DevicesLink::Pairing) {
             this.open_pairing(None, cx);
         }
-        if let Some(DevicesLink::Tracker(uuid)) = link
-            && this.open != Some(uuid)
-        {
-            this.show_device(uuid, cx);
+        if let Some(DevicesLink::Tracker(uuid)) = link {
+            this.show(Open::Tracker(uuid), cx);
         }
         this
     }
 
-    /// Shows a device's settings, or hides them if they show.
-    fn toggle_open(&mut self, uuid: [u8; 6], cx: &mut Context<'_, Self>) {
-        if self.open == Some(uuid) {
-            self.open = None;
-            cx.notify();
-        } else {
-            self.show_device(uuid, cx);
-        }
-    }
-
-    fn show_device(&mut self, uuid: [u8; 6], cx: &mut Context<'_, Self>) {
-        if let Some(row) = self.rows.get(&uuid) {
-            self.open = Some(uuid);
+    fn show(&mut self, open: Open, cx: &mut Context<'_, Self>) {
+        if let Open::Tracker(uuid) = open
+            && let Some(row) = self.rows.get(&uuid)
+        {
             self.draft = None;
             row.update(cx, ConnectedDeviceRow::open);
         }
+        self.open = Some(open);
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    /// Goes back to all devices.
+    fn close(&mut self, cx: &mut Context<'_, Self>) {
+        self.open = None;
+        self.pairing = None;
         cx.notify();
     }
 
@@ -180,12 +198,14 @@ impl DevicesView {
         cx.notify();
         self.sync_dongles(cx);
         let devices = self.hub.read(cx).devices.clone();
-        let had_none = self.rows.is_empty();
         self.rows
             .retain(|uuid, _| devices.iter().any(|device| &device.uuid == uuid));
         self.ticked.retain(|uuid| self.rows.contains_key(uuid));
         // An open device that comes back is a new row, and shows its settings again.
-        let reopen = self.open.filter(|uuid| !self.rows.contains_key(uuid));
+        let reopen = match self.open {
+            Some(Open::Tracker(uuid)) if !self.rows.contains_key(&uuid) => Some(uuid),
+            _ => None,
+        };
         for device in devices {
             if let Some(row) = self.rows.get(&device.uuid) {
                 row.update(cx, |row, cx| row.set_device(device, cx));
@@ -205,19 +225,11 @@ impl DevicesView {
                 row.update(cx, ConnectedDeviceRow::open);
             }
         }
-        // The only device needs no choosing.
-        if had_none
-            && self.open.is_none()
-            && self.rows.len() == 1
-            && let Some(uuid) = self.rows.keys().next().copied()
-        {
-            self.show_device(uuid, cx);
-        }
     }
 }
 
 impl DevicesView {
-    /// Opens the pairing card at the top of the page. `dongle` is the one to pair.
+    /// Opens the page that pairs something new. `dongle` is the one to pair.
     fn open_pairing(&mut self, dongle: Option<String>, cx: &mut Context<'_, Self>) {
         let picked = Picked {
             tracker: None,
@@ -228,14 +240,14 @@ impl DevicesView {
             PairingEvent::Paired(tracker) => this.reload_bonds(*tracker, cx),
             PairingEvent::Closed => {
                 this.pairing = None;
+                this.open.take_if(|open| *open == Open::Add);
                 this.offer.update(cx, PairingOffer::decline);
                 cx.notify();
             }
         })
         .detach();
         self.pairing = Some(card);
-        self.scroll.set_offset(gpui::Point::default());
-        cx.notify();
+        self.show(Open::Add, cx);
     }
 
     /// A tracker has another pairing now.
@@ -274,24 +286,56 @@ impl DevicesView {
 
 impl Render for DevicesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &theme::palette(cx);
+        let p = &theme::PALETTE;
+        self.accessories
+            .update(cx, |accessories, cx| accessories.prepare(window, cx));
+        let problems = self
+            .accessories
+            .update(cx, |accessories, cx| accessories.problems(p, cx));
+        if let Some((header, content)) = self.open_page(window, p, cx) {
+            let content = problems.into_iter().chain(content);
+            return framed("devices", ui::page_body(p, header, content))
+                .track_scroll(&self.scroll)
+                .into_any_element();
+        }
         let mut children = Vec::new();
         children.extend(self.pairing_card(cx).map(IntoElement::into_any_element));
-        children.push(self.connected_devices(window, p, cx));
-        children.push(self.connections(p, cx));
+        children.extend(problems);
+        children.extend(self.all_devices(window, p, cx));
         children.extend(self.updates_unavailable(p, cx));
-        page(
-            "devices",
-            1240.0,
-            p,
-            "Devices",
-            Some(
-                "Your trackers and the dongles they connect through. Pair, update and set them up here."
-                    .into(),
-            ),
-            children,
-        )
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        let actions = self.header_actions(p, cx);
+        let content = ui::page_with(p, "Devices", None, Some(actions), children);
+        framed("devices", content)
+            .track_scroll(&self.scroll)
+            .into_any_element()
+    }
+}
+
+impl DevicesView {
+    /// How the trackers show, and the button that pairs a new device.
+    fn header_actions(&self, p: &theme::Palette, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
+        let as_list = self.lists_trackers(cx);
+        let views = (self.hub.read(cx).devices.len() > 1).then(|| {
+            let options = [("Pictures", false), ("List", true)].map(|(label, list)| {
+                button(label, label, ButtonKind::choice(as_list == list), p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.list = Some(list);
+                        cx.notify();
+                    },
+                ))
+            });
+            ui::choices(p, options)
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .children(views)
+            .child(
+                button("add-device", "Add a device", ButtonKind::Primary, p)
+                    .icon(Icon::Plus)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_pairing(None, cx))),
+            )
+            .into_any_element()
     }
 }

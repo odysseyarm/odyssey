@@ -14,7 +14,7 @@ use gpui::{
 use super::wizard::{CameraList, Wizard};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::sdk_install::{self, Advisory, Delivery, Removal};
-use crate::theme::palette;
+use crate::theme::PALETTE;
 
 #[cfg(feature = "sdk-download")]
 mod online {
@@ -29,7 +29,7 @@ mod online {
     use super::super::wizard::Wizard;
     use crate::components::ui::{ButtonKind, button};
     use crate::sdk_install::{self, Installed, Phase};
-    use crate::theme::palette;
+    use crate::theme::PALETTE;
 
     #[derive(Clone, PartialEq)]
     enum State {
@@ -149,7 +149,7 @@ mod online {
 
     impl Render for DownloadSdk {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let p = &palette(cx);
+            let p = &PALETTE;
             let pin = sdk_install::pin();
             let megabytes = pin.windows_x64.size / 1_000_000;
             let state = &self.download.read(cx).state;
@@ -290,7 +290,7 @@ impl SdkVersionNote {
 
 impl Render for SdkVersionNote {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         // Cameras were listed, so the library is loaded and the lookup below is cached.
         if !matches!(self.wizard.read(cx).cameras, CameraList::Found(_)) {
             return div();
@@ -379,7 +379,7 @@ impl DownloadedSdkRow {
 
 impl Render for DownloadedSdkRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         if sdk_install::delivery() != Delivery::Download || !sdk_install::has_managed_copy() {
             return div();
         }

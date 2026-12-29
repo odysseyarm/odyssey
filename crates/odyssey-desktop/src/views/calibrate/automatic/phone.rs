@@ -19,7 +19,7 @@ use super::wizard::{Files, Found, Pages, Phone, Wizard};
 use crate::components::qr::qr_code;
 use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{FrameSlot, Icon, icon};
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 
 const PLACES: [&str; 3] = ["From the left", "From the middle", "From the right"];
 
@@ -126,7 +126,7 @@ fn code_problem(error: CodeError) -> SharedString {
 
 impl Render for PhoneStep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let no_internet = open_state("no-internet", window, cx);
         let wizard = &self.wizard;
         let state = wizard.read(cx);

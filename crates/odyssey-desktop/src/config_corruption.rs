@@ -104,7 +104,7 @@ impl Render for ConfigCorruptionModal {
         if self.corruptions.is_empty() {
             return div().into_any_element();
         }
-        let palette = &theme::palette(cx);
+        let palette = &theme::PALETTE;
         let count = self.corruptions.len();
         let intro = if count == 1 {
             "This settings file is damaged, so Odyssey is using the default settings instead."
