@@ -29,6 +29,12 @@ odyssey-protocol-macros = { path = "../odyssey-protocol-macros" }
 """,
     "crates/odyssey-protocol-macros/Cargo.toml": "[package]\nname='m'\n",
     "crates/odyssey-version/Cargo.toml": "[package]\nname='v'\n",
+    "crates/odyssey-desktop/Cargo.toml": """
+[package]
+name='d'
+[dependencies]
+odyssey-hub-server = { path = "../odyssey-hub-server" }
+""",
     "crates/odyssey-sim/Cargo.toml": "[package]\nname='s'\n",
     "crates/odyssey-hub-server/Cargo.toml": """
 [package]
@@ -59,8 +65,8 @@ ROOT = Path(__file__).parents[3]
 # `./file` and `${./.}/file`: how the Nix code names a file it imports or reads.
 NIX_REFERENCE = re.compile(r"(?:\$\{\./\.\}|(?<![\w.])\.)/([\w./-]+)")
 
-# Nix files that only the desktop packages and developer tools use. Pull requests evaluate those packages and
-# do not build them, so no suite but `desktop` can catch a mistake there.
+# Nix files that only the desktop packages and developer tools use. Pull requests evaluate those packages, and
+# the merge queue builds only some of them, so no suite but `desktop` has to cover these files.
 DESKTOP_NIX = {
     "nix/appimage.nix",
     "nix/desktop-deps.nix",
@@ -156,6 +162,34 @@ class SelectionTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertNotIn("desktop", select(path))
+
+    def test_desktop_is_built_for_changes_to_its_dependencies_and_build(self) -> None:
+        for path in (
+            "Cargo.lock",
+            "Cargo.toml",
+            "crates/odyssey-desktop/Cargo.toml",
+            "crates/odyssey-desktop/build.rs",
+            "crates/odyssey-protocol/Cargo.toml",
+            "nix/appimage.nix",
+            "nix/desktop-windows.nix",
+            "nix/sdk.nix",
+            "flake.lock",
+            ".github/workflows/desktop-eval.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("desktop_build", select(path))
+
+    def test_desktop_is_not_built_for_other_changes(self) -> None:
+        for path in (
+            "crates/odyssey-desktop/src/main.rs",
+            "crates/odyssey-protocol/src/lib.rs",
+            "crates/xtask/Cargo.toml",
+            "firmware/lite1/Cargo.lock",
+            "sdk/odyssey-hub-client-ffi/Cargo.toml",
+            "nix/desktop-nixos.nix",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn("desktop_build", select(path))
 
     def test_a_shared_crate_reaches_the_sdk_that_depends_on_it(self) -> None:
         affected = select("crates/odyssey-protocol/src/lib.txt")

@@ -38,6 +38,9 @@ outputs:
   desktop:
     description: Evaluation of the desktop release targets
     value: ${{ steps.select.outputs.desktop }}
+  desktop_build:
+    description: Release builds of Desktop for Windows and the AppImage
+    value: ${{ steps.select.outputs.desktop_build }}
 
 runs:
   using: composite

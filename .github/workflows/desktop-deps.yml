@@ -10,6 +10,10 @@ on:
         description: Whitespace-separated installables
         required: true
         type: string
+      programs:
+        description: Whitespace-separated installables to build from the layers, without caching them
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -47,3 +51,10 @@ jobs:
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build programs
+        if: inputs.programs != ''
+        env:
+          PROGRAMS: ${{ inputs.programs }}
+        run: |
+          read -ra programs <<< "$PROGRAMS"
+          nix build --impure -L --no-link "${programs[@]}"
