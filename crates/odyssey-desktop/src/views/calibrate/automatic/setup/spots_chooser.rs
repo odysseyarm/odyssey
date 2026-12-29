@@ -16,12 +16,12 @@ pub(super) fn spots_chooser(
 ) -> Div {
     let (three, one) = match wizard.read(cx).kind() {
         DisplayKind::Flat => (
-            "From the middle, the left and the right. This also finds markers that aren't level with the picture.",
-            "Quicker but less accurate. If your markers aren't level with the picture, your aim is off when you shoot from the side.",
+            "From the middle, the left and the right. Works with any markers, also when they are in front of the picture or behind it, such as on a deep frame or on the wall behind the TV.",
+            "Quicker but less accurate. Only for markers that are level with the picture, such as on a thin, flat bezel.",
         ),
         DisplayKind::Projector => (
-            "From the middle, the left and the right. This also measures how flat the screen is, and finds markers that aren't level with the picture.",
-            "Quicker but less accurate. Choose this only if your screen is flat and your markers are level with it. Otherwise your aim is off when you shoot from the side.",
+            "From the middle, the left and the right. For a screen that isn't near perfectly flat, such as a pull-down or hanging one with waves or wrinkles, or if the markers are in front of it or behind it.",
+            "Quicker but less accurate. Only for a near perfectly flat screen, such as a tensioned or fixed-frame one, with the markers level with it.",
         ),
     };
     let choices = [
