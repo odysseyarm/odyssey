@@ -20,10 +20,10 @@ This file records user-visible changes in each release. The format follows [Keep
 - The **Automatic calibration** button is called **Calibrate** now.
 - Pairing a tracker with a dongle takes one button and about a second. Plug both into the computer, and select **Add a device** on Devices, then **Pair**. Before, you started pairing on each of them and waited for up to two minutes while they looked for each other. Odyssey then says when the tracker is connected, and when another computer or dongle still has it. Pairing is part of Devices instead of a page of its own. The computers and dongles a tracker is paired with are in its **Details**.
 - Odyssey offers to pair a tracker that isn't paired when you plug in both the tracker and a dongle. Select **Pair**, or **Not now** to keep things as they are.
-- A dongle is called after the tracker it is paired with, for example "Dongle for Left gun". Before, it was called by its serial number, which is in its **Details** now.
+- A dongle is called after the tracker it is paired with, for example "Dongle for Left gun". Before, it was called by its serial number, which is on its page now.
 - Devices shows each tracker, dongle and accessory as a tile with its picture, how it is connected, its battery and any problem. Select one to open its settings and its firmware. Before, a dongle was spread over a firmware card, a connection card and the pairing page.
 - With more than five trackers, Devices lists them one per line with their screen, exposure, battery and connection. Trackers with a problem or a low battery come first, and you can search the list or show one screen. **Pictures** shows them as tiles instead.
-- A tracker's page has its screen, its exposure, its name, and its sight offset and shot delay. **Show details** has the rest: camera and shot detection, the camera preview, how the tracker connects, and its pairings.
+- A tracker's page has its screen, its exposure, its name, and its sight offset and shot delay. The camera preview opens from there too. **Show details** has the rest: camera and shot detection, how the tracker connects, and its pairings.
 - To change several trackers at once, tick them on Devices and choose a screen or where their exposure comes from. **Undo** puts each one back to what it had.
 - With more than five trackers, the lists in Home and Zero tracker have a search, scroll in their own space and keep the chosen tracker at the top.
 - USB diagnostics moved from Devices to Settings. Devices links to them when nothing is connected. Settings also shows when a newer Odyssey app is available.
@@ -45,7 +45,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Groups and exposures from earlier nightly builds carry over, and trackers stay in the group they used. Screens that shared a group stay together unless they look the same to a tracker. **Group screens** and **Edit** are gone. Select **Switch to automatic** on a group you made to let Odyssey decide instead.
 - With more than one screen, Home shows which one each tracker is on. It also marks trackers with a custom or auto exposure.
 - The exposure of an ATS Lite1 is at the top of its settings, and its buttons show there whether a change worked. Opening or reloading the camera settings no longer discards an exposure you typed.
-- A tracker's settings show its sight offset and shot delay. **Change in Zero tracker** opens Zero tracker for that tracker.
+- A tracker's settings show its sight offset and shot delay. **Change** opens Zero tracker for that tracker.
 - The light, noise and area thresholds are under **Marker detection** in a tracker's **Details**. These settings stay open when you click somewhere else.
 - The camera and shot detection settings of a tracker come first in its **Details**, with **Save tracker settings** and **Try without saving** after the fields.
 - Calibration shows which screens already have a calibration.
