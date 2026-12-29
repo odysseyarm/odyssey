@@ -41,6 +41,8 @@ struct Scene {
     code: (usize, u64),
     /// Lights on housings.
     markers: Vec<[(f64, f64); 2]>,
+    /// The colors of their middle and their rim.
+    light: [[f64; 3]; 2],
     /// White standby lights on dark boxes, which are not markers.
     lamps: Vec<(f64, f64)>,
     /// White spots on the wall and their radii.
@@ -56,6 +58,7 @@ impl Scene {
             pattern,
             code: (29, 7),
             markers: TOP_AND_BOTTOM.to_vec(),
+            light: [LIGHT, VIOLET],
             lamps: Vec::new(),
             wall_spots: Vec::new(),
             wall: WALL,
@@ -69,7 +72,7 @@ impl Scene {
         for &[light, housing] in &self.markers {
             let distance = (x - light.0).hypot(y - light.1);
             if distance <= 2.0 * LIGHT_RADIUS {
-                return spot(distance, HOUSING_COLOR);
+                return self.spot(distance, HOUSING_COLOR);
             }
             if within(housing, 0.045, 0.035) {
                 return HOUSING_COLOR;
@@ -95,6 +98,16 @@ impl Scene {
             return [250.0; 3];
         }
         self.wall
+    }
+
+    /// A light's color `distance` from its center, fading into `around`.
+    fn spot(&self, distance: f64, around: [f64; 3]) -> [f64; 3] {
+        let [middle, rim] = self.light;
+        if distance <= LIGHT_RADIUS {
+            return middle;
+        }
+        let fade = distance / LIGHT_RADIUS - 1.0;
+        std::array::from_fn(|i| rim[i] + fade * (around[i] - rim[i]))
     }
 
     /// Whether the screen is white at `(x, y)`.
@@ -163,15 +176,6 @@ fn random(seed: u64) -> u64 {
         hash ^= hash >> 29;
     }
     hash
-}
-
-/// A light's color `distance` from its center, fading into `around`.
-fn spot(distance: f64, around: [f64; 3]) -> [f64; 3] {
-    if distance <= LIGHT_RADIUS {
-        return LIGHT;
-    }
-    let fade = distance / LIGHT_RADIUS - 1.0;
-    std::array::from_fn(|i| VIOLET[i] + fade * (around[i] - VIOLET[i]))
 }
 
 /// Maps the pattern to pixels for a phone `yaw` radians to the side of the screen's middle,
@@ -309,6 +313,22 @@ fn finds_markers_on_a_bright_wall() {
     let view = view(0.2);
     let (_, lights) = find(&scene, &view);
     assert_lights(&lights, &scene.markers, &view);
+}
+
+/// A strong infrared filter lets through only a little of the light, and all of it is red.
+#[test]
+fn finds_faint_red_markers() {
+    let scene = Scene {
+        light: [[95.0, 48.0, 52.0], [70.0, 48.0, 52.0]],
+        // A brighter wall would outshine them.
+        wall: [70.0, 65.0, 60.0],
+        ..Scene::new()
+    };
+    for yaw in [-0.5, 0.0, 0.5] {
+        let view = view(yaw);
+        let (_, lights) = find(&scene, &view);
+        assert_lights(&lights, &scene.markers, &view);
+    }
 }
 
 #[test]

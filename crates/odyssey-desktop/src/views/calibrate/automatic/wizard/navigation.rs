@@ -507,7 +507,7 @@ mod tests {
         for stage in [Stage::Review, Stage::Phone] {
             // The dots are on another display, so they stay up beside the result.
             wizard.update(cx, |wizard, cx| {
-                wizard.take_solved(&from_phone(0.001), cx);
+                wizard.take_solved(&from_phone(0.001), false, cx);
                 let dots = PatternMode::Phone {
                     url: "https://example.com".into(),
                 };
@@ -534,13 +534,30 @@ mod tests {
     fn enter_saves_only_a_good_phone_result(cx: &mut TestAppContext) {
         let (_window, wizard) = open_wizard(cx);
         wizard.update(cx, |wizard, cx| {
-            wizard.take_solved(&from_phone(0.001), cx);
+            wizard.take_solved(&from_phone(0.001), false, cx);
             assert_eq!(wizard.can_save(), wizard.main_action().is_some());
             wizard.demo = false;
             assert_eq!(wizard.main_action(), Some(MainAction::Save));
-            wizard.take_solved(&from_phone(0.0035), cx);
+            wizard.take_solved(&from_phone(0.0035), false, cx);
             assert_eq!(wizard.main_action(), None);
         });
+    }
+
+    #[gpui::test]
+    fn keys_work_after_a_button_led_to_the_next_page(cx: &mut TestAppContext) {
+        let (window, wizard) = open_wizard(cx);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                // The button is on the page that goes away.
+                let button = cx.focus_handle();
+                window.focus(&button, cx);
+            })
+            .expect("test window remains open");
+        wizard.update(cx, |wizard, cx| wizard.set_stage(Stage::Phone, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "escape");
+        wizard.read_with(cx, |wizard, _| assert_eq!(wizard.stage, Stage::Setup));
     }
 
     #[gpui::test]

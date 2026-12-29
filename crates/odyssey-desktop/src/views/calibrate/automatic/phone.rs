@@ -1,18 +1,24 @@
-//! The Photos step: how to open the page on the phone, how each photo turned out, and a box for
-//! the code that the phone shows when it can't reach this computer.
+//! The Photos step: how to open the page on the phone, or photos from this computer instead, how
+//! each photo turned out, and a box for the code that the phone shows when it can't reach this
+//! computer.
+
+use std::sync::Arc;
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, ExternalPaths, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window, div, px,
 };
 use odyssey_phone_capture::code::{self, CodeError};
-use odyssey_phone_capture::{Picture, Report};
+use odyssey_phone_capture::{MARKERS, Picture, Report, Unusable};
 
-use super::ui::{act, amber_alert, step_page, working_row};
-use super::wizard::{Phone, Wizard};
+use super::choose_markers::choose_markers;
+use super::ui::{act, amber_alert, open_state, plain_details, step_page, working_row};
+use super::wizard::{Files, Found, Phone, Wizard};
+use crate::components::qr::qr_code;
 use crate::components::ui::{ButtonKind, button, card};
-use crate::components::wizard::{Icon, icon};
+use crate::components::wizard::{FrameSlot, Icon, icon};
 use crate::theme::{Palette, palette};
 
 const PLACES: [&str; 3] = ["From the left", "From the middle", "From the right"];
@@ -22,6 +28,7 @@ pub(super) struct PhoneStep {
     code: Entity<InputState>,
     /// What is wrong with the code, until it is changed.
     code_problem: Option<SharedString>,
+    chooser_frame: FrameSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,6 +50,7 @@ impl PhoneStep {
             wizard,
             code,
             code_problem: None,
+            chooser_frame: FrameSlot::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -121,10 +129,20 @@ fn code_problem(error: CodeError) -> SharedString {
 }
 
 impl Render for PhoneStep {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &palette(cx);
+        let no_internet = open_state("no-internet", window, cx);
         let wizard = &self.wizard;
         let state = wizard.read(cx);
+        let chooser = state
+            .phone
+            .as_ref()
+            .and_then(|phone| phone.chooser.as_ref());
+        let photo = chooser.map(|chooser| Arc::clone(&chooser.image));
+        self.chooser_frame.show(photo.as_ref(), window);
+        if let Some((phone, chooser)) = state.phone.as_ref().zip(chooser) {
+            return choose_markers(p, wizard, phone, chooser);
+        }
         let mut content: Vec<AnyElement> = Vec::new();
         let mut footer = vec![
             button("back", "Back", ButtonKind::Secondary, p)
@@ -136,11 +154,21 @@ impl Render for PhoneStep {
                 content.push(amber_alert(p, problem.clone()));
             }
             if phone.url.is_some() {
-                content.push(
-                    connect(p, phone, state.review.is_some(), state.shows_dots())
-                        .into_any_element(),
+                // The page on the phone still has the photos of the last result.
+                let again = state.review.as_ref().is_some_and(
+                    |review| matches!(&review.found, Found::Phone(result) if !result.from_files),
                 );
+                let mut connect = connect(p, phone, again, state.shows_dots());
+                if !again && !phone.opened && !phone.local_urls.is_empty() {
+                    connect = connect.child(without_internet(p, phone, &no_internet, cx));
+                }
+                content.push(connect.into_any_element());
                 if phone.opened {
+                    content.push(photos(p, phone).into_any_element());
+                }
+                content.push(or(p).into_any_element());
+                content.push(from_computer(p, wizard, phone).into_any_element());
+                if !phone.opened && phone.reports.iter().any(Option::is_some) {
                     content.push(photos(p, phone).into_any_element());
                 }
                 // A code can't hold the shape of a projected picture, so the phone shows none.
@@ -187,20 +215,123 @@ fn connect(p: &Palette, phone: &Phone, again: bool, shows_dots: bool) -> Div {
     } else {
         "Scan the code on the screen with your phone's camera"
     };
-    let mut col = card(p).gap_2().child(
+    let page = "The code opens a page on odysseyarm.com that takes the photos.";
+    card(p)
+        .gap_2()
+        .child(
+            div()
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg_strong)
+                .child(title),
+        )
+        .children(
+            (!again && !phone.opened).then(|| div().text_base().text_color(p.fg_muted).child(page)),
+        )
+}
+
+/// The page on this computer, as a code to scan. It is folded away, because the page on the
+/// website takes better photos.
+fn without_internet(p: &Palette, phone: &Phone, open: &Entity<bool>, cx: &App) -> Div {
+    let how = if phone.local_urls.len() == 1 {
+        "Connect it to the same network as this computer, then scan this code instead:"
+    } else {
+        "Connect it to a network that this computer is on, then scan the code for that network instead:"
+    };
+    let codes = phone.local_urls.iter().map(|url| {
         div()
-            .text_xl()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.fg_strong)
-            .child(title),
-    );
-    if !phone.opened && !phone.local_urls.is_empty() {
-        let muted = || div().text_base().text_color(p.fg_muted);
-        col = col
-            .child(muted().child("The code opens a page on odysseyarm.com. If your phone has no internet, connect it to the same network as this computer and open this address instead:"))
-            .children(phone.local_urls.iter().map(|url| muted().child(url.clone())));
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(qr_code(url))
+            .child(url.clone())
+    });
+    let body = vec![
+        div().text_base().child(how).into_any_element(),
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_4()
+            .children(codes)
+            .into_any_element(),
+    ];
+    let summary = "If your phone has no internet";
+    plain_details("no-internet", p, summary, body, open, cx)
+}
+
+/// Separates two ways to do the same.
+fn or(p: &Palette) -> Div {
+    let line = || div().flex_1().h(px(1.0)).bg(p.line);
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .text_base()
+        .text_color(p.fg_muted)
+        .child(line())
+        .child("or")
+        .child(line())
+}
+
+/// Takes photos that were copied to this computer, from a dialog or dropped on the card.
+fn from_computer(p: &Palette, wizard: &Entity<Wizard>, phone: &Phone) -> Div {
+    let accent = p.accent_ink;
+    let wizard_for_drop = wizard.clone();
+    let muted = |text: &'static str| div().text_base().text_color(p.fg_muted).child(text);
+    let problems = phone.unusable.iter().map(unusable);
+    let problems = problems.chain(phone.files_problem.clone());
+    let to_choose = phone.lights.as_ref().filter(|lights| lights.choose);
+    let choose = to_choose.map(|lights| {
+        if lights.places.len() > MARKERS {
+            "Choose the markers"
+        } else {
+            "Check the circles again"
+        }
+    });
+    let action = if phone.files == Files::Checking {
+        working_row(p, "Checking the photos…")
+    } else {
+        div()
+            .flex()
+            .gap_3()
+            .child(
+                button("choose-photos", "Choose photos", ButtonKind::Secondary, p)
+                    .disabled(phone.files == Files::Choosing)
+                    .on_click(act(wizard, Wizard::choose_photos)),
+            )
+            .children(choose.map(|label| {
+                button("choose-markers", label, ButtonKind::Secondary, p)
+                    .on_click(act(wizard, Wizard::open_chooser))
+            }))
+    };
+    card(p)
+        .gap_2()
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(accent))
+        .on_drop(move |dropped: &ExternalPaths, _, cx| {
+            let paths = dropped.paths().to_vec();
+            wizard_for_drop.update(cx, |wizard, cx| wizard.check_photos(paths, cx));
+        })
+        .child(
+            div()
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg_strong)
+                .child("Choose photos from this computer"),
+        )
+        .child(muted("Take three photos of the dots with your phone's camera app: one from the left, one from the middle and one from the right. Don't zoom, and fit the whole screen and all six markers in each."))
+        .child(muted("Copy them to this computer, for example with a USB cable. Then choose them, or drop them here."))
+        .child(action)
+        .children(problems.map(|problem| {
+            div().text_base().text_color(p.danger_ink).child(problem)
+        }))
+}
+
+/// What is wrong with files that can't be used, after their names.
+fn unusable(files: &Unusable) -> SharedString {
+    if files.names.is_empty() {
+        return files.problem.clone().into();
     }
-    col
+    format!("{}: {}", files.names.join(", "), files.problem).into()
 }
 
 fn photos(p: &Palette, phone: &Phone) -> Div {

@@ -16,9 +16,12 @@
 //!   Browsers allow no live camera there, so the page opens the phone's camera app, and the
 //!   computer measures. This connection is not encrypted.
 //!
-//! Both need the random key in the QR code, so only someone who sees the screen gets in. Desktop
-//! never writes photos to disk. The website gets one only in encrypted form, and only without a
-//! direct link.
+//! The person can also copy photos from the camera app to this computer and choose them there
+//! ([`Chosen`]). That needs no connection at all.
+//!
+//! Both pages need the random key in the QR code, so only someone who sees the screen gets in.
+//! Desktop never writes photos to disk. The website gets one only in encrypted form, and only
+//! without a direct link.
 //!
 //! The website builds its page from here too: [`WEB_FILES`] and, with the `web` feature,
 //! [`Phone`] for the browser. What the two sides say to each other has a version, see
@@ -47,6 +50,8 @@ mod solved;
 #[cfg(feature = "web")]
 pub mod web;
 
+#[cfg(feature = "server")]
+pub use capture::files::{Checked, Chosen, Lights, Unusable};
 pub use capture::{Outcome, Place, Progress, Report};
 pub use live::Look;
 use odyssey_autocalib::pattern::Pattern;
@@ -92,7 +97,7 @@ impl Screen {
     }
 }
 
-/// What happens on the phone.
+/// What happens on the phone and with its photos.
 #[derive(Debug)]
 pub enum Event {
     /// Phones can connect. Comes again when the computer joins or leaves a network.
@@ -107,6 +112,9 @@ pub enum Event {
     Opened,
     /// A photo arrived and was checked.
     Photo(Report),
+    /// What the person chose on this computer is checked.
+    #[cfg(feature = "server")]
+    Checked(Checked),
     /// All three photos are good, but they give no calibration. Says why and what to do.
     Refused(String),
     /// The three photos give a calibration. A photo taken again can bring another one.

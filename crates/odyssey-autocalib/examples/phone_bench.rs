@@ -1,7 +1,7 @@
 //! Measures phone calibration on simulated photos of random rooms, screens and phones.
 //!
 //! ```text
-//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count] [hide] [projector] [pictures=3]
+//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count] [hide] [projector] [red] [pictures=3]
 //! ```
 //!
 //! `set` is `tune` or `judge`. The two never share a room, so limits chosen with one can be
@@ -14,6 +14,9 @@
 //!
 //! `projector` measures projected pictures instead: crooked ones, on screens with waves, from
 //! projectors far away and right below the screen.
+//!
+//! `red` is a phone with a strong infrared filter. It shows the markers fainter, and red instead
+//! of violet.
 //!
 //! `pictures` is how many are taken from each place, one right after the other. The phone's page
 //! takes three.
@@ -251,7 +254,7 @@ fn cell(seed: u64, x: f64, y: f64) -> f64 {
 }
 
 impl Room {
-    fn new(rng: &mut StdRng, picture: Picture) -> Self {
+    fn new(rng: &mut StdRng, picture: Picture, red: bool) -> Self {
         let projected = picture == Picture::Projected;
         let aspect =
             [16.0 / 9.0, 16.0 / 9.0, 16.0 / 9.0, 16.0 / 10.0, 21.0 / 9.0][rng.random_range(0..5)];
@@ -311,11 +314,18 @@ impl Room {
         // How strongly the phone's filter lets near infrared through differs a lot. What does
         // get through looks violet, pink or almost white.
         let strength = log_range(rng, 1.5, 150.0);
+        let filter = if red {
+            Color::new(1.0, 0.2, 0.1) / 5.0
+        } else {
+            Color::repeat(1.0)
+        };
         let light = Color::new(
             rng.random_range(0.75..1.1),
             rng.random_range(0.15..0.85),
             rng.random_range(0.9..1.15),
-        ) * strength
+        )
+        .component_mul(&filter)
+            * strength
             * std::f64::consts::PI
             * 0.002_f64.powi(2);
 
@@ -828,14 +838,18 @@ struct Task {
     /// Whether one marker is hidden in one of the places.
     hide: bool,
     picture: Picture,
+    /// Whether the phone shows infrared light faint and red.
+    red: bool,
     /// Pictures from each place.
     pictures: u64,
 }
 
 fn run_room(seed: u64, task: Task, tally: &mut Tally) {
-    let Task { hide, picture, .. } = task;
+    let Task {
+        hide, picture, red, ..
+    } = task;
     let mut rng = StdRng::seed_from_u64(seed);
-    let room = Room::new(&mut rng, picture);
+    let room = Room::new(&mut rng, picture, red);
     let phone = Phone::new(&mut rng);
     let side = rng.random_range(0.35..0.75);
     let mut photos: Vec<Photo> = Vec::new();
@@ -1106,6 +1120,7 @@ fn main() {
     };
     let count: u64 = arguments.get(1).map_or(40, |n| n.parse().expect("a count"));
     let hide = arguments.iter().any(|word| word == "hide");
+    let red = arguments.iter().any(|word| word == "red");
     let picture = if arguments.iter().any(|word| word == "projector") {
         Picture::Projected
     } else {
@@ -1117,6 +1132,7 @@ fn main() {
     let task = Task {
         hide,
         picture,
+        red,
         pictures: pictures.map_or(3, |n| n.parse().expect("a count")),
     };
     let next = AtomicU64::new(first);

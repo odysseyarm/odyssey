@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
+use image::codecs::jpeg::JpegEncoder;
 use image::{ImageError, ImageFormat, ImageReader, Limits, RgbImage};
 use nalgebra::Point2;
 use odyssey_autocalib::pattern::{DetectFailure, EdgeCheck, SideSet};
@@ -11,6 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::live::{Live, Look};
 use crate::{MARKERS, Screen, Solved, Target};
+
+#[cfg(feature = "server")]
+pub(crate) mod files;
 
 /// A photo from the side must be at least this far to it, in degrees. The page asks for about
 /// 35, and the solver needs 20 between the outer two.
@@ -30,6 +34,21 @@ pub enum Place {
     Left,
     Middle,
     Right,
+}
+
+impl Place {
+    const ALL: [Self; 3] = [Self::Left, Self::Middle, Self::Right];
+
+    /// The place of a photo that was taken `degrees` to the right.
+    fn at(degrees: f64) -> Self {
+        if degrees <= -MIN_SIDE_DEG {
+            Self::Left
+        } else if degrees >= MIN_SIDE_DEG {
+            Self::Right
+        } else {
+            Self::Middle
+        }
+    }
 }
 
 /// What one photo shows, for the page to draw over it.
@@ -71,7 +90,8 @@ pub struct Outcome {
     pub choices: Vec<[f64; 2]>,
     /// Which of `choices` count as the markers.
     pub chosen: Vec<usize>,
-    /// Whether choosing the markers is what is left to do.
+    /// Whether choosing the markers is what is left to do. With only six `choices`, all of them
+    /// are chosen, and the person only has to say whether they are the markers.
     pub choose: bool,
 }
 
@@ -101,6 +121,8 @@ pub(crate) struct Capture {
     photos: [Option<(Report, Option<Good>)>; 3],
     together: Option<Together>,
     outcome: Option<Outcome>,
+    /// Why three good photos give no calibration.
+    refusal: Option<PhoneError>,
     live: Live,
 }
 
@@ -111,6 +133,7 @@ impl Capture {
             photos: [None, None, None],
             together: None,
             outcome: None,
+            refusal: None,
             live: Live::default(),
         }
     }
@@ -122,22 +145,22 @@ impl Capture {
         }
     }
 
-    /// The photo from `place` as it arrived, if it can be used. The page asks for it when the
-    /// phone reloads it.
+    /// The photo from `place`, if it can be used. The page asks for it when the phone reloads it.
     #[cfg_attr(
         not(feature = "server"),
         expect(dead_code, reason = "for the computer's own page")
     )]
     pub(crate) fn jpeg(&self, place: Place) -> Option<Bytes> {
         let (_, good) = self.photos[place as usize].as_ref()?;
-        good.as_ref()?.jpeg.clone()
+        let good = good.as_ref()?;
+        good.jpeg.clone().or_else(|| encode(&good.image))
     }
 
     /// Looks at one picture of a live camera, and says what to do for a photo that is still
     /// missing.
     pub(crate) fn look(&mut self, image: &RgbImage) -> Look {
         let photos = &self.photos;
-        let missing = [Place::Left, Place::Middle, Place::Right]
+        let missing = Place::ALL
             .into_iter()
             .filter(|place| !matches!(photos[*place as usize], Some((_, Some(_)))));
         self.live.look(&self.screen, image, missing)
@@ -201,29 +224,37 @@ impl Capture {
     }
 
     fn check(&self, place: Place, image: &RgbImage) -> (Report, Option<Photo>) {
+        match self.read(image) {
+            Ok(photo) => self.judge(place, photo),
+            Err(problem) => {
+                let report = Report::unusable(place, problem.to_owned(), image.dimensions());
+                (report, None)
+            }
+        }
+    }
+
+    /// Finds the screen and the lights around it, or says what is wrong with the photo.
+    fn read(&self, image: &RgbImage) -> Result<Photo, &'static str> {
         let Screen {
             size_m, pattern, ..
         } = &self.screen;
-        let photo = match phone::read_photo(pattern, image, size_m[1]) {
-            Ok(photo) => photo,
-            Err(failure) => {
-                tracing::info!("no screen in the photo from the {place:?}: {failure}");
-                let problem = match failure {
-                    DetectFailure::NoDots { .. } => {
-                        "Couldn't find the dots. Fit the whole screen in the photo and hold the phone still, then take it again."
-                    }
-                    DetectFailure::NoGrid { .. } => {
-                        "Couldn't see all of the dots. Make sure nothing covers the screen or reflects in it, then take the photo again."
-                    }
-                };
-                return (
-                    Report::unusable(place, problem.to_owned(), image.dimensions()),
-                    None,
-                );
+        phone::read_photo(pattern, image, size_m[1]).map_err(|failure| {
+            tracing::info!("no screen in a photo: {failure}");
+            match failure {
+                DetectFailure::NoDots { .. } => {
+                    "Couldn't find the dots. Fit the whole screen in the photo and hold the phone still, then take it again."
+                }
+                DetectFailure::NoGrid { .. } => {
+                    "Couldn't see all of the dots. Make sure nothing covers the screen or reflects in it, then take the photo again."
+                }
             }
-        };
+        })
+    }
+
+    /// Whether `photo` can be the one from `place`. Returns it if so.
+    fn judge(&self, place: Place, photo: Photo) -> (Report, Option<Photo>) {
         let point = |p: &Point2<f64>| [p.x, p.y];
-        let side = side_problem(place, phone::viewing_angle(*size_m, &photo));
+        let side = side_problem(place, phone::viewing_angle(self.screen.size_m, &photo));
         // Circles help only when the lights are the problem.
         let lights = if side.is_none() { &*photo.lights } else { &[] };
         let problem = side.or_else(|| lights_problem(photo.lights.len()));
@@ -241,6 +272,7 @@ impl Capture {
     /// Puts the photos together once all three are good.
     fn solve(&mut self) -> Option<Solved> {
         self.outcome = None;
+        self.refusal = None;
         self.together = None;
         // An earlier result left only the picked lights.
         for (report, good) in self.photos.iter_mut().flatten() {
@@ -264,7 +296,7 @@ impl Capture {
         let survey = match Survey::new(size_m, picture, &photos, &more) {
             Ok(survey) => survey,
             Err(error) => {
-                self.refuse(&error);
+                self.refuse(error);
                 return None;
             }
         };
@@ -274,7 +306,7 @@ impl Capture {
         match found {
             Ok(markers) => self.measure(markers),
             Err(error) => {
-                self.refuse(&error);
+                self.refuse(error);
                 None
             }
         }
@@ -291,10 +323,11 @@ impl Capture {
         let markers = markers.map(|marker| marker.expect("checked above"));
         let solved = self.measure(markers);
         if solved.is_none() {
-            // One of the six may not be a marker, so leave the choice open.
+            // One of the six may not be a marker, so leave the choice open if there are others.
+            let outcome = self.outcome(Some(WRONG_CHOICE.to_owned()), &markers);
             self.outcome = Some(Outcome {
-                choose: true,
-                ..self.outcome(Some(WRONG_CHOICE.to_owned()), &markers)
+                choose: outcome.choices.len() > MARKERS,
+                ..outcome
             });
         }
         solved
@@ -303,11 +336,12 @@ impl Capture {
     fn measure(&mut self, markers: [usize; MARKERS]) -> Option<Solved> {
         match self.together.as_ref()?.survey.measure(markers) {
             Ok(fit) => {
+                self.refusal = None;
                 self.outcome = Some(self.outcome(None, &markers));
                 self.solved(&fit)
             }
             Err(error) => {
-                self.refuse(&error);
+                self.refuse(error);
                 None
             }
         }
@@ -346,23 +380,41 @@ impl Capture {
         }
     }
 
-    fn refuse(&mut self, error: &PhoneError) {
+    fn refuse(&mut self, error: PhoneError) {
         tracing::info!("the photos give no calibration: {error}");
-        let mut outcome = self.outcome(Some(advice(error)), &[]);
+        let mut outcome = self.outcome(Some(advice(&error)), &[]);
         let unclear = matches!(
             error,
             PhoneError::Markers { .. } | PhoneError::LookAlikes | PhoneError::Hidden { .. }
         );
-        if unclear && outcome.choices.len() >= MARKERS {
+        let only_six = outcome.choices.len() == MARKERS;
+        // With only six there is nothing to choose, just a question to answer.
+        if unclear && (outcome.choices.len() > MARKERS || (only_six && self.all_may_be_markers())) {
             outcome.choose = true;
-            outcome.problem = Some(match hidden_place(error) {
-                Some(place) => format!(
+            if only_six {
+                outcome.chosen = (0..MARKERS).collect();
+            }
+            outcome.problem = Some(match (hidden_place(&error), only_six) {
+                (Some(place), true) => format!(
+                    "A marker may be hidden in the photo from {place}, with another light in its place. If a circle isn't on a marker, take that photo again."
+                ),
+                (Some(place), false) => format!(
                     "A marker may be hidden in the photo from {place}. Take that photo again, or choose the six markers."
                 ),
-                None => CHOOSE.to_owned(),
+                (None, true) => ONE_DIFFERS.to_owned(),
+                (None, false) => CHOOSE.to_owned(),
             });
         }
         self.outcome = Some(outcome);
+        self.refusal = Some(error);
+    }
+
+    /// Whether there are six choices of one color that give a calibration.
+    fn all_may_be_markers(&self) -> bool {
+        self.together.as_ref().is_some_and(|together| {
+            let all = <[usize; MARKERS]>::try_from(together.choices.as_slice());
+            together.survey.one_color() && all.is_ok_and(|all| together.survey.measure(all).is_ok())
+        })
     }
 
     fn outcome(&self, problem: Option<String>, markers: &[usize]) -> Outcome {
@@ -438,7 +490,14 @@ pub(crate) fn decode(jpeg: &[u8]) -> Result<RgbImage, ImageError> {
     Ok(reader.decode()?.into_rgb8())
 }
 
+fn encode(image: &RgbImage) -> Option<Bytes> {
+    let mut jpeg = Vec::new();
+    let encoded = JpegEncoder::new_with_quality(&mut jpeg, 92).encode_image(image);
+    encoded.ok().map(|()| jpeg.into())
+}
+
 const CHOOSE: &str = "Another light near the screen looks like a marker. Choose the six markers.";
+const ONE_DIFFERS: &str = "One of these lights looks different from the others. If a circle isn't on a marker, make sure all six markers are turned on, then take the photos again.";
 const WRONG_CHOICE: &str = "These six lights don't fit together. Check that each one is a marker. If they all are, take the photos again from closer.";
 const CROPPED: &str = "The TV cuts off the edges of the picture. In its picture settings, turn on Just Scan, Screen Fit or PC mode, then take all three photos again.";
 
@@ -457,14 +516,7 @@ fn side_problem(place: Place, angle: Option<f64>) -> Option<String> {
     let Some(angle) = angle else {
         return Some("Couldn't tell where this photo was taken from. Take it again.".to_owned());
     };
-    let seen = if angle <= -MIN_SIDE_DEG {
-        Place::Left
-    } else if angle >= MIN_SIDE_DEG {
-        Place::Right
-    } else {
-        Place::Middle
-    };
-    let problem = match (place, seen) {
+    let problem = match (place, Place::at(angle)) {
         _ if angle.abs() > MAX_SIDE_DEG => {
             "This photo is too far to the side. Step back toward the middle, then take it again."
         }

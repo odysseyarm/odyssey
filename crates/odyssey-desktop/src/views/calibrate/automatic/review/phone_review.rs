@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{AnyElement, App, Div, Entity, IntoElement as _, ParentElement as _, Styled as _, div};
+use odyssey_phone_capture::MARKERS;
 
 use super::notices::save_notices;
 use super::result_overlay::{outline_color, result_overlay};
@@ -13,7 +14,7 @@ use crate::components::wizard::{Icon, Tone, status_banner};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::source_label;
 use crate::views::calibrate::automatic::quality::Verdict;
-use crate::views::calibrate::automatic::ui::{act, details, fact, step_page};
+use crate::views::calibrate::automatic::ui::{act, details, fact, link_button, step_page};
 use crate::views::calibrate::automatic::wizard::{PhoneResult, Review, Wizard};
 
 pub(super) fn phone_review(
@@ -27,7 +28,16 @@ pub(super) fn phone_review(
     let state = wizard.read(cx);
     let verdict = result.verdict();
     let saving = state.saving;
-    let check = "Check that every numbered circle is on a marker. If one is on something else, cover that light and take the photos again, or choose the markers yourself on your phone.";
+    let lights = state.phone.as_ref().and_then(|phone| phone.lights.as_ref());
+    let has_others = lights.is_some_and(|lights| lights.places.len() > MARKERS);
+    let can_correct = result.from_files && has_others && !saving;
+    let check = if can_correct {
+        "Check that every numbered circle is on a marker. If one is on something else, choose the markers yourself."
+    } else if result.from_files {
+        "Check that every numbered circle is on a marker. If one is on something else, cover that light and take the photos again."
+    } else {
+        "Check that every numbered circle is on a marker. If one is on something else, cover that light and take the photos again, or choose the markers yourself on your phone."
+    };
     let banner = if result.photo.is_none() {
         status_banner(
             p,
@@ -59,6 +69,16 @@ pub(super) fn phone_review(
             photo.screen_quad,
             photo.markers,
             outline_color(p, verdict),
+        )
+        .into_any_element()
+    }));
+    content.extend(can_correct.then(|| {
+        let label = "A circle is on the wrong light";
+        link_button(
+            "correct-markers",
+            p,
+            label,
+            act(wizard, Wizard::open_chooser),
         )
         .into_any_element()
     }));

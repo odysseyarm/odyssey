@@ -10005,6 +10005,7 @@ dependencies = [
  "sha2 0.11.1",
  "str0m",
  "str0m-rust-crypto",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

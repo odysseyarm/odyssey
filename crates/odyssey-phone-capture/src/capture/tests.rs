@@ -1,4 +1,3 @@
-use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use nalgebra::{Matrix3, Rotation3, Vector2, Vector3};
 use odyssey_autocalib::pattern::{Pattern, Picture};
@@ -8,7 +7,7 @@ use super::*;
 
 /// A 65 inch TV with three markers above and three below, in meters.
 pub(crate) const SIZE_M: [f64; 2] = [1.44, 0.81];
-const MARKERS: [[f64; 2]; 6] = [
+pub(crate) const MARKERS: [[f64; 2]; 6] = [
     [0.27, -0.032],
     [0.73, -0.045],
     [1.16, -0.030],
@@ -48,8 +47,9 @@ pub(crate) fn target() -> Target {
 
 /// A photo of the screen and `markers` from `side` degrees to the right, as the page sends it.
 /// The screen enlarges the picture by `zoom` and cuts off the rest.
-fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
-    let image = image_of(side, markers, zoom, [0.0; 2], 1.0);
+pub(crate) fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
+    let lights: Vec<_> = markers.iter().map(|&marker| (marker, VIOLET)).collect();
+    let image = image_of(side, &lights, zoom, [0.0; 2], 1.0);
     let mut jpeg = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg, 92)
         .encode_image(&image)
@@ -58,7 +58,17 @@ fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
 }
 
 /// What a camera sees whose picture is shifted by `shift` pixels and `scale` times as big.
-fn image_of(side: f64, markers: &[[f64; 2]], zoom: f64, shift: [f64; 2], scale: f64) -> RgbImage {
+/// The color of a marker's light around its overexposed middle.
+const VIOLET: [f64; 3] = [170.0, 90.0, 190.0];
+
+/// Each of `lights` is a place on the screen and the color of its rim.
+fn image_of(
+    side: f64,
+    lights: &[([f64; 2], [f64; 3])],
+    zoom: f64,
+    shift: [f64; 2],
+    scale: f64,
+) -> RgbImage {
     let (width, height) = (1600, 1200);
     let pattern = screen().pattern;
     let turn = Rotation3::from_euler_angles(0.04, side.to_radians(), 0.02);
@@ -82,13 +92,13 @@ fn image_of(side: f64, markers: &[[f64; 2]], zoom: f64, shift: [f64; 2], scale: 
     let color = |x: f64, y: f64| -> [f64; 3] {
         let p = to_screen * Vector3::new(x, y, 1.0);
         let p = Vector2::new(p.x / p.z + SIZE_M[0] / 2.0, p.y / p.z + SIZE_M[1] / 2.0);
-        for marker in markers {
-            let distance = (p - Vector2::from(*marker)).norm();
+        for (light, rim) in lights {
+            let distance = (p - Vector2::from(*light)).norm();
             if distance < 0.003 {
                 return [255.0; 3];
             }
             if distance < 0.006 {
-                return [170.0, 90.0, 190.0];
+                return *rim;
             }
             if distance < 0.02 {
                 return [40.0; 3];
@@ -127,7 +137,7 @@ pub(crate) fn upright(scale: f64) -> RgbImage {
 }
 
 pub(crate) fn moved_image(side: f64, shift: [f64; 2], scale: f64) -> RgbImage {
-    image_of(side, &MARKERS, 1.0, shift, scale)
+    image_of(side, &MARKERS.map(|m| (m, VIOLET)), 1.0, shift, scale)
 }
 
 /// `jpeg` at `width` pixels and 600 high.
@@ -158,7 +168,7 @@ pub(crate) fn photo(side: f64) -> Vec<u8> {
     photo_of(side, &MARKERS, 1.0)
 }
 
-fn assert_near_the_markers(solved: &Solved) {
+pub(crate) fn assert_near_the_markers(solved: &Solved) {
     for marker in &solved.markers_m {
         let error = MARKERS
             .iter()
@@ -344,28 +354,72 @@ fn a_person_can_choose_when_another_light_looks_like_a_marker() {
     assert_eq!(picked(&capture), [0, 7, 7]);
 }
 
-#[test]
-fn names_the_photo_that_misses_a_marker() {
-    // Another light in the row above takes the place of the hidden marker.
-    let lamp = [0.5, -0.04];
-    let photos = [
+/// Three photos with a lamp, and without the first marker in the one from the left.
+fn with_a_lamp_for_a_marker(lamp: [f64; 2], color: [f64; 3]) -> Capture {
+    let mut capture = Capture::new(screen());
+    for (place, side) in [
         (Place::Left, -35.0),
         (Place::Middle, 0.0),
         (Place::Right, 35.0),
-    ]
-    .map(|(place, side)| {
+    ] {
         let hidden = usize::from(place == Place::Left);
-        let shown: Vec<_> = MARKERS.into_iter().skip(hidden).chain([lamp]).collect();
-        (place, photo_of(side, &shown, 1.0))
-    });
-    let mut capture = Capture::new(screen());
-    for (place, jpeg) in photos {
-        let (report, solved) = capture.add(place, jpeg.into());
+        let markers = MARKERS.into_iter().skip(hidden).map(|m| (m, VIOLET));
+        let lights: Vec<_> = markers.chain([(lamp, color)]).collect();
+        let image = image_of(side, &lights, 1.0, [0.0; 2], 1.0);
+        let (report, solved) = capture.add_image(place, image, &[], None);
         assert_eq!(report.problem, None);
         assert!(solved.is_none());
     }
+    capture
+}
+
+#[test]
+fn does_not_ask_about_six_lights_that_are_no_use() {
+    // Two lights above the screen and four below can't be told apart for tracking.
+    let below = with_a_lamp_for_a_marker([0.5, 0.845], VIOLET);
+    // A red one can't be a marker when the others are violet.
+    let red = with_a_lamp_for_a_marker([0.5, -0.04], [200.0, 40.0, 38.0]);
+    for capture in [below, red] {
+        let result = capture.progress().result.expect("three good photos");
+        assert_eq!((result.choices.len(), result.choose), (6, false));
+        let problem = result.problem.expect("a marker is hidden");
+        assert!(
+            problem.contains("missing in the photo from the left"),
+            "{problem}"
+        );
+    }
+}
+
+#[test]
+fn names_the_photo_that_misses_a_marker() {
+    // Another light in the row above takes the place of the hidden marker.
+    let mut capture = with_a_lamp_for_a_marker([0.5, -0.04], VIOLET);
     let result = capture.progress().result.expect("three good photos");
     assert!(result.choose);
     let problem = result.problem.expect("a marker is hidden");
     assert!(problem.contains("in the photo from the left"), "{problem}");
+    // There is nothing to choose from, only to say whether these are the markers.
+    assert_eq!(result.choices.len(), 6);
+    assert_eq!(result.chosen, [0, 1, 2, 3, 4, 5]);
+    assert!(capture.choose([0, 1, 2, 3, 4, 5]).is_some());
+    assert!(capture.choose([0, 1, 2, 3, 4, 4]).is_none());
+    let result = capture.progress().result.expect("three good photos");
+    assert!(!result.choose, "the same six again would not help");
+}
+
+/// A phone with a strong infrared filter shows the markers red.
+#[test]
+fn red_markers_work_too() {
+    let mut capture = Capture::new(screen());
+    let lights = MARKERS.map(|marker| (marker, [200.0, 40.0, 38.0]));
+    let mut solved = None;
+    for (place, side) in [
+        (Place::Left, -35.0),
+        (Place::Middle, 0.0),
+        (Place::Right, 35.0),
+    ] {
+        let image = image_of(side, &lights, 1.0, [0.0; 2], 1.0);
+        solved = capture.add_image(place, image, &[], None).1;
+    }
+    assert!(solved.is_some(), "{:?}", capture.progress().result);
 }

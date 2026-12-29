@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::capture::files::{Checked, Chosen};
 use crate::capture::{Capture, Place};
 #[cfg(feature = "drop-box")]
 use crate::drop_box::{DropBox, collect};
@@ -50,7 +51,7 @@ struct App {
     authorities: Arc<RwLock<Vec<String>>>,
 }
 
-/// How a phone can hand over its result.
+/// How the photos or the result get to this computer.
 #[derive(Debug)]
 pub struct Reach {
     /// This computer's own addresses on its private networks. It may join or leave one at any
@@ -59,6 +60,8 @@ pub struct Reach {
     /// The page to look for results at, normally [`PAGE_URL`](crate::invite::PAGE_URL). `None` if
     /// this computer must not use the internet.
     pub drop_box: Option<String>,
+    /// What the person chooses on this computer.
+    pub chosen: mpsc::Receiver<Chosen>,
 }
 
 /// Waits for a phone to calibrate `screen`, until the receiver of `events` is dropped.
@@ -70,6 +73,7 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
     let Reach {
         mut addresses,
         drop_box,
+        chosen,
     } = reach;
     let drop_box = drop_box.filter(|_| cfg!(feature = "drop-box"));
     // Short enough to type, and far too many to try while the page is open.
@@ -112,6 +116,10 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
         let drop_box = DropBox::new(invite.key, &invite.fingerprint);
         running.spawn(collect(drop_box, website, target, events.clone()));
     }
+
+    // Apart from the others, because the end of `running` waits for the link.
+    let mut checking = JoinSet::new();
+    checking.spawn(take_chosen(app.clone(), chosen));
 
     let mut opened: Vec<SocketAddrV4> = Vec::new();
     loop {
@@ -279,6 +287,31 @@ async fn photo(State(app): State<App>, Path(place): Path<Place>, jpeg: Bytes) ->
 /// Takes the lights that a person chose as the markers.
 async fn markers(State(app): State<App>, Json(chosen): Json<[usize; MARKERS]>) -> Response {
     work(app, move |capture| (None, capture.choose(chosen))).await
+}
+
+/// Measures with the photos and the markers that the person chooses on this computer.
+async fn take_chosen(app: App, mut chosen: mpsc::Receiver<Chosen>) {
+    while let Some(chosen) = chosen.recv().await {
+        let mut capture = Arc::clone(&app.capture).lock_owned().await;
+        let done = tokio::task::spawn_blocking(move || match chosen {
+            Chosen::Photos(paths) => capture.add_files(&paths),
+            Chosen::Markers(markers) => capture.choose_here(markers),
+        })
+        .await;
+        let checked = match done {
+            Ok(checked) => checked,
+            Err(error) => {
+                tracing::error!("checking the chosen photos failed: {error}");
+                let checked = app.capture.lock().await.checked(Vec::new(), None);
+                let problem = "Couldn't check the photos. Choose them again.".to_owned();
+                Checked {
+                    problem: Some(problem),
+                    ..checked
+                }
+            }
+        };
+        let _ = app.events.send(Event::Checked(checked)).await;
+    }
 }
 
 /// Does `job` and tells the computer and the page what came out.
