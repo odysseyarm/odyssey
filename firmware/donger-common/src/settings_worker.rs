@@ -60,7 +60,7 @@ impl SettingsStore {
             .await
             .is_err()
         {
-            defmt::warn!(
+            warn!(
                 "settings did not settle within {} ms, continuing",
                 SETTLE_TIMEOUT.as_millis()
             );
@@ -100,9 +100,9 @@ pub async fn run<S: NdlDataStorage>(
             Either4::First(()) => {
                 quiet(|| list.needs_read(), READ_QUIET, READ_QUIET * 10).await;
                 match list.process_reads(flash, buf).await {
-                    Ok(report) => defmt::debug!("settings read: {:?}", report),
+                    Ok(report) => debug!("settings read: {:?}", report),
                     Err(error) => {
-                        defmt::error!("settings read failed: {:?}", error);
+                        error!("settings read failed: {:?}", error);
                         on_read_error(&error);
                     }
                 }
@@ -119,20 +119,20 @@ pub async fn run<S: NdlDataStorage>(
         }
         let retry_write = match list.process_writes(flash, buf).await {
             Ok(report) => {
-                defmt::debug!("settings write: {:?}", report);
+                debug!("settings write: {:?}", report);
                 false
             }
             Err(error) => {
-                defmt::debug!("settings write skipped: {:?}", error);
+                debug!("settings write skipped: {:?}", error);
                 true
             }
         };
         if let Err(error) = list.process_garbage(flash, buf).await {
-            defmt::error!("settings garbage collection failed: {:?}", error);
+            error!("settings garbage collection failed: {:?}", error);
             continue;
         }
         if retry_write && let Err(error) = list.process_writes(flash, buf).await {
-            defmt::error!("settings write retry failed: {:?}", error);
+            error!("settings write retry failed: {:?}", error);
             continue;
         }
         settled.signal(());
@@ -163,7 +163,7 @@ pub fn settings_region() -> Range<u32> {
     const PAGE_SIZE: u32 = 4096;
     let start = &raw const __settings_start as u32;
     let end = &raw const __settings_end as u32;
-    defmt::info!(
+    info!(
         "[settings] Settings flash region: {:#010x}..{:#010x} (size={}KB)",
         start,
         end,

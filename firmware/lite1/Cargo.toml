@@ -60,8 +60,8 @@ path = "src/bin/usb_test.rs"
 
 [dependencies]
 # Local crates
-pag7665qn = { path = "../pag7665qn" }
-donger-common = { path = "../donger-common", features = ["atslite"] }
+pag7665qn = { path = "../pag7665qn", features = ["defmt"] }
+donger-common = { path = "../donger-common", features = ["atslite", "defmt"] }
 atslite-common = { path = "../atslite-common", features = ["secure-boot", "oberon"] }
 ota-channel = { path = "../ota-channel" }
 lite1-boot-api = { path = "../lite1-boot-api" }

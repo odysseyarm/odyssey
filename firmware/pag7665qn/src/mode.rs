@@ -9,7 +9,8 @@ mod sealed {
     pub trait Sealed {}
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, defmt::Format)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum Mode {
     Idle,

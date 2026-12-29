@@ -62,7 +62,7 @@ unused_workspace_dependencies = "deny"
 
 [dependencies]
 # Local crates
-donger-common = { path = "../donger-common", features = ["atslite", "settings"] }
+donger-common = { path = "../donger-common", features = ["atslite", "defmt", "settings"] }
 
 # Core
 defmt = "1.0.1"
@@ -95,7 +95,7 @@ nrfxlib-sys = { git = "https://github.com/a6b6f64a/nrfxlib-sys", features = ["nr
 icm426xx = { git = "https://github.com/a6b6f64a/icm426xx", branch = "integration", default-features = false, features = ["async"] }
 
 # Vision sensor
-pag7665qn = { path = "../pag7665qn" }
+pag7665qn = { path = "../pag7665qn", features = ["defmt"] }
 
 # Math
 nalgebra = { version = "0.35", default-features = false, features = ["libm"] }
