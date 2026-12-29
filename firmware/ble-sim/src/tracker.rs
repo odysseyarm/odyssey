@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use embassy_futures::select::{Either3, select3};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use odyssey_protocol::control::MAX_BONDS;
+use tracker_link::pairing::{Opened, Requester};
 use tracker_link::peripheral::{self, Board, BondsFull, HostBonds};
 use trouble_host::prelude::BondInformation;
 
@@ -94,18 +95,19 @@ async fn pair(step: &Step, settings: &Settings) -> Result<(), String> {
     if step.name != STEPS[0].name && step.forgets != Some(Side::Tracker) {
         require(peripheral::is_connected(), "was not connected before")?;
     }
-    peripheral::enter_pairing_mode();
-    let visible = with_timeout(ANSWER_TIMEOUT, peripheral::wait_for_pairing_advertising()).await;
+    let usb = Requester::Usb { generation: 0 };
+    let opened = peripheral::open_pairing(usb, start + PATIENCE, false);
+    require(opened == Opened::New, "was pairing before")?;
+    let visible = with_timeout(ANSWER_TIMEOUT, peripheral::pairing_visible()).await;
     require(visible.is_ok(), "did not become visible")?;
     log::info!(
         "[tracker] {}: visible after {} ms",
         step.name,
         start.elapsed().as_millis()
     );
-    let outcome = with_timeout(PATIENCE, peripheral::wait_for_pairing_complete())
-        .await
-        .map_err(|_| "never ended")?;
-    outcome.result.map_err(|error| format!("{error:?}"))?;
+    let end = peripheral::pairing_ended().await;
+    peripheral::leave_pairing(&end);
+    end.result.map_err(|error| format!("{error:?}"))?;
     while !peripheral::is_connected() {
         require(start.elapsed() < PATIENCE, "is not connected")?;
         Timer::after_millis(10).await;

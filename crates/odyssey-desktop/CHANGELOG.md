@@ -132,6 +132,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A brief fault on the USB connection no longer disconnects a tracker or dongle.
 - After **Cancel**, you can pair again right away. With some dongles, pairing then did nothing for up to two minutes.
 - A tracker found at the very end of the pairing time no longer shows as timed out while it still pairs.
+- When a tracker pairs just as you press **Cancel**, Odyssey says that it paired. Before, it said that you canceled, although the tracker kept the pairing. The tracker needs the firmware that comes with this version.
 - A tracker on a cable reconnects by itself when its USB connection fails. Before, it stayed listed but stopped aiming until you plugged it in again or restarted Odyssey.
 - A tracker or marker control board on USB that doesn't respond no longer keeps other trackers from showing up, and unplugged trackers leave the list right away.
 - When **Save zero** fails, Zero tracker says why, such as a full disk. When a zero can't be put back, it says that the zero changed since.

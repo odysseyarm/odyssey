@@ -3,14 +3,15 @@
 
 use defmt::info;
 use embassy_futures::select::{Either, select};
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant};
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::v1::{
-    Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, PairingError, PairingResult,
-    Prop, PropId, Request, Response, TransportMode as WireTransportMode, UnitMsg, WireKey, rpc,
+    Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, Prop, PropId, Request, Response,
+    TransportMode as WireTransportMode, UnitMsg, WireKey, rpc,
 };
 use odyssey_protocol::{DeviceName, FirmwareVersion, List};
+use tracker_link::pairing::{End, Opened};
 
 use crate::ble::{l2cap_bridge, peripheral};
 use crate::device_control::{self, Command, Origin};
@@ -38,50 +39,23 @@ pub async fn device_control_task(
 ) {
     info!("Device control task started");
 
-    // Set while pairing runs, so the loop can keep serving commands until it completes or expires.
-    let mut pairing: Option<Pairing> = None;
-
     loop {
-        let deadline = pairing.map(|p| p.deadline);
-        let pairing_end = async move {
-            let Some(deadline) = deadline else {
-                return core::future::pending().await;
-            };
-            match select(peripheral::wait_for_pairing_complete(), Timer::at(deadline)).await {
-                Either::First(outcome) => outcome,
-                Either::Second(()) => PairingResult {
-                    result: Err(PairingError::Timeout),
-                },
-            }
-        };
-        match select(device_control::recv_cmd(), pairing_end).await {
+        match select(device_control::recv_cmd(), peripheral::pairing_ended()).await {
             Either::First((Command { id, request }, origin)) => {
                 info!("Received control request {=u16}", id);
                 handle_request(
                     id,
                     request,
                     origin,
-                    &mut pairing,
                     firmware_version_string,
                     product_id,
                     active_transport,
                 )
                 .await;
             }
-            Either::Second(outcome) => {
-                if let Some(Pairing { origin, .. }) = pairing {
-                    end_pairing(&mut pairing, outcome, origin).await;
-                }
-            }
+            Either::Second(end) => report_pairing_end(end).await,
         }
     }
-}
-
-/// An open pairing window and the host that asked for it.
-#[derive(Clone, Copy)]
-struct Pairing {
-    deadline: Instant,
-    origin: Origin,
 }
 
 /// Puts `msg` on the transport `origin` names. With `flushed`, a BLE message has left on L2CAP
@@ -115,16 +89,13 @@ async fn respond(
     deliver(origin, UnitMsg::Response { id, key, result }, flushed).await;
 }
 
-/// Closes the pairing window and reports `outcome` to the pairing host as an event. The report
-/// goes out before leaving pairing mode, which can drop the link.
-async fn end_pairing(pairing: &mut Option<Pairing>, outcome: PairingResult, idle_origin: Origin) {
-    info!("Pairing ended: {:?}", outcome);
-    // A cancel with no window open still answers whoever asked.
-    let origin = pairing
-        .take()
-        .map_or_else(|| idle_origin.for_events(), |p| p.origin);
-    deliver(origin, UnitMsg::PairingResult(outcome), true).await;
-    peripheral::cancel_pairing_mode();
+/// Tells the host that asked for the pairing window how it ended. The report goes out before
+/// leaving pairing mode, which can drop the link.
+async fn report_pairing_end(end: End) {
+    let result = peripheral::pairing_result(&end);
+    info!("Pairing ended: {:?}", result);
+    deliver(end.requester.into(), UnitMsg::PairingResult(result), true).await;
+    peripheral::leave_pairing(&end);
 }
 
 fn hello(origin: Origin, product_id: u16, firmware_version_string: &str) -> Hello {
@@ -150,7 +121,6 @@ async fn handle_request(
     id: u16,
     request: Request,
     origin: Origin,
-    pairing: &mut Option<Pairing>,
     firmware_version_string: &'static str,
     product_id: u16,
     active_transport: fn() -> TransportMode,
@@ -317,60 +287,33 @@ async fn handle_request(
         }
 
         Request::StartPairing(params) => {
+            info!("Pairing for {} ms", params.timeout_ms);
             let deadline = Instant::now() + Duration::from_millis(params.timeout_ms.into());
-            // A repeated StartPairing only restarts the timeout.
-            let started = Pairing {
-                deadline,
-                origin: origin.for_events(),
-            };
-            if pairing.replace(started).is_some() {
-                info!("Pairing timeout reset to {} ms", params.timeout_ms);
-                respond(origin, id, key, Ok(Response::Ok), false).await;
-                return;
-            }
-            if settings::with_settings(|s| s.bonds_full()) {
-                respond(origin, id, key, Ok(Response::Ok), true).await;
-                end_pairing(
-                    pairing,
-                    PairingResult {
-                        result: Err(PairingError::BondsFull),
-                    },
-                    origin,
-                )
-                .await;
-                return;
-            }
-            info!("Starting pairing mode for {} ms", params.timeout_ms);
-            match origin {
-                // Entering pairing mode drops a BLE requester's link, so its answer must leave
-                // first.
+            let full = settings::with_settings(|s| s.bonds_full());
+            let open = || peripheral::open_pairing(origin.into(), deadline, full);
+            let opened = match origin {
+                // A new window drops a BLE requester's link, so its answer must leave first.
                 Origin::Ble { .. } => {
                     respond(origin, id, key, Ok(Response::Ok), true).await;
-                    peripheral::enter_pairing_mode();
+                    open()
                 }
                 // A USB host pairs right after the answer, so answer once a new peer can connect.
                 Origin::UsbBulk { .. } => {
-                    peripheral::enter_pairing_mode();
-                    let _ = embassy_time::with_timeout(
-                        Duration::from_secs(2),
-                        peripheral::wait_for_pairing_advertising(),
-                    )
-                    .await;
+                    let opened = open();
+                    let visible = peripheral::pairing_visible();
+                    let _ = embassy_time::with_timeout(Duration::from_secs(2), visible).await;
                     respond(origin, id, key, Ok(Response::Ok), false).await;
+                    opened
                 }
+            };
+            if let Opened::Full(end) = opened {
+                report_pairing_end(end).await;
             }
         }
 
         Request::CancelPairing => {
             respond(origin, id, key, Ok(Response::Ok), false).await;
-            end_pairing(
-                pairing,
-                PairingResult {
-                    result: Err(PairingError::Cancelled),
-                },
-                origin,
-            )
-            .await;
+            report_pairing_end(peripheral::cancel_pairing(origin.into())).await;
         }
 
         // The transport follows the USB state and cannot be chosen. A set request only
