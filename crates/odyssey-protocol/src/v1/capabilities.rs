@@ -15,8 +15,7 @@ impl Capabilities {
     pub const BATTERY_STREAM: Self = Self(1 << 0);
     /// The device reports its network core version.
     pub const NETCORE_VERSION: Self = Self(1 << 1);
-    /// The device picks its transport mode on its own.
-    pub const AUTO_TRANSPORT: Self = Self(1 << 2);
+    // Bit 2 said that a tracker picks between USB and Bluetooth on its own, which all of them do.
     /// The device reports its bootloader version.
     pub const BOOTLOADER_VERSION: Self = Self(1 << 3);
     /// The device stores several bonds and can list and remove them one at a time.

@@ -13,6 +13,10 @@ This file records user-visible changes in each release. The format follows [Keep
 - `RpcFailure` has `reason` (`Reason` in C#), which returns a `FailureReason` when your app can do something about the failure: `DesktopNotRunning`, `DesktopTooOld`, `DeviceGone`, `DeviceNotConnected` or `SharedExposure`. Before, your app had to know that gRPC status 12 means that Odyssey Desktop is too old, and the others only had a text. The Errors page of the SDK docs says what to do about each.
 - `zero`, `rezero`, `save_zero` and `reset_zero` (`Zero`, `Rezero`, `SaveZero` and `ResetZero` in C#) return a `ZeroOutcome`: `Done`, `NoAim` when the device can't see a calibrated screen, or `NotSaved` with the reason. Before, they returned nothing, and your app had to wait for the `ZeroResult` or `SaveZeroResult` event. The events still arrive. Odyssey Desktop 0.7.5 and earlier only send the event, and the calls return `Unknown` with them.
 
+### Changed
+
+- **Breaking:** `Device` has no `auto_transport` anymore. It was true for every tracker that Odyssey Desktop can use, because each one picks between USB and Bluetooth on its own. `transport` still says which one it uses.
+
 ### Fixed
 
 - `TrackingHistory.get_closest` (`GetClosest` in C#) returns the right tracking event when a device's clock wraps around to 0, about every 71 minutes. Before, a shot just after that could get an event from seconds earlier. For a shot from an accessory, start from the latest tracking event's timestamp, as the shots guide shows. The accessory's own `0xFFFFFFFF` no longer finds the newest event.

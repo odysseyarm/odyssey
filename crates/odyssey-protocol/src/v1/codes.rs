@@ -52,21 +52,13 @@ code_enums! {
         StereoIso = 6,
     }
 
-    /// Link a tracker streams over.
-    ///
-    /// Since: Unreleased.
-    TransportMode {
-        Usb = 0,
-        Ble = 1,
-    }
-
     /// Reason pairing ended without a bond.
     ///
     /// Since: Unreleased.
     PairingError {
         Timeout = 0,
         Cancelled = 1,
-        NotBleMode = 2,
+        // 2 was for trackers that had to be switched to Bluetooth first.
         /// Every bond slot is in use. Remove a bond before pairing another host.
         BondsFull = 3,
     }

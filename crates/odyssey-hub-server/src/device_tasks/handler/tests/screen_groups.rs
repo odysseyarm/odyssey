@@ -20,7 +20,6 @@ use super::{
 };
 use crate::device_tasks::handler::check_exposure;
 use crate::device_tasks::messages::TaskError;
-use crate::device_tasks::transport_selection::TransportSelection;
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::wire_list;
 
@@ -669,9 +668,7 @@ async fn a_cable_that_goes_in_gets_the_groups_exposure() {
             ..still_dark()
         };
         let mut cable = FakeLink::spawn(tracker, hello(ALL_CAPABILITIES, IDENTITY));
-        room.harness
-            .plug_usb(&cable, TransportSelection::Automatic)
-            .await;
+        room.harness.plug_usb(&cable).await;
         room.sync().await;
         let sent = cable.requests().into_iter();
         let exposures: Vec<_> = sent

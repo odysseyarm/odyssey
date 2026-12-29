@@ -26,7 +26,6 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::driver::{Endpoint as _, EndpointError, EndpointIn as _, EndpointOut as _};
 use nalgebra::Vector3;
 use odyssey_cv::exposure::{ExposureController, Limits, Setting, Spot};
-use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
@@ -499,10 +498,8 @@ async fn reply<const R: usize>(
     l2cap: &L2capChannels,
 ) -> bool {
     match origin {
-        Origin::UsbBulk { .. }
-            if atslite_transport::reply_transport(TransportMode::Usb, usb_device::is_active())
-                .is_none() =>
-        {
+        // Not over Bluetooth instead: the sender waits for it on USB, and asks again on Bluetooth.
+        Origin::UsbBulk { .. } if !usb_device::is_active() => {
             defmt::debug!("[object_mode] USB went away before the reply, dropping it");
             true
         }
@@ -952,8 +949,7 @@ async fn control_loop<const R: usize>(
                     (pkt, session.usb_generation, true)
                 }
             };
-        if atslite_transport::reply_transport(TransportMode::Usb, usb_device::is_active()).is_none()
-        {
+        if !usb_device::is_active() {
             defmt::debug!("[stream_loop] Dropped USB reply - USB went away");
             continue;
         }

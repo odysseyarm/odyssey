@@ -298,7 +298,10 @@ fn incompatible_hello_blocks_control_until_compatible_hello() {
     };
     assert_eq!(hello.protocol, HostHello::TO_TRACKER.protocol);
 
-    model.unit_transfer(UNIT_UUID, &encode_request(1, Request::GetTransportMode));
+    model.unit_transfer(
+        UNIT_UUID,
+        &encode_request(1, Request::ReadProp(PropId::Uuid)),
+    );
     let transfer = transfers
         .try_recv()
         .expect("unnegotiated request is refused");
@@ -331,11 +334,8 @@ fn incompatible_hello_blocks_control_until_compatible_hello() {
         panic!("Hello is answered: {messages:?}");
     };
     assert_eq!(hello.protocol, HostHello::TO_TRACKER.protocol);
-    let messages = ask(&mut model, &mut transfers, Request::GetTransportMode);
-    assert!(matches!(
-        answered(&messages),
-        Ok(Response::TransportMode(_))
-    ));
+    let messages = ask(&mut model, &mut transfers, Request::ReadProp(PropId::Uuid));
+    assert!(matches!(answered(&messages), Ok(Response::Prop(_))));
 }
 
 #[test]
@@ -568,7 +568,6 @@ fn values_the_firmware_does_not_know_are_unsupported() {
     let update = |stream, action| Request::StreamUpdate(StreamUpdate { stream, action });
     for request in [
         Request::ReadConfig(ConfigId::Unknown(99)),
-        Request::SetTransportMode(TransportMode::Unknown(99)),
         update(Stream::Unknown(99), StreamAction::Enable),
         update(Stream::Imu, StreamAction::Unknown(99)),
     ] {
@@ -601,8 +600,6 @@ fn every_request() -> Vec<Request> {
         Request::ClearBonds,
         Request::StartPairing(PairingStart { timeout_ms: 1 }),
         Request::CancelPairing,
-        Request::GetTransportMode,
-        Request::SetTransportMode(TransportMode::Usb),
         Request::Reboot,
         enable(Stream::Markers),
         Request::ReadRegister(register),

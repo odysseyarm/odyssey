@@ -2,10 +2,9 @@
 //! mode, on USB bulk and on BLE.
 
 use donger_common::links;
-use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, Prop, PropId, Request,
-    Response, TransportMode as WireTransportMode, UNIT_USB_RX, rpc,
+    Response, UNIT_USB_RX, rpc,
 };
 use odyssey_protocol::{FirmwareVersion, List};
 
@@ -27,7 +26,7 @@ pub struct Control {
     pub(crate) netcore_version: fn() -> FirmwareVersion,
     pub(crate) bootloader_version: fn() -> FirmwareVersion,
     pub(crate) set_ble_name: fn(&str),
-    pub(crate) data_mode: fn() -> TransportMode,
+    pub(crate) usb_active: fn() -> bool,
     pub(crate) forward: fn(u16, Request, Link) -> bool,
     pub(crate) set_pending_ship_flag: fn() -> bool,
     pub(crate) ota: Option<ota_channel::OtaHandle>,
@@ -112,14 +111,6 @@ impl Control {
                 self.settings.general.name = name.0;
                 self.settings.write();
                 Handled::answer(Ok(Response::Ok))
-            }
-            // The transport follows the USB state and cannot be chosen. A set request only
-            // learns the current one.
-            Request::SetTransportMode(WireTransportMode::Unknown(_)) => {
-                Handled::answer(Err(Error::Unsupported))
-            }
-            Request::GetTransportMode | Request::SetTransportMode(_) => {
-                Handled::answer(Ok(Response::TransportMode((self.data_mode)().into())))
             }
             Request::Reboot => Handled {
                 result: Some(Ok(Response::Ok)),
@@ -270,7 +261,7 @@ mod tests {
             netcore_version: || FirmwareVersion::Unknown,
             bootloader_version: || FirmwareVersion::Unknown,
             set_ble_name: |_| {},
-            data_mode: || TransportMode::Usb,
+            usb_active: || true,
             forward,
             set_pending_ship_flag: || false,
             ota: None,

@@ -10,7 +10,6 @@ fn device_reporting(bootloader_version: &str) -> Device {
         transport: Transport::UsbMux,
         control: false,
         dfu: DfuMode::None,
-        auto_transport: false,
         availability: DeviceAvailability::default(),
         firmware_identity: FirmwareVersion::default(),
         firmware_version: [1, 2, 3],

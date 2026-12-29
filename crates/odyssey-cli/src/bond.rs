@@ -22,7 +22,7 @@ async fn list_vm_devices() -> eros::Result<Vec<UsbDevice>> {
     let mut devices = Vec::new();
     for device in list_vm_usb_devices()? {
         let info = device.info();
-        match VmDevice::probe_transport_mode(info).await {
+        match VmDevice::probe_usb(info).await {
             Ok(_) => devices.push(device),
             Err(e) => eprintln!(
                 "Skipping {:04X}:{:04X}: probe failed: {e}",
@@ -89,7 +89,7 @@ async fn pick_device(index: Option<usize>) -> eros::Result<VmDevice> {
             .next()
             .ok_or_else(|| eros::error!("No device found"))?
     };
-    VmDevice::connect_usb_any_mode(device.into_info())
+    VmDevice::open_usb(device.into_info())
         .await
         .context("Failed to connect to device")?
         .into_device()

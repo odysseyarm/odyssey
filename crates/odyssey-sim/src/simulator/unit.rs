@@ -21,7 +21,7 @@ use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
     BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, DeviceKind, Error, Hello,
     HostHello, HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop, PropId, Request,
-    Response, Stream, StreamAction, TransportMode, UnitMsg,
+    Response, Stream, StreamAction, UnitMsg,
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
@@ -629,7 +629,6 @@ impl Unit {
     fn capabilities(&self) -> Capabilities {
         let common = Capabilities::BATTERY_STREAM
             | Capabilities::NETCORE_VERSION
-            | Capabilities::AUTO_TRANSPORT
             | Capabilities::BOOTLOADER_VERSION
             | Capabilities::BOND_MANAGEMENT
             | Capabilities::DERIVED_BLE_ADDRESS
@@ -773,14 +772,6 @@ impl Unit {
                 Response::Hello(hello)
             }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
-            Request::GetTransportMode
-            | Request::SetTransportMode(TransportMode::Usb | TransportMode::Ble) => {
-                Response::TransportMode(if self.plugged {
-                    TransportMode::Usb
-                } else {
-                    TransportMode::Ble
-                })
-            }
             Request::ReadConfig(id) => Response::Config(self.configs.read(id)?),
             Request::WriteConfig(value) => {
                 self.configs.write(value);
@@ -938,10 +929,7 @@ impl Unit {
                 return Err(Error::Unsupported);
             }
             // No update slot to stage an image in, and no power switch to cut.
-            Request::Ota(_)
-            | Request::NrfDfu(_)
-            | Request::PowerOff
-            | Request::SetTransportMode(TransportMode::Unknown(_)) => {
+            Request::Ota(_) | Request::NrfDfu(_) | Request::PowerOff => {
                 return Err(Error::Unsupported);
             }
         })

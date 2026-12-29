@@ -53,7 +53,6 @@ impl From<common::device::Device> for Device {
                 CommonDfuMode::Bootloader => DfuMode::Bootloader,
                 CommonDfuMode::Application => DfuMode::Application,
             } as i32,
-            auto_transport: d.auto_transport,
             gate: match d.gate {
                 CommonDeviceGate::None | CommonDeviceGate::Unknown => DeviceGate::None,
                 CommonDeviceGate::UpdateRequired => DeviceGate::UpdateRequired,
@@ -134,7 +133,8 @@ fn legacy_capabilities(d: &common::device::Device) -> u32 {
         (d.events_connected, 0x02),
         (d.dfu != CommonDfuMode::None, 0x04),
         (d.netcore_known, 0x08),
-        (d.auto_transport, 0x10),
+        // The device picks between USB and Bluetooth on its own.
+        (true, 0x10),
     ]
     .into_iter()
     .filter_map(|(set, bit)| set.then_some(bit))
@@ -174,7 +174,6 @@ impl TryFrom<Device> for common::device::Device {
                 DfuMode::Bootloader => CommonDfuMode::Bootloader,
                 DfuMode::Application => CommonDfuMode::Application,
             },
-            auto_transport: d.auto_transport,
             gate: match DeviceGate::try_from(d.gate) {
                 Ok(DeviceGate::None) => CommonDeviceGate::None,
                 Ok(DeviceGate::UpdateRequired) => CommonDeviceGate::UpdateRequired,

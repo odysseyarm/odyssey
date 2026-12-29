@@ -23,7 +23,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use futures::stream::{Fuse, StreamExt as _};
-use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, Transport};
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
@@ -37,7 +37,6 @@ use super::context::DeviceTaskContext;
 use super::messages::{DeviceTaskMessage, ImageConflict, Message, TaskError};
 use super::sensor_streams::{DeviceStreamEvent, SensorStreams, StreamRestartTimers};
 use super::tracking::DeviceTracker;
-use super::transport_selection::TransportSelection;
 use crate::log_spans;
 
 /// Default budget for one request/response round trip to a unit.
@@ -57,8 +56,7 @@ pub(super) struct DeviceConnections {
     pub(super) events_device: Option<VmDevice>,
 }
 
-/// The BLE link of a unit whose firmware picks its own transport, held while USB carries
-/// the reports. Its streams stay subscribed, so when the cable is pulled the reports the
+/// The BLE link of a unit, held while USB carries the reports. Its streams stay subscribed, so when the cable is pulled the reports the
 /// firmware sends over BLE straight away are forwarded before the USB scan notices.
 struct StandbyLink {
     device: VmDevice,
@@ -89,7 +87,7 @@ pub(super) struct DeviceHandler {
     context: DeviceTaskContext,
     device: Device,
     connections: DeviceConnections,
-    /// Only for automatic transport selection, and only while USB is the events device.
+    /// Only while USB is the events device.
     standby: Option<StandbyLink>,
     /// The Bluetooth link that controlled the unit, while a cable does instead.
     radio_control: Option<VmDevice>,
@@ -331,14 +329,11 @@ impl DeviceHandler {
                 let result = self.start_image_session(config, renewals).await;
                 let _ = reply.send(Ok(result));
             }
-            DeviceTaskMessage::SetTransportMode { usb_mode, reply } => {
-                return self.on_set_transport_mode(usb_mode, reply).await;
-            }
             DeviceTaskMessage::RemoveControlDevice => {
                 return self.on_remove_control_device().await;
             }
             DeviceTaskMessage::RemoveEventsDevice(owner) => {
-                return self.on_remove_events_device(owner).await;
+                return self.on_remove_events_device(&owner);
             }
             DeviceTaskMessage::ResetZero(reply) => {
                 self.on_reset_zero().await;
@@ -451,13 +446,8 @@ impl DeviceHandler {
             } => {
                 self.on_add_events_device(device, hub, address, owner).await;
             }
-            DeviceTaskMessage::AddControlDevice {
-                device,
-                dfu,
-                transport_selection,
-            } => {
-                self.on_add_control_device(device, dfu, transport_selection)
-                    .await;
+            DeviceTaskMessage::AddControlDevice { device, dfu } => {
+                self.on_add_control_device(device, dfu).await;
             }
             DeviceTaskMessage::SetNetCoreVersion(version) => {
                 self.on_net_core_version(version).await;
@@ -467,20 +457,6 @@ impl DeviceHandler {
             }
         }
         ControlFlow::Continue(())
-    }
-
-    /// Who picks the unit's link, read from the published device state so clients and the
-    /// handler cannot disagree.
-    fn transport_selection(&self) -> TransportSelection {
-        if self.device.auto_transport {
-            TransportSelection::Automatic
-        } else {
-            TransportSelection::Manual
-        }
-    }
-
-    fn set_transport_selection(&mut self, selection: TransportSelection) {
-        self.device.auto_transport = selection == TransportSelection::Automatic;
     }
 
     /// The control device is the unit's Bluetooth packet link, not a USB cable. USB control
@@ -532,22 +508,6 @@ impl DeviceHandler {
             return self.connections.control_device.iter().cloned().collect();
         }
         links
-    }
-
-    /// The links an OTA frame can take, in the order to try them. A wired unit answers on
-    /// its USB events device. A unit reached over Bluetooth answers on the standby link
-    /// first, then on the events device.
-    fn ota_links(&self) -> Vec<VmDevice> {
-        if self.device.events_transport == EventsTransport::Wired {
-            return self.connections.events_device.iter().cloned().collect();
-        }
-        self.standby
-            .as_ref()
-            .map(|link| &link.device)
-            .into_iter()
-            .chain(self.connections.events_device.iter())
-            .cloned()
-            .collect()
     }
 }
 

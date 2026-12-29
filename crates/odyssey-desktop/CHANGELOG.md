@@ -23,7 +23,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A dongle is called after the tracker it is paired with, for example "Dongle for Left gun". Before, it was called by its serial number, which is on its page now.
 - Devices shows each tracker, dongle and accessory as a tile with its picture, how it is connected, its battery and any problem. Select one to open its settings and its firmware. Before, a dongle was spread over a firmware card, a connection card and the pairing page.
 - With more than five trackers, Devices lists them one per line with their screen, exposure, battery and connection. Trackers with a problem or a low battery come first, and you can search the list or show one screen. **Pictures** shows them as tiles instead.
-- A tracker's page has its screen, its exposure, its name, and its sight offset and shot delay. The camera preview opens from there too. **Show details** has the rest: camera and shot detection, how the tracker connects, and its pairings.
+- A tracker's page has its screen, its exposure, its name, and its sight offset and shot delay. The camera preview opens from there too. **Show details** has the rest: camera and shot detection, and its pairings.
 - To change several trackers at once, tick them on Devices and choose a screen or where their exposure comes from. **Undo** puts each one back to what it had.
 - With more than five trackers, the lists in Home and Zero tracker have a search, scroll in their own space and keep the chosen tracker at the top.
 - USB diagnostics moved from Devices to Settings. Devices links to them when nothing is connected. Settings also shows when a newer Odyssey app is available.
@@ -212,6 +212,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Starting to pair a tracker that is connected to this computer over Bluetooth says to plug it in. Before, it said that pairing failed while the tracker was still waiting for a dongle.
 - A tracker or dongle on a cable reconnects by itself when the computer's sleep or a USB reset ended its connection. Before, it could stay listed without tracking until you plugged it in again.
 - With a tracker's cable plugged in, the aim no longer stops for up to 15 seconds at a time when its Bluetooth connection doesn't answer.
+- A tracker that uses this computer's Bluetooth no longer shows as also connected by USB when it isn't.
 - On Windows, Odyssey no longer crashes when a Bluetooth device nearby sends a broken advertisement, and it sees that a marker board is in pairing mode.
 - On Linux, Odyssey finds trackers and accessories faster over this computer's Bluetooth, because it no longer looks for classic Bluetooth devices, such as headphones, at the same time.
 - A tracker that needs a firmware update stays listed over its dongle after you pull its cable. Before, it could disappear until it connected to the dongle again.

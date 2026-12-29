@@ -1244,30 +1244,6 @@ impl DeviceClient {
             .map_err(|_unknown| invalid_reply("unknown system pairing result"))?)
     }
 
-    /// Asks a device to stream over USB (`usb_mode`) or Bluetooth.
-    ///
-    /// The device stores the choice and reboots. Returns the mode the device confirmed. A device
-    /// with `auto_transport` ignores the request and replies with whether it currently streams
-    /// over USB.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn set_transport_mode(&self, usb_mode: bool) -> Result<bool, ClientError> {
-        let reply = self
-            .internal
-            .clone()
-            .set_transport_mode(proto::SetTransportModeRequest {
-                device: Some(self.device.clone()),
-                usb_mode,
-            })
-            .await?
-            .into_inner();
-        Ok(reply.usb_mode)
-    }
-
     /// Saves the device's current settings to its flash memory.
     ///
     /// # Errors

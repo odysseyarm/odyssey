@@ -10,8 +10,6 @@ use odyssey_usb::device::{Session, VmDevice, schema_mismatch};
 use odyssey_usb::{Error, Result};
 use tracing::{info, warn};
 
-use super::transport_selection::TransportSelection;
-
 /// Why the hub lists a unit it reached without giving it a handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Unserved {
@@ -46,7 +44,6 @@ pub(super) fn unserved_radio_device(
         transport: Transport::UsbMux,
         control: false,
         dfu: DfuMode::None,
-        auto_transport: false,
         gate: unserved.gate(),
         firmware_identity: FirmwareVersion::default(),
         firmware_version: [0, 0, 0],
@@ -77,7 +74,6 @@ pub(super) fn radio_device(
         transport: Transport::UsbMux,
         control: false,
         dfu: DfuMode::None,
-        auto_transport: TransportSelection::for_hello(hello) == TransportSelection::Automatic,
         gate: if update_only {
             DeviceGate::UpdateRequired
         } else {
@@ -94,16 +90,6 @@ pub(super) fn radio_device(
         bootloader_version: hello.bootloader_version.into(),
         availability,
     }
-}
-
-/// Whether a new Bluetooth link to a unit still has the streams of a previous session, which have
-/// to be stopped before anything else is read. Old firmware does.
-///
-/// Firmware that picks its own transport ends them with the session. Its first versions shared one
-/// set between USB and Bluetooth, though, so a reset would cut off the reports that a plugged-in
-/// unit is sending over USB.
-pub(super) fn keeps_streams_per_link(hello: &Hello) -> bool {
-    TransportSelection::for_hello(hello) == TransportSelection::Manual
 }
 
 /// A unit that answered, or the reason it will not be served.
@@ -255,16 +241,13 @@ mod tests {
 
     #[test]
     fn a_radio_unit_is_listed_with_what_its_hello_says() {
-        let mut automatic = hello("1.2.3", odyssey_protocol::DATA_SCHEMA_HASH);
-        automatic.capabilities = Capabilities::AUTO_TRANSPORT;
-        let manual = hello("1.2.3", odyssey_protocol::DATA_SCHEMA_HASH);
+        let readable = hello("1.2.3", odyssey_protocol::DATA_SCHEMA_HASH);
         let mut unreadable = hello("1.2.3", [0xAA; 8]);
         unreadable.extensions.0.clear();
-        for (hello, update_only, gate, auto_transport) in [
-            (&automatic, false, DeviceGate::None, true),
-            (&manual, false, DeviceGate::None, false),
-            (&unreadable, false, DeviceGate::SchemaMismatch, false),
-            (&unreadable, true, DeviceGate::UpdateRequired, false),
+        for (hello, update_only, gate) in [
+            (&readable, false, DeviceGate::None),
+            (&unreadable, false, DeviceGate::SchemaMismatch),
+            (&unreadable, true, DeviceGate::UpdateRequired),
         ] {
             let device = radio_device(
                 hello,
@@ -273,8 +256,6 @@ mod tests {
                 DeviceAvailability::default(),
             );
             assert_eq!(device.gate, gate);
-            assert_eq!(device.auto_transport, auto_transport);
-            assert_eq!(keeps_streams_per_link(hello), !auto_transport);
             assert_eq!(device.firmware_version, [1, 2, 3]);
             assert!(!device.control && !device.events_connected);
         }
@@ -295,7 +276,6 @@ mod tests {
             assert!(!device.control, "{unserved:?}");
             assert_eq!(device.dfu, DfuMode::None, "{unserved:?}");
             assert!(!device.events_connected, "{unserved:?}");
-            assert!(!device.auto_transport, "{unserved:?}");
             assert!(!device.netcore_known, "{unserved:?}");
             assert_eq!(device.name(), "unit");
         }

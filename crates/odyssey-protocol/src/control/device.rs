@@ -1,7 +1,7 @@
 use odyssey_protocol_macros::protocol_type;
 
-/// The transport mode that firmware stores in flash. The wire counterpart is
-/// [`crate::v1::TransportMode`].
+/// A setting that tracker firmware stored before it picked between USB and Bluetooth on its own. It
+/// still reads the setting, to find the ones after it.
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]

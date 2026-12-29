@@ -5,11 +5,8 @@
 use nalgebra::Isometry3;
 use opencv_ros_camera::RosOpenCvIntrinsicsPod;
 
-use super::{
-    AccelConfig, BondRecord, CameraConfig, Error, GyroConfig, StereoConfig, TransportMode,
-};
+use super::{AccelConfig, BondRecord, CameraConfig, GyroConfig, StereoConfig};
 use crate::control::BondEntry;
-use crate::control::device::TransportMode as StoredTransportMode;
 use crate::wire::{CameraCalibrationParams, StereoCalibrationParams};
 
 impl From<crate::AccelConfig> for AccelConfig {
@@ -132,27 +129,6 @@ impl From<BondRecord> for BondEntry {
             security_level: wire.security_level,
             is_bonded: wire.bonded,
             irk: wire.irk,
-        }
-    }
-}
-
-impl From<StoredTransportMode> for TransportMode {
-    fn from(stored: StoredTransportMode) -> Self {
-        match stored {
-            StoredTransportMode::Usb => Self::Usb,
-            StoredTransportMode::Ble => Self::Ble,
-        }
-    }
-}
-
-impl TryFrom<TransportMode> for StoredTransportMode {
-    type Error = Error;
-
-    fn try_from(wire: TransportMode) -> Result<Self, Error> {
-        match wire {
-            TransportMode::Usb => Ok(Self::Usb),
-            TransportMode::Ble => Ok(Self::Ble),
-            TransportMode::Unknown(_) => Err(Error::InvalidArgument),
         }
     }
 }

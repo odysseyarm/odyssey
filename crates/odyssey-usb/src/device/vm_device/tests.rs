@@ -1,7 +1,7 @@
 use odyssey_protocol::v1::{
-    Channel, Error as WireError, PairingError, PairingResult, Prop, PropId, Stream,
+    Channel, ConfigId, Error as WireError, PairingError, PairingResult, Prop, PropId, Stream,
 };
-use odyssey_protocol::{ImuBatcher, Port, ReadRegisterResponse};
+use odyssey_protocol::{ImuBatcher, List, Port, ReadRegisterResponse};
 
 use super::test_peer::{Peer, hello, link};
 use super::*;
@@ -105,19 +105,19 @@ async fn responses_reach_the_request_with_their_id_in_any_order() {
     });
     let (first, body) = peer.request().await;
     assert!(matches!(body, Request::ReadProp(PropId::Uuid)));
-    let mode = tokio::spawn({
+    let bonds = tokio::spawn({
         let device = device.clone();
-        async move { device.get_transport_mode().await }
+        async move { device.list_bonds().await }
     });
     let (second, body) = peer.request().await;
-    assert!(matches!(body, Request::GetTransportMode));
+    assert!(matches!(body, Request::ListBonds));
     assert_ne!(first, second);
-    peer.answer(second, Ok(Response::TransportMode(TransportMode::Ble)))
+    peer.answer(second, Ok(Response::Bonds(List::default())))
         .await;
     peer.answer(first, Ok(Response::Prop(Prop::Uuid([9; 6]))))
         .await;
     assert_eq!(uuid.await.unwrap().unwrap(), [9; 6]);
-    assert_eq!(mode.await.unwrap().unwrap(), TransportMode::Ble);
+    assert_eq!(bonds.await.unwrap().unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -173,17 +173,17 @@ async fn a_message_beyond_the_peers_limit_is_never_sent() {
 #[tokio::test]
 async fn a_reply_under_a_different_or_unknown_endpoint_key_fails_its_request() {
     let (device, mut peer) = link();
-    for key in [Request::SetTransportMode(TransportMode::Usb).key(), [0; 4]] {
+    for key in [Request::ReadConfig(ConfigId::Accel).key(), [0; 4]] {
         let reading = tokio::spawn({
             let device = device.clone();
-            async move { device.get_transport_mode().await }
+            async move { device.read_uuid().await }
         });
         let (id, request) = peer.request().await;
-        assert!(matches!(request, Request::GetTransportMode));
+        assert!(matches!(request, Request::ReadProp(PropId::Uuid)));
         peer.send(&UnitMsg::Response {
             id,
             key,
-            result: Ok(Response::TransportMode(TransportMode::Usb)),
+            result: Ok(Response::Prop(Prop::Uuid([9; 6]))),
         })
         .await;
         assert!(matches!(

@@ -105,9 +105,6 @@ pub struct Device {
     pub control: bool,
     /// The USB firmware update mode available on this link.
     pub dfu: DfuMode,
-    /// The firmware selects USB while plugged into a computer and Bluetooth otherwise.
-    /// `SetTransportMode` only reports the link in use.
-    pub auto_transport: bool,
     /// The full application version reported by the device, or from its USB descriptor
     /// when the protocol does not expose it. The numeric core may differ from
     /// `firmware_version`: a runtime-only DFU application reports only its major there.

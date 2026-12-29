@@ -37,10 +37,6 @@ fn pairing_notice(outcome: Result<SystemPairingResult, String>) -> Notice {
                 .into(),
         ),
         Ok(SystemPairingResult::Cancelled) => Notice::Text("Pairing cancelled".into()),
-        Ok(SystemPairingResult::NotBleMode) => Notice::Text(
-            "The tracker must use Bluetooth to pair with this computer. Under How the tracker connects, select Use Bluetooth. Then select Pair with this computer again."
-                .into(),
-        ),
         Err(error) => Notice::Text(format!(
             "Couldn't pair with this computer. Make sure Bluetooth is turned on in your computer's settings, then select Pair with this computer again. ({error})"
         )),

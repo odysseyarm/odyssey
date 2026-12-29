@@ -28,7 +28,6 @@ def device() -> ohc.Device:
         transport=ohc.Transport.USB,
         control=True,
         dfu=ohc.DfuMode.NONE,
-        auto_transport=False,
         firmware_version=None,
         firmware_version_string=None,
         events_transport=ohc.EventsTransport.WIRED,

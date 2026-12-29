@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use nusb::ErrorKind;
+use odyssey_protocol::v1::PairingError;
 use odyssey_protocol::v1::frame::WriteError;
-use odyssey_protocol::v1::{PairingError, TransportMode};
 
 use crate::device::StreamKind;
 
@@ -84,12 +84,6 @@ pub enum Error {
     /// `Debug` form of that message.
     #[error("unexpected reply: {0}")]
     UnexpectedReply(String),
-    /// The device is not in the transport mode the operation needs.
-    #[error("the device is in {actual:?} mode, not {expected:?}")]
-    WrongTransportMode {
-        expected: TransportMode,
-        actual: TransportMode,
-    },
     /// A stream of this kind is already open on the device.
     #[error("a {0:?} stream is already open")]
     StreamOpen(StreamKind),

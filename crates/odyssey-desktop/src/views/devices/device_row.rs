@@ -8,9 +8,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Styled as _, Subscription, Window, div,
 };
-use odyssey_hub_common::device::{
-    Availability, Device, DeviceGate, DfuMode, EventsTransport, Transport,
-};
+use odyssey_hub_common::device::{Availability, Device, DeviceGate, DfuMode};
 
 use super::firmware_state::FirmwareManifestModel;
 use super::mount::Mount;
@@ -20,7 +18,7 @@ use crate::components::firmware_update::{
     FirmwareUpdateManager, UpdateTicker, device_firmware_update,
 };
 use crate::components::image_viewer::ImageViewer;
-use crate::components::sensor_settings::{SensorSettings, TransportModePanel};
+use crate::components::sensor_settings::SensorSettings;
 use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::components::wizard::Icon;
 use crate::hub::Hub;
@@ -33,16 +31,6 @@ use crate::views::device_label::{
 /// The firmware version shown for a device until it reports its own.
 const UNKNOWN_FIRMWARE_VERSION: [u32; 3] = [0, 0, 0];
 
-/// What to add after the transport name when the device is reached some other
-/// way than the name says.
-fn transport_suffix(device: &Device) -> &'static str {
-    match (device.transport, device.events_transport) {
-        (Transport::Usb, EventsTransport::Bluetooth) => " (aim data over Bluetooth)",
-        (Transport::UsbMux, _) if device.control => " (also connected by USB)",
-        _ => "",
-    }
-}
-
 pub(super) struct ConnectedDeviceRow {
     hub: Entity<Hub>,
     device: Device,
@@ -50,7 +38,6 @@ pub(super) struct ConnectedDeviceRow {
     manager: FirmwareUpdateManager,
     is_updating: bool,
     sensor_settings: Entity<SensorSettings>,
-    transport_panel: Entity<TransportModePanel>,
     forget: Entity<Forget>,
     /// Read from the tracker the first time its settings open.
     bonds: Option<Entity<BondsPanel>>,
@@ -79,7 +66,6 @@ impl ConnectedDeviceRow {
         let is_updating = manager.is_updating(device.uuid);
         let name_input = cx.new(|cx| InputState::new(window, cx));
         let sensor_settings = cx.new(|cx| SensorSettings::new(device.clone(), window, cx));
-        let transport_panel = cx.new(|cx| TransportModePanel::new(device.clone(), cx));
         let image_viewer = cx.new(|cx| ImageViewer::new(device.clone(), is_updating, cx));
         let (_, ticker): (_, Entity<UpdateTicker>) = FirmwareUpdateManager::global(cx);
 
@@ -108,7 +94,6 @@ impl ConnectedDeviceRow {
             manager,
             is_updating,
             sensor_settings,
-            transport_panel,
             forget,
             bonds: None,
             mount: None,
@@ -147,8 +132,6 @@ impl ConnectedDeviceRow {
         }
         self.device = device.clone();
         self.sensor_settings
-            .update(cx, |panel, cx| panel.set_device(device.clone(), cx));
-        self.transport_panel
             .update(cx, |panel, cx| panel.set_device(device.clone(), cx));
         let is_updating = self.is_updating;
         self.image_viewer
@@ -321,14 +304,7 @@ impl ConnectedDeviceRow {
         } else if device.availability.battery == Availability::Unavailable {
             facts.push(("Battery", fact("Not reported")));
         }
-        facts.push((
-            "Connection",
-            fact(format!(
-                "{}{}",
-                transport_name(device.transport),
-                transport_suffix(device)
-            )),
-        ));
+        facts.push(("Connection", fact(transport_name(device.transport))));
         let firmware = if let Some(version) = device.firmware_identity.known() {
             version.to_string()
         } else if device.firmware_version != UNKNOWN_FIRMWARE_VERSION {
@@ -422,9 +398,7 @@ impl ConnectedDeviceRow {
         if device.availability.camera_settings != Availability::Unavailable {
             parts.push(self.sensor_settings.clone().into_any_element());
         }
-        let mut pairing = ui::card(p)
-            .child(ui::card_title(p, "Pairings"))
-            .child(self.transport_panel.clone());
+        let mut pairing = ui::card(p).child(ui::card_title(p, "Pairings"));
         if let Some(bonds) = &self.bonds {
             let (forget_all, status) = self.forget.update(cx, |forget, cx| {
                 (forget.button(p, cx), forget.status().to_owned())
