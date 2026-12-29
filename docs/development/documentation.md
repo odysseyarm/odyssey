@@ -9,6 +9,7 @@ Contribution workflow belongs in the root [CONTRIBUTING.md](../../CONTRIBUTING.m
 Development guides describe how to change and verify the system. Tool guides
 describe commands and hardware operations. Architecture contracts and their
 rationale belong in [the specification](../../spec/README.md).
+The root [AGENTS.md](../../AGENTS.md) only points coding agents to these pages.
 
 User instructions for the Desktop application belong in the
 [website repository](https://github.com/odysseyarm/odysseyarm.github.io).

@@ -89,6 +89,9 @@ Run these commands from the repository root. `cargo xtask dongle --help` lists e
 # app.bin and vendor bridge and update-stage ZIPs
 cargo xtask dongle dist
 
+# Build the application and program it over SWD. The dongle needs the Odyssey update stage.
+cargo xtask dongle flash-swd
+
 # Print the defmt log from the dongle's serial port
 cargo xtask dongle attach --port COM79
 ```
@@ -102,6 +105,14 @@ cargo build
 # Check code size
 cargo size --release
 ```
+
+To build for the nRF52840 DK, which logs over RTT instead of USB serial, run:
+
+```bash
+cargo build --release --config .cargo/config-dk.toml --features rtt
+```
+
+The build reads the memory map that the `BOARD` environment variable selects: `firmware/memory/memory-dongle.kdl` for `dongle` or when it is unset, and `firmware/dongle-fw/memory-dk.kdl` for `dk`. The Cargo configurations set the variable.
 
 ## Memory layout
 
