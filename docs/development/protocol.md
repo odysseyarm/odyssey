@@ -287,24 +287,6 @@ The [dongle protocol](../../crates/odyssey-protocol/src/v1/dongle.rs) defines th
 Every link uses the shared [frame reader and writer](../../crates/odyssey-protocol/src/v1/frame.rs).
 [Report streaming](report-streaming.md) describes relay sizing and report packing.
 
-### Routes through multiple relays
-
-The host opens each downstream relay with `MuxDevice::open_relay` and
-checks its `Hello` before addressing its children. Each relay unwraps one
-`Relay` addressed to its next link. A reply or report travels back inside
-one envelope per hop on its original channel. Each parent has a separate
-routing table, so a child address is local to its parent.
-
-The host accepts up to four relays, including the USB root. It rejects a
-repeated relay serial. Each nested control envelope costs up to 18 bytes
-of the parent's transfer budget. The host rejects requests that do not
-fit instead of fragmenting them. A downstream sender must also fit its
-replies and reports within the return path's limits.
-
-Only a node that serves the dongle protocol can act as a relay. A tracker
-cannot forward messages. The USB dongle firmware operates as a BLE central,
-so two of these dongles cannot form a wireless chain.
-
 `VmConnectionInfo::open` accepts an optional hardware UUID. The hub can
 discover the UUID from `Hello` or check it against a known identity without
 changing stream subscriptions. A Bluetooth link address can differ from
