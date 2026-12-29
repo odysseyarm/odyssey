@@ -304,10 +304,7 @@ impl ConnectedDeviceRow {
         } else if device.availability.battery == Availability::Unavailable {
             facts.push(("Battery", fact("Not reported")));
         }
-        facts.push((
-            "Connection",
-            fact(transport_name(device.transport)),
-        ));
+        facts.push(("Connection", fact(transport_name(device.transport))));
         let firmware = if let Some(version) = device.firmware_identity.known() {
             version.to_string()
         } else if device.firmware_version != UNKNOWN_FIRMWARE_VERSION {
@@ -401,8 +398,7 @@ impl ConnectedDeviceRow {
         if device.availability.camera_settings != Availability::Unavailable {
             parts.push(self.sensor_settings.clone().into_any_element());
         }
-        let mut pairing = ui::card(p)
-            .child(ui::card_title(p, "Pairings"));
+        let mut pairing = ui::card(p).child(ui::card_title(p, "Pairings"));
         if let Some(bonds) = &self.bonds {
             let (forget_all, status) = self.forget.update(cx, |forget, cx| {
                 (forget.button(p, cx), forget.status().to_owned())
