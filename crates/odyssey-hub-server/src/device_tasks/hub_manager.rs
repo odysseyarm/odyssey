@@ -319,17 +319,29 @@ impl HubManager {
                 let result = self.hub.cancel_pairing().await.map_err(TaskError::from);
                 let _ = reply.send(result);
             }
+            ControlCommand::PairTracker { tracker, reply } => {
+                let result = self.hub.pair_tracker(&tracker).await;
+                if let Ok(paired) = &result {
+                    self.device_name(&tracker, paired.tracker).await;
+                    self.publish_bonds(vec![paired.tracker]).await;
+                }
+                let _ = reply.send(result.map_err(TaskError::from));
+            }
             ControlCommand::ClearBonds { reply } => {
                 let result = self.hub.clear_bonds().await.map_err(TaskError::from);
                 if result.is_ok() {
-                    self.bonded.clear();
-                    self.context
-                        .send_message(Message::DongleUpdate(self.dongle_info()))
-                        .await;
+                    self.publish_bonds(Vec::new()).await;
                 }
                 let _ = reply.send(result);
             }
         }
+    }
+
+    async fn publish_bonds(&mut self, bonded: Vec<DeviceAddress>) {
+        self.bonded = bonded;
+        self.context
+            .send_message(Message::DongleUpdate(self.dongle_info()))
+            .await;
     }
 
     /// Reports the outcome of a pairing attempt as a `DonglePairingResult` event once the

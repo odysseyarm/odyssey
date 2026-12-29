@@ -5,13 +5,12 @@ use gpui::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
     Window, div,
 };
-use odyssey_hub_client::client::{Bond, ClientError, SystemPairingResult};
+use odyssey_hub_client::client::{Bond, SystemPairingResult};
 use odyssey_hub_common::device::Device;
 
-use super::pairing_state::{NOT_CONNECTED, PAIRING_TIMEOUT_MS};
+use super::{NOT_CONNECTED, on_runtime};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
-use crate::runtime;
 use crate::theme::palette;
 use crate::views::device_label::format_address;
 use crate::views::devices::MONO_FONT;
@@ -19,15 +18,8 @@ use crate::views::devices::MONO_FONT;
 /// Bond slots of an ATS Lite.
 const MAX_BONDS: usize = 4;
 
-/// Runs one hub call on the tokio runtime.
-async fn on_runtime<T: Send + 'static>(
-    call: impl Future<Output = Result<T, ClientError>> + Send + 'static,
-) -> Result<T, String> {
-    runtime::spawn(async move { call.await.map_err(|error| error.to_string()) })
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(std::convert::identity)
-}
+/// How long the tracker waits for this computer's Bluetooth.
+const PAIRING_TIMEOUT_MS: u32 = 120_000;
 
 /// The outcome of the last pairing or removal, shown under the list.
 enum Notice {

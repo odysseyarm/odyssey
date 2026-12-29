@@ -3,7 +3,7 @@
 //! [`Dongle`] answers requests addressed to the dongle itself. The model routes `Relay`
 //! messages between the host and units.
 
-use odyssey_protocol::control::BondEntry;
+use odyssey_protocol::control::{BondEntry, ble_address};
 use odyssey_protocol::v1::{
     BondedDevice, Capabilities, Channel, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest,
     DongleResponse, DongleToHost, Error, Hello, HostHello, MAX_DEVICES, PairingError,
@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use super::accessory::{Accessories, HostSession};
 use super::model::{Errors, send};
 use super::transfer::{ToHost, encode};
+use super::unit::Unit;
 use super::{DongleState, Uuid};
 
 const FIRMWARE: FirmwareVersion = FirmwareVersion::Stable { core: [0, 1, 15] };
@@ -40,7 +41,7 @@ pub(crate) struct Dongle {
     /// Marker boards the dongle is paired with, the oldest pairing first.
     pub(crate) boards: Vec<Uuid>,
     pub(crate) pairing_deadline: Option<u64>,
-    /// Units connected over BLE, by address.
+    /// Units connected over BLE, by their Bluetooth address.
     pub(crate) connected: Vec<Uuid>,
     pub(crate) list_subscribed: bool,
     pub(crate) negotiated: bool,
@@ -68,6 +69,24 @@ impl Dongle {
             next_advertisement: None,
             host_epoch: 0,
         }
+    }
+
+    /// The Bluetooth address, which is how a unit knows the dongle.
+    pub(crate) const fn address(&self) -> Uuid {
+        ble_address(self.uuid)
+    }
+
+    /// Whether the dongle and `unit` hold the same key for each other.
+    pub(crate) fn is_bonded_with(&self, unit: &Unit) -> bool {
+        let of = |entry: &BondEntry, address| entry.is_bonded && entry.bd_addr == address;
+        self.bond.as_ref().is_some_and(|bond| {
+            let theirs = &bond.entry;
+            of(theirs, unit.address())
+                && unit
+                    .bonds
+                    .iter()
+                    .any(|ours| of(ours, self.address()) && ours.ltk == theirs.ltk)
+        })
     }
 
     pub(crate) fn write(&self, state: &mut DongleState) {
@@ -166,12 +185,12 @@ impl Dongle {
     }
 
     /// Records which units are connected, telling a subscribed host of a change.
-    pub(crate) fn set_connected<'a>(
+    pub(crate) fn set_connected(
         &mut self,
-        units: impl Iterator<Item = &'a Uuid> + Clone,
+        units: impl Iterator<Item = Uuid> + Clone,
         errors: &mut Errors,
     ) {
-        if self.connected.iter().eq(units.clone()) {
+        if self.connected.iter().copied().eq(units.clone()) {
             return;
         }
         self.connected.clear();

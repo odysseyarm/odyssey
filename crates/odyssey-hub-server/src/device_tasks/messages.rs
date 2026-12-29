@@ -11,7 +11,7 @@ use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Refusal;
-use odyssey_usb::device::{MuxDevice, VmDevice};
+use odyssey_usb::device::{MuxDevice, Paired, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::transport_selection::TransportSelection;
@@ -58,6 +58,7 @@ impl From<odyssey_usb::Error> for TaskError {
         let message = error.to_string();
         match error {
             odyssey_usb::Error::Closed => Self::NotConnected(message),
+            odyssey_usb::Error::Pairing(error) => Self::Other(pairing_failure(error).to_owned()),
             _ => Self::Other(message),
         }
     }
@@ -221,6 +222,10 @@ pub(crate) enum DeviceTaskMessage {
     CancelPairing {
         reply: Reply<()>,
     },
+    /// The unit's USB cable, for the dongle to pair with it.
+    PairingLink {
+        reply: Reply<VmDevice>,
+    },
     /// The net core version read back from the application. Sent by the
     /// probe that starts when the control endpoint attaches, because the
     /// application only learns it once its BLE controller has answered. Marks the
@@ -334,6 +339,7 @@ impl DeviceTaskMessage {
             | Self::UndoZeroChange(_)
             | Self::StartPairing { .. }
             | Self::CancelPairing { .. }
+            | Self::PairingLink { .. }
             | Self::SetNetCoreVersion(_)
             | Self::SetBootloaderVersion(_)
             | Self::ListBonds { .. }
@@ -371,6 +377,11 @@ pub(crate) enum DongleTaskMessage {
     },
     CancelPairing {
         reply: Reply<()>,
+    },
+    /// Pairs the dongle with a unit that is plugged in, too.
+    PairTracker {
+        tracker: VmDevice,
+        reply: Reply<Paired>,
     },
     ClearBonds {
         reply: Reply<()>,

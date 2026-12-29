@@ -1,7 +1,7 @@
 //! Routing of a dongle's commands: accessory requests go to the dongle at once, and pairing
 //! and bond commands queue for the hub manager.
 
-use odyssey_usb::device::MuxDevice;
+use odyssey_usb::device::{MuxDevice, Paired, VmDevice};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -9,17 +9,35 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use super::super::messages::{AccessoryReply, DongleTaskMessage, Reply};
 
 pub(super) enum ControlCommand {
-    StartPairing { timeout_ms: u32, reply: Reply<()> },
-    CancelPairing { reply: Reply<()> },
-    ClearBonds { reply: Reply<()> },
+    StartPairing {
+        timeout_ms: u32,
+        reply: Reply<()>,
+    },
+    CancelPairing {
+        reply: Reply<()>,
+    },
+    PairTracker {
+        tracker: VmDevice,
+        reply: Reply<Paired>,
+    },
+    ClearBonds {
+        reply: Reply<()>,
+    },
 }
 
 impl ControlCommand {
     fn reject(self) {
-        let (Self::StartPairing { reply, .. }
-        | Self::CancelPairing { reply }
-        | Self::ClearBonds { reply }) = self;
-        let _ = reply.send(Err("Dongle control command queue unavailable".into()));
+        let error = "Dongle control command queue unavailable".into();
+        match self {
+            Self::StartPairing { reply, .. }
+            | Self::CancelPairing { reply }
+            | Self::ClearBonds { reply } => {
+                let _ = reply.send(Err(error));
+            }
+            Self::PairTracker { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+        }
     }
 }
 
@@ -86,6 +104,9 @@ pub(super) fn dispatch(
                 }
                 DongleTaskMessage::CancelPairing { reply } => {
                     ControlCommand::CancelPairing { reply }
+                }
+                DongleTaskMessage::PairTracker { tracker, reply } => {
+                    ControlCommand::PairTracker { tracker, reply }
                 }
                 DongleTaskMessage::ClearBonds { reply } => ControlCommand::ClearBonds { reply },
             };

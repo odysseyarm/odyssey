@@ -31,7 +31,7 @@ The sidebar has one page for each thing people come to do:
 
 - **Setup** chooses the display and tracker, then checks aim with Zero tracker. When the tracker is on another screen than the chosen display, it offers to move it. With more than five trackers, the list gets a search and scrolls in its own space, and the chosen tracker stays above it. The list in Zero tracker works the same way (`views/zero/tracker_choice.rs`), so its controls stay on the screen.
 - **Screens** has a picture of every calibrated screen, alone or grouped, with the trackers under the one they aim at. A menu has the exposure they share and each screen's calibration history.
-- **Devices** holds connected trackers with everything set for each one, including the screen it is on and where its exposure comes from, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
+- **Devices** holds connected trackers with everything set for each one, including the screen it is on and where its exposure comes from, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens a card at the top of the page that pairs a tracker with a dongle. Both are plugged in, so the hub makes a key and gives it to each of them (`MuxDevice::pair_tracker` in `odyssey-usb`), without a pairing mode or a radio.
 - **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.
 - **Settings** holds everything about the app itself, and USB diagnostics for a device that doesn't show up on its own page.
 

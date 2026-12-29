@@ -2,6 +2,7 @@ use odyssey_protocol::accessory::{
     self, BOND_CAPACITY, Command as AccessoryCommand, Error as AccessoryError,
     Event as AccessoryEvent, Profile, Reply, Request as AccessoryRequest,
 };
+use odyssey_protocol::control::ble_address;
 use odyssey_protocol::image::{ImageCommand, ImageStatusCode, ImageStreamConfig};
 use odyssey_protocol::marker_control::Mode;
 use odyssey_protocol::v1::{
@@ -14,6 +15,9 @@ use odyssey_protocol::{List, Port, ota};
 use super::super::transfer::{ToHost, encode, encode_request, read_all};
 use super::super::{dongle_uuid, unit_uuid};
 use super::*;
+
+/// What a dongle calls the first unit.
+const UNIT_ADDRESS: Uuid = ble_address(UNIT_UUID);
 
 fn model() -> Model {
     Model::new(broadcast::channel(1).0, SensorModel::default())
@@ -61,13 +65,13 @@ async fn nested_relay_routes_control_and_sensor_data_by_identity() {
     let target = Target::default();
     run(&mut model, target, Command::BleRange { in_range: true });
     run(&mut model, target, Command::Pair { timeout_ms: 500 });
-    assert_eq!(connected(&model, DONGLE_UUID), &[UNIT_UUID]);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
     let _ = from_dongle(&mut replies);
 
     let root = dongle_uuid(1);
     let mut bridge = Dongle::new(root);
     bridge.set_plugged(true);
-    bridge.set_connected([DONGLE_UUID].iter(), &mut model.errors);
+    bridge.set_connected(std::iter::once(DONGLE_UUID), &mut model.errors);
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
     let (sender, incoming) = mpsc::channel(32);
     bridge.mux = Some(sender);
@@ -128,13 +132,13 @@ async fn nested_relay_routes_control_and_sensor_data_by_identity() {
         ));
         assert_eq!(
             inner.request_devices().await.unwrap().as_slice(),
-            &[UNIT_UUID]
+            &[UNIT_ADDRESS]
         );
         let keys = inner.supported_endpoints().await.unwrap().unwrap();
         assert!(keys.contains(&DongleRequest::ListDevices.key()));
         let route = VmConnectionInfo::ViaMux {
             mux: inner,
-            device_addr: UNIT_UUID,
+            device_addr: UNIT_ADDRESS,
         };
         assert!(matches!(
             route.clone().open(Some(unit_uuid(2))).await,
@@ -315,7 +319,7 @@ fn a_dongle_reports_its_device_list_only_when_it_changes() {
             })
             .collect()
     };
-    assert_eq!(lists(&mut host), [vec![UNIT_UUID]]);
+    assert_eq!(lists(&mut host), [vec![UNIT_ADDRESS]]);
     let away = Command::BleRange { in_range: false };
     run(&mut host.model, Target::default(), away.clone());
     assert_eq!(lists(&mut host), [Vec::<Uuid>::new()]);
@@ -723,7 +727,7 @@ fn relayed(transfers: &mut mpsc::Receiver<ToHost>) -> Vec<(Channel, UnitMsg)> {
         else {
             panic!("not a relay: {message:?}");
         };
-        assert_eq!(unit, UNIT_UUID);
+        assert_eq!(unit, UNIT_ADDRESS);
         messages.extend(
             read_all::<UnitMsg>(&(channel, bytes.0.to_vec()))
                 .into_iter()
@@ -740,7 +744,7 @@ fn relay_to_unit(request_id: u16, body: Request) -> Vec<u8> {
         .extend_from_slice(&encode_request(request_id, body))
         .unwrap();
     let relay = HostToDongle::Relay {
-        unit: UNIT_UUID,
+        unit: UNIT_ADDRESS,
         channel: Channel::Control,
         bytes,
     };
@@ -760,7 +764,7 @@ fn a_unit_reached_through_the_dongle_answers_over_the_relay() {
         Target::default(),
         Command::Pair { timeout_ms: 1000 },
     );
-    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
     let mut transfers = plugged_dongle(&mut model);
     model.mux_transfer(
         DONGLE_UUID,
@@ -1014,18 +1018,18 @@ fn a_dongle_connects_only_the_unit_it_last_paired_with() {
     let pair = Command::Pair { timeout_ms: 1000 };
     run(&mut model, Target::default(), pair.clone());
     run(&mut model, Target::unit(second_unit), pair.clone());
-    assert_eq!(connected(&model, DONGLE_UUID), [second_unit]);
+    assert_eq!(connected(&model, DONGLE_UUID), [ble_address(second_unit)]);
     assert!(!model.units[&UNIT_UUID].bonded);
     run(&mut model, Target::default(), pair.clone());
-    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
 
     let moved = Target {
         unit: Some(second_unit),
         dongle: Some(second_dongle),
     };
     run(&mut model, moved, pair);
-    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
-    assert_eq!(connected(&model, second_dongle), [second_unit]);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
+    assert_eq!(connected(&model, second_dongle), [ble_address(second_unit)]);
 
     run(&mut model, moved, Command::BleRange { in_range: false });
     assert_eq!(connected(&model, second_dongle), &[] as &[Uuid]);
@@ -1040,6 +1044,58 @@ fn a_dongle_connects_only_the_unit_it_last_paired_with() {
     assert!(!model.units[&UNIT_UUID].bonded);
 }
 
+/// Gives the first unit and `dongle` the same key, as a computer does that both are plugged into.
+fn share_key(model: &mut Model, dongle: Uuid, ltk: [u8; 16]) {
+    let bond = |peer| BondEntry::from(BondRecord::with_key(ble_address(peer), ltk));
+    let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+    unit.add_bond(bond(dongle)).unwrap();
+    model.dongles.get_mut(&dongle).unwrap().bond = Some(Bond {
+        entry: bond(UNIT_UUID),
+        name: DeviceName::default(),
+    });
+    model.reconcile();
+}
+
+#[test]
+fn a_unit_keeps_its_link_and_goes_to_another_dongle_when_it_ends() {
+    let mut model = model();
+    let second = dongle_uuid(1);
+    run(
+        &mut model,
+        Target::default(),
+        Command::AddDongle { uuid: second },
+    );
+    let plug = |model: &mut Model, dongle, plugged| {
+        run(
+            model,
+            Target::dongle(dongle),
+            Command::DongleUsb { plugged },
+        );
+    };
+    plug(&mut model, second, true);
+    plug(&mut model, DONGLE_UUID, true);
+    share_key(&mut model, second, [1; 16]);
+    share_key(&mut model, DONGLE_UUID, [2; 16]);
+    assert_eq!(model.units[&UNIT_UUID].link, Some(second));
+
+    plug(&mut model, second, false);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
+    plug(&mut model, second, true);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
+    assert_eq!(connected(&model, second), &[] as &[Uuid]);
+}
+
+#[test]
+fn a_unit_and_a_dongle_with_different_keys_do_not_connect() {
+    let mut model = model();
+    let _transfers = plugged_dongle(&mut model);
+    share_key(&mut model, DONGLE_UUID, [1; 16]);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
+    model.units.get_mut(&UNIT_UUID).unwrap().bonds[0].ltk = [2; 16];
+    model.reconcile();
+    assert_eq!(connected(&model, DONGLE_UUID), &[] as &[Uuid]);
+}
+
 #[test]
 fn a_restarted_unit_reconnects_and_forgets_its_sessions() {
     let mut model = model();
@@ -1049,7 +1105,7 @@ fn a_restarted_unit_reconnects_and_forgets_its_sessions() {
         Target::default(),
         Command::Pair { timeout_ms: 1000 },
     );
-    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
     let ask = |model: &mut Model, id, request| {
         model.unit_transfer(UNIT_UUID, &encode_request(id, request));
     };
@@ -1068,7 +1124,7 @@ fn a_restarted_unit_reconnects_and_forgets_its_sessions() {
     assert_eq!(connected(&model, DONGLE_UUID), &[] as &[Uuid]);
 
     model.tick(model.time_ms + 50);
-    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_UUID]);
+    assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
     assert!(!model.units[&UNIT_UUID].ble_host.negotiated);
 }
 

@@ -9736,7 +9736,6 @@ dependencies = [
  "odyssey-protocol",
  "odyssey-usb",
  "odyssey-usb-power",
- "rand 0.8.8",
  "ratatui",
  "serde",
  "serde_json",

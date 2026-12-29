@@ -180,7 +180,8 @@ impl DevicesView {
     ) -> Div {
         let id = |name: &'static str| (ElementId::from(stable_id.to_owned()), name);
         let mut buttons = div().flex().flex_wrap().gap_2();
-        if pairs_trackers {
+        if let (true, AccessoryRadio::Dongle { id: dongle }) = (pairs_trackers, &connection.radio) {
+            let dongle = dongle.clone();
             buttons = buttons.child(
                 button(
                     id("pair-tracker"),
@@ -189,8 +190,10 @@ impl DevicesView {
                     p,
                 )
                 .small()
-                .disabled(self.pairing)
-                .on_click(cx.listener(|this, _, _, cx| this.open_pairing(cx))),
+                .disabled(self.pairing.is_some())
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open_pairing(Some(dongle.clone()), cx)),
+                ),
             );
         }
         if connection
@@ -371,20 +374,19 @@ impl DevicesView {
                     ));
                 }
             }
-            let pairing = match &connection.radio {
+            let forget = match &connection.radio {
                 AccessoryRadio::Dongle { id } => self
-                    .dongle_pairing
+                    .forget
                     .get(id)
                     .filter(|_| working.is_some_and(|dongle| !dongle.bonded_devices.is_empty())),
                 _ => None,
             };
-            if let Some(pairing) = pairing {
-                let (forget_all, status) = pairing.update(cx, |pairing, cx| {
-                    (pairing.forget_all(p, cx), pairing.status().to_owned())
+            if let Some(forget) = forget {
+                let (button, status) = forget.update(cx, |forget, cx| {
+                    (forget.button(p, cx), forget.status().to_owned())
                 });
-                details = details.child(forget_all);
-                // The pairing steps show it while they are open.
-                if !self.pairing && !status.is_empty() {
+                details = details.child(button);
+                if !status.is_empty() {
                     details = details.child(muted(status));
                 }
             }

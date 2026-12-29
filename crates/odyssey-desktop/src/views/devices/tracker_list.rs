@@ -118,7 +118,7 @@ impl DevicesView {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(self.pair_tracker_button(ButtonKind::Primary, p, cx))
+                    .children(self.pair_tracker_button(ButtonKind::Primary, p, cx))
                     .child(
                         button("open-usb-diagnostics", "USB diagnostics", ButtonKind::Ghost, p)
                             .small()
@@ -200,7 +200,7 @@ impl DevicesView {
                     .justify_between()
                     .gap_2()
                     .child(ui::card_title(p, format!("Connected devices · {total}")))
-                    .child(self.pair_tracker_button(ButtonKind::Secondary, p, cx)),
+                    .children(self.pair_tracker_button(ButtonKind::Secondary, p, cx)),
             )
             .when(findable, |card| {
                 card.child(Input::new(&self.search).small().cleanable(true))
@@ -711,15 +711,17 @@ impl DevicesView {
         })
     }
 
+    /// `None` while the card that it opens shows.
     fn pair_tracker_button(
         &self,
         kind: ButtonKind,
         p: &Palette,
         cx: &mut Context<'_, Self>,
-    ) -> ui::Button {
-        button("pair-tracker", "Pair tracker", kind, p)
-            .small()
-            .disabled(self.pairing)
-            .on_click(cx.listener(|this, _, _, cx| this.open_pairing(cx)))
+    ) -> Option<ui::Button> {
+        self.pairing.is_none().then(|| {
+            button("pair-tracker", "Pair tracker", kind, p)
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| this.open_pairing(None, cx)))
+        })
     }
 }

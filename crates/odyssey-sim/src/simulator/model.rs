@@ -135,6 +135,14 @@ impl Model {
         Some(action(unit, &mut io))
     }
 
+    /// The unit with this Bluetooth address.
+    fn unit_at(&self, address: Uuid) -> Option<Uuid> {
+        self.units
+            .values()
+            .find(|unit| unit.address() == address)
+            .map(|unit| unit.uuid)
+    }
+
     fn unit_id(&self, target: Target) -> Result<Uuid, SimError> {
         target
             .unit
@@ -225,7 +233,9 @@ impl Model {
                     && channel == Channel::Control
                     && dongle.connected.contains(&unit) =>
                 {
-                    self.with_unit(unit, |unit, io| unit.transfer(&bytes, Link::Ble, io));
+                    if let Some(uuid) = self.unit_at(unit) {
+                        self.with_unit(uuid, |unit, io| unit.transfer(&bytes, Link::Ble, io));
+                    }
                 }
                 Item::Message(HostToDongle::Relay { unit, channel, .. }) => {
                     self.errors.unsupported(("relay", unit, channel));
@@ -420,7 +430,6 @@ impl Model {
                 .values_mut()
                 .find(|unit| unit.in_range && unit.pairing_deadline.is_some()),
         ) {
-            dongle.pairing_deadline = None;
             let bond = |peer| BondEntry {
                 bd_addr: peer,
                 ltk: BOND_KEY,
@@ -429,22 +438,29 @@ impl Model {
                 irk: None,
             };
             unit.pairing_deadline = None;
-            unit.bond = Some(bond(dongle.uuid));
+            // Its places can fill up while the window is open.
+            if unit.add_bond(bond(dongle.address())).is_err() {
+                unit.pairing_result(Err(PairingError::BondsFull), &mut self.errors);
+                continue;
+            }
+            dongle.pairing_deadline = None;
+            // The unit dropped its last host for the pairing.
+            unit.set_link(Some(dongle.uuid));
             let name = DeviceName::from_str_lossy(&unit.name);
             dongle.bond = Some(Bond {
-                entry: bond(unit.uuid),
+                entry: bond(unit.address()),
                 name: name.clone(),
             });
             unit.pairing_result(
                 Ok(BondedDevice {
-                    addr: dongle.uuid,
+                    addr: dongle.address(),
                     name: DeviceName::from_str_lossy("Odyssey Simulated Dongle"),
                 }),
                 &mut self.errors,
             );
             let paired = DongleToHost::PairingResult(PairingResult {
                 result: Ok(BondedDevice {
-                    addr: unit.uuid,
+                    addr: unit.address(),
                     name,
                 }),
             });
@@ -461,25 +477,21 @@ impl Model {
             }
         }
         for unit in self.units.values_mut() {
-            let dongle = unit
-                .bond
-                .as_ref()
-                .filter(|ours| ours.is_bonded)
-                .and_then(|ours| {
-                    self.dongles.get(&ours.bd_addr).filter(|dongle| {
-                        dongle.bond.as_ref().is_some_and(|bond| {
-                            let theirs = &bond.entry;
-                            theirs.bd_addr == unit.uuid
-                                && theirs.is_bonded
-                                && theirs.ltk == ours.ltk
-                        })
-                    })
-                });
-            unit.bonded = dongle.is_some();
-            let link = dongle
-                .filter(|dongle| unit.in_range && dongle.plugged && self.time_ms >= unit.ble_resume)
-                .map(|dongle| dongle.uuid);
-            unit.set_link(link);
+            let bonded: Vec<_> = self
+                .dongles
+                .values()
+                .filter(|dongle| dongle.is_bonded_with(unit))
+                .collect();
+            unit.bonded = !bonded.is_empty();
+            let in_reach = unit.in_range && self.time_ms >= unit.ble_resume;
+            let reachable: Vec<_> = bonded
+                .iter()
+                .filter(|dongle| in_reach && dongle.plugged)
+                .map(|dongle| dongle.uuid)
+                .collect();
+            // It has one link at a time, and keeps it for as long as it lasts.
+            let kept = unit.link.filter(|dongle| reachable.contains(dongle));
+            unit.set_link(kept.or_else(|| reachable.first().copied()));
         }
         for dongle in self.dongles.values_mut() {
             let uuid = dongle.uuid;
@@ -487,7 +499,7 @@ impl Model {
                 self.units
                     .values()
                     .filter(|unit| unit.link == Some(uuid))
-                    .map(|unit| &unit.uuid),
+                    .map(Unit::address),
                 &mut self.errors,
             );
         }

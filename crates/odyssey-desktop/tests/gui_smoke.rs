@@ -328,20 +328,20 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
         .expect("capture actual setup page");
     client
         .click(Selector::id("pair-tracker"))
-        .expect("start pairing from Setup");
+        .expect("open pairing from Setup");
     client
         .wait_visible(&Selector::id("pairing"), Duration::from_secs(5))
-        .expect("Devices opens with the pairing steps");
+        .expect("Devices opens with the pairing card");
     client
         .screenshot(&desktop.artifacts.join("pairing.png"))
-        .expect("capture pairing steps");
+        .expect("capture the pairing card");
     client
-        .click(Selector::id("pairing-done"))
-        .expect("close the pairing steps");
+        .click(Selector::id("pairing-close"))
+        .expect("close the pairing card");
     assert!(
         client
             .snapshot()
-            .expect("read closed pairing steps")
+            .expect("read the page without the pairing card")
             .iter()
             .all(|node| !Selector::id("pairing").matches(node))
     );

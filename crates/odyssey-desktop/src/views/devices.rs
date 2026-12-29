@@ -25,7 +25,7 @@ use self::changes::Notice;
 use self::device_row::ConnectedDeviceRow;
 use self::entry::Filter;
 use self::firmware_state::FirmwareManifestModel;
-use self::pairing::PairingControls;
+use self::pairing::{Forget, Paired, PairingCard, PairingEvent};
 use self::screen_choice::Draft;
 use crate::components::firmware_update::FirmwareUpdateManager;
 use crate::components::page::page;
@@ -44,7 +44,7 @@ const MONO_FONT: &str = if cfg!(windows) {
 /// A part of the page that another page links to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DevicesLink {
-    /// The pairing steps.
+    /// Pairing a tracker with a dongle.
     Pairing,
     /// One tracker's settings.
     Tracker([u8; 6]),
@@ -81,9 +81,10 @@ pub(crate) struct DevicesView {
     /// The settings of every connected device, kept across renders so their text fields and panels
     /// keep their state.
     rows: HashMap<[u8; 6], Entity<ConnectedDeviceRow>>,
-    dongle_pairing: HashMap<String, Entity<PairingControls>>,
-    /// The pairing steps are open.
-    pairing: bool,
+    /// The button of each dongle that forgets its tracker.
+    forget: HashMap<String, Entity<Forget>>,
+    /// Someone is pairing a tracker with a dongle.
+    pairing: Option<Entity<PairingCard>>,
     /// Connections whose details are open.
     expanded_connections: HashSet<AccessoryRadio>,
     scroll: ScrollHandle,
@@ -128,13 +129,16 @@ impl DevicesView {
             notice: None,
             draft: None,
             rows: HashMap::new(),
-            dongle_pairing: HashMap::new(),
-            pairing: link == Some(DevicesLink::Pairing),
+            forget: HashMap::new(),
+            pairing: None,
             expanded_connections: HashSet::new(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
+        if link == Some(DevicesLink::Pairing) {
+            this.open_pairing(None, cx);
+        }
         if let Some(DevicesLink::Tracker(uuid)) = link
             && this.open != Some(uuid)
         {
@@ -166,7 +170,7 @@ impl DevicesView {
     /// device.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         cx.notify();
-        self.sync_dongle_pairing(cx);
+        self.sync_dongles(cx);
         let devices = self.hub.read(cx).devices.clone();
         let had_none = self.rows.is_empty();
         self.rows
@@ -187,7 +191,6 @@ impl DevicesView {
             );
             let row =
                 cx.new(|cx| ConnectedDeviceRow::new(device, hub, manifest, manager, window, cx));
-            // The pairing steps show the row's pairing too.
             cx.observe(&row, |_, _, cx| cx.notify()).detach();
             self.rows.insert(uuid, row.clone());
             if reopen == Some(uuid) {
@@ -205,12 +208,55 @@ impl DevicesView {
     }
 }
 
+impl DevicesView {
+    /// Opens the pairing card at the top of the page. `dongle` is the one to pair.
+    fn open_pairing(&mut self, dongle: Option<String>, cx: &mut Context<'_, Self>) {
+        let card = cx.new(|cx| PairingCard::new(self.hub.clone(), dongle, cx));
+        cx.subscribe(&card, |this, _, event, cx| match event {
+            PairingEvent::Paired(tracker) => {
+                if let Some(row) = this.rows.get(tracker) {
+                    row.update(cx, |row, cx| row.reload_bonds(cx));
+                }
+            }
+            PairingEvent::Closed => {
+                this.pairing = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.pairing = Some(card);
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    /// Keeps the button of each dongle for as long as it is listed.
+    fn sync_dongles(&mut self, cx: &mut Context<'_, Self>) {
+        let ids: Vec<_> = self
+            .hub
+            .read(cx)
+            .dongles
+            .iter()
+            .map(|dongle| dongle.id.clone())
+            .collect();
+        self.forget.retain(|id, _| ids.contains(id));
+        for id in ids {
+            if self.forget.contains_key(&id) {
+                continue;
+            }
+            let hub = self.hub.clone();
+            let forget = cx.new(|_| Forget::new(hub, Paired::Dongle(id.clone())));
+            cx.observe(&forget, |_, _, cx| cx.notify()).detach();
+            self.forget.insert(id, forget);
+        }
+    }
+}
+
 impl Render for DevicesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let p = &theme::palette(cx);
         let mut children = Vec::new();
-        if self.pairing {
-            children.push(self.pairing_card(p, cx));
+        if let Some(pairing) = &self.pairing {
+            children.push(pairing.clone().into_any_element());
         }
         children.push(self.connected_devices(window, p, cx));
         children.push(self.connections(p, cx));

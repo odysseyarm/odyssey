@@ -78,6 +78,16 @@ pub struct Bond {
     pub this_computer: bool,
 }
 
+/// A unit was paired with a dongle.
+///
+/// Since: Unreleased.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DonglePairing {
+    /// Whether another host holds the unit's BLE link. The unit connects to the dongle once that
+    /// link ends.
+    pub connected_elsewhere: bool,
+}
+
 #[cfg(not(windows))]
 async fn dial(name: Name<'static>) -> std::io::Result<LocalSocketStream> {
     LocalSocketStream::connect(name).await
@@ -1188,6 +1198,34 @@ impl DeviceClient {
             })
             .await?;
         Ok(())
+    }
+
+    /// Pairs the unit with dongle `dongle_id`. Both have to be plugged into the computer running
+    /// the hub.
+    ///
+    /// It takes no pairing mode, and is done when this returns. The dongle forgets the unit it
+    /// had, and connects to this one as soon as it is in range. The dongle list then says that it
+    /// is connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub RPC fails, the unit isn't connected over USB, or it already
+    /// holds as many bonds as it can.
+    ///
+    /// Since: Unreleased.
+    pub async fn pair_with_dongle(&self, dongle_id: String) -> Result<DonglePairing, ClientError> {
+        let reply = self
+            .internal
+            .clone()
+            .pair_with_dongle(proto::PairWithDongleRequest {
+                device: Some(self.device.clone()),
+                dongle_id,
+            })
+            .await?
+            .into_inner();
+        Ok(DonglePairing {
+            connected_elsewhere: reply.connected_elsewhere,
+        })
     }
 
     /// Puts the unit in pairing mode and pairs this computer's Bluetooth adapter with

@@ -102,6 +102,9 @@ service Internal {
   rpc StartDonglePairing(StartDonglePairingRequest) returns (EmptyReply) {}
   rpc CancelDonglePairing(CancelDonglePairingRequest) returns (EmptyReply) {}
   rpc ClearDongleBonds(ClearDongleBondsRequest) returns (EmptyReply) {}
+  // Pairs an ATS device with a dongle. Both are plugged into this computer, so it takes no pairing
+  // mode and no waiting. The dongle forgets the device it had.
+  rpc PairWithDongle(PairWithDongleRequest) returns (PairWithDongleReply) {}
   rpc SetDeviceName(SetDeviceNameRequest) returns (EmptyReply) {}
 
   rpc BringToFront(EmptyRequest) returns (EmptyReply) {}
@@ -759,6 +762,15 @@ message CancelDonglePairingRequest {
 }
 message ClearDongleBondsRequest {
   string dongle_id = 1;
+}
+message PairWithDongleRequest {
+  Device device = 1;
+  string dongle_id = 2;
+}
+message PairWithDongleReply {
+  // Another host holds the device's Bluetooth link. The device connects to the dongle once that
+  // link ends.
+  bool connected_elsewhere = 1;
 }
 message SetDeviceNameRequest {
   Device device = 1;

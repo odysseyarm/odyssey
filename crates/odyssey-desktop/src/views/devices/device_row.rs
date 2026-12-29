@@ -16,7 +16,7 @@ use odyssey_hub_common::device::{
 
 use super::firmware_state::FirmwareManifestModel;
 use super::mount::Mount;
-use super::pairing::{BondsChanged, BondsPanel, PairTarget, PairingControls};
+use super::pairing::{BondsPanel, Forget, Paired, PairingsForgotten};
 use crate::components::firmware_update::{
     FirmwareUpdateManager, UpdateTicker, device_firmware_update,
 };
@@ -51,7 +51,7 @@ pub(super) struct ConnectedDeviceRow {
     is_updating: bool,
     sensor_settings: Entity<SensorSettings>,
     transport_panel: Entity<TransportModePanel>,
-    pairing: Entity<PairingControls>,
+    forget: Entity<Forget>,
     /// Read from the tracker the first time its settings open.
     bonds: Option<Entity<BondsPanel>>,
     mount: Option<Entity<Mount>>,
@@ -83,19 +83,16 @@ impl ConnectedDeviceRow {
         let image_viewer = cx.new(|cx| ImageViewer::new(device.clone(), is_updating, cx));
         let (_, ticker): (_, Entity<UpdateTicker>) = FirmwareUpdateManager::global(cx);
 
-        let pairing =
-            cx.new(|cx| PairingControls::new(hub.clone(), PairTarget::Device(device.clone()), cx));
+        let forget = cx.new(|_| Forget::new(hub.clone(), Paired::Tracker(device.clone())));
 
         let subscriptions = vec![
             // Battery and the net core reading arrive through the hub.
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
-            cx.observe(&pairing, |_, _, cx| cx.notify()),
+            cx.observe(&forget, |_, _, cx| cx.notify()),
             cx.observe(&sensor_settings, |_, _, cx| cx.notify()),
-            cx.subscribe(&pairing, |this, _, _: &BondsChanged, cx| {
-                if let Some(bonds) = &this.bonds {
-                    bonds.update(cx, BondsPanel::refresh);
-                }
+            cx.subscribe(&forget, |this, _, _: &PairingsForgotten, cx| {
+                this.reload_bonds(cx);
             }),
             cx.observe(&ticker, |this, _, cx| this.refresh_updating(cx)),
             cx.subscribe_in(&name_input, window, |this, _, event: &InputEvent, _, cx| {
@@ -112,7 +109,7 @@ impl ConnectedDeviceRow {
             is_updating,
             sensor_settings,
             transport_panel,
-            pairing,
+            forget,
             bonds: None,
             mount: None,
             advanced_open: false,
@@ -130,15 +127,17 @@ impl ConnectedDeviceRow {
         self.sensor_settings.read(cx).reread_exposure();
     }
 
-    pub(super) fn pairing(&self) -> Entity<PairingControls> {
-        self.pairing.clone()
+    /// Asks the tracker again what it is paired with, after that changed.
+    pub(super) fn reload_bonds(&self, cx: &mut Context<'_, Self>) {
+        if let Some(bonds) = &self.bonds {
+            bonds.update(cx, BondsPanel::refresh);
+        }
     }
 
     pub(super) fn set_device(&mut self, device: Device, cx: &mut Context<'_, Self>) {
         if self.device != device {
-            self.pairing.update(cx, |pairing, _| {
-                pairing.retarget(PairTarget::Device(device.clone()));
-            });
+            self.forget
+                .update(cx, |forget, _| forget.set_device(device.clone()));
             if let Some(bonds) = &self.bonds {
                 bonds.update(cx, |bonds, cx| bonds.set_device(device.clone(), cx));
             }
@@ -524,8 +523,8 @@ impl ConnectedDeviceRow {
         }
         parts.push(self.transport_panel.clone().into_any_element());
         if let Some(bonds) = &self.bonds {
-            let (forget_all, status) = self.pairing.update(cx, |pairing, cx| {
-                (pairing.forget_all(p, cx), pairing.status().to_owned())
+            let (forget_all, status) = self.forget.update(cx, |forget, cx| {
+                (forget.button(p, cx), forget.status().to_owned())
             });
             parts.push(bonds.clone().into_any_element());
             if bonds.read(cx).offers_forget_all() {

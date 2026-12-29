@@ -203,7 +203,11 @@ impl HubManager {
 
     /// Reads the name from the unit and pushes it to the dongle so its bond cache is always
     /// fresh. Falls back to the name remembered for the address.
-    async fn device_name(&self, vm_device: &VmDevice, address: DeviceAddress) -> [u8; 33] {
+    pub(super) async fn device_name(
+        &self,
+        vm_device: &VmDevice,
+        address: DeviceAddress,
+    ) -> [u8; 33] {
         if let Some(name) = self.context.reported_name(vm_device, address).await
             && let Err(e) = self.hub.update_bond_name(address, name).await
         {
