@@ -14,6 +14,11 @@ let
   inherit (pkgs) lib stdenv;
   xwin = import ./xwin.nix { inherit pkgs; };
 
+  # nixpkgs' build of zig 0.16, its default, writes broken objects for some C files: symbols lose
+  # their section, and the link stops at an undefined symbol without a name. Its 0.17 doesn't.
+  # TODO: use pkgs.zig once that is 0.17 or newer.
+  zig = pkgs.zig_0_17;
+
   pin = (builtins.fromTOML (builtins.readFile ../rust-toolchain.toml)).toolchain;
   toolchainFor =
     targets:
@@ -99,11 +104,13 @@ let
       {
         tools = [
           pkgs.cargo-zigbuild
-          pkgs.zig
+          zig
         ];
         prelude =
           sandbox
           + ''
+            # cargo-zigbuild puts the zig it was packaged with first in PATH.
+            export CARGO_ZIGBUILD_ZIG_PATH=${lib.getExe zig}
             export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global-cache"
             export ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
             # Zig links the target only. Build scripts and proc macros keep the Nix
@@ -621,14 +628,17 @@ in
     ++ lib.optionals stdenv.hostPlatform.isLinux (
       [
         pkgs.cargo-zigbuild
-        pkgs.zig
+        zig
       ]
       ++ xwin.tools
     )
     ++ [ dotnetSdk ];
     PROTOC = "${pkgs.protobuf}/bin/protoc";
     shellHook = lib.optionalString stdenv.hostPlatform.isLinux (
-      xwin.setupAt "\${XDG_CACHE_HOME:-$HOME/.cache}/odyssey-xwin"
+      ''
+        export CARGO_ZIGBUILD_ZIG_PATH=${lib.getExe zig}
+      ''
+      + xwin.setupAt "\${XDG_CACHE_HOME:-$HOME/.cache}/odyssey-xwin"
     );
   };
 
