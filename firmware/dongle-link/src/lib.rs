@@ -6,6 +6,7 @@
 #[cfg(test)]
 extern crate std;
 
+mod accessories;
 pub mod advertisement;
 pub mod airtime;
 pub mod bonds;
@@ -14,6 +15,7 @@ mod pairing;
 mod radio;
 mod unread;
 
+pub use accessories::{Accessories, Ticket};
 pub use names::{Name, Names};
 pub use pairing::{Address, Pairing};
 pub use radio::{Due, Radio, Turn};

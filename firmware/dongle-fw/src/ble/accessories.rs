@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use dongle_link::advertisement::{accessory_profile, local_name, pairing_window};
 use dongle_link::airtime::ACCESSORY_INTERVAL;
+use dongle_link::{Accessories, Ticket};
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
@@ -47,16 +48,13 @@ struct Peer {
 static PEERS: Mutex<ThreadModeRawMutex, RefCell<heapless::Vec<Peer, DISCOVERY_CAPACITY>>> =
     Mutex::new(RefCell::new(heapless::Vec::new()));
 
-#[derive(Clone, Copy)]
-struct Session {
-    address: [u8; 6],
-    profile: Profile,
-    connected: bool,
-    closing: bool,
-    disconnect: Option<(u32, u32)>,
+static ACCESSORIES: Mutex<ThreadModeRawMutex, RefCell<Accessories>> =
+    Mutex::new(RefCell::new(Accessories::new()));
+
+fn accessories<T>(with: impl FnOnce(&mut Accessories) -> T) -> T {
+    ACCESSORIES.lock(|accessories| with(&mut accessories.borrow_mut()))
 }
-static SESSIONS: Mutex<ThreadModeRawMutex, RefCell<[Option<Session>; ACCESSORY_CAPACITY]>> =
-    Mutex::new(RefCell::new([None; ACCESSORY_CAPACITY]));
+
 static STOP: [Signal<ThreadModeRawMutex, ()>; ACCESSORY_CAPACITY] =
     [const { Signal::new() }; ACCESSORY_CAPACITY];
 static COMMANDS: [Channel<ThreadModeRawMutex, Queued<MarkerCommand>, 2>; ACCESSORY_CAPACITY] =
@@ -126,28 +124,6 @@ pub(crate) fn host_address(address: BdAddr) -> [u8; 6] {
     let mut bytes = address.into_inner();
     bytes.reverse();
     bytes
-}
-
-fn reserve(
-    sessions: &mut [Option<Session>; ACCESSORY_CAPACITY],
-    address: [u8; 6],
-    profile: Profile,
-) -> Result<usize, Error> {
-    if sessions.iter().flatten().any(|s| s.address == address) {
-        return Err(Error::Busy);
-    }
-    let slot = sessions
-        .iter()
-        .position(Option::is_none)
-        .ok_or(Error::Capacity)?;
-    sessions[slot] = Some(Session {
-        address,
-        profile,
-        connected: false,
-        closing: false,
-        disconnect: None,
-    });
-    Ok(slot)
 }
 
 pub(crate) fn advertisement(address: Address, data: &[u8]) {
@@ -249,42 +225,17 @@ pub(crate) fn submit_marker_ota(
 }
 
 fn queue_marker_command(address: [u8; 6], queued: Queued<MarkerCommand>) -> Result<(), Error> {
-    let slot = SESSIONS.lock(|sessions| {
-        sessions
-            .borrow()
-            .iter()
-            .enumerate()
-            .find_map(|(i, session)| {
-                session
-                    .filter(|session| session.address == address)
-                    .map(|session| (i, session))
-            })
-    });
-    match slot {
-        Some((_, session)) if session.profile != Profile::MarkerControlBoard => {
-            Err(Error::InvalidProfile)
-        }
-        Some((i, session))
-            if session.connected && !session.closing && session.disconnect.is_none() =>
-        {
-            COMMANDS[i].try_send(queued).map_err(|_| Error::Busy)
-        }
-        _ => Err(Error::NotConnected),
-    }
+    let slot = accessories(|accessories| accessories.marker_board(address))?;
+    COMMANDS[slot].try_send(queued).map_err(|_| Error::Busy)
 }
 
 /// Stops every session and drops the requests of the host that is gone.
 pub(crate) fn usb_lost() {
     SCANNING.store(false, Ordering::Release);
     REQUESTS.clear();
-    SESSIONS.lock(|sessions| {
-        for session in sessions.borrow_mut().iter_mut().flatten() {
-            session.closing = true;
-            session.disconnect = None;
-        }
-    });
-    for (i, stop) in STOP.iter().enumerate() {
-        COMMANDS[i].clear();
+    accessories(Accessories::usb_lost);
+    for (commands, stop) in COMMANDS.iter().zip(&STOP) {
+        commands.clear();
         stop.signal(());
     }
 }
@@ -310,18 +261,13 @@ pub async fn dispatcher(
             complete(request.id, Err(Error::Timeout), generation).await;
             continue;
         }
+        let ticket = Ticket {
+            id: request.id,
+            generation,
+        };
         let result = match request.command {
             Command::Capabilities() => {
-                let (connected, connecting) = SESSIONS.lock(|s| {
-                    let s = s.borrow();
-                    (
-                        s.iter().flatten().filter(|s| s.connected).count(),
-                        s.iter()
-                            .flatten()
-                            .filter(|s| !s.connected && !s.closing)
-                            .count(),
-                    )
-                });
+                let (connected, connecting) = accessories(|accessories| accessories.count());
                 Ok(Reply::Capabilities(wire::Capabilities {
                     total_capacity: wire::TOTAL_CAPACITY as u8,
                     tracker_capacity: odyssey_protocol::v1::MAX_DEVICES as u8,
@@ -368,31 +314,23 @@ pub async fn dispatcher(
                 if usb::generation() != generation {
                     continue;
                 }
-                let slot = SESSIONS.lock(|s| {
-                    let mut s = s.borrow_mut();
-                    let i = reserve(&mut s, address, profile)?;
-                    STOP[i].reset();
-                    COMMANDS[i].clear();
-                    Ok(i)
-                });
-                match slot {
+                match accessories(|accessories| accessories.connect(address, profile, ticket)) {
                     Ok(slot) => {
+                        STOP[slot].reset();
+                        COMMANDS[slot].clear();
+                        let received = queued.received;
                         match accessory_session(
-                            stack,
-                            settings,
-                            slot,
-                            peer,
-                            enroll,
-                            request.id,
-                            generation,
-                            queued.received,
+                            stack, settings, slot, peer, enroll, ticket, received,
                         ) {
                             Ok(token) => {
                                 spawner.spawn(token);
                                 continue;
                             }
                             Err(_) => {
-                                SESSIONS.lock(|s| s.borrow_mut()[slot] = None);
+                                accessories(|accessories| {
+                                    accessories.closing(slot);
+                                    accessories.closed(slot);
+                                });
                                 Err(Error::Busy)
                             }
                         }
@@ -401,25 +339,12 @@ pub async fn dispatcher(
                 }
             }
             Command::Disconnect { address } => {
-                let result = SESSIONS.lock(|s| {
-                    let mut s = s.borrow_mut();
-                    let (i, state) = s
-                        .iter_mut()
-                        .enumerate()
-                        .find_map(|(i, s)| {
-                            s.as_mut().filter(|s| s.address == address).map(|s| (i, s))
-                        })
-                        .ok_or(Error::NotConnected)?;
-                    if state.disconnect.is_some() {
-                        return Err(Error::Busy);
+                match accessories(|accessories| accessories.disconnect(address, ticket)) {
+                    Ok(slot) => {
+                        STOP[slot].signal(());
+                        continue;
                     }
-                    state.disconnect = Some((request.id, generation));
-                    STOP[i].signal(());
-                    Ok(())
-                });
-                match result {
-                    Ok(()) => continue,
-                    Err(e) => Err(e),
+                    Err(error) => Err(error),
                 }
             }
             Command::MarkerDemand { address, .. } | Command::MarkerMode { address, .. } => {
@@ -649,12 +574,14 @@ async fn accessory_session(
     slot: usize,
     peer: Peer,
     enroll: bool,
-    connect_id: u32,
-    generation: u32,
+    ticket: Ticket,
     received: Instant,
 ) {
+    let Ticket {
+        id: connect_id,
+        generation,
+    } = ticket;
     let conn = RefCell::new(None::<Connection<'static, crate::Pool>>);
-    let connected = Cell::new(false);
     let pending = Cell::new(None::<Pending>);
     let run = async {
         let mut central = stack.central();
@@ -754,13 +681,8 @@ async fn accessory_session(
                     .map_err(|_| Error::Gatt)?,
                 )
             };
-            SESSIONS.lock(|s| {
-                if let Some(s) = &mut s.borrow_mut()[slot] {
-                    s.connected = true;
-                }
-            });
             complete(connect_id, Ok(Reply::Done()), generation).await;
-            connected.set(true);
+            accessories(|accessories| accessories.connected(slot));
             send(
                 DongleToHost::AccessoryEvent(Event::Connected {
                     address: host_address(peer.address.addr),
@@ -836,7 +758,7 @@ async fn accessory_session(
             received + Duration::from_millis(wire::REQUEST_TIMEOUT_MILLIS - 3_000),
         )
         .await;
-        if connected.get() {
+        if !accessories(|accessories| accessories.is_connecting(slot)) {
             core::future::pending::<()>().await;
         }
     };
@@ -845,11 +767,7 @@ async fn accessory_session(
         Either::Second(Either::First(())) => Err(Error::Timeout),
         Either::Second(Either::Second(result)) => result,
     };
-    SESSIONS.lock(|s| {
-        if let Some(s) = &mut s.borrow_mut()[slot] {
-            s.closing = true;
-        }
-    });
+    let connect = accessories(|accessories| accessories.closing(slot));
     let disconnect_result = if let Some(connection) = conn.borrow_mut().take() {
         with_timeout(marker_link::CLOSE_TIMEOUT, marker_link::close(&connection))
             .await
@@ -864,13 +782,8 @@ async fn accessory_session(
             .await;
         let _ = marker_link::restore_bond(stack, peer.address.addr, saved.as_ref());
     }
-    SESSIONS.lock(|s| {
-        if let Some(s) = &mut s.borrow_mut()[slot] {
-            s.connected = false;
-        }
-    });
-    if !connected.get() {
-        complete(connect_id, result, generation).await;
+    if let Some(Ticket { id, generation }) = connect {
+        complete(id, result, generation).await;
     }
     if let Some(request) = pending.get() {
         request.disconnected(generation).await;
@@ -901,41 +814,15 @@ async fn accessory_session(
         )
         .await;
     }
-    let disconnect_id = SESSIONS.lock(|s| s.borrow()[slot].and_then(|s| s.disconnect));
-    if let Some((id, request_epoch)) = disconnect_id {
-        complete(id, disconnect_result, request_epoch).await;
+    while let Some(Ticket { id, generation }) = accessories(|accessories| accessories.closed(slot))
+    {
+        complete(id, disconnect_result, generation).await;
     }
-    SESSIONS.lock(|s| s.borrow_mut()[slot] = None);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn accessory_budget_never_takes_tracker_slots() {
-        let mut sessions = [None; ACCESSORY_CAPACITY];
-        for i in 0..ACCESSORY_CAPACITY {
-            assert_eq!(
-                reserve(&mut sessions, [i as u8; 6], Profile::DryFireMag),
-                Ok(i)
-            );
-        }
-        assert_eq!(
-            reserve(&mut sessions, [0; 6], Profile::DryFireMag),
-            Err(Error::Busy)
-        );
-        assert_eq!(
-            reserve(&mut sessions, [99; 6], Profile::DryFireMag),
-            Err(Error::Capacity)
-        );
-        sessions[1] = None;
-        assert_eq!(reserve(&mut sessions, [99; 6], Profile::MantisX), Ok(1));
-        assert_eq!(
-            wire::TOTAL_CAPACITY - sessions.iter().flatten().count(),
-            odyssey_protocol::v1::MAX_DEVICES
-        );
-    }
-
     #[test]
     fn host_address_is_in_display_order() {
         assert_eq!(

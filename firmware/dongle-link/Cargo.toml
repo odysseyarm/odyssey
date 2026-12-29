@@ -18,6 +18,7 @@ odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = 
 [dev-dependencies]
 embassy-futures = "0.1.2"
 embassy-time = { version = "0.5.1", features = ["generic-queue-8", "std"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [lints.rust]
 missing_debug_implementations = "warn"
