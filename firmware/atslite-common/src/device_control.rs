@@ -3,11 +3,11 @@
 
 use core::cell::Cell;
 
-use donger_common::links::{self, Link};
+use donger_common::links;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use odyssey_protocol::v1::{BLE_SDU, Request, UNIT_USB_RX, UnitMsg};
+use odyssey_protocol::v1::{BLE_SDU, Link, Request, UNIT_USB_RX, UnitMsg};
 use tracker_link::pairing::Requester;
 
 /// A decoded request from any transport.

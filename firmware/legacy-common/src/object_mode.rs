@@ -10,7 +10,6 @@ use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use donger_common::links;
-use donger_common::streams::{StreamSet, Streams};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::spim::Error;
@@ -34,7 +33,7 @@ use crate::odyssey_protocol::v1::frame::{WriteError, Writer, pack_queued};
 use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
 use crate::odyssey_protocol::v1::{
     Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request, Response,
-    UNIT_USB_RX, UnitMsg,
+    StreamSet, Streams, UNIT_USB_RX, UnitMsg,
 };
 use crate::odyssey_protocol::{self, BatteryReport, ImuBatcher, ReadRegisterResponse};
 use crate::platform::{

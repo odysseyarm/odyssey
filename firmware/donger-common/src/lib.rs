@@ -1,7 +1,7 @@
 //! Code shared by the firmware of all trackers: the state of the USB connection
-//! (`usb_connection`), the hosts that said `Hello` (`links`) and the report streams they turned on
-//! (`streams`). The `settings` feature adds the store for the settings (`settings_worker`), and the
-//! `atslite` feature adds nRF5340 USB device setup with WinUSB support (`usb_device`).
+//! (`usb_connection`) and the hosts that said `Hello` (`links`). The `settings` feature adds the
+//! store for the settings (`settings_worker`), and the `atslite` feature adds nRF5340 USB device
+//! setup with WinUSB support (`usb_device`).
 
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(
@@ -13,7 +13,6 @@
 )]
 
 pub mod links;
-pub mod streams;
 pub mod usb_connection;
 
 #[cfg(feature = "atslite")]

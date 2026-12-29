@@ -27,9 +27,10 @@ over Bluetooth. When the cable comes out, the host on Bluetooth gets its reports
 without asking again. USB also keeps them while its host has all streams off, because
 the hub stops them for a moment to change settings.
 
-The [firmware](../../firmware/donger-common/src/streams.rs) used to share one set
-between both links. The hub still allows for that: it never stops all streams on a new
-Bluetooth link, and drops a link without switching its streams off one by one.
+The [rule](../../crates/odyssey-protocol/src/v1/streams.rs) is the same code in every
+tracker and in the simulator. Firmware used to share one set between both links. The
+hub still allows for that: it never stops all streams on a new Bluetooth link, and
+drops a link without switching its streams off one by one.
 
 ## Relay sizing
 
