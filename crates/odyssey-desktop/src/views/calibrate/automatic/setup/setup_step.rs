@@ -252,8 +252,7 @@ impl Render for SetupStep {
                 }))
                 .into_any_element(),
         );
-        // A projector always needs three, because one spot can't show the screen's waves.
-        if method == Method::DepthCamera && state.kind() == DisplayKind::Flat {
+        if method == Method::DepthCamera {
             content.push(
                 Self::section(p, "7. How many spots do you want to measure from?", true)
                     .child(spots_chooser(p, &wizard, &self.spots_focus, cx))

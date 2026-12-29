@@ -94,21 +94,22 @@ impl Wizard {
         cx.notify();
     }
 
-    /// Answers "What are you calibrating?". Switching kind clears the size typed
-    /// for the other kind.
+    /// Answers "What are you calibrating?". Switching kind clears the size typed for the other
+    /// kind, and goes back to three spots, because one has other drawbacks there.
     pub(crate) fn set_kind(&mut self, kind: DisplayKind, cx: &mut Context<Self>) {
         if self.kind() != kind {
             self.clear_typed_size();
             self.size_field = SizeField::Diagonal;
+            self.one_spot = false;
         }
         self.kind_choice = Some(kind);
         cx.notify();
     }
 
-    /// Whether the depth camera measures a flat screen from one spot only. It then takes the
-    /// markers to be level with the picture.
+    /// Whether the depth camera measures from one spot only. It then takes the screen to be flat
+    /// and the markers to be level with it.
     pub(crate) fn one_spot(&self) -> bool {
-        self.one_spot && self.kind() == DisplayKind::Flat
+        self.one_spot
     }
 
     /// Answers "How many spots do you want to measure from?".

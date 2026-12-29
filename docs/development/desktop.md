@@ -66,7 +66,7 @@ A depth camera measures from the middle, the left and the right too. Its depth o
 
 - `odyssey_autocalib::session` measures one spot at a time and keeps the finished ones (`keep_spot`), which can go on to another camera session. Each new spot is checked against the earlier ones, so only a bad one has to be measured again.
 - The `spots` module puts them together. It uses the same fit as the photos (`views`), with a lens that is known and markers that the infrared camera sees. The `surface` module turns the dots into the shape for both.
-- For a TV or monitor, Setup offers **One spot**, which is quicker. It takes the markers to be level with the picture. A projector always needs three spots, because one can't show the screen's waves.
+- Setup also offers **One spot**, which is quicker. It takes the screen to be flat and the markers to be level with the picture. A projector's picture can still be crooked or bent by its lens, but waves are only right as seen from that spot.
 
 To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`, with `projector` at the end for projected pictures and `pictures=1` for single photos.
 

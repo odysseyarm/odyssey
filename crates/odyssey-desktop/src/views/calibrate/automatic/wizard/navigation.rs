@@ -362,20 +362,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_a_flat_screen_can_be_measured_from_one_spot(cx: &mut TestAppContext) {
+    fn one_spot_is_enough_if_asked_for(cx: &mut TestAppContext) {
         let (_window, wizard, commands) = at_first_spot(cx);
         wizard.update(cx, |wizard, cx| {
-            wizard.set_one_spot(true, cx);
-            wizard.begin_position(cx);
-            assert_eq!(wizard.place(), None);
-            goes_on(&commands);
-            report(wizard, SessionEvent::MarkersMeasured, cx);
-            let asked: Vec<_> = commands.try_iter().collect();
-            assert!(matches!(asked[..], [Command::Finish]), "{asked:?}");
-
-            wizard.set_kind(DisplayKind::Projector, cx);
-            wizard.begin_position(cx);
-            assert_eq!(wizard.place(), Some(Place::Middle));
+            for kind in [DisplayKind::Flat, DisplayKind::Projector] {
+                wizard.set_kind(kind, cx);
+                assert!(!wizard.one_spot(), "{kind:?} starts with three");
+                wizard.set_one_spot(true, cx);
+                wizard.begin_position(cx);
+                assert_eq!(wizard.place(), None);
+                goes_on(&commands);
+                report(wizard, SessionEvent::MarkersMeasured, cx);
+                let asked: Vec<_> = commands.try_iter().collect();
+                assert!(matches!(asked[..], [Command::Finish]), "{asked:?}");
+            }
         });
     }
 
