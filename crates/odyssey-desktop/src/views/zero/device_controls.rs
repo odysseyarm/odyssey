@@ -4,7 +4,7 @@
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Window, div,
 };
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
@@ -14,10 +14,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::device_state::{DeviceState, Failure, Operation};
 use crate::components::sight_offset::{Offset, SightOffset, field_text, parse_origin, presets};
-use crate::components::ui::{AlertKind, ButtonKind, alert, button};
+use crate::components::ui::{self, AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::runtime;
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 use crate::workspace::{Workspace, WorkspaceHandle};
 
 pub(super) struct DeviceControls {
@@ -277,7 +277,7 @@ impl DeviceControls {
 
 impl Render for DeviceControls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         self.show_shot_delay(window, cx);
         let locked = self.locked();
         let locked_or_armed = locked || self.state.armed;
@@ -410,26 +410,22 @@ impl DeviceControls {
             body = body.child(self.sight_drawing.clone());
             if let Some([left, below]) = &self.sight_inputs {
                 body = body
-                    .child(div().flex().flex_wrap().gap_2().children(presets().map(
-                        |(name, origin)| {
+                    .child(ui::choices(
+                        p,
+                        presets().map(|(name, origin)| {
                             let inputs = [left.clone(), below.clone()];
-                            let kind = if shown == Offset::Typed(origin) {
-                                ButtonKind::Selected
-                            } else {
-                                ButtonKind::Secondary
-                            };
-                            button(name, name, kind, p)
-                                .small()
-                                .disabled(busy)
-                                .on_click(move |_, window, cx| {
+                            let kind = ButtonKind::choice(shown == Offset::Typed(origin));
+                            button(name, name, kind, p).disabled(busy).on_click(
+                                move |_, window, cx| {
                                     for (input, text) in inputs.iter().zip(field_text(origin)) {
                                         input.update(cx, |input, cx| {
                                             input.set_value(text, window, cx);
                                         });
                                     }
-                                })
-                        },
-                    )))
+                                },
+                            )
+                        }),
+                    ))
                     .child(
                         div()
                             .flex()
@@ -437,7 +433,7 @@ impl DeviceControls {
                             .children([("Left of sight (mm)", left), ("Below sight (mm)", below)].map(
                                 |(label, input)| {
                                     div().flex_1().min_w_0().child(label).child(
-                                        Input::new(input).disabled(busy).h(px(36.)),
+                                        Input::new(input).disabled(busy),
                                     )
                                 },
                             )),

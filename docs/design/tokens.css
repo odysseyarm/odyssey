@@ -1,15 +1,12 @@
 /* Odyssey Arm design tokens: the one source for colour, type, shape and motion.
    docs/design/README.md explains each token and when to use it.
 
-   Plain CSS custom properties so any web surface can import this file as is.
-   Odyssey Desktop mirrors them by hand in
-   crates/odyssey-desktop/src/theme.rs (GPUI has no CSS). The website (odysseyarm.github.io,
-   src/styles/tokens.css) and the Unity projects copy the values; change them
-   here first, then there.
+   Plain CSS custom properties, so any web page can import this file as is. The
+   guide lists the copies. Change a value here first, then there.
 
-   The theme follows the system setting. A page that picks its own theme sets
-   data-theme="light" or data-theme="dark" on <html>, which wins over the
-   system setting. */
+   Odyssey Desktop, the phone pages and the games are always dark. On the
+   website, the theme follows the system setting, unless a page sets
+   data-theme="light" or data-theme="dark" on <html>. */
 
 :root {
 	--oa-brand-orange: #ffa44f;
@@ -22,9 +19,9 @@
 	--oa-tracking-heading: -0.03em;
 
 	--oa-radius-sm: 6px;
-	--oa-radius: 10px;
-	--oa-radius-lg: 14px;
-	--oa-radius-xl: 22px;
+	--oa-radius: 8px;
+	--oa-radius-lg: 12px;
+	--oa-radius-xl: 16px;
 
 	--oa-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 	--oa-duration-hover: 150ms;
@@ -36,7 +33,7 @@
 	--oa-data-y: #4ac26b;
 	--oa-data-z: #6cb6ff;
 
-	/* The pistol and the ATS in drawings. Objects keep their colour in both themes. */
+	/* Devices and the pistol in drawings. */
 	--oa-art-slide: #7a7270;
 	--oa-art-frame: #cfc7c3;
 	--oa-art-grip: #a8a09c;
@@ -64,6 +61,8 @@
 	--oa-surface: #ffffff;
 	--oa-surface-alt: #f1eeed;
 	--oa-surface-hover: #e9e5e4;
+	--oa-control: #e9e5e4;
+	--oa-control-hover: #dcd6d5;
 	--oa-line: #e5e0df;
 	--oa-line-strong: #cfc9c8;
 	--oa-fg: #2b2727;
@@ -92,11 +91,13 @@
 
 @media (prefers-color-scheme: dark) {
 	:root:not([data-theme='light']) {
-		--oa-canvas: #272525;
-		--oa-surface: #2f2c2c;
-		--oa-surface-alt: #1f1d1d;
-		--oa-surface-hover: #3a3636;
-		--oa-line: #45403f;
+		--oa-canvas: #121111;
+		--oa-surface: #1e1c1b;
+		--oa-surface-alt: #0b0a0a;
+		--oa-surface-hover: #2a2726;
+		--oa-control: #353130;
+		--oa-control-hover: #423d3b;
+		--oa-line: #2a2726;
 		--oa-line-strong: #5f5957;
 		--oa-fg: #e5e0df;
 		--oa-fg-strong: #ffffff;
@@ -124,11 +125,13 @@
 }
 
 :root[data-theme='dark'] {
-	--oa-canvas: #272525;
-	--oa-surface: #2f2c2c;
-	--oa-surface-alt: #1f1d1d;
-	--oa-surface-hover: #3a3636;
-	--oa-line: #45403f;
+	--oa-canvas: #121111;
+	--oa-surface: #1e1c1b;
+	--oa-surface-alt: #0b0a0a;
+	--oa-surface-hover: #2a2726;
+	--oa-control: #353130;
+	--oa-control-hover: #423d3b;
+	--oa-line: #2a2726;
 	--oa-line-strong: #5f5957;
 	--oa-fg: #e5e0df;
 	--oa-fg-strong: #ffffff;

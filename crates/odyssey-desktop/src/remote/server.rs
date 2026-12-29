@@ -227,7 +227,8 @@ async fn pair(State(app): State<App>, Form(pair): Form<PairBody>) -> Response {
             result
         }
         Ok(Ok(super::Reply::Unauthorized)) => super::web::page(&super::Reply::Error(
-            "Check the code or request a new one on the TV.".into(),
+            "That code didn't work. Look at the code in Settings on the computer, then try again."
+                .into(),
         )),
         Ok(Ok(super::Reply::Error(error))) => plain(StatusCode::BAD_REQUEST, &error),
         Ok(Ok(_)) => plain(

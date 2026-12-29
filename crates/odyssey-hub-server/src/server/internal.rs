@@ -16,13 +16,14 @@ use odyssey_hub_server_interface::{
     ChooseScreensRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply,
     EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureMode, ListBondsReply,
     ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MoveAllTrackersRequest,
-    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
-    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
-    ScreenGroupListReply, SetDeviceNameRequest, SetGroupExposureRequest, SetTrackerExposureRequest,
-    SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
-    SubscribeDongleListRequest, SystemPairingResult, TrackerScreensReply, TrackingExposurePreset,
-    TransportModeReply, UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroReply,
-    ZeroRequest, camera_from_wire,
+    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, PairWithDongleReply,
+    PairWithDongleRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
+    RemoveScreenGroupRequest, ScreenGroupChangeReply, ScreenGroupListReply, SetDeviceNameRequest,
+    SetGroupExposureRequest, SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
+    StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
+    SystemPairingResult, TrackerScreensReply, TrackingExposurePreset, TransportModeReply,
+    UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroReply, ZeroRequest,
+    camera_from_wire,
 };
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::mpsc;
@@ -694,6 +695,26 @@ impl Internal for HubServer {
         })
         .await?;
         Ok(ok_empty())
+    }
+
+    async fn pair_with_dongle(
+        &self,
+        request: tonic::Request<PairWithDongleRequest>,
+    ) -> Result<Response<PairWithDongleReply>, Status> {
+        let PairWithDongleRequest { device, dongle_id } = request.into_inner();
+        let uuid = requested_uuid(device)?;
+        tracing::info!("pair_with_dongle RPC for device {uuid:02x?} and dongle {dongle_id}");
+        let dongle = self.dongle_task(&dongle_id)?;
+        let tracker = self
+            .device_task("pair_with_dongle", uuid)?
+            .request(|reply| DeviceTaskMessage::PairingLink { reply })
+            .await?;
+        let result = dongle
+            .request(|reply| DongleTaskMessage::PairTracker { tracker, reply })
+            .await?;
+        Ok(Response::new(PairWithDongleReply {
+            result: result.into(),
+        }))
     }
 
     async fn cancel_dongle_pairing(

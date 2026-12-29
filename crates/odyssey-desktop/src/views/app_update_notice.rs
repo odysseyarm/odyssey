@@ -1,4 +1,4 @@
-//! A quiet line on Setup and in Settings when a newer Odyssey app has been published.
+//! A quiet line on Home and in Settings when a newer Odyssey app has been published.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,

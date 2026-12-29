@@ -135,7 +135,7 @@ impl Remote {
                             }
                         }
                         if this.interfaces.is_empty() {
-                            this.error = Some("Connect to a private IPv4 network first.".into());
+                            this.error = Some("This computer isn't on a private network. Connect it to your Wi-Fi or router, then try again.".into());
                         }
                     }
                     Err(error) => this.error = Some(error.to_string()),
@@ -325,11 +325,12 @@ fn state(cx: &App) -> Setup {
 
 fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
     if busy(cx) {
-        return Reply::Error("Finish the active workflow on the TV first.".into());
+        return Reply::Error("Finish the current step on the screen first.".into());
     }
     let workspace = cx.global::<WorkspaceHandle>().0.clone();
     let monitors = workspace.read(cx).monitors.clone();
-    let invalid = || Reply::Error("Selection unavailable. Refresh and try again.".into());
+    let invalid =
+        || Reply::Error("That isn't connected anymore. Go back and choose another.".into());
     match (action, id) {
         ("display", Some(key)) => {
             let Some(index) = monitors
@@ -358,14 +359,16 @@ fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
         }
         ("calibrate" | "zero", None) => {
             let Some(key) = monitors.read(cx).selected_display() else {
-                return invalid();
+                return Reply::Error("Choose a display first.".into());
             };
             if action == "calibrate" {
                 views::calibrate::automatic::open(None, cx);
             } else {
                 views::zero::open(key, cx);
                 if !views::zero::is_open(cx) {
-                    return Reply::Error("Could not open Zero on TV.".into());
+                    return Reply::Error(
+                        "Couldn't open Zero tracker. Look at the computer, then try again.".into(),
+                    );
                 }
             }
         }
@@ -376,62 +379,66 @@ fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
 
 impl Render for Remote {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &crate::theme::palette(cx);
-        let mut card = ui::card(p)
-            .gap_3()
-            .child(ui::card_title(p, "Remote control"));
+        let p = &crate::theme::PALETTE;
+        let row = |note: &'static str, control: ui::Button| {
+            ui::row(p, "Remote control", Some(note.into()), control.small())
+        };
+        let mut more: Vec<gpui::AnyElement> = Vec::new();
         if self.task.is_none() {
-            card = card
-                .child(div().text_sm().text_color(p.fg_muted).child(
-                    "Set up and calibrate from a phone or laptop. Choose a trusted private network. Approved browsers can control Setup until you disable remote control or quit Desktop.",
-                ))
-                .children(self.error.clone());
-            for (index, (name, ip)) in self.interfaces.iter().enumerate() {
-                let ip = *ip;
-                card = card.child(
-                    button(
-                        ("listen-remote", index),
-                        format!("Enable on {name} · {ip}"),
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.enable(ip, cx))),
-                );
-            }
-            return card.child(
-                div().flex().child(
-                    button(
-                        "enable-remote",
-                        if self.interfaces.is_empty() {
-                            "Choose network"
-                        } else {
-                            "Refresh networks"
-                        },
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.discover(cx))),
-                ),
+            more.extend(
+                self.interfaces
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, ip))| {
+                        let ip = *ip;
+                        let enable = button(
+                            ("listen-remote", index),
+                            "Turn on",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| this.enable(ip, cx)));
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(format!("{name} · {ip}"))
+                            .child(enable)
+                            .into_any_element()
+                    }),
             );
+            more.extend(
+                self.error
+                    .clone()
+                    .map(|error| ui::alert(ui::AlertKind::Danger, p, error).into_any_element()),
+            );
+            let choose = button(
+                "enable-remote",
+                if self.interfaces.is_empty() {
+                    "Choose network"
+                } else {
+                    "Refresh networks"
+                },
+                ButtonKind::Secondary,
+                p,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.discover(cx)));
+            let note = "Set up and calibrate from a phone or laptop on a network you trust. A browser you allow keeps control until you turn this off or quit Odyssey.";
+            return ui::row_with(row(note, choose), more);
         }
-        card = card.child(
-            div().flex().child(
-                button(
-                    "disable-remote",
-                    "Disable and disconnect all",
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    *this = Self::default();
-                    cx.notify();
-                })),
-            ),
+        let stop = button("disable-remote", "Turn off", ButtonKind::Secondary, p).on_click(
+            cx.listener(|this, _, _, cx| {
+                *this = Self::default();
+                cx.notify();
+            }),
         );
+        let row = row("On. Turning it off disconnects every browser.", stop);
+        let mut card = div().flex().flex_col().items_start().gap_3();
+        let whole = |card: gpui::Div| ui::row_with(row, vec![card.into_any_element()]);
         let Some((url, fingerprint)) = &self.address else {
-            return card.child("Starting HTTPS…");
+            return whole(card.child("Starting…"));
         };
         card = card.children(self.error.clone());
         card = card.child(
@@ -456,40 +463,40 @@ impl Render for Remote {
         );
         if let Some(invite) = &self.invite {
             if let Some(client) = &invite.pending {
-                card = card
-                    .child(format!("Allow {} to control this PC?", client.name))
-                    .child(
-                        button("approve-remote", "Approve", ButtonKind::Primary, p).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(invite) = this.invite.take()
-                                    && Instant::now() < invite.expires
-                                    && let Some(client) = invite.pending
-                                {
-                                    match client_dir().and_then(|dir| {
-                                        std::fs::write(dir.join(&client.token), &client.name)
-                                    }) {
-                                        Ok(()) => {
-                                            this.error = None;
-                                            this.clients.push(client);
-                                        }
-                                        Err(error) => {
-                                            this.error =
-                                                Some(format!("Could not approve: {error}"));
+                card =
+                    card.child(format!("Allow {} to control this computer?", client.name))
+                        .child(
+                            button("approve-remote", "Allow", ButtonKind::Primary, p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(invite) = this.invite.take()
+                                        && Instant::now() < invite.expires
+                                        && let Some(client) = invite.pending
+                                    {
+                                        match client_dir().and_then(|dir| {
+                                            std::fs::write(dir.join(&client.token), &client.name)
+                                        }) {
+                                            Ok(()) => {
+                                                this.error = None;
+                                                this.clients.push(client);
+                                            }
+                                            Err(error) => {
+                                                this.error = Some(format!(
+                                                    "Couldn't allow it. Try again. ({error})"
+                                                ));
+                                            }
                                         }
                                     }
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        button("deny-remote", "Deny", ButtonKind::Secondary, p).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.invite = None;
-                                cx.notify();
-                            }),
-                        ),
-                    );
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("deny-remote", "Don't allow", ButtonKind::Secondary, p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.invite = None;
+                                    cx.notify();
+                                })),
+                        );
             } else {
                 card = card.child(format!(
                     "Pairing code: {} · valid for two minutes",
@@ -512,7 +519,7 @@ impl Render for Remote {
             card = card.child(
                 button(
                     ("revoke-remote", index),
-                    format!("Revoke {}", client.name),
+                    format!("Disconnect {}", client.name),
                     ButtonKind::Secondary,
                     p,
                 )
@@ -522,13 +529,16 @@ impl Render for Remote {
                             this.clients.retain(|client| client.token != token);
                             this.error = None;
                         }
-                        Err(error) => this.error = Some(format!("Could not revoke: {error}")),
+                        Err(error) => {
+                            this.error =
+                                Some(format!("Couldn't disconnect it. Try again. ({error})"));
+                        }
                     }
                     cx.notify();
                 })),
             );
         }
-        card
+        whole(card)
     }
 }
 

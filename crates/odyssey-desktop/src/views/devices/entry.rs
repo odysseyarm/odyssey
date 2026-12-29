@@ -3,14 +3,12 @@
 use std::collections::HashMap;
 
 use odyssey_hub_common::config::{ExposureMode, ScreenGroupId};
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
 
 use crate::components::firmware_update::UpdateNote;
+use crate::components::ui::LOW_BATTERY;
 use crate::screen_groups::ScreenGroups;
 use crate::views::device_label::{device_name_in, format_address, matches_search, transport_name};
-
-/// A battery at or below this many percent needs charging soon.
-const LOW_BATTERY: u8 = 15;
 
 /// One line of the list.
 pub(super) struct Entry {
@@ -24,7 +22,7 @@ pub(super) struct Entry {
     pub(super) exposure: Option<ExposureMode>,
     /// Percent, and whether it is charging.
     pub(super) battery: Option<(u8, bool)>,
-    pub(super) transport: &'static str,
+    pub(super) transport: Transport,
     /// What someone has to look at. These entries come first.
     pub(super) problem: Option<String>,
     /// Worth knowing, but the tracker works.
@@ -106,7 +104,7 @@ impl Entry {
                 }
             }),
             battery,
-            transport: transport_name(device.transport),
+            transport: device.transport,
             problem: problem.map(ToOwned::to_owned),
             note: note.map(ToOwned::to_owned),
         }
@@ -121,7 +119,7 @@ impl Entry {
                 &format_address(self.uuid),
                 &self.place,
                 self.exposure.map_or("", exposure_name),
-                self.transport,
+                transport_name(self.transport),
                 self.problem.as_deref().unwrap_or_default(),
                 self.note.as_deref().unwrap_or_default(),
             ],
@@ -175,7 +173,7 @@ mod tests {
                 ExposureMode::Group
             }),
             battery: None,
-            transport: "USB",
+            transport: Transport::Usb,
             problem: problem.map(Into::into),
             note: None,
         }

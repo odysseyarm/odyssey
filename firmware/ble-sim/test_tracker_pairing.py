@@ -34,6 +34,9 @@ async def test_tracker_pairs_again_and_again(topo: BluetoothTopology) -> None:
         await tracker.wait_log(rf"\[tracker\] {step}: done", timeout=_STEP_TIMEOUT)
         if on_dongle:
             await dongle.wait_log(r"\[dongle\] paired", timeout=_STEP_TIMEOUT)
+    # The computer gives both the same key, and they connect without pairing.
+    await tracker.wait_log(r"\[tracker\] a key from USB: done", timeout=_STEP_TIMEOUT)
+    await dongle.wait_log(r"\[dongle\] tracker connected", timeout=_STEP_TIMEOUT)
     await tracker.wait_log(r"\[tracker\] PASS")
 
 

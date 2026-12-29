@@ -13,7 +13,7 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer, with_timeout};
 use marker_link::{CONNECT_TIMEOUT, RETRY_PAUSE, SECURITY_TIMEOUT};
-use odyssey_protocol::control::BondEntry;
+use odyssey_protocol::control::{BondEntry, ble_address};
 use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use trouble_host::prelude::{
     Address, ConnectConfig, Connection, ConnectionEvent, CreditFlowPolicy, DefaultPacketPool,
@@ -22,8 +22,8 @@ use trouble_host::prelude::{
 };
 
 use crate::bsim::unix::UnixTransport;
-use crate::steps::{LEAD, PAIRING_WINDOW, STEPS, Side};
-use crate::{DONGLE_ADDRESS, HostController, controller};
+use crate::steps::{LEAD, PAIRING_WINDOW, SHARED_KEY_SECS, STEPS, Side, shared_key};
+use crate::{DONGLE_ADDRESS, HostController, TRACKER_SERIAL, controller};
 
 /// The largest message that the dongle relays.
 const SDU: u16 = 244;
@@ -107,15 +107,29 @@ async fn person(stack: &DongleStack<'_>, slot: &Slot) {
         let start = Instant::from_secs(step.secs) - LEAD;
         if step.forgets == Some(Side::Dongle) {
             Timer::at(start - LEAD).await;
-            if let Some(bond) = slot.0.take() {
-                let _ =
-                    stack.remove_bond_information(marker_link::bond_information(&bond).identity);
-            }
+            forget(stack, slot);
         }
         Timer::at(start).await;
         pairing(|pairing| pairing.open(Instant::now() + PAIRING_WINDOW));
         RESTART.signal(());
         log::info!("[dongle] {}", step.name);
+    }
+
+    Timer::at(Instant::from_secs(SHARED_KEY_SECS) - LEAD).await;
+    forget(stack, slot);
+    Timer::at(Instant::from_secs(SHARED_KEY_SECS)).await;
+    let bond = shared_key(ble_address(TRACKER_SERIAL));
+    if let Err(error) = stack.add_bond_information(marker_link::bond_information(&bond)) {
+        log::error!("[dongle] FAIL: key not taken: {error:?}");
+    }
+    slot.0.set(Some(bond));
+    RESTART.signal(());
+    log::info!("[dongle] a key from USB");
+}
+
+fn forget(stack: &DongleStack<'_>, slot: &Slot) {
+    if let Some(bond) = slot.0.take() {
+        let _ = stack.remove_bond_information(marker_link::bond_information(&bond).identity);
     }
 }
 

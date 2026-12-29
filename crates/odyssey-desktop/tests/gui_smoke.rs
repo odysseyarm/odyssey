@@ -266,8 +266,7 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
         ("Settings", "settings"),
         ("Screens", "screens"),
         ("Devices", "devices"),
-        ("Accessories", "accessories"),
-        ("Setup", "home"),
+        ("Home", "home"),
     ] {
         client
             .click(Selector::id(navigation))
@@ -277,7 +276,7 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
             .expect("destination page appears");
         pages.push(node.path.last().expect("page has native identity").clone());
         if page == "settings" {
-            // It is in the last card, which is out of view in a window of the default size.
+            // It is in the last row, which can be out of view in a window of the default size.
             client
                 .scroll(Selector::id("settings"), [0.0, 3000.0])
                 .expect("scroll to the end of Settings");
@@ -289,15 +288,15 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
                 .wait_visible(&Selector::id("firmware-status"), Duration::from_secs(5))
                 .expect("missing firmware pack is explained on Devices");
         } else if page == "home" {
-            let nodes = client.snapshot().expect("read setup status");
-            let zero = nodes
+            let nodes = client.snapshot().expect("read the status on Home");
+            let next = nodes
                 .iter()
-                .find(|node| Selector::id("zero").matches(node))
-                .expect("Setup offers Zero tracker");
+                .find(|node| Selector::id("open-automatic-calibration").matches(node))
+                .expect("Home offers to calibrate a display that isn't calibrated yet");
             assert!(
-                zero.visible && zero.bounds[1] + zero.bounds[3] <= node.bounds[1] + node.bounds[3],
-                "Zero tracker must fit without scrolling: {:?} in {:?}",
-                zero.bounds,
+                next.visible && next.bounds[1] + next.bounds[3] <= node.bounds[1] + node.bounds[3],
+                "the next step must fit without scrolling: {:?} in {:?}",
+                next.bounds,
                 node.bounds
             );
             assert!(
@@ -306,7 +305,7 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
                         && !Selector::id("firmware-status").matches(node)
                         && !Selector::id("policy-warning").matches(node)
                 }),
-                "normal offline operation must not put status notices on Setup"
+                "normal offline operation must not put status notices on Home"
             );
         }
         client
@@ -321,27 +320,27 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
     }
     assert_eq!(
         format!("size: {before} -> {after}\npages: {}", pages.join(" -> ")),
-        "size: 55 -> 48\npages: settings -> screens -> devices -> accessories -> home"
+        "size: 55 -> 48\npages: settings -> screens -> devices -> home"
     );
     client
-        .screenshot(&desktop.artifacts.join("setup.png"))
-        .expect("capture actual setup page");
+        .screenshot(&desktop.artifacts.join("home-page.png"))
+        .expect("capture the actual Home page");
     client
         .click(Selector::id("pair-tracker"))
-        .expect("start pairing from Setup");
+        .expect("open pairing from Home");
     client
         .wait_visible(&Selector::id("pairing"), Duration::from_secs(5))
-        .expect("Devices opens with the pairing steps");
+        .expect("Devices opens with the pairing card");
     client
         .screenshot(&desktop.artifacts.join("pairing.png"))
-        .expect("capture pairing steps");
+        .expect("capture the pairing card");
     client
-        .click(Selector::id("pairing-done"))
-        .expect("close the pairing steps");
+        .click(Selector::id("pairing-close"))
+        .expect("close the pairing card");
     assert!(
         client
             .snapshot()
-            .expect("read closed pairing steps")
+            .expect("read the page without the pairing card")
             .iter()
             .all(|node| !Selector::id("pairing").matches(node))
     );

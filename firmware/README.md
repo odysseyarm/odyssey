@@ -530,9 +530,10 @@ a few seconds. A second test connects one dongle to two boards at the same time,
 and a third finds a board by scanning while two trackers are off.
 
 `test_tracker_pairing.py` does the same for an ATS Lite tracker (`tracker-link`) and
-a dongle. It pairs them for the first time, again while they are connected, and
-after one of them forgot the other. A stand-in for the network core answers the
-tracker's Bluetooth commands with `hci-commands`, as the real one does.
+a dongle. It pairs them for the first time, again while they are connected, after
+one of them forgot the other, and with a key that the computer gave them both, as
+Desktop does. A stand-in for the network core answers the tracker's Bluetooth
+commands with `hci-commands`, as the real one does.
 
 Two more tests there cover the short interval between the two: the link gets 2.5 ms
 when both support it, and stays at 7.5 ms with an older tracker. BSWorld's controller
@@ -767,7 +768,7 @@ owner-authorized BLE link. For an ATS Lite plugged in over USB, it stages them
 over the USB control link instead. Marker boards running `dev-ble` accept a
 system Bluetooth controller or an Odyssey dongle. ATS Lite boards use an Odyssey
 dongle or, on Linux, the computer's own Bluetooth adapter once it is paired
-from Desktop ("Pair this computer"). The dongle relays packets and is not an
+from Desktop ("Pair with this computer"). The dongle relays packets and is not an
 OTA receiver. The marker and ATS Lite applications share the transfer library.
 
 OTA revision 1 includes host approval and windowed marker transfers on both

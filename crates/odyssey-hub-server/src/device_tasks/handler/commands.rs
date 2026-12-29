@@ -363,18 +363,13 @@ impl DeviceHandler {
 
     pub(super) async fn on_start_pairing(&mut self, timeout_ms: u32, reply: Reply<()>) {
         let uuid = self.device.uuid;
-        let Some(device) = self.connections.control_device.as_ref() else {
-            let _ = reply.send(Err(no_control_link()));
-            return;
+        let device = match self.pairing_link() {
+            Ok(device) => device,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
         };
-        // Pairing drops the unit's Bluetooth link, so its outcome would never get here. The next
-        // link to the bonded unit would then end the pairing.
-        if self.control_over_radio() {
-            let _ = reply.send(Err(TaskError::not_connected(
-                "the tracker is connected over Bluetooth, plug it in over USB to pair it",
-            )));
-            return;
-        }
         info!("StartPairing: sending start_pairing({timeout_ms}ms) to device {uuid:02x?}");
         let result = call_with_timeout(
             SLOW_CALL_TIMEOUT,
@@ -384,7 +379,7 @@ impl DeviceHandler {
         .await;
         info!("StartPairing result for {uuid:02x?}: {result:?}");
         if result.is_ok() {
-            self.spawn_pairing_result_watcher(device.clone());
+            self.spawn_pairing_result_watcher(device);
         }
         let _ = reply.send(result);
     }
@@ -435,6 +430,20 @@ impl DeviceHandler {
             call_with_timeout(CALL_TIMEOUT, "cancel_pairing", device.cancel_pairing()).await;
         info!("CancelPairing result for {uuid:02x?}: {result:?}");
         let _ = reply.send(result);
+    }
+
+    /// The unit's USB cable. Pairing drops its Bluetooth link, so the outcome would never get here
+    /// over that one, and the next link to the bonded unit would end the pairing.
+    pub(super) fn pairing_link(&self) -> Result<VmDevice, TaskError> {
+        if self.control_over_radio() {
+            return Err(TaskError::not_connected(
+                "the tracker is connected over Bluetooth, plug it in over USB to pair it",
+            ));
+        }
+        self.connections
+            .control_device
+            .clone()
+            .ok_or_else(no_control_link)
     }
 
     /// The control link, once the unit lists `ListBonds` and `RemoveBond` support.

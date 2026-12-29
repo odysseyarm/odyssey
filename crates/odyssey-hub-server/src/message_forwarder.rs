@@ -71,6 +71,9 @@ impl MessageForwarder {
     fn device_renamed(&self, uuid: [u8; 6], name: &str) {
         self.device_list.rename(uuid, name);
         self.device_list_changed.send_replace(());
+        if self.dongle_list.rename_tracker(uuid, name) {
+            self.dongle_list_changed.send_replace(());
+        }
     }
 
     fn dongle_connected(&self, info: DongleInfo, commands: mpsc::Sender<DongleTaskMessage>) {

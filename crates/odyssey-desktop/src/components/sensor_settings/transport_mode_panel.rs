@@ -10,7 +10,7 @@ use super::product_ids::supports_transport_switching;
 use crate::components::ui::{ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::runtime;
-use crate::theme::palette;
+use crate::theme::PALETTE;
 
 /// The transport mode selector (BLE or USB) for ATS Lite and Lite1 devices.
 ///
@@ -123,7 +123,7 @@ impl Render for TransportModePanel {
         if !should_render {
             return div();
         }
-        let palette = &palette(cx);
+        let palette = &PALETTE;
         // The displayed mode prefers the user's request while the reboot is
         // pending, and otherwise follows the device.
         let pending_usb = self

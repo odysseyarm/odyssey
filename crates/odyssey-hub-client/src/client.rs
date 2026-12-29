@@ -14,15 +14,15 @@ use odyssey_hub_common::screens::{ScreenGroupChanged, ScreenGroupList, TrackerSc
 /// Re-exported by this client since: Unreleased.
 pub use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_hub_server_interface as proto;
-/// Re-exported by this client since: Unreleased.
-pub use odyssey_hub_server_interface::SystemPairingResult;
 use odyssey_hub_server_interface::internal_client::InternalClient;
 use odyssey_hub_server_interface::service_client::ServiceClient;
+/// Re-exported by this client since: Unreleased.
+pub use odyssey_hub_server_interface::{DonglePairing, SystemPairingResult};
 use odyssey_hub_server_interface::{SOCKET_NAME, SOCKET_PATH};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-pub use crate::dongle::{DongleInfo, DongleState};
+pub use crate::dongle::{BondedTracker, DongleInfo, DongleState};
 pub use crate::error::{ClientError, FailureReason, RpcError};
 
 /// Connection to the hub's local gRPC socket.
@@ -1188,6 +1188,32 @@ impl DeviceClient {
             })
             .await?;
         Ok(())
+    }
+
+    /// Pairs the unit with dongle `dongle_id`. Both have to be plugged into the computer running
+    /// the hub.
+    ///
+    /// It takes no pairing mode, and is done when this returns. The dongle forgets the unit it
+    /// had, and connects to this one as soon as it is in range. The dongle list then says that it
+    /// is connected. A unit with no free bond slot comes back as the result.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub RPC fails or the unit isn't connected over USB.
+    ///
+    /// Since: Unreleased.
+    pub async fn pair_with_dongle(&self, dongle_id: String) -> Result<DonglePairing, ClientError> {
+        let reply = self
+            .internal
+            .clone()
+            .pair_with_dongle(proto::PairWithDongleRequest {
+                device: Some(self.device.clone()),
+                dongle_id,
+            })
+            .await?
+            .into_inner();
+        Ok(DonglePairing::try_from(reply.result)
+            .map_err(|_unknown| invalid_reply("unknown dongle pairing result"))?)
     }
 
     /// Puts the unit in pairing mode and pairs this computer's Bluetooth adapter with

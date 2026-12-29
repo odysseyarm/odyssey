@@ -429,6 +429,9 @@ impl DeviceHandler {
                 self.on_start_pairing(timeout_ms, reply).await;
             }
             DeviceTaskMessage::CancelPairing { reply } => self.on_cancel_pairing(reply).await,
+            DeviceTaskMessage::PairingLink { reply } => {
+                let _ = reply.send(self.pairing_link());
+            }
             DeviceTaskMessage::ClearBond { reply } => self.on_clear_bond(reply).await,
             DeviceTaskMessage::ListBonds { reply } => self.on_list_bonds(reply).await,
             DeviceTaskMessage::RemoveBond { bd_addr, reply } => {
