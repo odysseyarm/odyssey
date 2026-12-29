@@ -18,12 +18,14 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Throws `newer` for a code that this page is too old for, and `damaged` for anything else.
+    /// Throws `newer` for a code that this page is too old for, `older` for one from an app that is
+    /// too old for this page, and `damaged` for anything else.
     #[wasm_bindgen(constructor)]
     pub fn new(invite: &str) -> Result<Self, JsError> {
         Phone::new(invite).map(Self).map_err(|error| {
             JsError::new(match error {
                 InviteError::Newer(_) => "newer",
+                InviteError::Older(_) => "older",
                 InviteError::Damaged => "damaged",
             })
         })

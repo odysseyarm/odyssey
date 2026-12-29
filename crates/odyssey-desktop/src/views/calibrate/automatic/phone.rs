@@ -117,10 +117,6 @@ fn code_problem(error: CodeError) -> SharedString {
         CodeError::Character(character) => {
             format!("A code never has \u{201c}{character}\u{201d} in it. Compare it with the one on your phone.").into()
         }
-        CodeError::Newer => {
-            "This code needs a newer Odyssey. Update Odyssey on this computer, then calibrate again."
-                .into()
-        }
         CodeError::Mismatch => {
             "Something in this code is wrong. Compare it with the one on your phone. If they match, the code belongs to another screen or size."
                 .into()

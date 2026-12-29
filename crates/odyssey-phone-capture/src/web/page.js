@@ -222,6 +222,7 @@ async function onPhone() {
     console.error(error);
     const why = error instanceof Error ? error.message : '';
     if (why === 'newer') stop('This page is out of date', 'Connect the phone to the internet, then reload the page.');
+    else if (why === 'older') stop('Odyssey is out of date', 'Update Odyssey on the computer, then scan the new code.');
     else if (why === 'damaged') stop('This code is incomplete', 'Scan the code on the screen again.');
     else failed();
     return;
@@ -315,7 +316,7 @@ let delivered = 'none';
 function deliver(status, code) {
   const news = status !== delivered;
   delivered = status;
-  reached = status === 'received' || status === 'outdated';
+  reached = status === 'received';
   typed.hidden = status !== 'stuck';
   switch (status) {
     case 'none':
@@ -328,9 +329,6 @@ function deliver(status, code) {
       break;
     case 'refused':
       say(result, 'bad', "The computer couldn't use this result. Take the photos again.");
-      break;
-    case 'outdated':
-      say(result, 'bad', 'This page needs a newer Odyssey. Update Odyssey on the computer, then scan the new code.');
       break;
     case 'stuck': {
       say(result, 'warn', "Screen measured, but the result isn't on the computer yet.");

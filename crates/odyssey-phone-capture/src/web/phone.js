@@ -14,7 +14,8 @@ import { openOutbox } from './outbox.js';
  */
 
 /**
- * Throws `newer` for a code that this page is too old for, and `damaged` for an incomplete one.
+ * Throws `newer` for a code that this page is too old for, `older` for one from an Odyssey that is
+ * too old for this page, and `damaged` for an incomplete one.
  * @param {string} invite What follows the `#` in the page's address.
  * @param {Parameters<typeof openOutbox>[1]} on
  */

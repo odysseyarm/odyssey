@@ -18,8 +18,7 @@ import { openLink } from './link.js';
  * - `stuck`: that takes too long. It is still being tried.
  * - `received`: the computer has it.
  * - `refused`: the computer can't use it.
- * - `outdated`: Odyssey on the computer is too old for this page.
- * @typedef {'none' | 'sending' | 'stuck' | 'received' | 'refused' | 'outdated'} Status
+ * @typedef {'none' | 'sending' | 'stuck' | 'received' | 'refused'} Status
  */
 
 // Long enough to send a photo. After that the page says what else to do.
@@ -63,8 +62,7 @@ export function openOutbox(connection, on) {
     },
     closed: () => on.linked(false),
     answered: (answer, result) => {
-      if (answer === 'update') become('outdated');
-      else if (result && pending(result)) become(answer === 'received' ? 'received' : 'refused');
+      if (result && pending(result)) become(answer === 'received' ? 'received' : 'refused');
     },
   });
 
@@ -100,7 +98,6 @@ export function openOutbox(connection, on) {
     if (result.line === current?.line) return;
     current = result;
     keep(connection.password, result);
-    if (status === 'outdated') return;
     become('sending');
     const { drop_box: box } = connection;
     patience = setTimeout(() => become('stuck'), link.isOpen() || box ? ANSWER_MS : NO_WAY_MS);
@@ -119,7 +116,7 @@ export function openOutbox(connection, on) {
       if (!current) return;
       current = undefined;
       keep(connection.password, undefined);
-      if (status !== 'outdated') become('none');
+      become('none');
     },
     /** Sends the result from before, and returns whether there is one. */
     resume: () => {

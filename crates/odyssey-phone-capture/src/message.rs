@@ -14,10 +14,6 @@ use crate::invite::VERSION;
 use crate::solved::{Accuracy, Solved, Target};
 use crate::{Event, MARKERS, Place, Report};
 
-/// What to do about a result in a newer format.
-pub(crate) const UPDATE: &str =
-    "Your phone needs a newer Odyssey. Update Odyssey on this computer, then calibrate again.";
-
 /// The most a photo or a line may hold.
 pub(crate) const MAX_PHOTO_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -39,8 +35,7 @@ pub(crate) enum Message {
         /// The shape of a projected picture.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         surface: Option<ScreenSurface>,
-        /// Which way is down in the frame of `markers_m`, if the phone knows. An app that is too
-        /// old for this counts the screen as upright.
+        /// Which way is down in the frame of `markers_m`, if the phone knows.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         down: Option<[f64; 3]>,
         error_m: f64,
@@ -57,11 +52,6 @@ struct Versioned<T> {
     content: T,
 }
 
-#[derive(Deserialize)]
-struct Version {
-    v: u8,
-}
-
 /// From the computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -69,8 +59,6 @@ struct Version {
 pub(crate) enum Answer {
     /// The calibration arrived and shows on the computer.
     Received,
-    /// The app is too old for this page.
-    Update,
     /// The message made no sense.
     Invalid,
 }
@@ -110,16 +98,12 @@ impl Message {
 
 /// Reads a message about `target`. `photo` is what arrived before it.
 pub(crate) fn receive(target: Target, line: &str, photo: &[u8]) -> (Option<Event>, Option<Answer>) {
-    match serde_json::from_str::<Version>(line) {
-        Ok(Version { v }) if v > VERSION => {
-            return (Some(Event::Refused(UPDATE.into())), Some(Answer::Update));
-        }
-        Ok(Version { v: VERSION }) => {}
-        _ => return (None, Some(Answer::Invalid)),
-    }
     let event = match serde_json::from_str::<Versioned<Message>>(line) {
-        Ok(Versioned { content, .. }) => event(target, content, photo),
-        Err(_) => None,
+        Ok(Versioned {
+            v: VERSION,
+            content,
+        }) => event(target, content, photo),
+        _ => None,
     };
     let answer = match &event {
         Some(Event::Solved(_)) => Some(Answer::Received),
@@ -285,26 +269,11 @@ mod tests {
         calibration.validate().unwrap();
         assert!((calibration.rotation * Vector3::y() - down.cast()).norm() < 1e-6);
 
-        // The page is newer than many apps, and they pass over what they don't know.
-        let line = Message::solved(&received).unwrap().to_line();
-        let newer = line.replace("\"down\"", "\"later\"");
-        assert_ne!(newer, line);
-        let (event, _) = receive(target(), &newer, &photo(0.0));
-        assert!(matches!(event, Some(Event::Solved(received)) if received.down.is_none()));
-
-        // What a page sends that doesn't know, such as an older one.
+        // What a phone sends that doesn't know.
         assert_eq!(send(None).unwrap().down, None);
         for impossible in [leaning(60.0), Vector3::zeros(), -Vector3::y()] {
             assert!(send(Some(impossible)).is_none(), "{impossible}");
         }
-    }
-
-    #[test]
-    fn a_newer_page_asks_for_an_update() {
-        let line = format!(r#"{{"v":{},"type":"something new"}}"#, VERSION + 1);
-        let (event, answer) = receive(target(), &line, &[]);
-        assert!(matches!(event, Some(Event::Refused(why)) if why.contains("Update Odyssey")));
-        assert_eq!(answer, Some(Answer::Update));
     }
 
     #[test]
@@ -319,6 +288,9 @@ mod tests {
             assert_eq!(answer, Some(Answer::Invalid));
         };
         invalid(send(target(), &solved, b"not a photo"));
+        let line = Message::solved(&solved).unwrap().to_line();
+        let other = line.replacen(&VERSION.to_string(), &(VERSION + 1).to_string(), 1);
+        invalid(receive(target(), &other, &jpeg));
         // Measured for a much bigger screen.
         let small = Target {
             size_m: [0.6, 0.34],

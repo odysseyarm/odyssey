@@ -52,7 +52,7 @@ The QR code opens https://odysseyarm.com/tools/calibrate/. Browsers allow a live
 
 Both connections use port 8766 when it is free, TCP for the page and UDP for the link. They are open only while the photos are taken or reviewed, on private networks, and only for phones with the key.
 
-`odyssey-phone-capture` has both sides: the page, what it does on the phone, and Desktop's end. The website builds the page from a pinned commit of this repository, so it is usually newer than Desktop. The code, the messages and the typed code carry one format version, `invite::VERSION`. The page has to go on reading the code of every Desktop version in use, and Desktop asks for an update when it gets a result in a newer format.
+`odyssey-phone-capture` has both sides: the page, what it does on the phone, and Desktop's end. The website builds the page from a pinned commit of this repository. The code, the messages and the typed code share one format version, `invite::VERSION`. The page only works with a Desktop of the same format version, and otherwise says which of the two needs an update. So when the version changes, update the website together with the Desktop release.
 
 The page is plain JavaScript in `src/web`, with types in comments that TypeScript checks. `types.ts` has the types of what Rust sends. A test writes it: run `WRITE_TYPES=1 cargo test -p odyssey-phone-capture knows_the_types` after changing one. `nix build .#checks.x86_64-linux.phone-page` checks the page and runs its tests in `tests/web`.
 

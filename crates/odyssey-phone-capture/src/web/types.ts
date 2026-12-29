@@ -96,4 +96,4 @@ addresses: Array<[string, number]>,
  */
 drop_box: string | null, };
 
-export type Answer = { "type": "received" } | { "type": "update" } | { "type": "invalid" };
+export type Answer = { "type": "received" } | { "type": "invalid" };

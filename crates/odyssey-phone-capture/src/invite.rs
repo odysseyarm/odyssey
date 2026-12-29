@@ -19,8 +19,8 @@ pub const PAGE_URL: &str = "https://odysseyarm.com/tools/calibrate/";
 
 /// The format of an invite and of the messages over the link and in the drop box.
 ///
-/// All of them change together. The page on the website is newer than many apps, so it has to go on
-/// reading every version that is still in use.
+/// All of them change together. The page on the website works only with an app of the same version,
+/// and says which of the two needs an update.
 pub const VERSION: u8 = 2;
 
 /// More addresses than this would make the QR code too fine to scan from a distance.
@@ -71,6 +71,8 @@ pub enum InviteError {
     Damaged,
     #[error("the invite is of the newer version {0}")]
     Newer(u8),
+    #[error("the invite is of the older version {0}")]
+    Older(u8),
 }
 
 /// What a phone has to know to connect, in WebRTC's terms.
@@ -161,8 +163,11 @@ impl Invite {
             .map_err(|_error| InviteError::Damaged)?;
         let mut rest = bytes.as_slice();
         let [version, flags] = take(&mut rest)?;
-        if version > VERSION {
-            return Err(InviteError::Newer(version));
+        match version {
+            0 => return Err(InviteError::Damaged),
+            1..VERSION => return Err(InviteError::Older(version)),
+            VERSION => {}
+            _ => return Err(InviteError::Newer(version)),
         }
         let mut side = || -> Result<f64, InviteError> {
             let [a, b, c] = take::<SIZE_BYTES>(&mut rest)?;
@@ -178,7 +183,7 @@ impl Invite {
             let port = u16::from_be_bytes([high, low]);
             addresses.push(SocketAddrV4::new(Ipv4Addr::new(a, b, c, d), port));
         }
-        if version == 0 || size_m.contains(&0.0) || !ASPECTS.contains(&aspect) {
+        if size_m.contains(&0.0) || !ASPECTS.contains(&aspect) {
             return Err(InviteError::Damaged);
         }
         Ok(Self {
@@ -255,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_other_text_and_newer_versions() {
+    fn refuses_other_text_and_other_versions() {
         let text = invite(1).encode();
         for damaged in [
             "",
@@ -271,11 +276,14 @@ mod tests {
             );
         }
         let mut bytes = BASE64_URL_SAFE_NO_PAD.decode(text).unwrap();
-        bytes[0] = VERSION + 1;
-        assert_eq!(
-            Invite::decode(&BASE64_URL_SAFE_NO_PAD.encode(bytes)),
-            Err(InviteError::Newer(VERSION + 1))
-        );
+        for (version, error) in [
+            (VERSION + 1, InviteError::Newer(VERSION + 1)),
+            (VERSION - 1, InviteError::Older(VERSION - 1)),
+        ] {
+            bytes[0] = version;
+            let other = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
+            assert_eq!(Invite::decode(&other), Err(error));
+        }
     }
 
     #[test]
