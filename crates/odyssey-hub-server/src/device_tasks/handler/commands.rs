@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 use std::pin::pin;
 use std::time::Duration;
 
+use odyssey_hub_common::config::ScreenExposurePreset;
 use odyssey_hub_common::device::{Device, EventsTransport};
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_protocol::control::ble_address;
@@ -16,6 +17,7 @@ use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError, Tr
 use odyssey_protocol::{Port, ota};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
+use tokio::time::Instant;
 use tracing::{Instrument as _, debug, info, warn};
 
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
@@ -182,7 +184,7 @@ impl DeviceHandler {
         // A group's exposure is in these registers right now. They answer for the tracker's own.
         if port == Port::Wf
             && bank == CONFIGURED_BANK
-            && let Some((own, _)) = self.screen_groups.replaced_exposure()
+            && let Some(own) = self.screen_groups.exposure.replaced_own()
         {
             let value = match address {
                 EXPOSURE_REGISTER => Some(Exposure::from_micros(own.exposure_us).register()),
@@ -212,17 +214,26 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
-    /// Changes the exposure and gain kept for the tracker the way this register write does.
-    async fn keep_register(&mut self, address: u8, data: u8) -> Result<(), TaskError> {
+    /// The tracker's own exposure and gain after this register write. `None` if it changes neither,
+    /// or if they aren't known, as with firmware that can't use a group's.
+    fn own_exposure_after(
+        &self,
+        port: Port,
+        bank: u8,
+        address: u8,
+        data: u8,
+    ) -> Option<ScreenExposurePreset> {
+        if port != Port::Nf || bank != 0 {
+            return None;
+        }
+        let own = self.screen_groups.exposure.own()?;
         match address {
-            GAIN_REGISTER => self.edit_own_exposure(|own| own.gain = data).await,
-            EXPOSURE_REGISTER => {
-                self.edit_own_exposure(|own| {
-                    own.exposure_us = Exposure::from_register(data).micros();
-                })
-                .await
-            }
-            _ => Ok(()),
+            EXPOSURE_REGISTER => Some(ScreenExposurePreset {
+                exposure_us: Exposure::from_register(data).micros(),
+                ..own
+            }),
+            GAIN_REGISTER => Some(ScreenExposurePreset { gain: data, ..own }),
+            _ => None,
         }
     }
 
@@ -234,12 +245,21 @@ impl DeviceHandler {
         data: u8,
         reply: Reply<()>,
     ) {
+        // A group's exposure can be in these registers. Only the tracker's own may change here.
         if port == Port::Nf
             && bank == 0
             && matches!(address, EXPOSURE_REGISTER | GAIN_REGISTER)
-            && self.screen_groups.replaced_exposure().is_some()
+            && self.register_access_links().is_ok()
+            && let Err(error) = self.learn_exposure().await
         {
-            let _ = reply.send(self.keep_register(address, data).await);
+            let _ = reply.send(Err(error));
+            return;
+        }
+        let own = self.own_exposure_after(port, bank, address, data);
+        if let Some(own) = own
+            && self.screen_groups.exposure.replaced_own().is_some()
+        {
+            let _ = reply.send(self.keep_own_exposure(own).await);
             return;
         }
         if port == Port::Nf
@@ -248,7 +268,7 @@ impl DeviceHandler {
                 address,
                 FRAME_RATE_REGISTER | EXPOSURE_REGISTER | GAIN_REGISTER
             )
-            && self.screen_groups.has_fixed_exposure()
+            && self.screen_groups.exposure.is_on_group()
         {
             let _ = reply.send(Err(TaskError::SharedExposure));
             return;
@@ -273,14 +293,14 @@ impl DeviceHandler {
         )
         .await;
         if result.is_ok() {
-            self.screen_groups.settings_changed();
+            self.screen_groups.exposure.settings_changed(Instant::now());
         }
-        let result = match result {
+        let kept = match own {
             // The tracker gets the kept pair back when it connects, so it has to match.
-            Ok(()) if port == Port::Nf && bank == 0 => self.keep_register(address, data).await,
-            other => other,
+            Some(own) => self.wrote_own_exposure(own, result.is_ok()).await,
+            None => Ok(()),
         };
-        let _ = reply.send(result);
+        let _ = reply.send(result.and(kept));
     }
 
     pub(super) async fn on_read_config(&mut self, kind: u8, reply: Reply<u8>) {
@@ -327,13 +347,10 @@ impl DeviceHandler {
     }
 
     pub(super) async fn on_flash_settings(&mut self, reply: Reply<()>) {
-        let group_exposure = match self.own_exposure_for_saving().await {
-            Ok(group) => group,
-            Err(error) => {
-                let _ = reply.send(Err(error));
-                return;
-            }
-        };
+        if let Err(error) = self.prepare_saving().await {
+            let _ = reply.send(Err(error));
+            return;
+        }
         let result = call_over_links(
             &self.packet_or_control_links(),
             SLOW_CALL_TIMEOUT,
@@ -341,9 +358,7 @@ impl DeviceHandler {
             |device: VmDevice| async move { device.flash_settings().await },
         )
         .await;
-        if let Some(group) = group_exposure {
-            self.restore_group_exposure(group).await;
-        }
+        self.end_saving().await;
         let _ = reply.send(result);
     }
 

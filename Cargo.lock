@@ -9941,6 +9941,7 @@ dependencies = [
  "parking_lot",
  "pin-project",
  "postcard",
+ "proptest",
  "rand 0.9.5",
  "semver",
  "serde",

@@ -16,11 +16,13 @@ use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
     ScreenGroupStore, WAIT, WireError, device, hello, oneshot, start_handler_with_screens,
 };
-use crate::device_tasks::handler::screen_groups::EXPOSURE_RETRY_DELAY;
+use crate::device_tasks::handler::exposure_control::EXPOSURE_RETRY_DELAY;
 use crate::device_tasks::messages::TaskError;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::wire_list;
+
+mod any_order;
 
 /// The screens in these tests look alike, so each has a group of its own.
 const FIRST: ScreenGroupId = ScreenGroupId::new(0x1_0000);
@@ -359,7 +361,9 @@ async fn a_new_tracker_keeps_where_its_exposure_comes_from() {
     assert!(reply.presets_supported, "a new tracker follows its group");
     room.take_exposure_from(ExposureMode::Group).await.unwrap();
     let known = room.store.current().tracker(super::UUID).cloned();
-    assert_eq!(known, Some(TrackerGroups::new(super::UUID)));
+    let mut new = TrackerGroups::new(super::UUID);
+    new.own = Some(FACTORY);
+    assert_eq!(known, Some(new));
     for (mode, wire) in [
         (ExposureMode::Auto, wire::ExposureMode::Auto),
         (ExposureMode::Fixed, wire::ExposureMode::Fixed),
@@ -475,21 +479,6 @@ async fn a_groups_exposure_never_replaces_the_trackers_own_for_good() {
     assert_eq!(own, Some(edited), "kept for the next time it connects");
 }
 
-#[test]
-fn a_tracker_that_stayed_on_still_reports_the_groups_exposure() {
-    let mut saved = TrackerGroups::new(super::UUID);
-    saved.note_own(BRIGHT);
-    saved.replaced_by = Some(DARK);
-    saved.note_own(DARK);
-    assert_eq!(saved.own, Some(BRIGHT));
-    let changed_elsewhere = ScreenExposurePreset {
-        exposure_us: 900,
-        gain: 1,
-    };
-    saved.note_own(changed_elsewhere);
-    assert_eq!(saved.own, Some(changed_elsewhere));
-}
-
 /// A tracker keeps its own exposure wherever it goes, and stays when another one moves.
 #[tokio::test]
 async fn a_tracker_with_its_own_choices_keeps_them() {
@@ -587,8 +576,8 @@ async fn a_tracker_that_was_busy_gets_its_own_exposure_back_later() {
 async fn a_tracker_moved_while_it_was_away_gets_its_own_exposure_back() {
     let store = ScreenGroupStore::default();
     store.edit_tracker(super::UUID, |away| {
-        away.note_own(BRIGHT);
-        away.note_replaced_by(Some(DARK));
+        away.own = Some(BRIGHT);
+        away.replaced_by = Some(DARK);
     });
     let mut room = Room::open_saved(still_dark(), store).await;
     room.sync().await;

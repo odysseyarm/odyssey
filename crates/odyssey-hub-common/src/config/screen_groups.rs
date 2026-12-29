@@ -275,26 +275,6 @@ impl TrackerGroups {
             old_presets: None,
         }
     }
-
-    /// Takes in what the tracker reports before a group's exposure is applied. A tracker that
-    /// stayed on still reports the group's from last time, which says nothing about its own. So
-    /// does what was sent to it without an answer.
-    pub fn note_own(&mut self, reported: ScreenExposurePreset) {
-        if self.own.is_none() || ![self.replaced_by, self.unconfirmed].contains(&Some(reported)) {
-            self.own = Some(reported);
-        }
-    }
-
-    /// Takes in that the tracker now has this exposure of a group, or its own.
-    pub fn note_replaced_by(&mut self, group: Option<ScreenExposurePreset>) {
-        self.replaced_by = group;
-        self.unconfirmed = None;
-    }
-
-    /// Whether the tracker can have an exposure that isn't its own.
-    pub const fn is_replaced(&self) -> bool {
-        self.replaced_by.is_some() || self.unconfirmed.is_some()
-    }
 }
 
 /// Every group, and which one each tracker is in.

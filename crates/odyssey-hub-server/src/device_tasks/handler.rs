@@ -3,12 +3,13 @@
 //!
 //! The submodules split the work: attaching and detaching links (`connection_changes`),
 //! commands that act on the unit (`commands`), the sensor streams (`sensor_control`),
-//! zeroing (`zero_offset`), the exposure of the unit's screen group (`screen_groups`) or chosen
-//! by the unit (`auto_exposure`), and image capture (`images`).
+//! zeroing (`zero_offset`), the unit's screens and exposure (`screen_groups`, with its rules in
+//! `exposure_control`), and image capture (`images`).
 
 mod auto_exposure;
 mod commands;
 mod connection_changes;
+mod exposure_control;
 mod images;
 mod screen_groups;
 pub(crate) use screen_groups::check_exposure;
@@ -211,6 +212,7 @@ impl DeviceHandler {
 
         loop {
             let resume_at = self.stream_timers.resume_at();
+            let exposure_retry_at = self.exposure_retry_at();
             tokio::select! {
                 biased;
                 maybe_message = self.control_stream.next() => {
@@ -242,6 +244,9 @@ impl DeviceHandler {
                     self.on_image_event(image_event).await;
                 }
                 Some(_) = self.screen_groups_stream.next() => {
+                    self.sync_screen_groups().await;
+                }
+                () = due(exposure_retry_at), if exposure_retry_at.is_some() => {
                     self.sync_screen_groups().await;
                 }
                 () = due(resume_at), if resume_at.is_some() && !self.image_reboot_required => {
