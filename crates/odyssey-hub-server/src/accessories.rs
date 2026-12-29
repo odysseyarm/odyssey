@@ -14,19 +14,22 @@
 //!
 //! - The resident session ([`SessionContext::run`]) keeps a configured
 //!   accessory connected and forwards its events. A marker only connects while
-//!   some screen demands it ([`MarkerDemand`]). `reconcile` respawns it
-//!   whenever the configuration or the radio changes.
+//!   some screen demands it ([`MarkerDemand`]). It starts again whenever the
+//!   configuration or the radio changes.
 //! - A one-shot session runs a single operation: enroll, reset a marker's mode,
-//!   or update a marker over the air (`ota.rs`). The manager cancels the
-//!   resident session, parks the request as `pending_one_shot`, and starts it
-//!   once the address is free. A second request for the same address while one
-//!   is parked or running is refused. Afterwards `reconcile` brings the
-//!   resident session back.
-//! - `reconcile` also starts one-shot sessions of its own, which read a marker's
-//!   version. Those give way to a request.
+//!   or update a marker over the air (`ota.rs`). It stops the resident session,
+//!   and starts once the address is free. A second request for the same address
+//!   while one is parked or running is refused. Afterwards the resident session
+//!   comes back.
+//! - Some one-shot sessions only read a marker's version. Those give way to a
+//!   request.
+//!
+//! `plan.rs` decides all of this, without any I/O. The manager here has the
+//! tasks and channels.
 
 mod native;
 mod ota;
+mod plan;
 mod transport;
 
 use std::collections::HashMap;
@@ -36,20 +39,20 @@ use std::time::Duration;
 use btleplug::platform::Peripheral;
 use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
-    AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap,
-    AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
+    AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap, AccessoryMap, AccessoryRadio,
+    AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
 };
 use odyssey_hub_common::device::DfuMode;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, ImpactEvent};
-use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::{accessory as wire, marker_control};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{self, JoinError, JoinHandle, JoinSet};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, warn};
 use uuid::Uuid;
 
+use self::plan::{Address, Plan, Start, Step, Work, empty_radio};
 use self::transport::{Link, LinkPurpose, RadioBackend};
 use crate::device_list::DeviceList;
 use crate::dongle_list::DongleList;
@@ -58,15 +61,9 @@ use crate::log_spans;
 const MANTIS_SHOT_MARKER: u8 = wire::MANTIS_SHOT_MARKER;
 const ACCESSORY_IMPACT_TIMESTAMP: u32 = u32::MAX;
 const MARKER_RENEW_INTERVAL: Duration = Duration::from_millis(marker_control::RENEW_MILLIS);
-/// First wait before a marker whose version is unknown is probed again. Each probe holds the
-/// radio for up to 10 s when the marker is off, so the wait doubles up to [`PROBE_RETRY_MAX`].
-const PROBE_RETRY: Duration = Duration::from_secs(10);
-const PROBE_RETRY_MAX: Duration = Duration::from_secs(300);
 /// Wait after a failed session, doubling up to [`SESSION_RETRY_MAX`] while the failures continue.
 const SESSION_RETRY_MIN: Duration = Duration::from_secs(2);
 const SESSION_RETRY_MAX: Duration = Duration::from_secs(15);
-const RADIO_UNAVAILABLE: &str =
-    "Selected accessory radio unavailable or accessory capability not supported";
 pub(crate) type MarkerDemandCounts = [usize; ScreenId::COUNT];
 
 #[derive(Clone)]
@@ -115,23 +112,12 @@ impl Drop for MarkerDemandGuard {
 enum OneShotAction {
     Enroll,
     ResetMarkerMode,
-    /// Reads the firmware version a marker reports, so Desktop can tell whether an update applies.
-    MarkerVersion,
     /// The marker update reports its outcome message through its own channel;
     /// the one-shot reply only carries the radio the operation ran on.
     MarkerOta {
         desktop_version: semver::Version,
         result: oneshot::Sender<Result<String, String>>,
     },
-}
-
-impl OneShotAction {
-    const fn kind(&self) -> SessionKind {
-        match self {
-            Self::MarkerVersion => SessionKind::VersionCheck,
-            Self::Enroll | Self::ResetMarkerMode | Self::MarkerOta { .. } => SessionKind::Requested,
-        }
-    }
 }
 
 /// Why a marker mode reset was refused before touching any radio.
@@ -145,11 +131,14 @@ pub(crate) enum ResetMarkerModeError {
     Failed(String),
 }
 
-/// A one-shot request parked in [`AccessoryState`] until the address has no
-/// session. `reply` is answered when the operation ends or cannot start.
 pub(crate) struct OneShotCommand {
-    address: [u8; 6],
+    address: Address,
     info: AccessoryInfo,
+    request: OneShot,
+}
+
+/// `reply` is answered when the operation ends or cannot start.
+struct OneShot {
     action: OneShotAction,
     reply: oneshot::Sender<Result<AccessoryRadio, String>>,
 }
@@ -238,8 +227,7 @@ impl AccessoryRadios {
             .send(OneShotCommand {
                 address,
                 info,
-                action,
-                reply,
+                request: OneShot { action, reply },
             })
             .await
             .map_err(|e| e.to_string())?;
@@ -281,8 +269,10 @@ enum RadioEvent {
     },
 }
 
+/// Looks for accessories on one radio.
 struct RadioWorker {
-    info: AccessoryRadioInfo,
+    /// Whether the radio could be used when this started.
+    available: bool,
     backend: RadioBackend,
     /// Outlives a discovery task that failed, because running sessions still listen to it.
     nearby: watch::Sender<HashMap<[u8; 6], Peripheral>>,
@@ -290,52 +280,15 @@ struct RadioWorker {
     task: JoinHandle<()>,
 }
 
-/// What a session runs for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SessionKind {
-    /// Keeps the accessory connected while it is configured. The only kind that `reconcile`
-    /// ends for being out of step with the configuration.
-    Resident,
-    /// Reads the version of a marker board. `reconcile` starts these itself.
-    VersionCheck,
-    /// Somebody asked for it and waits for the answer.
-    Requested,
-}
-
 /// A running session task for one address.
 struct Session {
-    radio: AccessoryRadio,
-    kind: SessionKind,
+    address: Address,
     generation: u64,
     stop: CancellationToken,
-    task: JoinHandle<()>,
-    info: AccessoryInfo,
-}
-
-/// Everything the manager tracks for one address. `status` is the last one that
-/// the session reported, and is cleared when its session is replaced.
-#[derive(Default)]
-struct AccessoryState {
-    session: Option<Session>,
-    status: Option<SessionStatus>,
-    pending_one_shot: Option<OneShotCommand>,
-}
-
-impl AccessoryState {
-    /// Whether a requested operation is parked or running.
-    fn operation_in_progress(&self) -> bool {
-        let parked = self.pending_one_shot.as_ref();
-        let running = self.session.as_ref();
-        [
-            parked.map(|command| command.action.kind()),
-            running.map(|session| session.kind),
-        ]
-        .contains(&Some(SessionKind::Requested))
-    }
 }
 
 /// How far a session has come.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum SessionStatus {
     Idle,
     /// Waits until the accessory shows up, without taking a place on the radio.
@@ -363,9 +316,10 @@ struct MarkerUpdateStatus {
 }
 
 struct AccessoryManager {
+    plan: Plan<OneShot>,
     radios: HashMap<AccessoryRadio, RadioWorker>,
-    states: HashMap<[u8; 6], AccessoryState>,
-    generation: u64,
+    sessions: JoinSet<()>,
+    running: HashMap<task::Id, Session>,
     info: watch::Receiver<AccessoryInfoMap>,
     demand: watch::Receiver<MarkerDemandCounts>,
     handle: AccessoryRadios,
@@ -378,17 +332,6 @@ struct AccessoryManager {
     dongle_list: DongleList,
     stop: CancellationToken,
     retired: Vec<JoinHandle<()>>,
-    native_error: Option<String>,
-    marker_updates: HashMap<[u8; 6], MarkerUpdateStatus>,
-    probes: HashMap<[u8; 6], Probe>,
-    /// The version each configured board last had on USB.
-    usb_versions: HashMap<[u8; 6], FirmwareVersion>,
-}
-
-/// When a marker may be probed for its version again, and the wait that set that time.
-struct Probe {
-    due: Instant,
-    wait: Duration,
 }
 
 #[expect(
@@ -450,10 +393,12 @@ pub(crate) async fn accessory_manager(
             }
         }
     });
+    let plan = Plan::new(info.borrow().clone(), *demand.borrow());
     let mut manager = AccessoryManager {
+        plan,
         radios: HashMap::new(),
-        states: HashMap::new(),
-        generation: 0,
+        sessions: JoinSet::new(),
+        running: HashMap::new(),
         info,
         demand,
         handle,
@@ -466,22 +411,16 @@ pub(crate) async fn accessory_manager(
         dongle_list,
         stop,
         retired: Vec::new(),
-        native_error: None,
-        marker_updates: HashMap::new(),
-        probes: HashMap::new(),
-        usb_versions: HashMap::new(),
     };
     manager.run().await;
     enumerator.abort();
-    for (_, state) in manager.states.drain() {
-        if let Some(session) = state.session {
-            session.stop.cancel();
-            let _ = session.task.await;
-        }
-        if let Some(command) = state.pending_one_shot {
-            let _ = command.reply.send(Err("Accessory manager stopped".into()));
-        }
+    for session in manager.running.values() {
+        session.stop.cancel();
     }
+    for request in manager.plan.give_up() {
+        let _ = request.reply.send(Err("Accessory manager stopped".into()));
+    }
+    while manager.sessions.join_next().await.is_some() {}
     for task in manager.retired {
         let _ = task.await;
     }
@@ -489,56 +428,98 @@ pub(crate) async fn accessory_manager(
 
 impl AccessoryManager {
     async fn run(&mut self) {
-        let mut poll = time::interval(Duration::from_millis(200));
-        self.publish();
         loop {
+            self.look_at_usb();
+            self.retired.retain(|task| !task.is_finished());
+            let now = Instant::now();
+            for step in self.plan.steps(now) {
+                self.take(step);
+            }
+            self.publish();
+            let next_check = self.plan.next_check(now);
             tokio::select! {
                 () = self.stop.cancelled() => break,
-                changed = self.info.changed() => if changed.is_err() { break; },
-                changed = self.demand.changed() => if changed.is_err() { break; },
-                command = self.commands.recv() => if let Some(command) = command {
-                    let state = self.states.entry(command.address).or_default();
-                    if state.operation_in_progress() {
-                        let _ = command.reply.send(Err("Accessory operation already in progress".into()));
-                    } else {
-                        if let Some(session) = &state.session {
-                            session.stop.cancel();
-                        }
-                        state.pending_one_shot = Some(command);
+                changed = self.info.changed() => {
+                    if changed.is_err() { break; }
+                    self.plan.configure(self.info.borrow_and_update().clone());
+                }
+                changed = self.demand.changed() => {
+                    if changed.is_err() { break; }
+                    self.plan.demand(*self.demand.borrow_and_update());
+                }
+                Some(OneShotCommand { address, info, request }) = self.commands.recv() => {
+                    if let Err(request) = self.plan.request(address, info, request) {
+                        let error = "Accessory operation already in progress";
+                        let _ = request.reply.send(Err(error.into()));
                     }
-                },
-                event = self.events.recv() => if let Some(event) = event { self.apply(event); },
-                _ = poll.tick() => {}
+                }
+                Some(event) = self.events.recv() => self.apply(event),
+                Some(ended) = self.sessions.join_next_with_id() => self.ended(ended),
+                () = time::sleep_until(next_check.unwrap_or(now)), if next_check.is_some() => {}
             }
-            self.reconcile();
-            self.publish();
+        }
+    }
+
+    fn take(&mut self, step: Step<OneShot>) {
+        match step {
+            Step::Start(start) => self.start(start),
+            Step::Stop { generation, .. } => {
+                let mut running = self.running.values();
+                if let Some(session) = running.find(|session| session.generation == generation) {
+                    session.stop.cancel();
+                }
+            }
+            Step::Refuse { request, error } => {
+                let _ = request.reply.send(Err(error));
+            }
+        }
+    }
+
+    /// Notes that a session is over, however it ended.
+    fn ended(&mut self, ended: Result<(task::Id, ()), JoinError>) {
+        // What it still had to tell comes first.
+        while let Ok(event) = self.events.try_recv() {
+            self.apply(event);
+        }
+        let id = ended.map_or_else(
+            |error| {
+                warn!("An accessory session failed: {error}");
+                error.id()
+            },
+            |(id, ())| id,
+        );
+        if let Some(session) = self.running.remove(&id) {
+            self.plan.ended(session.address, session.generation);
+        }
+    }
+
+    /// Tells the plan which versions boards have on USB.
+    fn look_at_usb(&mut self) {
+        for device in self.device_list.snapshot() {
+            if device.dfu != DfuMode::Application {
+                continue;
+            }
+            // Accessory addresses start with the most significant byte.
+            let mut address = odyssey_protocol::control::ble_address(device.uuid);
+            address.reverse();
+            if let Some(version) = device.firmware_identity.known() {
+                self.plan.seen_on_usb(address, version);
+            }
         }
     }
 
     fn apply(&mut self, event: RadioEvent) {
         match event {
             RadioEvent::Enumerated(result) => {
-                let mut descriptors = match result {
-                    Ok(descriptors) => {
-                        self.native_error = None;
-                        descriptors
-                    }
-                    Err(error) => {
-                        if self.native_error.as_ref() != Some(&error) {
-                            warn!("Native Bluetooth enumeration failed: {error}");
-                        }
-                        self.native_error = Some(error.clone());
-                        for worker in self
-                            .radios
-                            .values_mut()
-                            .filter(|r| !matches!(r.info.radio, AccessoryRadio::Dongle { .. }))
-                        {
-                            worker.info.error = Some(error.clone());
-                            worker.info.available = false;
-                        }
-                        Vec::new()
-                    }
+                let (mut descriptors, error) = match result {
+                    Ok(descriptors) => (descriptors, None),
+                    Err(error) => (Vec::new(), Some(error)),
                 };
+                if self.plan.set_native_error(error.clone())
+                    && let Some(error) = error
+                {
+                    warn!("Native Bluetooth enumeration failed: {error}");
+                }
                 let ready_dongles = self.dongle_list.snapshot().into_iter().filter(|dongle| {
                     self.dongle_list
                         .task_sender(&dongle.id)
@@ -558,23 +539,23 @@ impl AccessoryManager {
                     .iter()
                     .filter(|(radio, worker)| {
                         !descriptors.iter().any(|descriptor| {
-                            &descriptor.radio == *radio
-                                && descriptor.available == worker.info.available
+                            &descriptor.radio == *radio && descriptor.available == worker.available
                         }) || worker.task.is_finished()
                     })
                     .map(|(radio, _)| radio.clone())
                     .collect();
                 let mut peripherals = HashMap::new();
                 for radio in removed {
+                    self.plan.remove_radio(&radio);
                     if let Some(worker) = self.radios.remove(&radio) {
                         worker.stop.cancel();
                         self.retired.push(worker.task);
-                        peripherals.insert(radio, (worker.info.available, worker.nearby));
+                        peripherals.insert(radio, (worker.available, worker.nearby));
                     }
                 }
                 for descriptor in descriptors {
-                    if let Some(worker) = self.radios.get_mut(&descriptor.radio) {
-                        worker.info.is_default = descriptor.is_default;
+                    if let Some(info) = self.plan.radio_mut(&descriptor.radio) {
+                        info.is_default = descriptor.is_default;
                         continue;
                     }
                     let stop = self.stop.child_token();
@@ -603,10 +584,11 @@ impl AccessoryManager {
                     info.available = descriptor.available;
                     info.accessory_supported =
                         matches!(descriptor.backend, RadioBackend::Native(_));
+                    self.plan.add_radio(info);
                     self.radios.insert(
                         descriptor.radio,
                         RadioWorker {
-                            info,
+                            available: descriptor.available,
                             backend: descriptor.backend,
                             nearby,
                             stop,
@@ -616,31 +598,28 @@ impl AccessoryManager {
                 }
             }
             RadioEvent::Discovery { radio, mut nearby } => {
-                if let Some(worker) = self.radios.get_mut(&radio) {
+                if let Some(info) = self.plan.radio_mut(&radio) {
                     nearby.sort_by_key(|item| item.address);
-                    worker.info.nearby = nearby;
+                    info.nearby = nearby;
                 }
             }
             RadioEvent::Capabilities {
                 radio,
                 capabilities,
             } => {
-                if let Some(worker) = self.radios.get_mut(&radio) {
-                    worker.info.accessory_supported = true;
-                    worker.info.capacity = Some(u32::from(capabilities.total_capacity));
-                    worker.info.accessory_capacity =
-                        Some(u32::from(capabilities.accessory_capacity));
-                    worker.info.connected_accessories =
-                        u32::from(capabilities.connected_accessories);
-                    worker.info.connecting_accessories =
-                        u32::from(capabilities.connecting_accessories);
-                    worker.info.connected_trackers = u32::from(capabilities.connected_trackers);
-                    worker.info.error = None;
+                if let Some(info) = self.plan.radio_mut(&radio) {
+                    info.accessory_supported = true;
+                    info.capacity = Some(u32::from(capabilities.total_capacity));
+                    info.accessory_capacity = Some(u32::from(capabilities.accessory_capacity));
+                    info.connected_accessories = u32::from(capabilities.connected_accessories);
+                    info.connecting_accessories = u32::from(capabilities.connecting_accessories);
+                    info.connected_trackers = u32::from(capabilities.connected_trackers);
+                    info.error = None;
                 }
             }
             RadioEvent::RadioError { radio, error } => {
-                if let Some(worker) = self.radios.get_mut(&radio) {
-                    worker.info.error = Some(error);
+                if let Some(info) = self.plan.radio_mut(&radio) {
+                    info.error = Some(error);
                 }
             }
             RadioEvent::Connection {
@@ -648,219 +627,31 @@ impl AccessoryManager {
                 generation,
                 status,
             } => {
-                if let Some(accessory) = self.states.get_mut(&address)
-                    && accessory
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.generation == generation)
-                {
-                    accessory.status = Some(status);
-                }
+                self.plan.reported(address, generation, status);
             }
             RadioEvent::MarkerUpdate { address, status } => {
-                self.marker_updates.insert(address, status);
+                self.plan.marker_updated(address, status);
             }
         }
     }
 
-    fn route(&self, radio: &AccessoryRadio) -> Option<AccessoryRadio> {
-        match radio {
-            AccessoryRadio::System => self
-                .radios
-                .values()
-                .find(|worker| worker.info.is_default)
-                .map(|worker| worker.info.radio.clone()),
-            _ => Some(radio.clone()),
-        }
-    }
-
-    /// Forgets the version a board had over the radio once USB shows it with another one, so that
-    /// it is read again.
-    ///
-    /// Only a change on USB counts. The USB list can be behind for a moment after an update over
-    /// the radio.
-    fn forget_replaced_versions(&mut self, info: &AccessoryInfoMap) {
-        self.usb_versions
-            .retain(|address, _| info.contains_key(address));
-        for device in self.device_list.snapshot() {
-            // Accessory addresses start with the most significant byte.
-            let mut address = odyssey_protocol::control::ble_address(device.uuid);
-            address.reverse();
-            let Some(version) = device
-                .firmware_identity
-                .known()
-                .filter(|_| device.dfu == DfuMode::Application && info.contains_key(&address))
-            else {
-                continue;
-            };
-            if self.usb_versions.insert(address, version) == Some(version) {
-                continue;
-            }
-            let replaced = self
-                .marker_updates
-                .get(&address)
-                .and_then(|status| status.ota_version.as_ref())
-                .is_some_and(|known| *known != version.to_string());
-            if replaced {
-                self.marker_updates.remove(&address);
-                self.probes.remove(&address);
-            }
-        }
-    }
-
-    fn reconcile(&mut self) {
-        let info = self.info.borrow().clone();
-        self.forget_replaced_versions(&info);
-        self.retired.retain(|task| !task.is_finished());
-        self.states.retain(|address, state| {
-            if state
-                .session
-                .as_ref()
-                .is_some_and(|session| session.task.is_finished())
-            {
-                state.session = None;
-                state.status = None;
-            }
-            if let Some(session) = state.session.as_ref() {
-                let same = session.kind != SessionKind::Resident
-                    || info.get(address).is_some_and(|info| {
-                        info.ty == session.info.ty
-                            && match &info.radio {
-                                AccessoryRadio::System => self
-                                    .radios
-                                    .get(&session.radio)
-                                    .is_some_and(|radio| radio.info.is_default),
-                                radio => radio == &session.radio,
-                            }
-                    });
-                if !same
-                    || !self
-                        .radios
-                        .get(&session.radio)
-                        .is_some_and(|radio| radio.info.available)
-                    || state.pending_one_shot.is_some()
-                {
-                    session.stop.cancel();
-                }
-            }
-            state.session.is_some() || state.pending_one_shot.is_some()
-        });
-        let ready: Vec<_> = self
-            .states
-            .iter()
-            .filter_map(|(&address, state)| {
-                (state.session.is_none() && state.pending_one_shot.is_some()).then_some(address)
-            })
-            .collect();
-        for address in ready {
-            let Some(command) = self
-                .states
-                .get_mut(&address)
-                .and_then(|state| state.pending_one_shot.take())
-            else {
-                continue;
-            };
-            self.spawn(
-                address,
-                command.info.clone(),
-                Some((command.action, command.reply)),
-            );
-        }
-        self.probes.retain(|address, _| info.contains_key(address));
-        self.marker_updates
-            .retain(|address, _| info.contains_key(address));
-        for (address, info) in info {
-            let active = self
-                .states
-                .get(&address)
-                .is_some_and(|state| state.session.is_some() || state.pending_one_shot.is_some());
-            let radio_ready = self
-                .route(&info.radio)
-                .and_then(|radio| self.radios.get(&radio))
-                .is_some_and(|worker| worker.info.available && worker.info.accessory_supported);
-            let probe = info.ty == AccessoryType::MarkerControlBoard
-                && radio_ready
-                && self
-                    .marker_updates
-                    .get(&address)
-                    .is_none_or(|status| status.advice.is_some())
-                && self
-                    .probes
-                    .get(&address)
-                    .is_none_or(|probe| probe.due <= Instant::now())
-                && !marker_active(address, &self.info.borrow(), &self.demand.borrow());
-            if probe {
-                // A marker that has answered is in reach, so only an unheard one backs off.
-                let wait = match self.probes.get(&address) {
-                    Some(probe) if !self.marker_updates.contains_key(&address) => {
-                        (probe.wait * 2).min(PROBE_RETRY_MAX)
-                    }
-                    _ => PROBE_RETRY,
-                };
-                let due = Instant::now() + wait;
-                self.probes.insert(address, Probe { due, wait });
-                let (reply, _unused) = oneshot::channel();
-                // A parked command stops an idle session, then runs once the address is free.
-                if active {
-                    let state = self.states.entry(address).or_default();
-                    if state.pending_one_shot.is_none()
-                        && state
-                            .session
-                            .as_ref()
-                            .is_some_and(|session| session.kind == SessionKind::Resident)
-                    {
-                        state.pending_one_shot = Some(OneShotCommand {
-                            address,
-                            info,
-                            action: OneShotAction::MarkerVersion,
-                            reply,
-                        });
-                    }
-                } else {
-                    self.spawn(address, info, Some((OneShotAction::MarkerVersion, reply)));
-                }
-            } else if !active {
-                self.spawn(address, info, None);
-            }
-        }
-    }
-
-    fn spawn(
-        &mut self,
-        address: [u8; 6],
-        info: AccessoryInfo,
-        one_shot: Option<(
-            OneShotAction,
-            oneshot::Sender<Result<AccessoryRadio, String>>,
-        )>,
-    ) {
-        let route = self.route(&info.radio);
-        let worker = route
-            .as_ref()
-            .and_then(|radio| self.radios.get(radio))
-            .filter(|worker| worker.info.available && worker.info.accessory_supported);
-        let Some(worker) = worker else {
-            if let Some((_, reply)) = one_shot {
-                let error = route
-                    .as_ref()
-                    .and_then(|radio| self.radios.get(radio))
-                    .and_then(|worker| worker.info.error.clone())
-                    .unwrap_or_else(|| RADIO_UNAVAILABLE.into());
-                let _ = reply.send(Err(error));
-            }
-            self.states.remove(&address);
-            return;
-        };
-        self.generation += 1;
-        let generation = self.generation;
-        let kind = one_shot
-            .as_ref()
-            .map_or(SessionKind::Resident, |(action, _)| action.kind());
+    fn start(&mut self, start: Start<OneShot>) {
+        let Start {
+            address,
+            generation,
+            info,
+            radio,
+            work,
+        } = start;
+        let worker = self
+            .radios
+            .get(&radio)
+            .expect("the plan has the radios that have a worker");
         let stop = self.stop.child_token();
         let context = SessionContext {
             address,
             generation,
-            info: info.clone(),
+            info,
             backend: worker.backend.clone(),
             nearby: worker.nearby.subscribe(),
             info_watch: self.info.clone(),
@@ -871,152 +662,47 @@ impl AccessoryManager {
             stop: stop.clone(),
             shutdown: self.stop.clone(),
         };
-        let enrolled_radio = worker.info.radio.clone();
         let work = async move {
-            if let Some((action, reply)) = one_shot {
-                let result = match action {
-                    OneShotAction::Enroll => context.enroll().await,
-                    OneShotAction::ResetMarkerMode => context.reset_marker_mode().await,
-                    OneShotAction::MarkerVersion => context.marker_version().await,
-                    OneShotAction::MarkerOta {
-                        desktop_version,
-                        result,
-                    } => {
-                        let update = context.marker_ota_update(&desktop_version).await;
-                        let outer = update.as_ref().map(|_| ()).map_err(Clone::clone);
-                        let _ = result.send(update);
-                        outer
-                    }
-                };
-                tracing::info!(?address, ?result, "Accessory one-shot finished");
-                let _ = reply.send(result.map(|()| enrolled_radio));
-            } else {
-                context.run().await;
+            match work {
+                Work::Resident => context.run().await,
+                Work::VersionCheck => {
+                    let result = context.marker_version().await;
+                    tracing::info!(?address, ?result, "Marker version check finished");
+                }
+                Work::Requested(OneShot { action, reply }) => {
+                    let result = match action {
+                        OneShotAction::Enroll => context.enroll().await,
+                        OneShotAction::ResetMarkerMode => context.reset_marker_mode().await,
+                        OneShotAction::MarkerOta {
+                            desktop_version,
+                            result,
+                        } => {
+                            let update = context.marker_ota_update(&desktop_version).await;
+                            let outer = update.as_ref().map(|_| ()).map_err(Clone::clone);
+                            let _ = result.send(update);
+                            outer
+                        }
+                    };
+                    tracing::info!(?address, ?result, "Accessory one-shot finished");
+                    let _ = reply.send(result.map(|()| radio));
+                }
             }
         };
-        let task = tokio::spawn(work.instrument(log_spans::accessory(address)));
-        let state = self.states.entry(address).or_default();
-        state.status = None;
-        state.session = Some(Session {
-            radio: worker.info.radio.clone(),
-            kind,
-            generation,
-            stop,
-            task,
-            info,
-        });
+        let task = self
+            .sessions
+            .spawn(work.instrument(log_spans::accessory(address)));
+        self.running.insert(
+            task.id(),
+            Session {
+                address,
+                generation,
+                stop,
+            },
+        );
     }
 
     fn publish(&self) {
-        let mut configured = self.info.borrow().clone();
-        for (&address, state) in &self.states {
-            if let Some(session) = &state.session
-                && session.kind != SessionKind::Resident
-            {
-                configured.insert(address, session.info.clone());
-            }
-        }
-        let mut radios: Vec<_> = self
-            .radios
-            .values()
-            .map(|worker| worker.info.clone())
-            .collect();
-        if !radios.iter().any(|radio| radio.is_default) {
-            let mut system = empty_radio(
-                AccessoryRadio::System,
-                "System Bluetooth (unavailable)".into(),
-            );
-            system.error.clone_from(&self.native_error);
-            radios.push(system);
-        }
-        for radio in &mut radios {
-            radio.connections.clear();
-            if !matches!(radio.radio, AccessoryRadio::Dongle { .. }) {
-                radio.connected_accessories = 0;
-                radio.connecting_accessories = 0;
-            }
-        }
-        let mut map = AccessoryMap::new();
-        for (&address, info) in &configured {
-            let route = self
-                .route(&info.radio)
-                .unwrap_or_else(|| info.radio.clone());
-            let index = radios
-                .iter()
-                .position(|radio| radio.radio == route)
-                .unwrap_or_else(|| {
-                    radios.push(empty_radio(
-                        route.clone(),
-                        match &route {
-                            AccessoryRadio::System => "System Bluetooth (unavailable)".to_string(),
-                            AccessoryRadio::Native { id } => {
-                                format!("Bluetooth adapter {id} (unavailable)")
-                            }
-                            AccessoryRadio::Dongle { id } => {
-                                format!("Odyssey dongle {id} (unavailable)")
-                            }
-                            AccessoryRadio::Unknown => "Unknown radio (unavailable)".to_string(),
-                        },
-                    ));
-                    radios.len() - 1
-                });
-            let radio = &mut radios[index];
-            if !radio.available && !matches!(route, AccessoryRadio::Dongle { .. }) {
-                radio.error.clone_from(&self.native_error);
-            }
-            let status = self.states.get(&address).and_then(|accessory| {
-                accessory
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.radio == route)
-                    .then_some(accessory.status.as_ref())
-                    .flatten()
-            });
-            let marker = self.marker_updates.get(&address);
-            let (state, error) = if !radio.available || !radio.accessory_supported {
-                (
-                    AccessoryConnectionState::RadioUnavailable,
-                    Some(
-                        radio
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| RADIO_UNAVAILABLE.into()),
-                    ),
-                )
-            } else if let Some(advice) = marker.and_then(|status| status.advice) {
-                (AccessoryConnectionState::Failed, Some(advice.into()))
-            } else {
-                status.unwrap_or(&SessionStatus::Idle).published()
-            };
-            if !matches!(radio.radio, AccessoryRadio::Dongle { .. }) {
-                if state == AccessoryConnectionState::Connected {
-                    radio.connected_accessories += 1;
-                }
-                if state == AccessoryConnectionState::Connecting
-                    && status != Some(&SessionStatus::Searching)
-                {
-                    radio.connecting_accessories += 1;
-                }
-            }
-            radio.connections.push(AccessoryConnectionInfo {
-                address,
-                state,
-                error,
-                firmware_version: marker.and_then(|status| status.ota_version.clone()),
-            });
-            if let Some(persisted) = self.info.borrow().get(&address) {
-                let connected = state == AccessoryConnectionState::Connected
-                    && self.route(&persisted.radio).as_ref() == Some(&route)
-                    && persisted.ty == info.ty;
-                map.insert(address, (persisted.clone(), connected));
-            }
-        }
-        for radio in &mut radios {
-            radio
-                .connections
-                .sort_by_key(|connection| connection.address);
-        }
-        radios.sort_by_key(|radio| format!("{:?}", radio.radio));
+        let (radios, map) = self.plan.published();
         self.handle.snapshots.send_if_modified(|previous| {
             if *previous == radios {
                 false
@@ -1030,24 +716,6 @@ impl AccessoryManager {
             *previous = map;
             changed
         });
-    }
-}
-
-fn empty_radio(radio: AccessoryRadio, name: String) -> AccessoryRadioInfo {
-    AccessoryRadioInfo {
-        is_default: matches!(radio, AccessoryRadio::System),
-        radio,
-        name,
-        available: false,
-        accessory_supported: false,
-        connected_accessories: 0,
-        connecting_accessories: 0,
-        connected_trackers: 0,
-        capacity: None,
-        accessory_capacity: None,
-        connections: Vec::new(),
-        nearby: Vec::new(),
-        error: None,
     }
 }
 
@@ -1432,6 +1100,7 @@ impl ShotForwarder {
 #[cfg(test)]
 mod tests {
     use odyssey_hub_common::device::Device;
+    use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;
     use crate::device_list::Finder;
@@ -1520,11 +1189,13 @@ mod tests {
         let demand = MarkerDemand::default();
         let (handle, commands) = AccessoryRadios::new();
         let (updates, events) = mpsc::channel(64);
+        let plan = Plan::new(info.borrow().clone(), MarkerDemandCounts::default());
         (
             AccessoryManager {
+                plan,
                 radios: HashMap::new(),
-                states: HashMap::new(),
-                generation: 0,
+                sessions: JoinSet::new(),
+                running: HashMap::new(),
                 info,
                 demand: demand.subscribe(),
                 handle,
@@ -1537,214 +1208,31 @@ mod tests {
                 dongle_list: DongleList::default(),
                 stop: CancellationToken::new(),
                 retired: Vec::new(),
-                native_error: None,
-                marker_updates: HashMap::new(),
-                probes: HashMap::new(),
-                usb_versions: HashMap::new(),
             },
             info_sender,
             demand,
         )
     }
 
-    fn insert_state_radio(
-        manager: &mut AccessoryManager,
-        id: &str,
-        default: bool,
-    ) -> AccessoryRadio {
-        let radio = AccessoryRadio::Native { id: id.into() };
-        let mut info = empty_radio(radio.clone(), id.into());
+    /// Gives the manager a radio that can be used, without looking for accessories on it.
+    fn add_radio(manager: &mut AccessoryManager, backend: RadioBackend) {
+        let radio = AccessoryRadio::Native { id: "test".into() };
+        let mut info = empty_radio(radio.clone(), "test".into());
         info.available = true;
         info.accessory_supported = true;
-        info.is_default = default;
+        info.is_default = true;
+        manager.plan.add_radio(info);
         let stop = manager.stop.child_token();
         manager.radios.insert(
-            radio.clone(),
+            radio,
             RadioWorker {
-                info,
-                backend: RadioBackend::Dongle(DongleList::default(), id.into()),
+                available: true,
+                backend,
                 nearby: watch::Sender::new(HashMap::new()),
                 task: tokio::spawn(stop.clone().cancelled_owned()),
                 stop,
             },
         );
-        radio
-    }
-
-    fn insert_state_session(
-        manager: &mut AccessoryManager,
-        address: [u8; 6],
-        info: AccessoryInfo,
-        radio: AccessoryRadio,
-        status: SessionStatus,
-    ) {
-        manager.generation += 1;
-        let generation = manager.generation;
-        let stop = manager.stop.child_token();
-        manager.states.entry(address).or_default().session = Some(Session {
-            radio,
-            kind: SessionKind::Resident,
-            generation,
-            task: tokio::spawn(stop.clone().cancelled_owned()),
-            stop,
-            info,
-        });
-        manager.apply(RadioEvent::Connection {
-            address,
-            generation,
-            status,
-        });
-    }
-
-    #[tokio::test]
-    async fn marker_update_advice_survives_disconnect_and_clears_after_update() {
-        let address = [1; 6];
-        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
-        let (mut manager, _, _) = manager_for_state_test(HashMap::from([(address, info)]));
-        let radio = insert_state_radio(&mut manager, "test", true);
-        for (advice, expected) in [
-            (
-                Some("Update marker board"),
-                AccessoryConnectionState::Failed,
-            ),
-            (None, AccessoryConnectionState::Idle),
-        ] {
-            manager.apply(RadioEvent::MarkerUpdate {
-                address,
-                status: MarkerUpdateStatus {
-                    ota_version: None,
-                    advice,
-                },
-            });
-            manager.publish();
-            let snapshots = manager.handle.snapshots.borrow();
-            let link = &snapshots
-                .iter()
-                .find(|info| info.radio == radio)
-                .unwrap()
-                .connections[0];
-            assert_eq!(link.state, expected);
-            assert_eq!(link.error.as_deref(), advice);
-            assert!(!manager.map.borrow()[&address].1);
-        }
-        manager.stop.cancel();
-    }
-
-    #[tokio::test]
-    async fn native_snapshots_count_live_and_pending_separately_without_seven_link_limit() {
-        let (mut manager, info_sender, _demand) = manager_for_state_test(HashMap::new());
-        let radio = insert_state_radio(&mut manager, "00:11:22:33:44:55", true);
-        let mut configured = HashMap::new();
-        for n in 0..11 {
-            let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
-            info.radio = radio.clone();
-            configured.insert([n; 6], info.clone());
-            insert_state_session(
-                &mut manager,
-                [n; 6],
-                info,
-                radio.clone(),
-                match n {
-                    0..8 => SessionStatus::Connected,
-                    8 | 9 => SessionStatus::Connecting,
-                    _ => SessionStatus::Searching,
-                },
-            );
-        }
-        info_sender.send_replace(configured);
-        manager.publish();
-        let snapshots = manager.handle.snapshots.borrow();
-        let native = snapshots.iter().find(|info| info.radio == radio).unwrap();
-        assert_eq!(
-            (native.connected_accessories, native.connecting_accessories),
-            (8, 2)
-        );
-        assert_eq!((native.capacity, native.accessory_capacity), (None, None));
-        assert_eq!(
-            manager
-                .map
-                .borrow()
-                .values()
-                .filter(|(_, connected)| *connected)
-                .count(),
-            8
-        );
-        manager.stop.cancel();
-    }
-
-    #[tokio::test]
-    async fn duplicate_observations_have_one_owner_and_unplug_never_uses_default_radio() {
-        let (mut manager, info_sender, _demand) = manager_for_state_test(HashMap::new());
-        let first = insert_state_radio(&mut manager, "first", true);
-        let assigned = insert_state_radio(&mut manager, "assigned", false);
-        let seen = DiscoveredAccessory {
-            address: [9; 6],
-            name: "mag".into(),
-            ty: AccessoryType::DryFireMag,
-            pairing_window_expires_at_ms: None,
-        };
-        manager.apply(RadioEvent::Discovery {
-            radio: first.clone(),
-            nearby: vec![seen.clone()],
-        });
-        manager.apply(RadioEvent::Discovery {
-            radio: assigned.clone(),
-            nearby: vec![seen],
-        });
-        let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
-        info.radio = assigned.clone();
-        info_sender.send_replace(HashMap::from([([9; 6], info.clone())]));
-        insert_state_session(
-            &mut manager,
-            [9; 6],
-            info.clone(),
-            assigned.clone(),
-            SessionStatus::Connected,
-        );
-        manager.publish();
-        let snapshots = manager.handle.snapshots.borrow();
-        assert_eq!(
-            snapshots
-                .iter()
-                .find(|info| info.radio == first)
-                .unwrap()
-                .connected_accessories,
-            0
-        );
-        assert_eq!(
-            snapshots
-                .iter()
-                .find(|info| info.radio == assigned)
-                .unwrap()
-                .connected_accessories,
-            1
-        );
-        assert_eq!(
-            snapshots
-                .iter()
-                .filter(|radio| radio.nearby.iter().any(|item| item.address == [9; 6]))
-                .count(),
-            2
-        );
-        drop(snapshots);
-        manager.radios.remove(&assigned).unwrap().stop.cancel();
-        manager.reconcile();
-        manager.publish();
-        let snapshots = manager.handle.snapshots.borrow();
-        let missing = snapshots
-            .iter()
-            .find(|radio| radio.radio == assigned)
-            .unwrap();
-        assert!(!missing.available);
-        assert_eq!(
-            missing.connections[0].state,
-            AccessoryConnectionState::RadioUnavailable
-        );
-        assert_eq!(manager.map.borrow().get(&[9; 6]), Some(&(info, false)));
-        let session = manager.states[&[9; 6]].session.as_ref().unwrap();
-        assert!(session.stop.is_cancelled());
-        assert_eq!(session.radio, assigned);
-        manager.stop.cancel();
     }
 
     #[tokio::test]
@@ -1893,38 +1381,8 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn version_probes_back_off_until_the_marker_answers() {
-        let address = [1; 6];
-        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
-        let (mut manager, info_sender, _demand) =
-            manager_for_state_test(HashMap::from([(address, info)]));
-        insert_state_radio(&mut manager, "test", true);
-        for expected in [10, 20, 40, 80, 160, 300, 300] {
-            manager.reconcile();
-            let probe = &manager.probes[&address];
-            assert_eq!(probe.wait.as_secs(), expected);
-            time::sleep_until(probe.due).await;
-        }
-        manager.apply(RadioEvent::MarkerUpdate {
-            address,
-            status: MarkerUpdateStatus {
-                ota_version: None,
-                advice: Some("Update marker board"),
-            },
-        });
-        manager.reconcile();
-        assert_eq!(manager.probes[&address].wait, PROBE_RETRY);
-
-        info_sender.send_replace(HashMap::new());
-        manager.reconcile();
-        assert!(manager.probes.is_empty());
-        assert!(manager.marker_updates.is_empty());
-        manager.stop.cancel();
-    }
-
     #[tokio::test]
-    async fn a_board_updated_over_usb_is_asked_for_its_version_again() {
+    async fn a_board_updated_over_usb_is_known_by_its_bluetooth_address() {
         let mut board = Device {
             dfu: DfuMode::Application,
             firmware_identity: "0.1.3".parse().unwrap(),
@@ -1934,27 +1392,25 @@ mod tests {
         let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         let (mut manager, _info_sender, _demand) =
             manager_for_state_test(HashMap::from([(address, info)]));
-        let reported = |version: &str| RadioEvent::MarkerUpdate {
+        let version = |manager: &AccessoryManager| {
+            let (radios, _) = manager.plan.published();
+            radios[0].connections[0].firmware_version.clone()
+        };
+        manager.apply(RadioEvent::MarkerUpdate {
             address,
             status: MarkerUpdateStatus {
-                ota_version: Some(version.into()),
+                ota_version: Some("0.1.3".into()),
                 advice: None,
             },
-        };
-        manager.apply(reported("0.1.3"));
+        });
         manager.device_list.add_found(Finder::Cable, board.clone());
-        manager.reconcile();
-        assert!(manager.marker_updates.contains_key(&address));
+        manager.look_at_usb();
+        assert_eq!(version(&manager).as_deref(), Some("0.1.3"));
 
         board.firmware_identity = "0.1.4".parse().unwrap();
         manager.device_list.add_found(Finder::Cable, board);
-        manager.reconcile();
-        assert!(!manager.marker_updates.contains_key(&address));
-
-        // After an update over the radio, USB still shows the version before it for a moment.
-        manager.apply(reported("0.1.5"));
-        manager.reconcile();
-        assert!(manager.marker_updates.contains_key(&address));
+        manager.look_at_usb();
+        assert_eq!(version(&manager), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2023,7 +1479,7 @@ mod tests {
         manager.apply(RadioEvent::Enumerated(Ok(vec![descriptor.clone()])));
         let session = manager.radios[&radio].nearby.subscribe();
         while !manager.radios[&radio].task.is_finished() {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
         manager.apply(RadioEvent::Enumerated(Ok(vec![descriptor.clone()])));
         assert!(!manager.radios[&radio].task.is_finished());
@@ -2172,9 +1628,8 @@ mod tests {
         let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         let configured = HashMap::from([(address, info)]);
         let (mut manager, _info_sender, _demand) = manager_for_state_test(configured.clone());
-        let radio = insert_state_radio(&mut manager, "test", true);
         let (list, mut incoming) = listed_dongle();
-        manager.radios.get_mut(&radio).unwrap().backend = RadioBackend::Dongle(list, "test".into());
+        add_radio(&mut manager, RadioBackend::Dongle(list, "test".into()));
         let handle = manager.handle.clone();
         let stop = manager.stop.clone();
         let running = tokio::spawn(async move { manager.run().await });
