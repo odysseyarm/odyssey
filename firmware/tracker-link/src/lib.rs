@@ -9,6 +9,7 @@
 #[macro_use]
 mod fmt;
 
+pub mod image_mode;
 pub mod l2cap_bridge;
 pub mod netcore;
 pub mod packing;
