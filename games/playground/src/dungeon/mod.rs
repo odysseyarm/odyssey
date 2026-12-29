@@ -187,6 +187,7 @@ struct Pose {
     clip: &'static str,
     /// Seconds at the start of the clip that are left out.
     skipped: f32,
+    speed: f32,
     repeats: bool,
 }
 
@@ -872,6 +873,7 @@ const fn jailer_pose(fight: &rules::Fight) -> Pose {
         turn: fight.turn,
         clip: fight.act.clip(),
         skipped: fight.act.skipped(),
+        speed: fight.speed,
         repeats: fight.act.repeats(),
     }
 }
@@ -907,6 +909,7 @@ fn act(
         if pose.repeats {
             playing.repeat();
         }
+        playing.set_speed(pose.speed);
         playing.seek_to(pose.skipped);
         body.turn = Some(pose.turn);
         body.heard = pose.skipped;

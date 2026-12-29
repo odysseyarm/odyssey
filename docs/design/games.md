@@ -227,6 +227,13 @@ A dark scene shows off the gun light: the place a player aims at is the place th
 - When several people play, let their beams overlap. Two beams on one target are a reason to
   play together.
 
+## Difficulty
+
+- Let a game follow how well its players do, so that beginners see most of it and good players stay
+  challenged. Change the time to react before the number of enemies, because it matters most to
+  beginners.
+- Change it in small steps, and never during an attack that the player has already been warned of.
+
 ## Movement through a place
 
 - Hold the scene still while the player shoots. The screen is a pane of glass, and a scene that
