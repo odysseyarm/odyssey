@@ -71,7 +71,7 @@ heapless = "0.9.1"
 
 # Storage and serialization
 cfg-noodle = { version = "0.8", default-features = false, features = ["defmt"] }
-donger-common = { path = "../donger-common", features = ["settings"] }
+donger-common = { path = "../donger-common", features = ["defmt", "settings"] }
 minicbor = { git = "https://github.com/a6b6f64a/minicbor", features = ["derive"] }
 
 # Device-specific

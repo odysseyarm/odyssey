@@ -12,6 +12,8 @@
     )
 )]
 
+#[macro_use]
+mod fmt;
 pub mod links;
 pub mod usb_connection;
 

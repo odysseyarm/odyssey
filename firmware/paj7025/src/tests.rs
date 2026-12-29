@@ -1,4 +1,3 @@
-use core::future::Future;
 use core::task::{Context, Poll, Waker};
 
 use embedded_hal_async::spi::{Error, ErrorKind, ErrorType, SpiDevice};

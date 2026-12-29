@@ -52,22 +52,26 @@ unused_workspace_dependencies = "deny"
 
 [dependencies]
 better-dfu = { path = "../better-dfu", default-features = false }
-defmt = "1.0.1"
+defmt = { version = "1.0.1", optional = true }
 embassy-usb = "0.6.0"
 embassy-sync = "0.8.0"
 embassy-executor = { version = "0.10.0", optional = true }
 static_cell = { version = "2.1", optional = true }
-cfg-noodle = { version = "0.8", default-features = false, features = ["defmt"], optional = true }
+cfg-noodle = { version = "0.8", default-features = false, optional = true }
 embassy-futures = { version = "0.1.2", optional = true }
 embassy-time = { version = "0.5.1", optional = true }
+
+[dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
 
 [dependencies.odyssey-protocol]
 path = "../../crates/odyssey-protocol"
 default-features = false
-features = ["defmt", "device"]
+features = ["device"]
 
 [dependencies.odyssey-version]
 path = "../../crates/odyssey-version"
+optional = true
 
 [dependencies.embassy-nrf]
 version = "0.11.0"
@@ -75,7 +79,8 @@ optional = true
 
 [features]
 default = []
-atslite = ["dep:embassy-nrf", "dep:embassy-executor", "dep:static_cell"]
+defmt = ["dep:defmt", "cfg-noodle?/defmt", "odyssey-protocol/defmt"]
+atslite = ["dep:embassy-nrf", "dep:embassy-executor", "dep:odyssey-version", "dep:static_cell"]
 settings = ["dep:cfg-noodle", "dep:embassy-futures", "dep:embassy-time"]
 
 [patch.crates-io]
