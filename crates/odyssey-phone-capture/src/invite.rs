@@ -82,6 +82,7 @@ pub struct IceLogin {
 
 /// How the page finds the computer and knows it is the right one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Connection {
     /// The computer's `ice-ufrag` and `ice-pwd`.
     pub name: String,

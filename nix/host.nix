@@ -86,6 +86,7 @@ let
         windowTests = name == "odyssey-desktop";
         features = [ "default" ]
           ++ (if name == "odyssey-hub-server" then [ "tracking-regression" ] else [])
+          ++ (if name == "odyssey-phone-capture" then [ "drop-box" ] else [])
           ++ (if name == "odyssey-desktop" then [ "ui-automation" ] else [])
           ++ (if builtins.elem name [ "odyssey-desktop" "odyssey-vision-tool" ] then [ "sim" ] else []);
       }) (builtins.attrNames project.workspaceMembers))
@@ -239,6 +240,29 @@ in
   checks = {
     host-tests = hostTests;
     tracking-tests = trackingTests;
+    # The page that calibrates a screen with a phone. TypeScript checks its scripts against the
+    # types that the Rust side sends.
+    phone-page =
+      pkgs.runCommand "odyssey-phone-page"
+        {
+          src = pkgs.lib.fileset.toSource {
+            root = ../crates/odyssey-phone-capture;
+            fileset = pkgs.lib.fileset.unions [
+              ../crates/odyssey-phone-capture/src/web
+              ../crates/odyssey-phone-capture/tests/web
+            ];
+          };
+          nativeBuildInputs = [
+            pkgs.nodejs
+            pkgs.typescript
+          ];
+        }
+        ''
+          tsc -p "$src/src/web/tsconfig.json"
+          tsc -p "$src/src/web/tsconfig.sw.json"
+          node --test "$src/tests/web/*.test.mjs"
+          touch $out
+        '';
     next-tracker-protocol-tests = nextTrackerProtocolTests;
     host-lint = crane.mkCargoDerivation (
       lintArgs

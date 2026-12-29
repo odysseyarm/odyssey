@@ -40,9 +40,11 @@ jobs:
             builds: >-
               .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
               .#checks.x86_64-linux.next-tracker-protocol-tests
+              .#checks.x86_64-linux.phone-page
             cache: >-
               .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
               .#checks.x86_64-linux.next-tracker-protocol-tests
+              .#checks.x86_64-linux.phone-page
           - suite: protocols
             builds: >-
               .#checks.x86_64-linux.postcard-compatibility

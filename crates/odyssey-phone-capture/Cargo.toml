@@ -12,7 +12,7 @@ workspace = true
 [features]
 default = ["server"]
 # The computer's side. The website builds the phone's side without it, for the browser.
-server = ["dep:axum", "dep:hyper", "dep:parking_lot", "dep:rand", "dep:str0m", "dep:str0m-rust-crypto", "dep:tokio"]
+server = ["dep:axum", "dep:hyper", "dep:hyper-util", "dep:parking_lot", "dep:rand", "dep:str0m", "dep:str0m-rust-crypto", "dep:tokio"]
 # Lets the computer fetch a result from the website. Without it, nothing here opens a connection
 # to the internet.
 drop-box = ["server", "dep:reqwest"]
@@ -22,12 +22,13 @@ web = ["dep:wasm-bindgen"]
 [dependencies]
 # The browser makes the random numbers, so this needs none of its own.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
-axum = { version = "0.6", optional = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 base64 = "0.22"
 bytes = "1"
 hex = { workspace = true }
 hkdf = "0.13"
-hyper = { version = "0.14", features = ["server", "http1"], optional = true }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["service", "tokio"], optional = true }
 image = { version = "0.25.6", default-features = false, features = ["jpeg"] }
 nalgebra = "0.35"
 odyssey-autocalib = { workspace = true }
@@ -47,4 +48,5 @@ wasm-bindgen = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+ts-rs = "12"
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }

@@ -24,6 +24,7 @@ const STEADY: f64 = 0.008;
 
 /// What a live camera shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Look {
     /// What to do, in words.
     pub hint: String,

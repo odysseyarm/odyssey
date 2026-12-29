@@ -64,6 +64,7 @@ struct Version {
 
 /// From the computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum Answer {
     /// The calibration arrived and shows on the computer.
