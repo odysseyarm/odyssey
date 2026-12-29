@@ -120,7 +120,7 @@ not been tested with players. The group brings its hearts and prizes from the ro
 
 Locks and the head take as many times more hits as there are players when the fight starts. An
 attack takes one more hit than there are players at that moment, so the group can still stop it
-after someone leaves.
+after someone leaves. All of these numbers and times also follow the [pace](#pace) of the group.
 
 | Clip | Length | Contents |
 |---|---|---|
@@ -274,13 +274,29 @@ attacker, every door, and the jailer stay on the screen. A test checks this for 
 The creatures of the first room take about 8 hits for one player, and each room after it takes 4
 more. Every further player adds half of that. A room holds at most 12 creatures. When it is full,
 its creatures take more hits instead. The time between two attacks falls from 2.2 seconds in the
-first room to 1.15 seconds in the fourth.
+first room to 1.15 seconds in the fourth. These are the numbers at the normal [pace](#pace).
 
 Barrels, crates, and pots break, in the sewer too. Each one gives 10 points and counts as a hit, so
 it does not end a streak. `src/dungeon/props.rs` holds their sizes.
 
 The goal is written at the top of the screen, because low creatures attack in front of the bottom
 edge. In the room of the jailer, it is written at the bottom.
+
+## Pace
+
+A run follows how well the group plays, so that beginners reach the later rooms and good players
+have to hurry. The group has a pace, which starts at 1.
+
+- Each lost heart makes it 1.2 times as long, up to 1.8.
+- Each room that the group clears without losing a heart shortens it to 0.8 times, down to 0.7.
+- The time to stop an attack and the time between attacks are multiplied by the pace. The clip of
+  the jailer's attack plays faster or slower to match.
+- The hits that the next room and the jailer take are divided by it.
+- The hits that stop an attack of the jailer or the giant worm are divided by it when it is above 1.
+  A fast pace leaves less time, so it does not ask for more hits too.
+
+These numbers are starting values. They were chosen with simulated players that hit 50%, 70%, and 88%
+of the time, and not with people. The game does not show the pace.
 
 ## Names in a file
 

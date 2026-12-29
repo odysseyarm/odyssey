@@ -142,13 +142,16 @@ pub(crate) struct Fight {
     pub(crate) act: Act,
     /// Counts the acts, because one can follow itself.
     pub(crate) turn: u32,
-    /// Seconds in this act.
+    /// Seconds in this act, in the time of its clip.
     since: f32,
+    /// How fast the clip plays.
+    pub(crate) speed: f32,
     clock: f32,
-    /// The people that the strength of the jailer is made for.
-    players: u32,
-    /// The people who can shoot now.
-    present: u32,
+    /// Hits that one lock and the head take from this group.
+    whole: [u32; 2],
+    /// Hits that stop an attack, and the times between two attacks as a multiple of the normal ones.
+    guard: u32,
+    pace: f32,
     /// Hits left.
     locks: [u32; LOCKS],
     head: u32,
@@ -169,9 +172,11 @@ impl Fight {
             act: Act::Asleep,
             turn: 0,
             since: 0.0,
+            speed: 1.0,
             clock: 0.0,
-            players: 1,
-            present: 1,
+            whole: [LOCK_HITS, HEAD_HITS],
+            guard: 2,
+            pace: 1.0,
             locks: [LOCK_HITS; LOCKS],
             head: HEAD_HITS,
             key: 0,
@@ -203,9 +208,10 @@ impl Fight {
 
     /// The share of the jailer's strength that is left. Locks count for half of it.
     pub(crate) fn strength(&self) -> f32 {
-        let share = |left: u32, whole: u32| left as f32 / (whole * self.players) as f32;
-        let locks = share(self.locks.iter().sum(), LOCK_HITS * LOCKS as u32);
-        f32::midpoint(locks, share(self.head, HEAD_HITS))
+        let [lock, head] = self.whole;
+        let share = |left: u32, whole: u32| left as f32 / whole as f32;
+        let locks = share(self.locks.iter().sum(), lock * LOCKS as u32);
+        f32::midpoint(locks, share(self.head, head))
     }
 
     /// The share of the time that is left to stop an attack.
@@ -217,7 +223,7 @@ impl Fight {
     /// A shot from `ago` seconds before now can still stop the attack.
     fn stoppable(&self, ago: f32) -> bool {
         let strike = self.act.strike();
-        strike.is_some_and(|strike| self.since - ago < strike)
+        strike.is_some_and(|strike| self.since - ago * self.speed < strike)
     }
 
     /// What the players should do now.
@@ -237,9 +243,12 @@ impl Fight {
         self.act = act;
         self.turn += 1;
         self.since = 0.0;
+        self.speed = match act.strike() {
+            Some(_) => 1.0 / self.pace,
+            None => 1.0,
+        };
         self.struck = false;
-        // Everyone in a group shoots once, and one of them twice.
-        self.key = self.present + 1;
+        self.key = self.guard;
     }
 
     /// The keys of the group open as many locks.
@@ -255,7 +264,7 @@ impl Fight {
 
     /// Seconds between two attacks. They get shorter as the locks break.
     fn rest(&self) -> f32 {
-        0.7 + 0.2 * self.locks_left() as f32
+        (0.7 + 0.2 * self.locks_left() as f32) * self.pace
     }
 
     fn attack(&mut self) {
@@ -279,12 +288,13 @@ impl Fight {
             return events;
         }
         self.clock += seconds;
-        self.since += seconds;
-        self.present = players.max(1) as u32;
+        self.since += seconds * self.speed;
+        (self.guard, self.pace) = (group.guard(players), group.pace);
         if self.act == Act::Asleep {
-            self.players = self.present;
-            self.locks = [LOCK_HITS * self.players; LOCKS];
-            self.head = HEAD_HITS * self.players;
+            let players = players.max(1) as u32;
+            self.whole = [LOCK_HITS, HEAD_HITS].map(|hits| group.scaled(hits * players));
+            self.locks = [self.whole[0]; LOCKS];
+            self.head = self.whole[1];
         }
         match self.act {
             Act::Asleep if self.since >= SLEEP => events.extend(self.wake(group.keys)),
@@ -462,6 +472,29 @@ mod tests {
     }
 
     #[test]
+    fn the_swing_and_the_strength_of_the_jailer_follow_the_pace() {
+        let measure = |pace: f32| {
+            let mut fight = Fight::new(1);
+            let mut group = Group {
+                pace,
+                ..Group::default()
+            };
+            while fight.warning().is_none() {
+                fight.advance(&mut group, FRAME, 2);
+            }
+            let (guard, start) = (fight.key, fight.clock);
+            while !fight.struck {
+                fight.advance(&mut group, FRAME, 2);
+            }
+            (guard, fight.head, fight.clock - start)
+        };
+        let [fast, normal, slow] = [0.7, 1.0, 1.8].map(measure);
+        assert_eq!([fast.0, normal.0, slow.0], [3, 3, 2]);
+        assert_eq!([fast.1, normal.1, slow.1], [46, 32, 18]);
+        assert!(fast.2 < normal.2 && normal.2 < slow.2, "{fast:?} {slow:?}");
+    }
+
+    #[test]
     fn a_careful_player_wins() {
         let (fight, log) = play(0.8, |fight| Some(careful(fight)));
         assert!(fight.won());
@@ -494,17 +527,17 @@ mod tests {
               2.0 Woke
               8.3 Sweep
               9.9 Hurt
-             11.6 Sweep
-             13.2 Hurt
-             14.9 Sweep
-             16.5 Hurt
-             18.3 Sweep
-             19.9 Hurt
-             21.6 Sweep
-             23.2 Hurt
-             23.6 Lost
-             27.2 Finished
-            0 hearts, 60 points, 6 shots
+             11.8 Sweep
+             13.8 Hurt
+             16.1 Sweep
+             18.5 Hurt
+             21.3 Sweep
+             24.0 Hurt
+             27.1 Sweep
+             30.0 Hurt
+             30.7 Lost
+             34.3 Finished
+            0 hearts, 80 points, 8 shots
         "#]]
         .assert_eq(&log);
     }

@@ -21,9 +21,9 @@ pub(crate) const ROOMS: usize = 4;
 pub(crate) const THREATS: usize = 2;
 /// Shots do not count in this time, because one of them opened the game.
 const GRACE: f32 = 1.0;
-/// Seconds between the warning of an attack and its arrival.
+/// Seconds between the warning of an attack and its arrival, at the normal pace.
 const WARNING: f32 = 1.6;
-/// Seconds between two attacks in the first room, and how much shorter they are in each room after.
+/// Seconds between two attacks in the first room at the normal pace, and how much shorter they are in each room after.
 const REST: f32 = 2.2;
 const HURRY: f32 = 0.35;
 /// Seconds of an attack that was stopped: the step back, and the whole pause.
@@ -305,6 +305,8 @@ pub(crate) struct Creature {
     struck: bool,
     /// Another creature stands in its way.
     held: bool,
+    /// Seconds between the warning of its attack and the arrival.
+    warning: f32,
     /// Hits that stop its attack.
     guard: u32,
 }
@@ -325,6 +327,7 @@ impl Creature {
             wakes: f32::INFINITY,
             struck: false,
             held: false,
+            warning: WARNING,
             guard: 1,
         }
     }
@@ -415,10 +418,10 @@ impl Creature {
     fn warning(&self) -> Option<f32> {
         let passed = match self.act {
             Act::Threatening => self.since,
-            Act::Striking if !self.struck => WARNING - self.kind.attack().hit + self.since,
+            Act::Striking if !self.struck => self.warning - self.kind.attack().hit + self.since,
             _ => return None,
         };
-        Some((1.0 - passed / WARNING).clamp(0.0, 1.0))
+        Some((1.0 - passed / self.warning).clamp(0.0, 1.0))
     }
 
     /// A shot from `ago` seconds before now can still stop its attack.
@@ -741,6 +744,8 @@ pub(crate) struct Room {
     effort: u32,
     /// Seconds until the next attack.
     rest: f32,
+    /// The group lost a heart here.
+    hurt: bool,
 }
 
 impl Room {
@@ -758,20 +763,16 @@ impl Room {
             doors: Vec::new(),
             effort: 0,
             rest: 0.0,
+            hurt: false,
         }
     }
 
-    pub(super) fn new(
-        site: Site,
-        number: usize,
-        theme: Theme,
-        players: usize,
-        dice: &mut Dice,
-    ) -> Self {
+    /// `hits` is what the creatures take together.
+    pub(super) fn new(site: Site, number: usize, theme: Theme, hits: u32, dice: &mut Dice) -> Self {
         let mut room = Self::bare(number, theme);
         let left = match site {
-            Site::Dungeon => room.fill(players, dice),
-            Site::Sewer => room.fill_tunnel(players, dice),
+            Site::Dungeon => room.fill(hits, dice),
+            Site::Sewer => room.fill_tunnel(hits, dice),
         };
         dice.shuffle(&mut room.creatures);
         let gap = 3.2 - 0.4 * number as f32;
@@ -806,9 +807,8 @@ impl Room {
     }
 
     /// Puts creatures into a tunnel, and returns the hits that found no place.
-    fn fill_tunnel(&mut self, players: usize, dice: &mut Dice) -> u32 {
+    fn fill_tunnel(&mut self, mut left: u32, dice: &mut Dice) -> u32 {
         self.tunnel = sewer::dig(self.theme, dice);
-        let mut left = strength(self.number, players);
         if self.theme == Theme::Lair {
             let (path, home) = sewer::pools(Kind::Giant)[1];
             let mut giant = Creature::new(Kind::Giant, path, home);
@@ -843,14 +843,13 @@ impl Room {
     }
 
     /// Puts creatures into a room, and returns the hits that found no place.
-    fn fill(&mut self, players: usize, dice: &mut Dice) -> u32 {
+    fn fill(&mut self, mut left: u32, dice: &mut Dice) -> u32 {
         let theme = self.theme;
         self.columns = COLUMNS[dice.roll(2) as usize];
         let beside = |side: &f32| side.abs() * SIGHT * (COLUMN + DESIGN_EYE.z);
         let mut lanes = LANES.to_vec();
         lanes.retain(|side| (beside(side) - self.columns).abs() >= CLEARANCE);
         dice.shuffle(&mut lanes);
-        let mut left = strength(self.number, players);
         if theme == Theme::Treasury {
             // Nothing else stands on the lane of a chest, because it would walk through it.
             let third = [Kind::Mimic, Kind::Chest][dice.roll(2) as usize];
@@ -911,7 +910,7 @@ impl Run {
             since: 0.0,
             quiet: 0.0,
             clock: 0.0,
-            room: Room::new(site, 0, theme, players, &mut dice),
+            room: Room::new(site, 0, theme, strength(0, players), &mut dice),
             group: Group::default(),
             fight: None,
             dice,
@@ -1087,6 +1086,9 @@ impl Run {
                     self.dice.shuffle(&mut prizes);
                     prizes.truncate(3);
                     self.room.prizes = prizes;
+                    if !self.room.hurt {
+                        self.group.hurry();
+                    }
                     self.begin(Stage::Prizes);
                     events.push(Event::Cleared);
                 }
@@ -1103,7 +1105,8 @@ impl Run {
             Stage::Leaving(door) if self.since >= OPEN + GLIDE => {
                 let number = self.room.number + 1;
                 if let Some(theme) = self.room.doors[door] {
-                    self.room = Room::new(self.site, number, theme, players, &mut self.dice);
+                    let hits = self.group.scaled(strength(number, players));
+                    self.room = Room::new(self.site, number, theme, hits, &mut self.dice);
                     self.begin(Stage::Fighting);
                 } else {
                     self.room = Room::bare(number, self.room.theme);
@@ -1173,12 +1176,13 @@ impl Run {
                         creature.away = away.max(kind.near());
                     }
                 }
-                Act::Threatening if creature.since >= WARNING - attack.hit => {
+                Act::Threatening if creature.since >= creature.warning - attack.hit => {
                     creature.begin(Act::Striking);
                 }
                 Act::Striking if !creature.struck && creature.since >= attack.hit => {
                     creature.struck = true;
                     self.room.rest = pause;
+                    self.room.hurt = true;
                     if self.group.hearts > 0 {
                         self.group.hurt();
                         events.push(Event::Hurt(id));
@@ -1205,8 +1209,9 @@ impl Run {
             if let Some((id, next)) = ready.max_by(|a, b| a.1.since.total_cmp(&b.1.since)) {
                 next.begin(Act::Threatening);
                 events.push(Event::Threatened(id));
+                next.warning = WARNING * self.group.pace;
                 next.guard = match next.kind {
-                    Kind::Giant => players.max(1) as u32 + 1,
+                    Kind::Giant => self.group.guard(players),
                     _ => 1,
                 };
                 self.room.rest = pause;
@@ -1229,7 +1234,7 @@ impl Run {
 
     /// Seconds between two attacks.
     fn pause(&self) -> f32 {
-        REST - HURRY * self.room.number as f32
+        (REST - HURRY * self.room.number as f32) * self.group.pace
     }
 
     /// Another creature stands in the way.
@@ -1377,7 +1382,7 @@ impl Run {
     }
 }
 
-/// Hits that the creatures of a room take together.
+/// Hits that the creatures of a room take together, at the normal pace.
 fn strength(room: usize, players: usize) -> u32 {
     (8 + 4 * room as u32) * (players.max(1) as u32 + 1) / 2
 }
@@ -1508,18 +1513,50 @@ mod tests {
               0.0 Cellar [Slime, Slime, Bat, Bat]
              11.1 Cleared
              12.8 Scroll of [Scroll, Coin, Heart]
-             16.9 Nest [Bat, Spider, Bat, Bat, Bat, Spider, Spider, Bat, Bat]
-             25.5 Cleared
-             27.2 Heart of [Heart, Scroll, Key]
-             31.3 Cellar [Slime, Bat, Slime, Slime, Slime]
-             43.5 Cleared
-             45.2 Coin of [Coin, Scroll, Key]
-             49.3 Nest [Bat, Bat, Spider, Bat, Bat, Spider, Spider, Spider, Spider, Spider, Bat, Spider]
-             60.6 Cleared
-             62.3 Scroll of [Scroll, Key, Heart]
-             66.4 Entered
-            6 of 6 hearts, 3500 points
-        "#]].assert_eq(&log);
+             16.9 Nest [Bat, Spider, Bat, Spider, Bat, Spider, Bat, Spider, Bat, Bat, Spider]
+             27.3 Cleared
+             29.0 Scroll of [Scroll, Key, Coin]
+             33.1 Treasury [Skeleton, Mimic, Skeleton, Chest, Skeleton, Skeleton, Chest]
+             42.6 Cleared
+             44.3 Key of [Key, Coin, Heart]
+             48.4 Cellar [Bat, Bat, Slime, Bat, Bat, Slime, Bat, Slime, Slime, Slime, Bat, Slime]
+             70.5 Cleared
+             72.2 Heart of [Heart, Coin, Key]
+             76.3 Entered
+            6 of 6 hearts, 3775 points
+        "#]]
+        .assert_eq(&log);
+    }
+
+    /// Seconds from the warning of a skeleton's attack to its arrival.
+    fn attack_time(run: &mut Run) -> f32 {
+        run.room.creatures = vec![Creature::new(Kind::Skeleton, Path::Lane(0.0), 4.4)];
+        run.room.creatures[0].begin(Act::Ready);
+        run.room.rest = 0.0;
+        while run.threats().next().is_none() {
+            run.advance(FRAME, 1);
+        }
+        let start = run.clock;
+        while run.advance(FRAME, 1) != [Event::Hurt(0)] {}
+        run.clock - start
+    }
+
+    #[test]
+    fn attacks_follow_how_well_the_group_plays() {
+        let mut run = Run::new(Site::Dungeon, 1, 1);
+        let normal = attack_time(&mut run);
+        assert!((normal - WARNING).abs() < 0.05, "{normal}");
+        // The first attack took a heart.
+        let slower = attack_time(&mut run);
+        assert!(slower > normal * 1.1, "{slower}");
+
+        for (hurt, faster) in [(true, false), (false, true)] {
+            let mut run = Run::new(Site::Dungeon, 1, 1);
+            run.room.creatures.clear();
+            run.room.hurt = hurt;
+            assert_eq!(run.advance(FRAME, 1), [Event::Cleared]);
+            assert_eq!(run.group.pace < 1.0, faster);
+        }
     }
 
     #[test]
@@ -1529,11 +1566,11 @@ mod tests {
         expect![[r#"
               0.0 Crypt [Skeleton, Skeleton]
              11.1 Skeleton hurts
-             14.9 Skeleton hurts
-             18.8 Skeleton hurts
-             22.6 Skeleton hurts
-             26.4 Skeleton hurts
-             26.7 Lost
+             15.3 Skeleton hurts
+             20.2 Skeleton hurts
+             26.2 Skeleton hurts
+             32.9 Skeleton hurts
+             33.2 Lost
             0 of 5 hearts, 0 points
         "#]]
         .assert_eq(&log);
@@ -1585,8 +1622,9 @@ mod tests {
             for players in [1, 2, 4, 9] {
                 let mut run = Run::new(site, seed, players);
                 let theme = run.room.theme;
-                run.room = Room::new(site, ROOMS - 1, theme, players, &mut run.dice);
-                let (got, want) = (run.room.effort, strength(run.room.number, players));
+                let want = strength(ROOMS - 1, players);
+                run.room = Room::new(site, ROOMS - 1, theme, want, &mut run.dice);
+                let got = run.room.effort;
                 let context = format!("{seed}, {players} players, {:?}", run.room.theme);
                 assert!(
                     (want..want + 4).contains(&got),
@@ -1639,20 +1677,20 @@ mod tests {
               9.3 Cleared
              11.0 Fungus of [Fungus, Coin, Heart]
              15.1 Warren [Rat, Rat, Rat, Roach, Roach, Roach, Roach, Rat, Rat, Rat, Rat, Rat]
-             26.4 Cleared
-             28.1 Fungus of [Fungus, Scroll, Coin]
-             32.2 Swarm [Roach, Roach, Roach, Roach, Roach, Worm, Worm, Worm, Roach, Worm]
-             58.8 Cleared
-             60.5 Heart of [Heart, Coin, Scroll]
-             64.6 Pool [Worm, Roach, Worm, Roach, Worm, Roach, Rat, Worm, Rat, Rat, Roach, Roach]
-             87.6 Cleared
-             89.3 Coin of [Coin, Scroll, Heart]
-             93.4 Lair [Roach, Rat, Giant, Roach, Rat, Rat, Rat, Rat, Roach]
-            101.8 Giant hurts
-            110.8 Giant hurts
-            119.8 Giant hurts
-            128.1 Won
-            3 of 6 hearts, 5550 points
+             29.1 Cleared
+             30.8 Fungus of [Fungus, Scroll, Coin]
+             34.9 Swarm [Worm, Roach, Worm, Roach, Roach, Roach, Roach, Roach, Worm, Worm, Roach, Roach]
+             63.3 Cleared
+             65.0 Scroll of [Scroll, Heart, Coin]
+             69.1 Warren [Rat, Rat, Roach, Roach, Roach, Rat, Rat, Rat, Roach, Rat, Roach, Rat]
+             84.9 Cleared
+             86.6 Heart of [Heart, Scroll, Coin]
+             90.7 Lair [Rat, Roach, Roach, Rat, Giant, Roach, Rat, Roach, Roach, Rat, Roach, Rat]
+             98.6 Giant hurts
+            106.9 Giant hurts
+            111.8 Giant hurts
+            120.0 Won
+            3 of 6 hearts, 5475 points
         "#]]
         .assert_eq(&log);
     }
@@ -1886,7 +1924,7 @@ mod tests {
         assert_eq!(run.shoot(ONE, prop, 0.0), [broke]);
         assert_eq!(run.group.scores[0].streak, 2);
         assert_eq!(run.shoot(ONE, prop, 0.0), [Event::Missed]);
-        run.room = Room::new(run.site, 1, run.room.theme, 1, &mut run.dice);
+        run.room = Room::new(run.site, 1, run.room.theme, strength(1, 1), &mut run.dice);
         assert_eq!(run.shoot(ONE, prop, 0.0), [broke]);
     }
 

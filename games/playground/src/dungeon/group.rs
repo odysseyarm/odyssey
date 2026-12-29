@@ -4,6 +4,10 @@ use crate::players::{LATEST, Shooter};
 use crate::rules::Score;
 
 const HEARTS: u32 = 5;
+/// How much slower attacks get with a lost heart, and how much faster with a room without one.
+const SLOWER: f32 = 1.2;
+const FASTER: f32 = 0.8;
+const PACE: [f32; 2] = [0.7, 1.8];
 /// Seconds in which the mark of a lost heart fades.
 pub(super) const WOUND: f32 = 0.6;
 
@@ -18,6 +22,10 @@ pub(crate) struct Group {
     pub(super) keys: u32,
     /// Prizes that widened the gun lights.
     pub(super) light: u32,
+    /// The times of the attacks, as a multiple of the normal ones. It follows how well the group
+    /// plays, so that beginners reach the later rooms and good players have to
+    /// hurry. The hits that enemies take are divided by it.
+    pub(super) pace: f32,
     /// Fades from 1 to 0 after the group lost a heart.
     pub(crate) wound: f32,
     pub(crate) scores: Vec<Score>,
@@ -31,6 +39,7 @@ impl Default for Group {
             power: 1,
             keys: 0,
             light: 0,
+            pace: 1.0,
             wound: 0.0,
             scores: Vec::new(),
         }
@@ -50,12 +59,30 @@ impl Group {
     pub(super) fn hurt(&mut self) {
         self.hearts = self.hearts.saturating_sub(1);
         self.wound = 1.0;
+        self.pace = (self.pace * SLOWER).min(PACE[1]);
     }
 
     /// Gives back a heart, after a report shows that a shot stopped the attack in time.
     pub(super) fn spare(&mut self) {
         self.hearts = (self.hearts + 1).min(self.most);
         self.wound = 0.0;
+    }
+
+    /// The group cleared a room without losing a heart.
+    pub(super) fn hurry(&mut self) {
+        self.pace = (self.pace * FASTER).max(PACE[0]);
+    }
+
+    /// Hits that stop the attack of a strong enemy. Everyone in the group shoots once, and one of them
+    /// twice. A slow pace asks for fewer, but a fast one never for more, because it leaves less time.
+    pub(super) fn guard(&self, players: usize) -> u32 {
+        let hits = players.max(1) as u32 + 1;
+        self.scaled(hits).min(hits)
+    }
+
+    /// The hits that an enemy takes from this group, from those at the normal pace.
+    pub(super) fn scaled(&self, hits: u32) -> u32 {
+        (hits as f32 / self.pace).round().max(1.0) as u32
     }
 
     /// The last heart is gone, and no shot from before that can still be reported.

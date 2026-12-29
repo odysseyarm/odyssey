@@ -330,6 +330,7 @@ pub(super) fn follow(
                 turn,
                 clip,
                 skipped,
+                speed: 1.0,
                 repeats,
             },
         )
@@ -700,7 +701,7 @@ pub(super) mod tests {
             }
             for (seed, (number, theme)) in rooms.repeat(8).into_iter().enumerate() {
                 let mut run = Run::new(site, 0, 1);
-                run.room = Room::new(site, number, theme, 1, &mut Dice::new(seed as u32));
+                run.room = Room::new(site, number, theme, 12, &mut Dice::new(seed as u32));
                 run.room.prizes = Prize::ALL.to_vec();
                 let place = build(&mut app, &kits, |pieces, place| {
                     match site {
