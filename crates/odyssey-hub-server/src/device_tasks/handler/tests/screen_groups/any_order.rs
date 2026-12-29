@@ -532,6 +532,31 @@ fn a_restarted_tracker_keeps_its_own_exposure_on_the_way_to_its_group() {
     ]);
 }
 
+/// What it had before it was restarted says nothing about what someone chose for it here.
+#[test]
+fn a_restarted_tracker_keeps_what_someone_chose_for_it() {
+    check(vec![
+        (Happening::Own(DARK), vec![]),
+        (Happening::Restart, vec![Fate::Done, Fate::AnswerLost]),
+        (Happening::Mode(ExposureMode::Group), vec![]),
+    ]);
+}
+
+#[test]
+fn a_gain_goes_back_when_nobody_knows_that_it_changed() {
+    let lost = vec![Fate::AnswerLost];
+    check(vec![(Happening::WriteGain(6), lost)]);
+}
+
+/// The tracker has the new gain then, so that is its own.
+#[test]
+fn a_gain_can_change_right_before_odyssey_ends() {
+    check(vec![
+        (Happening::WriteGain(6), vec![Fate::Quit]),
+        (Happening::GroupExposure(FIRST, BRIGHT), vec![]),
+    ]);
+}
+
 proptest! {
     #[test]
     fn a_tracker_always_gets_the_right_exposure_in_the_end(
