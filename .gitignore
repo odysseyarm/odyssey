@@ -417,3 +417,6 @@ output
 .bin
 .bin/
 
+
+# A failing case of a property test becomes a named unit test instead
+proptest-regressions/

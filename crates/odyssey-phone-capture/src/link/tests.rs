@@ -1,122 +1,72 @@
 use std::net::Ipv4Addr;
 
+use super::phones::tests::Page;
 use super::*;
 use crate::capture::tests::{SIZE_M, bent, photo, same_markers, screen, solve_three};
-use crate::invite::VERSION;
+use crate::invite::{Invite, VERSION};
 use crate::message::Message;
 use crate::server::tests::reach;
 use crate::{Pattern, Picture, Screen, Solved};
 
-/// A phone with the page from the website.
+/// A phone on a real network connection.
 struct Phone {
-    rtc: Rtc,
+    page: Page,
     socket: UdpSocket,
-    own: SocketAddr,
-    channel: ChannelId,
-    open: bool,
-    closed: bool,
-    answers: Vec<String>,
 }
 
 impl Phone {
-    /// Connects the way a browser does with the answer that the page writes for the computer.
     async fn new(invite: &Invite) -> Self {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let own = socket.local_addr().unwrap();
-        str0m_rust_crypto::default_provider().install_process_default();
-        let mut rtc = RtcConfig::new().build(Instant::now());
-        rtc.add_local_candidate(Candidate::host(own, "udp").unwrap());
-        for address in &invite.addresses {
-            let address = SocketAddr::V4(*address);
-            rtc.add_remote_candidate(Candidate::host(address, "udp").unwrap());
-        }
-        let connection = invite.connection();
-        let mut api = rtc.direct_api();
-        api.set_ice_controlling(true);
-        api.set_remote_ice_credentials(IceCreds {
-            ufrag: connection.name,
-            pass: connection.password,
-        });
-        api.set_remote_fingerprint(
-            format!("sha-256 {}", connection.fingerprint)
-                .parse()
-                .unwrap(),
-        );
-        api.start_dtls(true).unwrap();
-        api.start_sctp(true);
-        let channel = api.create_data_channel(ChannelConfig {
-            negotiated: Some(CHANNEL),
-            label: "odyssey".to_owned(),
-            ..Default::default()
-        });
         Self {
-            rtc,
+            page: Page::new(invite, own, Instant::now()),
             socket,
-            own,
-            channel,
-            open: false,
-            closed: false,
-            answers: Vec::new(),
         }
     }
 
     /// Runs until `done` or for `time`, and returns whether it was done.
-    async fn run(&mut self, time: Duration, done: impl Fn(&Self) -> bool) -> bool {
+    async fn run(&mut self, time: Duration, done: impl Fn(&Page) -> bool) -> bool {
         let end = Instant::now() + time;
         let mut buffer = [0; MAX_PACKET_BYTES];
         while Instant::now() < end {
-            let wake = loop {
-                match self.rtc.poll_output() {
-                    Ok(Output::Timeout(at)) => break at,
-                    Ok(Output::Transmit(packet)) => {
-                        let _ = self
-                            .socket
-                            .send_to(&packet.contents, packet.destination)
-                            .await;
-                    }
-                    Ok(Output::Event(str0m::Event::ChannelOpen(..))) => self.open = true,
-                    Ok(Output::Event(str0m::Event::ChannelClose(_))) => self.closed = true,
-                    Ok(Output::Event(str0m::Event::ChannelData(data))) => {
-                        self.answers.push(String::from_utf8(data.data).unwrap());
-                    }
-                    Ok(Output::Event(_)) => {}
-                    Err(_) => return done(self),
-                }
+            let (packets, wake) = self.page.poll();
+            for packet in packets {
+                let _ = self
+                    .socket
+                    .send_to(&packet.contents, packet.destination)
+                    .await;
+            }
+            let Some(wake) = wake else {
+                return done(&self.page);
             };
-            if done(self) {
+            if done(&self.page) {
                 return true;
             }
-            let wake = wake.min(end);
-            let input = match tokio::time::timeout_at(
-                wake.into(),
-                self.socket.recv_from(&mut buffer),
-            )
-            .await
-            {
+            let received = self.socket.recv_from(&mut buffer);
+            let alive = match tokio::time::timeout_at(wake.min(end).into(), received).await {
                 Ok(Ok((length, from))) => {
-                    match Receive::new(Protocol::Udp, from, self.own, &buffer[..length]) {
-                        Ok(received) => Input::Receive(Instant::now(), received),
-                        Err(_) => continue,
-                    }
+                    self.page.receive(Instant::now(), from, &buffer[..length])
                 }
-                Ok(Err(_)) => continue,
-                Err(_) => Input::Timeout(Instant::now()),
+                Ok(Err(_)) => true,
+                Err(_) => {
+                    let input = str0m::Input::Timeout(Instant::now());
+                    self.page.rtc.handle_input(input).is_ok()
+                }
             };
-            if self.rtc.handle_input(input).is_err() {
-                return done(self);
+            if !alive {
+                return done(&self.page);
             }
         }
         false
     }
 
     async fn connect(&mut self) -> bool {
-        self.run(Duration::from_secs(10), |phone| phone.open).await
+        self.run(Duration::from_secs(10), |page| page.open).await
     }
 
     async fn send(&mut self, binary: bool, bytes: &[u8]) {
         for _ in 0..1000 {
-            let mut channel = self.rtc.channel(self.channel).unwrap();
-            if channel.write(binary, bytes).unwrap() {
+            if self.page.write(binary, bytes) {
                 return;
             }
             self.run(Duration::from_millis(5), |_| false).await;
@@ -125,9 +75,9 @@ impl Phone {
     }
 
     async fn answer(&mut self) -> String {
-        let answered = |phone: &Self| !phone.answers.is_empty();
+        let answered = |page: &Page| !page.answers.is_empty();
         assert!(self.run(Duration::from_secs(20), answered).await);
-        self.answers.remove(0)
+        self.page.answers.remove(0)
     }
 }
 
@@ -184,8 +134,8 @@ async fn a_calibration_reaches_the_computer_over_the_link() {
     drop(events);
     assert!(
         again
-            .run(Duration::from_secs(5), |phone| phone.closed
-                || !phone.rtc.is_alive())
+            .run(Duration::from_secs(5), |page| page.closed
+                || !page.rtc.is_alive())
             .await
     );
 }
@@ -216,23 +166,4 @@ async fn a_projected_pictures_shape_reaches_the_computer_over_the_link() {
         panic!("no calibration");
     };
     assert_eq!(received.surface, solved.surface);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn connects_only_phones_that_saw_the_code_and_only_to_this_computer() {
-    let (invite, _events) = start(screen()).await;
-    let mut wrong_key = invite.clone();
-    wrong_key.key[0] ^= 1;
-    let mut other_computer = invite.clone();
-    other_computer.fingerprint[0] ^= 1;
-    for wrong in [wrong_key, other_computer] {
-        let mut phone = Phone::new(&wrong).await;
-        assert!(!phone.run(Duration::from_secs(3), |phone| phone.open).await);
-    }
-    // More attempts than there is room for don't keep a phone out.
-    for _ in 0..2 * MAX_PEERS {
-        let mut phone = Phone::new(&invite).await;
-        phone.run(Duration::from_millis(1), |_| false).await;
-    }
-    assert!(Phone::new(&invite).await.connect().await);
 }

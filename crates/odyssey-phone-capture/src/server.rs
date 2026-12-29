@@ -80,7 +80,8 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
     let drop_box = drop_box.filter(|_| cfg!(feature = "drop-box"));
     // Short enough to type, and far too many to try while the page is open.
     let key = rand::random::<[u8; 6]>();
-    let link = Link::new(key)?;
+    let target = screen.target();
+    let link = Link::new(key, target, events.clone())?;
     let mut invite = Invite {
         size_m: screen.size_m,
         aspect: screen.pattern.aspect(),
@@ -92,7 +93,6 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
         addresses: Vec::new(),
     };
     let key = hex::encode(key);
-    let target = screen.target();
     let app = App {
         capture: Arc::new(Mutex::new(Capture::new(screen))),
         events: events.clone(),
@@ -117,7 +117,7 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
     // Dropping these ends them. The link is apart, because it says goodbye at the end.
     let mut linked = JoinSet::new();
     let (sockets, new_sockets) = mpsc::unbounded_channel();
-    linked.spawn(link.run(target, new_sockets, events.clone()));
+    linked.spawn(link.run(new_sockets));
     let mut running = JoinSet::new();
     #[cfg(feature = "drop-box")]
     if let Some(website) = drop_box {
