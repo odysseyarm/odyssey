@@ -39,11 +39,17 @@ x86-Release
 [Aa][Rr][Mm]64/
 bld/
 [Bb]in/
-# [Bb]in/ is for .NET build output, but it also swallows Rust src/bin dirs
-!**/src/bin/
 [Oo]bj/
 [Ll]og/
 [Ll]ogs/
+# These are for .NET build output, but they also swallow Rust modules, such as
+# the tests of release.rs in release/tests.rs
+!**/src/bin/
+!**/src/**/[Dd]ebug/
+!**/src/**/[Rr]elease/
+!**/src/**/[Rr]eleases/
+!**/src/**/[Ll]og/
+!**/src/**/[Ll]ogs/
 
 # Visual Studio 2015/2017 cache/options directory
 .vs/
