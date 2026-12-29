@@ -46,17 +46,12 @@ pub(super) struct PagValues {
 
 pub(super) fn pag_parse(state: &PagState) -> Result<PagValues, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
-    let frame_rate = check.parse(PAG_FPS, &state.fps, &FrameRate::RANGE, FrameRate::new);
+    let frame_rate = check.setting::<FrameRate>(PAG_FPS, &state.fps);
     let light_threshold = check.byte(PAG_LIGHT, &state.light_threshold);
-    let largest = check.parse(
-        PAG_AREA_MAX,
-        &state.area_upper,
-        &LargestArea::RANGE,
-        LargestArea::new,
-    );
+    let largest = check.setting::<LargestArea>(PAG_AREA_MAX, &state.area_upper);
     // While the largest area is wrong, the smallest one can be any number.
     let limit = largest.unwrap_or(LargestArea::MAX);
-    let areas = check.parse(
+    let areas = check.in_range(
         PAG_AREA_MIN,
         &state.area_lower,
         &(0..=limit.get()),

@@ -2,9 +2,9 @@
 
 use gpui::component::input::InputState;
 use gpui::{App, Entity, IntoElement, ParentElement as _, Styled as _, div};
-use odyssey_protocol::pag7665::{Exposure, Gain};
+use odyssey_protocol::pag7665::Gain;
 
-use super::field_issue::{FieldIssue, parse, parse_in_steps};
+use super::field_issue::parse;
 use super::number_field::limited_row;
 use super::tracker_exposure::ExposureGain;
 use crate::theme::Palette;
@@ -21,7 +21,7 @@ fn exposure_hint(raw: &str) -> String {
 fn gain_hint(raw: &str) -> String {
     let amplification = |gain| gain * GAIN_MULTIPLIER_PER_STEP;
     let (min, max) = Gain::RANGE.into_inner();
-    match parse_gain(raw) {
+    match parse::<Gain>("gain", raw) {
         Ok(gain) => format!("{min} to {max} ({}x)", amplification(gain.get())),
         Err(_) => format!(
             "{min} to {max} ({}x to {}x)",
@@ -31,21 +31,12 @@ fn gain_hint(raw: &str) -> String {
     }
 }
 
-fn parse_exposure(raw: &str) -> Result<Exposure, FieldIssue> {
-    let (range, step) = (&Exposure::MICROS, &Exposure::STEP_MICROS);
-    parse_in_steps("exposure", raw, range, step, Exposure::from_exact_micros)
-}
-
-fn parse_gain(raw: &str) -> Result<Gain, FieldIssue> {
-    parse("gain", raw, &Gain::RANGE, Gain::new)
-}
-
 /// The exposure and gain that were typed, or what is wrong with each of them.
 pub(crate) fn parse_exposure_gain(
     exposure: &str,
     gain: &str,
 ) -> Result<ExposureGain, [Option<String>; 2]> {
-    match (parse_exposure(exposure), parse_gain(gain)) {
+    match (parse("exposure", exposure), parse("gain", gain)) {
         (Ok(exposure), Ok(gain)) => Ok(ExposureGain { exposure, gain }),
         (exposure, gain) => {
             Err([exposure.err(), gain.err()].map(|issue| issue.map(|issue| issue.message)))

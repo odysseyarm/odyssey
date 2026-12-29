@@ -6,7 +6,6 @@ mod paj_sensor_settings;
 
 use std::fmt::Display;
 use std::fs::File;
-use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -18,7 +17,7 @@ use nusb::DeviceId;
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
 use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
 use odyssey_protocol::wire::CameraCalibrationParams;
-use odyssey_protocol::{AccelConfig, GyroConfig, Port, defaults, paj7025};
+use odyssey_protocol::{AccelConfig, GyroConfig, NumericSetting, Port, defaults, paj7025};
 use odyssey_usb::device::{
     GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
 };
@@ -1312,15 +1311,14 @@ impl FormErrors {
         setting
     }
 
-    /// The same for a setting that is made from a number in `range`.
-    fn in_range<T: Display, S>(
-        &mut self,
-        field: &str,
-        range: &RangeInclusive<T>,
-        setting: Option<S>,
-    ) -> Option<S> {
-        let (min, max) = (range.start(), range.end());
-        self.check(field, setting, format!("must be between {min} and {max}"))
+    /// The setting that a number stands for.
+    fn setting<S: NumericSetting>(&mut self, field: &str, number: S::Number) -> Option<S> {
+        let (min, max) = S::RANGE.into_inner();
+        let problem = match S::STEP {
+            Some(step) => format!("must be between {min} and {max} in steps of {step}"),
+            None => format!("must be between {min} and {max}"),
+        };
+        self.check(field, S::from_number(number), problem)
     }
 
     /// The number in a text field.

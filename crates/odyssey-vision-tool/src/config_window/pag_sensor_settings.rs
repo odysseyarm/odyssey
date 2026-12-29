@@ -208,13 +208,9 @@ impl PagSensorSettingsForm {
 
     /// `None` when a field is wrong. `errors` then says which.
     pub(super) fn parse(&self, errors: &mut FormErrors) -> Option<PagSettings> {
-        let frame_rate = errors.in_range("fps", &FrameRate::RANGE, FrameRate::new(self.fps));
-        let gain = errors.in_range("gain", &Gain::RANGE, Gain::new(self.gain));
-        let largest = errors.in_range(
-            "area threshold max",
-            &LargestArea::RANGE,
-            LargestArea::new(self.area_threshold_max),
-        );
+        let frame_rate = errors.setting::<FrameRate>("fps", self.fps);
+        let gain = errors.setting::<Gain>("gain", self.gain);
+        let largest = errors.setting::<LargestArea>("area threshold max", self.area_threshold_max);
         let areas = largest.and_then(|largest| {
             errors.check(
                 "area threshold min",
@@ -232,15 +228,7 @@ impl PagSensorSettingsForm {
             let k = ratio("circle K min", self.circle_k_min, self.circle_k_max);
             r.zip(k).map(|(r, k)| Some(Circles { r, k }))
         };
-        let (min, max) = Exposure::MICROS.into_inner();
-        let exposure = errors.check(
-            "exposure time",
-            Exposure::from_exact_micros(self.exposure_us),
-            format!(
-                "must be a multiple of {} µs between {min} and {max} µs",
-                Exposure::STEP_MICROS
-            ),
-        );
+        let exposure = errors.setting::<Exposure>("exposure time", self.exposure_us);
         Some(PagSettings {
             auto_exposure: self.auto_exposure,
             frame_rate: frame_rate?,
@@ -350,7 +338,7 @@ mod tests {
             };
             assert_eq!(
                 errors(&form),
-                ["exposure time: must be a multiple of 100 µs between 100 and 12700 µs"],
+                ["exposure time: must be between 100 and 12700 in steps of 100"],
                 "{exposure_us}"
             );
         }

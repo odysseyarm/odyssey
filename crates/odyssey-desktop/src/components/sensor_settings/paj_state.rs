@@ -110,50 +110,34 @@ pub(super) fn paj_parse(state: &PajState) -> Result<Settings, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
     let brightness_threshold = check.byte(PAJ_BRIGHTNESS, &state.brightness_threshold);
     let noise_threshold = check.byte(PAJ_NOISE, &state.noise_threshold);
-    let largest = check.parse(
-        PAJ_AREA_MAX,
-        &state.area_threshold_max,
-        &LargestArea::RANGE,
-        LargestArea::new,
-    );
+    let largest = check.setting::<LargestArea>(PAJ_AREA_MAX, &state.area_threshold_max);
     // While the largest area or the frame period is wrong, what depends on it is only refused if
     // no other one would make it right.
     let limit = largest.unwrap_or(LargestArea::MAX);
-    let areas = check.parse(
+    let areas = check.in_range(
         PAJ_AREA_MIN,
         &state.area_threshold_min,
         &(0..=u8::try_from(limit.get()).unwrap_or(u8::MAX)),
         |smallest| ObjectAreas::new(smallest, limit),
     );
-    let object_count = check.parse(
-        PAJ_MAX_OBJECTS,
-        &state.max_object_cnt,
-        &ObjectCount::RANGE,
-        ObjectCount::new,
-    );
-    let frame_period = check.parse(
-        PAJ_FRAME_PERIOD,
-        &state.frame_period,
-        &FramePeriod::RANGE,
-        FramePeriod::new,
-    );
+    let object_count = check.setting::<ObjectCount>(PAJ_MAX_OBJECTS, &state.max_object_cnt);
+    let frame_period = check.setting::<FramePeriod>(PAJ_FRAME_PERIOD, &state.frame_period);
     let period = frame_period.unwrap_or(FramePeriod::MAX);
-    let timing = check.parse(
+    let timing = check.in_range(
         PAJ_EXPOSURE,
         &state.exposure_time,
         &FrameTiming::exposures(period),
         |exposure| FrameTiming::new(period, exposure),
     );
-    let mut resolution = |field, raw| check.parse(field, raw, &Resolution::RANGE, Resolution::new);
-    let resolution_x = resolution(PAJ_RESOLUTION_X, &state.resolution_x);
-    let resolution_y = resolution(PAJ_RESOLUTION_Y, &state.resolution_y);
-    let operation_mode = check.parse(
+    let resolution_x = check.setting::<Resolution>(PAJ_RESOLUTION_X, &state.resolution_x);
+    let resolution_y = check.setting::<Resolution>(PAJ_RESOLUTION_Y, &state.resolution_y);
+    let operation_mode = check.in_range(
         PAJ_OPERATION_MODE,
         &state.operation_mode,
         &(0..=1),
         OperationMode::from_register,
     );
-    let frame_subtraction = check.parse(
+    let frame_subtraction = check.in_range(
         PAJ_FRAME_SUBTRACTION,
         &state.frame_subtraction,
         &(0..=1),
@@ -163,7 +147,7 @@ pub(super) fn paj_parse(state: &PajState) -> Result<Settings, Vec<FieldIssue>> {
             _ => None,
         },
     );
-    let gain = check.parse(
+    let gain = check.in_range(
         PAJ_GAIN,
         &state.gain_index,
         &(0..=Gain::all().count() - 1),

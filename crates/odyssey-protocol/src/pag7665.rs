@@ -8,7 +8,7 @@
 
 use core::ops::RangeInclusive;
 
-use crate::register_value::register_value;
+use crate::register_value::{NumericSetting, register_value};
 
 /// Exposure time and LED mode. See [`Exposure`].
 ///
@@ -222,6 +222,18 @@ impl Exposure {
     #[must_use]
     pub const fn register(self) -> u8 {
         LED_ALWAYS_ON | self.0
+    }
+}
+
+impl NumericSetting for Exposure {
+    /// Microseconds.
+    type Number = u16;
+
+    const RANGE: RangeInclusive<u16> = Self::MICROS;
+    const STEP: Option<u16> = Some(Self::STEP_MICROS);
+
+    fn from_number(number: u16) -> Option<Self> {
+        Self::from_exact_micros(number)
     }
 }
 
