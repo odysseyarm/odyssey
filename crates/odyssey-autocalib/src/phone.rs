@@ -2,9 +2,10 @@
 //!
 //! [`read_photo`] finds the screen from its dots ([`crate::pattern::detect`]) and the lights
 //! around it. A marker's light is a small bright spot in a phone photo, often white in the middle
-//! because it overexposes the photo. How bright, how big and how violet it looks depends on the
-//! phone and the room, so a light only has to stand out from what is right around it, and one
-//! photo can't tell a marker from a standby light.
+//! because it overexposes the photo. It looks violet, or faint and red on a phone with a strong
+//! infrared filter. How bright and how big it looks depends on the phone and the room too, so a
+//! light only has to stand out from what is right around it, and one photo can't tell a marker
+//! from a standby light.
 //!
 //! [`solve()`] puts photos from different places together and tells them apart, or [`Survey`] lets a
 //! person do it. The `phone_bench` example measures all of it on simulated photos.
@@ -55,6 +56,9 @@ const MAX_DIAMETER_M: f64 = 0.016;
 const MAX_BLUR_PX: f64 = 5.0;
 /// The smallest minor-to-major axis ratio of a light's image.
 const MIN_AXIS_RATIO: f64 = 0.5;
+/// The least [`MarkerLight::tint`] of a light that only stands out in red. Anything less red
+/// stands out in brightness too, or is no light.
+const MIN_REDNESS: f64 = 0.25;
 /// At most this many spots are kept, the ones that stand out most.
 const MAX_LIGHTS: usize = 40;
 
@@ -164,29 +168,43 @@ pub fn find_lights(
         in_band(point, aspect, height_m).then_some(point)
     };
 
-    let gray = Gray::new(image);
-    let mut lights: Vec<MarkerLight> = spots(&gray, |pixel| on_screen(pixel).is_some())
-        .into_iter()
-        .filter_map(|spot| {
-            let shape = Shape::measure(image, &gray, spot, |pixel| {
-                let uv = undistort_pixel(intrinsics, pixel)
-                    .and_then(|pixel| apply_homography(&to_pattern, pixel));
-                uv.is_some_and(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y))
-            })?;
-            let place = on_screen(shape.center)?;
-            let px_per_m =
-                screen_height_px(homography, Point2::new(place.x / aspect, place.y))? / height_m;
-            let small = shape.diameter <= MAX_DIAMETER_M * px_per_m + MAX_BLUR_PX;
-            small.then(|| MarkerLight {
-                center: shape.center,
-                on_screen: place,
-                diameter_px: shape.diameter,
-                contrast: shape.contrast,
-                flux: (shape.flux / (px_per_m * px_per_m)).ln(),
-                tint: shape.tint,
+    let in_picture = |pixel| {
+        let uv = undistort_pixel(intrinsics, pixel)
+            .and_then(|pixel| apply_homography(&to_pattern, pixel));
+        uv.is_some_and(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y))
+    };
+    let gray = Gray::new(image, |[r, g, b]| (r + g + b) / 3.0);
+    let lights_in = |levels: &Gray| -> Vec<MarkerLight> {
+        spots(levels, |pixel| on_screen(pixel).is_some())
+            .into_iter()
+            .filter_map(|spot| {
+                let shape = Shape::measure(image, levels, &gray, spot, in_picture)?;
+                let place = on_screen(shape.center)?;
+                let uv = Point2::new(place.x / aspect, place.y);
+                let px_per_m = screen_height_px(homography, uv)? / height_m;
+                let small = shape.diameter <= MAX_DIAMETER_M * px_per_m + MAX_BLUR_PX;
+                small.then(|| MarkerLight {
+                    center: shape.center,
+                    on_screen: place,
+                    diameter_px: shape.diameter,
+                    contrast: shape.contrast,
+                    flux: (shape.flux / (px_per_m * px_per_m)).ln(),
+                    tint: shape.tint,
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
+    let mut lights = lights_in(&gray);
+    // A strong infrared filter leaves only a faint red light, which is a third as strong in the
+    // mean of the colors. JPEG keeps colors at half the resolution, so the mean comes first.
+    for light in lights_in(&Gray::new(image, |[r, _, _]| r)) {
+        let is_same = |other: &MarkerLight| {
+            (light.center - other.center).norm() <= light.diameter_px + other.diameter_px
+        };
+        if light.tint[0] >= MIN_REDNESS && !lights.iter().any(is_same) {
+            lights.push(light);
+        }
+    }
     lights.sort_by(|a, b| b.contrast.total_cmp(&a.contrast));
     lights.truncate(MAX_LIGHTS);
 
@@ -215,7 +233,7 @@ fn screen_height_px(homography: &Matrix3<f64>, uv: Point2<f64>) -> Option<f64> {
     Some((below - above).norm() / (2.0 * STEP))
 }
 
-/// The mean of the color channels, with sums for fast means over boxes.
+/// How bright each pixel is, with sums for fast means over boxes.
 struct Gray {
     width: usize,
     height: usize,
@@ -225,11 +243,12 @@ struct Gray {
 }
 
 impl Gray {
-    fn new(image: &RgbImage) -> Self {
+    /// `level` takes a pixel's red, green and blue to its brightness.
+    fn new(image: &RgbImage, level: impl Fn([f32; 3]) -> f32) -> Self {
         let (width, height) = (image.width() as usize, image.height() as usize);
         let levels: Vec<f32> = image
             .pixels()
-            .map(|Rgb([r, g, b])| (f32::from(*r) + f32::from(*g) + f32::from(*b)) / 3.0)
+            .map(|Rgb(pixel)| level(pixel.map(f32::from)))
             .collect();
         let stride = width + 1;
         let mut sums = vec![0.0; stride * (height + 1)];
@@ -348,12 +367,14 @@ struct Shape {
 }
 
 impl Shape {
-    /// Measures `spot` against the pixels around it, or `None` if it is not a small round
-    /// light. `in_picture` tells which pixels show the picture, whose bright border says nothing
+    /// Measures `spot` of `gray` against the pixels around it, or `None` if it is not a small
+    /// round light. `mean` is the brightness its flux is in, which makes lights comparable.
+    /// `in_picture` tells which pixels show the picture, whose bright border says nothing
     /// about a light beside it.
     fn measure(
         image: &RgbImage,
         gray: &Gray,
+        mean: &Gray,
         spot: Spot,
         in_picture: impl Fn(Point2<f64>) -> bool,
     ) -> Option<Self> {
@@ -388,9 +409,11 @@ impl Shape {
         let mut spreads: Vec<f64> = levels.iter().map(|l| (l - background).abs()).collect();
         // 1.48 turns the median distance into a standard deviation.
         let noise = (1.48 * median(&mut spreads)?).max(MIN_NOISE);
-        let peak = window(spot.half)
-            .map(|(x, y)| gray.at(x, y))
-            .fold(0.0, f64::max);
+        let peak_of = |levels: &Gray| {
+            let levels = window(spot.half).map(|(x, y)| levels.at(x, y));
+            levels.fold(0.0, f64::max)
+        };
+        let peak = peak_of(gray);
         let contrast = peak - background;
         let brightest = ((levels.len() - 1) as f64 * BRIGHT_PART) as usize;
         let bright = *levels.select_nth_unstable_by(brightest, f64::total_cmp).1;
@@ -460,7 +483,7 @@ impl Shape {
             center: Point2::new(spot.x as f64, spot.y as f64) + shift,
             diameter: 2.0 * (above_half / std::f64::consts::PI).sqrt(),
             contrast,
-            flux: sum / (peak - floor) * peak,
+            flux: sum / (peak - floor) * peak_of(mean),
             tint: [color[0] - color[1], color[2] - color[1]].map(|c| c / all),
         })
     }
