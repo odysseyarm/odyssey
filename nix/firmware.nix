@@ -108,11 +108,7 @@ let
         ]
         # Signing keys only go into the package that signs with them.
         || (lib.elem rel files)
-        || (
-          baseNameOf rel != ".claude"
-          && !(lib.hasSuffix ".pem" rel)
-          && lib.any (dir: rel == dir || lib.hasPrefix "${dir}/" rel) dirs
-        )
+        || (!(lib.hasSuffix ".pem" rel) && lib.any (dir: rel == dir || lib.hasPrefix "${dir}/" rel) dirs)
         || (type == "directory" && lib.any (kept: lib.hasPrefix "${rel}/" kept) keep);
     };
   # firmware/memory is read by every build script.
