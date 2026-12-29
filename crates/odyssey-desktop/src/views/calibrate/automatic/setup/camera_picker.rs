@@ -55,9 +55,9 @@ pub(super) fn camera_picker(
                 let accent_ink = p.accent_ink;
                 let selected = chosen.as_ref().is_some_and(|c| c.id == camera.id);
                 let (border, bg) = if selected {
-                    (p.accent_ink, p.accent_soft)
+                    (p.accent, p.control)
                 } else {
-                    (p.line, p.surface)
+                    (p.canvas, p.canvas)
                 };
                 let id = camera.id.clone();
                 let wizard = wizard.clone();

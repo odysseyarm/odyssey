@@ -262,13 +262,12 @@ pub(super) fn segmented(
         .w_auto()
         .overflow_hidden()
         .rounded(px(RADIUS))
-        .border_1()
-        .border_color(p.line_strong);
+        .bg(p.canvas);
     for (i, (label, selected, on_click)) in items.into_iter().enumerate() {
         let (bg, fg) = if selected {
-            (p.accent_soft, p.accent_ink)
+            (p.control, p.fg_strong)
         } else {
-            (p.surface, p.fg)
+            (p.canvas, p.fg_muted)
         };
         let surface_hover = p.surface_hover;
         row = row.child(

@@ -10,9 +10,9 @@ use odyssey_hub_common::device::{Device, DeviceGate, Transport};
 use odyssey_protocol::control::ble_address;
 
 use super::{NOT_CONNECTED, on_runtime};
-use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title};
+use crate::components::ui::{self, AlertKind, ButtonKind, alert, button, card, card_title};
 use crate::hub::Hub;
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 use crate::views::device_label::{bonded_tracker_name, can_pair, device_name_in, has_address};
 use crate::views::{dongle_message, gate_message};
 
@@ -52,7 +52,7 @@ impl<K: PartialEq + Clone> Side<K> {
     }
 }
 
-const BONDS_FULL: &str = "This tracker can't pair with any more computers or dongles. In its Advanced settings, select Forget pairing next to one you no longer use.";
+const BONDS_FULL: &str = "This tracker can't pair with any more computers or dongles. In its Details on Devices, forget one you no longer use.";
 
 /// A tracker that is off only charges when it is plugged in.
 const PLUG_IN_TRACKER: &str = "Plug it into this computer and turn it on.";
@@ -327,28 +327,20 @@ fn line<K: PartialEq + Clone + 'static>(
     let value = match side {
         Side::Missing(what) => value.text_color(p.fg_muted).child(what),
         Side::Only(_, name) => value.text_color(p.fg).child(name),
-        Side::Several(picked, all) => {
-            value
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .children(all.into_iter().enumerate().map(|(index, (key, name))| {
-                    let kind = if picked.as_ref() == Some(&key) {
-                        ButtonKind::Selected
-                    } else {
-                        ButtonKind::Secondary
-                    };
-                    let id = SharedString::from(format!("pair-{}-{index}", what.to_lowercase()));
-                    button(id, name, kind, p)
-                        .small()
-                        .disabled(!enabled)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            pick(this, key.clone());
-                            this.progress = Progress::Ready;
-                            cx.notify();
-                        }))
-                }))
-        }
+        Side::Several(picked, all) => value.child(ui::choices(
+            p,
+            all.into_iter().enumerate().map(|(index, (key, name))| {
+                let kind = ButtonKind::choice(picked.as_ref() == Some(&key));
+                let id = SharedString::from(format!("pair-{}-{index}", what.to_lowercase()));
+                button(id, name, kind, p)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        pick(this, key.clone());
+                        this.progress = Progress::Ready;
+                        cx.notify();
+                    }))
+            }),
+        )),
     };
     div()
         .flex()
@@ -367,7 +359,7 @@ fn line<K: PartialEq + Clone + 'static>(
 
 impl Render for PairingCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let body = card(p)
             .id("pairing")
             .test_support()

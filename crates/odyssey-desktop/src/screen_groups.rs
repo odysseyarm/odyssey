@@ -183,7 +183,7 @@ impl ScreenGroups {
         self.view(self.tracker?)
     }
 
-    /// The tracker chosen in Setup, while it is connected.
+    /// The tracker chosen on Home, while it is connected.
     pub(crate) fn selected(&self) -> Option<[u8; 6]> {
         self.tracker
     }

@@ -1,6 +1,5 @@
 //! The trackers to switch to, above the controls of the chosen one.
 
-use gpui::component::Sizable as _;
 use gpui::component::input::Input;
 use gpui::{
     Context, Div, InteractiveElement as _, ParentElement as _, Stateful, Styled as _, div, px,
@@ -84,7 +83,7 @@ impl ZeroView {
                     .text_color(p.fg_muted)
                     .child("Switch to another tracker:"),
             )
-            .child(Input::new(&self.tracker_search).small().cleanable(true))
+            .child(Input::new(&self.tracker_search).cleanable(true))
             .children(none)
             .child(
                 div().flex_shrink_0().child(scroll_area(

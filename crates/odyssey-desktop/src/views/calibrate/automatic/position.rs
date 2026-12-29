@@ -17,7 +17,7 @@ use super::wizard::Wizard;
 use super::worker::PreviewFrame;
 use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{FrameSlot, Icon, Tone, overlay_image, slider, status_banner};
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 
 /// Brightness slider position as a percentage of its range.
 fn exposure_percent(us: u32) -> u32 {
@@ -72,7 +72,7 @@ impl PositionStep {
 
 impl Render for PositionStep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let wizard = self.wizard.clone();
         let details_open = open_state("position-details", window, cx);
         let target = SliderValue::Single(wizard.read(cx).color_exposure as f32);

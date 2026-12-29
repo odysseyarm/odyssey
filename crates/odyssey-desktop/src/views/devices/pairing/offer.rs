@@ -134,7 +134,7 @@ struct Handle(Entity<PairingOffer>);
 
 impl Global for Handle {}
 
-/// The offer that shows on Setup and Devices, if there is one.
+/// The offer that shows on Home and Devices, if there is one.
 pub(crate) struct PairingOffer {
     hub: Entity<Hub>,
     rule: Rule,

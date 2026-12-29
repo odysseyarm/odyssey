@@ -1,9 +1,12 @@
-//! The Setup page: the display, tracker and aim cards.
+//! The Home page: what to do next in large, and the display and tracker in use below it.
 //!
 //! It shares the display and tracker selection with the other pages through the workspace.
 
+mod next_step;
 mod offline_notice;
 mod screen_actions;
+mod stage;
+mod tiles;
 
 use gpui::component::input::InputState;
 use gpui::{
@@ -26,7 +29,17 @@ pub(crate) enum HomeEvent {
     /// Devices, with the pairing steps open.
     Pairing,
     Devices,
+    /// One tracker's settings on Devices.
+    Tracker([u8; 6]),
     Screens,
+    Games,
+}
+
+/// What someone is choosing instead of doing the next step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Changing {
+    Display,
+    Tracker,
 }
 
 impl EventEmitter<HomeEvent> for HomeView {}
@@ -40,6 +53,7 @@ pub(crate) struct HomeView {
     picker: Entity<ScreenPicker>,
     screen_groups: Entity<ScreenGroups>,
     tracker_search: Entity<InputState>,
+    changing: Option<Changing>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -53,7 +67,7 @@ impl HomeView {
         let picker = cx.new(|cx| {
             ScreenPicker::new(
                 selection.clone(),
-                |p| crate::components::ui::card_title(p, "1. Choose a display"),
+                |p| crate::components::ui::card_title(p, "Choose a display"),
                 cx,
             )
         });
@@ -78,28 +92,23 @@ impl HomeView {
             picker,
             screen_groups,
             tracker_search,
+            changing: None,
             _subscriptions: subscriptions,
         }
     }
 }
 
 impl Render for HomeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &theme::palette(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let p = &theme::PALETTE;
         let mut children = Vec::new();
         children.extend(offline_notice(p));
         children.extend(self.app_update.read(cx).notice(p));
         let offer = self.pairing_offer.read(cx).card();
         children.extend(offer.map(IntoElement::into_any_element));
-        children.push(self.screen_actions(p, cx));
-        page(
-            "home",
-            1088.0,
-            p,
-            "Setup",
-            Some("Choose where to aim and which tracker to use.".into()),
-            children,
-        )
-        .into_any_element()
+        let step = self.next_step(cx);
+        children.push(self.stage(step, window.viewport_size().height, p, cx));
+        children.push(self.tiles(step, p, cx));
+        page("home", p, "Home", None, children).into_any_element()
     }
 }
