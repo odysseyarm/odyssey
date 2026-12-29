@@ -13,6 +13,10 @@ This file records user-visible changes in each release. The format follows [Keep
 - `RpcFailure` has `reason` (`Reason` in C#), which returns a `FailureReason` when your app can do something about the failure: `DesktopNotRunning`, `DesktopTooOld`, `DeviceGone`, `DeviceNotConnected` or `SharedExposure`. Before, your app had to know that gRPC status 12 means that Odyssey Desktop is too old, and the others only had a text. The Errors page of the SDK docs says what to do about each.
 - `zero`, `rezero`, `save_zero` and `reset_zero` (`Zero`, `Rezero`, `SaveZero` and `ResetZero` in C#) return a `ZeroOutcome`: `Done`, `NoAim` when the device can't see a calibrated screen, or `NotSaved` with the reason. Before, they returned nothing, and your app had to wait for the `ZeroResult` or `SaveZeroResult` event. The events still arrive. Odyssey Desktop 0.7.5 and earlier only send the event, and the calls return `Unknown` with them.
 
+### Changed
+
+- **Breaking:** `Device` has no `auto_transport` anymore. It was true for every tracker that Odyssey Desktop can use, because each one picks between USB and Bluetooth on its own. `transport` still says which one it uses.
+
 ### Fixed
 
 - `TrackingHistory.get_closest` (`GetClosest` in C#) returns the right tracking event when a device's clock wraps around to 0, about every 71 minutes. Before, a shot just after that could get an event from seconds earlier. For a shot from an accessory, start from the latest tracking event's timestamp, as the shots guide shows. The accessory's own `0xFFFFFFFF` no longer finds the newest event.
@@ -50,7 +54,7 @@ Python names are in snake case and C# names in Pascal case, such as `netcore_ver
 
 ### Changed
 
-- **Breaking:** `Device` has separate fields in place of the `capabilities` bits. Read `control`, `events_connected`, `dfu`, and `netcore_known`. Every tracker picks between USB and Bluetooth on its own now, so nothing replaces the bit that said so. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, or `netcore_known`, so with those versions they stay false or `None`.
+- **Breaking:** `Device` has separate fields in place of the `capabilities` bits. Read `control`, `events_connected`, `dfu`, `netcore_known`, and `auto_transport`. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, `netcore_known`, or `auto_transport`, so with those versions they stay false or `None`.
 - **Breaking:** In C#, `Device.FirmwareVersion` is a `uint[]` instead of a `ushort[]`.
 - **Breaking:** `AccelerometerEvent` is now `ImuEvent`, because it carries gyro and euler angles as well as acceleration. In C#, rename `DeviceEventKind.AccelerometerEvent` to `DeviceEventKind.ImuEvent`. In Python, rename `DeviceEventKind.ACCELEROMETER_EVENT` to `DeviceEventKind.IMU_EVENT` and `is_accelerometer_event()` to `is_imu_event()`. Rename the `AccelerometerEvent` record type to `ImuEvent` in both.
 - **Breaking:** The `CapabilitiesChanged` event is now `StateChanged`. In Python, rename `DeviceEventKind.CAPABILITIES_CHANGED` to `DeviceEventKind.STATE_CHANGED` and `is_capabilities_changed()` to `is_state_changed()`.

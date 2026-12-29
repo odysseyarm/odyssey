@@ -27,6 +27,7 @@ This release changes every callback. [What to change in your app](#what-to-chang
 - **Breaking:** Each subscribe call returns an `ohc_Subscription`. End that one subscription with `subscription_free`.
 - **Breaking:** `client_start_stream` is now `client_subscribe_events`, like the other subscribe calls.
 - **Breaking:** The callbacks of `client_zero` and `client_reset_zero` get an `ohc_ZeroOutcome` after the error: `DONE`, or `NO_AIM` when the device can't see a calibrated screen. Before, your app had to wait for the `ZERO_RESULT` event, which still arrives. Odyssey Desktop 0.7.5 and earlier only send the event, and the outcome is `UNKNOWN` with them.
+- **Breaking:** `ohc_Device` has no `auto_transport` anymore. It was true for every tracker that Odyssey Desktop can use, because each one picks between USB and Bluetooth on its own. `transport` still says which one it uses.
 - **Breaking:** In CMake, `find_package(odyssey_hub_client 0.2)` only accepts a 0.2 release. Before, it accepted every later 0.x release, although those can change functions and structs.
 - A request that fails because Odyssey Desktop closed gets `CONNECT_FAILURE`. Before, it got `RPC_FAILURE`, like every other failure.
 
@@ -90,7 +91,7 @@ This release changes every callback. [What to change in your app](#what-to-chang
 ### Changed
 
 - **Breaking:** Rebuild every C and C++ app against this release. The layouts of `ohc_Device` and the event types changed.
-- **Breaking:** `ohc_Device` has separate fields in place of `capabilities` and `ohc_DeviceCapabilities`. Read `control`, `events_connected`, `dfu`, and `netcore_known`. Every tracker picks between USB and Bluetooth on its own now, so nothing replaces `AUTO_TRANSPORT`. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, or `netcore_known`, so with those versions they stay `false` or `OHC_DFU_MODE_NONE`.
+- **Breaking:** `ohc_Device` has separate fields in place of `capabilities` and `ohc_DeviceCapabilities`. Read `control`, `events_connected`, `dfu`, `netcore_known`, and `auto_transport`. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, `netcore_known`, or `auto_transport`, so with those versions they stay `false` or `OHC_DFU_MODE_NONE`.
 - **Breaking:** `firmware_version` in `ohc_Device` holds `uint32_t` values instead of `uint16_t`.
 - **Breaking:** `AccelerometerEvent` is now `ImuEvent`, because it carries gyro and euler angles as well as acceleration. Rename `DeviceEventKind::AccelerometerEvent` to `DeviceEventKind::ImuEvent`, `OHC_DEVICE_EVENT_KIND_ACCELEROMETER_EVENT` to `OHC_DEVICE_EVENT_KIND_IMU_EVENT`, `ohc_AccelerometerEvent` to `ohc_ImuEvent`, and the `accelerometer_event` union member to `imu_event`.
 - **Breaking:** The `CapabilitiesChanged` event is now `StateChanged`. Rename `OHC_DEVICE_EVENT_KIND_CAPABILITIES_CHANGED` to `OHC_DEVICE_EVENT_KIND_STATE_CHANGED`, and `CAPABILITIES_CHANGED` to `STATE_CHANGED` in C++.
