@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use gpui::{Context, RenderImage, SharedString, Task};
 use odyssey_autocalib::pattern::{Pattern, Picture};
-use odyssey_autocalib::phone::max_error_m;
 use odyssey_autocalib::solve::SolveError;
 use odyssey_common::ScreenCalibration;
 use odyssey_phone_capture::code::CodeError;
@@ -27,7 +26,7 @@ use crate::views::calibrate::automatic::choose_markers::Chooser;
 use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
 use crate::views::calibrate::automatic::method::{Method, Network, networks};
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
-use crate::views::calibrate::automatic::quality::Verdict;
+use crate::views::calibrate::automatic::quality::{Verdict, grade_markers};
 use crate::views::calibrate::automatic::worker::{PREVIEW_MAX_WIDTH, encode_rgb};
 
 /// The connection to the phone, and what it did so far.
@@ -104,18 +103,13 @@ impl PhoneResult {
 
     /// Never poor, because the solver gives no result then. The phone judged a typed code.
     pub(crate) fn verdict(&self) -> Verdict {
-        /// Up to this share of what the solver still accepts, a calibration is good.
-        const GOOD: f64 = 0.75;
         let picture = match self.calibration.surface {
             Some(_) => Picture::Projected,
             None => Picture::Flat,
         };
-        let good_m = GOOD * max_error_m(picture);
-        if self.accuracy.is_none_or(|a| a.error_m <= good_m) {
-            Verdict::Good
-        } else {
-            Verdict::Fair
-        }
+        self.accuracy.map_or(Verdict::Good, |accuracy| {
+            grade_markers(accuracy.error_m, picture)
+        })
     }
 }
 

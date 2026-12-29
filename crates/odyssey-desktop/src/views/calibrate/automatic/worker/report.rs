@@ -47,13 +47,24 @@ pub(super) fn result_text(calibration: &Calibration) -> String {
     let _ = writeln!(text, "edges: {:?}", review.edges);
     let _ = writeln!(text, "size check: {:?}", review.size_check);
     let _ = writeln!(text, "gravity aligned: {}", review.gravity_aligned);
+    if let Some(error_m) = review.marker_error_m {
+        let _ = writeln!(
+            text,
+            "several spots: markers within {:.2} mm, one standard deviation",
+            error_m * 1000.0
+        );
+    }
+    if let Some(uneven_m) = review.uneven_m {
+        let _ = writeln!(text, "screen uneven by {:.2} mm", uneven_m * 1000.0);
+    }
     for (i, point) in calibration.calibration.object_points.iter().enumerate() {
         let _ = writeln!(
             text,
-            "marker {} (object_points[{i}]): ({:.4}, {:.4}) m",
+            "marker {} (object_points[{i}]): ({:.4}, {:.4}, {:.4}) m",
             i + 1,
             point.x,
-            point.y
+            point.y,
+            point.z
         );
     }
     if let Some(circle) = review.seed_circle {

@@ -3,8 +3,9 @@
 use gpui::component::tooltip::Tooltip;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, px,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    point, px,
 };
 
 use super::method::Method;
@@ -37,6 +38,7 @@ pub(crate) struct CalibrateAutomaticView {
     armed: bool,
     /// The stage, and whether the page to choose the markers covers it.
     shown_page: (Stage, bool),
+    pub(super) scroll: ScrollHandle,
     review_frame: FrameSlot,
     _subscriptions: Vec<Subscription>,
 }
@@ -59,6 +61,7 @@ impl CalibrateAutomaticView {
             },
             armed: false,
             shown_page: (Stage::Setup, false),
+            scroll: ScrollHandle::new(),
             review_frame: FrameSlot::default(),
             _subscriptions: vec![cx.observe(&wizard, |_, _, cx| cx.notify())],
             wizard,
@@ -98,7 +101,8 @@ impl Render for CalibrateAutomaticView {
             let state = wizard.read(cx);
             let steps: &[&'static str] = match state.method() {
                 Method::Phone => &Stage::PHONE_STEPS,
-                Method::DepthCamera => &Stage::STEPS,
+                Method::DepthCamera if state.one_spot() => &Stage::STEPS,
+                Method::DepthCamera => &Stage::SPOT_STEPS,
             };
             (
                 state.stage,
@@ -126,6 +130,8 @@ impl Render for CalibrateAutomaticView {
             self.armed = false;
             // The button that led here is gone, and keys would go nowhere.
             window.focus(&self.focus, cx);
+            // The top says what to do here.
+            self.scroll.set_offset(point(px(0.0), px(0.0)));
         }
         // The main button becomes available while the tech holds the camera, so
         // Enter is the natural next move.
@@ -161,7 +167,9 @@ impl Render for CalibrateAutomaticView {
                     .child(stepper(p, steps, step))
                     .child(stage_view),
             );
-        scroll_area("calibrate-automatic-scroll", div().size_full(), area).into_any_element()
+        scroll_area("calibrate-automatic-scroll", div().size_full(), area)
+            .track_scroll(&self.scroll)
+            .into_any_element()
     }
 }
 

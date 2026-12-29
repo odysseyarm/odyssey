@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, RecvError, TryRecvError};
 use std::time::Instant;
 
 use odyssey_autocalib::camera::CameraError;
-use odyssey_autocalib::session::{AttemptFrames, Calibration, Session, SessionError, Step};
+use odyssey_autocalib::session::{AttemptFrames, Calibration, Session, SessionError, Spots, Step};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::backend::{Backend, ListError, OpenRequest};
@@ -60,6 +60,8 @@ pub(super) struct Engine {
     /// Shared with the `Worker` and the open `Session`; see the worker module docs.
     cancellation: Arc<AtomicBool>,
     live: Option<Live>,
+    /// The finished spots of the calibration while no session holds them.
+    spots: Option<Spots>,
     mode: Mode,
     session: u64,
     timeouts: u32,
@@ -91,6 +93,7 @@ impl Engine {
             in_flight,
             cancellation,
             live: None,
+            spots: None,
             mode: Mode::Hold,
             session: 0,
             timeouts: 0,
@@ -168,6 +171,7 @@ impl Engine {
                 |session, progress| session.measure_markers(progress).map(|_| ()),
                 SessionEvent::MarkersMeasured,
             ),
+            Command::KeepSpot => self.keep_spot(),
             Command::Finish => self.finish(),
             Command::SaveAttempt { path } => self.save_attempt(path),
             Command::Close => self.close(),
@@ -184,7 +188,11 @@ impl Engine {
         self.require_edges = request.options.require_visible_edges;
         self.request_text = report::describe_request(request);
         self.attempt = None;
-        match self.backend.open(request) {
+        if !request.keep_spots {
+            self.spots = None;
+        }
+        let spots = self.spots.as_ref().map_or(0, Spots::len);
+        match self.backend.open(request, spots) {
             Ok(opened) => {
                 tracing::info!(
                     "camera opened: {} (calibration session {session})",
@@ -192,32 +200,41 @@ impl Engine {
                 );
                 let mut session = opened;
                 session.set_cancellation_flag(Arc::clone(&self.cancellation));
+                let spots = self
+                    .spots
+                    .take()
+                    .map_or(0, |spots| session.go_on_from(spots));
                 self.live = Some(Live {
                     session,
                     ready: Stability::default(),
                 });
                 self.mode = Mode::Preview;
-                self.emit(SessionEvent::Opened);
+                self.emit(SessionEvent::Opened { spots });
             }
             Err(e) => self.fail(FailureKind::CameraOpen, e.to_string(), false),
         }
     }
 
-    /// Releases the camera and tells the UI, if one was open.
+    /// Ends the calibration: forgets its spots, releases the camera and tells the UI, if one was
+    /// open.
     fn close(&mut self) {
         self.mode = Mode::Hold;
-        if self.close_quietly() {
+        let was_open = self.close_quietly();
+        self.spots = None;
+        if was_open {
             self.emit(SessionEvent::Closed);
         }
     }
 
-    /// Releases the camera without an event. Returns whether one was open.
+    /// Releases the camera without an event and keeps the finished spots. Returns whether one was
+    /// open.
     fn close_quietly(&mut self) -> bool {
-        let was_open = self.live.take().is_some();
-        if was_open {
-            tracing::info!("camera closed (calibration session {})", self.session);
-        }
-        was_open
+        let Some(mut live) = self.live.take() else {
+            return false;
+        };
+        self.spots = Some(live.session.take_spots());
+        tracing::info!("camera closed (calibration session {})", self.session);
+        true
     }
 
     fn set_mode(&mut self, mode: Mode) {
@@ -278,6 +295,21 @@ impl Engine {
         }
     }
 
+    fn keep_spot(&mut self) {
+        let Some(live) = &mut self.live else { return };
+        self.mode = Mode::Hold;
+        match live.session.keep_spot() {
+            Ok(spots) => {
+                tracing::info!(
+                    "spot {spots} measured (calibration session {})",
+                    self.session
+                );
+                self.emit(SessionEvent::SpotKept(spots));
+            }
+            Err(e) => self.session_failed(&e),
+        }
+    }
+
     fn finish(&mut self) {
         let Some(live) = &self.live else { return };
         let solved = solve_declared_and_measured(&live.session);
@@ -326,13 +358,15 @@ impl Engine {
 
     fn stream_markers(&mut self) {
         let Some(live) = &mut self.live else { return };
+        let now = Instant::now();
         let preview = match live.session.preview_markers() {
             Ok(preview) => preview,
             Err(e) => return self.stream_error(&e),
         };
         self.timeouts = 0;
+        let ready_for = live.ready.observe(preview.matched.is_some(), now);
         if self.claim_frame() {
-            let frame = frame::marker_frame(&preview);
+            let frame = frame::marker_frame(&preview, ready_for);
             self.emit(SessionEvent::Markers(Box::new(frame)));
         }
     }
@@ -459,6 +493,7 @@ mod tests {
                 options: SessionOptions::default(),
                 pattern_visible: true,
                 size_origin: None,
+                keep_spots: false,
             },
         );
         engine.live.as_mut().unwrap().ready.observe(
@@ -471,7 +506,7 @@ mod tests {
         assert!(matches!(
             received.try_recv().unwrap(),
             Event::Session {
-                event: SessionEvent::Opened,
+                event: SessionEvent::Opened { spots: 0 },
                 ..
             }
         ));

@@ -28,6 +28,8 @@ pub(crate) struct PreviewFrame {
     pub dots_expected: usize,
     pub depth_coverage: Option<f32>,
     pub distance_m: Option<f32>,
+    /// How far to the right of the screen's middle the camera is, in degrees.
+    pub side_deg: Option<f64>,
     pub tilt_deg: Option<(f64, f64)>,
     /// The sides of the picture the display crops. Set only when the wizard
     /// requires the whole picture, since a projector's crop does not matter.
@@ -46,6 +48,8 @@ pub(crate) struct MarkerFrame {
     /// Index into `blobs` for each of the six markers, when all were matched.
     pub matched: Option<[usize; 6]>,
     pub hint: MarkerHint,
+    /// How long all six have been matched without interruption.
+    pub ready_for: Duration,
 }
 
 /// One complete result: the calibration and what the review shows about it.
@@ -61,6 +65,9 @@ pub(crate) struct Outcome {
     /// was declared.
     pub size_check: Option<SizeCheck>,
     pub measures: Measures,
+    /// How far a projector's screen is from flat in meters, when it was measured from several
+    /// spots.
+    pub uneven_m: Option<f64>,
     pub gravity_aligned: bool,
     /// Whether the display showed the whole picture. `Cropped` is only
     /// possible when the edges were not required, i.e. the camera sized it.
@@ -102,7 +109,8 @@ pub(super) fn outcome(done: Calibration) -> Outcome {
         diagonal_in: r.diagonal_in,
         size_source: r.size_source,
         size_check: r.size_check,
-        measures: Measures::from(r),
+        measures: Measures::from(&done),
+        uneven_m: r.uneven_m,
         gravity_aligned: r.gravity_aligned,
         edges: r.edges,
         seed_circle: r.seed_circle,
@@ -130,6 +138,7 @@ pub(super) fn preview_frame(
         dots_expected: preview.dots_expected,
         depth_coverage: preview.depth_coverage,
         distance_m: preview.distance_m,
+        side_deg: preview.side_deg,
         tilt_deg: preview.tilt.map(|t| (t.pitch_deg, t.roll_deg)),
         cropped: match preview.edges {
             EdgeCheck::Cropped { sides } if require_edges => Some(sides),
@@ -140,7 +149,7 @@ pub(super) fn preview_frame(
     }
 }
 
-pub(super) fn marker_frame(preview: &MarkerPreview) -> MarkerFrame {
+pub(super) fn marker_frame(preview: &MarkerPreview, ready_for: Duration) -> MarkerFrame {
     let (image, width, height) = encode_gray(&preview.ir);
     MarkerFrame {
         image,
@@ -149,5 +158,6 @@ pub(super) fn marker_frame(preview: &MarkerPreview) -> MarkerFrame {
         blobs: preview.blobs.iter().copied().map(xy).collect(),
         matched: preview.matched,
         hint: preview.hint,
+        ready_for,
     }
 }

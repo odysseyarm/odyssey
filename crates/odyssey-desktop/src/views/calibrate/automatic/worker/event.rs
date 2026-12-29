@@ -22,12 +22,17 @@ pub(crate) enum Event {
 
 #[derive(Debug)]
 pub(crate) enum SessionEvent {
-    Opened,
+    /// The camera runs. `spots` finished ones are kept from earlier sessions.
+    Opened {
+        spots: usize,
+    },
     Preview(Box<PreviewFrame>),
     Markers(Box<MarkerFrame>),
     Progress(Step),
     ScreenMeasured,
     MarkersMeasured,
+    /// This spot is finished and fits the earlier ones. Holds how many there are now.
+    SpotKept(usize),
     Finished(Box<Finished>),
     Failed(Failure),
     /// The stream is stopped and the camera released.

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::pattern::Picture;
 use odyssey_autocalib::session::{EdgeCheck, Hint, KnownSize, SessionOptions, SizeSource};
+use odyssey_phone_capture::Place;
 
 use super::{
     Backend, Command, DEMO_DIAGONAL_IN, Event, Failure, FailureKind, Finished, Mode, OpenRequest,
@@ -18,14 +19,25 @@ enum Ended {
     Failed(Failure),
 }
 
-/// Runs the whole flow on the camera thread against the simulated camera,
+/// Runs the whole flow on the camera thread against the simulated camera from one spot,
 /// measuring as soon as the preview is ready (or, with `measure_anyway`,
 /// at the first preview), and checks the camera is released at the end.
 fn run_session(
     backend: Backend,
-    options: SessionOptions,
+    options: &SessionOptions,
     origin: Option<SizeOrigin>,
     measure_anyway: bool,
+) -> Ended {
+    run_spots(backend, options, origin, measure_anyway, &[None])
+}
+
+/// The same from several spots. The camera has to be at each of them.
+fn run_spots(
+    backend: Backend,
+    options: &SessionOptions,
+    origin: Option<SizeOrigin>,
+    measure_anyway: bool,
+    places: &[Option<Place>],
 ) -> Ended {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let worker = Worker::spawn(backend, tx);
@@ -39,19 +51,25 @@ fn run_session(
         other => panic!("expected a camera list, got {other:?}"),
     };
 
-    worker
-        .send(Command::Open {
-            session: 7,
-            request: OpenRequest {
-                camera,
-                settings: CaptureSettings::default(),
-                aspect: 16.0 / 9.0,
-                options,
-                pattern_visible: true,
-                size_origin: origin,
-            },
-        })
-        .expect("the worker is running");
+    let open = |keep_spots| {
+        let request = OpenRequest {
+            camera: camera.clone(),
+            settings: CaptureSettings::default(),
+            aspect: 16.0 / 9.0,
+            options: options.clone(),
+            pattern_visible: true,
+            size_origin: origin,
+            keep_spots,
+        };
+        worker
+            .send(Command::Open {
+                session: 7,
+                request,
+            })
+            .expect("the worker is running");
+    };
+    open(false);
+    let mut spots = 0;
     let mut measuring = false;
     let mut measuring_markers = false;
     let mut outcome = None;
@@ -70,12 +88,16 @@ fn run_session(
         };
         assert_eq!(session, 7);
         match event {
-            SessionEvent::Opened | SessionEvent::Progress(_) => {}
+            SessionEvent::Opened { spots: kept } => assert_eq!(kept, spots),
+            SessionEvent::Progress(_) => {}
             SessionEvent::Preview(frame) => {
                 worker.frame_consumed();
                 let ready =
                     frame.hint == Hint::Ready && frame.ready_for >= Duration::from_millis(300);
                 if (ready || measure_anyway) && !measuring {
+                    if let Some(place) = places[spots] {
+                        assert_eq!(place.way(frame.side_deg.expect("an angle")), None);
+                    }
                     measuring = true;
                     worker
                         .send(Command::MeasureScreen)
@@ -87,7 +109,7 @@ fn run_session(
                 .expect("the worker is running"),
             SessionEvent::Markers(frame) => {
                 worker.frame_consumed();
-                if frame.matched.is_some() && !measuring_markers {
+                if frame.ready_for >= Duration::from_millis(100) && !measuring_markers {
                     measuring_markers = true;
                     worker
                         .send(Command::MeasureMarkers)
@@ -95,7 +117,18 @@ fn run_session(
                 }
             }
             SessionEvent::MarkersMeasured => {
-                worker.send(Command::Finish).expect("the worker is running");
+                let command = if spots + 1 < places.len() {
+                    Command::KeepSpot
+                } else {
+                    Command::Finish
+                };
+                worker.send(command).expect("the worker is running");
+            }
+            SessionEvent::SpotKept(kept) => {
+                spots += 1;
+                assert_eq!(kept, spots);
+                (measuring, measuring_markers) = (false, false);
+                open(true);
             }
             SessionEvent::Finished(f) => {
                 outcome = Some(Ended::Finished(f));
@@ -183,7 +216,7 @@ fn panel() -> KnownSize {
 
 #[test]
 fn a_session_without_a_declared_size_measures_and_releases_the_camera() {
-    let Ended::Finished(f) = run_session(demo(), SessionOptions::default(), None, false) else {
+    let Ended::Finished(f) = run_session(demo(), &SessionOptions::default(), None, false) else {
         panic!("failed")
     };
     assert!(f.width > 0 && f.height > 0);
@@ -202,16 +235,34 @@ fn a_projector_session_measures_the_shape_of_the_picture() {
         picture: Picture::Projected,
         ..SessionOptions::default()
     };
-    let Ended::Finished(f) = run_session(demo(), options, None, false) else {
+    let places = [Place::Middle, Place::Left, Place::Right].map(Some);
+    let Ended::Finished(f) = run_spots(demo(), &options, None, false, &places) else {
         panic!("failed")
     };
     assert!(f.primary.calibration.surface.is_some());
+    // The demo's waves go 2 mm forward and back.
+    let uneven_m = f.primary.uneven_m.expect("several spots");
+    assert!((0.002..0.008).contains(&uneven_m), "{uneven_m} m");
+}
+
+#[test]
+fn a_flat_screen_can_be_measured_from_three_spots() {
+    let places = [Place::Middle, Place::Left, Place::Right].map(Some);
+    let origin = Some(SizeOrigin::Panel);
+    let Ended::Finished(f) = run_spots(demo(), &flat(Some(panel())), origin, false, &places) else {
+        panic!("failed")
+    };
+    assert_eq!(f.primary.size_source, SizeSource::KnownDimensions);
+    assert_eq!(f.primary.uneven_m, None);
+    assert!(f.primary.measures.marker_error.is_some());
+    let measured = f.measured.as_ref().expect("the camera's own result");
+    assert!((measured.diagonal_in - DEMO_DIAGONAL_IN).abs() < 0.5);
 }
 
 #[test]
 fn the_panel_size_anchors_a_flat_screen_and_the_camera_agrees() {
     let Ended::Finished(f) =
-        run_session(demo(), flat(Some(panel())), Some(SizeOrigin::Panel), false)
+        run_session(demo(), &flat(Some(panel())), Some(SizeOrigin::Panel), false)
     else {
         panic!("failed")
     };
@@ -236,7 +287,7 @@ fn the_panel_size_anchors_a_flat_screen_and_the_camera_agrees() {
 #[test]
 fn a_wrong_typed_size_disagrees_and_the_measured_result_corrects_it() {
     let wrong = Some(KnownSize::Diagonal { inches: 40.0 });
-    let Ended::Finished(f) = run_session(demo(), flat(wrong), Some(SizeOrigin::Entered), false)
+    let Ended::Finished(f) = run_session(demo(), &flat(wrong), Some(SizeOrigin::Entered), false)
     else {
         panic!("failed")
     };
@@ -255,7 +306,8 @@ fn an_overscanning_tv_cannot_be_measured_until_its_picture_is_fixed() {
     let backend = Backend::Demo {
         overscan_fraction: 0.03,
     };
-    let Ended::Failed(f) = run_session(backend, flat(Some(panel())), Some(SizeOrigin::Panel), true)
+    let Ended::Failed(f) =
+        run_session(backend, &flat(Some(panel())), Some(SizeOrigin::Panel), true)
     else {
         panic!("finished")
     };
@@ -275,7 +327,7 @@ fn a_projector_ignores_overscan() {
         require_visible_edges: false,
         ..SessionOptions::default()
     };
-    let Ended::Finished(f) = run_session(backend, options, None, false) else {
+    let Ended::Finished(f) = run_session(backend, &options, None, false) else {
         panic!("failed")
     };
     assert_eq!(f.primary.size_source, SizeSource::Measured);
@@ -300,7 +352,7 @@ fn a_camera_sized_flat_screen_is_calibrated_through_overscan() {
         let backend = Backend::Demo {
             overscan_fraction: overscan,
         };
-        let Ended::Finished(f) = run_session(backend, options, plan.origin, false) else {
+        let Ended::Finished(f) = run_session(backend, &options, plan.origin, false) else {
             panic!("failed at {overscan} overscan")
         };
         let truth = demo_scene(16.0 / 9.0, DEMO_DIAGONAL_IN, true, overscan).truth();
@@ -364,7 +416,7 @@ fn a_tape_measured_flat_screen_is_calibrated_through_overscan_and_the_camera_agr
     let backend = Backend::Demo {
         overscan_fraction: overscan,
     };
-    let Ended::Finished(f) = run_session(backend, options, plan.origin, false) else {
+    let Ended::Finished(f) = run_session(backend, &options, plan.origin, false) else {
         panic!("failed at {overscan} overscan")
     };
     assert_eq!(f.primary.size_source, SizeSource::KnownDimensions);

@@ -3,7 +3,9 @@
 use gpui::{App, Context};
 use odyssey_autocalib::session::Step;
 
-use super::{AttemptFile, CameraList, CameraResult, Found, Review, Stage, Wizard};
+use super::{
+    AttemptFile, CameraList, CameraResult, Found, READY_HOLD, Review, SPOTS, Stage, Wizard,
+};
 use crate::hub::HubHandle;
 use crate::views::calibrate::automatic::worker::{
     Command, Event, Failure, FailureKind, ListError, SessionEvent,
@@ -75,12 +77,26 @@ impl Wizard {
 
     fn on_session_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
-            SessionEvent::Opened => self.restarting = false,
+            SessionEvent::Opened { spots } => {
+                self.restarting = false;
+                if self.spots != spots {
+                    // Another camera can't go on from what this one measured.
+                    self.spots = spots;
+                    self.set_stage(self.stage, cx);
+                }
+            }
             SessionEvent::Preview(frame) => {
                 self.restarting = false;
                 self.preview = Some(*frame);
             }
-            SessionEvent::Markers(frame) => self.markers = Some(*frame),
+            SessionEvent::Markers(frame) => {
+                let ready = frame.ready_for >= READY_HOLD;
+                self.markers = Some(*frame);
+                // The markers were checked at the first spot, and the camera has to be held still.
+                if ready && self.spots > 0 && self.stage == Stage::Markers {
+                    self.measure_markers(cx);
+                }
+            }
             SessionEvent::Progress(step) => {
                 self.progress = Some(step);
                 self.sync_marker_light(cx);
@@ -88,7 +104,17 @@ impl Wizard {
             SessionEvent::ScreenMeasured => self.enter_markers(cx),
             SessionEvent::MarkersMeasured => {
                 self.progress = Some(Step::Solving);
-                self.send(Command::Finish, cx);
+                let is_last = self.place().is_none() || self.spots + 1 == SPOTS.len();
+                let command = if is_last {
+                    Command::Finish
+                } else {
+                    Command::KeepSpot
+                };
+                self.send(command, cx);
+            }
+            SessionEvent::SpotKept(spots) => {
+                self.spots = spots;
+                self.position(cx);
             }
             SessionEvent::Finished(finished) => {
                 self.review = Some(Review::new(Found::Camera(CameraResult {

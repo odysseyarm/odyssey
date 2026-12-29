@@ -5,6 +5,7 @@
 //! variant fails to compile here instead of reaching a tech as a blank banner.
 
 use odyssey_autocalib::session::{Circle, Hint, MarkerHint, SideSet, Step};
+use odyssey_phone_capture::{Place, Way};
 
 use super::kind::SizeOrigin;
 use super::worker::FailureKind;
@@ -96,8 +97,55 @@ pub(crate) fn screen_hint(hint: Hint) -> Message {
             Attention,
             Icon::FaceOn,
             "Face the screen more directly",
-            "The camera is too far to the side. Move it so it's directly in front of the screen.",
+            "The camera is too far to the side. Move it toward the middle of the screen.",
         ),
+    }
+}
+
+/// Where to put the camera for one of several spots: a title and what to do.
+pub(crate) fn spot_words(place: Place) -> (&'static str, &'static str) {
+    match place {
+        Place::Middle => (
+            "Measure from the middle",
+            "Spot 1 of 3. Hold the camera in front of the screen so the whole screen is in view.",
+        ),
+        Place::Left => (
+            "Measure from the left",
+            "Spot 2 of 3. Take the camera to the left and point it at the middle of the screen.",
+        ),
+        Place::Right => (
+            "Measure from the right",
+            "Spot 3 of 3. Take the camera as far to the right as it was to the left, and point it at the middle of the screen.",
+        ),
+    }
+}
+
+/// What to tell the tech while the camera isn't at the right spot yet.
+pub(crate) fn way_hint(way: Way) -> Message {
+    let how = if way.little { " a little" } else { "" };
+    message(
+        Tone::Attention,
+        if way.to == "left" {
+            Icon::ArrowLeft
+        } else {
+            Icon::ArrowRight
+        },
+        &format!("Move the camera{how} to the {}", way.to),
+        "Keep the whole dot pattern in view.",
+    )
+}
+
+/// What to say about how flat a projector's screen is, from its highest to its lowest part.
+pub(crate) fn flatness_text(uneven_m: f64) -> String {
+    /// The measurement can't tell a flat screen from one that is this uneven.
+    const FLAT_M: f64 = 0.003;
+    let most = (uneven_m * 1000.0).ceil();
+    if uneven_m <= FLAT_M {
+        format!("Your screen is flat within {most:.0} mm.")
+    } else {
+        format!(
+            "Your screen isn't perfectly flat (up to {most:.0} mm). Odyssey measured its shape and corrects your aim for it."
+        )
     }
 }
 
@@ -185,6 +233,21 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
                 sides_words(sides)
             ),
         ),
+        FailureKind::SpotsTooClose => (
+            Icon::Viewfinder,
+            "The camera was too close to its earlier spots",
+            "Take it farther to the side, then try again. Odyssey kept your other spots.".into(),
+        ),
+        FailureKind::SpotsUncertain => (
+            Icon::Viewfinder,
+            "This spot didn't make the result exact enough",
+            "Hold the camera closer to the screen and farther to the side, and keep it still. Then try again. Odyssey kept your other spots.".into(),
+        ),
+        FailureKind::SpotsDisagree => (
+            Icon::Warning,
+            "Something moved between the spots",
+            "The screen, its picture or a marker isn't where the first spot had it. Or another light was taken for a marker. Leave everything in place and make sure nothing else bright is near the screen, then measure all three spots again.".into(),
+        ),
         FailureKind::SizeInvalid => (
             Icon::Warning,
             "That size doesn't look right",
@@ -244,7 +307,10 @@ pub(crate) fn retry_label(kind: FailureKind) -> &'static str {
         | FailureKind::ScreenGeometry
         | FailureKind::Markers
         | FailureKind::EdgesCropped(_)
+        | FailureKind::SpotsTooClose
+        | FailureKind::SpotsUncertain
         | FailureKind::Internal => "Try again",
+        FailureKind::SpotsDisagree => "Start again",
     }
 }
 
@@ -400,6 +466,9 @@ mod tests {
             .into_iter()
             .chain([
                 FailureKind::EdgesCropped(some_sides),
+                FailureKind::SpotsTooClose,
+                FailureKind::SpotsUncertain,
+                FailureKind::SpotsDisagree,
                 FailureKind::SizeInvalid,
                 FailureKind::SizeShape,
             ])
@@ -408,6 +477,12 @@ mod tests {
             let m = failure_message(kind, Some(SizeOrigin::Entered));
             assert_eq!(m.tone, Tone::Bad);
         }
+    }
+
+    #[test]
+    fn says_how_flat_the_screen_is() {
+        assert_eq!(flatness_text(0.0012), "Your screen is flat within 2 mm.");
+        assert!(flatness_text(0.0158).contains("(up to 16 mm)"));
     }
 
     #[test]

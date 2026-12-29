@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::Context;
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::session::SessionOptions;
+use odyssey_phone_capture::Way;
 
 use super::{COUNTDOWN_SECONDS, READY_HOLD, SETTLE_TIMEOUT, Stage, Wizard, picture_of};
 use crate::views::calibrate::automatic::method::Method;
@@ -12,7 +13,7 @@ use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind, OpenRequest};
 
 impl Wizard {
-    fn open_request(&self, pattern_visible: bool) -> Option<OpenRequest> {
+    fn open_request(&self, pattern_visible: bool, keep_spots: bool) -> Option<OpenRequest> {
         let defaults = SessionOptions::default();
         let plan = self.size_plan()?;
         Some(OpenRequest {
@@ -31,13 +32,14 @@ impl Wizard {
             },
             pattern_visible,
             size_origin: plan.origin,
+            keep_spots,
         })
     }
 
-    /// Opens a fresh camera session. Events of earlier sessions are ignored
-    /// from here on.
+    /// Opens a fresh camera session, which goes on from the finished spots. Events of earlier
+    /// sessions are ignored from here on.
     fn start_session(&mut self, pattern_visible: bool, cx: &mut Context<Self>) {
-        let Some(request) = self.open_request(pattern_visible) else {
+        let Some(request) = self.open_request(pattern_visible, self.spots > 0) else {
             return;
         };
         self.session += 1;
@@ -56,10 +58,18 @@ impl Wizard {
         self.start_session(self.pattern.window().is_some(), cx);
     }
 
-    /// Enters Position: the pattern goes up on the target monitor and the
+    /// Starts measuring with the depth camera, from the first spot.
+    pub(crate) fn begin_position(&mut self, cx: &mut Context<Self>) {
+        if !self.saving {
+            self.spots = 0;
+        }
+        self.position(cx);
+    }
+
+    /// Enters Position for the next spot: the pattern goes up on the target monitor and the
     /// camera starts. If that monitor is the one the wizard is on, the pattern
     /// would hide the wizard, so the pattern waits for the countdown instead.
-    pub(crate) fn begin_position(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn position(&mut self, cx: &mut Context<Self>) {
         if self.selected.is_none() || self.saving {
             return;
         }
@@ -86,10 +96,16 @@ impl Wizard {
         self.start_session(!covered, cx);
     }
 
+    /// Which way the camera has to go to get to the spot that is measured now.
+    pub(crate) fn way(&self) -> Option<Way> {
+        self.place()?.way(self.preview.as_ref()?.side_deg?)
+    }
+
     /// Whether Next is available: the pattern has read "ready" long enough, at the brightness the
-    /// slider shows.
+    /// slider shows and from the right place.
     pub(crate) fn position_ready(&self) -> bool {
         self.exposure_restart.is_none()
+            && self.way().is_none()
             && self
                 .preview
                 .as_ref()

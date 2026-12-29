@@ -16,7 +16,7 @@ use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{Icon, Tone, status_banner};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::attempt_button::save_attempt;
-use crate::views::calibrate::automatic::hints::circle_text;
+use crate::views::calibrate::automatic::hints::{circle_text, flatness_text};
 use crate::views::calibrate::automatic::kind::source_label;
 use crate::views::calibrate::automatic::quality::{Verdict, assess};
 use crate::views::calibrate::automatic::screens::screen_label;
@@ -204,6 +204,15 @@ pub(in crate::views::calibrate::automatic) fn review_step(
             .into_any_element(),
     );
 
+    if let Some(uneven_m) = outcome.uneven_m {
+        content.push(
+            div()
+                .text_base()
+                .text_color(p.fg_muted)
+                .child(flatness_text(uneven_m))
+                .into_any_element(),
+        );
+    }
     content.extend(save_notices(p, state, review, cx));
 
     let mut facts: Vec<AnyElement> = quality
