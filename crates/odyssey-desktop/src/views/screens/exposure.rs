@@ -114,10 +114,10 @@ impl ScreensView {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .border_t_1()
             .border_color(p.line)
-            .pt_3()
+            .pt_4()
             .child(
                 div()
                     .text_sm()
@@ -125,20 +125,7 @@ impl ScreensView {
                     .text_color(p.fg_strong)
                     .child("Camera brightness"),
             )
-            .children(self.exposure.rows(busy, p, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        small("exposure-current", "Use current values", ButtonKind::Ghost)
-                            .disabled(busy || self.tracker_client(cx).is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.use_current_values(window, cx);
-                            })),
-                    ),
-            )
+            .child(ui::rows(p, self.exposure.rows(busy, p, cx)).bg(p.canvas))
             .child(div().text_sm().text_color(p.fg_muted).child(
                 "Every tracker here uses these values, unless it has a custom exposure. Exposure must fit the tracker's frame rate.",
             ))
@@ -154,8 +141,15 @@ impl ScreensView {
                         ),
                     )
                     .child(
-                        small("exposure-cancel", "Cancel", ButtonKind::Ghost)
+                        small("exposure-cancel", "Cancel", ButtonKind::Secondary)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    )
+                    .child(
+                        small("exposure-current", "Use current values", ButtonKind::Ghost)
+                            .disabled(busy || self.tracker_client(cx).is_none())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.use_current_values(window, cx);
+                            })),
                     ),
             )
     }

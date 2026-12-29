@@ -12,10 +12,10 @@ const fn rgb(hex: u32) -> Color {
 }
 
 /// `canvas` behind text over the scene.
-pub(crate) const BACKING: Color = Color::srgba(39.0 / 255.0, 37.0 / 255.0, 37.0 / 255.0, 0.8);
+pub(crate) const BACKING: Color = Color::srgba(18.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0, 0.8);
 /// `canvas` behind menus.
-pub(crate) const MENU: Color = Color::srgba(39.0 / 255.0, 37.0 / 255.0, 37.0 / 255.0, 0.96);
-pub(crate) const SURFACE_ALT: Color = rgb(0x1f_1d1d);
+pub(crate) const MENU: Color = Color::srgba(18.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0, 0.96);
+pub(crate) const SURFACE_ALT: Color = rgb(0x0b_0a0a);
 pub(crate) const LINE_STRONG: Color = rgb(0x5f_5957);
 pub(crate) const FG_STRONG: Color = rgb(0xff_ffff);
 pub(crate) const FG: Color = rgb(0xe5_e0df);

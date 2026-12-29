@@ -325,11 +325,12 @@ fn state(cx: &App) -> Setup {
 
 fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
     if busy(cx) {
-        return Reply::Error("Finish the active workflow on the TV first.".into());
+        return Reply::Error("Finish the current step on the screen first.".into());
     }
     let workspace = cx.global::<WorkspaceHandle>().0.clone();
     let monitors = workspace.read(cx).monitors.clone();
-    let invalid = || Reply::Error("Selection unavailable. Refresh and try again.".into());
+    let invalid =
+        || Reply::Error("That isn't connected anymore. Go back and choose another.".into());
     match (action, id) {
         ("display", Some(key)) => {
             let Some(index) = monitors
@@ -358,14 +359,16 @@ fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
         }
         ("calibrate" | "zero", None) => {
             let Some(key) = monitors.read(cx).selected_display() else {
-                return invalid();
+                return Reply::Error("Choose a display first.".into());
             };
             if action == "calibrate" {
                 views::calibrate::automatic::open(None, cx);
             } else {
                 views::zero::open(key, cx);
                 if !views::zero::is_open(cx) {
-                    return Reply::Error("Could not open Zero on TV.".into());
+                    return Reply::Error(
+                        "Couldn't open Zero tracker. Look at the computer, then try again.".into(),
+                    );
                 }
             }
         }

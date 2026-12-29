@@ -27,19 +27,18 @@ To use your own certificate, for example when the browser can't show the fingerp
 
 ## Pages
 
-The sidebar has one page for each thing people come to do:
+The menu has one page for each thing people come to do:
 
-- **Setup** chooses the display and tracker, then checks aim with Zero tracker. When the tracker is on another screen than the chosen display, it offers to move it. With more than five trackers, the list gets a search and scrolls in its own space, and the chosen tracker stays above it. The list in Zero tracker works the same way (`views/zero/tracker_choice.rs`), so its controls stay on the screen.
+- **Home** shows one next step at a time (`views/home/next_step.rs`): connect a tracker, choose a display, calibrate it. Once that is done, it is the place to zero, which people do often, so **Zero tracker** and the displays to choose from are always there. When the tracker is on another screen than the chosen display, it offers to move it. With more than five trackers, the list gets a search and scrolls in its own space, and the chosen tracker stays above it. The list in Zero tracker works the same way (`views/zero/tracker_choice.rs`), so its controls stay on the screen.
 - **Screens** has a picture of every calibrated screen, alone or grouped, with the trackers under the one they aim at. A menu has the exposure they share and each screen's calibration history.
-- **Devices** holds connected trackers with everything set for each one, including the screen it is on and where its exposure comes from, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens a card at the top of the page that pairs a tracker with a dongle. Both are plugged in, so the hub makes a key and gives it to each of them (`MuxDevice::pair_tracker` in `odyssey-usb`), without a pairing mode or a radio. When a tracker that isn't paired and a dongle are plugged in, Setup and Devices show that card without being asked. `views/devices/pairing/offer.rs` decides when: only for a tracker that doesn't reach this computer without its cable yet, and never again after somebody closed the card, until the app restarts. A dongle that is paired with another tracker is offered only after 15 seconds without that tracker, and it never pairs without a click.
-- **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.
+- **Devices** has a tile for each tracker, dongle and accessory, and for this computer's Bluetooth. Marker boards belong to a screen, and shot sensors to a tracker. Select a tile to open the device's own page with its firmware, updates, pairings and settings. With more than five trackers, they are a list instead, which can also change several at once. **Add a device** pairs a tracker with a dongle, or an accessory. A tracker and its dongle are both plugged in for this, so the hub makes a key and gives it to each of them (`MuxDevice::pair_tracker` in `odyssey-usb`), without a pairing mode or a radio. When a tracker that isn't paired and a dongle are plugged in, Home and Devices show that card without being asked. `views/devices/pairing/offer.rs` decides when: only for a tracker that doesn't reach this computer without its cable yet, and never again after somebody closed the card, until the app restarts. A dongle that is paired with another tracker is offered only after 15 seconds without that tracker, and it never pairs without a click.
 - **Settings** holds everything about the app itself, and USB diagnostics for a device that doesn't show up on its own page.
 
-Calibration and Zero tracker open from Setup and have no sidebar entry. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
+Calibration and Zero tracker open from Home and aren't in the menu. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
 
 ## Calibrating with a phone
 
-Calibration takes its pictures with a phone or with a depth camera, and Setup asks which first. **Phone** is chosen unless a depth camera is plugged in. Three photos replace the steps for positioning and measuring, and the review and saving are the same.
+Calibration takes its pictures with a phone or with a depth camera, and its first step asks which. **Phone** is chosen unless a depth camera is plugged in. Three photos replace the steps for positioning and measuring, and the review and saving are the same.
 
 The QR code opens https://odysseyarm.com/tools/calibrate/. Browsers allow a live camera only on a page from a secure address, which a computer on a home network doesn't have. The code also holds the screen's size, the computer's addresses, a random key and the fingerprint of a certificate. They come after the `#`, so the website never receives them.
 
@@ -60,7 +59,7 @@ The page is plain JavaScript in `src/web`, with types in comments that TypeScrip
 `odyssey_autocalib::phone` finds the dots and the marker lights in each photo and turns three photos into a calibration. It returns an error instead of a doubtful one.
 
 - The page takes three pictures from each place. The phone's stabilization shifts each a little differently, so together they show better where the middle of the lens is. The photos from the camera app are single ones.
-- Photos can't show how big the picture is, so Setup has to know its size: from the display, typed in, or measured by hand. If a TV crops the picture, the page says so.
+- Photos can't show how big the picture is, so the first step has to know its size: from the display, typed in, or measured by hand. If a TV crops the picture, the page says so.
 - The live page reads the phone's motion sensor for each picture. Together with where the picture was taken from, that shows which way is down for the screen, and so how it leans. The tracker needs this to keep its aim while it sees no markers. Some browsers, such as Safari on an iPhone, ask the person first. Without the sensor, and for photos from the camera app and typed codes, the screen counts as upright, and the review says so. Browsers differ in how they turn the camera's picture when the phone is held sideways, so the solver goes by the turn that has the screen upright.
 - A TV's picture is a flat rectangle, and the solver relies on that. A projector's can be crooked, and its screen can have waves. With **Projector** chosen, the solver works out where each dot is, and the calibration's `surface` holds the shape. Only dots show the shape, so they go closer to the edges there, and the QR code is smaller.
 - When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way. When there are only six lights but one is doubtful, it only asks whether these are the markers. It doesn't ask when one of them has another color than the rest, because that light can't be a marker.
@@ -70,7 +69,7 @@ A depth camera measures from the middle, the left and the right too. Its depth o
 
 - `odyssey_autocalib::session` measures one spot at a time and keeps the finished ones (`keep_spot`), which can go on to another camera session. Each new spot is checked against the earlier ones, so only a bad one has to be measured again.
 - The `spots` module puts them together. It uses the same fit as the photos (`views`), with a lens that is known and markers that the infrared camera sees. The `surface` module turns the dots into the shape for both.
-- Setup also offers **One spot**, which is quicker. It takes the screen to be flat and the markers to be level with the picture. A projector's picture can still be crooked or bent by its lens, but waves are only right as seen from that spot.
+- The first step also offers **One spot**, which is quicker. It takes the screen to be flat and the markers to be level with the picture. A projector's picture can still be crooked or bent by its lens, but waves are only right as seen from that spot.
 
 To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`, with `projector` at the end for projected pictures and `pictures=1` for single photos.
 
@@ -111,9 +110,9 @@ A screen lights up only while the aim point is on it (`views/screens/aim.rs`). T
 
 What people rarely need is in the card's menu, with the marker power and the shared exposure at the top. Keep it that way, so the page stays a picture. **Move all trackers here** also moves trackers that aren't connected, and shows only when a connected tracker is somewhere else. When only the exposure keeps a card from joining an earlier one, it says so and offers **Use the same exposure**. Earlier versions could make a group without a screen, or several with the same one. Those keep working, and **Remove** deletes an empty one.
 
-`views/moves.rs` has what Setup, Screens and the end of a calibration share: the offer to move the chosen tracker to a screen, and the message that says what changed, with **Undo**. **Games** uses it too: **Play** moves the connected tracker when it can't aim at the game's screen. With several trackers connected, it asks first, because someone else may be using them.
+`views/moves.rs` has what Home, Screens and the end of a calibration share: the offer to move the chosen tracker to a screen, and the message that says what changed, with **Undo**. **Games** uses it too: **Play** moves the connected tracker when it can't aim at the game's screen. With several trackers connected, it asks first, because someone else may be using them.
 
-In a tracker's settings on **Devices**, **Exposure mode** picks what sets its exposure and gain. **Shared** uses the values of the screen it is on and is the default. **Custom** gives the tracker a pair of its own, which it keeps when it moves, and **Auto**, which is experimental, lets the tracker adjust them. The choice applies and is saved at once. The fields always show the values in use, and they are read-only for **Auto**. Their save button names who gets them: every tracker on the screen, or this one. **Save tracker settings** leaves them out. **Setup** marks every tracker that has a custom exposure or uses auto exposure with a badge, because someone has to know it is different. After a move, the message names the trackers that keep a custom exposure and offers **Use shared exposure**. Older firmware offers only what it supports.
+In a tracker's settings on **Devices**, **Exposure mode** picks what sets its exposure and gain. **Shared** uses the values of the screen it is on and is the default. **Custom** gives the tracker a pair of its own, which it keeps when it moves, and **Auto**, which is experimental, lets the tracker adjust them. The choice applies and is saved at once. The fields always show the values in use, and they are read-only for **Auto**. Their save button names who gets them: every tracker on the screen, or this one. **Save tracker settings** leaves them out. **Home** marks every tracker that has a custom exposure or uses auto exposure with a badge, because someone has to know it is different. After a move, the message names the trackers that keep a custom exposure and offers **Use shared exposure**. Older firmware offers only what it supports.
 
 A tracker holds one exposure and gain at a time, so applying the shared pair replaces its own. The hub keeps the tracker's own pair in `named_screen_groups` meanwhile. It answers for that pair when the tracker's settings read or write it, puts it back when the tracker stops sharing, and swaps it in while the tracker saves its settings to flash.
 
@@ -132,7 +131,7 @@ The style guide's [Undo and confirm](../design/README.md#undo-and-confirm) secti
 - **Replaced calibration:** calibration adds the old one to the history before it saves. **Undo** restores it, puts back which screen each display had, and returns to the result, which isn't saved any more.
 - **Zero:** the hub keeps the zero that the last reset or removal replaced until the tracker is zeroed again, even if the tracker disconnects in between (`UndoZeroChange`).
 
-Closing Zero tracker keeps every tracker's state in memory, so opening it again continues where it was. Setup shows a zero that isn't saved.
+Closing Zero tracker keeps every tracker's state in memory, so opening it again continues where it was. Home shows a zero that isn't saved.
 
 ## Simulator checks
 
@@ -167,7 +166,7 @@ To simulate a 4K TV at 300% scaling on Linux:
 3. Run `printf 'Xft.dpi: 288\n' | xrdb -merge`.
 4. Start the test.
 
-Setup should show a 1280 × 720 display. The test checks that the entire Zero tracker button fits in the Setup viewport without scrolling.
+Home should show a 1280 × 720 display. The test checks that the button for the next step fits on Home without scrolling.
 
 The test writes evidence to `target/gui-smoke/<PID-nonce>/` by default. Set `ODYSSEY_GUI_ARTIFACTS` to choose another artifact root, or `ODYSSEY_GUI_EXECUTABLE` to run a separately packaged instrumented app. Evidence includes screenshots, widget snapshots, and logs. When the test fails, it tries to write `failure.png` and `failure.json`. Screenshots are for manual review, not pixel baselines.
 

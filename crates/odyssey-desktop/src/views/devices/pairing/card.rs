@@ -52,7 +52,7 @@ impl<K: PartialEq + Clone> Side<K> {
     }
 }
 
-const BONDS_FULL: &str = "This tracker can't pair with any more computers or dongles. In its Advanced settings, select Forget pairing next to one you no longer use.";
+const BONDS_FULL: &str = "This tracker can't pair with any more computers or dongles. In its Details on Devices, forget one you no longer use.";
 
 /// A tracker that is off only charges when it is plugged in.
 const PLUG_IN_TRACKER: &str = "Plug it into this computer and turn it on.";

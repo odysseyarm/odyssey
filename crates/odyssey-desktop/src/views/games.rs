@@ -257,7 +257,8 @@ impl GamesView {
         .into_any_element()
     }
 
-    /// Builds the card that makes adding a file the main action when the list can't be used.
+    /// How to add a game when the list can't be used. It is the main action until there is a game
+    /// to play.
     fn file_card(&self, games: &Games, p: &Palette) -> Option<AnyElement> {
         let (reason, failure) = match &games.catalog {
             Catalog::Offline => ("Offline mode is on.", None),
@@ -265,12 +266,20 @@ impl GamesView {
             Catalog::Failed(failure) => ("Couldn't load the list of games.", Some(failure)),
             Catalog::Loading | Catalog::Loaded(_) => return None,
         };
-        let mut buttons =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_3()
-                .child(self.add_button(games, ButtonKind::Primary, p));
+        let kind = if games
+            .installed
+            .as_ref()
+            .is_some_and(|games| !games.is_empty())
+        {
+            ButtonKind::Secondary
+        } else {
+            ButtonKind::Primary
+        };
+        let mut buttons = div()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .child(self.add_button(games, kind, p));
         if failure.is_some() {
             buttons = buttons.child(self.on_click(
                 button("reload-games", "Try again", ButtonKind::Secondary, p),
