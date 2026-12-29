@@ -28,8 +28,7 @@ use nalgebra::Vector3;
 use odyssey_cv::exposure::{ExposureController, Limits, Setting, Spot};
 use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::image::{
-    IMAGE_CHUNK_CAPACITY, IMAGE_LEASE_TIMEOUT_MS, ImageChunk, ImageCommand, ImageStatus,
-    ImageStatusCode, ImageStreamConfig,
+    IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::pag7665::{
@@ -44,14 +43,12 @@ use odyssey_protocol::{
 };
 use pag7665qn::regs;
 use report_queue::ReportQueue;
+use tracker_link::image_mode::{Action, End, ImageMode, Session};
 use tracker_link::packing::PACKING_TARGET;
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
 use crate::device_control::{self, Origin};
 use crate::settings::PagSettings;
-
-mod image_state;
-use image_state::{ImageOwnership, ImageSession};
 
 type Channel<T, const N: usize> = embassy_sync::channel::Channel<ThreadModeRawMutex, T, N>;
 type Sender<'a, T, const N: usize> = embassy_sync::channel::Sender<'a, ThreadModeRawMutex, T, N>;
@@ -159,12 +156,12 @@ struct ImageRequest {
 
 impl ImageRequest {
     fn belongs_to(&self, usb_generation: u32) -> bool {
-        ImageOwnership::request_is_current(self.usb_generation, usb_generation)
+        self.usb_generation == usb_generation
     }
 }
 
 struct ImageState {
-    ownership: ImageOwnership,
+    mode: Cell<ImageMode>,
     abort: Signal<NoopRawMutex, ()>,
     restore_complete: Signal<NoopRawMutex, ()>,
 }
@@ -172,19 +169,32 @@ struct ImageState {
 impl ImageState {
     fn new() -> Self {
         Self {
-            ownership: ImageOwnership::new(),
+            mode: Cell::new(ImageMode::new()),
             abort: Signal::new(),
             restore_complete: Signal::new(),
         }
     }
 
-    /// Ends one attempt to give the sensor its settings back. Settings can be written again, and a
-    /// pending reset goes on, only after one that worked.
-    fn restored(&self, ok: bool) {
-        self.ownership.finish_restore(ok);
+    fn change<T>(&self, change: impl FnOnce(&mut ImageMode) -> T) -> T {
+        let mut mode = self.mode.get();
+        let result = change(&mut mode);
+        self.mode.set(mode);
+        result
+    }
+
+    /// Whether the sensor's settings may change.
+    fn settings_writable(&self) -> bool {
+        self.mode.get().is_tracking()
+    }
+
+    /// Ends one attempt to give the sensor its settings back. A pending reset goes on only after one
+    /// that worked. Returns what to tell the host.
+    fn restored(&self, ok: bool) -> Option<ImageStatus> {
+        let status = self.change(|mode| mode.restored(ok));
         if ok {
             self.restore_complete.signal(());
         }
+        status
     }
 }
 
@@ -568,7 +578,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     let mut sensor = pag.lock().await;
                     if enabled == auto_exposure_enabled() {
                         Some(Ok(Response::Ok))
-                    } else if !image_state.ownership.settings_writable() {
+                    } else if !image_state.settings_writable() {
                         Some(Err(Error::Busy))
                     } else {
                         let result = if enabled {
@@ -599,11 +609,11 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 Request::SetTrackingExposure(pair) => {
                     if !pair.is_valid() {
                         Some(Err(Error::InvalidArgument))
-                    } else if !image_state.ownership.settings_writable() {
+                    } else if !image_state.settings_writable() {
                         Some(Err(Error::Busy))
                     } else {
                         let mut sensor = pag.lock().await;
-                        if !image_state.ownership.settings_writable() {
+                        if !image_state.settings_writable() {
                             Some(Err(Error::Busy))
                         } else {
                             let setting = Setting {
@@ -644,7 +654,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     }
                 }
 
-                Request::WriteRegister(_) if !image_state.ownership.settings_writable() => {
+                Request::WriteRegister(_) if !image_state.settings_writable() => {
                     Some(Err(Error::Busy))
                 }
                 Request::WriteRegister(register) if register.port != Port::Nf => {
@@ -655,9 +665,9 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         register.data = Exposure::from_register(register.data).register();
                     }
                     let mut pag = pag.lock().await;
-                    // The ownership state may have changed while this request waited on the
+                    // An image session may have started while this request waited on the
                     // sensor mutex. Never ACK a write that cleanup would subsequently overwrite.
-                    if !image_state.ownership.settings_writable() {
+                    if !image_state.settings_writable() {
                         Some(Err(Error::Busy))
                     } else {
                         let write = (register.bank, register.address, register.data);
@@ -850,7 +860,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
             // An image session that just ended gives the camera its mode back first. A camera that
             // stopped answering never gets there, and a restart is what may help it.
             let restored = async {
-                while !image_state.ownership.settings_writable() {
+                while !image_state.settings_writable() {
                     image_state.restore_complete.wait().await;
                 }
             };
@@ -932,11 +942,11 @@ async fn control_loop<const R: usize>(
                     let UnitMsg::ImageChunk(chunk) = &pkt else {
                         continue;
                     };
-                    let session = ImageSession {
+                    let session = Session {
                         generation: chunk.generation,
                         usb_generation: usb_configured.generation(),
                     };
-                    if !image_state.ownership.accepts(session) {
+                    if !image_state.mode.get().is_capturing(session) {
                         continue;
                     }
                     (pkt, session.usb_generation, true)
@@ -1142,22 +1152,19 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
     let image = IMAGE.take();
     let mut objs = [pag7665qn::types::Object::DEFAULT; 16];
     let mut frame_id = 0u32;
-    let mut restore_pending = false;
     let mut saved_image_settings = [0; IMAGE_SAVED_REGISTERS.len()];
     let mut user = user_setting();
     let mut exposure = ExposureController::new(user.start(), user.limits());
     let mut last_summary_ms = 0u32;
 
     loop {
-        if restore_pending {
-            restore_pending = restore_image_settings(pag, &saved_image_settings)
-                .await
-                .is_err();
-            image_state.restored(!restore_pending);
+        if image_state.mode.get().needs_restore() {
+            let restored = restore_image_settings(pag, &saved_image_settings).await;
+            image_state.restored(restored.is_ok());
         }
         let request = match select(image_requests.receive(), async {
             let on = streams_on();
-            if (on.markers || on.spots) && !restore_pending {
+            if (on.markers || on.spots) && image_state.mode.get().is_tracking() {
                 let _ = with_timeout(Duration::from_millis(50), pag_int.wait()).await;
             } else {
                 Timer::after_millis(50).await;
@@ -1177,33 +1184,18 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
                 sender: usb_replies,
                 generation: request.usb_generation,
             };
-            match request.command {
-                ImageCommand::Renew { .. } => {}
-                ImageCommand::Stop { generation } => {
-                    let status = if restore_pending {
-                        ImageStatusCode::CaptureError
-                    } else {
-                        ImageStatusCode::Stopped
-                    };
-                    let _ = usb_replies.try_send(image_status(generation, status));
+            let action = image_state.change(|mode| {
+                mode.command(Instant::now(), request.command, request.usb_generation)
+            });
+            match action {
+                None | Some(Action::Stop) => {}
+                Some(Action::Answer(status)) => {
+                    let _ = usb_replies.try_send(UnitMsg::ImageStatus(status));
                 }
-                ImageCommand::Start { generation, config } => {
-                    if !usb_device::is_active() {
-                        continue;
-                    }
-                    if restore_pending {
-                        let _ = usb_replies
-                            .try_send(image_status(generation, ImageStatusCode::CaptureError));
-                        continue;
-                    }
+                Some(Action::Start(session, config)) => {
                     image_state.abort.reset();
                     image_data.clear();
                     image_state.restore_complete.reset();
-                    let session = ImageSession {
-                        generation,
-                        usb_generation: request.usb_generation,
-                    };
-                    image_state.ownership.begin(session);
                     let snapshot = async {
                         let mut sensor = pag.lock().await;
                         for (index, register) in IMAGE_SAVED_REGISTERS.iter().enumerate() {
@@ -1213,64 +1205,41 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt>(
                         Ok::<(), P::Error>(())
                     }
                     .await;
-                    if let Err(e) = snapshot {
-                        image_state.ownership.finish_capture();
-                        image_state.restored(true);
+                    let restored = if let Err(e) = snapshot {
                         defmt::error!("[image] Cannot snapshot live settings: {:?}", e);
-                        let _ = usb_replies
-                            .try_send(image_status(generation, ImageStatusCode::CaptureError));
-                        continue;
-                    }
-                    let end = image_session(
-                        pag,
-                        image,
-                        &mut frame_id,
-                        session,
-                        config,
-                        image_requests,
-                        usb_replies,
-                        image_data,
-                        image_state,
-                        usb_configured,
-                    )
-                    .await;
-                    image_state.ownership.finish_capture();
-                    image_data.clear();
-                    let restored = restore_image_settings(pag, &saved_image_settings).await;
-                    restore_pending = restored.is_err();
-                    image_state.restored(!restore_pending);
-                    if let Err(e) = &restored {
-                        defmt::error!("[obj_loop] Failed to restore Object: {:?}", e);
-                    }
-                    match end {
-                        ImageEnd::Stop => {
-                            let status = if restored.is_ok() {
-                                ImageStatusCode::Stopped
-                            } else {
-                                ImageStatusCode::CaptureError
-                            };
-                            let _ = usb_replies.try_send(image_status(generation, status));
+                        image_state.change(|mode| mode.end(End::Failed));
+                        true
+                    } else {
+                        let end = image_session(
+                            pag,
+                            image,
+                            &mut frame_id,
+                            session,
+                            config,
+                            image_requests,
+                            usb_replies,
+                            image_data,
+                            image_state,
+                            usb_configured,
+                        )
+                        .await;
+                        image_state.change(|mode| mode.end(end));
+                        image_data.clear();
+                        let restored = restore_image_settings(pag, &saved_image_settings).await;
+                        if let Err(e) = &restored {
+                            defmt::error!("[obj_loop] Failed to restore Object: {:?}", e);
                         }
-                        ImageEnd::LeaseExpired => {
-                            let status = if restored.is_ok() {
-                                ImageStatusCode::LeaseExpired
-                            } else {
-                                ImageStatusCode::CaptureError
-                            };
-                            let _ = usb_replies.try_send(image_status(generation, status));
-                        }
-                        ImageEnd::CaptureError => {
-                            let _ = usb_replies
-                                .try_send(image_status(generation, ImageStatusCode::CaptureError));
-                        }
-                        ImageEnd::Disconnected => {}
+                        restored.is_ok()
+                    };
+                    if let Some(status) = image_state.restored(restored) {
+                        let _ = usb_replies.try_send(UnitMsg::ImageStatus(status));
                     }
                 }
             }
             continue;
         }
         let on = streams_on();
-        if (!on.markers && !on.spots) || restore_pending {
+        if (!on.markers && !on.spots) || !image_state.mode.get().is_tracking() {
             continue;
         }
         let latest = user_setting();
@@ -1572,75 +1541,57 @@ fn image_status(generation: u32, status: ImageStatusCode) -> UnitMsg {
     UnitMsg::ImageStatus(ImageStatus { generation, status })
 }
 
-enum ImageEnd {
-    Stop,
-    Disconnected,
-    LeaseExpired,
-    CaptureError,
-}
-
 /// Waits without starving a stop, disconnect or lease expiry while an image packet is
-/// backpressured.
+/// backpressured. Fails with the end of the session.
 async fn image_wait<F: Future>(
     future: F,
-    session: ImageSession,
-    lease: &mut Instant,
+    session: Session,
     requests: Receiver<'_, ImageRequest, 2>,
     replies: UsbReplies<'_, USB_REPLY_QUEUE>,
     state: &ImageState,
     usb: UsbConfigHandle,
-) -> Result<F::Output, ImageEnd> {
+) -> Result<F::Output, End> {
     let mut future = core::pin::pin!(future);
     loop {
         if usb.generation() != session.usb_generation || !usb_device::is_active() {
-            return Err(ImageEnd::Disconnected);
+            return Err(End::Disconnected);
         }
+        let expired = async {
+            match state.mode.get().deadline() {
+                Some(deadline) => Timer::at(deadline).await,
+                None => core::future::pending().await,
+            }
+        };
         // Check the epoch cancellation first. A brief deconfigure/reconfigure must win over
         // a new host's already queued command and over a ready packet-send future.
-        // Cancellation and expiry are polled before requests, so a Renew queued after the
-        // deadline cannot revive the session.
         match select3(
             select3(
                 state.abort.wait(),
                 usb.wait_until_lost(session.usb_generation),
-                Timer::at(*lease),
+                expired,
             ),
             requests.receive(),
             future.as_mut(),
         )
         .await
         {
-            Either3::First(Either3::First(())) => return Err(ImageEnd::CaptureError),
-            Either3::First(Either3::Second(())) => return Err(ImageEnd::Disconnected),
-            Either3::First(Either3::Third(())) => return Err(ImageEnd::LeaseExpired),
-            Either3::Second(request) => {
-                if !request.belongs_to(session.usb_generation) {
-                    continue;
+            Either3::First(Either3::First(())) => return Err(End::Failed),
+            Either3::First(Either3::Second(())) => return Err(End::Disconnected),
+            Either3::First(Either3::Third(())) => {
+                if state.change(|mode| mode.expire(Instant::now())) {
+                    return Err(End::Expired);
                 }
-                match request.command {
-                    ImageCommand::Renew {
-                        generation: renewed,
-                    } => {
-                        if renewed == session.generation {
-                            *lease = Instant::now() + Duration::from_millis(IMAGE_LEASE_TIMEOUT_MS);
-                        }
+            }
+            Either3::Second(request) => {
+                let action = state.change(|mode| {
+                    mode.command(Instant::now(), request.command, request.usb_generation)
+                });
+                match action {
+                    Some(Action::Stop) => return Err(End::Stopped),
+                    Some(Action::Answer(status)) => {
+                        let _ = replies.try_send(UnitMsg::ImageStatus(status));
                     }
-                    ImageCommand::Stop {
-                        generation: stopped,
-                    } if stopped == session.generation => {
-                        return Err(ImageEnd::Stop);
-                    }
-                    ImageCommand::Stop {
-                        generation: stopped,
-                    } => {
-                        let _ = replies.try_send(image_status(stopped, ImageStatusCode::Stopped));
-                    }
-                    ImageCommand::Start {
-                        generation: started,
-                        ..
-                    } => {
-                        let _ = replies.try_send(image_status(started, ImageStatusCode::Busy));
-                    }
+                    None | Some(Action::Start(..)) => {}
                 }
             }
             Either3::Third(value) => return Ok(value),
@@ -1652,28 +1603,25 @@ async fn image_session<P: PagSensor>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     image: &mut [u8; IMAGE_PIXELS],
     frame_id: &mut u32,
-    session: ImageSession,
+    session: Session,
     config: ImageStreamConfig,
     requests: Receiver<'_, ImageRequest, 2>,
     replies: UsbReplies<'_, USB_REPLY_QUEUE>,
     data: &Channel<UnitMsg, IMAGE_QUEUE>,
     state: &ImageState,
     usb: UsbConfigHandle,
-) -> ImageEnd {
+) -> End {
     let period = Duration::from_millis(config.period_ms());
-    let mut lease = Instant::now() + Duration::from_millis(IMAGE_LEASE_TIMEOUT_MS);
     if let Err(e) = pag.lock().await.switch_to_image().await {
         defmt::error!("[image] Image transition failed: {:?}", e);
-        return ImageEnd::CaptureError;
+        return End::Failed;
     }
     if usb.generation() != session.usb_generation || !usb_device::is_active() {
-        return ImageEnd::Disconnected;
+        return End::Disconnected;
     }
-    if replies
-        .try_send(image_status(session.generation, ImageStatusCode::Started))
-        .is_err()
-    {
-        return ImageEnd::CaptureError;
+    let started = image_status(session.generation, ImageStatusCode::Started);
+    if replies.try_send(started).is_err() {
+        return End::Failed;
     }
     loop {
         let frame_start = Instant::now();
@@ -1682,16 +1630,15 @@ async fn image_session<P: PagSensor>(
             match pag.lock().await.try_get_image(image).await {
                 Ok(true) => break Instant::now().as_micros() as u32,
                 Ok(false) if Instant::now() < capture_deadline => {}
-                Ok(false) => return ImageEnd::CaptureError,
+                Ok(false) => return End::Failed,
                 Err(e) => {
                     defmt::error!("[image] Capture failed: {:?}", e);
-                    return ImageEnd::CaptureError;
+                    return End::Failed;
                 }
             }
             if let Err(end) = image_wait(
                 Timer::after_millis(5),
                 session,
-                &mut lease,
                 requests,
                 replies,
                 state,
@@ -1724,7 +1671,6 @@ async fn image_session<P: PagSensor>(
                     data.send(UnitMsg::ImageChunk(chunk)),
                 ),
                 session,
-                &mut lease,
                 requests,
                 replies,
                 state,
@@ -1733,14 +1679,13 @@ async fn image_session<P: PagSensor>(
             .await
             {
                 Ok(Ok(())) => {}
-                Ok(Err(_)) => return ImageEnd::CaptureError,
+                Ok(Err(_)) => return End::Failed,
                 Err(end) => return end,
             }
         }
         if let Err(end) = image_wait(
             Timer::at(frame_start + period),
             session,
-            &mut lease,
             requests,
             replies,
             state,
