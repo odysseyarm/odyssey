@@ -1323,6 +1323,8 @@ fn dungeon(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, layout: &La
     };
     root.spawn((
         Shade,
+        // Below the curtain, which can say that the game is loading.
+        GlobalZIndex(-2),
         Node {
             position_type: PositionType::Absolute,
             left: percent(0),

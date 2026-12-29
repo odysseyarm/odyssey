@@ -186,6 +186,9 @@ game plays on one screen.
   during play stay at 80%, so that they hide less of the scene.
 - What a player sees is what a shot hits. A shot follows the same reflection and
   refraction as the picture.
+- Cover a place until the graphics card can draw all of it, and hold the clock of the game until
+  then. Otherwise parts of the scene are missing or black at first. Say that the game is loading
+  when this takes longer than half a second (starting value).
 - Ray tracing is an improvement and never a requirement. Leave out targets that can
   be found only in a ray-traced reflection when it is off.
 - Fly a tracer in from the player's side of the glass. Start it at the gun, from the
