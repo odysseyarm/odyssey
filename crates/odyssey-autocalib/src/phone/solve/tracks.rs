@@ -4,10 +4,11 @@ use nalgebra::{DVector, Matrix3, Point2, Point3, Vector3};
 use odyssey_common::MARKER_PATTERN_LEN;
 
 use super::{
-    Camera, FLUX_SD, Fit, LIGHT_MISS, MARKER_SD_M, MAX_DEPTH_M, MAX_DIFFERENCE, MAX_SHIFT_M,
-    MIN_LEAD, Marker, PHOTOS_TO_MISS_ONE, PhoneError, TINT_SD, TINT_SD_SHARE, long_side,
+    FLUX_SD, LIGHT_MISS, MAX_DEPTH_M, MAX_DIFFERENCE, MAX_SHIFT_M, MIN_LEAD, PHOTOS_TO_MISS_ONE,
+    PhoneError, TINT_SD, TINT_SD_SHARE, long_side,
 };
 use crate::phone::{MarkerLight, Photo};
+use crate::views::{Camera, Fit, MARKER_SD_M, Marker};
 
 /// How different from the markers a light may be to count as a hidden one, in the units of
 /// [`MAX_DIFFERENCE`]. One real marker comes to about 1.

@@ -515,7 +515,7 @@ fn lone_area(gray: &Gray, spot: Spot, level: f64, reach: usize) -> Option<f64> {
 }
 
 /// The middle value, or `None` if there is none. Reorders `values`.
-fn median(values: &mut [f64]) -> Option<f64> {
+pub(crate) fn median(values: &mut [f64]) -> Option<f64> {
     let middle = values.len() / 2;
     (!values.is_empty()).then(|| *values.select_nth_unstable_by(middle, f64::total_cmp).1)
 }

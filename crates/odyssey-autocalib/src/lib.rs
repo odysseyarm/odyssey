@@ -31,3 +31,4 @@ pub mod session;
 pub mod solve;
 mod surface;
 pub mod synthetic;
+mod views;
