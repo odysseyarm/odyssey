@@ -12,6 +12,7 @@ use gpui::{Context, RenderImage, SharedString, Task};
 use odyssey_autocalib::pattern::{Pattern, Picture};
 use odyssey_autocalib::solve::SolveError;
 use odyssey_common::ScreenCalibration;
+use odyssey_hub_server::policy;
 use odyssey_phone_capture::code::CodeError;
 use odyssey_phone_capture::{
     Accuracy, Checked, Chosen, Event, Lights, Reach, Report, Screen, Solved, Target, Unusable,
@@ -31,10 +32,8 @@ use crate::views::calibrate::automatic::worker::{PREVIEW_MAX_WIDTH, encode_rgb};
 
 /// The connection to the phone, and what it did so far.
 pub(crate) struct Phone {
-    /// The page for the QR code. Set once phones can connect.
-    pub url: Option<SharedString>,
-    /// The page on this computer, for a phone without internet. One address for each network.
-    pub local_urls: Vec<SharedString>,
+    /// Set once phones can connect.
+    pub pages: Option<Pages>,
     pub target: Target,
     pub opened: bool,
     /// The latest photo from the left, the middle and the right.
@@ -52,6 +51,30 @@ pub(crate) struct Phone {
     pub(in crate::views::calibrate::automatic) chooser: Option<Chooser>,
     chosen: mpsc::Sender<Chosen>,
     _events: Task<()>,
+}
+
+/// Where a phone finds the page that takes the photos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pages {
+    /// The page on the website. `None` if this computer has to stay offline, because then nobody
+    /// should be sent to the internet.
+    pub website: Option<SharedString>,
+    /// The page on this computer. One address for each network.
+    pub local: Vec<SharedString>,
+}
+
+impl Pages {
+    fn new(website: String, local: Vec<String>, offline: bool) -> Self {
+        Self {
+            website: (!offline).then(|| website.into()),
+            local: local.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// The page for the QR code between the dots. `None` if no phone can open one.
+    fn between_dots(&self) -> Option<SharedString> {
+        self.website.as_ref().or(self.local.first()).cloned()
+    }
 }
 
 /// What happens with photos that are on this computer.
@@ -186,7 +209,7 @@ async fn watch_networks(joined: watch::Sender<Vec<Ipv4Addr>>) {
 
 /// Where a phone on another network leaves its result, unless this computer has to stay offline.
 fn drop_box() -> Option<String> {
-    let online = cfg!(feature = "phone-drop-box") && !odyssey_hub_server::policy::offline();
+    let online = cfg!(feature = "phone-drop-box") && !policy::offline();
     online.then(|| odyssey_phone_capture::invite::PAGE_URL.to_owned())
 }
 
@@ -307,8 +330,7 @@ impl Wizard {
             });
         });
         self.phone = Some(Phone {
-            url: None,
-            local_urls: Vec::new(),
+            pages: None,
             target,
             opened: false,
             reports: [None, None, None],
@@ -327,7 +349,8 @@ impl Wizard {
     /// Shows the dots again, to take one or more of the photos again. The page on the phone is
     /// still open, so nothing has to be scanned again.
     pub(crate) fn retake_photos(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.phone.as_ref().and_then(|phone| phone.url.clone()) else {
+        let pages = self.phone.as_ref().and_then(|phone| phone.pages.as_ref());
+        let Some(url) = pages.map(Pages::between_dots) else {
             self.begin_phone(cx);
             return;
         };
@@ -484,7 +507,7 @@ impl Wizard {
         self.set_stage(Stage::Review, cx);
     }
 
-    fn show_phone_pattern(&mut self, url: SharedString, cx: &mut Context<Self>) {
+    fn show_phone_pattern(&mut self, url: Option<SharedString>, cx: &mut Context<Self>) {
         if self.phone.is_none() {
             return;
         }
@@ -511,9 +534,9 @@ impl Wizard {
         };
         match event {
             Event::Ready { url, local_urls } => {
-                let url: SharedString = url.into();
-                let first = phone.url.replace(url.clone()).is_none();
-                phone.local_urls = local_urls.into_iter().map(Into::into).collect();
+                let pages = Pages::new(url, local_urls, policy::offline());
+                let url = pages.between_dots();
+                let first = phone.pages.replace(pages).is_none();
                 if first {
                     self.show_phone_pattern(url, cx);
                 } else {
@@ -568,7 +591,7 @@ impl Wizard {
         self.close_pattern(cx);
         if let Some(phone) = self.phone.as_mut() {
             phone.problem = Some(problem.into());
-            phone.url = None;
+            phone.pages = None;
         }
         cx.notify();
     }
@@ -576,7 +599,25 @@ impl Wizard {
 
 #[cfg(test)]
 mod tests {
-    use super::area_of;
+    use super::{Pages, area_of};
+
+    #[test]
+    fn offline_mode_sends_no_phone_to_the_internet() {
+        let pages = |local: &[&str], offline| {
+            let local = local.iter().map(ToString::to_string).collect();
+            Pages::new("https://website".into(), local, offline)
+        };
+        let here = ["http://192.168.1.20:8766/key", "http://10.0.0.2:8766/key"];
+        assert_eq!(
+            pages(&here, false).between_dots(),
+            Some("https://website".into())
+        );
+        let offline = pages(&here, true);
+        assert_eq!(offline.website, None);
+        assert_eq!(offline.between_dots(), Some(here[0].into()));
+        assert_eq!(offline.local.len(), 2);
+        assert_eq!(pages(&[], true).between_dots(), None);
+    }
 
     #[test]
     fn the_review_shows_the_screen_and_stays_inside_the_photo() {

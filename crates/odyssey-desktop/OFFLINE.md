@@ -13,6 +13,7 @@ machine (localhost).
 | Orbbec camera software (online installer only) | `github.com/orbbec/OrbbecSDK_v2/releases/download/` and `raw.githubusercontent.com/orbbec/OrbbecSDK_v2/` | only when you select **Get camera software** |
 | Odyssey app update notice | `https://updates.odysseyarm.com/desktop/stable.json` and, for Nightly builds, `https://updates.odysseyarm.com/desktop/nightly.json` | once per launch on Windows, AppImage, and NixOS builds that include the update check |
 | Games list | `https://updates.odysseyarm.com/games/games.json` | when you open the **Games** page |
+| Results of calibrating with a phone (not in the full installer) | `https://odysseyarm.com/tools/calibrate/drop/` | every two seconds while a calibration with a phone waits for photos or shows its result |
 | Game zip files | release downloads under `https://github.com/odysseyarm/`, which GitHub redirects to its download servers | only when you select **Install** or **Update** on the **Games** page |
 
 The full Windows installer and development builds skip the update check. The full installer also
@@ -82,6 +83,12 @@ The **Games** page says that offline mode is on. To add a game, download its zip
 computer with internet access, copy it to this computer, then select **Add from file**. The page
 shows the address to download from as text. Odyssey can't check the file against the games list,
 so it asks you to confirm before it unpacks anything. Installed games start as usual.
+
+To calibrate with a phone, connect it to the same network as this computer and scan the code between
+the dots. The code opens a page on this computer, and nothing goes over the internet. That connection
+isn't encrypted. Without a network there is no code. Take the photos with the phone's camera app, copy
+them to this computer, then select **Choose photos**. When offline mode is off, the code opens
+`https://odysseyarm.com/tools/calibrate/` on the phone instead.
 
 A game is a separate program. Offline mode does not restrict what a game connects to.
 
