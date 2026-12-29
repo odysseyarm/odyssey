@@ -24,7 +24,7 @@ use super::mux_transport::{MuxTransport, UnitRoutes};
 use super::pairing::Pairing;
 use super::request_table::RequestTable;
 use super::session::{Session, Updates, judge, refuse_generation};
-use super::transport::{Incoming, Interest, TransferTx, Transport, encode, messages};
+use super::transport::{Incoming, Interest, TransferTx, encode, messages};
 use super::usb_bulk_io::find_vendor_interface;
 use crate::{Error, Result};
 
@@ -36,9 +36,7 @@ const REQUEST_DEVICES_BACKOFF: Duration = Duration::from_millis(200);
 const DEVICES_TIMEOUT: Duration = Duration::from_secs(1);
 /// Device-list changes queued for their waiter.
 const CHANGES_BUFFER: usize = 16;
-const MAX_RELAY_DEPTH: usize = 4;
 const RELAY_OVERHEAD: usize = DONGLE_TX - MAX_RELAYED_TRANSFER;
-type Ancestors = heapless::Vec<[u8; 6], { MAX_RELAY_DEPTH - 1 }>;
 
 /// Device addresses the dongle reports.
 pub type DeviceSnapshot = heapless::Vec<[u8; 6], MAX_DEVICES>;
@@ -55,7 +53,6 @@ struct MuxCore {
     pairing: Arc<Pairing>,
     hello: OnceLock<Hello>,
     cancel: CancellationToken,
-    ancestors: Ancestors,
 }
 
 /// A dongle: its requests and events, and the relay that reaches the units behind it.
@@ -113,7 +110,7 @@ impl MuxDevice {
         }
         let device = info.open().await?;
         let iface = device.claim_interface(vendor.number).await?;
-        Self::open(MuxTransport::usb(iface)?, Ancestors::new()).await
+        Self::open(MuxTransport::usb(iface)?).await
     }
 
     /// Opens a simulated dongle over in-process channels of whole transfers, with the
@@ -130,61 +127,18 @@ impl MuxDevice {
         if let Some(refused) = refuse_generation(interface_protocol) {
             return Ok(refused);
         }
-        Self::open(
-            MuxTransport::from_channels(outgoing, incoming),
-            Ancestors::new(),
-        )
-        .await
-    }
-
-    /// Opens a downstream relay by link address. Reuse the returned handle for all its children.
-    ///
-    /// # Errors
-    /// Returns an error for a relay loop, too deep a chain of relays, a parent that needs an
-    /// update, or a peer that is not a dongle.
-    pub async fn open_relay(&self, address: [u8; 6]) -> Result<Session<Self>> {
-        if !self.hello().protocol_compatibility().is_eq() {
-            return Err(Error::UpdateRequired);
-        }
-        let mut ancestors = self.core.ancestors.clone();
-        ancestors
-            .push(self.hello().serial)
-            .map_err(|_full| Error::InvalidArgument("relay depth exceeded"))?;
-        if ancestors.contains(&address) {
-            return Err(Error::InvalidArgument("relay loop"));
-        }
-        let link = Transport::relay(self.clone(), address);
-        let transport = MuxTransport {
-            control: link.writer.clone(),
-            control_limit: link.limit,
-            bulk: link.writer,
-            bulk_limit: link.limit,
-            incoming: link.incoming,
-            interest: None,
-            cancel: link.cancel,
-        };
-        Self::open(transport, ancestors).await
+        Self::open(MuxTransport::from_channels(outgoing, incoming)).await
     }
 
     pub(super) fn relay_limit(&self) -> usize {
-        self.relay_tx_limit()
+        self.core
+            .relay_tx
+            .limit
             .saturating_sub(RELAY_OVERHEAD)
             .min(MAX_RELAYED_TRANSFER)
     }
 
-    /// Returns the largest message the relay link carries.
-    ///
-    /// A root dongle states the limit of the link that carried its `Hello` (EP0 on USB), while
-    /// relays leave on bulk. A nested dongle answers on the same relayed link its relays use.
-    fn relay_tx_limit(&self) -> usize {
-        if self.core.ancestors.is_empty() {
-            self.core.relay_tx.limit
-        } else {
-            self.core.relay_tx.limit.min(self.peer_limit())
-        }
-    }
-
-    async fn open(transport: MuxTransport, ancestors: Ancestors) -> Result<Session<Self>> {
+    async fn open(transport: MuxTransport) -> Result<Session<Self>> {
         let MuxTransport {
             control,
             control_limit,
@@ -216,7 +170,6 @@ impl MuxDevice {
             pairing: Arc::clone(&pairing),
             hello: OnceLock::new(),
             cancel: cancel.clone(),
-            ancestors,
         });
         tokio::spawn(
             dispatch(
@@ -241,10 +194,8 @@ impl MuxDevice {
             DongleResponse::Hello(hello) => hello,
             other => return Err(Error::unexpected(&other)),
         };
-        if hello.kind != odyssey_protocol::v1::DeviceKind::Dongle
-            || device.core.ancestors.contains(&hello.serial)
-        {
-            return Err(Error::InvalidArgument("invalid relay identity"));
+        if hello.kind != odyssey_protocol::v1::DeviceKind::Dongle {
+            return Err(Error::InvalidArgument("not a dongle"));
         }
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
@@ -344,7 +295,7 @@ impl MuxDevice {
                 channel: Channel::Control,
                 bytes: List(bytes),
             },
-            self.relay_tx_limit(),
+            self.core.relay_tx.limit,
         )?;
         let permit = self
             .core

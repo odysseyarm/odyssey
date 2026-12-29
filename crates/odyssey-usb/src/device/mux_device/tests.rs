@@ -6,7 +6,7 @@ use odyssey_protocol::v1::{
 
 use super::test_dongle::{answering, dongle, dongle_hello};
 use super::*;
-use crate::device::transport::LinkKind;
+use crate::device::transport::{LinkKind, Transport};
 use crate::device::vm_device::VmDevice;
 use crate::device::vm_device::test_peer::hello as unit_hello;
 
