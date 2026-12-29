@@ -41,6 +41,7 @@ SUITES = (
     "format",
     "python",
     "desktop",
+    "desktop_build",
 )
 
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
@@ -72,6 +73,17 @@ HOST_NIX = (
     "nix/nextest.nix",
 )
 FIRMWARE_NIX = ("nix/firmware.nix", "nix/sysroot.nix")
+# The Nix code behind Desktop's Windows program and the one in the AppImage.
+DESKTOP_NIX = (
+    "nix/appimage",
+    "nix/appimage.nix",
+    "nix/desktop-deps.nix",
+    "nix/desktop-windows.nix",
+    "nix/native.nix",
+    "nix/sdk.nix",
+    "nix/tools.nix",
+    "nix/xwin.nix",
+)
 
 # Files the host and tracking builds read without a Cargo dependency on them:
 # the memory maps embedded by odyssey-hub-server, and helper tools.
@@ -322,6 +334,23 @@ def build_rules(
                 f"{workflow}desktop-eval.yml",
             ],
             match=lambda path: posixpath.basename(path) == "Cargo.lock",
+        ),
+        # Release builds of Desktop, for changes to what it is built from and how. Changes to
+        # its sources are left to `host`, since these builds take much longer.
+        "desktop_build": Rule(
+            [
+                f"{directory}/{file}"
+                for directory in closure(graph, ["crates/odyssey-desktop"])
+                for file in ("Cargo.toml", "build.rs")
+            ]
+            + [
+                *DESKTOP_NIX,
+                "Cargo.toml",
+                "Cargo.lock",
+                ".github/actions/push-cache",
+                f"{workflow}desktop-deps.yml",
+                f"{workflow}desktop-eval.yml",
+            ]
         ),
         "ffi": ffi,
         "uniffi": uniffi,

@@ -235,6 +235,8 @@ let
 in
 {
   packages.desktop-appimage = appimage;
+  # The program alone, which needs no firmware.
+  packages.desktop-appimage-program = desktop;
   packages.desktop-appimage-deps = layer.deps;
   checks.desktop-appimage-contract = contract;
 }
