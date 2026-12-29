@@ -10,17 +10,18 @@ use bt_hci::cmd;
 use bt_hci::cmd::le::{LeReadLocalSupportedFeatures, LeSetDataLength};
 use bt_hci::controller::ControllerCmdSync;
 use embassy_futures::join::join3;
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either3, select, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::frame::Writer;
 use odyssey_protocol::v1::rpc::tracker_requests;
-use odyssey_protocol::v1::{BLE_SDU, BondSlot, BondedDevice, PairingError, PairingResult};
+use odyssey_protocol::v1::{BLE_SDU, BondSlot, BondedDevice, PairingResult};
 use trouble_host::prelude::*;
 
 use crate::packing::PACKING_TARGET;
+use crate::pairing::{End, Opened, Pairing, Requester};
 
 const CONNECTIONS_MAX: usize = 1;
 
@@ -322,9 +323,7 @@ async fn gatt_events_task(
                     }
                     if board.store_bond(&bond).is_err() {
                         warn!("[peripheral] Rejecting bond: every slot is in use");
-                        if pairing_active {
-                            PAIRING_COMPLETE_SIGNAL.signal(Err(PairingError::BondsFull));
-                        }
+                        change_pairing(Pairing::no_room);
                         request_disconnect();
                         continue;
                     }
@@ -428,7 +427,7 @@ async fn advertise<'values, 'server, C: Controller>(
         .await?;
     info!("[advertise] Now advertising, waiting for connection...");
     if pairing_on {
-        PAIRING_ADVERTISING.signal(());
+        change_pairing(Pairing::advertised);
     }
     let conn = advertiser.accept().await?.with_attribute_server(server)?;
     info!("[advertise] Connection accepted!");
@@ -649,7 +648,7 @@ async fn control_tx_task<'a, C: Controller, P: PacketPool>(
             continue;
         }
         let data = writer.finish();
-        let send_start = embassy_time::Instant::now();
+        let send_start = Instant::now();
 
         match embassy_time::with_timeout(Duration::from_secs(5), channel.send(stack, data)).await {
             Ok(Ok(())) => {
@@ -786,7 +785,6 @@ async fn data_rx_task<'a, C: Controller, P: PacketPool>(
 }
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as BmRaw;
@@ -800,12 +798,18 @@ static DISCONNECT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// anyway.
 static ADVERTISING_STALE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-static PAIRING: AtomicBool = AtomicBool::new(false);
-static PAIRING_COMPLETE_SIGNAL: Signal<CriticalSectionRawMutex, Result<[u8; 6], PairingError>> =
-    Signal::new();
-/// Raised once an advertising cycle with the pairing data is running, so device control can tell
-/// the host to pair only when the unit is actually connectable as a new peer.
-static PAIRING_ADVERTISING: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The pairing window. Device control opens it and reports its end, and the BLE task tells it what
+/// hosts do.
+static PAIRING: BlockingMutex<BmRaw, RefCell<Pairing>> =
+    BlockingMutex::new(RefCell::new(Pairing::new()));
+/// Raised after every change to [`PAIRING`], for device control.
+static PAIRING_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+fn change_pairing<T>(change: impl FnOnce(&mut Pairing) -> T) -> T {
+    let result = PAIRING.lock(|pairing| change(&mut pairing.borrow_mut()));
+    PAIRING_CHANGED.signal(());
+    result
+}
 
 /// Identity of the bonded host whose L2CAP session is open. Only [`session_started`] and
 /// [`session_ended`] change it.
@@ -850,39 +854,76 @@ pub fn request_disconnect() {
     DISCONNECT_REQUEST.signal(());
 }
 
-/// Advertises the pairing data and makes the next connection bondable. Drops the current
-/// connection so the host pairs from scratch, and forgets a completion left over from an
-/// earlier pairing window.
-pub fn enter_pairing_mode() {
-    PAIRING_COMPLETE_SIGNAL.reset();
-    PAIRING_ADVERTISING.reset();
-    PAIRING.store(true, Ordering::Relaxed);
-    DISCONNECT_REQUEST.signal(());
+/// Opens the pairing window: advertises the pairing data and makes the next connection bondable.
+/// Drops the current connection so the host pairs from scratch, unless a window was open already.
+/// `full` says that every bond is in use.
+pub fn open_pairing(requester: Requester, deadline: Instant, full: bool) -> Opened {
+    let opened = change_pairing(|pairing| pairing.open(requester, deadline, full));
+    if opened == Opened::New {
+        DISCONNECT_REQUEST.signal(());
+    }
+    opened
 }
 
-/// Leaves pairing mode because `host` is connected with a stored bond, and keeps its connection.
-fn pairing_done(host: &Identity) {
-    if !PAIRING.swap(false, Ordering::Relaxed) {
-        return;
+/// Resolves once a new host can see the tracker, or there is no window to wait for.
+pub async fn pairing_visible() {
+    while PAIRING.lock(|pairing| pairing.borrow().is_hidden()) {
+        PAIRING_CHANGED.wait().await;
     }
+}
+
+/// Ends the pairing window because `host` is connected with a stored bond, and keeps its
+/// connection.
+fn pairing_done(host: &Identity) {
     let mut addr = [0u8; 6];
     addr.copy_from_slice(host.addr.addr.raw());
-    PAIRING_COMPLETE_SIGNAL.signal(Ok(addr));
-    ADVERTISING_STALE.signal(());
+    if change_pairing(|pairing| pairing.paired(addr)) {
+        ADVERTISING_STALE.signal(());
+    }
 }
 
-/// Resolves once advertising with the pairing data has started after [`enter_pairing_mode`].
-pub async fn wait_for_pairing_advertising() {
-    PAIRING_ADVERTISING.wait().await;
+/// Closes the pairing window. The caller tells the requester, and then calls [`leave_pairing`].
+pub fn cancel_pairing(asker: Requester) -> End {
+    change_pairing(|pairing| pairing.cancel(asker))
 }
 
-/// Leaves pairing mode and aborts an in-flight pairing connection. Successful pairing clears
-/// `PAIRING` before notifying device control, so acknowledging success keeps the link up.
-pub fn cancel_pairing_mode() {
-    if PAIRING.swap(false, Ordering::Relaxed) {
+/// Resolves when a host or the deadline ends the pairing window. The caller tells the requester,
+/// and then calls [`leave_pairing`].
+pub async fn pairing_ended() -> End {
+    loop {
+        let (end, deadline) = PAIRING.lock(|pairing| {
+            let mut pairing = pairing.borrow_mut();
+            (pairing.poll_end(Instant::now()), pairing.deadline())
+        });
+        if let Some(end) = end {
+            return end;
+        }
+        let at_deadline = async {
+            match deadline {
+                Some(deadline) => Timer::at(deadline).await,
+                None => core::future::pending().await,
+            }
+        };
+        select(PAIRING_CHANGED.wait(), at_deadline).await;
+    }
+}
+
+/// Stops advertising the pairing data, and drops a host that is still pairing.
+pub fn leave_pairing(end: &End) {
+    if end.drops_link {
         DISCONNECT_REQUEST.signal(());
     }
     ADVERTISING_STALE.signal(());
+}
+
+/// What the host learns about the end of the pairing window.
+pub fn pairing_result(end: &End) -> PairingResult {
+    PairingResult {
+        result: end.result.map(|addr| BondedDevice {
+            addr,
+            name: get_device_name().into(),
+        }),
+    }
 }
 
 /// Reloads stored bonds into the BLE host by restarting an advertising cycle in progress. An
@@ -892,19 +933,7 @@ pub fn reload_bonds() {
 }
 
 pub fn is_pairing_active() -> bool {
-    PAIRING.load(Ordering::Relaxed)
-}
-
-pub async fn wait_for_pairing_complete() -> PairingResult {
-    PairingResult {
-        result: PAIRING_COMPLETE_SIGNAL
-            .wait()
-            .await
-            .map(|addr| BondedDevice {
-                addr,
-                name: get_device_name().into(),
-            }),
-    }
+    PAIRING.lock(|pairing| pairing.borrow().is_open())
 }
 
 /// Lists `bonds` for the host, marking the one whose link is open.
@@ -942,7 +971,7 @@ pub fn is_connected_peer(bd_addr: [u8; 6]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::v1::{Error, UnitMsg};
+    use odyssey_protocol::v1::{Error, PairingError, UnitMsg};
 
     use super::*;
     use crate::l2cap_bridge::{CONTROL_TX_DRAINED, channels, session_generation};
@@ -964,24 +993,76 @@ mod tests {
         fn connection_changed(&self) {}
     }
 
+    /// Held by each test that opens a pairing window, because a tracker has only one.
+    static WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Runs `future` on this thread, which only looks at it again when it is woken, as on the
+    /// tracker.
+    fn run<F: Future>(future: F) -> F::Output {
+        struct Unpark(std::thread::Thread);
+        impl std::task::Wake for Unpark {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = std::sync::Arc::new(Unpark(std::thread::current())).into();
+        let mut future = core::pin::pin!(future);
+        let give_up = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut context = core::task::Context::from_waker(&waker);
+            if let core::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                return output;
+            }
+            std::thread::park_timeout(core::time::Duration::from_secs(10));
+            assert!(Instant::now() < give_up, "nothing woke it");
+        }
+    }
+
+    fn open_window(time: Duration) {
+        let opened = open_pairing(Requester::Ble, Instant::now() + time, false);
+        assert_eq!(opened, Opened::New);
+        assert!(DISCONNECT_REQUEST.signaled(), "the host pairs from scratch");
+        DISCONNECT_REQUEST.reset();
+    }
+
     #[test]
     fn a_host_with_a_stored_bond_ends_pairing() {
+        let _window = WINDOW.lock();
         let host = [1, 2, 3, 4, 5, 6];
         let identity = Address::random(host).into();
-        let result = || embassy_futures::poll_once(core::pin::pin!(wait_for_pairing_complete()));
 
         pairing_done(&identity);
-        assert!(result().is_pending(), "nobody started pairing");
+        let ended = embassy_futures::poll_once(core::pin::pin!(pairing_ended()));
+        assert!(ended.is_pending(), "nobody started pairing");
 
-        enter_pairing_mode();
-        DISCONNECT_REQUEST.reset();
-        pairing_done(&identity);
+        open_window(Duration::from_secs(30));
+        let end = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(core::time::Duration::from_millis(50));
+                change_pairing(Pairing::advertised);
+                std::thread::sleep(core::time::Duration::from_millis(50));
+                pairing_done(&identity);
+            });
+            run(pairing_visible());
+            assert!(is_pairing_active());
+            run(pairing_ended())
+        });
+        assert_eq!(end.result, Ok(host));
         assert!(!is_pairing_active());
-        assert!(
-            matches!(result(), core::task::Poll::Ready(done) if done.result.as_ref().is_ok_and(|device| device.addr == host))
-        );
-        cancel_pairing_mode();
+        leave_pairing(&end);
         assert!(!DISCONNECT_REQUEST.signaled(), "the connection has to stay");
+    }
+
+    #[test]
+    fn a_window_without_a_host_ends_by_itself() {
+        let _window = WINDOW.lock();
+        open_window(Duration::from_millis(50));
+        let end = run(pairing_ended());
+        assert_eq!(end.result, Err(PairingError::Timeout));
+        assert!(!is_pairing_active());
+        leave_pairing(&end);
+        assert!(DISCONNECT_REQUEST.signaled(), "a host may still be pairing");
+        DISCONNECT_REQUEST.reset();
     }
 
     #[test]

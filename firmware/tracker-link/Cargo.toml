@@ -29,7 +29,8 @@ trouble-host = { git = "https://github.com/embassy-rs/trouble.git", rev = "da44b
 
 [dev-dependencies]
 critical-section = { version = "1.2.0", features = ["std"] }
-embassy-time = { version = "0.5.1", features = ["std"] }
+embassy-time = { version = "0.5.1", features = ["std", "generic-queue-8"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [features]
 default = []

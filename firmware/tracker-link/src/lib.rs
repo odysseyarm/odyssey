@@ -12,5 +12,6 @@ mod fmt;
 pub mod l2cap_bridge;
 pub mod netcore;
 pub mod packing;
+pub mod pairing;
 pub mod peripheral;
 pub mod unused;

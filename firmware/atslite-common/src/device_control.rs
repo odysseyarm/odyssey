@@ -8,6 +8,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use odyssey_protocol::v1::{BLE_SDU, Request, UNIT_USB_RX, UnitMsg};
+use tracker_link::pairing::Requester;
 
 /// A decoded request from any transport.
 #[derive(Debug)]
@@ -76,16 +77,6 @@ impl Origin {
         }
     }
 
-    /// Where an event that follows a request from this origin goes. A BLE event goes to
-    /// whichever session is up, because pairing can drop the one that asked. A USB event keeps
-    /// its connection, so a host that reconnected never receives it.
-    pub(crate) fn for_events(self) -> Self {
-        match self {
-            Self::Ble { .. } => Self::Ble { session: None },
-            bulk @ Self::UsbBulk { .. } => bulk,
-        }
-    }
-
     /// Largest transfer the unit accepts from this origin, as `Hello` advertises it.
     pub(crate) fn max_message(self) -> u16 {
         let limit = match self {
@@ -93,6 +84,26 @@ impl Origin {
             Self::Ble { .. } => BLE_SDU,
         };
         u16::try_from(limit).expect("transfer limits fit u16")
+    }
+}
+
+impl From<Origin> for Requester {
+    fn from(origin: Origin) -> Self {
+        match origin {
+            Origin::UsbBulk { generation } => Self::Usb { generation },
+            Origin::Ble { .. } => Self::Ble,
+        }
+    }
+}
+
+/// Where the end of a pairing window goes. Over BLE that is whichever session is up, because
+/// pairing can drop the one that asked. A USB host that reconnected never receives it.
+impl From<Requester> for Origin {
+    fn from(requester: Requester) -> Self {
+        match requester {
+            Requester::Usb { generation } => Self::UsbBulk { generation },
+            Requester::Ble => Self::Ble { session: None },
+        }
     }
 }
 
