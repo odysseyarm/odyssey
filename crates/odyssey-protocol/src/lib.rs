@@ -72,6 +72,7 @@ pub use list::List;
 pub use motion_clock::MotionClock;
 pub use product_id::{ProductId, USB_VENDOR_ID};
 pub use register::{Port, ReadRegisterResponse, Register, WriteRegister};
+pub use register_value::NumericSetting;
 pub use reports::{
     BatteryReport, ImpactReport, ImuReport, MarkersReport, SparseMarkersError, SparseMarkersReport,
     SpotFeature, SpotsReport,

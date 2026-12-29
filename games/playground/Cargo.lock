@@ -4614,6 +4614,7 @@ dependencies = [
  "nalgebra",
  "odyssey-common",
  "odyssey-protocol",
+ "odyssey-tracker-exposure",
  "serde",
  "serde_json",
  "tempfile",
@@ -4672,6 +4673,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "odyssey-tracker-exposure"
+version = "0.0.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

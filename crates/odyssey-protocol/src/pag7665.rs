@@ -8,7 +8,7 @@
 
 use core::ops::RangeInclusive;
 
-use crate::register_value::register_value;
+use crate::register_value::{NumericSetting, register_value};
 
 /// Exposure time and LED mode. See [`Exposure`].
 ///
@@ -154,7 +154,10 @@ impl Exposure {
     /// The times that a user can set, in microseconds.
     ///
     /// Since: Unreleased.
-    pub const MICROS: RangeInclusive<u16> = 100..=12_700;
+    pub const MICROS: RangeInclusive<u16> = Self::STEP_MICROS * *Self::STEPS.start() as u16
+        ..=Self::STEP_MICROS * *Self::STEPS.end() as u16;
+    /// The numbers of steps that a user can set. The register has 7 bits for them.
+    pub(crate) const STEPS: RangeInclusive<u8> = 1..=!LED_ALWAYS_ON;
 
     /// Takes a time in steps of 100 µs, and ignores bit 7.
     ///
@@ -187,7 +190,8 @@ impl Exposure {
     /// Since: Unreleased.
     #[must_use]
     pub fn from_micros(micros: u16) -> Self {
-        Self((micros / Self::STEP_MICROS).clamp(1, 127) as u8)
+        let micros = micros.clamp(*Self::MICROS.start(), *Self::MICROS.end());
+        Self((micros / Self::STEP_MICROS) as u8)
     }
 
     /// Returns the time in steps of 100 µs. The sensor exposes for 10 steps when this is 0.
@@ -218,6 +222,18 @@ impl Exposure {
     #[must_use]
     pub const fn register(self) -> u8 {
         LED_ALWAYS_ON | self.0
+    }
+}
+
+impl NumericSetting for Exposure {
+    /// Microseconds.
+    type Number = u16;
+
+    const RANGE: RangeInclusive<u16> = Self::MICROS;
+    const STEP: Option<u16> = Some(Self::STEP_MICROS);
+
+    fn from_number(number: u16) -> Option<Self> {
+        Self::from_exact_micros(number)
     }
 }
 
@@ -262,6 +278,22 @@ mod tests {
         for micros in [0, 99, 150, 12_701, 12_800, u16::MAX] {
             assert_eq!(Exposure::from_exact_micros(micros), None);
         }
+    }
+
+    #[test]
+    fn a_tracking_exposure_has_the_same_limits() {
+        for (exposure, gain, valid) in [
+            (1, 1, true),
+            (127, 8, true),
+            (0, 1, false),
+            (128, 1, false),
+            (1, 0, false),
+            (1, 9, false),
+        ] {
+            let tracking = crate::v1::TrackingExposure { exposure, gain };
+            assert_eq!(tracking.is_valid(), valid, "{tracking:?}");
+        }
+        assert_eq!(Exposure::MICROS, 100..=12_700);
     }
 
     #[test]

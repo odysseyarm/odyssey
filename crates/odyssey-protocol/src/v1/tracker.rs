@@ -10,6 +10,7 @@ use crate::control::MAX_BONDS;
 use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
 use crate::legacy::CombinedMarkersReport;
 use crate::marker_hint::MarkerHint;
+use crate::pag7665::{Exposure, Gain};
 use crate::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatch, ImuReport, List,
     MarkersReport, ReadRegisterResponse, Register, SparseMarkersReport, SpotsReport, WriteRegister,
@@ -37,7 +38,7 @@ impl TrackingExposure {
     /// Since: Unreleased.
     #[must_use]
     pub fn is_valid(self) -> bool {
-        (1..=127).contains(&self.exposure) && (1..=8).contains(&self.gain)
+        Exposure::STEPS.contains(&self.exposure) && Gain::RANGE.contains(&self.gain)
     }
 }
 

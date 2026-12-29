@@ -70,6 +70,7 @@ jobs:
               .#checks.x86_64-linux.release-proofs
               .#checks.x86_64-linux.wire-proofs
               .#checks.x86_64-linux.slot-table-proofs
+              .#checks.x86_64-linux.tracker-exposure-proofs
           - suite: cache
     env:
       GIT_CONFIG_COUNT: '1'

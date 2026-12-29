@@ -12,7 +12,7 @@ outputs:
     description: Protocol schema compatibility, tests and lints
     value: ${{ steps.select.outputs.protocols }}
   proofs:
-    description: Kani release and wire proofs
+    description: Kani and Verus proofs
     value: ${{ steps.select.outputs.proofs }}
   cache:
     description: Public cache boundary self-test

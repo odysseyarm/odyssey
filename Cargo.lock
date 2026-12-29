@@ -9887,6 +9887,7 @@ dependencies = [
  "nalgebra 0.35.0",
  "odyssey-common",
  "odyssey-protocol",
+ "odyssey-tracker-exposure",
  "serde",
  "serde_json",
  "tempfile",
@@ -9934,6 +9935,7 @@ dependencies = [
  "odyssey-playback",
  "odyssey-protocol",
  "odyssey-sim",
+ "odyssey-tracker-exposure",
  "odyssey-usb",
  "odyssey-usb-power",
  "odyssey-version",
@@ -10115,6 +10117,13 @@ dependencies = [
  "tower 0.4.13",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "odyssey-tracker-exposure"
+version = "0.0.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

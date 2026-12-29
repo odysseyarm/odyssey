@@ -1,6 +1,7 @@
 //! Moving a tracker between screens, and what happens to it when its group changes.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use odyssey_common::{MarkerPower, ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::{
@@ -10,19 +11,22 @@ use odyssey_hub_common::config::{
 use odyssey_hub_server_interface::tracker_screens_reply::Uses;
 use odyssey_hub_server_interface::{self as wire, TrackerScreensReply};
 use odyssey_protocol::pag7665::{Exposure, FRAME_RATE_REGISTER};
+use odyssey_tracker_exposure::RETRY_DELAY_MILLIS;
 use tokio::sync::watch;
 
 use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
     ScreenGroupStore, WAIT, WireError, device, hello, oneshot, start_handler_with_screens,
 };
-use crate::device_tasks::handler::exposure_control::EXPOSURE_RETRY_DELAY;
+use crate::device_tasks::handler::check_exposure;
 use crate::device_tasks::messages::TaskError;
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::wire_list;
 
 mod any_order;
+
+const EXPOSURE_RETRY_DELAY: Duration = Duration::from_millis(RETRY_DELAY_MILLIS);
 
 /// The screens in these tests look alike, so each has a group of its own.
 const FIRST: ScreenGroupId = ScreenGroupId::new(0x1_0000);
@@ -678,4 +682,16 @@ async fn a_cable_that_goes_in_gets_the_groups_exposure() {
             .collect();
         assert_eq!(exposures, [(20, 2)]);
     }
+}
+
+#[test]
+fn a_refused_exposure_names_what_the_sensor_takes() {
+    let refusal = check_exposure(ScreenExposurePreset {
+        exposure_us: 12_800,
+        gain: 1,
+    });
+    assert_eq!(
+        refusal.unwrap_err().to_string(),
+        "Use an exposure from 100 to 12700 µs in steps of 100 µs, and a gain from 1 to 8."
+    );
 }

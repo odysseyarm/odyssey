@@ -10,6 +10,7 @@ Each file records one choice between real alternatives: the facts that forced it
 | [kani-proofs](kani-proofs.md) | Wire layouts and release rules are proved with Kani | engineering |
 | [merge-queue](merge-queue.md) | Pull requests reach master through the merge queue | engineering |
 | [one-nix-release](one-nix-release.md) | The workstation and CI run one Nix release | engineering |
+| [verus-proofs](verus-proofs.md) | Rules that must survive any number of steps are proved with Verus | engineering |
 | [workstation-runners](workstation-runners.md) | Heavy CI jobs may run on the workstation, for anyone who can push a branch (partly built) | engineering |
 
 ## Adding or changing a decision

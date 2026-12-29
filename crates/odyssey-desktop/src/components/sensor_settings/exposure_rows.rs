@@ -2,15 +2,14 @@
 
 use gpui::component::input::InputState;
 use gpui::{App, Entity, IntoElement, ParentElement as _, Styled as _, div};
-use odyssey_protocol::pag7665::{Exposure, Gain};
+use odyssey_protocol::pag7665::Gain;
 
+use super::field_issue::parse;
 use super::number_field::limited_row;
 use super::tracker_exposure::ExposureGain;
 use crate::theme::Palette;
 
-const EXPOSURE_ISSUE: &str = "Enter 100 to 12,700 microseconds in steps of 100.";
 const GAIN_MULTIPLIER_PER_STEP: u8 = 4;
-const GAIN_ISSUE: &str = "Enter a whole number from 1 to 8.";
 
 /// The exposure in microseconds as milliseconds, for display next to the field.
 fn exposure_hint(raw: &str) -> String {
@@ -20,31 +19,28 @@ fn exposure_hint(raw: &str) -> String {
 
 /// The amplification a gain register value gives, for display next to the field.
 fn gain_hint(raw: &str) -> String {
-    match parse_gain(raw) {
-        Some(gain) => format!("1 to 8 ({}x)", gain.get() * GAIN_MULTIPLIER_PER_STEP),
-        None => "1 to 8 (4x to 32x)".into(),
+    let amplification = |gain| gain * GAIN_MULTIPLIER_PER_STEP;
+    let (min, max) = Gain::RANGE.into_inner();
+    match parse::<Gain>("gain", raw) {
+        Ok(gain) => format!("{min} to {max} ({}x)", amplification(gain.get())),
+        Err(_) => format!(
+            "{min} to {max} ({}x to {}x)",
+            amplification(min),
+            amplification(max)
+        ),
     }
-}
-
-fn parse_exposure(raw: &str) -> Option<Exposure> {
-    Exposure::from_exact_micros(raw.trim().parse().ok()?)
-}
-
-fn parse_gain(raw: &str) -> Option<Gain> {
-    Gain::new(raw.trim().parse().ok()?)
 }
 
 /// The exposure and gain that were typed, or what is wrong with each of them.
 pub(crate) fn parse_exposure_gain(
     exposure: &str,
     gain: &str,
-) -> Result<ExposureGain, [Option<&'static str>; 2]> {
-    match (parse_exposure(exposure), parse_gain(gain)) {
-        (Some(exposure), Some(gain)) => Ok(ExposureGain { exposure, gain }),
-        (exposure, gain) => Err([
-            exposure.is_none().then_some(EXPOSURE_ISSUE),
-            gain.is_none().then_some(GAIN_ISSUE),
-        ]),
+) -> Result<ExposureGain, [Option<String>; 2]> {
+    match (parse("exposure", exposure), parse("gain", gain)) {
+        (Ok(exposure), Ok(gain)) => Ok(ExposureGain { exposure, gain }),
+        (exposure, gain) => {
+            Err([exposure.err(), gain.err()].map(|issue| issue.map(|issue| issue.message)))
+        }
     }
 }
 
@@ -74,7 +70,7 @@ pub(crate) fn exposure_rows(
             "Exposure",
             exposure,
             Some(format!("microseconds ({})", exposure_hint(&exposure_text))),
-            exposure_issue.map(Into::into),
+            exposure_issue,
             read_only,
             palette,
         ))
@@ -82,7 +78,7 @@ pub(crate) fn exposure_rows(
             "Gain",
             gain,
             Some(gain_hint(&gain_text)),
-            gain_issue.map(Into::into),
+            gain_issue,
             read_only,
             palette,
         ))
@@ -98,6 +94,12 @@ mod tests {
     }
 
     #[test]
+    fn the_gain_hint_shows_the_amplification() {
+        assert_eq!(gain_hint(""), "1 to 8 (4x to 32x)");
+        assert_eq!(gain_hint("3"), "1 to 8 (12x)");
+    }
+
+    #[test]
     fn whole_hundreds_of_microseconds_and_a_gain_of_one_to_eight_are_taken() {
         let values = |exposure, gain| {
             let typed = parse_exposure_gain(exposure, gain).unwrap();
@@ -105,25 +107,20 @@ mod tests {
         };
         assert_eq!(values("4000", "4"), (4000, 4));
         assert_eq!(values(" 12700 ", "8"), (12_700, 8));
-        assert_eq!(
-            parse_exposure_gain("4050", "4").err().unwrap()[0],
-            Some(EXPOSURE_ISSUE)
-        );
-        assert_eq!(
-            parse_exposure_gain("12800", "4").err().unwrap()[0],
-            Some(EXPOSURE_ISSUE)
-        );
-        assert_eq!(
-            parse_exposure_gain("4000", "0").err().unwrap()[1],
-            Some(GAIN_ISSUE)
-        );
-        assert_eq!(
-            parse_exposure_gain("4000", "9").err().unwrap()[1],
-            Some(GAIN_ISSUE)
-        );
-        assert_eq!(
-            parse_exposure_gain("", "").err().unwrap(),
-            [Some(EXPOSURE_ISSUE), Some(GAIN_ISSUE)]
-        );
+    }
+
+    #[test]
+    fn each_field_says_which_numbers_it_takes() {
+        let issues = |exposure, gain| parse_exposure_gain(exposure, gain).err().unwrap();
+        for exposure in ["0", "4050", "12800"] {
+            let expected = "Enter a number from 100 to 12700 in steps of 100.";
+            assert_eq!(issues(exposure, "4"), [Some(expected.into()), None]);
+        }
+        for gain in ["0", "9"] {
+            let expected = "Enter a number from 1 to 8.";
+            assert_eq!(issues("4000", gain), [None, Some(expected.into())]);
+        }
+        let empty = || Some("Enter a value.".to_owned());
+        assert_eq!(issues("", ""), [empty(), empty()]);
     }
 }

@@ -4,6 +4,8 @@
 use std::fmt::Display;
 use std::ops::RangeInclusive;
 
+use odyssey_protocol::NumericSetting;
+
 use super::op_status::OpStatus;
 
 /// A value the user typed that cannot be sent to the device.
@@ -13,31 +15,43 @@ pub(super) struct FieldIssue {
     pub(super) message: String,
 }
 
-/// Turns the text of an unsigned field into the setting that `build` makes of the number, so a typo
-/// is reported instead of silently turning into a default that gets written to the sensor. `range`
-/// tells the user which numbers `build` takes.
-fn parse<T, S>(
+/// Turns the text of a field into a setting, so a typo is reported instead of silently turning into
+/// a default that gets written to the sensor. The issue says which numbers the setting takes.
+pub(super) fn parse<S>(field: &'static str, raw: &str) -> Result<S, FieldIssue>
+where
+    S: NumericSetting<Number: TryFrom<u32>>,
+{
+    let (min, max) = S::RANGE.into_inner();
+    let numbers = match S::STEP {
+        Some(step) => format!("from {min} to {max} in steps of {step}"),
+        None => format!("from {min} to {max}"),
+    };
+    parse_with(field, raw, &numbers, S::from_number)
+}
+
+/// Makes a setting of the number in a field with `build`. `numbers` tells the user which ones it
+/// takes.
+fn parse_with<T, S>(
     field: &'static str,
     raw: &str,
-    range: &RangeInclusive<T>,
+    numbers: &str,
     build: impl FnOnce(T) -> Option<S>,
 ) -> Result<S, FieldIssue>
 where
-    T: Display + TryFrom<u32>,
+    T: TryFrom<u32>,
 {
     let issue = |message| FieldIssue { field, message };
-    let (min, max) = (range.start(), range.end());
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(issue("Enter a value.".into()));
     }
     let Ok(number) = raw.parse::<u32>() else {
-        return Err(issue(format!("Enter a whole number from {min} to {max}.")));
+        return Err(issue(format!("Enter a whole number {numbers}.")));
     };
     T::try_from(number)
         .ok()
         .and_then(build)
-        .ok_or_else(|| issue(format!("Enter a number from {min} to {max}.")))
+        .ok_or_else(|| issue(format!("Enter a number {numbers}.")))
 }
 
 pub(super) fn issue_for<'a>(issues: &'a [FieldIssue], field: &str) -> Option<&'a str> {
@@ -68,9 +82,17 @@ pub(super) struct FieldChecker {
 }
 
 impl FieldChecker {
-    /// The setting that `build` makes of the number in a field. `range` tells the user which
-    /// numbers it takes. `None` means the field was invalid and an issue was recorded.
-    pub(super) fn parse<T, S>(
+    /// The setting in a field. `None` means the field was invalid and an issue was recorded.
+    pub(super) fn setting<S>(&mut self, field: &'static str, raw: &str) -> Option<S>
+    where
+        S: NumericSetting<Number: TryFrom<u32>>,
+    {
+        self.record(parse(field, raw))
+    }
+
+    /// The same for a field whose limits depend on another one, or that picks from a list. `build`
+    /// makes the setting, and `range` tells the user which numbers it takes.
+    pub(super) fn in_range<T, S>(
         &mut self,
         field: &'static str,
         raw: &str,
@@ -80,14 +102,17 @@ impl FieldChecker {
     where
         T: Display + TryFrom<u32>,
     {
-        parse(field, raw, range, build)
-            .map_err(|issue| self.issues.push(issue))
-            .ok()
+        let numbers = format!("from {} to {}", range.start(), range.end());
+        self.record(parse_with(field, raw, &numbers, build))
+    }
+
+    fn record<S>(&mut self, parsed: Result<S, FieldIssue>) -> Option<S> {
+        parsed.map_err(|issue| self.issues.push(issue)).ok()
     }
 
     /// A field that takes every number of its type.
     pub(super) fn byte(&mut self, field: &'static str, raw: &str) -> Option<u8> {
-        self.parse(field, raw, &(0..=u8::MAX), Some)
+        self.in_range(field, raw, &(0..=u8::MAX), Some)
     }
 
     /// The recorded issues. Call after a failed `let ... else` on the checked
@@ -138,7 +163,7 @@ mod tests {
 
     #[test]
     fn unsigned_fields_accept_boundaries_and_reject_invalid_input() {
-        let byte = |raw| parse("value", raw, &(0..=u8::MAX), Some);
+        let byte = |raw| parse_with::<u8, _>("value", raw, "from 0 to 255", Some);
         assert!(matches!(byte("0"), Ok(0)));
         assert!(matches!(byte("255"), Ok(255)));
         assert!(matches!(byte(" 40 "), Ok(40)));
@@ -153,7 +178,7 @@ mod tests {
     #[test]
     fn the_message_names_the_numbers_that_a_field_takes() {
         for raw in ["0", "9", "300"] {
-            match parse("value", raw, &Gain::RANGE, Gain::new) {
+            match parse::<Gain>("value", raw) {
                 Ok(value) => panic!("accepted {raw:?} as {value:?}"),
                 Err(issue) => assert_eq!(issue.message, "Enter a number from 1 to 8."),
             }

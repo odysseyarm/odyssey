@@ -203,13 +203,7 @@ impl PajSensorSettingsForm {
         let smallest = errors.number("area threshold min", &self.area_threshold_min);
         let largest = errors
             .number("area threshold max", &self.area_threshold_max)
-            .and_then(|area| {
-                errors.in_range(
-                    "area threshold max",
-                    &LargestArea::RANGE,
-                    LargestArea::new(area),
-                )
-            });
+            .and_then(|area| errors.setting::<LargestArea>("area threshold max", area));
         let areas = smallest.zip(largest).and_then(|(smallest, largest)| {
             errors.check(
                 "area threshold min",
@@ -219,21 +213,17 @@ impl PajSensorSettingsForm {
         });
         let object_count = errors
             .number("max object count", &self.max_object_cnt)
-            .and_then(|count| {
-                errors.in_range(
-                    "max object count",
-                    &ObjectCount::RANGE,
-                    ObjectCount::new(count),
-                )
-            });
+            .and_then(|count| errors.setting::<ObjectCount>("max object count", count));
         let exposure = errors.number("exposure time", &self.exposure_time);
         let frame_period = errors
             .number("frame period", &self.frame_period)
             .and_then(|period| {
+                let (min, max) = FramePeriod::RANGE.into_inner();
+                let ms = |period| f64::from(period) / 10_000.0;
                 errors.check(
                     "frame period",
                     FramePeriod::new(period),
-                    "must be between 4.978 ms and 104.8575 ms",
+                    format!("must be between {} ms and {} ms", ms(min), ms(max)),
                 )
             });
         let timing = frame_period.zip(exposure).and_then(|(period, exposure)| {
@@ -245,7 +235,7 @@ impl PajSensorSettingsForm {
         });
         let mut resolution = |name, text| {
             let value = errors.number(name, text)?;
-            errors.in_range(name, &Resolution::RANGE, Resolution::new(value))
+            errors.setting::<Resolution>(name, value)
         };
         let resolution_x = resolution("scale resolution X", &self.resolution_x);
         let resolution_y = resolution("scale resolution Y", &self.resolution_y);

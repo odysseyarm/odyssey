@@ -196,6 +196,14 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue({"host", "ffi", "protocols", "proofs", "tracking"} <= affected)
         self.assertFalse({"uniffi", "xtask"} & affected)
 
+    def test_crates_proved_with_verus_run_the_proofs(self) -> None:
+        for path in (
+            "crates/odyssey-tracker-exposure/src/proofs.rs",
+            "firmware/slot-table/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("proofs", select(path))
+
     def test_protocol_sources_dependencies_and_fixtures_run_compatibility(self) -> None:
         for path in (
             "crates/odyssey-protocol/src/packet.rs",

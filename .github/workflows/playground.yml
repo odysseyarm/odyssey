@@ -13,6 +13,7 @@ on:
       - crates/odyssey-hub-server-interface/**
       - crates/odyssey-protocol/**
       - crates/odyssey-protocol-macros/**
+      - crates/odyssey-tracker-exposure/**
       - crates/odyssey-desktop/fonts/**
       # The crates above inherit their dependency versions and lints from it.
       - Cargo.toml
