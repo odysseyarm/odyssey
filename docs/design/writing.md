@@ -110,7 +110,7 @@ Settings
   tracker." not "The change will be applied when …".
   ([Microsoft](https://learn.microsoft.com/en-ie/windows/apps/design/style/writing-style))
 
-### Setup and pairing
+### Pairing
 
 - Pair one thing with another, and name both: "Pair with this computer", "Pair a
   tracker with a dongle". Not "Pair this computer" or "Pair to".
@@ -239,7 +239,8 @@ point of aim without changing the saved sight offset.
   ([Rust API Guidelines](https://rust-lang.github.io/api-guidelines/documentation.html), [Rust std](https://raw.githubusercontent.com/rust-lang/rust/master/library/core/src/ffi/c_str.rs))
 - Optional returns put the value first: "Returns X, or `None` if Y."
   ([Rust std](https://raw.githubusercontent.com/rust-lang/rust/master/library/core/src/slice/mod.rs), [libusb](https://raw.githubusercontent.com/libusb/libusb/master/libusb/core.c))
-- Put units in the description: "in milliseconds".
+- Put the unit beside the value: "4.0 ms". Where a field has no room for it, name it in
+  the description: "in milliseconds".
   ([.NET](https://raw.githubusercontent.com/wiki/dotnet/dotnet-api-docs/Property-Value.md))
 - Availability is one line, `Since: Odyssey Desktop 0.7.4.`, on the
   declaration. [Rust API conventions](../development/rust-api.md) says which
@@ -266,7 +267,7 @@ point of aim without changing the saved sight offset.
   ([Nygard](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions), [MADR](https://adr.github.io/madr))
 - Changelogs group entries under Added, Changed, Deprecated, Removed, Fixed and
   Security, newest version first. Entries describe the new behavior in the
-  present tense ("Setup now shows …"). To choose between Fixed and Changed,
+  present tense ("Home now shows …"). To choose between Fixed and Changed,
   ask whether the old behavior was a bug. Mark breaking entries
   `**Breaking:**`.
   ([Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.0.0/))

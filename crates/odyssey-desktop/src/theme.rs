@@ -1,14 +1,67 @@
-//! The brand palette from `docs/design/tokens.css`, for GPUI views.
+//! The dark values of `docs/design/tokens.css`, for GPUI views. Desktop is always dark.
 //!
 //! The token file stays the source of truth. The values below mirror it and
-//! must change with it. The palette follows the system appearance, like the
-//! stylesheet's `prefers-color-scheme` rule.
+//! must change with it.
 
 use std::borrow::Cow;
 
-use gpui::{App, Global, Rgba, WindowAppearance};
+use gpui::component::scroll::ScrollbarMode;
+use gpui::component::theme::{Theme, ThemeMode};
+use gpui::{App, Rgba, SharedString, WindowAppearance, px};
 
-pub(crate) fn load_ui_font(cx: &mut App) {
+/// The app's font. A window has to ask for it, unless [`gpui::open_window`] opened it.
+pub(crate) fn font(cx: &App) -> SharedString {
+    Theme::global(cx).font_family.clone()
+}
+
+/// Gives the component library's widgets, and the window frames on macOS, the look of the app.
+pub(crate) fn apply(cx: &mut App) {
+    let has_font = load_ui_font(cx);
+    cx.set_window_appearance(Some(WindowAppearance::Dark));
+    // Loads the library's own dark theme, which would replace what is set together with it.
+    Theme::change(ThemeMode::Dark, None, cx);
+    Theme::update(cx, |theme| {
+        if has_font {
+            theme.font_family = "Inter".into();
+        }
+        theme.radius = px(RADIUS);
+        theme.radius_lg = px(RADIUS_LG);
+        // The rest of the time, or where the system hides scrollbars until something
+        // scrolls, pointing at the right edge shows the scrollbar.
+        if theme.scrollbar_mode == ScrollbarMode::Scrolling {
+            theme.scrollbar_mode = ScrollbarMode::Hover;
+        }
+        let p = &PALETTE;
+        let colors = &mut theme.colors;
+        colors.background = p.canvas.into();
+        colors.foreground = p.fg.into();
+        colors.border = p.line.into();
+        colors.input = p.fg_faint.into();
+        colors.ring = p.accent.into();
+        colors.caret = p.accent.into();
+        colors.muted = p.control.into();
+        colors.muted_foreground = p.fg_muted.into();
+        colors.popover = p.surface_hover.into();
+        colors.popover_foreground = p.fg.into();
+        colors.accent = p.control.into();
+        colors.accent_foreground = p.fg_strong.into();
+        colors.primary = p.accent.into();
+        colors.primary_hover = p.accent_strong.into();
+        colors.primary_active = p.accent.into();
+        colors.primary_foreground = p.on_accent.into();
+        colors.secondary = p.control.into();
+        colors.secondary_hover = p.control_hover.into();
+        colors.secondary_active = p.control_hover.into();
+        colors.secondary_foreground = p.fg_strong.into();
+        colors.slider_bar = p.accent.into();
+        colors.slider_thumb = p.fg_strong.into();
+        colors.switch = p.control_hover.into();
+        colors.switch_thumb = p.fg_strong.into();
+    });
+}
+
+/// Whether the interface font is there.
+fn load_ui_font(cx: &App) -> bool {
     // Static faces let GPUI select each weight without variable-axis support.
     // Inter 4.1: https://github.com/rsms/inter/releases/tag/v4.1
     let faces: [&[u8]; 5] = [
@@ -18,15 +71,13 @@ pub(crate) fn load_ui_font(cx: &mut App) {
         include_bytes!("../fonts/Inter-Bold.ttf"),
         include_bytes!("../fonts/Inter-Italic.ttf"),
     ];
-    match cx
+    let added = cx
         .text_system()
-        .add_fonts(faces.into_iter().map(Cow::Borrowed).collect())
-    {
-        Ok(()) => gpui::component::Theme::update(cx, |theme| {
-            theme.font_family = "Inter".into();
-        }),
-        Err(error) => tracing::warn!("Could not load bundled Inter fonts: {error:#}"),
+        .add_fonts(faces.into_iter().map(Cow::Borrowed).collect());
+    if let Err(error) = &added {
+        tracing::warn!("Could not load bundled Inter fonts: {error:#}");
     }
+    added.is_ok()
 }
 
 /// `gpui::rgb` is not `const`, and the palettes below are.
@@ -45,6 +96,9 @@ pub(crate) struct Palette {
     pub surface: Rgba,
     pub surface_alt: Rgba,
     pub surface_hover: Rgba,
+    /// A button, or the chosen option in a row of them.
+    pub control: Rgba,
+    pub control_hover: Rgba,
     pub line: Rgba,
     pub line_strong: Rgba,
     pub fg: Rgba,
@@ -61,20 +115,17 @@ pub(crate) struct Palette {
     pub success_soft: Rgba,
     pub warning: Rgba,
     pub warning_ink: Rgba,
-    pub warning_soft: Rgba,
     pub on_warning: Rgba,
     pub danger: Rgba,
     pub danger_ink: Rgba,
-    pub danger_soft: Rgba,
     pub on_danger: Rgba,
     pub info: Rgba,
     pub info_ink: Rgba,
-    pub info_soft: Rgba,
     /// Outline of a drawn object.
     pub art_outline: Rgba,
 }
 
-/// Colors of the pistol and the ATS in drawings. Objects keep their color in both themes.
+/// Colors of the pistol and the ATS in drawings.
 pub(crate) struct Art {
     pub slide: Rgba,
     pub frame: Rgba,
@@ -95,96 +146,54 @@ pub(crate) const ART: Art = Art {
     glass: rgb(0x0086_9296),
 };
 
+/// The zero target: bright paper with a dark center, without color.
+pub(crate) struct Target {
+    pub paper: Rgba,
+    pub line: Rgba,
+    pub bull: Rgba,
+}
+
+pub(crate) const TARGET: Target = Target {
+    paper: rgb(0x00ec_e8e6),
+    line: rgb(0x0085_7f7d),
+    bull: rgb(0x0012_1111),
+};
+
 /// Corner radii from the tokens, in pixels.
 pub(crate) const RADIUS_SM: f32 = 6.0;
-pub(crate) const RADIUS: f32 = 10.0;
-pub(crate) const RADIUS_LG: f32 = 14.0;
-pub(crate) const RADIUS_XL: f32 = 22.0;
-pub(crate) const MOTION_STATUS_PULSE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const RADIUS: f32 = 8.0;
+pub(crate) const RADIUS_LG: f32 = 12.0;
+pub(crate) const RADIUS_XL: f32 = 16.0;
 pub(crate) const MOTION_SPINNER: std::time::Duration = std::time::Duration::from_millis(900);
 
-impl Palette {
-    const LIGHT: Self = Self {
-        canvas: rgb(0x00fa_f8f7),
-        surface: rgb(0x00ff_ffff),
-        surface_alt: rgb(0x00f1_eeed),
-        surface_hover: rgb(0x00e9_e5e4),
-        line: rgb(0x00e5_e0df),
-        line_strong: rgb(0x00cf_c9c8),
-        fg: rgb(0x002b_2727),
-        fg_strong: rgb(0x0011_1111),
-        fg_muted: rgb(0x005f_5957),
-        fg_faint: rgb(0x0085_7f7e),
-        accent: rgb(0x00ff_a44f),
-        accent_strong: rgb(0x00ff_b36b),
-        accent_ink: rgb(0x0099_4a00),
-        accent_soft: rgb(0x00ff_e4c9),
-        on_accent: rgb(0x0011_1111),
-        success: rgb(0x001a_7f37),
-        success_ink: rgb(0x0017_6f30),
-        success_soft: rgb(0x00e3_f6e8),
-        warning: rgb(0x00fb_bf24),
-        warning_ink: rgb(0x008a_5a00),
-        warning_soft: rgb(0x00ff_f4d6),
-        on_warning: rgb(0x001c_1917),
-        danger: rgb(0x00c4_302b),
-        danger_ink: rgb(0x00b4_2823),
-        danger_soft: rgb(0x00fd_e8e7),
-        on_danger: rgb(0x00ff_ffff),
-        info: rgb(0x000b_5cad),
-        info_ink: rgb(0x000b_5cad),
-        info_soft: rgb(0x00e5_f1ff),
-        art_outline: rgb(0x002b_2727),
-    };
-    const DARK: Self = Self {
-        canvas: rgb(0x0027_2525),
-        surface: rgb(0x002f_2c2c),
-        surface_alt: rgb(0x001f_1d1d),
-        surface_hover: rgb(0x003a_3636),
-        line: rgb(0x0045_403f),
-        line_strong: rgb(0x005f_5957),
-        fg: rgb(0x00e5_e0df),
-        fg_strong: rgb(0x00ff_ffff),
-        fg_muted: rgb(0x00b5_b0af),
-        fg_faint: rgb(0x0085_7f7e),
-        accent: rgb(0x00ff_a44f),
-        accent_strong: rgb(0x00ff_b36b),
-        accent_ink: rgb(0x00ff_a44f),
-        accent_soft: rgb(0x003d_2510),
-        on_accent: rgb(0x0011_1111),
-        success: rgb(0x002e_a043),
-        success_ink: rgb(0x004a_c26b),
-        success_soft: rgb(0x0016_301e),
-        warning: rgb(0x00fb_bf24),
-        warning_ink: rgb(0x00fb_bf24),
-        warning_soft: rgb(0x003a_2e10),
-        on_warning: rgb(0x001c_1917),
-        danger: rgb(0x00c4_302b),
-        danger_ink: rgb(0x00ff_7b72),
-        danger_soft: rgb(0x003d_1a19),
-        on_danger: rgb(0x00ff_ffff),
-        info: rgb(0x006c_b6ff),
-        info_ink: rgb(0x006c_b6ff),
-        info_soft: rgb(0x0015_263b),
-        art_outline: rgb(0x0011_1111),
-    };
-
-    pub(crate) fn for_appearance(appearance: WindowAppearance) -> Self {
-        match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::DARK,
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::LIGHT,
-        }
-    }
-}
-
-/// Holds the palette for the system appearance. Views read it with
-/// [`palette`], and the shell refreshes it when the appearance changes.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ActivePalette(pub Palette);
-
-impl Global for ActivePalette {}
-
-/// A copy of the active palette, so a view holding it can still use its context mutably.
-pub(crate) fn palette(cx: &App) -> Palette {
-    cx.global::<ActivePalette>().0
-}
+pub(crate) const PALETTE: Palette = Palette {
+    canvas: rgb(0x0012_1111),
+    surface: rgb(0x001e_1c1b),
+    surface_alt: rgb(0x000b_0a0a),
+    surface_hover: rgb(0x002a_2726),
+    control: rgb(0x0035_3130),
+    control_hover: rgb(0x0042_3d3b),
+    line: rgb(0x002a_2726),
+    line_strong: rgb(0x005f_5957),
+    fg: rgb(0x00e5_e0df),
+    fg_strong: rgb(0x00ff_ffff),
+    fg_muted: rgb(0x00b5_b0af),
+    fg_faint: rgb(0x0085_7f7e),
+    accent: rgb(0x00ff_a44f),
+    accent_strong: rgb(0x00ff_b36b),
+    accent_ink: rgb(0x00ff_a44f),
+    accent_soft: rgb(0x003d_2510),
+    on_accent: rgb(0x0011_1111),
+    success: rgb(0x002e_a043),
+    success_ink: rgb(0x004a_c26b),
+    success_soft: rgb(0x0016_301e),
+    warning: rgb(0x00fb_bf24),
+    warning_ink: rgb(0x00fb_bf24),
+    on_warning: rgb(0x001c_1917),
+    danger: rgb(0x00c4_302b),
+    danger_ink: rgb(0x00ff_7b72),
+    on_danger: rgb(0x00ff_ffff),
+    info: rgb(0x006c_b6ff),
+    info_ink: rgb(0x006c_b6ff),
+    art_outline: rgb(0x0011_1111),
+};

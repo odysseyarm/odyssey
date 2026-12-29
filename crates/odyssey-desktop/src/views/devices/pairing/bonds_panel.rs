@@ -11,7 +11,7 @@ use odyssey_hub_common::device::Device;
 use super::{MAX_BONDS, NOT_CONNECTED, on_runtime};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
-use crate::theme::palette;
+use crate::theme::PALETTE;
 use crate::views::device_label::format_address;
 use crate::views::devices::MONO_FONT;
 
@@ -214,7 +214,7 @@ impl BondsPanel {
 
 impl Render for BondsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let id = cx.entity_id();
         let section = div().id(("paired-hosts", id)).flex().flex_col().gap_2();
         let muted = |text: String| div().text_xs().italic().text_color(p.fg_muted).child(text);

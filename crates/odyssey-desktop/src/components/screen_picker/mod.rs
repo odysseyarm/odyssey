@@ -13,4 +13,4 @@ mod platform;
 
 pub(crate) use monitor_layout::{DesktopRect, MonitorInfo};
 pub(crate) use monitor_selection::{MonitorSelection, fullscreen_options};
-pub(crate) use picker::ScreenPicker;
+pub(crate) use picker::{ScreenPicker, display_diagram};

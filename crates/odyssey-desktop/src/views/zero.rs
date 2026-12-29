@@ -9,21 +9,21 @@ mod device_sync;
 mod history;
 mod readiness;
 mod shot_delay_control;
+mod target;
 mod tracker_choice;
 mod zeroing;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use device_controls::DeviceControls;
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
+use gpui::component::switch::Switch;
 use gpui::{
-    App, AppContext as _, Context, DisplayId, Entity, FocusHandle, Focusable as _, Global, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    App, AppContext as _, Context, DisplayId, Entity, FocusHandle, Focusable as _, FontWeight,
+    Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowHandle,
-    WindowKind, div, img, px, relative,
+    WindowKind, div, px,
 };
 use history::HistoryByDevice;
 use odyssey_common::ScreenId;
@@ -32,20 +32,15 @@ use odyssey_hub_common::events::TrackingEvent;
 
 use crate::components::screen_picker::fullscreen_options;
 use crate::components::scroll::scroll_area;
-use crate::components::ui::{AlertKind, ButtonKind, alert, button, card_title};
+use crate::components::ui::{self, AlertKind, ButtonKind, alert, button};
+use crate::components::wizard::Icon;
 use crate::hub::{Hub, HubHandle};
-use crate::theme::palette;
+use crate::theme::{self, PALETTE, RADIUS_LG};
 use crate::workspace::{Workspace, WorkspaceHandle};
 
 /// Target and live aim use the same full-window coordinate space, not sidebar bounds.
 const ZERO_TARGET: nalgebra::Vector2<f32> = nalgebra::Vector2::new(0.5, 0.5);
-const TARGET_IMAGE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/images/target.png"
-));
-const TARGET_IMAGE_SIZE: (f32, f32) = (2021.0, 2481.0);
-const TARGET_MAX_WIDTH: f32 = 11.0 * 96.0;
-const TARGET_MAX_WIDTH_FRACTION: f32 = 0.4;
+const SIDEBAR_WIDTH: f32 = 360.0;
 const TRACKING_MAX_AGE: Duration = Duration::from_millis(500);
 /// How long the tracker may take to answer a command.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -146,7 +141,6 @@ struct ZeroView {
     selected_device: Option<[u8; 6]>,
     history: HistoryByDevice,
     tracking: HashMap<[u8; 6], (TrackingEvent, Instant)>,
-    target: Arc<Image>,
     focus: FocusHandle,
     tracker_search: Entity<InputState>,
     /// Keep zeroing on each shot. Only lasts while this window is open, so a later
@@ -212,7 +206,6 @@ impl ZeroView {
             selected_device: None,
             history: HistoryByDevice::new(),
             tracking: HashMap::new(),
-            target: Arc::new(Image::from_bytes(ImageFormat::Png, TARGET_IMAGE.to_vec())),
             focus,
             tracker_search,
             zero_on_each_shot: true,
@@ -250,7 +243,7 @@ impl ZeroView {
         self.history_task.take();
         cx.set_global(ZeroWindow::Closed(std::mem::take(&mut self.controls)));
         window.remove_window();
-        // Setup says when a zero isn't saved, see `left_unsaved`.
+        // Home says when a zero isn't saved, see `left_unsaved`.
         self.workspace.update(cx, |_, cx| cx.notify());
         cx.defer(crate::shell::raise_main);
     }
@@ -303,10 +296,9 @@ impl ZeroView {
 
 impl Render for ZeroView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
-        let target_width =
-            TARGET_MAX_WIDTH.min(window.viewport_size().width.as_f32() * TARGET_MAX_WIDTH_FRACTION);
-        let target_height = target_width * TARGET_IMAGE_SIZE.1 / TARGET_IMAGE_SIZE.0;
+        let p = &PALETTE;
+        let viewport = window.viewport_size();
+        let diameter = target::diameter([viewport.width.as_f32(), viewport.height.as_f32()]);
         let selected = self
             .selected_device
             .and_then(|uuid| self.controls.get(&uuid))
@@ -317,13 +309,28 @@ impl Render for ZeroView {
             let controls = controls.read(cx);
             (controls.busy(), controls.state.unsaved)
         });
-        let mut sidebar = div().id("zero-sidebar").size_full().p_4().flex().flex_col().gap_3()
+        let back = button("zero-return", "Back to Home", ButtonKind::Secondary, p)
+            .icon_only(Icon::Back)
+            .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx)));
+        let title = div()
+            .text_xl()
+            .font_weight(FontWeight::BOLD)
+            .text_color(p.fg_strong)
+            .child("Zero tracker");
+        let mut sidebar = div()
+            .id("zero-sidebar")
+            .size_full()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_4()
             .occlude()
-            .bg(p.surface).text_color(p.fg)
-            .child(card_title(p, "Zero tracker"))
-            .child(div().text_sm().text_color(p.fg_muted).child("Zeroing makes the red crosshair match where you aim. When the crosshair stays on the center, select Save zero."))
-            .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
-                .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
+            .bg(p.surface_alt)
+            .text_color(p.fg)
+            .child(div().flex().items_center().gap_3().child(back).child(title))
+            .child(div().text_sm().text_color(p.fg_muted).child(
+                "The orange cross shows where your tracker aims. Zero until it matches your sights, then select Save zero.",
+            ));
         sidebar = self.tracker_choice(sidebar, p, cx);
         for (&uuid, controls) in &self.controls {
             if self.selected_device != Some(uuid) && controls.read(cx).state.has_unsaved_zero() {
@@ -374,42 +381,31 @@ impl Render for ZeroView {
         }
         if let Some(controls) = selected {
             let each_shot = self.zero_on_each_shot;
+            let toggle = Switch::new("zero-each-shot")
+                .checked(each_shot)
+                .accessibility_label("Zero on each shot")
+                .on_click(cx.listener(|zero, checked: &bool, window, cx| {
+                    zero.zero_on_each_shot = *checked;
+                    if !*checked
+                        && let Some(controls) = zero
+                            .selected_device
+                            .and_then(|uuid| zero.controls.get(&uuid))
+                            .cloned()
+                    {
+                        controls.update(cx, |controls, cx| {
+                            controls.state.cancel("Stopped waiting for a shot.");
+                            cx.notify();
+                        });
+                    }
+                    zero.focus.focus(window, cx);
+                    cx.notify();
+                }));
+            let note = "Turn this off to fire without changing the zero.";
             sidebar = sidebar.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .child(
-                        Checkbox::new("zero-each-shot")
-                            .checked(each_shot)
-                            .on_click(cx.listener(|zero, checked: &bool, window, cx| {
-                                zero.zero_on_each_shot = *checked;
-                                if !*checked
-                                    && let Some(controls) = zero
-                                        .selected_device
-                                        .and_then(|uuid| zero.controls.get(&uuid))
-                                        .cloned()
-                                {
-                                    controls.update(cx, |controls, cx| {
-                                        controls.state.cancel("Stopped waiting for a shot.");
-                                        cx.notify();
-                                    });
-                                }
-                                zero.focus.focus(window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child("Keep zeroing on each shot")
-                            .child(div().text_sm().text_color(p.fg_muted).child(
-                                "Each shot replaces the unsaved zero. Uncheck to fire without changing the zero.",
-                            )),
-                    ),
+                ui::row(p, "Zero on each shot", Some(note.into()), toggle)
+                    .flex_none()
+                    .rounded(px(RADIUS_LG))
+                    .bg(p.surface),
             );
             sidebar = sidebar
                 .child(
@@ -445,51 +441,22 @@ impl Render for ZeroView {
             }))
             .relative()
             .size_full()
+            .font_family(theme::font(cx))
             .bg(p.canvas)
             .child(
                 div()
                     .id("zero-target")
                     .absolute()
                     .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .on_click(cx.listener(|zero, _, window, cx| zero.focus.focus(window, cx)))
-                    .child(
-                        img(Arc::clone(&self.target))
-                            .w(px(target_width))
-                            .h(px(target_height)),
-                    ),
+                    .child(target::target(diameter)),
             );
         if let Some((event, _)) = self
             .selected_device
             .and_then(|uuid| self.tracking.get(&uuid))
             && ready
         {
-            surface = surface.child(
-                div()
-                    .absolute()
-                    .left(relative(event.aimpoint.x.clamp(0., 1.)))
-                    .top(relative(event.aimpoint.y.clamp(0., 1.)))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(-14.))
-                            .top(px(-1.))
-                            .w(px(28.))
-                            .h(px(2.))
-                            .bg(p.danger),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(-1.))
-                            .top(px(-14.))
-                            .w(px(2.))
-                            .h(px(28.))
-                            .bg(p.danger),
-                    ),
-            );
+            surface = surface.child(target::aim(event.aimpoint.into()));
         }
         surface = surface.child(
             div()
@@ -497,7 +464,7 @@ impl Render for ZeroView {
                 .top_0()
                 .left_0()
                 .h_full()
-                .w(px(320.))
+                .w(px(SIDEBAR_WIDTH))
                 .child(scroll_area(
                     "zero-sidebar-scroll",
                     div().size_full(),

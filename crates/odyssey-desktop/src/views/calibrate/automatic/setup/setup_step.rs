@@ -15,7 +15,7 @@ use super::spots_chooser::spots_chooser;
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card};
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::reference_helper::ReferenceHelper;
@@ -142,7 +142,7 @@ fn already_calibrated(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard) -> A
 
 impl Render for SetupStep {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let wizard = self.wizard.clone();
         let state = wizard.read(cx);
         let can_continue = state.can_continue();

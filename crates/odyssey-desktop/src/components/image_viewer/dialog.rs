@@ -3,14 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::component::button::Button;
+use gpui::component::IndexPath;
 use gpui::component::select::{Select, SelectEvent, SelectState};
-use gpui::component::{Disableable as _, IndexPath, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
-    Window, div, px,
+    AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription,
+    Task, Window, div, px,
 };
 use odyssey_hub_common::device::{Device, DfuMode, EventsTransport};
 use odyssey_protocol::Port;
@@ -18,9 +17,11 @@ use odyssey_protocol::Port;
 use super::frame::{PresentedFrame, frame_view};
 use super::session::{LiveSession, SessionEvent};
 use crate::components::scroll::scroll_area;
+use crate::components::ui::{ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::runtime;
-use crate::theme::palette;
+use crate::theme::PALETTE;
+use crate::window_visibility::keep_title_bar_dark;
 
 const MAX_FPS: u8 = 15;
 const CAMERA_OPTIONS: [&str; 2] = ["Near-field camera", "Wide-field camera"];
@@ -105,6 +106,7 @@ impl ImageDialog {
             )
         });
         let subscriptions = vec![
+            keep_title_bar_dark(window),
             cx.subscribe_in(
                 &camera_select,
                 window,
@@ -325,7 +327,7 @@ impl ImageDialog {
 
 impl Render for ImageDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = &palette(cx);
+        let palette = &PALETTE;
         let reason = unavailable(&self.device, self.is_updating);
         let can_stream = reason.is_none();
         let legacy = is_legacy(&self.device);
@@ -341,20 +343,15 @@ impl Render for ImageDialog {
         };
 
         let toggle = if self.running {
-            Button::new("image-stop")
-                .label("Stop preview")
-                .small()
-                .outline()
+            button("image-stop", "Stop preview", ButtonKind::Primary, palette)
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         } else {
-            Button::new("image-start")
-                .label(if legacy {
-                    "Start preview (restart to track again)"
-                } else {
-                    "Start preview"
-                })
-                .small()
-                .outline()
+            let label = if legacy {
+                "Start preview (restart to track again)"
+            } else {
+                "Start preview"
+            };
+            button("image-start", label, ButtonKind::Primary, palette)
                 .disabled(!can_stream || needs_reboot || self.rebooting)
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
         };
@@ -372,7 +369,7 @@ impl Render for ImageDialog {
             .flex_col()
             .gap_4()
             .p_6()
-            .bg(palette.surface)
+            .bg(palette.canvas)
             .text_color(palette.fg)
             .child(
                 div()
@@ -383,14 +380,12 @@ impl Render for ImageDialog {
                     .child(
                         div()
                             .text_xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(palette.fg_strong)
                             .child(format!("Camera preview: {}", crate::views::device_label_in(&self.device, &cx.global::<HubHandle>().0.read(cx).devices))),
                     )
                     .child(
-                        Button::new("image-close")
-                            .label("Close")
-                            .small()
-                            .outline()
+                        button("image-close", "Close", ButtonKind::Secondary, palette)
                             .on_click(|_, window, _| window.remove_window()),
                     ),
             )
@@ -411,16 +406,14 @@ impl Render for ImageDialog {
                     .child(labelled(
                         "Camera",
                         Select::new(&self.camera_select)
-                            .small()
-                            .w(px(180.0))
+                            .w(px(200.0))
                             .disabled(self.running)
                             .into_any_element(),
                     ))
                     .child(labelled(
                         "Frames per second",
                         Select::new(&self.fps_select)
-                            .small()
-                            .w(px(80.0))
+                            .w(px(90.0))
                             .disabled(self.running)
                             .into_any_element(),
                     ))
@@ -435,10 +428,7 @@ impl Render for ImageDialog {
                 )
                 .child(
                     div().child(
-                        Button::new("image-reboot")
-                            .label("Restart tracker")
-                            .small()
-                            .outline()
+                        button("image-reboot", "Restart tracker", ButtonKind::Secondary, palette)
                             .disabled(self.rebooting || !self.device.control)
                             .on_click(cx.listener(|this, _, _, cx| this.reboot(cx))),
                     ),

@@ -26,7 +26,7 @@ use odyssey_hub_common::screens::ScreenGroupList;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::runtime;
-use crate::views::{DongleTrackers, dongle_name};
+use crate::views::{DongleTrackers, device_name_in, dongle_name};
 
 /// How long to wait before dialling the hub server again after a session ends
 /// or a connection attempt fails.
@@ -42,6 +42,8 @@ pub(crate) struct Hub {
     pub devices: Vec<Device>,
     pub dongles: Vec<DongleInfo>,
     dongle_trackers: DongleTrackers,
+    /// What every device that was connected since the app started was called.
+    names: HashMap<[u8; 6], String>,
     pub accessory_radios: Vec<AccessoryRadioInfo>,
     /// Configured accessories with their names and types.
     pub accessories: AccessoryMap,
@@ -410,6 +412,7 @@ impl Hub {
             devices: Vec::new(),
             dongles: Vec::new(),
             dongle_trackers: DongleTrackers::default(),
+            names: HashMap::new(),
             accessory_radios: Vec::new(),
             accessories: AccessoryMap::new(),
             accessory_radio_error: None,
@@ -473,7 +476,13 @@ impl Hub {
                 self.accessory_radio_error =
                     Some("Odyssey isn't ready yet. Wait a moment and try again.".into());
             }
-            Change::Devices(list) => self.devices = list,
+            Change::Devices(list) => {
+                for device in &list {
+                    self.names
+                        .insert(device.uuid, device_name_in(device, &list));
+                }
+                self.devices = list;
+            }
             Change::Dongles(list) => {
                 self.dongle_trackers.note(&list);
                 self.dongles = list;
@@ -496,6 +505,12 @@ impl Hub {
             }
         }
         cx.notify();
+    }
+
+    /// What a tracker is called, also while it isn't connected.
+    pub(crate) fn name_of(&self, uuid: [u8; 6]) -> String {
+        let known = self.names.get(&uuid).cloned();
+        known.unwrap_or_else(|| "Your tracker".into())
     }
 
     /// What a dongle is called among the ones that are plugged in.
