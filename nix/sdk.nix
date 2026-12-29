@@ -19,6 +19,25 @@ let
   # TODO: use pkgs.zig once that is 0.17 or newer.
   zig = pkgs.zig_0_17;
 
+  # maturin has its own copy of cargo-zigbuild. Before 1.17 that copy writes a header into zig's
+  # folder for 32-bit ARM, which fails because the Nix store is read-only.
+  # TODO: use pkgs.maturin once that is 1.17 or newer.
+  maturin = pkgs.maturin.overrideAttrs (
+    finalAttrs: _: {
+      version = "1.17.3";
+      src = pkgs.fetchFromGitHub {
+        owner = "PyO3";
+        repo = "maturin";
+        tag = "v${finalAttrs.version}";
+        hash = "sha256-XIRkztLJB3UC3OpnmvLQRghye6g1Z5VinTDKLL6vT4Y=";
+      };
+      cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+        inherit (finalAttrs) src;
+        hash = "sha256-PrOfYWJrePIPGUZjp+ZeXEM2YdjP//VcIgVQSVWsK+A=";
+      };
+    }
+  );
+
   pin = (builtins.fromTOML (builtins.readFile ../rust-toolchain.toml)).toolchain;
   toolchainFor =
     targets:
@@ -173,7 +192,7 @@ let
       wheel = derive {
         pname = "${ws.package}-wheel-${triple}";
         nativeBuildInputs = base.nativeBuildInputs ++ [
-          pkgs.maturin
+          maturin
           pkgs.python3
         ];
         # nixpkgs' python hooks export _PYTHON_HOST_PLATFORM, which maturin
@@ -622,7 +641,7 @@ in
       pkgs.protobuf
       pkgs.pkg-config
       pkgs.python3
-      pkgs.maturin
+      maturin
       uniffiBindgenCs
     ]
     ++ lib.optionals stdenv.hostPlatform.isLinux (
