@@ -2,9 +2,11 @@ use std::time::Duration;
 
 use bevy::ecs::system::RunSystemOnce as _;
 use bevy::state::app::StatesPlugin;
+use odyssey_hub_client::session::Desktop;
 
 use super::*;
-use crate::players::{PlayersPlugin, Shooter};
+use crate::players::tests::tracker;
+use crate::players::{PlayersPlugin, Shooter, Tracker};
 
 /// The menus, the input and the flow between screens, without the scenes of the games.
 fn app() -> App {
@@ -160,6 +162,41 @@ fn the_shot_that_opens_a_game_does_not_fire_in_it() {
         app.update();
         assert_eq!(app.world().resource::<Fired>().0, 0, "{action:?}");
     }
+}
+
+#[test]
+fn a_game_says_what_a_connected_tracker_has_to_do() {
+    let mut app = app();
+    app.world_mut()
+        .resource_mut::<Hub>()
+        .calibrate(&[ScreenId::new(0)], None);
+    show(&mut app, Screen::Shotgun);
+    app.insert_resource(Clays::new(1));
+    let says = |app: &mut App, tracker: Tracker| {
+        let mut hub = app.world_mut().resource_mut::<Hub>();
+        (hub.desktop, hub.trackers) = (Desktop::Connected, vec![tracker]);
+        app.update();
+        let mut texts = app.world_mut().query::<&Text>();
+        let mut texts = texts.iter(app.world());
+        texts.any(|text| text.0 == "Not aimed at the screen")
+    };
+    assert!(says(&mut app, Tracker::new([1; 6])));
+    assert!(!says(&mut app, tracker(1)));
+}
+
+#[test]
+fn the_range_keeps_its_controls_for_a_tracker_that_is_not_aimed() {
+    let mut app = app();
+    app.world_mut()
+        .resource_mut::<Hub>()
+        .calibrate(&[ScreenId::new(0)], None);
+    show(&mut app, Screen::Range);
+    let mut hub = app.world_mut().resource_mut::<Hub>();
+    hub.trackers = vec![Tracker::new([1; 6])];
+    app.update();
+    let zero = Action::Range(range::Command::Zero([1; 6]));
+    let mut buttons = app.world_mut().query::<&Action>();
+    assert!(buttons.iter(app.world()).any(|button| *button == zero));
 }
 
 #[test]

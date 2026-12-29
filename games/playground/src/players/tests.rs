@@ -1,8 +1,9 @@
 use super::*;
+use crate::rules::{Rules, STEADY_SHOTS};
 
 /// Aims at the center of a 2 m by 1 m screen from 1 m to its right. The tracker's own pose is
 /// elsewhere, because only the sight line matters to a player.
-fn tracker(id: u8) -> Tracker {
+pub(crate) fn tracker(id: u8) -> Tracker {
     let pose = Pose {
         rotation: Default::default(),
         translation: Default::default(),
@@ -202,6 +203,75 @@ fn a_tracker_aimed_at_another_screen_stops_aiming_and_later_leaves() {
     hub.track([2; 6], ours);
     assert!(hub.aim(&hub.trackers[1]).is_some());
     assert_eq!(hub.present(&settings).len(), 2);
+}
+
+#[test]
+fn a_tracker_plays_from_its_first_aim_until_a_minute_after_its_last() {
+    let settings = Settings::default();
+    let aimed = |away: f32, elsewhere: bool| {
+        let mut tracker = tracker(2);
+        (tracker.aim.away, tracker.aim.elsewhere) = (away, elsewhere);
+        tracker
+    };
+    for (case, second, plays, listed) in [
+        ("never aimed", Tracker::new([2; 6]), false, true),
+        ("a lowered gun", aimed(PLAYER_HOLD - 1.0, false), true, true),
+        ("put down", aimed(PLAYER_HOLD, false), false, true),
+        ("just turned away", aimed(VIEW_HOLD - 1.0, true), true, true),
+        ("at another screen", aimed(VIEW_HOLD, true), false, false),
+    ] {
+        let hub = hub(vec![tracker(1), second]);
+        let two = Shooter::Tracker([2; 6]);
+        assert_eq!(hub.present(&settings).contains(&two), plays, "{case}");
+        assert_eq!(hub.invited(&settings).contains(&two), listed, "{case}");
+        let alone = View::Tracker([1; 6]);
+        let view = if plays { View::Still } else { alone };
+        assert_eq!(hub.view(&settings), view, "{case}");
+    }
+}
+
+#[test]
+fn an_idle_tracker_does_not_hold_up_a_round_of_steady() {
+    let settings = Settings::default();
+    let hub = hub(vec![tracker(1), Tracker::new([2; 6])]);
+    let rules = Rules {
+        reflections: false,
+        leaning: false,
+    };
+    let mut round = Round::new(Mode::Steady, 1, rules);
+    round.seat(hub.present(&settings), 16.0 / 9.0, hub.sight());
+    round.advance(3.0);
+    let line = round.plates()[0].center - DESIGN_EYE;
+    let glass = DESIGN_EYE + line * (DESIGN_EYE.z / -line.z);
+    for _ in 0..STEADY_SHOTS {
+        round.shoot(Shooter::Tracker([1; 6]), DESIGN_EYE, glass);
+    }
+    round.advance(0.1);
+    assert_eq!(round.closing(), None);
+    assert!(round.winners().is_empty(), "nobody else took part");
+    round.advance(4.0);
+    assert!(round.finished());
+}
+
+#[test]
+fn the_distance_is_that_of_a_player_and_stays_when_nobody_plays() {
+    let at = |id: u8, meters: f32, away: f32| {
+        let mut tracker = tracker(id);
+        let latest = tracker.aim.latest.as_mut().unwrap();
+        latest.aim_pose.translation.z = meters;
+        tracker.aim.away = away;
+        tracker
+    };
+    for (first, second, want) in [
+        ((2.0, 0.0), (5.0, 0.0), 2.0),
+        ((2.0, 30.0), (5.0, 0.0), 2.0),
+        ((2.0, PLAYER_HOLD), (5.0, 0.0), 5.0),
+        ((2.0, 200.0), (5.0, 100.0), 5.0),
+    ] {
+        let hub = hub(vec![at(1, first.0, first.1), at(2, second.0, second.1)]);
+        assert_eq!(hub.standing(), Some(want), "{first:?} {second:?}");
+    }
+    assert_eq!(hub(vec![Tracker::new([1; 6])]).standing(), None);
 }
 
 #[test]

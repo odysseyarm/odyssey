@@ -272,8 +272,8 @@ struct Layout {
     target: Target,
     /// The game knows where its window is.
     placed: bool,
-    /// Somebody can play.
-    played: bool,
+    /// Why nobody plays the game.
+    nobody: Option<Notice>,
     screens: [bool; ScreenId::COUNT],
     trackers: Vec<(String, bool, DeviceGate)>,
     players: Vec<Shooter>,
@@ -589,14 +589,19 @@ fn rebuild(
         desktop: hub.desktop,
         target: hub.target,
         placed: hub.pane != Pane::Unknown,
-        played: !hub.present(&settings).is_empty(),
+        nobody: nobody(&hub, &settings).filter(|_| screen.traits().game),
         screens: hub.calibrated(),
         trackers: hub
             .trackers
             .iter()
             .map(|t| (hub.name(Shooter::Tracker(t.uuid)), t.wireless, t.gate))
             .collect(),
-        players: players(&hub, &settings, scores),
+        players: if *screen.get() == Screen::Range {
+            // Its controls stay in place while a tracker is not aimed.
+            hub.invited(&settings)
+        } else {
+            players(&hub, &settings, scores)
+        },
     };
     if built.as_ref() == Some(&layout) {
         return;
@@ -651,7 +656,7 @@ fn rebuild(
                 return;
             }
             way_out(root, &ui);
-            if let Some(notice) = nobody(&hub, &settings) {
+            if let Some(notice) = layout.nobody.clone() {
                 notice.show_over_game(root, &ui);
             }
         });
@@ -680,7 +685,7 @@ fn way_out(root: &mut ChildSpawnerCommands, ui: &Builder) {
     ));
 }
 
-/// The players in the HUD: everyone connected, and everyone with a score.
+/// The players in the HUD: everyone who plays, and everyone with a score.
 fn players(hub: &Hub, settings: &Settings, scores: &[Score]) -> Vec<Shooter> {
     let mut players = hub.present(settings);
     for score in scores {
@@ -728,16 +733,23 @@ fn problem(hub: &Hub, settings: &Settings) -> Option<Notice> {
 
 /// Why nobody can play the game that runs, or `None` while someone can.
 fn nobody(hub: &Hub, settings: &Settings) -> Option<Notice> {
-    let elsewhere = || Notice {
-        heading: "Aiming at another screen".into(),
+    if !hub.present(settings).is_empty() {
+        return None;
+    }
+    let heading = if hub.invited(settings).is_empty() {
+        "Aiming at another screen"
+    } else {
+        "Not aimed at the screen"
+    };
+    let aim = || Notice {
+        heading: heading.into(),
         step: "Aim at this screen to play.".into(),
     };
-    hub.present(settings)
-        .is_empty()
-        .then(|| problem(hub, settings).unwrap_or_else(elsewhere))
+    Some(problem(hub, settings).unwrap_or_else(aim))
 }
 
 /// A heading, and what to do about it.
+#[derive(PartialEq, Clone)]
 struct Notice {
     heading: Cow<'static, str>,
     step: Cow<'static, str>,

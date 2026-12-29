@@ -28,6 +28,9 @@ const AIM_TIMEOUT: f32 = 0.5;
 const VIEW_MARGIN: f32 = 0.5;
 /// Seconds the view holds still after the gun leaves the screen, before it returns to the center.
 const VIEW_HOLD: f32 = 5.0;
+/// Seconds after the last aim near the screen for which a tracker still counts as a player. Longer
+/// than a player lowers the gun. Starting value.
+const PLAYER_HOLD: f32 = 60.0;
 /// Slack of the view, per meter to the screen. Tracking noise turns the tracker about the
 /// aimpoint, so it moves the measured eye farther from farther away. Tuned on synthetic marker
 /// noise, not on a recording of a real tracker.
@@ -199,6 +202,11 @@ impl Aim {
     /// Whether it was on or near the screen a moment ago.
     fn stays(&self) -> bool {
         self.away < VIEW_HOLD
+    }
+
+    /// Whether somebody plays with it. A tracker that lies on a table is connected too.
+    fn plays(&self) -> bool {
+        self.away < PLAYER_HOLD
     }
 }
 
@@ -506,14 +514,19 @@ impl Hub {
         })
     }
 
-    /// The trackers that play on this screen. One that has aimed at another screen for a while
+    /// The trackers that can play on this screen. One that has aimed at another screen for a while
     /// plays over there. No aim or shot counts while the game has no screen, or while nobody knows
     /// where on it the window is.
-    fn here(&self) -> impl Iterator<Item = &Tracker> {
+    fn able(&self) -> impl Iterator<Item = &Tracker> {
         let playable = self.chosen.is_some() && self.pane != Pane::Unknown;
         let trackers = self.trackers.iter().filter(move |_| playable);
         trackers
             .filter(|tracker| tracker.ready() && (!tracker.aim.elsewhere || tracker.aim.stays()))
+    }
+
+    /// The trackers that play on this screen, from their first aim at it.
+    fn here(&self) -> impl Iterator<Item = &Tracker> {
+        self.able().filter(|tracker| tracker.aim.plays())
     }
 
     /// The camera and the choice of targets both follow this. It depends on who plays here,
@@ -534,9 +547,12 @@ impl Hub {
     /// Everyone who can play now. The mouse is a player only if the setting says so, also when
     /// nobody else can play.
     pub(crate) fn present(&self, settings: &Settings) -> Vec<Shooter> {
-        let trackers = self.here().map(|t| Shooter::Tracker(t.uuid));
-        let mouse = settings.mouse_player.then_some(Shooter::Mouse);
-        trackers.chain(mouse).collect()
+        with_mouse(self.here(), settings)
+    }
+
+    /// Everyone who can play as soon as they aim at this screen.
+    pub(crate) fn invited(&self, settings: &Settings) -> Vec<Shooter> {
+        with_mouse(self.able(), settings)
     }
 
     /// The apparent size of things for the farthest player.
@@ -559,10 +575,13 @@ impl Hub {
         self.glass.zip(recent.aim.latest)
     }
 
-    /// Distance of the first player's sights from the screen, in meters.
+    /// Distance of the first player's sights from the screen, in meters. While nobody plays, it is
+    /// that of the last one who did, so that the view stays where it is.
     pub(crate) fn standing(&self) -> Option<f32> {
-        let latest = self.here().find_map(|tracker| tracker.aim.latest);
-        latest.map(|tracking| tracking.aim_pose.translation.z)
+        let aimed = self.able().filter(|tracker| tracker.aim.latest.is_some());
+        let last = aimed.min_by(|a, b| a.aim.away.total_cmp(&b.aim.away));
+        let latest = self.here().next().or(last)?.aim.latest?;
+        Some(latest.aim_pose.translation.z)
     }
 
     /// Eye and slack for a range, in world units. With true size it has the real distance, also
@@ -654,6 +673,16 @@ impl Hub {
             earlier => format!("{name} {}", earlier + 1),
         }
     }
+}
+
+/// The people behind `trackers`, and the mouse if the settings make it a player.
+fn with_mouse<'a>(
+    trackers: impl Iterator<Item = &'a Tracker>,
+    settings: &Settings,
+) -> Vec<Shooter> {
+    let mouse = settings.mouse_player.then_some(Shooter::Mouse);
+    let trackers = trackers.map(|tracker| Shooter::Tracker(tracker.uuid));
+    trackers.chain(mouse).collect()
 }
 
 #[derive(Resource, Debug, Default)]
@@ -880,4 +909,4 @@ fn move_eye(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

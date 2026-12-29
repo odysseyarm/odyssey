@@ -46,6 +46,9 @@ over bright and dark scenes.
 ## Players
 
 - Do not limit the number of players. Lay out scores so that they wrap.
+- Count a tracker as a player from its first aim at the screen until 60 seconds after its last
+  (starting value). A tracker that lies on a table or charges is connected too, and nobody should
+  wait for it. A player who only lowers the ATS stays a player.
 - Keep points, streak, and accuracy per player. One player's miss never affects
   another player.
 - Take player colors from `--oa-player-1` to `--oa-player-4`, in the order the
@@ -60,7 +63,8 @@ over bright and dark scenes.
 - Size precision targets by the angle they cover from where the farthest player
   stands, using the width of the calibrated screen. Make each scoring ring at least
   4 MOA wide (tentative), and aim for 8 MOA (starting value).
-- Keep the layout for the whole round, even when a player steps back or joins.
+- Lay out the targets again when a player joins before the first shot of a round. After it, keep
+  the layout, even when a player steps back or joins.
 
 ## ParaLXR
 

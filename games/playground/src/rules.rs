@@ -279,8 +279,8 @@ impl Round {
         }
     }
 
-    /// Tells Steady who can shoot now. Plates are laid out during the countdown, or once someone
-    /// can play, and then keep their size, so someone who joins later shares one.
+    /// Tells Steady who can shoot now. Plates are laid out until the first shot, and then keep their
+    /// size, so someone who joins later shares one.
     pub(crate) fn seat(
         &mut self,
         present: Vec<Shooter>,
@@ -288,7 +288,7 @@ impl Round {
         sight: Option<Sight>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        if (self.clock < 0.0 || self.seats.is_empty()) && self.seats != present {
+        if (self.scores.is_empty() || self.seats.is_empty()) && self.seats != present {
             self.last_shot = self.last_shot.max(self.clock);
             events.extend(self.targets.drain(..).map(Event::Left));
             self.plates = plates::arrange(&present, aspect, sight);

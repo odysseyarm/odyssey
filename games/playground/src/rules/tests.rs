@@ -391,12 +391,13 @@ fn steady_ends_when_nobody_shoots() {
 }
 
 #[test]
-fn joining_moves_plates_only_during_the_countdown() {
+fn joining_moves_plates_only_until_the_first_shot() {
     let mut round = Round::new(Mode::Steady, 1, ALL);
     round.seat(vec![ONE], 16.0 / 9.0, None);
+    round.advance(COUNTDOWN + 1.0);
     assert_eq!(round.seat(vec![ONE, TWO], 16.0 / 9.0, None).len(), 3);
     assert_eq!(round.plates().len(), 2);
-    round.advance(COUNTDOWN);
+    at_plate(&mut round, ONE, 0, 0.0);
     let late = Shooter::Tracker([3; 6]);
     assert!(
         round
