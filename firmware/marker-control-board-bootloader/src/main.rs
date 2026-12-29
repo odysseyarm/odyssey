@@ -17,7 +17,7 @@ mod hardware;
 use core::cell::RefCell;
 
 use better_dfu::consts::DfuAttributes;
-use better_dfu::{Control, ResetDeferred, usb_dfu};
+use better_dfu::{Control, ResetDeferred, take_dfu_request, usb_dfu};
 use cortex_m_rt::entry;
 use embassy_boot::{
     AlignedBuffer, BlockingFirmwareUpdater, BootLoader, BootLoaderConfig, FirmwareUpdaterConfig,
@@ -86,7 +86,7 @@ fn main() -> ! {
         firmware_image::valid_vectors(sp, reset, ACTIVE_START..ACTIVE_END, RAM_START..RAM_END);
     if hardware_ready
         && !physical_dfu
-        && matches!(prepared, Ok(state) if state != State::DfuDetach)
+        && matches!(&prepared, Ok(state) if *state != State::DfuDetach)
         && vectors_valid
     {
         drop(markers);
@@ -98,7 +98,11 @@ fn main() -> ! {
 
     let fw_config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash, &flash);
     let mut state_buf = AlignedBuffer([0; 4]);
-    let updater = BlockingFirmwareUpdater::new(fw_config, &mut state_buf.0);
+    let mut updater = BlockingFirmwareUpdater::new(fw_config, &mut state_buf.0);
+    if let Ok(state) = &prepared {
+        // If this fails, the board asks for an update at each start until one is finished.
+        let _ = take_dfu_request(&mut updater, state);
+    }
     let serial = hardware::serial_number();
     let Ok(serial) = core::str::from_utf8(&serial) else {
         reset_safe()

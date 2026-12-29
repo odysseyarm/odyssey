@@ -586,8 +586,8 @@ Desktop sends a runtime detach.
 To put the board into USB DFU mode by hand, hold down the power button while
 you plug the board into USB or reset it with USB attached. The button pulls
 P0_11 low. Missing or invalid application
-vectors also leave the board in DFU. DFU requests persist in flash, and an
-incomplete download leaves the board in DFU across resets.
+vectors also leave the board in DFU. A runtime detach counts for one start.
+After an incomplete download, the next reset starts the old application.
 
 The application USB PID is `0x5213` and the DFU PID is `0x5223`, with the same
 FICR-derived serial in both modes. Only `APP` alternate 0 is exposed, so

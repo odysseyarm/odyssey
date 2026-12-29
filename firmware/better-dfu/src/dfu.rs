@@ -103,6 +103,26 @@ impl<DFU: NorFlash, STATE: NorFlash> FirmwareWriter for BlockingFirmwareUpdater<
     }
 }
 
+/// Makes the application's request for DFU count for this start only.
+///
+/// Call it before serving DFU, with the state that
+/// [`BootLoader::prepare_boot`](embassy_boot::BootLoader::prepare_boot) returned. The application
+/// stays whole until a finished download is swapped in. So if the download stops halfway, the next
+/// start can run the application instead of waiting in DFU.
+///
+/// # Errors
+/// Returns the updater's error when the boot state cannot be written. The request then stays.
+#[cfg(feature = "embassy-boot")]
+pub fn take_dfu_request<DFU: NorFlash, STATE: NorFlash>(
+    updater: &mut BlockingFirmwareUpdater<'_, DFU, STATE>,
+    prepared: &embassy_boot::State,
+) -> Result<(), FirmwareUpdaterError> {
+    if *prepared == embassy_boot::State::DfuDetach {
+        updater.mark_booted()?;
+    }
+    Ok(())
+}
+
 impl From<()> for Status {
     fn from((): ()) -> Self {
         Status::ErrWrite
