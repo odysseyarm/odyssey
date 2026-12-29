@@ -62,7 +62,7 @@ ambiguous_negative_literals = "warn"
 elided_lifetimes_in_paths = "warn"
 # Finds unused `pub` items in binary crates, which rustc cannot see on its own.
 dead_code_pub_in_binary = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -169,6 +169,7 @@ odyssey-hub-server-interface = { path = "crates/odyssey-hub-server-interface" }
 odyssey-phone-capture = { path = "crates/odyssey-phone-capture" }
 odyssey-protocol = { path = "crates/odyssey-protocol" }
 odyssey-firmware-manifest = { path = "crates/odyssey-firmware-manifest" }
+odyssey-tracker-exposure = { path = "crates/odyssey-tracker-exposure" }
 odyssey-usb = { path = "crates/odyssey-usb" }
 odyssey-usb-power = { path = "crates/odyssey-usb-power" }
 parking_lot = "0.12.1"

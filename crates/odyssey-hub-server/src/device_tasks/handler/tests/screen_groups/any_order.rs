@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
 
 use odyssey_protocol::pag7665::{EXPOSURE_REGISTER, GAIN_REGISTER};
 use odyssey_protocol::v1::frame::{Item, Reader};

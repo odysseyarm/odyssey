@@ -119,12 +119,14 @@ let
       installPhase = "touch $out";
     }
   );
-  slotTableProofs = pkgs.runCommand "slot-table-proofs" { nativeBuildInputs = [ verus ]; } ''
-    cp -r ${../firmware/slot-table} source
-    cd source
-    sh tools/verify-verus.sh
-    touch "$out"
-  '';
+  verusProofs =
+    name: crate:
+    pkgs.runCommand name { nativeBuildInputs = [ verus ]; } ''
+      cp -r ${crate} source
+      cd source
+      sh tools/verify-verus.sh
+      touch "$out"
+    '';
   inherit (import ./native.nix { inherit pkgs; })
     nativeInputs
     nativeLibraries
@@ -313,7 +315,8 @@ in
     // lib.optionalAttrs (system == "x86_64-linux") {
       release-proofs = releaseProofs;
       wire-proofs = wireProofs;
-      slot-table-proofs = slotTableProofs;
+      slot-table-proofs = verusProofs "slot-table-proofs" ../firmware/slot-table;
+      tracker-exposure-proofs = verusProofs "tracker-exposure-proofs" ../crates/odyssey-tracker-exposure;
     };
   devShells = {
     default = shell;

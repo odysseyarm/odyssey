@@ -40,6 +40,8 @@ When a property test fails, the code or the rule in the test is wrong. Fix it, a
 
 Then test the driver once with real I/O.
 
+If breaking a rule would lose or mix up something for good, and no single method shows that it holds, prove it with Verus as well ([verus-proofs](../../spec/decisions/verus-proofs.md)). `odyssey-tracker-exposure` is an example: `proofs.rs` plays the driver with a tracker that loses answers.
+
 ## Examples
 
 | Struct | Driver | What it decides |
@@ -47,4 +49,5 @@ Then test the driver once with real I/O.
 | `link::phones::Phones` in `odyssey-phone-capture` | `link::Link` | Which phones may connect, and what they said |
 | `pairing::Pairing` in `dongle-link` | `pairing` in `dongle-fw` | Which tracker is being paired, and how it ends |
 | `radio::Schedule` in `dongle-link` | `radio::Radio` | Who uses the dongle's radio next |
+| `ExposureControl` in `odyssey-tracker-exposure` | `screen_groups` in `odyssey-hub-server` | Which exposure a tracker gets, and which one is its own |
 | `simulator::model::Model` in `odyssey-sim` | `simulator::runtime` | What the simulated devices do |

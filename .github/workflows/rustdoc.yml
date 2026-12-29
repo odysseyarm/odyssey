@@ -10,6 +10,7 @@ on:
       - crates/odyssey-hub-common/**
       - crates/odyssey-hub-server-interface/**
       - crates/odyssey-common/**
+      - crates/odyssey-tracker-exposure/**
       - crates/odyssey-usb/**
       - Cargo.toml
       - Cargo.lock

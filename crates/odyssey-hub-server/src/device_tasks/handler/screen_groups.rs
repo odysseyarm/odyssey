@@ -2,9 +2,11 @@
 //! to see their markers.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use odyssey_hub_common::config::{
     ExposureMode, ScreenExposurePreset, ScreenGroup, ScreenGroupId, ScreenGroups as SharedGroups,
+    TrackerGroups,
 };
 use odyssey_hub_server_interface::tracker_screens_reply::Uses;
 use odyssey_hub_server_interface::{self as wire, TrackerScreensReply};
@@ -13,13 +15,13 @@ use odyssey_protocol::pag7665::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain,
 };
 use odyssey_protocol::v1::{Request, Response, TrackingExposure};
+use odyssey_tracker_exposure::{
+    Answer, Change, ExposureControl, ExposureError, Memory, Question, Step, Time,
+};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::exposure_control::{
-    Answer, Change, ExposureControl, ExposureError, Memory, Question, Step,
-};
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 use crate::device_tasks::context::Calibrations;
 use crate::device_tasks::messages::TaskError;
@@ -36,6 +38,7 @@ pub(super) struct ScreenGroups {
     /// The group the tracker is in. It can be gone or without a screen.
     group: Option<ScreenGroupId>,
     pub(super) exposure: ExposureControl,
+    clock: Clock,
     reply: watch::Sender<TrackerScreensReply>,
 }
 
@@ -55,6 +58,39 @@ fn placed(
     (groups, group.or(settled.group_of(uuid)))
 }
 
+/// What [`ExposureControl`] takes for the time.
+#[derive(Clone, Copy)]
+struct Clock(Instant);
+
+impl Clock {
+    fn now(self) -> Time {
+        Time {
+            millis: self.0.elapsed().as_millis() as u64,
+        }
+    }
+
+    fn instant(self, time: Time) -> Instant {
+        self.0 + Duration::from_millis(time.millis)
+    }
+}
+
+fn memory_of(saved: &TrackerGroups) -> Memory {
+    Memory {
+        mode: saved.exposure,
+        own: saved.own,
+        replaced_by: saved.replaced_by,
+        unconfirmed: saved.unconfirmed,
+    }
+}
+
+/// Leaves the tracker's group and screens alone, because someone may be changing them.
+const fn save_memory(memory: Memory, saved: &mut TrackerGroups) {
+    saved.exposure = memory.mode;
+    saved.own = memory.own;
+    saved.replaced_by = memory.replaced_by;
+    saved.unconfirmed = memory.unconfirmed;
+}
+
 impl ScreenGroups {
     pub(super) fn new(
         uuid: [u8; 6],
@@ -62,7 +98,7 @@ impl ScreenGroups {
         screens: Arc<Calibrations>,
     ) -> Self {
         let (groups, group) = placed(uuid, &shared, &screens);
-        let memory = shared.tracker(uuid).map_or_default(Memory::of);
+        let memory = shared.tracker(uuid).map_or_default(memory_of);
         let mut this = Self {
             uuid,
             groups,
@@ -70,6 +106,7 @@ impl ScreenGroups {
             shared,
             screens,
             exposure: ExposureControl::new(memory),
+            clock: Clock(Instant::now()),
             reply: watch::Sender::new(TrackerScreensReply::default()),
         };
         this.follow_active();
@@ -101,7 +138,7 @@ impl ScreenGroups {
         }
         self.exposure.connected();
         if let Some(link) = link.filter(|link| link.control_ready()) {
-            while let Some(step) = self.exposure.next_step(Instant::now()) {
+            while let Some(step) = self.exposure.next_step(self.clock.now()) {
                 match step {
                     Step::Remember(memory) => {
                         // Without a file, it lasts until Odyssey ends.
@@ -109,7 +146,7 @@ impl ScreenGroups {
                     }
                     Step::Ask(question) => {
                         let answer = ask(link, question).await;
-                        self.exposure.answered(Instant::now(), answer);
+                        self.exposure.answered(self.clock.now(), answer);
                     }
                 }
             }
@@ -118,10 +155,15 @@ impl ScreenGroups {
         self.publish();
     }
 
+    /// The tracker may take an exposure now that it refused before.
+    pub(super) fn settings_changed(&mut self) {
+        self.exposure.settings_changed(self.clock.now());
+    }
+
     /// Someone may have moved the tracker since the last [`Self::refresh`], so this changes only
     /// what is remembered about its exposure.
     async fn remember(&self, store: &ScreenGroupStore, memory: Memory) -> Result<(), TaskError> {
-        if store.edit_tracker(self.uuid, |saved| memory.save_to(saved)) {
+        if store.edit_tracker(self.uuid, |saved| save_memory(memory, saved)) {
             save(store).await?;
         }
         Ok(())
@@ -245,7 +287,10 @@ impl DeviceHandler {
 
     /// When to call [`Self::sync_screen_groups`] if nothing else does before.
     pub(super) fn exposure_retry_at(&self) -> Option<Instant> {
-        let retry_at = self.screen_groups.exposure.deadline()?;
+        let screen_groups = &self.screen_groups;
+        let retry_at = screen_groups
+            .clock
+            .instant(screen_groups.exposure.deadline()?);
         self.can_change_exposure().then_some(retry_at)
     }
 
@@ -281,7 +326,8 @@ impl DeviceHandler {
         let store = self.context.screen_groups.clone();
         let mut saved = Ok(());
         let mut changed = false;
-        while let Some(step) = self.screen_groups.exposure.next_step(Instant::now()) {
+        let clock = self.screen_groups.clock;
+        while let Some(step) = self.screen_groups.exposure.next_step(clock.now()) {
             changed = true;
             let question = match step {
                 Step::Remember(memory) => {
@@ -298,7 +344,7 @@ impl DeviceHandler {
                 Some(link) => ask(link, question).await,
                 None => Err(ExposureError::NoLink),
             };
-            self.screen_groups.exposure.answered(Instant::now(), answer);
+            self.screen_groups.exposure.answered(clock.now(), answer);
         }
         if changed {
             // Streams restarted with another exposure see the markers anew.

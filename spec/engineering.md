@@ -45,4 +45,6 @@ Each flake check is cached by its inputs. A check reruns only when something it 
 
 ## Proofs
 
-Wire layouts and release rules are proved with Kani, not sampled with property tests ([kani-proofs](decisions/kani-proofs.md)). Property tests are for what a bounded model checker does not cover well, such as floating-point and tracking math, or long runs of messages and timeouts in any order.
+- **Wire layouts and release rules are proved with Kani,** not sampled with property tests ([kani-proofs](decisions/kani-proofs.md)).
+- **A rule that must survive any number of steps is proved with Verus** if breaking it would lose or mix up something for good, such as a tracker's own exposure ([verus-proofs](decisions/verus-proofs.md)).
+- **Property tests are for the rest,** such as floating-point and tracking math, or long runs of messages and timeouts in any order.

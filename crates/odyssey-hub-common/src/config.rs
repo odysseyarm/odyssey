@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use app_dirs2::{AppDataType, AppInfo, get_app_root};
 use odyssey_common::ScreenCalibration;
 pub use odyssey_common::{MarkerPower, ScreenId, screen_file_name};
+pub use odyssey_tracker_exposure::{ExposureMode, ScreenExposurePreset};
 use tokio::fs;
 
 use crate::accessory::AccessoryInfo;
@@ -183,26 +184,6 @@ pub struct UiState {
     /// Choices from before groups had names. Reading the file moves them to `screen_groups`.
     #[serde(rename = "screen_groups", skip_serializing_if = "Vec::is_empty")]
     power_groups: Vec<screen_groups::PowerGroups>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ScreenExposurePreset {
-    pub exposure_us: u16,
-    pub gain: u8,
-}
-
-/// Where a tracker takes its exposure and gain from. Every mode keeps the active group, so the
-/// tracked screens do not change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ExposureMode {
-    /// The active group's saved exposure and gain.
-    #[default]
-    Group,
-    /// The firmware's auto exposure.
-    Auto,
-    /// The tracker's own exposure and gain, whichever group it follows.
-    Fixed,
 }
 
 /// What a display is, as far as calibration cares: a flat panel has a known

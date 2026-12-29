@@ -17,7 +17,6 @@ use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError, Tr
 use odyssey_protocol::{Port, ota};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
-use tokio::time::Instant;
 use tracing::{Instrument as _, debug, info, warn};
 
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
@@ -293,7 +292,7 @@ impl DeviceHandler {
         )
         .await;
         if result.is_ok() {
-            self.screen_groups.exposure.settings_changed(Instant::now());
+            self.screen_groups.settings_changed();
         }
         let kept = match own {
             // The tracker gets the kept pair back when it connects, so it has to match.

@@ -4,12 +4,11 @@
 //! The submodules split the work: attaching and detaching links (`connection_changes`),
 //! commands that act on the unit (`commands`), the sensor streams (`sensor_control`),
 //! zeroing (`zero_offset`), the unit's screens and exposure (`screen_groups`, with its rules in
-//! `exposure_control`), and image capture (`images`).
+//! `odyssey-tracker-exposure`), and image capture (`images`).
 
 mod auto_exposure;
 mod commands;
 mod connection_changes;
-mod exposure_control;
 mod images;
 mod screen_groups;
 pub(crate) use screen_groups::check_exposure;
