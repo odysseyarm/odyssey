@@ -52,10 +52,11 @@ pub mod web;
 
 #[cfg(feature = "server")]
 pub use capture::files::{Checked, Chosen, Lights, Unusable};
-pub use capture::{Outcome, Place, Progress, Report};
+pub use capture::{Outcome, Place, Progress, Report, Taken};
 pub use live::{Look, Way};
 use odyssey_autocalib::pattern::Pattern;
 pub use odyssey_autocalib::pattern::Picture;
+pub use odyssey_autocalib::phone::Held;
 pub use phone::Phone;
 #[cfg(feature = "server")]
 pub use server::{Reach, run};

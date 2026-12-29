@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use image::RgbImage;
-use nalgebra::Point3;
+use nalgebra::{Point3, Vector3};
 use odyssey_autocalib::pattern::Picture;
 use odyssey_autocalib::phone::{self, MAX_DEPTH_M, PhoneFit, max_error_m};
 use odyssey_autocalib::placement::tracker_order;
@@ -49,6 +49,8 @@ pub struct Solved {
     pub markers_m: [Point3<f64>; MARKERS],
     /// The measured shape of a projected picture. `None` for a flat one.
     pub surface: Option<ScreenSurface>,
+    /// Which way is down in the frame of `markers_m`. Without it, the screen counts as upright.
+    pub down: Option<Vector3<f64>>,
     /// Unknown when the calibration was typed in as a code.
     pub accuracy: Option<Accuracy>,
     /// The photo from the middle, with the picked lights in [`Report::lights`] in the order of
@@ -67,6 +69,7 @@ impl Solved {
             size_m: fit.size_m,
             markers_m: fit.markers_m,
             surface: fit.surface.clone(),
+            down: fit.down,
             accuracy: Some(Accuracy {
                 error_m: fit.error_m,
                 rms_px: fit.rms_px,
@@ -86,6 +89,7 @@ impl Solved {
         target: Target,
         markers_m: [Point3<f64>; MARKERS],
         surface: Option<ScreenSurface>,
+        down: Option<Vector3<f64>>,
         accuracy: Option<Accuracy>,
         photo: Option<(Arc<RgbImage>, Report)>,
     ) -> Result<Self, Implausible> {
@@ -108,7 +112,11 @@ impl Solved {
             (Picture::Projected, Some(surface)) => is_about(size_m, surface),
             _ => false,
         };
-        if !shaped || !markers_m.iter().all(near) || !accuracy.is_none_or(accurate) {
+        if !shaped
+            || !markers_m.iter().all(near)
+            || !down.as_ref().is_none_or(phone::can_be_down)
+            || !accuracy.is_none_or(accurate)
+        {
             return Err(Implausible);
         }
         let order = tracker_order(&markers_m.map(|m| m.xy())).map_err(|_error| Implausible)?;
@@ -125,13 +133,14 @@ impl Solved {
             size_m,
             markers_m: order.order.map(|i| markers_m[i]),
             surface,
+            down,
             accuracy,
             photo,
         })
     }
 
     /// The calibration in a code that was typed for `target`. A code is too short for the shape of
-    /// a projected picture, so there is none for one.
+    /// a projected picture, so there is none for one. It doesn't say how the screen leans either.
     ///
     /// # Errors
     ///
@@ -139,12 +148,14 @@ impl Solved {
     pub fn from_code(target: Target, text: &str) -> Result<Self, CodeError> {
         // The phone knows the size as the QR code holds it.
         let markers = code::decode(rounded(target.size_m), text)?;
-        Self::check(target, markers, None, None, None).map_err(|Implausible| CodeError::Mismatch)
+        Self::check(target, markers, None, None, None, None)
+            .map_err(|Implausible| CodeError::Mismatch)
     }
 
     /// The calibration to save.
     pub fn calibration(&self) -> ScreenCalibration<f32> {
-        phone::calibration(self.size_m, &self.markers_m, self.surface.clone())
+        let surface = self.surface.clone();
+        phone::calibration(self.size_m, &self.markers_m, surface, self.down.as_ref())
     }
 }
 

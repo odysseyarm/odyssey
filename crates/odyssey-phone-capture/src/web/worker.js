@@ -24,15 +24,17 @@ function draw(bitmap, side) {
 }
 
 // Keeps a photo and returns what came out, with the photo as the computer gets it. It is the first
-// of `pictures`, and the others were taken right after it.
-async function add(place, pictures) {
-  const drawn = pictures.map((picture) => draw(picture, PHOTO_SIDE));
-  const [{ data, width, height }] = drawn;
+// of `pictures`, and the others were taken right after it. `held` says for each how the phone was
+// held, if that is known.
+async function add(place, pictures, held = []) {
+  const drawn = pictures.map((picture, i) => ({ pixels: draw(picture, PHOTO_SIDE), held: held[i] }));
+  const [{ pixels: { data, width, height } }] = drawn;
   // The phone may be turned in between.
-  const alike = drawn.filter((picture) => picture.width === width && picture.height === height);
-  const pixels = new Uint8Array(alike.length * data.length);
-  alike.forEach((picture, i) => pixels.set(picture.data, i * data.length));
-  const lines = JSON.parse(session.add(place, pixels, width, height));
+  const alike = drawn.filter(({ pixels }) => pixels.width === width && pixels.height === height);
+  const all = new Uint8Array(alike.length * data.length);
+  alike.forEach(({ pixels }, i) => all.set(pixels.data, i * data.length));
+  const angles = Float64Array.from(alike.flatMap((picture) => picture.held ?? [NaN, NaN]));
+  const lines = JSON.parse(session.add(place, all, width, height, angles));
   draw(pictures[0], SENT_SIDE);
   const photo = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
   return { place, lines, photo, ...state() };
@@ -62,14 +64,14 @@ const jobs = {
     return look.take ? { look, picture } : { look };
   },
   // Takes a photo that looked good. If it isn't in full detail, the next look tries again.
-  async take({ place, pictures }) {
-    const taken = await add(place, pictures);
+  async take({ place, pictures, held }) {
+    const taken = await add(place, pictures, held);
     const { problem } = taken.progress.photos.find((photo) => photo.place === place);
     if (!problem) return { taken };
     session.forget(place);
     return { problem };
   },
-  photo: ({ place, pictures }) => add(place, pictures),
+  photo: ({ place, pictures, held }) => add(place, pictures, held),
   choose({ chosen }) {
     const lines = JSON.parse(session.choose(Uint32Array.from(chosen)));
     return { lines, ...state() };

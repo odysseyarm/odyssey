@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use nalgebra::Point3;
+use nalgebra::{Point3, Vector3};
 use odyssey_common::ScreenSurface;
 use serde::{Deserialize, Serialize};
 
@@ -35,10 +35,14 @@ pub(crate) enum Message {
     /// The photos give a calibration. `report` is for the photo from the middle, which was sent
     /// before this message.
     Solved {
-        markers_m: [[f64; 3]; MARKERS],
+        markers_m: Box<[[f64; 3]; MARKERS]>,
         /// The shape of a projected picture.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         surface: Option<ScreenSurface>,
+        /// Which way is down in the frame of `markers_m`, if the phone knows. An app that is too
+        /// old for this counts the screen as upright.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        down: Option<[f64; 3]>,
         error_m: f64,
         rms_px: f64,
         spread_deg: f64,
@@ -88,8 +92,9 @@ impl Message {
     pub(crate) fn solved(solved: &Solved) -> Option<Self> {
         let (accuracy, (_, report)) = (solved.accuracy?, solved.photo.as_ref()?);
         Some(Self::Solved {
-            markers_m: solved.markers_m.map(|m| [m.x, m.y, m.z]),
+            markers_m: Box::new(solved.markers_m.map(|m| [m.x, m.y, m.z])),
             surface: solved.surface.clone(),
+            down: solved.down.map(Into::into),
             error_m: accuracy.error_m,
             rms_px: accuracy.rms_px,
             spread_deg: accuracy.spread_deg,
@@ -133,6 +138,7 @@ fn event(target: Target, message: Message, photo: &[u8]) -> Option<Event> {
         Message::Solved {
             markers_m,
             surface,
+            down,
             error_m,
             rms_px,
             spread_deg,
@@ -150,7 +156,9 @@ fn event(target: Target, message: Message, photo: &[u8]) -> Option<Event> {
             }
             let markers_m = markers_m.map(Point3::from);
             let photo = Some((image, report));
-            let solved = Solved::check(target, markers_m, surface, Some(accuracy), photo).ok()?;
+            let down = down.map(Vector3::from);
+            let solved =
+                Solved::check(target, markers_m, surface, down, Some(accuracy), photo).ok()?;
             Some(Event::Solved(Box::new(solved)))
         }
     }
@@ -194,7 +202,7 @@ fn short(text: String) -> String {
 mod tests {
     use super::*;
     use crate::Picture;
-    use crate::capture::tests::{bent, photo, resized, same_markers, solve_three, target};
+    use crate::capture::tests::{bent, leaning, photo, resized, same_markers, solve_three, target};
 
     #[test]
     fn a_calibration_arrives_as_it_was_sent() {
@@ -251,6 +259,42 @@ mod tests {
             let mut wrong = solved.clone();
             wrong.surface.as_mut().unwrap().positions_m[vertex][0] += moved;
             assert!(send(projected, &wrong).is_none(), "far off, or folded");
+        }
+    }
+
+    #[test]
+    fn how_the_screen_leans_arrives_with_it() {
+        let solved = solve_three();
+        let send = |down| {
+            let solved = Solved {
+                down,
+                ..solved.clone()
+            };
+            let line = Message::solved(&solved).unwrap().to_line();
+            assert_eq!(line.contains("down"), down.is_some());
+            match receive(target(), &line, &photo(0.0)).0 {
+                Some(Event::Solved(received)) => Some(received),
+                _ => None,
+            }
+        };
+        let received = send(Some(leaning(7.0))).unwrap();
+        let down = received.down.unwrap();
+        assert!((down - leaning(7.0)).norm() < 1e-12);
+        let calibration = received.calibration();
+        calibration.validate().unwrap();
+        assert!((calibration.rotation * Vector3::y() - down.cast()).norm() < 1e-6);
+
+        // The page is newer than many apps, and they pass over what they don't know.
+        let line = Message::solved(&received).unwrap().to_line();
+        let newer = line.replace("\"down\"", "\"later\"");
+        assert_ne!(newer, line);
+        let (event, _) = receive(target(), &newer, &photo(0.0));
+        assert!(matches!(event, Some(Event::Solved(received)) if received.down.is_none()));
+
+        // What a page sends that doesn't know, such as an older one.
+        assert_eq!(send(None).unwrap().down, None);
+        for impossible in [leaning(60.0), Vector3::zeros(), -Vector3::y()] {
+            assert!(send(Some(impossible)).is_none(), "{impossible}");
         }
     }
 

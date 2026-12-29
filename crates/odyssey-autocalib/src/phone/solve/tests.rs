@@ -5,6 +5,7 @@ use rand::{Rng as _, SeedableRng as _};
 use super::*;
 use crate::pattern::{Correspondence, Detection, DetectionQuality, EdgeCheck, Pattern};
 use crate::phone::MarkerLight;
+use crate::phone::held::tests::{leaning, reported};
 use crate::plane::fit_homography;
 
 /// A 65 inch TV.
@@ -23,6 +24,9 @@ const MARKERS: [[f64; 3]; 6] = [
 
 /// The flux and tint of a marker's light.
 const LIGHT: (f64, [f64; 2]) = (-4.5, [0.15, 0.2]);
+
+/// How far the screen leans forward and to the right, in degrees.
+const LEAN: [f64; 2] = [6.0, -2.0];
 
 /// A phone unlike the nominal one, and how well its photos are read.
 struct Phone {
@@ -154,6 +158,7 @@ impl Phone {
             lights,
             edges: EdgeCheck::Visible,
             size_px: PHOTO_PX,
+            held: Some(reported(rotation * leaning(LEAN[0], LEAN[1]), 1.0)),
         }
     }
 
@@ -219,6 +224,33 @@ fn the_calibration_maps_the_screen_and_keeps_the_markers_depth() {
     // The tracker's order: the row's ends are markers 1 and 2, with marker 3 between them.
     let [_, left, right, middle, ..] = fit.markers_m;
     assert!(left.x < middle.x && middle.x < right.x, "{fit:#?}");
+}
+
+#[test]
+fn a_phone_that_knows_how_it_was_held_shows_how_the_screen_leans() {
+    let yaws = [-35.0, 0.0, 35.0];
+    let expected = leaning(LEAN[0], LEAN[1]);
+    for shown in [&TV, &PROJECTOR] {
+        for seed in 0..5 {
+            let mut photos = PHONE.photos_of(shown, &yaws, &MARKERS, seed);
+            photos[1] = turned(&photos[1]);
+            let measure = |photos: &[Photo]| super::solve(SIZE_M, shown.picture, photos).unwrap();
+            let fit = measure(&photos);
+            let off = fit.down.unwrap().angle(&expected).to_degrees();
+            assert!(off < 0.5, "{off}");
+            let rotation = fit.calibration().rotation.cast::<f64>();
+            assert!((rotation * Vector3::y() - fit.down.unwrap()).norm() < 1e-6);
+
+            // One photo is enough, and without any the screen counts as upright.
+            photos[0].held = None;
+            photos[1].held = None;
+            assert!(measure(&photos).down.is_some());
+            photos[2].held = None;
+            let fit = measure(&photos);
+            assert_eq!(fit.down, None);
+            assert_eq!(fit.calibration().rotation, UnitQuaternion::identity());
+        }
+    }
 }
 
 #[test]

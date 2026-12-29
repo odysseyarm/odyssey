@@ -5,7 +5,7 @@ use image::RgbImage;
 use wasm_bindgen::prelude::*;
 
 use crate::invite::InviteError;
-use crate::{MARKERS, Phone, Place};
+use crate::{Held, MARKERS, Phone, Place, Taken};
 
 /// One screen being measured.
 #[wasm_bindgen]
@@ -39,7 +39,8 @@ impl Session {
     }
 
     /// Takes a photo from `place` and returns the lines to send to the computer. Pictures that
-    /// were taken right after it follow it in `rgba`, each `width` by `height` pixels too.
+    /// were taken right after it follow it in `rgba`, each `width` by `height` pixels too. `held`
+    /// has `beta` and `gamma` of a `DeviceOrientationEvent` for each picture, or NaN.
     ///
     /// # Errors
     ///
@@ -50,11 +51,16 @@ impl Session {
         rgba: &[u8],
         width: u32,
         height: u32,
+        held: &[f64],
     ) -> Result<String, JsError> {
         let size = 4 * width as usize * height as usize;
-        let mut pictures = rgba.chunks(size.max(1)).map(|rgba| picture(rgba, width));
+        let (held, _) = held.as_chunks::<2>();
+        let mut pictures = rgba.chunks(size.max(1)).enumerate().map(|(i, rgba)| Taken {
+            image: picture(rgba, width),
+            held: held.get(i).copied().and_then(self::held),
+        });
         let photo = pictures.next().ok_or(JsError::new("no photo"))?;
-        let more: Vec<RgbImage> = pictures.collect();
+        let more: Vec<Taken> = pictures.collect();
         Ok(json(&self.0.add(self::place(place)?, photo, &more)))
     }
 
@@ -106,6 +112,13 @@ fn place(name: &str) -> Result<Place, JsError> {
         "middle" => Place::Middle,
         "right" => Place::Right,
         _ => return Err(JsError::new("not a place")),
+    })
+}
+
+fn held([beta_deg, gamma_deg]: [f64; 2]) -> Option<Held> {
+    (beta_deg.is_finite() && gamma_deg.is_finite()).then_some(Held {
+        beta_deg,
+        gamma_deg,
     })
 }
 

@@ -4,7 +4,9 @@
 //! Every `match` below is exhaustive on purpose: a new `Hint` or `MarkerHint`
 //! variant fails to compile here instead of reaching a tech as a blank banner.
 
+use nalgebra::Vector3;
 use odyssey_autocalib::session::{Circle, Hint, MarkerHint, SideSet, Step};
+use odyssey_common::ScreenCalibration;
 use odyssey_phone_capture::{Place, Way};
 
 use super::kind::SizeOrigin;
@@ -146,6 +148,34 @@ pub(crate) fn flatness_text(uneven_m: f64) -> String {
         format!(
             "Your screen isn't perfectly flat (up to {most:.0} mm). Odyssey measured its shape and corrects your aim for it."
         )
+    }
+}
+
+/// What to say when nothing told which way is down.
+pub(crate) const ASSUMED_STRAIGHT: &str =
+    "Assuming the screen is straight, not leaning forward, back or to a side.";
+
+/// The name of what [`lean_text`] says.
+pub(crate) const LEAN_LABEL: &str = "How the screen leans";
+
+/// How the screen of `calibration` leans, for someone who faces it.
+pub(crate) fn lean_text(calibration: &ScreenCalibration<f32>) -> String {
+    // The screen's frame has x to the right, y down and z away from the viewer.
+    let down = calibration.rotation * Vector3::y();
+    let toward = |amount: f32, ways: [&str; 2]| {
+        let degrees = amount.atan2(down.y).to_degrees().round();
+        let way = if degrees > 0.0 { ways[0] } else { ways[1] };
+        (degrees != 0.0).then(|| format!("{:.0}° {way}", degrees.abs()))
+    };
+    let leans = [
+        toward(-down.z, ["forward", "back"]),
+        toward(down.x, ["to the right", "to the left"]),
+    ];
+    let leans: Vec<String> = leans.into_iter().flatten().collect();
+    if leans.is_empty() {
+        "less than 1°".to_owned()
+    } else {
+        leans.join(", ")
     }
 }
 
@@ -408,6 +438,8 @@ pub(crate) fn progress(step: Step, what: &str) -> Progress {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_autocalib::phone;
+
     use super::*;
 
     const ALL_HINTS: [Hint; 11] = [
@@ -483,6 +515,20 @@ mod tests {
     fn says_how_flat_the_screen_is() {
         assert_eq!(flatness_text(0.0012), "Your screen is flat within 2 mm.");
         assert!(flatness_text(0.0158).contains("(up to 16 mm)"));
+    }
+
+    #[test]
+    fn says_how_the_screen_leans() {
+        let text = |x: f64, z: f64| {
+            let markers = [nalgebra::Point3::origin(); 6];
+            let down = Vector3::new(x, 1.0, z);
+            lean_text(&phone::calibration([1.6, 0.9], &markers, None, Some(&down)))
+        };
+        assert_eq!(text(0.005, -0.005), "less than 1°");
+        // The top is nearer to the viewer, so down points out of the back of the screen's plane.
+        assert_eq!(text(0.0, -0.105), "6° forward");
+        assert_eq!(text(-0.035, 0.052), "3° back, 2° to the left");
+        assert_eq!(text(0.035, 0.0), "2° to the right");
     }
 
     #[test]

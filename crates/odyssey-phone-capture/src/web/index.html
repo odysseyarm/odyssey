@@ -179,6 +179,8 @@ const MARKERS = 6;
 const TITLE = 'Take three photos of the screen';
 const PHOTO_INTRO = 'Fit the whole screen and all six markers in each photo. Hold the phone sideways, stand as close as that allows, and turn off the flash and the zoom.';
 const LIVE_INTRO = 'Hold the phone sideways and point the camera at the screen. The page takes a photo from the middle and from both sides by itself.';
+const ASKS = 'If the browser asks for motion and orientation, allow it, so that Odyssey knows whether the screen leans.';
+const STRAIGHT = 'Assuming the screen is straight, not leaning forward, back or to a side.';
 
 const $ = (id) => document.getElementById(id);
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -422,6 +424,8 @@ function show(progress) {
   if (solved && LOCAL) say($('result'), 'good', 'Screen measured');
   else if (solved) meter.report();
   else say($('result'), 'warn', result ? result.problem : '');
+  if (solved && result.assumes_straight) say($('note'), 'warn', STRAIGHT);
+  else if (solved) say($('note'), '', '');
   $('restart').hidden = !(camera && result && !solved);
   correct.hidden = !(solved && result.choices.length > MARKERS);
   if (result && result.choose) openChooser();
@@ -485,6 +489,8 @@ function onPhone() {
     worker.postMessage({ id, job, ...details }, details.pictures ?? []);
   });
 
+  const apart = (taking) => ({ pictures: taking.map(({ picture }) => picture), held: taking.map(({ held }) => held) });
+
   let sender;
   let middle;
   // Tells the computer, and passes the progress on to the page.
@@ -507,12 +513,12 @@ function onPhone() {
       return Boolean(kept);
     },
     look: (picture) => ask('look', { pictures: [picture] }),
-    take: async (place, pictures) => {
-      const { problem, taken } = await ask('take', { place, pictures });
+    take: async (place, taking) => {
+      const { problem, taken } = await ask('take', { place, ...apart(taking) });
       return { problem, taken, progress: taken && await heard(taken) };
     },
-    snap: async (place, pictures) => {
-      const taken = await ask('photo', { place, pictures });
+    snap: async (place, taking) => {
+      const taken = await ask('photo', { place, ...apart(taking) });
       return { taken, progress: await heard(taken) };
     },
     photo: async (place, canvas) => heard(await ask('photo', { place, pictures: [await createImageBitmap(canvas)] })),
@@ -752,8 +758,40 @@ function missing() {
   return PLACES.map((place) => place.id).filter((place) => !good.includes(place));
 }
 
+// How the phone is held: `beta` and `gamma` of the motion sensor. Unknown without one, or when the
+// person or the browser blocks it. Some browsers report it only when it changes, so the last one
+// counts for as long as the page is open in front.
+let held;
+
+function feel({ beta, gamma }) {
+  held = Number.isFinite(beta) && Number.isFinite(gamma) ? [beta, gamma] : undefined;
+}
+
+document.addEventListener('visibilitychange', () => { held = undefined; });
+
+// Browsers let a page ask for the motion sensor only right after a tap. Older ones don't ask at all.
+async function useMotion() {
+  try {
+    const answer = await window.DeviceOrientationEvent?.requestPermission?.();
+    if (answer === 'denied') say($('note'), 'warn', STRAIGHT);
+    else addEventListener('deviceorientation', feel);
+  } catch (error) {
+    // Then the screen counts as straight.
+    console.error(error);
+  }
+}
+
+// What the camera sees now, and how the phone is held for it.
+async function grab() {
+  // The angles are for the camera on the back.
+  const back = video.srcObject?.getVideoTracks()[0]?.getSettings().facingMode !== 'user';
+  const now = back ? held : undefined;
+  return { picture: await createImageBitmap(video), held: now };
+}
+
 async function startCamera() {
   setBusy(1);
+  await useMotion();
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -802,10 +840,10 @@ function usePhotos(why) {
 // A photo and two more pictures from the same place. The phone's stabilization shifts each a little
 // differently, so together they are more exact than one.
 async function pictures(first) {
-  const all = [first ?? await createImageBitmap(video)];
+  const all = [first ?? await grab()];
   while (watching && all.length < 3) {
     await pause(300);
-    if (watching) all.push(await createImageBitmap(video));
+    if (watching) all.push(await grab());
   }
   return all;
 }
@@ -818,7 +856,8 @@ async function watch() {
     }
     let good = false;
     try {
-      const { look, picture } = await meter.look(await createImageBitmap(video));
+      const seen = await grab();
+      const { look, picture } = await meter.look(seen.picture);
       toward = look.toward;
       hint(look.hint);
       view.style.aspectRatio = `${look.size[0]} / ${look.size[1]}`;
@@ -827,7 +866,7 @@ async function watch() {
       if (picture && !busy) {
         setBusy(1);
         try {
-          const { problem, taken, progress } = await meter.take(look.take, await pictures(picture));
+          const { problem, taken, progress } = await meter.take(look.take, await pictures({ ...seen, picture }));
           if (taken) await took(taken, progress);
           else hint(problem);
           good = Boolean(taken);
@@ -932,7 +971,7 @@ async function begin() {
     stop('This browser is too old', "Update the phone's software or open the page in another browser.");
     return;
   }
-  $('intro').textContent = LIVE_INTRO;
+  $('intro').textContent = window.DeviceOrientationEvent?.requestPermission ? `${LIVE_INTRO} ${ASKS}` : LIVE_INTRO;
   $('steps').hidden = true;
   meter = onPhone();
   try {
