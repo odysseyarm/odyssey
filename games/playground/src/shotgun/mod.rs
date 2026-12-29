@@ -14,6 +14,7 @@ pub(crate) use roster::Roster;
 pub(crate) use rules::{Load, Phase, Round, STAGES};
 
 use self::rules::{Event, Pattern, TARGET};
+use crate::curtain::{self, Curtain};
 use crate::game::Screen;
 use crate::players::{Hub, Shooter, Shot};
 use crate::range::{FLOOR, Grounds, INCH, LAYER, Lit, Place, YARD, build_grounds, light};
@@ -63,7 +64,8 @@ impl Plugin for ShotgunPlugin {
                 Update,
                 (play, stand_board, place_marks)
                     .chain()
-                    .run_if(in_state(Screen::Shotgun).and_then(resource_exists::<Round>)),
+                    .run_if(in_state(Screen::Shotgun).and_then(resource_exists::<Round>))
+                    .run_if(curtain::open),
             );
     }
 }
@@ -72,12 +74,14 @@ fn enter(
     mut commands: Commands,
     camera: Single<Entity, With<Camera3d>>,
     mut frame: ResMut<Frame>,
+    mut curtain: ResMut<Curtain>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut lights: Query<(&Lit, Option<&mut DirectionalLight>, Option<&mut SpotLight>)>,
 ) {
+    curtain.close();
     scene::enter_room(&mut commands.entity(*camera), &mut frame, LAYER);
     let look = build_grounds(
         Grounds::Field,

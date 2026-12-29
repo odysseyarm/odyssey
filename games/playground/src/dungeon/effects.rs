@@ -40,6 +40,19 @@ impl FromWorld for Shapes {
     }
 }
 
+impl Shapes {
+    pub(super) fn samples(
+        &self,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> [(Mesh3d, MeshMaterial3d<StandardMaterial>); 2] {
+        [
+            (self.ring.clone(), materials.add(foam(1.0))),
+            (self.drop.clone(), self.water.clone()),
+        ]
+        .map(|(mesh, material)| (Mesh3d(mesh), MeshMaterial3d(material)))
+    }
+}
+
 /// Foam that widens on the water, and fades.
 #[derive(Component)]
 pub(super) struct Ring {
