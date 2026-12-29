@@ -6,13 +6,13 @@
     reason = "clippy.toml exempts only `#[test]` bodies, not this file's helpers; a failed unwrap is the failure report"
 )]
 
-use nalgebra::{Matrix3, Point2, Point3};
+use nalgebra::{Matrix3, Point2, Point3, Rotation3, Similarity3, Translation3, Vector3};
 use odyssey_autocalib::camera::{CameraBackend as _, CaptureSettings};
 use odyssey_autocalib::markers::MarkerError;
 use odyssey_autocalib::pattern::Picture;
 use odyssey_autocalib::session::{
     Calibration, EdgeCheck, Hint, KnownSize, MARKER_FRAMES, MarkerHint, Session, SessionError,
-    SessionOptions, SizeSource, Step,
+    SessionOptions, SizeSource, SpotsError, Step,
 };
 use odyssey_autocalib::solve::SolveError;
 use odyssey_autocalib::synthetic::{Projection, SyntheticBackend, SyntheticScene, Truth, Wave};
@@ -155,7 +155,7 @@ fn noisy_depth_with_holes_and_outliers() {
 #[test]
 fn rotated_and_offset_camera() {
     let scene = SyntheticScene {
-        screen_center_m: nalgebra::Vector3::new(0.45, -0.15, 2.3),
+        screen_center_m: Vector3::new(0.45, -0.15, 2.3),
         screen_yaw_deg: -22.0,
         screen_pitch_deg: 4.0,
         camera_yaw_deg: 11.0,
@@ -245,7 +245,7 @@ fn known_diagonal_keeps_the_shape_of_very_wide_and_tall_screens() {
     for size in [[1.8, 0.3375], [0.36, 0.84]] {
         let scene = SyntheticScene {
             screen_size_m: size,
-            screen_center_m: nalgebra::Vector3::new(0.0, 0.0, 1.6),
+            screen_center_m: Vector3::new(0.0, 0.0, 1.6),
             ..SyntheticScene::default()
         };
         let options = SessionOptions {
@@ -321,7 +321,7 @@ fn preview_explains_what_is_wrong() {
     let mut near = open(
         &SyntheticScene {
             screen_size_m: [0.6, 0.34],
-            screen_center_m: nalgebra::Vector3::new(0.0, 0.0, 0.45),
+            screen_center_m: Vector3::new(0.0, 0.0, 0.45),
             ..default.clone()
         },
         &settings,
@@ -444,7 +444,7 @@ fn infrared_camera_with_its_own_pose_and_lens() {
 #[test]
 fn distant_and_noisy_screen() {
     let scene = SyntheticScene {
-        screen_center_m: nalgebra::Vector3::new(0.0, 0.0, 4.0),
+        screen_center_m: Vector3::new(0.0, 0.0, 4.0),
         screen_yaw_deg: 25.0,
         depth_noise_m: 0.006,
         ..SyntheticScene::default()
@@ -456,7 +456,7 @@ fn distant_and_noisy_screen() {
 fn steep_scene() -> SyntheticScene {
     SyntheticScene {
         screen_yaw_deg: 55.0,
-        screen_center_m: nalgebra::Vector3::new(0.35, -0.1, 2.0),
+        screen_center_m: Vector3::new(0.35, -0.1, 2.0),
         camera_yaw_deg: 6.0,
         camera_pitch_deg: 4.0,
         ..SyntheticScene::default()
@@ -717,7 +717,7 @@ fn an_uncropped_ring_is_never_reported_cropped() {
         (
             "far",
             SyntheticScene {
-                screen_center_m: nalgebra::Vector3::new(0.0, 0.0, 4.0),
+                screen_center_m: Vector3::new(0.0, 0.0, 4.0),
                 screen_yaw_deg: 25.0,
                 ..default.clone()
             },
@@ -865,7 +865,7 @@ fn projector(bend: f64) -> SyntheticScene {
     let projection = Projection::new([w, h], lens, corners.map(Point2::from), vec![wave]).unwrap();
     SyntheticScene {
         screen_size_m: [w, h],
-        screen_center_m: nalgebra::Vector3::new(0.0, 0.0, 2.4),
+        screen_center_m: Vector3::new(0.0, 0.0, 2.4),
         projection: Some(projection.bent(bend)),
         ..SyntheticScene::default()
     }
@@ -955,4 +955,264 @@ fn a_declared_size_only_scales_a_projected_picture() {
             );
         }
     }
+}
+
+/// Measures `scene` with the camera `sides` degrees to the side of the screen's middle, one after
+/// the other.
+fn calibrate_from(scene: &SyntheticScene, sides: &[f64]) -> Result<Calibration, SessionError> {
+    let options = if scene.projection.is_some() {
+        PROJECTED()
+    } else {
+        SessionOptions::default()
+    };
+    let mut kept = None;
+    for (&side, number) in sides.iter().zip(1..) {
+        let from_here = SyntheticScene {
+            screen_yaw_deg: side,
+            seed: scene.seed + number,
+            ..scene.clone()
+        };
+        let mut session = open(&from_here, &CaptureSettings::default(), options.clone());
+        if let Some(kept) = kept.take() {
+            assert_eq!(session.go_on_from(kept) as u64, number - 1);
+        }
+        let preview = session.preview()?;
+        assert_eq!(preview.hint, Hint::Ready, "spot {number}");
+        let seen = preview.side_deg.unwrap();
+        assert!((seen - side).abs() < 3.0, "{seen} degrees, not {side}");
+        session.measure_screen(&mut |_| {})?;
+        session.measure_markers(&mut |_| {})?;
+        if number as usize == sides.len() {
+            return session.finish();
+        }
+        session.keep_spot()?;
+        kept = Some(session.take_spots());
+    }
+    unreachable!("there is a spot")
+}
+
+/// The movement and scaling that take `from` to `to` best. A tracker only sees directions, so the
+/// scale doesn't change where it aims.
+fn best_fit(from: &[Point3<f64>; 6], to: &[Point3<f64>; 6]) -> Similarity3<f64> {
+    let middle =
+        |points: &[Point3<f64>; 6]| points.iter().map(|p| p.coords).sum::<Vector3<f64>>() / 6.0;
+    let (a, b) = (middle(from), middle(to));
+    let pairs = || {
+        from.iter()
+            .zip(to)
+            .map(|(p, q)| (p.coords - a, q.coords - b))
+    };
+    let spread: Matrix3<f64> = pairs().map(|(p, q)| q * p.transpose()).sum();
+    let svd = spread.svd(true, true);
+    let (u, v) = (svd.u.unwrap(), svd.v_t.unwrap());
+    let keep = Matrix3::from_diagonal(&Vector3::new(1.0, 1.0, (u * v).determinant().signum()));
+    let rotation = Rotation3::from_matrix_unchecked(u * keep * v);
+    let along: f64 = pairs().map(|(p, q)| q.dot(&(rotation * p))).sum();
+    let scale = along / pairs().map(|(p, _)| p.norm_squared()).sum::<f64>();
+    Similarity3::from_parts(
+        Translation3::from(b - rotation * a * scale),
+        rotation.into(),
+        scale,
+    )
+}
+
+/// How far from its target a perfect tracker aims, in meters: from the left, the middle and the
+/// right, at places all over the picture. The root of the mean square and the most.
+fn aim_error(cal: &ScreenCalibration<f32>, scene: &SyntheticScene) -> (f64, f64) {
+    let cal = cal.cast::<f64>();
+    let [w, h] = scene.screen_size_m;
+    let shown_at = |u: f64, v: f64| match &scene.projection {
+        Some(projection) => projection.place_of(Point2::new(u * w, v * h)).unwrap(),
+        None => Point3::new(u * w, v * h, 0.0),
+    };
+    let standoff = Vector3::z() * scene.marker_standoff_m;
+    let truth = scene.truth().markers_m.map(|marker| marker - standoff);
+    let ours = cal.object_points.map(|ours| {
+        let distance = |p: &&Point3<f64>| (*p - ours).norm();
+        *truth
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .unwrap()
+    });
+    let moved = best_fit(&ours, &cal.object_points);
+    let (mut squares, mut count, mut most) = (0.0, 0.0, 0.0_f64);
+    for side in [-0.2, 0.5, 1.2] {
+        let shooter = Point3::new(side * w, 0.6 * h, -1.2 * w);
+        for u in [0.05, 0.25, 0.5, 0.75, 0.95] {
+            for v in [0.05, 0.25, 0.5, 0.75, 0.95] {
+                let place = shown_at(u, v);
+                let (from, toward) = (moved * shooter, moved * (place - shooter));
+                let (aim, _) = cal.aim_from_ray(&from.coords, &toward).unwrap();
+                let miss = ((aim.x - u) * w).hypot((aim.y - v) * h);
+                squares += miss * miss;
+                count += 1.0;
+                most = most.max(miss);
+            }
+        }
+    }
+    ((squares / count).sqrt(), most)
+}
+
+/// [`projector`] with waves this high.
+fn wavy(height_m: f64) -> SyntheticScene {
+    let flat = projector(0.0);
+    let [w, h] = flat.screen_size_m;
+    let corners = [
+        [0.012, -0.004],
+        [w - 0.02, 0.01],
+        [w + 0.008, h],
+        [-0.01, h - 0.015],
+    ];
+    let lens = Point3::new(w / 2.0, 1.23 * h, -0.27 * h);
+    let wave = Wave {
+        height_m,
+        turns: [8.0, 0.8],
+        start: 0.5,
+    };
+    let projection = Projection::new([w, h], lens, corners.map(Point2::from), vec![wave]);
+    SyntheticScene { projection, ..flat }
+}
+
+const THREE_SPOTS: [f64; 3] = [0.0, -30.0, 30.0];
+
+/// From one spot, a wave looks like something a little to the side, which is wrong from anywhere
+/// else.
+#[test]
+fn three_spots_measure_the_waves_of_a_screen() {
+    for (height_m, most) in [(0.0, 0.002), (0.008, 0.006)] {
+        let scene = wavy(height_m);
+        let one = calibrate_from(&scene, &[0.0]).unwrap();
+        let three = calibrate_from(&scene, &THREE_SPOTS).unwrap();
+        three.calibration.validate().unwrap();
+        assert_eq!(one.review.uneven_m, None);
+        let uneven = three.review.uneven_m.unwrap();
+        // The waves go as far forward as back.
+        assert!((uneven - 2.0 * height_m).abs() < 0.004, "{uneven} m");
+        let (from_one, _) = aim_error(&one.calibration, &scene);
+        let (from_three, worst) = aim_error(&three.calibration, &scene);
+        assert!(worst < most, "waves of {height_m} m: {worst} m");
+        // A flat screen loses nothing.
+        let share = if height_m > 0.0 { 0.6 } else { 1.05 };
+        assert!(
+            from_three < share * from_one,
+            "waves of {height_m} m: {from_three} m, not {from_one} m"
+        );
+    }
+}
+
+/// One spot takes a marker in front of the screen for one a little to the side.
+#[test]
+fn three_spots_see_that_markers_stick_out() {
+    for standoff in [-0.03, 0.0, 0.01] {
+        let scene = SyntheticScene {
+            screen_yaw_deg: 0.0,
+            marker_standoff_m: standoff,
+            ..SyntheticScene::default()
+        };
+        let one = calibrate_from(&scene, &[0.0]).unwrap();
+        let three = calibrate_from(&scene, &THREE_SPOTS).unwrap();
+        assert_eq!(three.calibration.surface, None);
+        assert_eq!(three.review.uneven_m, None);
+        assert_eq!(one.review.marker_error_m, None);
+        assert!(three.review.marker_error_m.unwrap() < 0.003);
+        for marker in &three.calibration.object_points {
+            let z = f64::from(marker.z);
+            assert!((z + standoff).abs() < 0.002, "{z} m, not {} m", -standoff);
+        }
+        let (_, worst) = aim_error(&three.calibration, &scene);
+        assert!(worst < 0.001, "{standoff} m in front: {worst} m");
+        let (from_one, _) = aim_error(&one.calibration, &scene);
+        assert!(from_one > 0.3 * standoff.abs(), "{from_one} m");
+    }
+}
+
+/// The camera can be opened again between spots, and one bad spot doesn't cost the good ones.
+#[test]
+fn a_spot_that_does_not_fit_leaves_the_earlier_ones() {
+    let scene = |screen_yaw_deg| SyntheticScene {
+        screen_yaw_deg,
+        ..SyntheticScene::default()
+    };
+    let measured = |scene: &SyntheticScene, kept| {
+        let mut session = open(
+            scene,
+            &CaptureSettings::default(),
+            SessionOptions::default(),
+        );
+        if let Some(kept) = kept {
+            session.go_on_from(kept);
+        }
+        session.measure_screen(&mut |_| {}).unwrap();
+        session.measure_markers(&mut |_| {}).unwrap();
+        session
+    };
+    let mut first = measured(&scene(0.0), None);
+    assert_eq!(first.keep_spot().unwrap(), 1);
+    assert!(matches!(
+        first.finish(),
+        Err(SessionError::ScreenNotMeasured)
+    ));
+
+    // The picture is larger now, so the markers are 3 cm from where they were in it.
+    let moved = SyntheticScene {
+        overscan_fraction: 0.05,
+        ..scene(-30.0)
+    };
+    let mut second = measured(&moved, Some(first.take_spots()));
+    let error = second.keep_spot().unwrap_err();
+    assert!(
+        matches!(error, SessionError::Spots(SpotsError::OtherMarkers)),
+        "{error}"
+    );
+    let kept = second.take_spots();
+    assert_eq!(kept.len(), 1);
+    let mut second = measured(&scene(-30.0), Some(kept));
+    assert_eq!(second.keep_spot().unwrap(), 2);
+
+    // Another camera doesn't know where the first one stood.
+    let mut other = scene(0.0);
+    other.geometry.color.fx *= 1.01;
+    let mut other = open(
+        &other,
+        &CaptureSettings::default(),
+        SessionOptions::default(),
+    );
+    assert_eq!(other.go_on_from(second.take_spots()), 0);
+}
+
+#[test]
+fn several_spots_keep_the_size_and_which_way_is_down() {
+    let scene = SyntheticScene {
+        screen_pitch_deg: 6.0,
+        camera_pitch_deg: 3.0,
+        camera_roll_deg: -4.0,
+        screen_center_m: Vector3::new(0.0, 0.0, 2.8),
+        ..wavy(0.003)
+    };
+    let one = calibrate_from(&scene, &[0.0]).unwrap();
+    let three = calibrate_from(&scene, &THREE_SPOTS).unwrap();
+    assert!(three.review.gravity_aligned);
+    assert_eq!(three.review.size_source, SizeSource::Measured);
+    for (one, three) in one.review.size_m.iter().zip(three.review.size_m) {
+        assert!((one / three - 1.0).abs() < 0.005, "{one} m and {three} m");
+    }
+    let truth = scene.truth().calibration(&scene.camera_to_aligned());
+    let off = |cal: &Calibration| {
+        let (ours, truth) = (cal.calibration.rotation, truth.rotation);
+        (ours * Vector3::y())
+            .angle(&(truth * Vector3::y()))
+            .to_degrees()
+    };
+    assert!(off(&three) < 0.5, "{} degrees off", off(&three));
+    let down = three.calibration.rotation * Vector3::y();
+    assert!(down.angle(&Vector3::y()).to_degrees() > 5.0);
+}
+
+#[test]
+fn spots_that_say_nothing_new_are_refused() {
+    let error = calibrate_from(&wavy(0.003), &[0.0, 5.0, -5.0]).unwrap_err();
+    assert!(
+        matches!(error, SessionError::Spots(SpotsError::TooClose { degrees }) if degrees < 12.0),
+        "{error}"
+    );
 }

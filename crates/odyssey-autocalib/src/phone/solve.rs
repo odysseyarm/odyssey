@@ -375,10 +375,7 @@ impl Survey {
 /// 0 is straight in front and positive is to the right. This is good to a few degrees, because
 /// one photo can't measure the lens. `None` if the photo's screen makes no sense.
 pub fn viewing_angle(size_m: [f64; 2], photo: &Photo) -> Option<f64> {
-    let camera = view(size_m, photo)?.pose.camera();
-    // The viewer's side of the screen is toward negative z.
-    let angle = (camera.x - size_m[0] / 2.0).atan2(-camera.z);
-    angle.is_finite().then(|| angle.to_degrees())
+    view(size_m, photo)?.pose.side_deg(size_m)
 }
 
 fn view(size_m: [f64; 2], photo: &Photo) -> Option<View> {

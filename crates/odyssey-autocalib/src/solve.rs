@@ -22,6 +22,10 @@
 //!    give its shape. The camera's depth is too noisy to show the waves of a
 //!    screen, so all dots count as on the plane. A dot that is in front of it
 //!    or behind it is then a little off to the side, as seen from the camera.
+//!    So are the markers.
+//!
+//! Measuring from several spots mends that last part, see
+//! [`Session::keep_spot`](crate::session::Session::keep_spot).
 
 use nalgebra::{Matrix3, Point2, Point3, Rotation3, UnitQuaternion, Vector2, Vector3};
 use odyssey_common::{ScreenCalibration, ScreenCalibrationError, ScreenSurface};
@@ -276,6 +280,10 @@ pub struct ScreenFit {
     pub plane_max_error_m: f64,
     pub plane_inliers: usize,
     pub dots_used: usize,
+    /// The dots the fit was made from, averaged over the burst.
+    pub dots: Vec<Correspondence>,
+    /// Width and height in meters as depth has them, whatever size was declared.
+    pub measured_size_m: [f64; 2],
     /// Where `size_m` comes from.
     pub size_source: SizeSource,
     /// The depth-measured size against the declared one. Present exactly when
@@ -455,6 +463,8 @@ pub fn solve_screen(
         plane_max_error_m: plane_fit.max_error,
         plane_inliers: plane_fit.inliers.len(),
         dots_used: dots_fit.inliers.len(),
+        dots,
+        measured_size_m,
         size_source,
         size_check,
         unit_to_pixel,

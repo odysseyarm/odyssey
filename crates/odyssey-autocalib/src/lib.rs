@@ -29,6 +29,7 @@ pub mod placement;
 pub mod plane;
 pub mod session;
 pub mod solve;
+mod spots;
 mod surface;
 pub mod synthetic;
 mod views;

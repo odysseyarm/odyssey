@@ -1,8 +1,8 @@
 # Tracker markers: where they can go, and the order the tracker needs
 
 The calibration wizard measures where the six infrared marker LEDs are and writes their positions
-into `ScreenCalibration::object_points`. Positions are in meters, in the screen's plane, with x to
-the right and y down from the top-left corner. The hub's tracker then finds the markers in the
+into `ScreenCalibration::object_points`. Positions are in meters, with x to the right and y down from
+the top-left corner, and z away from the viewer. The hub's tracker then finds the markers in the
 controller's camera by their geometry.
 
 ## What the wizard does
@@ -13,6 +13,10 @@ because markers sit on the bezel or behind a projector screen. Exactly six spots
 `placement.rs` then puts them in the order the tracker needs, without assuming a fixed layout. If a
 frame cannot be ordered, the markers step says so ("The markers can't be told apart"), and the log
 gets a plain description of the spots.
+
+From one spot, all markers get a z of 0, and one that isn't level with the picture ends up a little to
+the side. From several spots, `spots.rs` finds where the rays to each marker meet, so x, y and z are
+right.
 
 ## The order is the contract
 

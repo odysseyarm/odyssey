@@ -56,6 +56,15 @@ pub(crate) struct Pose {
 }
 
 impl Pose {
+    /// How far to the side of the middle of a screen of `size_m` meters the camera is, in degrees.
+    /// 0 is straight in front and positive is to the right.
+    pub(crate) fn side_deg(&self, size_m: [f64; 2]) -> Option<f64> {
+        let camera = self.camera();
+        // The viewer's side of the screen is toward negative z.
+        let angle = (camera.x - size_m[0] / 2.0).atan2(-camera.z);
+        angle.is_finite().then(|| angle.to_degrees())
+    }
+
     /// The camera's position in the screen's frame.
     pub(crate) fn camera(&self) -> Point3<f64> {
         Point3::from(-(self.rotation.inverse() * self.translation))
@@ -228,7 +237,7 @@ pub(crate) struct Camera {
     focal: f64,
     distortion: [f64; 2],
     center: Vector2<f64>,
-    pose: Pose,
+    pub pose: Pose,
     lights_from: Extrinsics,
 }
 
@@ -562,7 +571,12 @@ impl Fit {
         let largest = (0..self.markers.len())
             .map(|i| covariance.fixed_view::<3, 3>(3 * i, 3 * i).trace())
             .fold(0.0, f64::max);
-        // If the lights fit worse than expected, so does the expected error.
+        (largest * self.light_misfit(unknowns).max(1.0)).sqrt()
+    }
+
+    /// How much worse the lights fit than expected, as a mean square. It is about 1 if they fit as
+    /// they should, and more if a marker isn't in the same place in every photo.
+    pub(crate) fn light_misfit(&self, unknowns: &DVector<f64>) -> f64 {
         let (mut squares, mut shown) = (0.0, 0.0);
         for (index, view) in self.views.iter().enumerate() {
             for miss in self.light_misses(index, unknowns) {
@@ -570,8 +584,7 @@ impl Fit {
                 shown += 2.0 / view.from_here as f64;
             }
         }
-        let worse = squares / (shown - 3.0 * self.markers.len() as f64).max(1.0);
-        (largest * worse.max(1.0)).sqrt()
+        squares / (shown - 3.0 * self.markers.len() as f64).max(1.0)
     }
 
     /// The normal equations at `unknowns`.
