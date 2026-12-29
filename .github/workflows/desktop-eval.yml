@@ -3,7 +3,13 @@ name: Desktop eval
 # Evaluate the derivations desktop-release.yml builds after merge. Pull request
 # CI never builds them, so a missing firmware git hash or a stale lock file
 # would otherwise first fail on master. Evaluation takes seconds and builds nothing.
-# The job name `desktop-eval` is stable so the master ruleset can require it.
+#
+# When Desktop's dependencies or build files change, the merge queue also builds its
+# program for Windows and for the AppImage. Those use other compilers and linkers than Host
+# CI. The installers and their tests stay in desktop-release.yml, which reuses the
+# dependency layers cached here.
+#
+# The master ruleset requires the job name `desktop-eval`, so that job reports for all of them.
 
 on:
   push:
@@ -22,8 +28,22 @@ permissions:
   contents: read
 
 jobs:
-  desktop-eval:
-    name: desktop-eval
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.impact.outputs.desktop }}
+      desktop_build: ${{ steps.impact.outputs.desktop_build }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/impact
+        id: impact
+
+  evaluate:
+    name: Evaluate release targets
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-latest
     env:
       GIT_CONFIG_COUNT: '1'
@@ -33,14 +53,51 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: ./.github/actions/impact
-        id: impact
       - uses: ./.github/actions/setup-nix
-        if: steps.impact.outputs.desktop == 'true'
       - name: Evaluate desktop release targets
-        if: steps.impact.outputs.desktop == 'true'
         run: |
           for target in desktop-nixos desktop-appimage desktop-windows desktop-windows-gui tools-linux tools-windows; do
             nix eval --raw ".#$target.drvPath"
             echo
+          done
+
+  windows:
+    name: Windows
+    needs: changes
+    if: needs.changes.outputs.desktop_build == 'true' && contains(fromJSON('["merge_group", "workflow_dispatch"]'), github.event_name)
+    uses: ./.github/workflows/desktop-deps.yml
+    with:
+      layers: .#desktop-windows-deps
+      programs: .#desktop-windows-online
+    secrets: inherit
+
+  appimage:
+    name: AppImage
+    needs: changes
+    if: needs.changes.outputs.desktop_build == 'true' && contains(fromJSON('["merge_group", "workflow_dispatch"]'), github.event_name)
+    uses: ./.github/workflows/desktop-deps.yml
+    with:
+      layers: .#desktop-appimage-deps
+      programs: .#desktop-appimage-program
+    secrets: inherit
+
+  desktop-eval:
+    name: desktop-eval
+    needs: [changes, evaluate, windows, appimage]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      # A job that never gets a runner has the result "abandoned", so only the good results
+      # are listed.
+      - name: Fail unless every job succeeded or was not needed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ needs.evaluate.result }} ${{ needs.windows.result }} ${{ needs.appimage.result }}
+        run: |
+          [ "$CHANGES" = success ] || { echo "::error::Selecting the jobs: $CHANGES"; exit 1; }
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::evaluate, windows, appimage: $RESULTS"; exit 1 ;;
+            esac
           done
