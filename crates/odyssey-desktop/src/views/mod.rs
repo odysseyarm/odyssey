@@ -13,9 +13,9 @@ pub(crate) mod screens;
 mod settings;
 pub(crate) mod zero;
 
-pub(crate) use accessories::AccessoriesView;
 pub(crate) use device_label::{
-    device_label_in, dongle_message, gate_message, linux_guide_button, name_some,
+    DongleTrackers, device_label_in, device_name_in, dongle_message, dongle_name, gate_message,
+    linux_guide_button, name_some,
 };
 pub(crate) use devices::{DevicesEvent, DevicesLink, DevicesView};
 pub(crate) use games::GamesView;

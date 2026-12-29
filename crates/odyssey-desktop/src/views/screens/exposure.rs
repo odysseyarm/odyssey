@@ -4,23 +4,13 @@ use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Task, Wind
 use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_common::config::ScreenGroupId;
 use odyssey_hub_common::device::Device;
-use odyssey_protocol::defaults::pag7665;
-use odyssey_protocol::pag7665::Exposure;
 
 use super::ScreensView;
-use crate::components::sensor_settings::{
-    exposure_rows, parse_exposure_gain, read_live_exposure, stepped,
-};
+use crate::components::sensor_settings::{ExposureGain, read_live_exposure};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::runtime;
 use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
-
-/// What empty fields start from: the exposure in microseconds and the gain a tracker ships with.
-const DEFAULTS: (u16, u8) = (
-    Exposure::from_register(pag7665::EXPOSURE).micros(),
-    pag7665::GAIN,
-);
 
 /// Reading the exposure the camera uses right now, for the form.
 #[derive(Default)]
@@ -47,7 +37,7 @@ impl ScreensView {
         Some(self.hub.read(cx).client()?.device(device))
     }
 
-    /// A group without an exposure starts from what the tracker chosen in Setup uses.
+    /// A group without an exposure starts from what the tracker chosen on Home uses.
     pub(super) fn edit_exposure(
         &mut self,
         group: ScreenGroupId,
@@ -58,23 +48,12 @@ impl ScreensView {
         let shown = self.groups.read(cx).group(group);
         let preset = shown.and_then(|group| group.exposure);
         self.editing_exposure = Some(group);
-        if let Some(preset) = preset {
-            self.fill_exposure(preset.exposure_us, preset.gain, window, cx);
+        if let Some(preset) = preset.and_then(ExposureGain::from_preset) {
+            self.exposure.show(preset, window, cx);
         } else {
-            let (exposure_us, gain) = DEFAULTS;
-            self.fill_exposure(exposure_us, gain, window, cx);
+            self.exposure.suggest(ExposureGain::shipped(), window, cx);
             self.use_current_values(window, cx);
         }
-    }
-
-    /// Moves the typed exposure and gain `step` rungs along the brightness scale.
-    fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let exposure = self.exposure.read(cx).value().trim().parse::<u16>();
-        let gain = self.gain.read(cx).value().trim().parse::<u8>();
-        let typed = (exposure.unwrap_or(DEFAULTS.0), gain.unwrap_or(DEFAULTS.1));
-        let (exposure, gain) = stepped(typed, step);
-        self.fill_exposure(exposure, gain, window, cx);
-        self.clear_exposure_error(cx);
     }
 
     fn clear_exposure_error(&mut self, cx: &mut Context<Self>) {
@@ -82,22 +61,7 @@ impl ScreensView {
         self.groups.update(cx, ScreenGroups::clear_error);
     }
 
-    fn fill_exposure(
-        &self,
-        exposure_us: u16,
-        gain: u8,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.exposure.update(cx, |input, cx| {
-            input.set_value(exposure_us.to_string(), window, cx);
-        });
-        self.gain.update(cx, |input, cx| {
-            input.set_value(gain.to_string(), window, cx);
-        });
-    }
-
-    /// Fills the fields with what the camera uses right now, such as what auto exposure settled on.
+    /// Moves the sliders to what the camera uses right now, such as what auto exposure settled on.
     fn use_current_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.tracker_client(cx) else {
             return;
@@ -111,8 +75,7 @@ impl ScreensView {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.current.busy = false;
                 if let Ok(Ok(live)) = result {
-                    let (exposure_us, gain) = (live.exposure.micros(), live.gain.get());
-                    this.fill_exposure(exposure_us, gain, window, cx);
+                    this.exposure.suggest(live, window, cx);
                 } else {
                     tracing::warn!("Could not read the exposure in use");
                     this.current.error =
@@ -124,19 +87,11 @@ impl ScreensView {
     }
 
     fn save_exposure(&mut self, group: ScreenGroupId, cx: &mut Context<Self>) {
-        let (exposure, gain) = (
-            self.exposure.read(cx).value().to_string(),
-            self.gain.read(cx).value().to_string(),
-        );
-        let Ok(typed) = parse_exposure_gain(&exposure, &gain) else {
-            self.save_tried = true;
-            cx.notify();
-            return;
-        };
+        let chosen = self.exposure.values(cx);
         self.checking = Some(group);
         self.clear_exposure_error(cx);
         self.groups.update(cx, |groups, cx| {
-            groups.set_exposure(group, typed.into(), cx);
+            groups.set_exposure(group, chosen.into(), cx);
         });
     }
 
@@ -159,10 +114,10 @@ impl ScreensView {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .border_t_1()
             .border_color(p.line)
-            .pt_3()
+            .pt_4()
             .child(
                 div()
                     .text_sm()
@@ -170,37 +125,7 @@ impl ScreensView {
                     .text_color(p.fg_strong)
                     .child("Camera brightness"),
             )
-            .child(exposure_rows(
-                &self.exposure,
-                &self.gain,
-                self.save_tried,
-                false,
-                p,
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        small("exposure-dimmer", "Dimmer", ButtonKind::Secondary).on_click(
-                            cx.listener(|this, _, window, cx| this.step_brightness(-1, window, cx)),
-                        ),
-                    )
-                    .child(
-                        small("exposure-brighter", "Brighter", ButtonKind::Secondary).on_click(
-                            cx.listener(|this, _, window, cx| this.step_brightness(1, window, cx)),
-                        ),
-                    )
-                    .child(
-                        small("exposure-current", "Use current values", ButtonKind::Ghost)
-                            .disabled(busy || self.tracker_client(cx).is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.use_current_values(window, cx);
-                            })),
-                    ),
-            )
+            .child(ui::rows(p, self.exposure.rows(busy, p, cx)).bg(p.canvas))
             .child(div().text_sm().text_color(p.fg_muted).child(
                 "Every tracker here uses these values, unless it has a custom exposure. Exposure must fit the tracker's frame rate.",
             ))
@@ -216,8 +141,15 @@ impl ScreensView {
                         ),
                     )
                     .child(
-                        small("exposure-cancel", "Cancel", ButtonKind::Ghost)
+                        small("exposure-cancel", "Cancel", ButtonKind::Secondary)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    )
+                    .child(
+                        small("exposure-current", "Use current values", ButtonKind::Ghost)
+                            .disabled(busy || self.tracker_client(cx).is_none())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.use_current_values(window, cx);
+                            })),
                     ),
             )
     }

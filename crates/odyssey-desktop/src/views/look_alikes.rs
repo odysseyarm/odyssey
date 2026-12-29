@@ -141,7 +141,7 @@ pub(crate) fn look_alike_card(
     )
 }
 
-/// Selects the display that shows `screen` in Setup, where it can be calibrated again. False when
+/// Selects the display that shows `screen` on Home, where it can be calibrated again. False when
 /// none does.
 pub(crate) fn select_display(screen: ScreenId, cx: &mut App) -> bool {
     let workspace: Entity<Workspace> = cx.global::<WorkspaceHandle>().0.clone();

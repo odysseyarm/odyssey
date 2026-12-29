@@ -19,7 +19,7 @@ pub(super) fn listed_dongle() -> (DongleList, mpsc::Receiver<DongleTaskMessage>)
             firmware_version: [0; 3],
             firmware_identity: FirmwareVersion::default(),
             connected_devices: Vec::new(),
-            bonded_devices: Vec::new(),
+            bonded_trackers: Vec::new(),
             state: DongleState::Ready,
         },
         commands,

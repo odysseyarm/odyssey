@@ -102,6 +102,9 @@ service Internal {
   rpc StartDonglePairing(StartDonglePairingRequest) returns (EmptyReply) {}
   rpc CancelDonglePairing(CancelDonglePairingRequest) returns (EmptyReply) {}
   rpc ClearDongleBonds(ClearDongleBondsRequest) returns (EmptyReply) {}
+  // Pairs an ATS device with a dongle. Both are plugged into this computer, so it takes no pairing
+  // mode and no waiting. The dongle forgets the device it had.
+  rpc PairWithDongle(PairWithDongleRequest) returns (PairWithDongleReply) {}
   rpc SetDeviceName(SetDeviceNameRequest) returns (EmptyReply) {}
 
   rpc BringToFront(EmptyRequest) returns (EmptyReply) {}
@@ -725,12 +728,19 @@ message TransportModeReply {
   bool usb_mode = 1; // Mode the device confirmed. For AUTO_TRANSPORT devices, whether USB carries its events now.
 }
 
+// A tracker that a dongle is paired with.
+message BondedTracker {
+  bytes address = 1; // BLE address
+  string name = 2; // Empty if it has no name, or the hub doesn't know it.
+}
+
 message Dongle {
+  reserved 5;
   string id = 1; // USB serial number or unique identifier
   FirmwareVersion firmware_version = 2;
   repeated bytes connected_devices = 3; // BLE addresses of connected devices
   FirmwareVersion protocol_version = 4; // Newest protocol version the dongle speaks.
-  repeated bytes bonded_devices = 5; // BLE addresses of bonded devices
+  repeated BondedTracker bonded_trackers = 9;
   // Always empty: the dongle has one protocol, reported in `protocol_version`.
   FirmwareVersion control_protocol_version = 6 [deprecated = true];
   DongleState state = 7;
@@ -759,6 +769,20 @@ message CancelDonglePairingRequest {
 }
 message ClearDongleBondsRequest {
   string dongle_id = 1;
+}
+message PairWithDongleRequest {
+  Device device = 1;
+  string dongle_id = 2;
+}
+enum DonglePairing {
+  DONGLE_PAIRING_PAIRED = 0;
+  // Paired, but another host holds the device's Bluetooth link. The device connects to the dongle
+  // once that link ends.
+  DONGLE_PAIRING_CONNECTED_ELSEWHERE = 1;
+  DONGLE_PAIRING_BONDS_FULL = 2; // Not paired: every bond slot of the device is in use.
+}
+message PairWithDongleReply {
+  DonglePairing result = 1;
 }
 message SetDeviceNameRequest {
   Device device = 1;

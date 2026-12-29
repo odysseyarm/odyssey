@@ -22,13 +22,13 @@ pub(in crate::device) fn hello(max_message: u16) -> Hello {
     )
 }
 
-pub(super) struct Peer {
+pub(in crate::device) struct Peer {
     pub(super) requests: mpsc::Receiver<Vec<u8>>,
     pub(super) keys: std::collections::HashMap<u16, odyssey_protocol::v1::rpc::WireKey>,
     pub(super) replies: mpsc::Sender<(Channel, Vec<u8>)>,
 }
 
-pub(super) fn link() -> (VmDevice, Peer) {
+pub(in crate::device) fn link() -> (VmDevice, Peer) {
     Peer::behind(|outgoing, incoming| VmDevice::from_hello_channels(hello(512), outgoing, incoming))
 }
 
@@ -43,7 +43,7 @@ fn decode(transfer: &[u8]) -> (u16, Request) {
 
 impl Peer {
     /// What `connect` makes of the host's ends of a link, and the unit on the far end.
-    pub(super) fn behind<T>(
+    pub(in crate::device) fn behind<T>(
         connect: impl FnOnce(mpsc::Sender<Vec<u8>>, mpsc::Receiver<(Channel, Vec<u8>)>) -> T,
     ) -> (T, Self) {
         let (outgoing, requests) = mpsc::channel(64);
@@ -57,20 +57,20 @@ impl Peer {
     }
 
     /// The next request the host sent.
-    pub(super) async fn request(&mut self) -> (u16, Request) {
+    pub(in crate::device) async fn request(&mut self) -> (u16, Request) {
         let (id, body) = decode(&self.requests.recv().await.expect("the host sent a request"));
         self.keys.insert(id, body.key());
         (id, body)
     }
 
-    pub(super) fn try_request(&mut self) -> Option<(u16, Request)> {
+    pub(in crate::device) fn try_request(&mut self) -> Option<(u16, Request)> {
         let transfer = self.requests.try_recv().ok()?;
         let (id, body) = decode(&transfer);
         self.keys.insert(id, body.key());
         Some((id, body))
     }
 
-    pub(super) async fn send(&self, message: &UnitMsg) {
+    pub(in crate::device) async fn send(&self, message: &UnitMsg) {
         let channel = if message.is_report() {
             Channel::Data
         } else {
@@ -80,19 +80,19 @@ impl Peer {
             .await;
     }
 
-    pub(super) async fn send_transfer(&self, channel: Channel, transfer: Vec<u8>) {
+    pub(in crate::device) async fn send_transfer(&self, channel: Channel, transfer: Vec<u8>) {
         self.replies
             .send((channel, transfer))
             .await
             .expect("the host listens");
     }
 
-    pub(super) async fn answer(&mut self, id: u16, result: Result<Response, WireError>) {
+    pub(in crate::device) async fn answer(&mut self, id: u16, result: Result<Response, WireError>) {
         let key = self.keys.remove(&id).expect("request key was recorded");
         self.send(&UnitMsg::Response { id, key, result }).await;
     }
 
-    pub(super) async fn ok(&mut self, id: u16) {
+    pub(in crate::device) async fn ok(&mut self, id: u16) {
         self.answer(id, Ok(Response::Ok)).await;
     }
 }

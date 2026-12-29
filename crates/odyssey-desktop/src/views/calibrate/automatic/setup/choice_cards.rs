@@ -33,9 +33,9 @@ pub(super) fn choice_cards(
     for (i, choice) in choices.into_iter().enumerate() {
         let selected = i == chosen;
         let (border, bg) = if selected {
-            (p.accent_ink, p.accent_soft)
+            (p.accent, p.control)
         } else {
-            (p.line, p.surface)
+            (p.canvas, p.canvas)
         };
         let (on_key, on_click) = (Rc::clone(&on_pick), Rc::clone(&on_pick));
         let handles = focus.clone();

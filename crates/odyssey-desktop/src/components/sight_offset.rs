@@ -1,8 +1,6 @@
 //! Where a tracker sits relative to the sights, drawn from its sight offset.
 
-mod mesh;
 mod model;
-mod render;
 mod scene;
 
 use std::sync::Arc;
@@ -13,14 +11,16 @@ use gpui::{
     Point, Render, RenderImage, Rgba, StatefulInteractiveElement as _, Styled as _, Window, div,
     img, px,
 };
-use image::{Frame, RgbaImage};
 use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
 
-use self::model::{Part, pistol};
-use self::render::{Color, Inks};
-use self::scene::{Picture, Shot, View};
+use self::model::pistol;
+use self::scene::{Picture, Shot};
+use super::art::devices::Part;
+use super::art::packed;
+use super::art::render::{Color, Inks};
+use super::art::view::View;
 use super::wizard::FrameSlot;
-use crate::theme::{ART, Palette, RADIUS, RADIUS_SM, palette};
+use crate::theme::{ART, PALETTE, Palette, RADIUS, RADIUS_SM};
 
 /// A tracker farther from the sights than this is more likely a bad calibration than a mount.
 const PLAUSIBLE_M: f32 = 0.15;
@@ -155,7 +155,7 @@ impl SightOffset {
             Drawn {
                 shot,
                 samples,
-                image: image(&pixels, &shot),
+                image: packed(&pixels, shot.size, shot.density),
                 labels,
             }
         });
@@ -263,8 +263,11 @@ fn labels(drawn: &Drawn, p: &Palette) -> impl Iterator<Item = gpui::Div> + use<>
 fn inks(p: &Palette) -> Inks {
     let color = |Rgba { r, g, b, .. }: Rgba| -> Color { [r, g, b] };
     Inks {
-        background: color(p.surface_alt),
+        background: Some(color(p.surface_alt)),
         outline: color(p.art_outline),
+        line: 1.0,
+        rim: 0.0,
+        sheen: 0.12,
         slide: color(ART.slide),
         frame: color(ART.frame),
         grip: color(ART.grip),
@@ -277,23 +280,9 @@ fn inks(p: &Palette) -> Inks {
     }
 }
 
-/// Packs a picture for GPUI, which wants blue first.
-fn image(pixels: &[Color], shot: &Shot) -> Arc<RenderImage> {
-    let [width, height] = shot.size.map(|side| (side * shot.density).round() as u32);
-    let bytes = pixels
-        .iter()
-        .flat_map(|[r, g, b]| {
-            let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
-            [byte(*b), byte(*g), byte(*r), u8::MAX]
-        })
-        .collect();
-    let picture = RgbaImage::from_raw(width, height, bytes).expect("a byte for each part");
-    Arc::new(RenderImage::new([Frame::new(picture)]))
-}
-
 impl Render for SightOffset {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let origin = match self.offset {
             Offset::Assumed => DEFAULT_SIGHT_ORIGIN.xy().into(),
             Offset::Saved(origin) | Offset::Typed(origin) => origin,

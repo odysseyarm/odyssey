@@ -1,4 +1,4 @@
-//! The warning on Setup that lists the administrator policy sources that could not be read.
+//! The warning on Home that lists the administrator policy sources that could not be read.
 //!
 //! The warning stays up while any remain, because an unreadable policy turns offline mode on.
 

@@ -1,33 +1,22 @@
 //! The "Paired computers and dongles" part of a tracker's settings: the unit's stored BLE bonds,
-//! removing one, and pairing this computer's Bluetooth adapter.
+//! removing one, and pairing with this computer's Bluetooth adapter.
 
 use gpui::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
     Window, div,
 };
-use odyssey_hub_client::client::{Bond, ClientError, SystemPairingResult};
+use odyssey_hub_client::client::{Bond, SystemPairingResult};
 use odyssey_hub_common::device::Device;
 
-use super::pairing_state::{NOT_CONNECTED, PAIRING_TIMEOUT_MS};
+use super::{MAX_BONDS, NOT_CONNECTED, on_runtime};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
-use crate::runtime;
-use crate::theme::palette;
+use crate::theme::PALETTE;
 use crate::views::device_label::format_address;
 use crate::views::devices::MONO_FONT;
 
-/// Bond slots of an ATS Lite.
-const MAX_BONDS: usize = 4;
-
-/// Runs one hub call on the tokio runtime.
-async fn on_runtime<T: Send + 'static>(
-    call: impl Future<Output = Result<T, ClientError>> + Send + 'static,
-) -> Result<T, String> {
-    runtime::spawn(async move { call.await.map_err(|error| error.to_string()) })
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(std::convert::identity)
-}
+/// How long the tracker waits for this computer's Bluetooth.
+const PAIRING_TIMEOUT_MS: u32 = 120_000;
 
 /// The outcome of the last pairing or removal, shown under the list.
 enum Notice {
@@ -37,21 +26,23 @@ enum Notice {
     Text(String),
 }
 
+const BONDS_FULL: &str = "This tracker can't pair with any more computers or dongles. To pair another, select Forget pairing next to one you no longer use.";
+
 fn pairing_notice(outcome: Result<SystemPairingResult, String>) -> Notice {
     match outcome {
         Ok(SystemPairingResult::Paired) => Notice::Text("Paired with this computer".into()),
         Ok(SystemPairingResult::BondsFull) => Notice::Full,
         Ok(SystemPairingResult::Timeout) => Notice::Text(
-            "Pairing timed out. Make sure the tracker is within range of this computer, then select Pair this computer again."
+            "Pairing timed out. Make sure the tracker is within range of this computer, then select Pair with this computer again."
                 .into(),
         ),
         Ok(SystemPairingResult::Cancelled) => Notice::Text("Pairing cancelled".into()),
         Ok(SystemPairingResult::NotBleMode) => Notice::Text(
-            "The tracker must use Bluetooth to pair with this computer. Under How the tracker connects, select Use Bluetooth. Then select Pair this computer again."
+            "The tracker must use Bluetooth to pair with this computer. Under How the tracker connects, select Use Bluetooth. Then select Pair with this computer again."
                 .into(),
         ),
         Err(error) => Notice::Text(format!(
-            "Couldn't pair with this computer. Make sure Bluetooth is turned on in your computer's settings, then select Pair this computer again. ({error})"
+            "Couldn't pair with this computer. Make sure Bluetooth is turned on in your computer's settings, then select Pair with this computer again. ({error})"
         )),
     }
 }
@@ -227,7 +218,7 @@ impl BondsPanel {
 
 impl Render for BondsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let id = cx.entity_id();
         let section = div().id(("paired-hosts", id)).flex().flex_col().gap_2();
         let muted = |text: String| div().text_xs().italic().text_color(p.fg_muted).child(text);
@@ -320,8 +311,8 @@ impl Render for BondsPanel {
         section = section.child(
             div().flex().child(
                 button(
-                    "pair-this-computer",
-                    "Pair this computer",
+                    "pair-with-this-computer",
+                    "Pair with this computer",
                     ButtonKind::Secondary,
                     p,
                 )
@@ -332,11 +323,7 @@ impl Render for BondsPanel {
         );
         match &self.notice {
             Notice::None => section,
-            Notice::Full => section.child(alert(
-                AlertKind::Warning,
-                p,
-                "This tracker can't pair with any more computers or dongles. To pair another, select Forget pairing next to one you no longer use.",
-            )),
+            Notice::Full => section.child(alert(AlertKind::Warning, p, BONDS_FULL)),
             Notice::Text(text) => section.child(muted(text.clone())),
         }
     }

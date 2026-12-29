@@ -8,7 +8,7 @@ use gpui::{
 };
 use odyssey_common::MarkerPower;
 
-use crate::components::ui::{ButtonKind, button};
+use crate::components::ui::{self, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 
 const HOW_TO_TELL: &str = "Look at the wires connected to the markers. With two wires connected, they use low power. With the third wire connected too, they use high power.";
@@ -64,11 +64,7 @@ impl RenderOnce for MarkerPowerChoice {
                     MarkerPower::High => "marker-power-high",
                 },
                 title(power),
-                if power == self.chosen {
-                    ButtonKind::Selected
-                } else {
-                    ButtonKind::Secondary
-                },
+                ButtonKind::choice(power == self.chosen),
                 p,
             )
             .on_click(move |_, _, cx| on_pick(power, cx))
@@ -83,7 +79,7 @@ impl RenderOnce for MarkerPowerChoice {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .children(choices)
+                    .child(ui::choices(p, choices))
                     .child(question_mark(p, open, move |_, _, cx| {
                         help.update(cx, |open, cx| {
                             *open = !*open;
@@ -94,8 +90,8 @@ impl RenderOnce for MarkerPowerChoice {
             .children(open.then(|| {
                 div()
                     .rounded(px(RADIUS))
-                    .bg(p.info_soft)
-                    .text_color(p.info_ink)
+                    .bg(p.canvas)
+                    .text_color(p.fg_muted)
                     .px_3()
                     .py_2()
                     .text_sm()
@@ -123,8 +119,8 @@ fn question_mark(
         .rounded_full()
         .border_1()
         .border_color(p.line_strong)
-        .bg(if open { p.info_soft } else { p.surface })
-        .text_color(if open { p.info_ink } else { p.fg_muted })
+        .bg(if open { p.control_hover } else { p.control })
+        .text_color(p.fg_strong)
         .text_sm()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .cursor_pointer()

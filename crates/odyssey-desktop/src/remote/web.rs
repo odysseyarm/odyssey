@@ -19,16 +19,19 @@ pub(super) struct Choice {
     pub selected: bool,
 }
 
-fn choices(title: &str, action: &str, options: &[Choice], busy: bool) -> Element {
+fn choices(title: &str, none: &str, action: &str, options: &[Choice], busy: bool) -> Element {
     rsx! {
         section {
             h2 { {title} }
-            if options.is_empty() { p { "None connected" } }
-            form { action: "/action", method: "post",
-                input { r#type: "hidden", name: "action", value: action }
-                for item in options {
-                    button { name: "id", value: "{item.id}", disabled: busy, aria_pressed: "{item.selected}",
-                        "{item.label}"
+            if options.is_empty() {
+                p { {none} }
+            } else {
+                form { action: "/action", method: "post",
+                    input { r#type: "hidden", name: "action", value: action }
+                    for item in options {
+                        button { class: "option", name: "id", value: "{item.id}", disabled: busy, aria_pressed: "{item.selected}",
+                            "{item.label}"
+                        }
                     }
                 }
             }
@@ -36,24 +39,38 @@ fn choices(title: &str, action: &str, options: &[Choice], busy: bool) -> Element
     }
 }
 
+/// What a person came to do is at the top, and zeroing is what they do most.
 fn controls(state: &Setup) -> Element {
     let disabled = state.busy || !state.displays.iter().any(|display| display.selected);
+    let (kind, status) = if !state.connected {
+        ("status warn", "Odyssey is still starting on the computer.")
+    } else if state.busy {
+        (
+            "status warn",
+            "Finish the current step on the screen first.",
+        )
+    } else if disabled {
+        ("status warn", "Choose a display first.")
+    } else if state.calibrated {
+        ("status good", "The display is calibrated.")
+    } else {
+        ("status warn", "The display isn't calibrated yet.")
+    };
+    let [zero, calibrate] = if state.calibrated {
+        ["main primary", "main"]
+    } else {
+        ["main", "main primary"]
+    };
     rsx! {
-        p {
-            if state.connected { "Hub connected" } else { "Hub offline" }
-            " · "
-            if state.calibrated { "Display calibrated" } else { "Display not calibrated" }
-        }
-        {choices("Displays", "display", &state.displays, state.busy)}
-        {choices("Trackers", "tracker", &state.trackers, state.busy)}
         section {
-            h2 { "On the TV" }
-            if state.busy { p { "Finish the current step on the TV to continue." } }
+            p { class: kind, {status} }
             form { action: "/action", method: "post",
-                button { name: "action", value: "calibrate", disabled, "Calibrate screen" }
-                button { class: "primary", name: "action", value: "zero", disabled, "Zero tracker" }
+                button { class: zero, name: "action", value: "zero", disabled, "Zero tracker" }
+                button { class: calibrate, name: "action", value: "calibrate", disabled, "Calibrate" }
             }
         }
+        {choices("Display", "No display found.", "display", &state.displays, state.busy)}
+        {choices("Tracker", "No tracker connected.", "tracker", &state.trackers, state.busy)}
     }
 }
 
@@ -61,21 +78,21 @@ pub(super) fn page(reply: &Reply) -> Response {
     let content = match reply {
         Reply::Unauthorized => rsx! {
             section {
-                h2 { "Pair this device" }
-                p { "Enter the code from Settings → Remote control on the TV." }
+                h2 { "Pair with Odyssey" }
+                p { "On the computer, the code is in Settings under Remote control." }
                 form { method: "post", action: "/pair",
                     label { "Device name" input { name: "name", required: true, maxlength: "40", placeholder: "Booth laptop" } }
-                    label { "Pairing code" input { name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{{6}}", required: true } }
-                    button { class: "primary", "Request approval" }
+                    label { "Code" input { name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{{6}}", required: true } }
+                    button { class: "main primary", "Pair" }
                 }
             }
         },
         Reply::Pending => {
-            rsx! { section { h2 { "Waiting for approval" } p { "Approve this device in Settings on the TV." } } }
+            rsx! { section { h2 { "Waiting for the computer" } p { "In Settings on the computer, select Allow." } } }
         }
         Reply::State(state) => controls(state),
         Reply::Error(message) => {
-            rsx! { section { p { {message.as_str()} } a { href: "/", "Return to Remote" } } }
+            rsx! { section { p { class: "bad", {message.as_str()} } a { href: "/", "Go back" } } }
         }
         Reply::Done => unreachable!(),
     };
@@ -84,12 +101,12 @@ pub(super) fn page(reply: &Reply) -> Response {
             head {
                 meta { charset: "utf-8" }
                 meta { name: "viewport", content: "width=device-width, initial-scale=1" }
-                title { "Odyssey Remote" }
+                title { "Odyssey remote control" }
                 style { dangerous_inner_html: include_str!("remote.css") }
             }
             body {
                 main {
-                    header { "Odyssey" span { "Remote" } }
+                    h1 { "Remote control" }
                     {content}
                 }
                 if refresh {

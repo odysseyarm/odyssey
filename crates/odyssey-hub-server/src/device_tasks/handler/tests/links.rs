@@ -289,7 +289,7 @@ async fn a_cable_to_another_computer_takes_the_reports_only_while_an_app_there_w
         .await
         .and_then(odyssey_usb::device::Session::into_device)
         .unwrap();
-    let ble = VmDevice::open_via_mux(dongle, UNIT_UUID)
+    let ble = VmDevice::open_via_mux(dongle, odyssey_protocol::control::ble_address(UNIT_UUID))
         .await
         .and_then(odyssey_usb::device::Session::into_device)
         .unwrap();
