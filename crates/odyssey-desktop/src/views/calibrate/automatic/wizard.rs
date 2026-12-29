@@ -50,7 +50,7 @@ use odyssey_hub_common::config::UiState;
 use odyssey_phone_capture::Place;
 pub(super) use phone::area_of;
 use phone::picture_of;
-pub(crate) use phone::{Files, Phone, PhoneResult};
+pub(crate) use phone::{Files, Pages, Phone, PhoneResult};
 pub(crate) use stage::Stage;
 
 use super::hand_measure::HandMeasure;

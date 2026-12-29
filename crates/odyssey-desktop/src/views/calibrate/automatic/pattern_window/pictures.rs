@@ -107,9 +107,9 @@ pub(super) fn pattern_picture(pattern: Rc<Pattern>) -> AnyElement {
     .into_any_element()
 }
 
-/// The dots with a QR code of `url` in the square the pattern leaves free. The square is white,
-/// because a code needs a light border around it.
-pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> AnyElement {
+/// The dots with a QR code of `url` in the square the pattern leaves free, or with what to do
+/// without one. The square is white, because a code needs a light border around it.
+pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: Option<&str>) -> AnyElement {
     // A projected picture has only a small square for the code. There, being able to scan it
     // from where the photos are taken counts for more than error correction, and a line of text
     // under it would be too small to read.
@@ -121,15 +121,37 @@ pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> A
     let Some(square) = pattern.code_rect() else {
         return dots;
     };
+    // The square is given in screen heights.
+    let [left, top, side] = [square.x, square.y, square.height].map(|v| v * scale.height);
+    let square = div()
+        .absolute()
+        .left(scale.px_x(left))
+        .top(scale.px_y(top))
+        .w(scale.px_x(side))
+        .h(scale.px_y(side))
+        .bg(white())
+        .text_color(black())
+        .flex()
+        .flex_col()
+        .items_center();
+    let screen = div().size_full().child(dots);
+    let Some(url) = url else {
+        let how = div()
+            .w(scale.px_x(side * 0.8))
+            .text_center()
+            .text_size(scale.px_y(side * 0.09))
+            .child("Take three photos with your phone's camera app");
+        return screen
+            .child(square.justify_center().child(how))
+            .into_any_element();
+    };
     let code = match QrCode::encode_text(url, correction) {
         Ok(code) => code,
         Err(error) => {
             tracing::error!("the address doesn't fit a QR code: {error}");
-            return dots;
+            return screen.into_any_element();
         }
     };
-    // The square is given in screen heights.
-    let [left, top, side] = [square.x, square.y, square.height].map(|v| v * scale.height);
     let modules = canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, (), window, _| {
@@ -152,31 +174,14 @@ pub(super) fn phone_picture(scale: Scale, pattern: &Rc<Pattern>, url: &str) -> A
     )
     .w_full()
     .h(scale.px_y(side * (1.0 - line_share)));
-    div()
-        .size_full()
-        .child(dots)
-        .child(
+    let square = square.child(modules).when(line_share > 0.0, |square| {
+        square.child(
             div()
-                .absolute()
-                .left(scale.px_x(left))
-                .top(scale.px_y(top))
-                .w(scale.px_x(side))
-                .h(scale.px_y(side))
-                .bg(white())
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(modules)
-                .when(line_share > 0.0, |square| {
-                    square.child(
-                        div()
-                            .text_size(scale.px_y(side * 0.055))
-                            .text_color(black())
-                            .child("Scan with your phone's camera"),
-                    )
-                }),
+                .text_size(scale.px_y(side * 0.055))
+                .child("Scan with your phone's camera"),
         )
-        .into_any_element()
+    });
+    screen.child(square).into_any_element()
 }
 
 pub(super) fn ruler_picture(

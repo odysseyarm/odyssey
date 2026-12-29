@@ -15,7 +15,7 @@ use odyssey_phone_capture::{MARKERS, Picture, Report, Unusable};
 
 use super::choose_markers::choose_markers;
 use super::ui::{act, amber_alert, open_state, plain_details, step_page, working_row};
-use super::wizard::{Files, Found, Phone, Wizard};
+use super::wizard::{Files, Found, Pages, Phone, Wizard};
 use crate::components::qr::qr_code;
 use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{FrameSlot, Icon, icon};
@@ -149,26 +149,33 @@ impl Render for PhoneStep {
             if let Some(problem) = &phone.problem {
                 content.push(amber_alert(p, problem.clone()));
             }
-            if phone.url.is_some() {
+            if let Some(pages) = &phone.pages {
                 // The page on the phone still has the photos of the last result.
                 let again = state.review.as_ref().is_some_and(
                     |review| matches!(&review.found, Found::Phone(result) if !result.from_files),
                 );
-                let mut connect = connect(p, phone, again, state.shows_dots());
-                if !again && !phone.opened && !phone.local_urls.is_empty() {
-                    connect = connect.child(without_internet(p, phone, &no_internet, cx));
+                let can_open = pages.website.is_some() || !pages.local.is_empty();
+                if again || phone.opened || can_open {
+                    let mut connect = connect(p, phone, again, state.shows_dots());
+                    if !again && !phone.opened {
+                        connect = connect.child(match &pages.website {
+                            Some(_) => website(p, pages, &no_internet, cx),
+                            None => this_computer(p, pages),
+                        });
+                    }
+                    content.push(connect.into_any_element());
+                    if phone.opened {
+                        content.push(photos(p, phone).into_any_element());
+                    }
+                    content.push(or(p).into_any_element());
                 }
-                content.push(connect.into_any_element());
-                if phone.opened {
-                    content.push(photos(p, phone).into_any_element());
-                }
-                content.push(or(p).into_any_element());
                 content.push(from_computer(p, wizard, phone).into_any_element());
                 if !phone.opened && phone.reports.iter().any(Option::is_some) {
                     content.push(photos(p, phone).into_any_element());
                 }
-                // A code can't hold the shape of a projected picture, so the phone shows none.
-                if phone.target.picture == Picture::Flat {
+                // Only the website's page shows a code. It can't hold the shape of a projected
+                // picture.
+                if pages.website.is_some() && phone.target.picture == Picture::Flat {
                     content.push(self.code_box(p, cx).into_any_element());
                 }
                 if !state.shows_dots() {
@@ -211,30 +218,61 @@ fn connect(p: &Palette, phone: &Phone, again: bool, shows_dots: bool) -> Div {
     } else {
         "Scan the code on the screen with your phone's camera"
     };
-    let page = "The code opens a page on odysseyarm.com that takes the photos.";
-    card(p)
-        .gap_2()
-        .child(
-            div()
-                .text_xl()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.fg_strong)
-                .child(title),
-        )
-        .children(
-            (!again && !phone.opened).then(|| div().text_base().text_color(p.fg_muted).child(page)),
-        )
+    card(p).gap_2().child(
+        div()
+            .text_xl()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.fg_strong)
+            .child(title),
+    )
 }
 
-/// The page on this computer, as a code to scan. It is folded away, because the page on the
-/// website takes better photos.
-fn without_internet(p: &Palette, phone: &Phone, open: &Entity<bool>, cx: &App) -> Div {
-    let how = if phone.local_urls.len() == 1 {
+/// The code between the dots opens the page on the website. The page on this computer is folded
+/// away, because the one on the website takes better photos.
+fn website(p: &Palette, pages: &Pages, open: &Entity<bool>, cx: &App) -> Div {
+    let page = "The code opens a page on odysseyarm.com that takes the photos.";
+    let how = if pages.local.len() == 1 {
         "Connect it to the same network as this computer, then scan this code instead:"
     } else {
         "Connect it to a network that this computer is on, then scan the code for that network instead:"
     };
-    let codes = phone.local_urls.iter().map(|url| {
+    let instead = (!pages.local.is_empty()).then(|| {
+        let body = vec![
+            div().text_base().child(how).into_any_element(),
+            local_codes(pages).into_any_element(),
+        ];
+        let summary = "If your phone has no internet";
+        plain_details("no-internet", p, summary, body, open, cx)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_base().text_color(p.fg_muted).child(page))
+        .children(instead)
+}
+
+/// The code between the dots opens the page on this computer, over its first network.
+fn this_computer(p: &Palette, pages: &Pages) -> Div {
+    let muted = |text: &'static str| div().text_base().text_color(p.fg_muted).child(text);
+    let same_network = "Connect your phone to the same network as this computer. The code opens a page on this computer that takes the photos.";
+    let several = (pages.local.len() > 1).then(|| {
+        [
+            muted("This computer is on more than one network. If the page doesn't open, scan the code for your phone's network instead:"),
+            local_codes(pages),
+        ]
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(muted(same_network))
+        .children(several.into_iter().flatten())
+}
+
+/// The page on this computer, as a code to scan for each network.
+fn local_codes(pages: &Pages) -> Div {
+    let codes = pages.local.iter().map(|url| {
         div()
             .flex()
             .flex_col()
@@ -242,17 +280,7 @@ fn without_internet(p: &Palette, phone: &Phone, open: &Entity<bool>, cx: &App) -
             .child(qr_code(url))
             .child(url.clone())
     });
-    let body = vec![
-        div().text_base().child(how).into_any_element(),
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_4()
-            .children(codes)
-            .into_any_element(),
-    ];
-    let summary = "If your phone has no internet";
-    plain_details("no-internet", p, summary, body, open, cx)
+    div().flex().flex_wrap().gap_4().children(codes)
 }
 
 /// Separates two ways to do the same.

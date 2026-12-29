@@ -642,7 +642,7 @@ mod tests {
             wizard.update(cx, |wizard, cx| {
                 wizard.take_solved(&from_phone(0.001), false, cx);
                 let dots = PatternMode::Phone {
-                    url: "https://example.com".into(),
+                    url: Some("https://example.com".into()),
                 };
                 assert!(wizard.open_pattern(dots, cx));
                 wizard.set_stage(stage, cx);
