@@ -226,7 +226,6 @@ mod tests {
             transport: Transport::Usb,
             control: false,
             dfu: DfuMode::Bootloader,
-            auto_transport: false,
             availability: DeviceAvailability::default(),
             gate,
             firmware_identity: FirmwareVersion::default(),

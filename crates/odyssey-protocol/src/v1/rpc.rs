@@ -14,8 +14,7 @@ use super::{
     BondRecord, BondRef, BondSlot, BondedDevice, Channel, ConfigId, ConfigValue, DongleRequest,
     DongleResponse, DongleToHost, Error, Hello, HostHello, HostMsg, HostToDongle, MAX_DEVICES,
     MAX_RELAYED_TRANSFER, MarkerOtaExchange, MarkerOtaReply, OtaRequest, OtaStatus, PairingResult,
-    PairingStart, Prop, PropId, Request, Response, StreamUpdate, TransportMode, UnitMsg,
-    UpdateBondName, Vendor,
+    PairingStart, Prop, PropId, Request, Response, StreamUpdate, UnitMsg, UpdateBondName, Vendor,
 };
 use crate::control::MAX_BONDS;
 use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
@@ -190,8 +189,6 @@ endpoints!(Request => Response in tracker_endpoints, TRACKER_ENDPOINT_KEYS {
     CLEAR_BONDS "odyssey/Request/ClearBonds" ClearBondsEp: ClearBonds => Ok;
     START_PAIRING "odyssey/Request/StartPairing" StartPairingEp: StartPairing(body: PairingStart) => Ok;
     CANCEL_PAIRING "odyssey/Request/CancelPairing" CancelPairingEp: CancelPairing => Ok;
-    GET_TRANSPORT_MODE "odyssey/Request/GetTransportMode" GetTransportModeEp: GetTransportMode => TransportMode(TransportMode);
-    SET_TRANSPORT_MODE "odyssey/Request/SetTransportMode" SetTransportModeEp: SetTransportMode(body: TransportMode) => TransportMode(TransportMode);
     REBOOT "odyssey/Request/Reboot" RebootEp: Reboot => Ok;
     STREAM_UPDATE "odyssey/Request/StreamUpdate" StreamUpdateEp: StreamUpdate(body: StreamUpdate) => Ok;
     READ_REGISTER "odyssey/Request/ReadRegister" ReadRegisterEp: ReadRegister(body: Register) => Register(ReadRegisterResponse);
@@ -275,7 +272,7 @@ macro_rules! reply_bodies {
     };
 }
 
-reply_bodies!(Response { Ok, SupportedEndpoints(body), Hello(body), Prop(body), Config(body), Bonds(body), TransportMode(body), Register(body), Ota(body), NrfDfu(body), AutoExposure(body) });
+reply_bodies!(Response { Ok, SupportedEndpoints(body), Hello(body), Prop(body), Config(body), Bonds(body), Register(body), Ota(body), NrfDfu(body), AutoExposure(body) });
 reply_bodies!(DongleResponse { Ok, SupportedEndpoints(body), Hello(body), Devices(body), Bonds(body), MarkerOta(body), AccessoryBonds(body) });
 
 macro_rules! topics {

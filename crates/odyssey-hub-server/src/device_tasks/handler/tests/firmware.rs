@@ -6,11 +6,10 @@ use odyssey_protocol::v1::{Capabilities, Request};
 use tokio::sync::oneshot;
 
 use super::{
-    ALL_CAPABILITIES, FakeLink, IDENTITY, WAIT, device, hello, start_auto_unit_over_ble,
-    start_handler, start_handler_with_links,
+    ALL_CAPABILITIES, FakeLink, IDENTITY, WAIT, device, hello, start_handler,
+    start_handler_with_links, start_unit_over_ble,
 };
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
-use crate::device_tasks::transport_selection::TransportSelection;
 
 fn is_ota(request: &Request) -> bool {
     matches!(request, Request::Ota(_))
@@ -20,8 +19,8 @@ fn is_ota(request: &Request) -> bool {
 async fn ota_uses_usb_instead_of_standby_bluetooth_after_the_cable_goes_in() {
     let mut ble = FakeLink::new();
     let mut usb = FakeLink::new();
-    let harness = start_auto_unit_over_ble(&ble);
-    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+    let harness = start_unit_over_ble(&ble);
+    harness.plug_usb(&usb).await;
     harness.barrier().await;
 
     let (reply, answer) = oneshot::channel();
@@ -47,7 +46,6 @@ async fn ota_uses_usb_instead_of_standby_bluetooth_after_the_cable_goes_in() {
 async fn radio_update_is_refused_before_any_traffic_on_a_unit_without_the_ota_capability() {
     let mut ble = FakeLink::with_capabilities(false, Capabilities::default());
     let mut connected = device(false);
-    connected.auto_transport = true;
     connected.events_connected = true;
     let harness = start_handler_with_links(connected, None, None, Some(ble.device.clone()));
 
@@ -129,7 +127,7 @@ async fn firmware_identity_from_hello_updates_device_on_usb_reconnect() {
         None,
         Some(FakeLink::new().device),
     );
-    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+    harness.plug_usb(&usb).await;
 
     let updated = harness.next_update().await;
     assert_eq!(updated.firmware_identity, IDENTITY.parse().unwrap());
@@ -151,7 +149,7 @@ async fn a_hello_without_an_identity_keeps_the_known_identity() {
     let usb = FakeLink::with_hello(false, unidentified);
     let mut harness =
         start_handler_with_links(connected.clone(), None, None, Some(FakeLink::new().device));
-    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+    harness.plug_usb(&usb).await;
 
     let updated = harness.next_update().await;
     assert_eq!(updated.firmware_identity, connected.firmware_identity);

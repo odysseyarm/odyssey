@@ -405,7 +405,6 @@ mod tests {
             transport: Transport::Usb,
             control: true,
             dfu: DfuMode::None,
-            auto_transport: true,
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [0; 3],
             events_transport: EventsTransport::Wired,

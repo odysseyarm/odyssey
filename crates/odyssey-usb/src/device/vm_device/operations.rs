@@ -1,10 +1,9 @@
 //! Requests of one unit that return a value or an acknowledgement.
 
-use nusb::DeviceInfo;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{
     BondRecord, BondRef, BondSlot, BondedDevice, ConfigId, ConfigValue, PairingStart, Prop, PropId,
-    Request, Response, TransportMode, Vendor, VendorData,
+    Request, Response, Vendor, VendorData,
 };
 use odyssey_protocol::{DeviceName, FirmwareVersion, Port, Register, WriteRegister, ota};
 
@@ -67,43 +66,6 @@ impl VmDevice {
             Prop::Uuid(uuid) => Ok(uuid),
             other => Err(Error::unexpected(&other)),
         }
-    }
-
-    async fn transport_mode(&self, request: Request) -> Result<TransportMode> {
-        match self.core.request(request).await? {
-            Response::TransportMode(mode) => Ok(mode),
-            other => Err(Error::unexpected(&other)),
-        }
-    }
-
-    /// Reads the transport mode the device runs in.
-    ///
-    /// # Errors
-    /// Returns transport, timeout, or unexpected-reply errors.
-    pub async fn get_transport_mode(&self) -> Result<TransportMode> {
-        self.transport_mode(Request::GetTransportMode).await
-    }
-
-    /// Asks the device to switch to `mode` and returns the mode it reports back.
-    ///
-    /// # Errors
-    /// Returns transport, timeout, or unexpected-reply errors.
-    pub async fn set_transport_mode(&self, mode: TransportMode) -> Result<TransportMode> {
-        self.transport_mode(Request::SetTransportMode(mode)).await
-    }
-
-    /// Asks for the transport mode of a device that has no `VmDevice`, connecting for this one
-    /// request.
-    ///
-    /// # Errors
-    /// Returns USB errors, [`Error::UpdateRequired`] or [`Error::DesktopUpdateRequired`] for a
-    /// unit of another protocol generation, or reply errors.
-    pub async fn probe_transport_mode(info: &DeviceInfo) -> Result<TransportMode> {
-        Self::connect_usb_any_mode(info.clone())
-            .await?
-            .into_device()?
-            .get_transport_mode()
-            .await
     }
 
     /// Starts pairing mode. Once the unit agrees, it starts its timeout over, and a running

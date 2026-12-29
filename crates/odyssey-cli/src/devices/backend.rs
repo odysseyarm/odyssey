@@ -244,7 +244,7 @@ pub(super) fn prepare_power_off(
             for target in targets {
                 let id = target.id();
                 let mut changes = find::watch()?;
-                let device = VmDevice::connect_usb_any_mode(target.into_info())
+                let device = VmDevice::open_usb(target.into_info())
                     .await?
                     .into_device()?;
                 device

@@ -19,11 +19,10 @@ use odyssey_hub_server_interface::{
     MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, PairWithDongleReply,
     PairWithDongleRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
     RemoveScreenGroupRequest, ScreenGroupChangeReply, ScreenGroupListReply, SetDeviceNameRequest,
-    SetGroupExposureRequest, SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
+    SetGroupExposureRequest, SetTrackerExposureRequest, SightOffsetReply,
     StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
-    SystemPairingResult, TrackerScreensReply, TrackingExposurePreset, TransportModeReply,
-    UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroReply, ZeroRequest,
-    camera_from_wire,
+    SystemPairingResult, TrackerScreensReply, TrackingExposurePreset, UndoScreenGroupChangeRequest,
+    Vector2, WriteConfigRequest, ZeroReply, ZeroRequest, camera_from_wire,
 };
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::sync::mpsc;
@@ -646,33 +645,10 @@ impl Internal for HubServer {
             SystemPairingOutcome::BondsFull => SystemPairingResult::BondsFull,
             SystemPairingOutcome::Timeout => SystemPairingResult::Timeout,
             SystemPairingOutcome::Cancelled => SystemPairingResult::Cancelled,
-            SystemPairingOutcome::NotBleMode => SystemPairingResult::NotBleMode,
         };
         Ok(Response::new(PairSystemBluetoothReply {
             result: result.into(),
         }))
-    }
-
-    async fn set_transport_mode(
-        &self,
-        request: tonic::Request<SetTransportModeRequest>,
-    ) -> Result<Response<TransportModeReply>, Status> {
-        let inner = request.into_inner();
-        let uuid = requested_uuid(inner.device)?;
-        tracing::info!(
-            "set_transport_mode RPC for device {uuid:02x?}, usb_mode={}",
-            inner.usb_mode
-        );
-        let task = self.device_task("set_transport_mode", uuid)?;
-        let usb_mode = task
-            .request(|reply| DeviceTaskMessage::SetTransportMode {
-                usb_mode: inner.usb_mode,
-                reply,
-            })
-            .await
-            .inspect_err(|error| tracing::warn!("set_transport_mode: {error}"))?;
-        tracing::info!("set_transport_mode: reply ok usb_mode={usb_mode}");
-        Ok(Response::new(TransportModeReply { usb_mode }))
     }
 
     async fn subscribe_dongle_list(

@@ -232,7 +232,6 @@ fn released_clients_read_the_capability_bits() {
         events_connected: true,
         dfu: CommonDfuMode::Application,
         netcore_known: true,
-        auto_transport: true,
         ..common::device::Device::try_from(Device {
             uuid: vec![0; 6],
             ..Device::default()

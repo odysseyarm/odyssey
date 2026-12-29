@@ -39,7 +39,6 @@ use legacy_atslite::{
 };
 use legacy_atslite_boot_api::BootConfirmation;
 use legacy_common::object_mode::{ObjectModeContext, object_mode};
-use legacy_common::odyssey_protocol::control::device::TransportMode;
 use legacy_common::platform::Platform as _;
 use legacy_common::{Paj, settings, usb};
 use npm1300_rs::{self, NPM1300};
@@ -422,7 +421,6 @@ async fn main(spawner: Spawner) {
         legacy_atslite::device_control_task::device_control_task(
             FIRMWARE_VERSION_STRING,
             AtslitePlatform::PRODUCT as u16,
-            active_transport,
         )
         .unwrap(),
     );
@@ -480,7 +478,7 @@ async fn main(spawner: Spawner) {
         usb_configured: usb_cfg,
         settings: settings_ref,
         l2cap_channels,
-        data_mode: active_transport,
+        usb_active: usb::is_active,
         firmware_version_string: FIRMWARE_VERSION_STRING,
         battery_soc: &power_state::SOC_PERCENT,
         battery_charging: &power_state::VBUS_PRESENT,
@@ -572,8 +570,4 @@ async fn usb_pmic_config_task(
         || configured.wait_until_inactive(),
     )
     .await
-}
-
-fn active_transport() -> TransportMode {
-    atslite_transport::transport_mode(usb::is_active())
 }

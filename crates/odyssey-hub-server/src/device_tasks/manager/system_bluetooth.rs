@@ -19,7 +19,7 @@ use tracing::{Instrument as _, debug, info, warn};
 
 use crate::device_list::Finder;
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
+    Connection, Unserved, classify, radio_device, unserved_radio_device,
 };
 use crate::device_tasks::context::{DeviceAddress, DeviceTaskContext};
 use crate::device_tasks::device_handles::DeviceHandles;
@@ -229,12 +229,6 @@ async fn register(
         }
     };
     let update_only = !hello.protocol_compatibility().is_eq();
-    if !update_only && keeps_streams_per_link(&hello) {
-        vm_device
-            .clear_all_streams()
-            .await
-            .context("Clearing the streams of a previous session failed")?;
-    }
 
     context.reported_name(&vm_device, address).await;
     let name = context.remembered_name(address).await;

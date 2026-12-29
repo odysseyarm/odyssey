@@ -39,7 +39,6 @@ pub(crate) fn tracker(uuid: [u8; 6]) -> Device {
         transport: Transport::Usb,
         control: true,
         dfu: DfuMode::None,
-        auto_transport: false,
         availability: DeviceAvailability::default(),
         gate: DeviceGate::None,
         firmware_identity: FirmwareVersion::default(),

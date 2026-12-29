@@ -50,7 +50,7 @@ Python names are in snake case and C# names in Pascal case, such as `netcore_ver
 
 ### Changed
 
-- **Breaking:** `Device` has separate fields in place of the `capabilities` bits. Read `control`, `events_connected`, `dfu`, `netcore_known`, and `auto_transport`. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, `netcore_known`, or `auto_transport`, so with those versions they stay false or `None`.
+- **Breaking:** `Device` has separate fields in place of the `capabilities` bits. Read `control`, `events_connected`, `dfu`, and `netcore_known`. Every tracker picks between USB and Bluetooth on its own now, so nothing replaces the bit that said so. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, or `netcore_known`, so with those versions they stay false or `None`.
 - **Breaking:** In C#, `Device.FirmwareVersion` is a `uint[]` instead of a `ushort[]`.
 - **Breaking:** `AccelerometerEvent` is now `ImuEvent`, because it carries gyro and euler angles as well as acceleration. In C#, rename `DeviceEventKind.AccelerometerEvent` to `DeviceEventKind.ImuEvent`. In Python, rename `DeviceEventKind.ACCELEROMETER_EVENT` to `DeviceEventKind.IMU_EVENT` and `is_accelerometer_event()` to `is_imu_event()`. Rename the `AccelerometerEvent` record type to `ImuEvent` in both.
 - **Breaking:** The `CapabilitiesChanged` event is now `StateChanged`. In Python, rename `DeviceEventKind.CAPABILITIES_CHANGED` to `DeviceEventKind.STATE_CHANGED` and `is_capabilities_changed()` to `is_state_changed()`.

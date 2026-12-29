@@ -26,7 +26,6 @@ impl Render for OfferPreview {
             transport: self.transport,
             control: self.gate == DeviceGate::None,
             dfu: DfuMode::None,
-            auto_transport: false,
             availability: DeviceAvailability::default(),
             gate: self.gate,
             firmware_identity: FirmwareVersion::default(),

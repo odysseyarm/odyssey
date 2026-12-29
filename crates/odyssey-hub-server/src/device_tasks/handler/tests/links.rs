@@ -12,11 +12,10 @@ use tokio::sync::oneshot;
 
 use super::{
     ALL_CAPABILITIES, FakeLink, FakeUnit, Harness, IDENTITY, UUID, WAIT, device, hello,
-    start_auto_unit_over_ble, start_handler, start_handler_with_device, start_handler_with_links,
+    start_handler, start_handler_with_device, start_handler_with_links, start_unit_over_ble,
 };
 use crate::device_tasks::handler::CALL_TIMEOUT;
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
-use crate::device_tasks::transport_selection::TransportSelection;
 
 async fn simulated_dongle(simulator: &odyssey_sim::Simulator) -> odyssey_usb::device::MuxDevice {
     simulator
@@ -58,10 +57,15 @@ async fn losing_the_events_device_of_a_unit_without_control_ends_the_handler() {
 
 #[tokio::test]
 async fn losing_an_ignored_mux_does_not_disconnect_wired_events() {
-    let mut connected = device(true);
-    connected.events_transport = EventsTransport::Wired;
-    connected.events_connected = true;
-    let harness = start_handler_with_device(connected, None);
+    let usb = FakeLink::new();
+    let connected = Device {
+        transport: Transport::Usb,
+        events_transport: EventsTransport::Wired,
+        events_connected: true,
+        ..device(true)
+    };
+    let link = || Some(usb.device.clone());
+    let harness = start_handler_with_links(connected, None, link(), link());
     harness
         .commands
         .send(DeviceTaskMessage::RemoveEventsDevice(Arc::new(())))
@@ -117,46 +121,36 @@ fn mismatched_hello() -> Hello {
 
 #[tokio::test]
 async fn a_schema_mismatch_never_marks_events_active_on_a_merged_unit() {
-    for (selection, mut usb) in [
-        (
-            TransportSelection::Automatic,
-            FakeLink::with_hello(false, mismatched_hello()),
-        ),
-        (
-            TransportSelection::Manual,
-            FakeLink::with_usb_mode(mismatched_hello()),
-        ),
-    ] {
-        let mut harness = start_handler(device(true));
+    let mut usb = FakeLink::with_hello(false, mismatched_hello());
+    let mut harness = start_handler(device(true));
 
-        harness.plug_usb(&usb, selection).await;
-        let plugged = harness.next_update().await;
+    harness.plug_usb(&usb).await;
+    let plugged = harness.next_update().await;
 
-        assert_eq!(plugged.gate, DeviceGate::SchemaMismatch, "{selection:?}");
-        let event = tokio::time::timeout(WAIT, harness.events.recv())
-            .await
-            .expect("a state change event arrives")
-            .expect("channel open");
-        let Event::DeviceEvent(DeviceEvent(updated, DeviceEventKind::StateChanged)) = event else {
-            panic!("expected StateChanged");
-        };
-        assert_eq!(updated, plugged, "{selection:?}");
-        assert!(plugged.control, "{selection:?}");
-        assert!(!plugged.events_connected, "{selection:?}");
-        assert!(
-            !usb.stream_actions().contains(&StreamAction::Enable),
-            "{selection:?}: no stream may be subscribed"
-        );
-    }
+    assert_eq!(plugged.gate, DeviceGate::SchemaMismatch);
+    let event = tokio::time::timeout(WAIT, harness.events.recv())
+        .await
+        .expect("a state change event arrives")
+        .expect("channel open");
+    let Event::DeviceEvent(DeviceEvent(updated, DeviceEventKind::StateChanged)) = event else {
+        panic!("expected StateChanged");
+    };
+    assert_eq!(updated, plugged);
+    assert!(plugged.control);
+    assert!(!plugged.events_connected);
+    assert!(
+        !usb.stream_actions().contains(&StreamAction::Enable),
+        "no stream may be subscribed"
+    );
 }
 
 #[tokio::test]
 async fn plugging_usb_into_a_unit_on_ble_keeps_one_device_and_moves_events_to_usb() {
     let ble = FakeLink::new();
     let mut usb = FakeLink::new();
-    let mut harness = start_auto_unit_over_ble(&ble);
+    let mut harness = start_unit_over_ble(&ble);
 
-    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+    harness.plug_usb(&usb).await;
     let plugged = harness.next_update().await;
     harness.barrier().await;
 
@@ -164,7 +158,6 @@ async fn plugging_usb_into_a_unit_on_ble_keeps_one_device_and_moves_events_to_us
     assert_eq!(plugged.events_transport, EventsTransport::Wired);
     assert!(plugged.events_connected);
     assert!(plugged.control);
-    assert!(plugged.auto_transport);
     assert!(
         harness.messages.try_recv().is_err(),
         "plugging in only updates the listed device"
@@ -183,8 +176,8 @@ async fn plugging_usb_into_a_unit_on_ble_keeps_one_device_and_moves_events_to_us
 async fn reports_from_both_links_are_forwarded_while_usb_carries_the_events() {
     let mut ble = FakeLink::new();
     let usb = FakeLink::new();
-    let mut harness = start_auto_unit_over_ble(&ble);
-    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+    let mut harness = start_unit_over_ble(&ble);
+    harness.plug_usb(&usb).await;
     harness.next_update().await;
 
     // The firmware moves to BLE the moment the cable goes, before the USB scan notices.
@@ -212,7 +205,7 @@ async fn a_bluetooth_link_that_does_not_answer_never_holds_up_the_cable() {
         hello(ALL_CAPABILITIES, IDENTITY),
     );
     let mut harness = start_handler(device(true));
-    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+    harness.plug_usb(&usb).await;
     harness.barrier().await;
 
     let started = tokio::time::Instant::now();
@@ -245,8 +238,8 @@ async fn a_bluetooth_link_that_does_not_answer_never_holds_up_the_cable() {
 async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
     let mut ble = FakeLink::new();
     let mut usb = FakeLink::new();
-    let mut harness = start_auto_unit_over_ble(&ble);
-    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+    let mut harness = start_unit_over_ble(&ble);
+    harness.plug_usb(&usb).await;
     harness.next_update().await;
 
     harness.send(DeviceTaskMessage::RemoveControlDevice).await;
@@ -294,7 +287,6 @@ async fn a_cable_to_another_computer_takes_the_reports_only_while_an_app_there_w
         .and_then(odyssey_usb::device::Session::into_device)
         .unwrap();
     let mut connected = device(false);
-    connected.auto_transport = true;
     connected.events_connected = true;
     let mut harness = start_handler_with_links(connected, None, None, Some(ble));
     harness.barrier().await;
@@ -352,14 +344,13 @@ async fn a_unit_whose_usb_link_fails_goes_on_over_bluetooth() {
         let usb = FakeLink::new();
         let mut connected = device(radio_control);
         connected.events_connected = true;
-        connected.auto_transport = true;
         let mut harness = start_handler_with_links(
             connected,
             None,
             radio_control.then(|| ble.device.clone()),
             Some(ble.device.clone()),
         );
-        harness.plug_usb(&usb, TransportSelection::Automatic).await;
+        harness.plug_usb(&usb).await;
         assert_eq!(harness.next_update().await.transport, Transport::Usb);
         assert!(harness.cable_in_use.load(Ordering::Relaxed));
 
@@ -376,7 +367,7 @@ async fn a_unit_whose_usb_link_fails_goes_on_over_bluetooth() {
         // The cable is pulled later, and the scan says so.
         harness.send(DeviceTaskMessage::RemoveControlDevice).await;
         let usb = FakeLink::new();
-        harness.plug_usb(&usb, TransportSelection::Automatic).await;
+        harness.plug_usb(&usb).await;
         harness.send(DeviceTaskMessage::RemoveControlDevice).await;
         harness.barrier().await;
         let mut last = None;
@@ -396,17 +387,13 @@ async fn a_unit_whose_usb_link_fails_goes_on_over_bluetooth() {
 async fn a_quick_replug_keeps_the_new_cable_marked_as_in_use() {
     let ble = FakeLink::new();
     let (first, second) = (FakeLink::new(), FakeLink::new());
-    let mut harness = start_auto_unit_over_ble(&ble);
-    harness
-        .plug_usb(&first, TransportSelection::Automatic)
-        .await;
+    let mut harness = start_unit_over_ble(&ble);
+    harness.plug_usb(&first).await;
     assert_eq!(harness.next_update().await.transport, Transport::Usb);
 
     harness.send(DeviceTaskMessage::RemoveControlDevice).await;
     harness.cable_in_use.store(true, Ordering::Relaxed);
-    harness
-        .plug_usb(&second, TransportSelection::Automatic)
-        .await;
+    harness.plug_usb(&second).await;
     assert_eq!(harness.next_update().await.transport, Transport::UsbMux);
     assert_eq!(harness.next_update().await.transport, Transport::Usb);
     assert!(harness.cable_in_use.load(Ordering::Relaxed));
@@ -417,161 +404,59 @@ async fn a_quick_replug_keeps_the_new_cable_marked_as_in_use() {
 async fn pulling_usb_gives_control_back_to_the_bluetooth_link() {
     let simulator = odyssey_sim::Simulator::new();
     let hub = simulated_dongle(&simulator).await;
-    for transport_selection in [TransportSelection::Automatic, TransportSelection::Manual] {
-        for moves_to_a_dongle in [false, true] {
-            let mut ble = FakeLink::new();
-            let (usb, dongle) = (FakeLink::new(), FakeLink::new());
-            let mut connected = device(true);
-            connected.events_connected = true;
-            let owner = Arc::new(());
-            let mut harness = start_handler_with_links(
-                connected,
-                Some(Arc::clone(&owner)),
-                Some(ble.device.clone()),
-                Some(ble.device.clone()),
-            );
-            harness.plug_usb(&usb, transport_selection).await;
-            if moves_to_a_dongle {
-                harness
-                    .send(DeviceTaskMessage::RemoveEventsDevice(owner))
-                    .await;
-                harness
-                    .send(DeviceTaskMessage::AddEventsDevice {
-                        device: dongle.device.clone(),
-                        hub: hub.clone(),
-                        address: UUID,
-                        owner: Arc::new(()),
-                    })
-                    .await;
-            }
-            harness.barrier().await;
-            while harness.messages.try_recv().is_ok() {}
-
-            harness.send(DeviceTaskMessage::RemoveControlDevice).await;
-            let unplugged = harness.next_update().await;
-            assert_eq!(unplugged.transport, Transport::UsbMux);
-            assert_eq!(unplugged.control, !moves_to_a_dongle);
-            let (reply, answer) = oneshot::channel();
+    for moves_to_a_dongle in [false, true] {
+        let mut ble = FakeLink::new();
+        let (usb, dongle) = (FakeLink::new(), FakeLink::new());
+        let mut connected = device(true);
+        connected.events_connected = true;
+        let owner = Arc::new(());
+        let mut harness = start_handler_with_links(
+            connected,
+            Some(Arc::clone(&owner)),
+            Some(ble.device.clone()),
+            Some(ble.device.clone()),
+        );
+        harness.plug_usb(&usb).await;
+        if moves_to_a_dongle {
             harness
-                .send(DeviceTaskMessage::CancelPairing { reply })
+                .send(DeviceTaskMessage::RemoveEventsDevice(owner))
                 .await;
-            let answer = answer.await.unwrap();
-            assert_eq!(answer.is_ok(), !moves_to_a_dongle);
-            if !moves_to_a_dongle {
-                assert!(ble.receives(|r| matches!(r, Request::CancelPairing)).await);
-            }
+            harness
+                .send(DeviceTaskMessage::AddEventsDevice {
+                    device: dongle.device.clone(),
+                    hub: hub.clone(),
+                    address: UUID,
+                    owner: Arc::new(()),
+                })
+                .await;
+        }
+        harness.barrier().await;
+        while harness.messages.try_recv().is_ok() {}
+
+        harness.send(DeviceTaskMessage::RemoveControlDevice).await;
+        let unplugged = harness.next_update().await;
+        assert_eq!(unplugged.transport, Transport::UsbMux);
+        assert_eq!(unplugged.control, !moves_to_a_dongle);
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::CancelPairing { reply })
+            .await;
+        let answer = answer.await.unwrap();
+        assert_eq!(answer.is_ok(), !moves_to_a_dongle);
+        if !moves_to_a_dongle {
+            assert!(ble.receives(|r| matches!(r, Request::CancelPairing)).await);
         }
     }
 }
 
 #[tokio::test]
-async fn auto_transport_firmware_is_not_asked_to_switch_transport() {
-    let mut ble = FakeLink::new();
-    let mut usb = FakeLink::new();
-    let mut harness = start_auto_unit_over_ble(&ble);
-    harness.plug_usb(&usb, TransportSelection::Automatic).await;
-    harness.next_update().await;
-    ble.requests();
-    usb.requests();
-
-    let (reply, answer) = oneshot::channel();
-    harness
-        .send(DeviceTaskMessage::SetTransportMode {
-            usb_mode: false,
-            reply,
-        })
-        .await;
-    assert_eq!(answer.await.unwrap(), Ok(true));
-    harness.barrier().await;
-    assert!(harness.messages.try_recv().is_err());
-    for request in ble.requests().into_iter().chain(usb.requests()) {
-        assert!(
-            !matches!(request, Request::SetTransportMode(_)),
-            "the unit picks its own transport"
-        );
-    }
-}
-
-#[tokio::test]
-async fn legacy_firmware_keeps_manual_transport_when_usb_is_plugged_in() {
-    let ble = FakeLink::new();
-    let usb = FakeLink::new();
-    let mut connected = device(false);
-    connected.events_connected = true;
-    let mut harness = start_handler_with_links(connected, None, None, Some(ble.device.clone()));
-
-    harness.plug_usb(&usb, TransportSelection::Manual).await;
-    let plugged = harness.next_update().await;
-
-    // The transport mode is unreadable on the fake link, so the events stay where they are.
-    assert_eq!(plugged.transport, Transport::Usb);
-    assert_eq!(plugged.events_transport, EventsTransport::Bluetooth);
-    assert!(!plugged.auto_transport);
-    ble.report_impact(4).await;
-    harness.expect_impact(4).await;
-
-    // A manual transport switch reboots the unit, so the handler ends whatever the outcome.
-    let (reply, answer) = oneshot::channel();
-    harness
-        .send(DeviceTaskMessage::SetTransportMode {
-            usb_mode: true,
-            reply,
-        })
-        .await;
-    assert!(
-        answer.await.unwrap().is_err(),
-        "the fake unit refuses the transport switch"
-    );
-    let Harness {
-        task, mut messages, ..
-    } = harness;
-    tokio::time::timeout(WAIT, task)
-        .await
-        .expect("handler ends")
-        .unwrap();
-    assert!(matches!(
-        messages.recv().await,
-        Some(Message::Disconnect(_))
-    ));
-}
-
-#[tokio::test]
-async fn legacy_firmware_streaming_over_usb_leaves_the_list_when_unplugged() {
-    let usb = FakeLink::new();
-    let mut wired = device(true);
-    wired.transport = Transport::Usb;
-    wired.events_transport = EventsTransport::Wired;
-    wired.events_connected = true;
-    let harness = start_handler_with_links(
-        wired,
-        None,
-        Some(usb.device.clone()),
-        Some(usb.device.clone()),
-    );
-
-    harness.send(DeviceTaskMessage::RemoveControlDevice).await;
-    let Harness {
-        task, mut messages, ..
-    } = harness;
-    tokio::time::timeout(WAIT, task)
-        .await
-        .expect("handler ends")
-        .unwrap();
-    assert!(matches!(
-        messages.recv().await,
-        Some(Message::Disconnect(_))
-    ));
-}
-
-#[tokio::test]
 async fn a_request_that_fails_over_a_pulled_cable_goes_over_ble() {
     let mut ble = FakeLink::new();
-    let mut harness = start_auto_unit_over_ble(&ble);
+    let mut harness = start_unit_over_ble(&ble);
     harness
         .send(DeviceTaskMessage::AddControlDevice {
             device: FakeLink::unplugged(),
             dfu: false,
-            transport_selection: TransportSelection::Automatic,
         })
         .await;
     harness.next_update().await;

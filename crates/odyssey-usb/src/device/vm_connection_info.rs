@@ -19,14 +19,14 @@ pub enum VmConnectionInfo {
 }
 
 impl VmConnectionInfo {
-    /// Opens a control session without changing transport mode or subscriptions.
+    /// Opens a control session without changing subscriptions.
     ///
     /// # Errors
     /// Returns an error if the link or handshake fails, or if the peer reports a hardware UUID
     /// other than `expected`. Pass `None` when discovering the peer for the first time.
     pub async fn open(self, expected: Option<[u8; 6]>) -> Result<Session> {
         let session = match self {
-            Self::DirectUsb(info) => VmDevice::connect_usb_any_mode(info).await?,
+            Self::DirectUsb(info) => VmDevice::open_usb(info).await?,
             Self::ViaMux { mux, device_addr } => VmDevice::open_via_mux(mux, device_addr).await?,
             #[cfg(target_os = "linux")]
             Self::Bluetooth(address) => VmDevice::connect_via_l2cap(address).await?,

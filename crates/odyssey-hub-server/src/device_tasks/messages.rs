@@ -15,7 +15,6 @@ use odyssey_usb::Refusal;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::transport_selection::TransportSelection;
 use crate::device_list::Finder;
 
 /// Answer channel of a request: the value, or why it failed.
@@ -97,7 +96,6 @@ pub(crate) enum SystemPairingOutcome {
     BondsFull,
     Timeout,
     Cancelled,
-    NotBleMode,
 }
 
 /// Why a pairing made no bond, as text for the user.
@@ -105,7 +103,6 @@ pub(super) fn pairing_failure(error: PairingError) -> &'static str {
     match error {
         PairingError::Timeout => "Pairing timed out",
         PairingError::Cancelled => "Pairing cancelled",
-        PairingError::NotBleMode => "The tracker isn't using Bluetooth",
         PairingError::BondsFull => {
             "The tracker can't keep any more pairings. Forget one of them first"
         }
@@ -257,31 +254,23 @@ pub(crate) enum DeviceTaskMessage {
     ClearBond {
         reply: Reply<()>,
     },
-    /// Set the transport mode (USB or BLE). Firmware with a manual transport persists
-    /// it and applies it after a reboot. For automatic firmware the handler answers
-    /// with the link in use and sends nothing to the unit.
-    SetTransportMode {
-        usb_mode: bool,
-        reply: Reply<bool>,
-    },
     /// The device firmware persists the name to flash and updates its BLE advertising.
     SetDeviceName {
         name: String,
         reply: Reply<()>,
     },
     /// Attach an events device (BLE mux) to a handler, which enables its sensor streams.
-    /// For automatic firmware on USB it becomes the standby link.
+    /// While the unit is plugged in, it becomes the standby link.
     AddEventsDevice {
         device: VmDevice,
         hub: MuxDevice,
         address: [u8; 6],
         owner: Arc<()>,
     },
-    /// Attach a control device (direct USB, also in BLE transport mode) to a handler.
+    /// Attach a USB cable to a handler, for control and events.
     AddControlDevice {
         device: VmDevice,
         dfu: bool,
-        transport_selection: TransportSelection,
     },
     /// The direct USB connection went away.
     RemoveControlDevice,
@@ -320,7 +309,6 @@ impl DeviceTaskMessage {
             | Self::FlashSettings { .. } => ImageConflict::NeedsSettings,
             Self::OtaExchange { .. }
             | Self::WriteOtaObject { .. }
-            | Self::SetTransportMode { .. }
             | Self::AddControlDevice { .. }
             | Self::RemoveControlDevice => ImageConflict::EndsImages,
             Self::ResetZero(_)

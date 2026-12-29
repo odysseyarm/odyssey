@@ -1,9 +1,7 @@
 //! Control messages that make the unit do something: vendor packets, register and config
-//! access, flashing, pairing, bonds, naming and transport mode.
+//! access, flashing, pairing, bonds and naming.
 
-use std::ops::ControlFlow;
 use std::pin::pin;
-use std::time::Duration;
 
 use odyssey_hub_common::config::ScreenExposurePreset;
 use odyssey_hub_common::device::{Device, EventsTransport};
@@ -13,7 +11,7 @@ use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::pag7665::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER, GAIN_REGISTER,
 };
-use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError, TransportMode};
+use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError};
 use odyssey_protocol::{Port, ota};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
@@ -24,10 +22,6 @@ use crate::device_tasks::messages::{
     BondInfo, Message, Reply, SystemPairingOutcome, TaskError, pairing_failure,
 };
 use crate::device_tasks::native_ble;
-use crate::device_tasks::transport_selection::TransportSelection;
-
-/// Reboot is fire-and-forget: the unit disappears before it could acknowledge.
-const REBOOT_REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A setting that clients can read and write by number.
 #[derive(Clone, Copy)]
@@ -120,27 +114,15 @@ impl DeviceHandler {
         &mut self,
         frame: &[u8],
     ) -> Result<[u8; ota::STATUS_LEN], TaskError> {
-        let mut links = self.ota_links();
-        if links.is_empty() {
-            return Err(TaskError::not_connected(
-                "No link to the unit for an update",
-            ));
-        }
-        links.retain(|link| link.hello().ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION);
-        if links.is_empty() {
+        let link = self
+            .connections
+            .events_device
+            .as_ref()
+            .ok_or_else(|| TaskError::not_connected("No link to the unit for an update"))?;
+        if link.hello().ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
             return Err("The unit's firmware does not take updates from the app".into());
         }
-        let frame = frame.to_vec();
-        call_over_links(
-            &links,
-            SLOW_CALL_TIMEOUT,
-            "ota_exchange",
-            |device: VmDevice| {
-                let frame = frame.clone();
-                async move { device.ota_exchange(&frame).await }
-            },
-        )
-        .await
+        call_with_timeout(SLOW_CALL_TIMEOUT, "ota_exchange", link.ota_exchange(frame)).await
     }
 
     pub(super) async fn on_write_ota_object(
@@ -545,55 +527,6 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
-    /// With a manual transport, ends the handler whether or not the switch worked: the
-    /// unit is rebooted, and reconnects through the USB scan. Firmware that picks its
-    /// transport itself is not asked at all. The reply is the link in use.
-    pub(super) async fn on_set_transport_mode(
-        &mut self,
-        usb_mode: bool,
-        reply: Reply<bool>,
-    ) -> ControlFlow<()> {
-        let uuid = self.device.uuid;
-        if self.transport_selection() == TransportSelection::Automatic {
-            let usb_carries_events = self.device.events_transport == EventsTransport::Wired;
-            info!(
-                "SetTransportMode(usb_mode={usb_mode}) for {uuid:02x?} not sent: the firmware picks its transport, USB in use: {usb_carries_events}"
-            );
-            let _ = reply.send(Ok(usb_carries_events));
-            return ControlFlow::Continue(());
-        }
-        let Some(device) = self.connections.control_device.clone() else {
-            warn!("SetTransportMode: no control device for {uuid:02x?}");
-            let _ = reply.send(Err(no_control_link()));
-            return ControlFlow::Continue(());
-        };
-        info!("SetTransportMode: usb_mode={usb_mode} for device {uuid:02x?}");
-        let result = call_with_timeout(
-            CALL_TIMEOUT,
-            "set_transport_mode",
-            device.set_transport_mode(if usb_mode {
-                TransportMode::Usb
-            } else {
-                TransportMode::Ble
-            }),
-        )
-        .await
-        .map(|mode| matches!(mode, TransportMode::Usb));
-        info!("SetTransportMode result for {uuid:02x?}: {result:?}");
-        // The firmware's SetTransportMode handler persists the mode itself
-        // (persist_transport_mode), so no FlashSettings follows. Sending one would
-        // corrupt legacy board settings: atslite-common's GeneralSettings has a
-        // different CBOR field layout from common's (transport_mode is field #0 vs #7).
-        // The caller gets its reply before the reboot.
-        let _ = reply.send(result);
-        // The reboot brings the unit back in the new mode. Not waiting for the full ack
-        // timeout makes the device leave the UI before the reboot completes, so stale
-        // RPCs (e.g. ReadRegister) do not hit it while it resets.
-        info!("Rebooting device {uuid:02x?} to apply transport mode change");
-        let _ = tokio::time::timeout(REBOOT_REQUEST_TIMEOUT, device.reboot()).await;
-        ControlFlow::Break(())
-    }
-
     pub(super) async fn on_set_device_name(&mut self, name: String, reply: Reply<()>) {
         let uuid = self.device.uuid;
         info!("SetDeviceName: name={name:?} for device {uuid:02x?}");
@@ -655,7 +588,6 @@ fn pairing_outcome(error: &UsbError) -> Option<SystemPairingOutcome> {
         UsbError::Pairing(PairingError::BondsFull) => Some(SystemPairingOutcome::BondsFull),
         UsbError::Pairing(PairingError::Timeout) => Some(SystemPairingOutcome::Timeout),
         UsbError::Pairing(PairingError::Cancelled) => Some(SystemPairingOutcome::Cancelled),
-        UsbError::Pairing(PairingError::NotBleMode) => Some(SystemPairingOutcome::NotBleMode),
         _ => None,
     }
 }

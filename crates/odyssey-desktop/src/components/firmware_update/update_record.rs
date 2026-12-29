@@ -191,7 +191,6 @@ mod tests {
             transport: Transport::Usb,
             control: dfu == DfuMode::None,
             dfu,
-            auto_transport: false,
             availability: DeviceAvailability::default(),
             firmware_identity: identity.parse().unwrap_or_default(),
             firmware_version: [0, 0, 0],

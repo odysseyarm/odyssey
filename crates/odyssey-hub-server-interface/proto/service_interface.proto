@@ -92,11 +92,6 @@ service Internal {
   rpc StartPairing(StartPairingRequest) returns (EmptyReply) {}
   rpc CancelPairing(CancelPairingRequest) returns (EmptyReply) {}
   rpc ClearBond(ClearBondRequest) returns (EmptyReply) {}
-  // Deprecated: only firmware without the AUTO_TRANSPORT capability (device protocol
-  // below 0.1.6) has a transport mode. It stores the mode and reboots. For a device with
-  // AUTO_TRANSPORT the request is ignored and the reply reports the link in use, without
-  // contacting the device.
-  rpc SetTransportMode(SetTransportModeRequest) returns (TransportModeReply) {}
 
   rpc SubscribeDongleList(SubscribeDongleListRequest) returns (stream DongleListReply) {}
   rpc StartDonglePairing(StartDonglePairingRequest) returns (EmptyReply) {}
@@ -319,8 +314,8 @@ message Device {
   Transport transport = 2;
   FirmwareVersion firmware_version = 3; // May be unset; check presence before use.
   // Bitfield: 0x01 = CONTROL, 0x02 = EVENTS, 0x04 = DFU, 0x08 = NETCORE_KNOWN, 0x10 = AUTO_TRANSPORT.
-  // Filled for released clients; read `control`, `events_connected`, `dfu`,
-  // `netcore_known` and `auto_transport` instead.
+  // Filled for released clients; read `control`, `events_connected`, `dfu` and `netcore_known`
+  // instead. AUTO_TRANSPORT is always set.
   uint32 capabilities = 4 [deprecated = true];
   EventsTransport events_transport = 5;
   bool events_connected = 6; // True while events are arriving.
@@ -336,7 +331,7 @@ message Device {
   DeviceGate gate = 12;
   bool control = 13;
   DfuMode dfu = 14;
-  bool auto_transport = 15;
+  reserved 15;
   bool netcore_known = 16; // `netcore_version` is a settled reading.
   // nRF5340 net core version in the format of `firmware_version_string`, absent when unknown.
   // A net core that reports only a legacy counter `N` is `0.0.N`.
@@ -720,14 +715,6 @@ message CancelPairingRequest {
 message ClearBondRequest {
   Device device = 1;
 }
-message SetTransportModeRequest {
-  Device device = 1;
-  bool usb_mode = 2; // true = USB, false = BLE
-}
-message TransportModeReply {
-  bool usb_mode = 1; // Mode the device confirmed. For AUTO_TRANSPORT devices, whether USB carries its events now.
-}
-
 message Dongle {
   string id = 1; // USB serial number or unique identifier
   FirmwareVersion firmware_version = 2;
@@ -818,7 +805,6 @@ enum SystemPairingResult {
   SYSTEM_PAIRING_RESULT_BONDS_FULL = 1; // Every bond slot of the unit is in use; remove one first.
   SYSTEM_PAIRING_RESULT_TIMEOUT = 2;
   SYSTEM_PAIRING_RESULT_CANCELLED = 3;
-  SYSTEM_PAIRING_RESULT_NOT_BLE_MODE = 4;
 }
 message PairSystemBluetoothReply {
   SystemPairingResult result = 1;

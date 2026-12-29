@@ -1,8 +1,7 @@
 use odyssey_protocol::control::BondEntry;
-use odyssey_protocol::control::device::TransportMode as StoredTransportMode;
 use odyssey_protocol::v1::{
     AccelConfig, BondRecord, CameraConfig, Capabilities, ConfigId, DeviceKind, Error, GyroConfig,
-    PropId, StereoConfig, TransportMode,
+    PropId, StereoConfig,
 };
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use opencv_ros_camera::{RosOpenCvIntrinsics, RosOpenCvIntrinsicsPod};
@@ -23,7 +22,6 @@ fn code_enums_round_trip_known_codes_and_keep_unknown_ones() {
     assert_eq!(u16::from(Error::Busy), 2);
     assert_eq!(PropId::from_code(5), PropId::FirmwareVersion);
     assert_eq!(ConfigId::from_code(6), ConfigId::StereoIso);
-    assert_eq!(TransportMode::from_code(1), TransportMode::Ble);
 }
 
 #[cfg(feature = "serde")]
@@ -45,20 +43,19 @@ fn code_enums_encode_as_varints_and_decode_any_value() {
 }
 
 #[test]
-fn capabilities_keep_their_ten_bits_and_unknown_bits() {
+fn capabilities_keep_their_bits_and_unknown_bits() {
     let all = [
-        Capabilities::BATTERY_STREAM,
-        Capabilities::NETCORE_VERSION,
-        Capabilities::AUTO_TRANSPORT,
-        Capabilities::BOOTLOADER_VERSION,
-        Capabilities::BOND_MANAGEMENT,
-        Capabilities::DERIVED_BLE_ADDRESS,
-        Capabilities::MARKER_HINT,
-        Capabilities::OTA,
-        Capabilities::DEVICE_CONTROL,
-        Capabilities::FIRMWARE_IDENTITY,
+        (0, Capabilities::BATTERY_STREAM),
+        (1, Capabilities::NETCORE_VERSION),
+        (3, Capabilities::BOOTLOADER_VERSION),
+        (4, Capabilities::BOND_MANAGEMENT),
+        (5, Capabilities::DERIVED_BLE_ADDRESS),
+        (6, Capabilities::MARKER_HINT),
+        (7, Capabilities::OTA),
+        (8, Capabilities::DEVICE_CONTROL),
+        (9, Capabilities::FIRMWARE_IDENTITY),
     ];
-    for (bit, capability) in all.into_iter().enumerate() {
+    for (bit, capability) in all {
         assert_eq!(capability.0, 1 << bit);
     }
     let some = Capabilities::OTA | Capabilities::MARKER_HINT;
@@ -123,22 +120,6 @@ fn wire_configs_convert_to_and_from_the_stored_types() {
     let back = BondEntry::from(record);
     assert_eq!(back.ltk, bond.ltk);
     assert!(back.is_bonded);
-}
-
-#[test]
-fn transport_mode_converts_and_refuses_unknown_codes() {
-    assert_eq!(
-        TransportMode::from(StoredTransportMode::Ble),
-        TransportMode::Ble
-    );
-    assert_eq!(
-        StoredTransportMode::try_from(TransportMode::Usb),
-        Ok(StoredTransportMode::Usb)
-    );
-    assert_eq!(
-        StoredTransportMode::try_from(TransportMode::Unknown(9)),
-        Err(Error::InvalidArgument)
-    );
 }
 
 const FX: f32 = 1234.5;

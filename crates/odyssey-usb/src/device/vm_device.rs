@@ -11,7 +11,7 @@ use odyssey_protocol::image::ImageStreamConfig;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{
     Hello, HostHello, HostMsg, ReportSupport, Request, Response, StreamAction, StreamUpdate,
-    TransportMode, UnitMsg, WireKey,
+    UnitMsg, WireKey,
 };
 use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use parking_lot::Mutex;
@@ -52,8 +52,6 @@ fn request_timeout(request: &Request) -> Duration {
         | Request::WriteConfig(_)
         | Request::ListBonds
         | Request::CancelPairing
-        | Request::GetTransportMode
-        | Request::SetTransportMode(_)
         | Request::Reboot
         | Request::PowerOff => QUICK_REQUEST_TIMEOUT,
         Request::SupportedEndpoints
@@ -77,15 +75,6 @@ fn request_timeout(request: &Request) -> Duration {
         | Request::Ota(_)
         | Request::NrfDfu(_) => REQUEST_TIMEOUT,
     }
-}
-
-/// Whether a USB connection insists on the device being in USB data mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UsbModeRequirement {
-    /// The device must report USB transport. Anything else is an error.
-    Required,
-    /// Connect whatever the transport mode, e.g. to pair while in BLE mode.
-    NotRequired,
 }
 
 /// What the client tasks and every clone of a [`VmDevice`] share.
@@ -215,7 +204,6 @@ pub struct VmDevice {
     keepalive: Arc<(tokio_util::sync::DropGuard, tokio_util::sync::DropGuard)>,
     image_requests: mpsc::Sender<image_session::ImageRequest>,
     image_link: bool,
-    image_mode_check: bool,
 }
 
 impl VmDevice {
@@ -240,7 +228,6 @@ impl VmDevice {
             link: link.clone(),
         });
         let image_link = !kind.is_radio();
-        let image_mode_check = kind == LinkKind::Usb;
 
         let cancel_token = CancellationToken::new();
         let dispatcher_cancel = cancel_token.clone();
@@ -271,7 +258,6 @@ impl VmDevice {
             keepalive: Arc::new((cancel_token.drop_guard(), link.drop_guard())),
             image_requests,
             image_link,
-            image_mode_check,
         }
     }
 
@@ -338,26 +324,26 @@ impl VmDevice {
         device
     }
 
-    /// Connects to a unit over USB that must be in USB data mode, and stops any streams left
-    /// from a previous session.
+    /// Connects to a unit over USB and stops any streams left from a previous session.
     ///
     /// # Errors
-    /// Returns USB, interface discovery, request, or transport-mode errors. A failure to stop
-    /// old streams is logged, not returned.
+    /// Returns USB, interface discovery, or request errors. A failure to stop old streams is
+    /// logged, not returned.
     pub async fn connect_usb(info: DeviceInfo) -> Result<Session> {
-        Self::connect_usb_inner(info, UsbModeRequirement::Required).await
+        let session = Self::open_usb(info).await?;
+        if let Session::Ready { device, .. } = &session
+            && let Err(e) = device.clear_all_streams().await
+        {
+            warn!("could not clear streams left from a previous session: {e:#}");
+        }
+        Ok(session)
     }
 
-    /// Connects whatever the transport mode, for operations that work in either mode such as
-    /// pairing while the device runs in BLE mode.
+    /// Connects to a unit over USB without touching its streams.
     ///
     /// # Errors
     /// Returns USB, interface discovery, or request errors.
-    pub async fn connect_usb_any_mode(info: DeviceInfo) -> Result<Session> {
-        Self::connect_usb_inner(info, UsbModeRequirement::NotRequired).await
-    }
-
-    async fn connect_usb_inner(info: DeviceInfo, usb_mode: UsbModeRequirement) -> Result<Session> {
+    pub async fn open_usb(info: DeviceInfo) -> Result<Session> {
         let vendor = find_vendor_interface(&info)?;
         // The descriptor tells the generation before anything is sent to the device.
         if let Some(refused) = refuse_generation(vendor.protocol) {
@@ -365,26 +351,17 @@ impl VmDevice {
         }
         let dev = info.open().await?;
         let iface = dev.claim_interface(vendor.number).await?;
-        let session = Self::open(Transport::usb(&iface)?).await?;
-        let Session::Ready { device, .. } = &session else {
-            return Ok(session);
-        };
-        if usb_mode == UsbModeRequirement::Required {
-            // Ask first: a unit with a manual transport mode answers requests over BLE while
-            // in BLE mode, so clearing streams first would spend every `DisableAll` resend
-            // before reporting the wrong mode.
-            let mode = device.get_transport_mode().await?;
-            if mode != TransportMode::Usb {
-                return Err(Error::WrongTransportMode {
-                    expected: TransportMode::Usb,
-                    actual: mode,
-                });
-            }
-            if let Err(e) = device.clear_all_streams().await {
-                warn!("could not clear streams left from a previous session: {e:#}");
-            }
-        }
-        Ok(session)
+        Self::open(Transport::usb(&iface)?).await
+    }
+
+    /// Asks a unit that has no `VmDevice` who it is, connecting for this one request.
+    ///
+    /// # Errors
+    /// Returns USB errors, and [`Error::UpdateRequired`] or [`Error::DesktopUpdateRequired`] for a
+    /// unit of another protocol generation.
+    pub async fn probe_usb(info: &DeviceInfo) -> Result<Hello> {
+        let device = Self::open_usb(info.clone()).await?.into_device()?;
+        Ok(device.hello().clone())
     }
 
     /// Opens a link to the unit through `mux` and stops any streams left from a previous
@@ -545,11 +522,6 @@ impl VmDevice {
         }
         if !ImageStreamConfig::FPS.contains(&config.fps) {
             return Err(Error::InvalidArgument("image FPS must be in 1..=15"));
-        }
-        // A direct handle opened for pairing may still have BLE data selected. Check the mode
-        // before issuing any image command.
-        if self.image_mode_check && self.get_transport_mode().await? != TransportMode::Usb {
-            return Err(Error::ImageUsbRequired);
         }
         let cancel = CancellationToken::new();
         let guard = cancel.clone().drop_guard();

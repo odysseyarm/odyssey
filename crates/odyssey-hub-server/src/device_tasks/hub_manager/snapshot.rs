@@ -9,7 +9,7 @@ use tracing::Instrument as _;
 
 use super::{DeviceSnapshot, HubManager, HubUnit, MAX_HUB_CONNECT_ATTEMPTS};
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
+    Connection, Unserved, classify, radio_device, unserved_radio_device,
 };
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::handler::DeviceConnections;
@@ -153,17 +153,7 @@ impl HubManager {
             mux: self.hub.clone(),
             device_addr: address,
         };
-        let connected = async {
-            let connection = classify(route.open(None).await)?;
-            if let Connection::Ready { device, hello } = &connection
-                && self.speaks_our_protocol(hello)
-                && keeps_streams_per_link(hello)
-            {
-                device.clear_all_streams().await?;
-            }
-            Ok::<_, odyssey_usb::Error>(connection)
-        };
-        match connected.await {
+        match classify(route.open(None).await) {
             Ok(Connection::Ready { device, hello }) => {
                 self.failed_adds.remove(&address);
                 Some((device, hello))

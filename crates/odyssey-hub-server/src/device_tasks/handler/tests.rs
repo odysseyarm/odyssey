@@ -15,7 +15,7 @@ use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
     Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response,
-    Stream, StreamAction, TrackingExposure, TransportMode, UnitMsg,
+    Stream, StreamAction, TrackingExposure, UnitMsg,
 };
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -26,7 +26,6 @@ use crate::device_tasks::context::{
 };
 use crate::device_tasks::messages::{DeviceTaskMessage, Message, Reply, TaskError};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
-use crate::device_tasks::transport_selection::TransportSelection;
 use crate::screen_group_store::ScreenGroupStore;
 
 mod firmware;
@@ -61,7 +60,6 @@ fn device(control: bool) -> Device {
         transport: Transport::UsbMux,
         control,
         dfu: DfuMode::None,
-        auto_transport: false,
         firmware_identity: FirmwareVersion::default(),
         firmware_version: [0, 0, 0],
         events_transport: EventsTransport::Bluetooth,
@@ -123,7 +121,6 @@ fn encode(message: &UnitMsg) -> (Channel, Vec<u8>) {
 #[derive(Clone, Copy, Debug, Default)]
 struct FakeUnit {
     images: bool,
-    usb_mode: bool,
     /// Whether it takes the exposure and gain of a screen group.
     presets: bool,
     /// The one exposure it doesn't take, and what it answers.
@@ -200,9 +197,6 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
                 },
             }))
         }
-        Request::GetTransportMode if unit.usb_mode => {
-            Ok(Response::TransportMode(TransportMode::Usb))
-        }
         Request::SupportedEndpoints if unit.presets => {
             let preset = Request::SetTrackingExposure(TrackingExposure {
                 exposure: 1,
@@ -278,15 +272,6 @@ impl FakeLink {
     fn with_hello(images: bool, hello: Hello) -> Self {
         let unit = FakeUnit {
             images,
-            ..FakeUnit::default()
-        };
-        Self::spawn(unit, hello)
-    }
-
-    /// A unit that reports its transport mode as USB, as manual-selection firmware does.
-    fn with_usb_mode(hello: Hello) -> Self {
-        let unit = FakeUnit {
-            usb_mode: true,
             ..FakeUnit::default()
         };
         Self::spawn(unit, hello)
@@ -468,10 +453,9 @@ fn spawn_handler(
     (commands, task)
 }
 
-/// A unit with automatic transport that is connected over BLE only, streaming.
-fn start_auto_unit_over_ble(ble: &FakeLink) -> Harness {
+/// A unit that is connected over BLE only, streaming.
+fn start_unit_over_ble(ble: &FakeLink) -> Harness {
     let mut connected = device(false);
-    connected.auto_transport = true;
     connected.events_connected = true;
     start_handler_with_links(connected, None, None, Some(ble.device.clone()))
 }
@@ -534,11 +518,10 @@ impl Harness {
             .expect("handler is running");
     }
 
-    async fn plug_usb(&self, usb: &FakeLink, transport_selection: TransportSelection) {
+    async fn plug_usb(&self, usb: &FakeLink) {
         self.send(DeviceTaskMessage::AddControlDevice {
             device: usb.device.clone(),
             dfu: false,
-            transport_selection,
         })
         .await;
     }
@@ -682,9 +665,7 @@ async fn a_camera_calibration_that_could_not_be_read_is_asked_for_again() {
         tokio::time::sleep(STREAMS_RETRY_INTERVAL).await;
     }
     let mut cable = FakeLink::new();
-    harness
-        .plug_usb(&cable, TransportSelection::Automatic)
-        .await;
+    harness.plug_usb(&cable).await;
     assert!(cable.receives(reads_config).await);
 }
 
@@ -714,7 +695,7 @@ async fn streams_start_again_when_the_markers_did_not() {
 #[tokio::test(start_paused = true)]
 async fn reports_come_back_after_a_refused_request() {
     let mut ble = FakeLink::new();
-    let harness = start_auto_unit_over_ble(&ble);
+    let harness = start_unit_over_ble(&ble);
     harness.barrier().await;
     ble.requests();
     harness

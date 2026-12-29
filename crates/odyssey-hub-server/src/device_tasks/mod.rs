@@ -23,8 +23,6 @@ mod tracking;
 #[cfg(feature = "tracking-regression")]
 #[path = "../tracking_regression/mod.rs"]
 pub mod tracking_regression;
-mod transport_selection;
-mod usb_probe;
 
 pub(crate) use context::SavedSettings;
 pub(crate) use handler::check_exposure;

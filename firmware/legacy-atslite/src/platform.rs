@@ -24,7 +24,6 @@ impl legacy_common::platform::Platform for AtslitePlatform {
     const PRODUCT: ProductId = ProductId::AtsLite;
     const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
         .union(Capabilities::NETCORE_VERSION)
-        .union(Capabilities::AUTO_TRANSPORT)
         .union(Capabilities::BOOTLOADER_VERSION)
         .union(Capabilities::BOND_MANAGEMENT)
         .union(Capabilities::DERIVED_BLE_ADDRESS)

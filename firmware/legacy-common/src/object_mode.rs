@@ -27,7 +27,6 @@ use crate::Paj;
 use crate::control::Control;
 use crate::fodtrigger::FodTrigger;
 use crate::image_mode::{ImageHandoff, ImageStart};
-use crate::odyssey_protocol::control::device::TransportMode;
 use crate::odyssey_protocol::image::{
     ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
@@ -68,8 +67,8 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
     pub usb_configured: UsbConfigHandle,
     pub settings: &'static mut Settings,
     pub l2cap_channels: P::L2capChannels,
-    /// Transport that `GetTransportMode` names. Requests are accepted from every transport.
-    pub data_mode: fn() -> TransportMode,
+    /// Whether a USB host has the device configured. A board without Bluetooth can say it always has.
+    pub usb_active: fn() -> bool,
     /// Complete SemVer build identity.
     pub firmware_version_string: &'static str,
     /// Battery state of charge in percent (0 to 100), updated by `power_state_task`.
@@ -94,7 +93,7 @@ pub async fn object_mode<'a, P: Platform>(
     let reply_channel = Channel::<(UnitMsg, u32), 4>::new();
     let streams = Streams::without_spots();
     let report_link = || {
-        let usb = ((ctx.data_mode)() == TransportMode::Usb).then(usb::generation);
+        let usb = (ctx.usb_active)().then(usb::generation);
         streams.report_link(usb, ctx.l2cap_channels.session_generation())
     };
     let streams_on = || streams.on(report_link());
@@ -110,7 +109,7 @@ pub async fn object_mode<'a, P: Platform>(
         netcore_version: P::netcore_version,
         bootloader_version: P::bootloader_version,
         set_ble_name: P::set_ble_name,
-        data_mode: ctx.data_mode,
+        usb_active: ctx.usb_active,
         forward: P::forward_control,
         set_pending_ship_flag: P::set_pending_ship_flag,
         ota: P::OTA,
@@ -318,7 +317,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                         ))
                                     }
                                     ImageCommand::Start { generation, config }
-                                        if usb && (control.data_mode)() == TransportMode::Usb =>
+                                        if usb && (control.usb_active)() =>
                                     {
                                         return Ok(ImageStart {
                                             request_id: id,

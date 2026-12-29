@@ -90,7 +90,7 @@ This release changes every callback. [What to change in your app](#what-to-chang
 ### Changed
 
 - **Breaking:** Rebuild every C and C++ app against this release. The layouts of `ohc_Device` and the event types changed.
-- **Breaking:** `ohc_Device` has separate fields in place of `capabilities` and `ohc_DeviceCapabilities`. Read `control`, `events_connected`, `dfu`, `netcore_known`, and `auto_transport`. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, `netcore_known`, or `auto_transport`, so with those versions they stay `false` or `OHC_DFU_MODE_NONE`.
+- **Breaking:** `ohc_Device` has separate fields in place of `capabilities` and `ohc_DeviceCapabilities`. Read `control`, `events_connected`, `dfu`, and `netcore_known`. Every tracker picks between USB and Bluetooth on its own now, so nothing replaces `AUTO_TRANSPORT`. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, or `netcore_known`, so with those versions they stay `false` or `OHC_DFU_MODE_NONE`.
 - **Breaking:** `firmware_version` in `ohc_Device` holds `uint32_t` values instead of `uint16_t`.
 - **Breaking:** `AccelerometerEvent` is now `ImuEvent`, because it carries gyro and euler angles as well as acceleration. Rename `DeviceEventKind::AccelerometerEvent` to `DeviceEventKind::ImuEvent`, `OHC_DEVICE_EVENT_KIND_ACCELEROMETER_EVENT` to `OHC_DEVICE_EVENT_KIND_IMU_EVENT`, `ohc_AccelerometerEvent` to `ohc_ImuEvent`, and the `accelerometer_event` union member to `imu_event`.
 - **Breaking:** The `CapabilitiesChanged` event is now `StateChanged`. Rename `OHC_DEVICE_EVENT_KIND_CAPABILITIES_CHANGED` to `OHC_DEVICE_EVENT_KIND_STATE_CHANGED`, and `CAPABILITIES_CHANGED` to `STATE_CHANGED` in C++.
