@@ -5,12 +5,12 @@
 //! spots meet does, so [`together`] fits all spots at once. Depth still gives the size, and the
 //! camera's motion sensor which way is down.
 
-use nalgebra::{Matrix3, Point2, Point3, Rotation3, UnitQuaternion, Vector2, Vector3};
+use nalgebra::{Matrix3, Point2, Point3, Vector2, Vector3};
 use odyssey_common::{MARKER_PATTERN_LEN, ScreenCalibration};
 
 use crate::camera::{CameraGeometry, Intrinsics};
 use crate::pattern::{Correspondence, Detection, Picture};
-use crate::phone::max_error_m;
+use crate::phone::{calibration, max_error_m};
 use crate::placement::{Circle, PlacementError, tracker_order};
 use crate::plane::{apply_homography, undistort_pixel};
 use crate::solve::compose;
@@ -193,12 +193,10 @@ pub(crate) fn together(
         let down = spot.camera_to_aligned.transpose() * Vector3::y();
         fit.camera(index, &unknowns).pose.rotation.inverse() * down
     });
-    let calibration = ScreenCalibration {
-        rotation: upright(downs.sum()).cast(),
-        ..crate::phone::calibration(size_m, &order.order.map(|i| places[i]), surface)
-    };
+    let down: Vector3<f64> = downs.sum();
+    let markers = order.order.map(|i| places[i]);
     Ok(Together {
-        calibration,
+        calibration: calibration(size_m, &markers, surface, Some(&down)),
         order: order.order,
         seed_circle: order.seed_circle,
         dots: measured.len(),
@@ -287,17 +285,6 @@ fn labels(size_m: [f64; 2], spots: &[Spot<'_>]) -> Option<Vec<[usize; MARKER_PAT
             (sorted == std::array::from_fn(|i| i)).then_some(labels)
         })
         .collect()
-}
-
-/// The rotation from a frame with gravity along `y` to the screen's, for a screen where `down`
-/// points down.
-fn upright(down: Vector3<f64>) -> UnitQuaternion<f64> {
-    // The aligned frame looks at the screen straight on, as far as gravity lets it.
-    let y = down.normalize();
-    let x = y.cross(&Vector3::z()).normalize();
-    let z = x.cross(&y);
-    let aligned_to_screen = Matrix3::from_columns(&[x, y, z]);
-    UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(aligned_to_screen))
 }
 
 /// The distance from the highest to the lowest of `places` over the plane through them.

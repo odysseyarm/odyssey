@@ -616,6 +616,7 @@ mod tests {
         Solved {
             size_m: [1.6, 0.9],
             surface: None,
+            down: None,
             markers_m: [
                 marker(0.0, 0.0),
                 marker(0.8, 0.0),

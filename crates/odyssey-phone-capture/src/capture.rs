@@ -7,7 +7,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ImageError, ImageFormat, ImageReader, Limits, RgbImage};
 use nalgebra::Point2;
 use odyssey_autocalib::pattern::{DetectFailure, EdgeCheck, SideSet};
-use odyssey_autocalib::phone::{self, PhoneError, PhoneFit, Photo, Survey};
+use odyssey_autocalib::phone::{self, Held, PhoneError, PhoneFit, Photo, Survey};
 use serde::{Deserialize, Serialize};
 
 use crate::live::{Live, Look};
@@ -48,6 +48,20 @@ impl Place {
         } else {
             Self::Middle
         }
+    }
+}
+
+/// A picture from the phone's camera.
+#[derive(Debug, Clone)]
+pub struct Taken {
+    pub image: RgbImage,
+    /// How the phone was held, if its motion sensor says so.
+    pub held: Option<Held>,
+}
+
+impl From<RgbImage> for Taken {
+    fn from(image: RgbImage) -> Self {
+        Self { image, held: None }
     }
 }
 
@@ -93,6 +107,9 @@ pub struct Outcome {
     /// Whether choosing the markers is what is left to do. With only six `choices`, all of them
     /// are chosen, and the person only has to say whether they are the markers.
     pub choose: bool,
+    /// Whether there is a calibration that counts the screen as upright, because the photos don't
+    /// say how it leans.
+    pub assumes_straight: bool,
 }
 
 /// A photo that can be used.
@@ -180,7 +197,7 @@ impl Capture {
     )]
     pub(crate) fn add(&mut self, place: Place, jpeg: Bytes) -> (Report, Option<Solved>) {
         match decode(&jpeg) {
-            Ok(image) => self.add_image(place, image, &[], Some(jpeg)),
+            Ok(image) => self.add_image(place, image.into(), &[], Some(jpeg)),
             Err(error) => {
                 tracing::warn!("a photo from the phone can't be read: {error}");
                 let problem = "Couldn't read this photo. Take it again.".to_owned();
@@ -194,18 +211,18 @@ impl Capture {
     pub(crate) fn add_image(
         &mut self,
         place: Place,
-        image: RgbImage,
-        more: &[RgbImage],
+        taken: Taken,
+        more: &[Taken],
         jpeg: Option<Bytes>,
     ) -> (Report, Option<Solved>) {
-        let (report, photo) = self.check(place, &image);
+        let (report, photo) = self.check(place, &taken);
         let good = photo.map(|photo| Good {
             photo,
             more: more
                 .iter()
-                .filter_map(|image| self.check(place, image).1)
+                .filter_map(|taken| self.check(place, taken).1)
                 .collect(),
-            image: Arc::new(image),
+            image: Arc::new(taken.image),
             jpeg,
         });
         self.keep(place, report, good)
@@ -223,9 +240,16 @@ impl Capture {
         (report.expect("the photo was just stored"), solved)
     }
 
-    fn check(&self, place: Place, image: &RgbImage) -> (Report, Option<Photo>) {
+    fn check(&self, place: Place, taken: &Taken) -> (Report, Option<Photo>) {
+        let Taken { image, held } = taken;
         match self.read(image) {
-            Ok(photo) => self.judge(place, photo),
+            Ok(photo) => self.judge(
+                place,
+                Photo {
+                    held: *held,
+                    ..photo
+                },
+            ),
             Err(problem) => {
                 let report = Report::unusable(place, problem.to_owned(), image.dimensions());
                 (report, None)
@@ -337,7 +361,10 @@ impl Capture {
         match self.together.as_ref()?.survey.measure(markers) {
             Ok(fit) => {
                 self.refusal = None;
-                self.outcome = Some(self.outcome(None, &markers));
+                self.outcome = Some(Outcome {
+                    assumes_straight: fit.down.is_none(),
+                    ..self.outcome(None, &markers)
+                });
                 self.solved(&fit)
             }
             Err(error) => {
@@ -423,6 +450,7 @@ impl Capture {
             choices: Vec::new(),
             chosen: Vec::new(),
             choose: false,
+            assumes_straight: false,
         };
         let middle = self.good().map(|good| &good[Place::Middle as usize].photo);
         if let (Some(together), Some(photo)) = (&self.together, middle) {
@@ -465,6 +493,7 @@ impl Outcome {
             choices: Vec::new(),
             chosen: Vec::new(),
             choose: false,
+            assumes_straight: false,
         }
     }
 }

@@ -320,6 +320,7 @@ fn from_computer(p: &Palette, wizard: &Entity<Wizard>, phone: &Phone) -> Div {
         )
         .child(muted("Take three photos of the dots with your phone's camera app: one from the left, one from the middle and one from the right. Don't zoom, and fit the whole screen and all six markers in each."))
         .child(muted("Copy them to this computer, for example with a USB cable. Then choose them, or drop them here."))
+        .child(muted("Photos don't show whether the screen leans, so Odyssey assumes it is straight."))
         .child(action)
         .children(problems.map(|problem| {
             div().text_base().text_color(p.danger_ink).child(problem)

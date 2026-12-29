@@ -73,6 +73,8 @@ pub(crate) struct PhoneResult {
     pub size_origin: Option<SizeOrigin>,
     /// Unknown for a typed code.
     pub accuracy: Option<Accuracy>,
+    /// Whether the screen counts as upright because the phone didn't say which way is down.
+    pub assumes_straight: bool,
     /// Whether the photos were chosen on this computer. No page on the phone has them then.
     pub from_files: bool,
 }
@@ -97,6 +99,7 @@ impl PhoneResult {
             size_m: solved.size_m,
             size_origin,
             accuracy: solved.accuracy,
+            assumes_straight: solved.down.is_none(),
             from_files: false,
         }
     }

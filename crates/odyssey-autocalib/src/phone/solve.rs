@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use nalgebra::{DVector, Matrix3, Point3, UnitQuaternion, Vector2, Vector3};
 use odyssey_common::{MARKER_PATTERN_LEN, MarkerPower, ScreenCalibration, ScreenSurface};
 
-use super::{Photo, nominal_intrinsics};
+use super::{Held, Photo, held, nominal_intrinsics};
 use crate::pattern::Picture;
 use crate::placement::{Circle, PlacementError, tracker_order};
 use crate::surface;
@@ -130,29 +130,37 @@ pub struct PhoneFit {
     pub rms_px: f64,
     /// Angle between the two places that are farthest apart, seen from the screen, in degrees.
     pub spread_deg: f64,
+    /// Which way is down in the frame of `markers_m`. `None` if no photo knows how the phone was
+    /// held, or if what they say makes no sense.
+    pub down: Option<Vector3<f64>>,
 }
 
 impl PhoneFit {
-    /// The calibration to save. Photos don't show which way is down, so the screen counts as
-    /// upright.
+    /// The calibration to save.
     pub fn calibration(&self) -> ScreenCalibration<f32> {
-        calibration(self.size_m, &self.markers_m, self.surface.clone())
+        let surface = self.surface.clone();
+        calibration(self.size_m, &self.markers_m, surface, self.down.as_ref())
     }
 }
 
-/// The calibration of an upright screen with a picture `size_m` meters wide and high, and
-/// `markers_m` in the order of [`PhoneFit::markers_m`]. The picture is flat without a `surface`.
+/// The calibration of a screen with a picture `size_m` meters wide and high.
+///
+/// `markers_m` are in the order of [`PhoneFit::markers_m`]. The picture is flat without a
+/// `surface`, and the screen counts as upright without [`down`](PhoneFit::down).
 pub fn calibration(
     size_m: [f64; 2],
     markers_m: &[Point3<f64>; MARKER_PATTERN_LEN],
     surface: Option<ScreenSurface>,
+    down: Option<&Vector3<f64>>,
 ) -> ScreenCalibration<f32> {
     let [width, height] = size_m;
     let rectangle = Matrix3::from_diagonal(&Vector3::new(width.recip(), height.recip(), 1.0));
     let homography = surface.as_ref().and_then(surface::planar_fit);
     ScreenCalibration {
         marker_power: MarkerPower::default(),
-        rotation: UnitQuaternion::identity(),
+        rotation: down
+            .map_or_else(UnitQuaternion::identity, held::upright)
+            .cast(),
         homography: homography.unwrap_or(rectangle).cast(),
         object_points: markers_m.map(nalgebra::OPoint::cast),
         surface,
@@ -184,6 +192,8 @@ pub struct Survey {
     picture: Picture,
     /// How many photos there are without the further ones from the same places.
     photos: usize,
+    /// How the phone was held for each view of `fit`.
+    held: Vec<Option<Held>>,
     fit: Fit,
     cameras: DVector<f64>,
     points: Vec<tracks::MeetingPoint>,
@@ -286,6 +296,7 @@ impl Survey {
             size_m,
             picture,
             photos: photos.len(),
+            held: all.iter().map(|(_, photo)| photo.held).collect(),
             one_color,
             fit,
             cameras,
@@ -355,6 +366,9 @@ impl Survey {
             .transpose()?;
         let misses = fit.misses(&unknowns);
         let squares: f64 = misses.iter().map(Vector2::norm_squared).sum();
+        let held = self.held.iter().enumerate().filter_map(|(index, held)| {
+            Some((fit.camera(index, &unknowns).pose.rotation, (*held)?))
+        });
         Ok(PhoneFit {
             size_m: self.size_m,
             markers_m: order.order.map(|i| places[i]),
@@ -366,6 +380,7 @@ impl Survey {
             error_m,
             rms_px: (squares / misses.len() as f64).sqrt(),
             spread_deg: self.spread_deg,
+            down: held::down(held),
         })
     }
 }

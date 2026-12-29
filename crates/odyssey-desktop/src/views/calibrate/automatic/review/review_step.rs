@@ -16,7 +16,9 @@ use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{Icon, Tone, status_banner};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::attempt_button::save_attempt;
-use crate::views::calibrate::automatic::hints::{circle_text, flatness_text};
+use crate::views::calibrate::automatic::hints::{
+    LEAN_LABEL, circle_text, flatness_text, lean_text,
+};
 use crate::views::calibrate::automatic::kind::source_label;
 use crate::views::calibrate::automatic::quality::{Verdict, assess};
 use crate::views::calibrate::automatic::screens::screen_label;
@@ -222,11 +224,11 @@ pub(in crate::views::calibrate::automatic) fn review_step(
         .collect();
     facts.push(fact(
         p,
-        "Used gravity to set the screen upright",
+        LEAN_LABEL,
         if outcome.gravity_aligned {
-            "yes"
+            lean_text(&outcome.calibration)
         } else {
-            "no (the camera couldn't tell which way is up)"
+            "unknown (the camera couldn't tell which way is up)".to_owned()
         },
     ));
     if let Some(circle) = outcome.seed_circle {

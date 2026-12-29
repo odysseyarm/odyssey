@@ -17,8 +17,10 @@ use crate::camera::Intrinsics;
 use crate::pattern::{DetectFailure, Detection, EdgeCheck, Pattern, check_edges, detect};
 use crate::plane::{apply_homography, undistort_pixel};
 
+mod held;
 mod solve;
 
+pub use held::{Held, can_be_down};
 pub use solve::{
     MAX_DEPTH_M, PhoneError, PhoneFit, Survey, calibration, max_error_m, solve, viewing_angle,
 };
@@ -94,6 +96,8 @@ pub struct Photo {
     pub edges: EdgeCheck,
     /// Width and height in pixels.
     pub size_px: (u32, u32),
+    /// How the phone was held, if something recorded it. The photo itself doesn't show it.
+    pub held: Option<Held>,
 }
 
 /// Finds the screen showing `pattern`, `screen_height_m` meters high, and the lights around it
@@ -122,6 +126,7 @@ pub fn read_photo(
         screen,
         lights,
         size_px: image.dimensions(),
+        held: None,
     })
 }
 

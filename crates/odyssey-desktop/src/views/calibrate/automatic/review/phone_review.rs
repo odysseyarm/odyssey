@@ -12,9 +12,12 @@ use super::review_step::{saved_as_card, size_card};
 use crate::components::ui::{ButtonKind, button};
 use crate::components::wizard::{Icon, Tone, status_banner};
 use crate::theme::Palette;
+use crate::views::calibrate::automatic::hints::{ASSUMED_STRAIGHT, LEAN_LABEL, lean_text};
 use crate::views::calibrate::automatic::kind::source_label;
 use crate::views::calibrate::automatic::quality::Verdict;
-use crate::views::calibrate::automatic::ui::{act, details, fact, link_button, step_page};
+use crate::views::calibrate::automatic::ui::{
+    act, amber_alert, details, fact, link_button, step_page,
+};
 use crate::views::calibrate::automatic::wizard::{PhoneResult, Review, Wizard};
 
 pub(super) fn phone_review(
@@ -99,9 +102,14 @@ pub(super) fn phone_review(
             .child(saved_as_card(p, state))
             .into_any_element(),
     );
+    content.extend(
+        result
+            .assumes_straight
+            .then(|| amber_alert(p, ASSUMED_STRAIGHT)),
+    );
     content.extend(save_notices(p, state, review, cx));
     if let Some(accuracy) = result.accuracy {
-        let facts = vec![
+        let mut facts = vec![
             fact(
                 p,
                 "Expected marker accuracy",
@@ -118,6 +126,9 @@ pub(super) fn phone_review(
                 format!("{:.2} pixels", accuracy.rms_px),
             ),
         ];
+        if !result.assumes_straight {
+            facts.push(fact(p, LEAN_LABEL, lean_text(&result.calibration)));
+        }
         let details = details("review-details", p, "Details", facts, details_open, cx);
         content.push(details.into_any_element());
     }

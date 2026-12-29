@@ -71,7 +71,7 @@ fn image_of(
 ) -> RgbImage {
     let (width, height) = (1600, 1200);
     let pattern = screen().pattern;
-    let turn = Rotation3::from_euler_angles(0.04, side.to_radians(), 0.02);
+    let turn = turned(side);
     let focal = 0.72 * f64::from(width) * scale;
     // Takes a point on the screen's plane, in meters from its middle, to pixels.
     let lens = Matrix3::new(
@@ -124,6 +124,29 @@ fn image_of(
         let mean = samples.iter().sum::<Vector3<f64>>() / 4.0;
         image::Rgb([mean.x, mean.y, mean.z].map(|c| c as u8))
     })
+}
+
+/// Takes the screen's frame to that of a camera `side` degrees to the right.
+fn turned(side: f64) -> Rotation3<f64> {
+    Rotation3::from_euler_angles(0.04, side.to_radians(), 0.02)
+}
+
+/// Down for a screen that leans `forward` degrees.
+pub(crate) fn leaning(forward: f64) -> Vector3<f64> {
+    let (sin, cos) = forward.to_radians().sin_cos();
+    Vector3::new(0.0, cos, -sin)
+}
+
+/// [`image`] from a phone that feels how it is held, of a screen that leans `forward` degrees.
+pub(crate) fn felt(side: f64, forward: f64) -> Taken {
+    let down = turned(side) * leaning(forward);
+    Taken {
+        image: image(side),
+        held: Some(Held {
+            beta_deg: down.y.asin().to_degrees(),
+            gamma_deg: down.x.atan2(down.z).to_degrees(),
+        }),
+    }
 }
 
 pub(crate) fn image(side: f64) -> RgbImage {
@@ -216,10 +239,10 @@ fn a_bad_picture_among_the_further_ones_is_left_out() {
         (Place::Right, 35.0),
     ] {
         let more = [
-            moved_image(side, [6.0, -4.0], 1.0),
-            RgbImage::new(1600, 1200),
+            moved_image(side, [6.0, -4.0], 1.0).into(),
+            RgbImage::new(1600, 1200).into(),
         ];
-        let (report, result) = capture.add_image(place, image(side), &more, None);
+        let (report, result) = capture.add_image(place, image(side).into(), &more, None);
         assert_eq!(report.problem, None);
         let good = capture.photos[place as usize]
             .as_ref()
@@ -228,6 +251,35 @@ fn a_bad_picture_among_the_further_ones_is_left_out() {
         solved = result;
     }
     assert_near_the_markers(&solved.expect("the photos fit together"));
+}
+
+#[test]
+fn says_when_it_can_only_assume_that_the_screen_is_straight() {
+    let places = [
+        (Place::Left, -35.0),
+        (Place::Middle, 0.0),
+        (Place::Right, 35.0),
+    ];
+    let mut capture = Capture::new(screen());
+    let mut take = |all: [Taken; 3]| {
+        let mut solved = None;
+        for ((place, _), taken) in places.into_iter().zip(all) {
+            solved = capture.add_image(place, taken, &[], None).1;
+        }
+        let result = capture.progress().result.unwrap();
+        (solved.unwrap(), result.assumes_straight)
+    };
+    let (solved, assumes_straight) = take(places.map(|(_, side)| felt(side, 7.0)));
+    assert!(!assumes_straight);
+    assert!(solved.down.unwrap().angle(&leaning(7.0)).to_degrees() < 0.5);
+
+    let (solved, assumes_straight) = take(places.map(|(_, side)| image(side).into()));
+    assert!(assumes_straight && solved.down.is_none());
+    assert_eq!(solved.calibration().rotation, nalgebra::one());
+
+    // The sensor can't be right if the screen moved between the photos.
+    let (solved, assumes_straight) = take([felt(-35.0, 7.0), felt(0.0, -7.0), felt(35.0, 7.0)]);
+    assert!(assumes_straight && solved.down.is_none());
 }
 
 #[test]
@@ -366,7 +418,7 @@ fn with_a_lamp_for_a_marker(lamp: [f64; 2], color: [f64; 3]) -> Capture {
         let markers = MARKERS.into_iter().skip(hidden).map(|m| (m, VIOLET));
         let lights: Vec<_> = markers.chain([(lamp, color)]).collect();
         let image = image_of(side, &lights, 1.0, [0.0; 2], 1.0);
-        let (report, solved) = capture.add_image(place, image, &[], None);
+        let (report, solved) = capture.add_image(place, image.into(), &[], None);
         assert_eq!(report.problem, None);
         assert!(solved.is_none());
     }
@@ -419,7 +471,7 @@ fn red_markers_work_too() {
         (Place::Right, 35.0),
     ] {
         let image = image_of(side, &lights, 1.0, [0.0; 2], 1.0);
-        solved = capture.add_image(place, image, &[], None).1;
+        solved = capture.add_image(place, image.into(), &[], None).1;
     }
     assert!(solved.is_some(), "{:?}", capture.progress().result);
 }

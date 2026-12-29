@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(look.take, Some(Place::Middle));
         assert!(
             capture
-                .add_image(Place::Middle, image(5.0), &[], None)
+                .add_image(Place::Middle, image(5.0).into(), &[], None)
                 .0
                 .problem
                 .is_none()
@@ -239,7 +239,7 @@ mod tests {
         assert!(look.hint.starts_with("Step to the right"), "{}", look.hint);
         capture.look(&image(30.0));
         assert_eq!(capture.look(&image(30.0)).take, Some(Place::Right));
-        capture.add_image(Place::Right, image(30.0), &[], None);
+        capture.add_image(Place::Right, image(30.0).into(), &[], None);
 
         let look = capture.look(&image(30.0));
         assert_eq!((look.take, look.toward), (None, Some(Place::Left)));
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(capture.look(&image(-32.0)).take, Some(Place::Left));
         assert!(
             capture
-                .add_image(Place::Left, image(-32.0), &[], None)
+                .add_image(Place::Left, image(-32.0).into(), &[], None)
                 .1
                 .is_some()
         );
