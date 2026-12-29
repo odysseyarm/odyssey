@@ -1,4 +1,9 @@
+use std::time::Duration;
+
+use bevy::time::TimeUpdateStrategy;
+
 use super::*;
+use crate::game::tests::{app, show};
 use crate::rules::{Rules, STEADY_SHOTS};
 
 /// Aims at the center of a 2 m by 1 m screen from 1 m to its right. The tracker's own pose is
@@ -319,6 +324,34 @@ fn a_click_counts_only_while_the_mouse_plays() {
                 ago: 0.0,
             };
             assert_eq!(shot.counts(settings), counts, "{shooter:?}");
+        }
+    }
+}
+
+#[test]
+fn a_page_takes_only_shots_that_were_fired_after_a_moment() {
+    let mut app = app();
+    let frame = Duration::from_millis(100);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+    let takes = |app: &App, ago: f32| {
+        let shot = Shot {
+            shooter: Shooter::Tracker([1; 6]),
+            aim: Vec2::ZERO,
+            from: None,
+            ago,
+        };
+        app.world().resource::<Page>().takes(&shot)
+    };
+    for page in [Screen::Games, Screen::Dungeon, Screen::Results] {
+        show(&mut app, page);
+        for tenths in 1..=12_u8 {
+            app.update();
+            // Half a frame off, so that rounding does not decide.
+            let fired = |ago: f32| f32::from(tenths) / 10.0 - ago;
+            for ago in [0.05, 0.25] {
+                let meant = fired(ago) > SETTLE;
+                assert_eq!(takes(&app, ago), meant, "{page:?}, {tenths} {ago}");
+            }
         }
     }
 }

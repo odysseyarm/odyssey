@@ -31,6 +31,9 @@ const VIEW_HOLD: f32 = 5.0;
 /// Seconds after the last aim near the screen for which a tracker still counts as a player. Longer
 /// than a player lowers the gun. Starting value.
 const PLAYER_HOLD: f32 = 60.0;
+/// Seconds after a page or a game opens in which it takes no shots from trackers, which players
+/// fired at what was there before. Starting value.
+const SETTLE: f32 = 0.7;
 /// Slack of the view, per meter to the screen. Tracking noise turns the tracker about the
 /// aimpoint, so it moves the measured eye farther from farther away. Tuned on synthetic marker
 /// noise, not on a recording of a real tracker.
@@ -685,6 +688,20 @@ fn with_mouse<'a>(
     trackers.chain(mouse).collect()
 }
 
+/// The page, the game, or the range that is open.
+#[derive(Resource, Default)]
+struct Page {
+    /// Real seconds since it opened.
+    open: f32,
+}
+
+impl Page {
+    /// Whether the player saw it long enough before the shot to mean it.
+    fn takes(&self, shot: &Shot) -> bool {
+        self.open - shot.ago > SETTLE
+    }
+}
+
 #[derive(Resource, Debug, Default)]
 pub(crate) struct Mouse {
     aim: Option<Vec2>,
@@ -723,6 +740,7 @@ impl Plugin for PlayersPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hub>()
             .init_resource::<Mouse>()
+            .init_resource::<Page>()
             .init_resource::<Eye>()
             .add_message::<Shot>()
             .add_systems(
@@ -734,15 +752,16 @@ impl Plugin for PlayersPlugin {
             )
             .add_systems(
                 StateTransition,
-                forget_shots
+                open_page
                     .after(StateTransitionSystems::EnterSchedules)
                     .run_if(state_changed::<Screen>),
             );
     }
 }
 
-/// The shot that chose a game in the menu must not fire in the game too.
-fn forget_shots(mut shots: ResMut<Messages<Shot>>) {
+/// The click that chose a game in the menu must not fire in the game too.
+fn open_page(mut page: ResMut<Page>, mut shots: ResMut<Messages<Shot>>) {
+    page.open = 0.0;
     shots.clear();
 }
 
@@ -791,6 +810,7 @@ fn read_hub(
     settings: Res<Settings>,
     screen: Res<State<Screen>>,
     mut hub: ResMut<Hub>,
+    mut page: ResMut<Page>,
     mut shots: MessageWriter<Shot>,
 ) {
     if let Some(Link(session)) = link.as_deref_mut() {
@@ -801,6 +821,7 @@ fn read_hub(
     let asked = *screen.get() == Screen::Choose;
     hub.retarget(arguments.screen, settings.screen, asked);
     let seconds = time.delta_secs();
+    page.open += seconds;
     for tracker in &mut hub.trackers {
         tracker.aim.pass(seconds);
         tracker.rate -= tracker.rate * seconds.min(1.0);
@@ -821,6 +842,7 @@ fn read_hub(
         match event {
             SessionEvent::Shot { device, aim } => {
                 let shot = aim.and_then(|aimed| hub.shot(device, &aimed));
+                let shot = shot.filter(|shot| page.takes(shot));
                 let screen = aim.map(|aimed| aimed.screen_id.get());
                 let counted = shot.is_some();
                 debug!("shot from {device:02x?} on screen id {screen:?}, counted: {counted}");

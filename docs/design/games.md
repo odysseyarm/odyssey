@@ -35,6 +35,9 @@ over bright and dark scenes.
   to do, and how long it lasts. Make the whole card the button.
 - A shot counts at the moment the trigger broke, as
   [Scoring shots](../sdk/shots.md) describes. Do not score the latest aim.
+- Take no shots from trackers in the first 0.7 seconds of a page or a game (starting value).
+  Players still fire at what was there before, and would press a button that they have not
+  read. The mouse and the keyboard work at once.
 - The mouse always works menus. During play, it is a player only when a setting,
   off by default, says so. It never takes the place of a tracker that can't play.
 - When nobody can play, say why and what to do, on the page where players choose a

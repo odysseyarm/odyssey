@@ -366,4 +366,4 @@ fn apply_window_mode(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

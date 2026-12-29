@@ -11,7 +11,7 @@ use crate::players::tests::tracker;
 use crate::players::{PlayersPlugin, Shooter, Tracker};
 
 /// The menus, the input and the flow between screens, without the scenes of the games.
-fn app() -> App {
+pub(crate) fn app() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
         .init_asset::<Font>()
@@ -31,7 +31,7 @@ fn app() -> App {
     app
 }
 
-fn show(app: &mut App, screen: Screen) {
+pub(crate) fn show(app: &mut App, screen: Screen) {
     app.world_mut()
         .resource_mut::<NextState<Screen>>()
         .set(screen);

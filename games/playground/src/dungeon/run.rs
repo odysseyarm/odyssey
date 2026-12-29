@@ -19,8 +19,6 @@ use crate::window::{DESIGN_EYE, WIDTH};
 pub(crate) const ROOMS: usize = 4;
 /// Attacks that players can be warned of at once.
 pub(crate) const THREATS: usize = 2;
-/// Shots do not count in this time, because one of them opened the game.
-const GRACE: f32 = 1.0;
 /// Seconds between the warning of an attack and its arrival, at the normal pace.
 const WARNING: f32 = 1.6;
 /// Seconds between two attacks in the first room at the normal pace, and how much shorter they are in each room after.
@@ -1248,7 +1246,7 @@ impl Run {
 
     /// `aimed` is what the shot met. It was fired `ago` seconds before now.
     pub(crate) fn shoot(&mut self, by: Shooter, aimed: Option<Aimed>, ago: f32) -> Vec<Event> {
-        if self.clock < GRACE || self.group.fallen() {
+        if self.group.fallen() {
             return Vec::new();
         }
         self.quiet = 0.0;

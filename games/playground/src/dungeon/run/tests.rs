@@ -357,7 +357,6 @@ fn facing(kind: Kind) -> Run {
         _ => Site::Dungeon,
     };
     let mut run = Run::new(site, 1, 1);
-    run.advance(GRACE, 1);
     let place = (Path::Lane(0.0), kind.near());
     let (path, home) = if kind.swims() {
         sewer::pools(kind)[0]
@@ -575,7 +574,7 @@ fn the_jailer_meets_what_the_group_carries() {
     assert_eq!(run.advance(OPEN + GLIDE, 1), [Event::Entered]);
     let Run { fight, group, .. } = &mut run;
     let fight = fight.as_mut().unwrap();
-    fight.advance(group, GRACE, 1);
+    fight.advance(group, 1.0, 1);
     let opened = super::super::rules::Event::LockBroke(0);
     assert!(fight.shoot(group, ONE, None, 0.0).contains(&opened));
     assert_eq!((group.hearts, group.most), (3, 6));
