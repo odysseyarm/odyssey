@@ -1,6 +1,6 @@
 # Engineering
 
-This page sets the rules for Odyssey's build, binary caches, and CI. The [build guide](../docs/development/builds.md) lists the commands that apply them.
+This page sets the rules for Odyssey's build, binary caches, CI, and tests. The [build guide](../docs/development/builds.md) lists the commands that apply them.
 
 ## Builds
 
@@ -36,6 +36,13 @@ Each flake check is cached by its inputs. A check reruns only when something it 
 - **Heavy work sits in the derivation with the fewest inputs.** A step that gathers pieces (a check, a bundle, a package) rebuilds often, because it reads everything it gathers. It only assembles what upstream derivations built. Compiling, installing packages, and building the apps happen upstream, in a separate derivation if needed, which rebuilds only when its own inputs change.
 - **The host workspace builds crate by crate,** so an edit recompiles the edited crate and the crates that depend on it ([crate-by-crate-builds](decisions/crate-by-crate-builds.md)). Running only their tests is an open area of the [roadmap](roadmap.md#cached-tests-under-nextest).
 
+## Tests
+
+- **Short tests stay with the code they test,** in `mod tests` at the end of the file.
+- **Tests of more than about 200 lines get a file of their own:** `foo/tests.rs` for `foo.rs`, and `tests.rs` beside `lib.rs`, `main.rs`, or `mod.rs`. They can still use everything private, and the code stays short enough to read. When that file gets too long as well, split it by topic into files in `foo/tests/`, and keep the helpers they share in `foo/tests.rs`.
+- **A crate's `tests/` folder is for tests from the outside,** which use only its public API or run its program. Don't make something public so that a test there can reach it.
+- **A rule that must hold for any input or in any order gets a property test** as well as named tests. A case that it finds becomes a named test ([state machines](../docs/development/state-machines.md#tests)).
+
 ## Proofs
 
-Wire layouts and release rules are proved with Kani, not sampled with property tests ([kani-proofs](decisions/kani-proofs.md)). Property tests are for floating-point and tracking math, which a bounded model checker does not cover well.
+Wire layouts and release rules are proved with Kani, not sampled with property tests ([kani-proofs](decisions/kani-proofs.md)). Property tests are for what a bounded model checker does not cover well, such as floating-point and tracking math, or long runs of messages and timeouts in any order.

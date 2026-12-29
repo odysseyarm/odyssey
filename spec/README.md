@@ -6,7 +6,7 @@ The layout is inspired by [Dassie's `spec/`](https://github.com/justmoon/dassie/
 
 ## Where to start
 
-1. [Engineering](engineering.md): the rules the build, the binary caches, and CI follow.
+1. [Engineering](engineering.md): the rules that the build, the binary caches, CI, and the tests follow.
 2. The [decision](decisions/README.md) that a rule links to, when you need to know why the rule is what it is.
 3. The [roadmap](roadmap.md), for what the spec describes that is not built yet.
 
@@ -17,6 +17,7 @@ The layout is inspired by [Dassie's `spec/`](https://github.com/justmoon/dassie/
 | `flake.nix`, `nix/` | [Builds](engineering.md#builds) |
 | `.github/actions/push-cache/`, `.github/actions/setup-nix/` | [Binary caches](engineering.md#binary-caches) |
 | `.github/workflows/` | [CI](engineering.md#ci) |
+| `tests.rs`, `tests/` | [Tests](engineering.md#tests) |
 
 ## What belongs here
 

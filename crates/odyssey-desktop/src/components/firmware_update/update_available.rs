@@ -159,5 +159,4 @@ fn failure_note(failure: FirmwareFailure, version: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "update_available_tests.rs"]
 mod tests;
