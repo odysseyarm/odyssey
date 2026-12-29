@@ -30,8 +30,8 @@ use self::dongle::DongleIdentity;
 use super::context::{DeviceAddress, DeviceTaskContext};
 use super::device_handles::DeviceHandles;
 use super::messages::{
-    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message, TaskError,
-    pairing_failure,
+    BondedTracker, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message,
+    TaskError, pairing_failure,
 };
 
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
@@ -146,7 +146,10 @@ impl HubManager {
         let (commands_tx, commands_rx) = mpsc::channel(DONGLE_COMMAND_CHANNEL_CAPACITY);
         manager
             .context
-            .send_message(Message::DongleConnect(manager.dongle_info(), commands_tx))
+            .send_message(Message::DongleConnect(
+                manager.dongle_info().await,
+                commands_tx,
+            ))
             .await;
         tracing::info!("Registered dongle '{}' in dongle list", manager.dongle.id);
         (manager, commands_rx, shutdown)
@@ -354,7 +357,7 @@ impl HubManager {
     async fn publish_bonds(&mut self, bonded: Vec<DeviceAddress>) {
         self.bonded = bonded;
         self.context
-            .send_message(Message::DongleUpdate(self.dongle_info()))
+            .send_message(Message::DongleUpdate(self.dongle_info().await))
             .await;
     }
 
@@ -451,9 +454,14 @@ impl HubManager {
         Finder::Dongle(self.dongle.id.clone())
     }
 
-    fn dongle_info(&self) -> DongleInfo {
+    async fn dongle_info(&self) -> DongleInfo {
+        let names = self.context.bond_names.lock().await;
+        let bonded = self.bonded.iter().map(|address| BondedTracker {
+            address: *address,
+            name: names.get(address).cloned().unwrap_or_default(),
+        });
         self.dongle
-            .info(self.units.keys().copied().collect(), self.bonded.clone())
+            .info(self.units.keys().copied().collect(), bonded.collect())
     }
 }
 
@@ -482,7 +490,7 @@ pub(super) fn unserved_dongle(id: String, state: DongleState) -> Message {
         firmware_version: [0, 0, 0],
         firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
         connected_devices: Vec::new(),
-        bonded_devices: Vec::new(),
+        bonded_trackers: Vec::new(),
         state,
     };
     Message::DongleConnect(info, commands)

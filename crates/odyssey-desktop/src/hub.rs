@@ -26,6 +26,7 @@ use odyssey_hub_common::screens::ScreenGroupList;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::runtime;
+use crate::views::{DongleTrackers, dongle_name};
 
 /// How long to wait before dialling the hub server again after a session ends
 /// or a connection attempt fails.
@@ -40,6 +41,7 @@ pub(crate) struct Hub {
     pub client: Option<Client>,
     pub devices: Vec<Device>,
     pub dongles: Vec<DongleInfo>,
+    dongle_trackers: DongleTrackers,
     pub accessory_radios: Vec<AccessoryRadioInfo>,
     /// Configured accessories with their names and types.
     pub accessories: AccessoryMap,
@@ -407,6 +409,7 @@ impl Hub {
             client: None,
             devices: Vec::new(),
             dongles: Vec::new(),
+            dongle_trackers: DongleTrackers::default(),
             accessory_radios: Vec::new(),
             accessories: AccessoryMap::new(),
             accessory_radio_error: None,
@@ -471,7 +474,10 @@ impl Hub {
                     Some("Odyssey isn't ready yet. Wait a moment and try again.".into());
             }
             Change::Devices(list) => self.devices = list,
-            Change::Dongles(list) => self.dongles = list,
+            Change::Dongles(list) => {
+                self.dongle_trackers.note(&list);
+                self.dongles = list;
+            }
             Change::AccessoryRadios(list) => {
                 self.accessory_radios = list;
                 self.accessory_radio_error = None;
@@ -490,6 +496,20 @@ impl Hub {
             }
         }
         cx.notify();
+    }
+
+    /// What a dongle is called among the ones that are plugged in.
+    pub(crate) fn dongle_name(&self, id: &str) -> String {
+        self.dongle_name_among(id, self.dongles.iter().map(|dongle| dongle.id.as_str()))
+    }
+
+    /// What a dongle is called in a list that shows the `listed` ids.
+    pub(crate) fn dongle_name_among<'a>(
+        &self,
+        id: &str,
+        listed: impl IntoIterator<Item = &'a str>,
+    ) -> String {
+        dongle_name(id, listed, &self.dongle_trackers, &self.devices)
     }
 
     /// The connected client, or `None` before the hub server first answers.

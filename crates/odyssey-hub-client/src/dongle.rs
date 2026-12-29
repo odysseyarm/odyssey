@@ -27,13 +27,26 @@ pub struct DongleInfo {
     pub firmware_identity: FirmwareVersion,
     /// Addresses of the devices connected to the dongle.
     pub connected_devices: Vec<[u8; 6]>,
-    /// Addresses of the devices bonded to the dongle.
-    pub bonded_devices: Vec<[u8; 6]>,
+    /// The trackers that the dongle is paired with.
+    ///
+    /// Since: Unreleased.
+    pub bonded_trackers: Vec<BondedTracker>,
     /// Whether the hub talks to the dongle. A dongle that is not ready reports no versions and
     /// no devices.
     ///
     /// Since: Unreleased.
     pub state: DongleState,
+}
+
+/// A tracker that a dongle is paired with.
+///
+/// Since: Unreleased.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BondedTracker {
+    /// Its Bluetooth address.
+    pub address: [u8; 6],
+    /// Its name. It is empty if the tracker has none, or the hub does not know it.
+    pub name: String,
 }
 
 /// Whether the hub can talk to a dongle.
@@ -79,7 +92,16 @@ impl TryFrom<proto::Dongle> for DongleInfo {
             firmware_version: firmware_version_triplet(dongle.firmware_version),
             firmware_identity: proto::version_from_wire(dongle.firmware_version_string.as_deref()),
             connected_devices: addresses(&dongle.connected_devices)?,
-            bonded_devices: addresses(&dongle.bonded_devices)?,
+            bonded_trackers: dongle
+                .bonded_trackers
+                .into_iter()
+                .map(|tracker| {
+                    Ok(BondedTracker {
+                        address: address(&tracker.address)?,
+                        name: tracker.name,
+                    })
+                })
+                .collect::<Result<_, &'static str>>()?,
             state: dongle_state(dongle.state),
         })
     }
@@ -108,12 +130,12 @@ fn firmware_version_triplet(version: Option<proto::FirmwareVersion>) -> [u32; 3]
 
 /// Rejects a malformed list rather than silently hiding a connected device.
 fn addresses(raw: &[Vec<u8>]) -> Result<Vec<[u8; 6]>, &'static str> {
-    raw.iter()
-        .map(|bytes| {
-            <[u8; 6]>::try_from(bytes.as_slice())
-                .map_err(|_conversion_error| "dongle hardware address must contain exactly 6 bytes")
-        })
-        .collect()
+    raw.iter().map(|bytes| address(bytes)).collect()
+}
+
+fn address(bytes: &[u8]) -> Result<[u8; 6], &'static str> {
+    <[u8; 6]>::try_from(bytes)
+        .map_err(|_conversion_error| "dongle hardware address must contain exactly 6 bytes")
 }
 
 #[cfg(test)]
@@ -139,7 +161,10 @@ mod tests {
             firmware_version: Some(version(1, 2, 3)),
             protocol_version: Some(version(4, 5, 6)),
             connected_devices: vec![],
-            bonded_devices: vec![],
+            bonded_trackers: vec![proto::BondedTracker {
+                address: vec![7; 6],
+                name: "Rifle".to_owned(),
+            }],
             state: proto::DongleState::UpdateRequired.into(),
             control_protocol_version: None,
             firmware_version_string: Some(
@@ -155,6 +180,13 @@ mod tests {
         );
         assert_eq!(info.protocol_version, [4, 5, 6]);
         assert_eq!(info.state, DongleState::UpdateRequired);
+        assert_eq!(
+            info.bonded_trackers,
+            [BondedTracker {
+                address: [7; 6],
+                name: "Rifle".to_owned(),
+            }]
+        );
     }
 
     #[test]
@@ -164,6 +196,14 @@ mod tests {
             ..proto::Dongle::default()
         })
         .expect_err("an address of 5 bytes must be refused");
+        DongleInfo::try_from(proto::Dongle {
+            bonded_trackers: vec![proto::BondedTracker {
+                address: vec![2; 5],
+                name: String::new(),
+            }],
+            ..proto::Dongle::default()
+        })
+        .expect_err("so must one of a paired tracker");
         let info = DongleInfo::try_from(proto::Dongle {
             firmware_version: Some(version(65_536, 0, 0)),
             ..proto::Dongle::default()

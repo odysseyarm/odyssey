@@ -718,7 +718,7 @@ impl DevicesView {
         p: &Palette,
         cx: &mut Context<'_, Self>,
     ) -> Option<ui::Button> {
-        self.pairing.is_none().then(|| {
+        self.pairing_card(cx).is_none().then(|| {
             button("pair-tracker", "Pair tracker", kind, p)
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| this.open_pairing(None, cx)))

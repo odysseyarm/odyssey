@@ -144,7 +144,9 @@ async fn a_tracker_and_a_dongle_that_are_plugged_in_pair_without_a_pairing_windo
         if let Message::DongleUpdate(dongle) = next(&mut messages).await
             && dongle.connected_devices == [address]
         {
-            assert_eq!(dongle.bonded_devices, [address]);
+            assert_eq!(dongle.bonded_trackers.len(), 1);
+            assert_eq!(dongle.bonded_trackers[0].address, address);
+            assert_eq!(dongle.bonded_trackers[0].name, "Odyssey Simulator");
             break;
         }
     }

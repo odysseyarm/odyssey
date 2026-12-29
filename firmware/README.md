@@ -768,7 +768,7 @@ owner-authorized BLE link. For an ATS Lite plugged in over USB, it stages them
 over the USB control link instead. Marker boards running `dev-ble` accept a
 system Bluetooth controller or an Odyssey dongle. ATS Lite boards use an Odyssey
 dongle or, on Linux, the computer's own Bluetooth adapter once it is paired
-from Desktop ("Pair this computer"). The dongle relays packets and is not an
+from Desktop ("Pair with this computer"). The dongle relays packets and is not an
 OTA receiver. The marker and ATS Lite applications share the transfer library.
 
 OTA revision 1 includes host approval and windowed marker transfers on both

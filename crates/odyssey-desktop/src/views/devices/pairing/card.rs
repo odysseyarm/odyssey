@@ -5,7 +5,7 @@ use gpui::{
     Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
-use odyssey_hub_client::client::{DongleInfo, DonglePairing, DongleState};
+use odyssey_hub_client::client::{BondedTracker, DongleInfo, DonglePairing, DongleState};
 use odyssey_hub_common::device::{Device, DeviceGate, Transport};
 use odyssey_protocol::control::ble_address;
 
@@ -13,7 +13,7 @@ use super::{NOT_CONNECTED, on_runtime};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title};
 use crate::hub::Hub;
 use crate::theme::{Palette, palette};
-use crate::views::device_label::{can_pair, device_name_in, format_address};
+use crate::views::device_label::{bonded_tracker_name, can_pair, device_name_in, has_address};
 use crate::views::{dongle_message, gate_message};
 
 /// One side of a pairing: what is plugged in, and which one it is about.
@@ -58,39 +58,73 @@ const BONDS_FULL: &str = "This tracker can't pair with any more computers or don
 const PLUG_IN_TRACKER: &str = "Plug it into this computer and turn it on.";
 
 /// Trackers on a USB cable. One on Bluetooth alone can't be given a key.
-fn trackers(devices: &[Device], picked: Option<&[u8; 6]>) -> Side<[u8; 6]> {
-    let plugged = || {
-        devices
-            .iter()
-            .filter(|device| can_pair(device) && device.transport == Transport::Usb)
-    };
-    let served = |device: &&Device| {
+fn plugged_trackers(devices: &[Device]) -> impl Iterator<Item = &Device> {
+    devices
+        .iter()
+        .filter(|device| can_pair(device) && device.transport == Transport::Usb)
+}
+
+/// The plugged-in trackers that can be paired as they are.
+pub(super) fn ready_trackers(devices: &[Device]) -> impl Iterator<Item = &Device> {
+    plugged_trackers(devices).filter(|device| {
         device.control && matches!(device.gate, DeviceGate::None | DeviceGate::SchemaMismatch)
-    };
+    })
+}
+
+/// Whether a tracker is paired with one of the dongles that are plugged in.
+pub(super) fn has_dongle(device: &Device, dongles: &[DongleInfo]) -> bool {
+    dongles
+        .iter()
+        .flat_map(|dongle| &dongle.bonded_trackers)
+        .any(|tracker| has_address(device, tracker.address))
+}
+
+/// A dongle without a tracker. They are all the same, so any will do.
+pub(super) fn unused_dongle(dongles: &[DongleInfo]) -> Option<&String> {
+    dongles
+        .iter()
+        .filter(|dongle| {
+            dongle.state == DongleState::Ready
+                && dongle.bonded_trackers.is_empty()
+                && dongle.connected_devices.is_empty()
+        })
+        .map(|dongle| &dongle.id)
+        .min()
+}
+
+/// Unless one is picked, the only one that has no dongle here is.
+fn trackers(devices: &[Device], dongles: &[DongleInfo], picked: Option<&[u8; 6]>) -> Side<[u8; 6]> {
+    let mut without = ready_trackers(devices).filter(|device| !has_dongle(device, dongles));
+    let only_one = without.next().filter(|_| without.next().is_none());
+    let picked = picked.or_else(|| only_one.map(|device| &device.uuid));
     Side::of(
-        plugged()
-            .filter(served)
+        ready_trackers(devices)
             .map(|device| (device.uuid, device_name_in(device, devices)))
             .collect(),
-        plugged()
+        plugged_trackers(devices)
             .find_map(|device| gate_message(device.gate))
             .unwrap_or(PLUG_IN_TRACKER),
         picked,
     )
 }
 
-fn dongles(dongles: &[DongleInfo], picked: Option<&String>) -> Side<String> {
+/// Unless one is picked, an unused one is.
+fn dongles(
+    dongles: &[DongleInfo],
+    name: impl Fn(&str) -> String,
+    picked: Option<&String>,
+) -> Side<String> {
     Side::of(
         dongles
             .iter()
             .filter(|dongle| dongle.state == DongleState::Ready)
-            .map(|dongle| (dongle.id.clone(), dongle.id.clone()))
+            .map(|dongle| (dongle.id.clone(), name(&dongle.id)))
             .collect(),
         dongles
             .iter()
             .find_map(|dongle| dongle_message(dongle.state))
             .unwrap_or("Plug it into this computer."),
-        picked,
+        picked.or_else(|| unused_dongle(dongles)),
     )
 }
 
@@ -137,7 +171,7 @@ enum Progress {
     Failed(String),
 }
 
-pub(in crate::views::devices) enum PairingEvent {
+pub(crate) enum PairingEvent {
     /// The tracker has another pairing now.
     Paired([u8; 6]),
     Closed,
@@ -145,29 +179,50 @@ pub(in crate::views::devices) enum PairingEvent {
 
 impl EventEmitter<PairingEvent> for PairingCard {}
 
-pub(in crate::views::devices) struct PairingCard {
+/// What is chosen already, for the sides that have several plugged in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::views::devices) struct Picked {
+    pub tracker: Option<[u8; 6]>,
+    pub dongle: Option<String>,
+}
+
+pub(crate) struct PairingCard {
     hub: Entity<Hub>,
-    tracker: Option<[u8; 6]>,
-    dongle: Option<String>,
+    picked: Picked,
+    /// Odyssey shows the card by itself, so it says why.
+    offered: bool,
     progress: Progress,
     _subscription: Subscription,
 }
 
 impl PairingCard {
-    /// `dongle` is the one somebody asked to pair.
+    /// The card that somebody asked for.
     pub(in crate::views::devices) fn new(
         hub: Entity<Hub>,
-        dongle: Option<String>,
+        picked: Picked,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let subscription = cx.observe(&hub, |_, _, cx| cx.notify());
         Self {
             hub,
-            tracker: None,
-            dongle,
+            picked,
+            offered: false,
             progress: Progress::Ready,
             _subscription: subscription,
         }
+    }
+
+    /// The card that Odyssey shows by itself.
+    pub(super) fn offered(hub: Entity<Hub>, picked: Picked, cx: &mut Context<'_, Self>) -> Self {
+        Self {
+            offered: true,
+            ..Self::new(hub, picked, cx)
+        }
+    }
+
+    /// Whether somebody asked for it, or it is pairing or says how that went.
+    pub(super) const fn in_use(&self) -> bool {
+        !self.offered || !matches!(self.progress, Progress::Ready)
     }
 
     fn pair(&mut self, tracker: [u8; 6], dongle: String, cx: &mut Context<'_, Self>) {
@@ -232,28 +287,30 @@ impl PairingCard {
         cx: &Context<'_, Self>,
     ) -> Option<String> {
         let hub = self.hub.read(cx);
-        let bonded = &hub
-            .dongles
-            .iter()
-            .find(|listed| listed.id == dongle)?
-            .bonded_devices;
-        let last = *bonded.first()?;
-        if last == ble_address(tracker) {
+        let dongle = hub.dongles.iter().find(|listed| listed.id == dongle)?;
+        let last = dongle.bonded_trackers.first()?;
+        if last.address == ble_address(tracker) {
             return Some(
                 "These two are already paired. Pair them again if they don't connect.".into(),
             );
         }
-        let last = hub
-            .devices
-            .iter()
-            .find(|device| ble_address(device.uuid) == last)
-            .map_or_else(
-                || format_address(last),
-                |device| device_name_in(device, &hub.devices),
-            );
+        let last = forgotten(last, tracker, &hub.devices);
         Some(format!(
             "A dongle works with one tracker, so this one forgets {last}."
         ))
+    }
+}
+
+/// What the tracker is called that a dongle forgets for `tracker`.
+fn forgotten(last: &BondedTracker, tracker: [u8; 6], devices: &[Device]) -> String {
+    let taker = devices.iter().find(|device| device.uuid == tracker);
+    match bonded_tracker_name(last, devices) {
+        // One that is turned off can have the same name, for example the one it came with.
+        Some(name) if taker.is_some_and(|taker| device_name_in(taker, devices) == name) => {
+            format!("the other {name}")
+        }
+        Some(name) => name,
+        None => "the tracker it's paired with".into(),
     }
 }
 
@@ -332,6 +389,8 @@ impl Render for PairingCard {
                     .child(
                         button("pair-another", "Pair another", ButtonKind::Secondary, p).on_click(
                             cx.listener(|this, _, _, cx| {
+                                this.picked = Picked::default();
+                                this.offered = false;
                                 this.progress = Progress::Ready;
                                 cx.notify();
                             }),
@@ -340,8 +399,18 @@ impl Render for PairingCard {
             );
         }
         let hub = self.hub.read(cx);
-        let tracker = trackers(&hub.devices, self.tracker.as_ref());
-        let dongle = dongles(&hub.dongles, self.dongle.as_ref());
+        let tracker = trackers(&hub.devices, &hub.dongles, self.picked.tracker.as_ref());
+        let dongle = dongles(
+            &hub.dongles,
+            |id| hub.dongle_name(id),
+            self.picked.dongle.as_ref(),
+        );
+        let why = self.offered.then(|| match &tracker {
+            Side::Only(_, name) => {
+                format!("To use {name} without its cable, pair it with your dongle.")
+            }
+            _ => "To use a tracker without its cable, pair it with a dongle.".into(),
+        });
         let chosen = tracker.chosen().copied().zip(dongle.chosen().cloned());
         let pairing = matches!(self.progress, Progress::Pairing);
         let consequence = chosen
@@ -361,11 +430,11 @@ impl Render for PairingCard {
                 }
             }));
         let muted = |text: SharedString| div().text_sm().text_color(p.fg_muted).child(text);
-        body.child(line(
+        body.children(why.map(|text| muted(text.into()))).child(line(
             "Tracker",
             tracker,
             !pairing,
-            |this, tracker| this.tracker = Some(tracker),
+            |this, tracker| this.picked.tracker = Some(tracker),
             p,
             cx,
         ))
@@ -373,7 +442,7 @@ impl Render for PairingCard {
             "Dongle",
             dongle,
             !pairing,
-            |this, dongle| this.dongle = Some(dongle),
+            |this, dongle| this.picked.dongle = Some(dongle),
             p,
             cx,
         ))
@@ -382,24 +451,30 @@ impl Render for PairingCard {
         .child(
             actions
                 .child(pair)
-                .child(Self::close_button("pairing-close", "Cancel", ButtonKind::Secondary, p, cx)),
+                .child(Self::close_button(
+                    "pairing-close",
+                    if self.offered { "Not now" } else { "Cancel" },
+                    ButtonKind::Secondary,
+                    p,
+                    cx,
+                )),
         )
-        .child(
-            muted("No dongle? To use this computer's Bluetooth instead, open the tracker's settings and select Pair this computer.".into())
-                .text_xs(),
-        )
+        .children((!self.offered).then(|| {
+            muted("No dongle? To use this computer's Bluetooth instead, open the tracker's settings and select Pair with this computer.".into())
+                .text_xs()
+        }))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use odyssey_hub_common::device::{DeviceAvailability, DfuMode, EventsTransport};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
     use odyssey_protocol::ProductId;
 
     use super::*;
 
-    fn tracker(last: u8, name: &str) -> Device {
+    pub(in super::super) fn tracker(last: u8, name: &str) -> Device {
         Device {
             uuid: [1, 2, 3, 4, 5, last],
             transport: Transport::Usb,
@@ -419,14 +494,14 @@ mod tests {
         }
     }
 
-    fn dongle(id: &str) -> DongleInfo {
+    pub(in super::super) fn dongle(id: &str) -> DongleInfo {
         DongleInfo {
             id: id.into(),
             protocol_version: [0; 3],
             firmware_version: [0; 3],
             firmware_identity: FirmwareVersion::default(),
             connected_devices: Vec::new(),
-            bonded_devices: Vec::new(),
+            bonded_trackers: Vec::new(),
             state: DongleState::Ready,
         }
     }
@@ -438,12 +513,12 @@ mod tests {
             ..tracker(1, "Rifle")
         };
         assert_eq!(
-            trackers(std::slice::from_ref(&on_bluetooth), None),
+            trackers(std::slice::from_ref(&on_bluetooth), &[], None),
             Side::Missing(PLUG_IN_TRACKER)
         );
         let plugged = tracker(2, "Pistol");
         assert_eq!(
-            trackers(&[on_bluetooth, plugged.clone()], None),
+            trackers(&[on_bluetooth, plugged.clone()], &[], None),
             Side::Only(plugged.uuid, "Pistol".into())
         );
     }
@@ -461,15 +536,26 @@ mod tests {
                 ..tracker(1, "Rifle")
             };
             assert_eq!(
-                trackers(&[device], None),
+                trackers(&[device], &[], None),
                 Side::Missing(gate_message(gate).unwrap())
             );
         }
     }
 
+    fn paired(id: &str, last: u8) -> DongleInfo {
+        DongleInfo {
+            bonded_trackers: vec![BondedTracker {
+                address: ble_address(tracker(last, "").uuid),
+                name: String::new(),
+            }],
+            ..dongle(id)
+        }
+    }
+
     #[test]
     fn one_of_several_is_chosen_until_it_leaves() {
-        let both = [dongle("a"), dongle("b")];
+        let both = [paired("a", 1), paired("b", 2)];
+        let dongles = |list: &[_], picked| dongles(list, str::to_owned, picked);
         let picked = "b".to_owned();
         assert_eq!(dongles(&both, None).chosen(), None);
         assert_eq!(dongles(&both, Some(&picked)).chosen(), Some(&picked));
@@ -478,8 +564,48 @@ mod tests {
             dongles(&both[..1], Some(&picked)).chosen(),
             Some(&both[0].id)
         );
-        let three = [dongle("a"), dongle("c")];
+        let three = [paired("a", 1), paired("c", 3)];
         assert_eq!(dongles(&three, Some(&picked)).chosen(), None);
+    }
+
+    #[test]
+    fn the_tracker_that_a_dongle_forgets_has_a_name_of_its_own() {
+        let taker = tracker(1, "Rifle");
+        let last = |last, name: &str| BondedTracker {
+            address: ble_address(tracker(last, "").uuid),
+            name: name.into(),
+        };
+        let named =
+            |bonded: &BondedTracker, devices: &[Device]| forgotten(bonded, taker.uuid, devices);
+        let on = std::slice::from_ref(&taker);
+        assert_eq!(named(&last(2, "Pistol"), on), "Pistol");
+        assert_eq!(named(&last(2, "Rifle"), on), "the other Rifle");
+        assert_eq!(named(&last(2, ""), on), "the tracker it's paired with");
+        // While both are connected, their numbers tell them apart.
+        let both = [taker.clone(), tracker(2, "Rifle")];
+        assert_eq!(
+            named(&last(2, "Rifle"), &both),
+            device_name_in(&both[1], &both)
+        );
+    }
+
+    #[test]
+    fn what_has_no_partner_yet_is_chosen_already() {
+        let free = "c".to_owned();
+        let list = [paired("a", 1), dongle("d"), dongle("c")];
+        assert_eq!(
+            dongles(&list, str::to_owned, None).chosen(),
+            Some(&free),
+            "unused dongles are all the same"
+        );
+        let two = [tracker(1, "Rifle"), tracker(2, "Pistol")];
+        assert_eq!(trackers(&two, &list, None).chosen(), Some(&two[1].uuid));
+        assert_eq!(
+            trackers(&two, &list, Some(&two[0].uuid)).chosen(),
+            Some(&two[0].uuid)
+        );
+        // Which of several it is, only the person who holds them knows.
+        assert_eq!(trackers(&two, &[dongle("d")], None).chosen(), None);
     }
 
     #[test]

@@ -69,7 +69,7 @@ impl HubManager {
         // Dongle list subscribers see the changed set of connected devices.
         self.refresh_bonded_devices().await;
         self.context
-            .send_message(Message::DongleUpdate(self.dongle_info()))
+            .send_message(Message::DongleUpdate(self.dongle_info().await))
             .await;
     }
 

@@ -202,7 +202,7 @@ mod tests {
             firmware_identity,
             protocol_version: [0; 3],
             connected_devices: Vec::new(),
-            bonded_devices: Vec::new(),
+            bonded_trackers: Vec::new(),
             state: DongleState::Ready,
         }
     }

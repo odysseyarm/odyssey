@@ -22,7 +22,7 @@ use odyssey_hub_server_interface::{SOCKET_NAME, SOCKET_PATH};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-pub use crate::dongle::{DongleInfo, DongleState};
+pub use crate::dongle::{BondedTracker, DongleInfo, DongleState};
 pub use crate::error::{ClientError, FailureReason, RpcError};
 
 /// Connection to the hub's local gRPC socket.

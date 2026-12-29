@@ -715,12 +715,20 @@ message CancelPairingRequest {
 message ClearBondRequest {
   Device device = 1;
 }
+
+// A tracker that a dongle is paired with.
+message BondedTracker {
+  bytes address = 1; // BLE address
+  string name = 2; // Empty if it has no name, or the hub doesn't know it.
+}
+
 message Dongle {
+  reserved 5;
   string id = 1; // USB serial number or unique identifier
   FirmwareVersion firmware_version = 2;
   repeated bytes connected_devices = 3; // BLE addresses of connected devices
   FirmwareVersion protocol_version = 4; // Newest protocol version the dongle speaks.
-  repeated bytes bonded_devices = 5; // BLE addresses of bonded devices
+  repeated BondedTracker bonded_trackers = 9;
   // Always empty: the dongle has one protocol, reported in `protocol_version`.
   FirmwareVersion control_protocol_version = 6 [deprecated = true];
   DongleState state = 7;

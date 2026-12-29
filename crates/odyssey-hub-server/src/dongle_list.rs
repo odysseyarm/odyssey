@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use odyssey_protocol::control::ble_address;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
@@ -169,6 +170,22 @@ impl DongleList {
         }
     }
 
+    /// Gives a tracker its new name in every dongle that is paired with it, and returns whether
+    /// there is one. Its Bluetooth address can be its `uuid`, or the one made from it.
+    pub(crate) fn rename_tracker(&self, uuid: [u8; 6], name: &str) -> bool {
+        let addresses = [uuid, ble_address(uuid)];
+        let mut renamed = false;
+        for (dongle, _) in self.0.lock().iter_mut() {
+            for tracker in &mut dongle.bonded_trackers {
+                if addresses.contains(&tracker.address) {
+                    name.clone_into(&mut tracker.name);
+                    renamed = true;
+                }
+            }
+        }
+        renamed
+    }
+
     pub(crate) fn remove(&self, id: &str) {
         self.0.lock().retain(|(info, _)| info.id != id);
     }
@@ -177,6 +194,7 @@ impl DongleList {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device_tasks::BondedTracker;
 
     fn dongle(id: &str, connected: usize) -> DongleInfo {
         DongleInfo {
@@ -185,7 +203,7 @@ mod tests {
             firmware_version: [0; 3],
             firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
             connected_devices: vec![[0; 6]; connected],
-            bonded_devices: Vec::new(),
+            bonded_trackers: Vec::new(),
             state: crate::device_tasks::DongleState::Ready,
         }
     }
@@ -206,6 +224,38 @@ mod tests {
         assert_eq!(snapshot[0].connected_devices.len(), 2);
         assert!(list.task_sender("a").is_some());
         assert!(list.task_sender("b").is_none());
+    }
+
+    #[test]
+    fn a_tracker_has_its_new_name_in_the_dongles_that_are_paired_with_it() {
+        let uuid = [1, 2, 3, 4, 5, 6];
+        let paired = |id, address| DongleInfo {
+            bonded_trackers: vec![BondedTracker {
+                address,
+                name: "Rifle".to_owned(),
+            }],
+            ..dongle(id, 0)
+        };
+        let list = DongleList::default();
+        let (commands, _received) = mpsc::channel(1);
+        assert_ne!(ble_address(uuid), uuid);
+        list.upsert(paired("a", ble_address(uuid)), commands.clone());
+        list.upsert(paired("b", uuid), commands.clone());
+        list.upsert(paired("c", [9; 6]), commands);
+
+        assert!(list.rename_tracker(uuid, "Pistol"));
+        let names = || -> Vec<_> {
+            list.snapshot()
+                .iter()
+                .map(|dongle| dongle.bonded_trackers[0].name.clone())
+                .collect()
+        };
+        assert_eq!(names(), ["Pistol", "Pistol", "Rifle"]);
+
+        list.remove("a");
+        list.remove("b");
+        assert!(!list.rename_tracker(uuid, "Rifle 2"));
+        assert_eq!(names(), ["Rifle"]);
     }
 
     #[test]
