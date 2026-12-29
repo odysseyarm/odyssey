@@ -109,7 +109,8 @@ mod collect {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use reqwest::{Client, StatusCode, header};
+    use reqwest::header::{self, HeaderValue};
+    use reqwest::{Client, StatusCode};
     use tokio::sync::mpsc;
     use tokio::task::spawn_blocking;
     use tokio::time::sleep;
@@ -124,6 +125,13 @@ mod collect {
     const TIMEOUT: Duration = Duration::from_secs(20);
     /// The website takes no more than this.
     const MAX_BYTES: usize = 1024 * 1024;
+
+    /// What a phone left.
+    struct Found {
+        sealed: Vec<u8>,
+        /// The website's name for exactly this one.
+        tag: Option<HeaderValue>,
+    }
 
     /// Looks for results at `website` until the receiver of `events` is dropped.
     pub(crate) async fn collect(
@@ -146,17 +154,27 @@ mod collect {
         let url = format!("{website}drop/{}", drop_box.id());
         let drop_box = Arc::new(drop_box);
         let mut said = false;
+        // The last one, which is still there if the website didn't hear that it can go.
+        let mut last = Vec::new();
         while !events.is_closed() {
             let wait = match look(&client, &url).await {
                 Ok(None) => LOOK_EVERY,
-                Ok(Some(sealed)) => {
-                    let drop_box = Arc::clone(&drop_box);
-                    let read = spawn_blocking(move || read(&drop_box, target, &sealed));
-                    if let Ok(Some(event)) = read.await {
-                        let _ = events.send(event).await;
+                Ok(Some(Found { sealed, tag })) => {
+                    if sealed != last {
+                        last.clone_from(&sealed);
+                        let drop_box = Arc::clone(&drop_box);
+                        let read = spawn_blocking(move || read(&drop_box, target, &sealed));
+                        if let Ok(Some(event)) = read.await {
+                            let _ = events.send(event).await;
+                        }
                     }
-                    // Lets the phone know, and removes what can't be read.
-                    if let Err(error) = client.delete(&url).send().await {
+                    // Lets the phone know, and removes what can't be read. A newer one that the
+                    // phone left by now stays.
+                    let mut delete = client.delete(&url);
+                    if let Some(tag) = tag {
+                        delete = delete.header(header::IF_MATCH, tag);
+                    }
+                    if let Err(error) = delete.send().await {
                         tracing::warn!("couldn't clear the drop box: {}", error.without_url());
                     }
                     LOOK_EVERY
@@ -175,7 +193,7 @@ mod collect {
 
     /// What the phone left, if it did. The error says why the website is no help, without its
     /// address, which is a secret.
-    async fn look(client: &Client, url: &str) -> Result<Option<Vec<u8>>, String> {
+    async fn look(client: &Client, url: &str) -> Result<Option<Found>, String> {
         let plain = |error: reqwest::Error| error.without_url().to_string();
         let mut response = client.get(url).send().await.map_err(plain)?;
         // Without the drop box, the website answers with its page for a wrong address.
@@ -185,8 +203,7 @@ mod collect {
             StatusCode::OK if is_drop_box => {}
             status => return Err(format!("the website answered {status}")),
         }
-        let length = response.headers().get(header::CONTENT_LENGTH).cloned();
-        tracing::info!("a phone left a result of {length:?} bytes online");
+        let tag = response.headers().get(header::ETAG).cloned();
         let mut sealed = Vec::new();
         while let Some(piece) = response.chunk().await.map_err(plain)? {
             sealed.extend(piece);
@@ -194,7 +211,8 @@ mod collect {
                 return Err("too much in the drop box".into());
             }
         }
-        Ok(Some(sealed))
+        tracing::info!("a phone left a result of {} bytes online", sealed.len());
+        Ok(Some(Found { sealed, tag }))
     }
 
     fn read(drop_box: &DropBox, target: Target, sealed: &[u8]) -> Option<Event> {
@@ -244,5 +262,98 @@ mod tests {
         let mut newer = sealed;
         newer[0] = VERSION + 1;
         assert_eq!(drop_box.open(&newer), Err(OpenError::Newer(VERSION + 1)));
+    }
+
+    /// The website, with what is in the drop box and how often the computer may still fail to
+    /// clear it.
+    #[cfg(feature = "drop-box")]
+    #[derive(Default)]
+    struct Website {
+        sealed: Option<Vec<u8>>,
+        /// What the phone leaves right after the computer took the first one.
+        next: Option<Vec<u8>>,
+        failures: usize,
+        cleared: usize,
+    }
+
+    #[cfg(feature = "drop-box")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn collects_each_result_once_and_never_clears_a_newer_one() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use axum::extract::State;
+        use axum::http::{HeaderMap, StatusCode, header};
+        use axum::response::IntoResponse as _;
+        use axum::routing::get;
+        use parking_lot::Mutex;
+        use tokio::sync::mpsc;
+
+        use crate::Event;
+        use crate::capture::tests::{photo, solve_three, target};
+        use crate::message::Message;
+
+        type Shared = State<Arc<Mutex<Website>>>;
+        let tag = |sealed: &[u8]| format!("\"{}\"", hex::encode(&sealed[1..13]));
+        let take = move |State(website): Shared| async move {
+            let mut website = website.lock();
+            let Some(sealed) = website.sealed.clone() else {
+                return (StatusCode::NOT_FOUND, [("x-drop-box", "1")]).into_response();
+            };
+            if let Some(next) = website.next.take() {
+                website.sealed = Some(next);
+            }
+            let headers = [("x-drop-box", "1".to_owned()), ("etag", tag(&sealed))];
+            (headers, sealed).into_response()
+        };
+        let clear = move |State(website): Shared, headers: HeaderMap| async move {
+            let mut website = website.lock();
+            if website.failures > 0 {
+                website.failures -= 1;
+                return StatusCode::SERVICE_UNAVAILABLE;
+            }
+            let meant = headers.get(header::IF_MATCH).unwrap().to_str().unwrap();
+            if website.sealed.as_deref().map(tag).as_deref() != Some(meant) {
+                return StatusCode::PRECONDITION_FAILED;
+            }
+            website.sealed = None;
+            website.cleared += 1;
+            StatusCode::NO_CONTENT
+        };
+
+        let new_box = || DropBox::new([1; 6], &[2; 32]);
+        let mut solved = solve_three();
+        let mut seal = |error_m, nonce| {
+            solved.accuracy.as_mut().unwrap().error_m = error_m;
+            let line = Message::solved(&solved).unwrap().to_line();
+            new_box().seal(&line, &photo(0.0), [nonce; 12])
+        };
+        let website = Arc::new(Mutex::new(Website {
+            sealed: Some(seal(0.001, 1)),
+            next: Some(seal(0.002, 2)),
+            failures: 1,
+            cleared: 0,
+        }));
+        let router = axum::Router::new()
+            .route("/drop/{id}", get(take).delete(clear))
+            .with_state(Arc::clone(&website));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async { axum::serve(listener, router).await });
+
+        let (events, mut received) = mpsc::channel(4);
+        let collecting = tokio::spawn(collect(new_box(), address, target(), events));
+        let mut errors_m = Vec::new();
+        let wait = Duration::from_secs(5);
+        while let Ok(Some(event)) = tokio::time::timeout(wait, received.recv()).await {
+            let Event::Solved(solved) = event else {
+                panic!("not a result");
+            };
+            errors_m.push(solved.accuracy.unwrap().error_m);
+        }
+        assert_eq!(errors_m, [0.001, 0.002]);
+        assert_eq!(website.lock().cleared, 1);
+        drop(received);
+        collecting.await.unwrap();
     }
 }

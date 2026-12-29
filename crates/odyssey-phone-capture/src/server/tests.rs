@@ -71,9 +71,15 @@ async fn start() -> (Phone, mpsc::Receiver<Event>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_sends_three_photos_and_the_computer_gets_a_calibration() {
     let (phone, mut events) = start().await;
-    let (status, page) = phone.get(&phone.path).await;
+    // The address that people type leads to the page's folder.
+    assert_eq!(phone.get(&phone.path).await.0, 308);
+    let (status, page) = phone.get(&format!("{}/", phone.path)).await;
     assert_eq!(status, 200);
     assert!(page.contains("Take three photos"));
+    for (name, content) in SCRIPTS {
+        let script = phone.get(&format!("{}/{name}", phone.path)).await;
+        assert_eq!(script, (200, content.to_owned()));
+    }
     assert!(matches!(events.recv().await, Some(Event::Opened)));
 
     for (place, side) in [("left", -35.0), ("middle", 0.0), ("right", 35.0)] {
@@ -91,6 +97,34 @@ async fn a_phone_sends_three_photos_and_the_computer_gets_a_calibration() {
     assert_eq!(progress["photos"][2]["lights"].as_array().unwrap().len(), 6);
 }
 
+/// Phones drop the connection when they go to sleep or the page is opened again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_photo_counts_even_if_the_phone_does_not_wait_for_the_answer() {
+    let (phone, mut events) = start().await;
+    for (place, side) in [("left", -35.0), ("middle", 0.0), ("right", 35.0)] {
+        let jpeg = photo(side);
+        let mut stream = TcpStream::connect(&phone.authority).await.unwrap();
+        let head = format!(
+            "POST {}/photo/{place} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\n\r\n",
+            phone.path,
+            phone.authority,
+            jpeg.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&jpeg).await.unwrap();
+        // Long enough to receive the photo, and too short to check it.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(stream);
+        let event = timeout(Duration::from_secs(20), events.recv()).await;
+        assert!(
+            matches!(event, Ok(Some(Event::Photo(report))) if report.problem.is_none()),
+            "the computer didn't hear about the photo from the {place}"
+        );
+    }
+    let event = timeout(Duration::from_secs(20), events.recv()).await;
+    assert!(matches!(event, Ok(Some(Event::Solved(_)))));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn turns_away_everything_but_its_own_page() {
     let (phone, events) = start().await;
@@ -99,7 +133,8 @@ async fn turns_away_everything_but_its_own_page() {
     assert_eq!(phone.get("/").await.0, 404);
     assert_eq!(phone.get(&format!("/{}/", "0".repeat(12))).await.0, 404);
     // Under another name, as after DNS rebinding, or from another page.
-    let page = format!("GET {}", phone.path);
+    assert_eq!(phone.get(&format!("{}/other.js", phone.path)).await.0, 404);
+    let page = format!("GET {}/", phone.path);
     assert_eq!(phone.send(&page, "Host: example.com\r\n", b"").await.0, 403);
     let photo = format!("POST {}/photo/left", phone.path);
     let other = format!("{own}Origin: https://example.com\r\n");

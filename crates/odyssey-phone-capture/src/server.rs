@@ -5,17 +5,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderValue, Request, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse as _, Json, Response};
+use axum::response::{Html, IntoResponse as _, Json, Redirect, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use parking_lot::RwLock;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Mutex, mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
 use crate::capture::files::{Checked, Chosen};
@@ -25,10 +27,10 @@ use crate::drop_box::{DropBox, collect};
 use crate::invite::{Invite, MAX_ADDRESSES};
 use crate::link::Link;
 use crate::message::MAX_PHOTO_BYTES;
-use crate::{Event, MARKERS, PAGE, Report, Screen, Solved};
+use crate::{Event, MARKERS, PAGE, Report, SCRIPTS, Screen, Solved};
 
 /// The page asks for nothing from anywhere else.
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; \
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
     style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; form-action 'none'; \
     frame-ancestors 'none'; base-uri 'none'";
 
@@ -96,30 +98,33 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
         events: events.clone(),
         authorities: Arc::default(),
     };
+    // The address to type has no slash at the end. The page needs one to find what is next to it.
     let page = Router::new()
-        .route("/", get(open))
+        .route("/{file}", get(script))
         .route("/progress", get(progress))
-        .route("/photo/:place", get(taken).post(photo))
+        .route("/photo/{place}", get(taken).post(photo))
         .route("/markers", post(markers));
+    let folder = format!("/{key}/");
+    let to_folder = Redirect::permanent(&folder);
     let router = Router::new()
+        .route(&format!("/{key}"), get(async || to_folder))
+        .route(&folder, get(open))
         .nest(&format!("/{key}"), page)
         .layer(DefaultBodyLimit::max(MAX_PHOTO_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app.clone());
 
-    // Dropping this ends them.
-    let mut running = JoinSet::new();
+    // Dropping these ends them. The link is apart, because it says goodbye at the end.
+    let mut linked = JoinSet::new();
     let (sockets, new_sockets) = mpsc::unbounded_channel();
-    running.spawn(link.run(target, new_sockets, events.clone()));
+    linked.spawn(link.run(target, new_sockets, events.clone()));
+    let mut running = JoinSet::new();
     #[cfg(feature = "drop-box")]
     if let Some(website) = drop_box {
         let drop_box = DropBox::new(invite.key, &invite.fingerprint);
         running.spawn(collect(drop_box, website, target, events.clone()));
     }
-
-    // Apart from the others, because the end of `running` waits for the link.
-    let mut checking = JoinSet::new();
-    checking.spawn(take_chosen(app.clone(), chosen));
+    running.spawn(take_chosen(app.clone(), chosen));
 
     let mut opened: Vec<SocketAddrV4> = Vec::new();
     loop {
@@ -163,9 +168,8 @@ pub async fn run(screen: Screen, reach: Reach, events: mpsc::Sender<Event>) -> R
             }
         }
     }
-    // Lets the link say goodbye.
     drop(sockets);
-    let _ = timeout(GOODBYE_TIMEOUT, running.join_next()).await;
+    let _ = timeout(GOODBYE_TIMEOUT, linked.join_next()).await;
     Ok(())
 }
 
@@ -222,14 +226,15 @@ pub(crate) fn is_near(peer: SocketAddr) -> bool {
 }
 
 async fn serve(stream: TcpStream, router: Router) {
-    let mut http = hyper::server::conn::Http::new();
-    http.http1_only(true)
-        .http1_header_read_timeout(HEADER_TIMEOUT);
-    let _ = http.serve_connection(stream, router).await;
+    let _ = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
+        .await;
 }
 
 /// Answers only requests made to this address by its own page, and in time.
-async fn guard(State(app): State<App>, request: Request<Body>, next: Next<Body>) -> Response {
+async fn guard(State(app): State<App>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let host = headers.get(header::HOST).map(HeaderValue::as_bytes);
     let own_host = app
@@ -262,6 +267,16 @@ async fn guard(State(app): State<App>, request: Request<Body>, next: Next<Body>)
 async fn open(State(app): State<App>) -> Html<&'static str> {
     let _ = app.events.send(Event::Opened).await;
     Html(PAGE)
+}
+
+/// A part of the page.
+async fn script(Path(file): Path<String>) -> Response {
+    match SCRIPTS.iter().find(|(name, _)| *name == file) {
+        Some((_, content)) => {
+            ([(header::CONTENT_TYPE, "text/javascript")], *content).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn progress(State(app): State<App>) -> Response {
@@ -319,25 +334,33 @@ async fn work(
     app: App,
     job: impl FnOnce(&mut Capture) -> (Option<Report>, Option<Solved>) + Send + 'static,
 ) -> Response {
-    // One at a time: each search uses a whole core.
-    let mut capture = Arc::clone(&app.capture).lock_owned().await;
-    let done = tokio::task::spawn_blocking(move || {
-        let (report, solved) = job(&mut capture);
-        (report, solved, capture.progress())
-    })
-    .await;
-    let Ok((report, solved, progress)) = done else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    if let Some(report) = report {
-        let _ = app.events.send(Event::Photo(report)).await;
+    // On its own, because this future ends when the phone drops the connection, such as when it
+    // goes to sleep. The computer has to hear about the photo anyway.
+    let done = tokio::spawn(async move {
+        // One at a time: each search uses a whole core.
+        let mut capture = Arc::clone(&app.capture).lock_owned().await;
+        let (report, solved, progress) = tokio::task::spawn_blocking(move || {
+            let (report, solved) = job(&mut capture);
+            (report, solved, capture.progress())
+        })
+        .await?;
+        if let Some(report) = report {
+            let _ = app.events.send(Event::Photo(report)).await;
+        }
+        if let Some(solved) = solved {
+            let _ = app.events.send(Event::Solved(Box::new(solved))).await;
+        } else if let Some(problem) = progress.problem() {
+            let _ = app.events.send(Event::Refused(problem.to_owned())).await;
+        }
+        Ok::<_, JoinError>(progress)
+    });
+    match done.await {
+        Ok(Ok(progress)) => Json(progress).into_response(),
+        Ok(Err(error)) | Err(error) => {
+            tracing::error!("checking a photo failed: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
-    if let Some(solved) = solved {
-        let _ = app.events.send(Event::Solved(Box::new(solved))).await;
-    } else if let Some(problem) = progress.problem() {
-        let _ = app.events.send(Event::Refused(problem.to_owned())).await;
-    }
-    Json(progress).into_response()
 }
 
 #[cfg(test)]

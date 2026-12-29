@@ -5,14 +5,14 @@ bin = ["run", "--package", "cargo-bin", "--"]
 # .cargo/config.toml would build it for a thumb target.
 xtask = ["run", "--manifest-path", "crates/xtask/Cargo.toml", "--"]
 # `cargo lint`: every crate in the workspace, tests and examples included, with every
-# Desktop feature on. nix/host.nix reads this list and `lint-no-defaults`, so CI lints
+# Desktop feature on and the code that the website builds for its calibration page. nix/host.nix reads this list and `lint-no-defaults`, so CI lints
 # the same configurations.
 lint = [
     "clippy",
     "--workspace",
     "--all-targets",
     "--features",
-    "odyssey-desktop/sim,odyssey-desktop/ui-automation,odyssey-hub/sim,odyssey-hub-server/tracking-regression,odyssey-vision-tool/sim",
+    "odyssey-desktop/sim,odyssey-desktop/ui-automation,odyssey-hub/sim,odyssey-hub-server/tracking-regression,odyssey-vision-tool/sim,odyssey-phone-capture/web",
     "--",
     "-D",
     "warnings",

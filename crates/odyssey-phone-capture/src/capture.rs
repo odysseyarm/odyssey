@@ -29,6 +29,7 @@ const MAX_SIDE_PX: u32 = 4096;
 
 /// Where a photo is taken from, seen by someone who faces the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Place {
     Left,
@@ -67,6 +68,7 @@ impl From<RgbImage> for Taken {
 
 /// What one photo shows, for the page to draw over it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Report {
     pub place: Place,
     /// Why the photo can't be used and what to do, or `None` if it can.
@@ -82,6 +84,7 @@ pub struct Report {
 
 /// How far the three photos have come.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Progress {
     pub photos: Vec<Report>,
     /// Set once all three photos are good on their own.
@@ -96,6 +99,7 @@ impl Progress {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Outcome {
     /// Why the photos give no calibration and what to do, or `None` if they do.
     pub problem: Option<String>,

@@ -236,19 +236,3 @@ async fn connects_only_phones_that_saw_the_code_and_only_to_this_computer() {
     }
     assert!(Phone::new(&invite).await.connect().await);
 }
-
-#[test]
-fn reads_who_sends_a_connection_attempt() {
-    let mut packet = vec![0, 1, 0, 20, 0x21, 0x12, 0xA4, 0x42];
-    packet.extend([0; 12]);
-    // Another attribute of three bytes comes first, with one more to fill it up.
-    packet.extend([0x80, 0x22, 0, 3, b'x', b'y', b'z', 0]);
-    packet.extend([0, 6, 0, 6]);
-    packet.extend(b"pc:tel\0\0");
-    assert_eq!(stun_sender(&packet), Some("tel"));
-    for length in 0..packet.len() - 2 {
-        assert_eq!(stun_sender(&packet[..length]), None);
-    }
-    packet[1] = 0x11;
-    assert_eq!(stun_sender(&packet), None);
-}

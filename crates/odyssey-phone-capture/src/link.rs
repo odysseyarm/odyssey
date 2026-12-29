@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use str0m::channel::{ChannelConfig, ChannelId};
-use str0m::config::DtlsCert;
+use str0m::config::{CryptoProvider, DtlsCert};
+use str0m::ice::StunMessage;
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, IceConnectionState, IceCreds, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
@@ -65,6 +66,7 @@ struct Line {
 
 /// Takes phones that scanned the QR code.
 pub(crate) struct Link {
+    crypto: CryptoProvider,
     certificate: DtlsCert,
     login: IceLogin,
     fingerprint: [u8; 32],
@@ -81,6 +83,7 @@ impl Link {
             .generate_certificate()
             .ok_or("Couldn't create a key for the connection.")?;
         let mut link = Self {
+            crypto,
             certificate,
             login: Invite::login(key),
             fingerprint: [0; 32],
@@ -217,16 +220,34 @@ impl Link {
             return;
         };
         let input = Input::Receive(packet.at, received);
-        let known = match stun_sender(&packet.bytes) {
-            Some(name) => match self.peers.iter().position(|peer| peer.name == name) {
-                None => self.welcome(name, packet.at),
-                known => known,
-            },
-            None => self.peers.iter().position(|peer| peer.rtc.accepts(&input)),
+        let known = match StunMessage::parse(&packet.bytes) {
+            Ok(message) if message.is_binding_request() => {
+                let Some(name) = self.caller(&message) else {
+                    return;
+                };
+                let known = self.peers.iter().position(|peer| peer.name == name);
+                known.or_else(|| self.welcome(name, packet.at))
+            }
+            _ => self.peers.iter().position(|peer| peer.rtc.accepts(&input)),
         };
         if let Some(peer) = known.and_then(|peer| self.peers.get_mut(peer)) {
             peer.input(input);
         }
+    }
+
+    /// What the page that sent this connection attempt calls itself. `None` if it doesn't know the
+    /// key, such as a page that is still open from an earlier code.
+    fn caller<'a>(&self, attempt: &StunMessage<'a>) -> Option<&'a str> {
+        let hmac = |key: &[u8], parts: &[&[u8]]| {
+            let provider = self.crypto.sha1_hmac_provider;
+            provider.sha1_hmac(key, parts)
+        };
+        if !attempt.verify(self.login.password.as_bytes(), hmac) {
+            return None;
+        }
+        // The user name is `computer:phone` (RFC 8445, 7.2.2).
+        let (_, phone) = attempt.username()?.split_once(':')?;
+        Some(phone)
     }
 
     /// Makes room for a phone that says hello for the first time.
@@ -235,17 +256,18 @@ impl Link {
             let waiting = self.peers.iter().position(|peer| peer.channel.is_none());
             self.peers.remove(waiting.unwrap_or(0));
         }
-        match self.connect(name, now) {
-            Ok(rtc) => self.peers.push(Peer {
-                rtc,
-                name: name.to_owned(),
-                since: now,
-                channel: None,
-                photo: Vec::new(),
-            }),
-            Err(error) => tracing::warn!("couldn't answer a phone: {error}"),
-        }
-        self.peers.len().checked_sub(1)
+        let rtc = self
+            .connect(name, now)
+            .inspect_err(|error| tracing::warn!("couldn't answer a phone: {error}"))
+            .ok()?;
+        self.peers.push(Peer {
+            rtc,
+            name: name.to_owned(),
+            since: now,
+            channel: None,
+            photo: Vec::new(),
+        });
+        Some(self.peers.len() - 1)
     }
 
     fn connect(&self, name: &str, now: Instant) -> Result<Rtc, str0m::RtcError> {
@@ -342,28 +364,6 @@ async fn read(to: SocketAddrV4, socket: Arc<UdpSocket>, packets: mpsc::Sender<Pa
             }
         }
     }
-}
-
-/// Who sent a STUN connection attempt. Its user name is `computer:phone` (RFC 8445, 7.2.2).
-fn stun_sender(packet: &[u8]) -> Option<&str> {
-    const HEADER_BYTES: usize = 20;
-    const BINDING_REQUEST: [u8; 2] = [0, 1];
-    const MAGIC: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
-    const USERNAME: [u8; 2] = [0, 6];
-
-    let (header, mut attributes) = packet.split_at_checked(HEADER_BYTES)?;
-    if header[..2] != BINDING_REQUEST || header[4..8] != MAGIC {
-        return None;
-    }
-    while let Some(([a, b, high, low], rest)) = attributes.split_first_chunk() {
-        let length = usize::from(u16::from_be_bytes([*high, *low]));
-        if [*a, *b] == USERNAME {
-            let (_, phone) = str::from_utf8(rest.get(..length)?).ok()?.split_once(':')?;
-            return Some(phone);
-        }
-        attributes = rest.get(length.next_multiple_of(4)..)?;
-    }
-    None
 }
 
 #[cfg(test)]
