@@ -14,10 +14,10 @@ use odyssey_hub_common::screens::{ScreenGroupChanged, ScreenGroupList, TrackerSc
 /// Re-exported by this client since: Unreleased.
 pub use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_hub_server_interface as proto;
-/// Re-exported by this client since: Unreleased.
-pub use odyssey_hub_server_interface::SystemPairingResult;
 use odyssey_hub_server_interface::internal_client::InternalClient;
 use odyssey_hub_server_interface::service_client::ServiceClient;
+/// Re-exported by this client since: Unreleased.
+pub use odyssey_hub_server_interface::{DonglePairing, SystemPairingResult};
 use odyssey_hub_server_interface::{SOCKET_NAME, SOCKET_PATH};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
@@ -76,16 +76,6 @@ pub struct Bond {
     pub connected: bool,
     /// Whether the bonded host is the Bluetooth adapter of the computer running the hub.
     pub this_computer: bool,
-}
-
-/// A unit was paired with a dongle.
-///
-/// Since: Unreleased.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DonglePairing {
-    /// Whether another host holds the unit's BLE link. The unit connects to the dongle once that
-    /// link ends.
-    pub connected_elsewhere: bool,
 }
 
 #[cfg(not(windows))]
@@ -1205,12 +1195,11 @@ impl DeviceClient {
     ///
     /// It takes no pairing mode, and is done when this returns. The dongle forgets the unit it
     /// had, and connects to this one as soon as it is in range. The dongle list then says that it
-    /// is connected.
+    /// is connected. A unit with no free bond slot comes back as the result.
     ///
     /// # Errors
     ///
-    /// Returns an error if the hub RPC fails, the unit isn't connected over USB, or it already
-    /// holds as many bonds as it can.
+    /// Returns an error if the hub RPC fails or the unit isn't connected over USB.
     ///
     /// Since: Unreleased.
     pub async fn pair_with_dongle(&self, dongle_id: String) -> Result<DonglePairing, ClientError> {
@@ -1223,9 +1212,8 @@ impl DeviceClient {
             })
             .await?
             .into_inner();
-        Ok(DonglePairing {
-            connected_elsewhere: reply.connected_elsewhere,
-        })
+        Ok(DonglePairing::try_from(reply.result)
+            .map_err(|_unknown| invalid_reply("unknown dongle pairing result"))?)
     }
 
     /// Puts the unit in pairing mode and pairs this computer's Bluetooth adapter with

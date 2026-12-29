@@ -8,10 +8,11 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_common::zero::ZeroOutcome;
+use odyssey_hub_server_interface::DonglePairing;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Refusal;
-use odyssey_usb::device::{MuxDevice, Paired, VmDevice};
+use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::transport_selection::TransportSelection;
@@ -381,7 +382,7 @@ pub(crate) enum DongleTaskMessage {
     /// Pairs the dongle with a unit that is plugged in, too.
     PairTracker {
         tracker: VmDevice,
-        reply: Reply<Paired>,
+        reply: Reply<DonglePairing>,
     },
     ClearBonds {
         reply: Reply<()>,

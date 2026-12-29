@@ -709,11 +709,11 @@ impl Internal for HubServer {
             .device_task("pair_with_dongle", uuid)?
             .request(|reply| DeviceTaskMessage::PairingLink { reply })
             .await?;
-        let paired = dongle
+        let result = dongle
             .request(|reply| DongleTaskMessage::PairTracker { tracker, reply })
             .await?;
         Ok(Response::new(PairWithDongleReply {
-            connected_elsewhere: paired.connected_elsewhere,
+            result: result.into(),
         }))
     }
 

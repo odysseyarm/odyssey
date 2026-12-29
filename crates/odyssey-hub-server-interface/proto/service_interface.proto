@@ -767,10 +767,15 @@ message PairWithDongleRequest {
   Device device = 1;
   string dongle_id = 2;
 }
+enum DonglePairing {
+  DONGLE_PAIRING_PAIRED = 0;
+  // Paired, but another host holds the device's Bluetooth link. The device connects to the dongle
+  // once that link ends.
+  DONGLE_PAIRING_CONNECTED_ELSEWHERE = 1;
+  DONGLE_PAIRING_BONDS_FULL = 2; // Not paired: every bond slot of the device is in use.
+}
 message PairWithDongleReply {
-  // Another host holds the device's Bluetooth link. The device connects to the dongle once that
-  // link ends.
-  bool connected_elsewhere = 1;
+  DonglePairing result = 1;
 }
 message SetDeviceNameRequest {
   Device device = 1;

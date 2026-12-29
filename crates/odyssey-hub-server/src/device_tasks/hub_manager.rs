@@ -16,8 +16,10 @@ use backon::{ConstantBuilder, Retryable as _};
 use futures::stream::{self, BoxStream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
 use odyssey_hub_common::events::Event;
+use odyssey_hub_server_interface::DonglePairing;
+use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Result;
-use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent};
+use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent, VmDevice};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_stream::wrappers::ReceiverStream;
@@ -320,12 +322,7 @@ impl HubManager {
                 let _ = reply.send(result);
             }
             ControlCommand::PairTracker { tracker, reply } => {
-                let result = self.hub.pair_tracker(&tracker).await;
-                if let Ok(paired) = &result {
-                    self.device_name(&tracker, paired.tracker).await;
-                    self.publish_bonds(vec![paired.tracker]).await;
-                }
-                let _ = reply.send(result.map_err(TaskError::from));
+                let _ = reply.send(self.pair_tracker(&tracker).await);
             }
             ControlCommand::ClearBonds { reply } => {
                 let result = self.hub.clear_bonds().await.map_err(TaskError::from);
@@ -335,6 +332,23 @@ impl HubManager {
                 let _ = reply.send(result);
             }
         }
+    }
+
+    async fn pair_tracker(&mut self, tracker: &VmDevice) -> Result<DonglePairing, TaskError> {
+        let paired = match self.hub.pair_tracker(tracker).await {
+            Ok(paired) => paired,
+            Err(odyssey_usb::Error::Pairing(PairingError::BondsFull)) => {
+                return Ok(DonglePairing::BondsFull);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.device_name(tracker, paired.tracker).await;
+        self.publish_bonds(vec![paired.tracker]).await;
+        Ok(if paired.connected_elsewhere {
+            DonglePairing::ConnectedElsewhere
+        } else {
+            DonglePairing::Paired
+        })
     }
 
     async fn publish_bonds(&mut self, bonded: Vec<DeviceAddress>) {

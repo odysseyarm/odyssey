@@ -94,6 +94,7 @@ async fn every_simulated_unit_and_dongle_is_managed_without_usb_discovery() {
 
 #[tokio::test]
 async fn a_tracker_and_a_dongle_that_are_plugged_in_pair_without_a_pairing_window() {
+    use odyssey_hub_server_interface::DonglePairing;
     use odyssey_protocol::control::ble_address;
 
     let simulator = Simulator::new();
@@ -137,14 +138,13 @@ async fn a_tracker_and_a_dongle_that_are_plugged_in_pair_without_a_pairing_windo
         .send(DongleTaskMessage::PairTracker { tracker, reply })
         .await
         .unwrap();
-    let paired = answer.await.unwrap().unwrap();
-    assert_eq!(paired.tracker, ble_address(UNIT_UUID));
-    assert!(!paired.connected_elsewhere);
+    assert_eq!(answer.await.unwrap().unwrap(), DonglePairing::Paired);
+    let address = ble_address(UNIT_UUID);
     loop {
         if let Message::DongleUpdate(dongle) = next(&mut messages).await
-            && dongle.connected_devices == [paired.tracker]
+            && dongle.connected_devices == [address]
         {
-            assert_eq!(dongle.bonded_devices, [paired.tracker]);
+            assert_eq!(dongle.bonded_devices, [address]);
             break;
         }
     }

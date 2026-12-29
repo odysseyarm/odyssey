@@ -5,7 +5,7 @@ use gpui::{
     Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
-use odyssey_hub_client::client::{DongleInfo, DongleState};
+use odyssey_hub_client::client::{DongleInfo, DonglePairing, DongleState};
 use odyssey_hub_common::device::{Device, DeviceGate, Transport};
 use odyssey_protocol::control::ble_address;
 
@@ -51,6 +51,8 @@ impl<K: PartialEq + Clone> Side<K> {
         }
     }
 }
+
+const BONDS_FULL: &str = "This tracker can't pair with any more computers or dongles. In its Advanced settings, select Forget pairing next to one you no longer use.";
 
 /// A tracker that is off only charges when it is plugged in.
 const PLUG_IN_TRACKER: &str = "Plug it into this computer and turn it on.";
@@ -187,13 +189,14 @@ impl PairingCard {
                 on_runtime(async move { client.device(device).pair_with_dongle(id).await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.progress = match outcome {
+                    Ok(DonglePairing::BondsFull) => Progress::Failed(BONDS_FULL.into()),
                     Ok(pairing) => {
                         cx.emit(PairingEvent::Paired(tracker));
                         Progress::Done(Done {
                             tracker,
                             name,
                             dongle,
-                            connected_elsewhere: pairing.connected_elsewhere,
+                            connected_elsewhere: pairing == DonglePairing::ConnectedElsewhere,
                         })
                     }
                     Err(error) => {

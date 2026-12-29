@@ -1,7 +1,8 @@
 //! Routing of a dongle's commands: accessory requests go to the dongle at once, and pairing
 //! and bond commands queue for the hub manager.
 
-use odyssey_usb::device::{MuxDevice, Paired, VmDevice};
+use odyssey_hub_server_interface::DonglePairing;
+use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -18,7 +19,7 @@ pub(super) enum ControlCommand {
     },
     PairTracker {
         tracker: VmDevice,
-        reply: Reply<Paired>,
+        reply: Reply<DonglePairing>,
     },
     ClearBonds {
         reply: Reply<()>,

@@ -29,6 +29,8 @@ enum Notice {
     Text(String),
 }
 
+const BONDS_FULL: &str = "This tracker can't pair with any more computers or dongles. To pair another, select Forget pairing next to one you no longer use.";
+
 fn pairing_notice(outcome: Result<SystemPairingResult, String>) -> Notice {
     match outcome {
         Ok(SystemPairingResult::Paired) => Notice::Text("Paired with this computer".into()),
@@ -324,11 +326,7 @@ impl Render for BondsPanel {
         );
         match &self.notice {
             Notice::None => section,
-            Notice::Full => section.child(alert(
-                AlertKind::Warning,
-                p,
-                "This tracker can't pair with any more computers or dongles. To pair another, select Forget pairing next to one you no longer use.",
-            )),
+            Notice::Full => section.child(alert(AlertKind::Warning, p, BONDS_FULL)),
             Notice::Text(text) => section.child(muted(text.clone())),
         }
     }
