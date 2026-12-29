@@ -240,8 +240,9 @@ starting values that have not been tested with players.
 4. When the last creature falls, the braziers light up and three pedestals rise. The first shot at a
    prize takes it for the whole group, and the others sink.
 5. Two doors show what lives behind them. The fourth room has only the gate to the jailer.
-6. After 30 seconds without a choice, the game takes the first prize or the first door. A run that
-   everyone has left then ends by itself.
+6. After 30 seconds without a choice, the game takes the first prize or the first door. A run
+   whose players do not shoot then ends by itself. While nobody can play, it waits instead, as
+   every game does.
 
 `within_room` in `src/window.rs` limits how far the view moves in a dark room, so that every
 attacker, every door, and the jailer stay on the screen. A test checks this for windows from 9:16 to

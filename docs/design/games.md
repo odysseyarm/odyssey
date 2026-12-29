@@ -39,6 +39,8 @@ over bright and dark scenes.
   off by default, says so. It never takes the place of a tracker that can't play.
 - When nobody can play, say why and what to do, on the page where players choose a
   game and over a running game.
+- Stop the clock of a game while nobody can play it, so that an empty battery does not cost a
+  run. Say that the game waits. After 120 seconds (starting value), leave it as Escape does.
 - The mouse never shares a score with a tracker.
 - Say on the screen during a game which key leaves it. Do not make it a button, because a stray
   shot would hit it.
@@ -247,8 +249,8 @@ A dark scene shows off the gun light: the place a player aims at is the place th
 - Between fights, move the scene straight toward the player. Do not turn it or tilt it. With
   reduced motion, fade to the next place.
 - Let the player choose a way by shooting a door or a sign. Give each way the size of a button.
-- Choose for the group after 30 seconds without a shot (starting value), so that a run that
-  everyone has left does not wait forever.
+- Choose for the group after 30 seconds without a shot (starting value), so that a run does not
+  wait forever for players who are there but do not shoot.
 - A run ends within 10 minutes (starting value), because the player stands and holds a gun.
 - Build random rooms from a seed, as in [Tests](#tests), so that a run can be repeated.
 

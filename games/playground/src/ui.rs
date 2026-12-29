@@ -745,7 +745,11 @@ fn nobody(hub: &Hub, settings: &Settings) -> Option<Notice> {
         heading: heading.into(),
         step: "Aim at this screen to play.".into(),
     };
-    Some(problem(hub, settings).unwrap_or_else(aim))
+    let Notice { heading, step } = problem(hub, settings).unwrap_or_else(aim);
+    Some(Notice {
+        heading,
+        step: format!("{step} The game waits for you.").into(),
+    })
 }
 
 /// A heading, and what to do about it.

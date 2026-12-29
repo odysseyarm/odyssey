@@ -51,6 +51,9 @@ its first aim at the screen, and leaves a minute after its last. To play with th
 turn on **Mouse joins as a player** in the settings. While no tracker plays, press **A** and
 **D** to lean.
 
+A game waits while nobody can play it, such as when a battery is empty. After two minutes, it
+goes back to the menu.
+
 Ray tracing needs a GPU and driver with ray query support. The game uses plain
 rendering on other GPUs. To log how long the GPU spends on each frame, add `-- --timing`
 to the command.

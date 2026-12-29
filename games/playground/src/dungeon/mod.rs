@@ -728,6 +728,10 @@ fn play(
 }
 
 fn remember(time: Res<Time>, mut trails: Query<(&GlobalTransform, &mut Trail)>) {
+    if time.delta().is_zero() {
+        // Nothing moves while the game waits, and places of the same time would pile up.
+        return;
+    }
     let now = time.elapsed_secs();
     for (at, mut trail) in &mut trails {
         trail.0.push_back((now, at.affine()));
@@ -1075,6 +1079,20 @@ mod tests {
             missing.retain(|other| *other != part);
         }
         assert_eq!(missing, []);
+    }
+
+    #[test]
+    fn a_trail_does_not_grow_while_the_clock_stands() {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        let hurtbox = world.spawn((GlobalTransform::IDENTITY, Trail::default()));
+        let hurtbox = hurtbox.id();
+        for (step, places) in [(10, 1), (10, 2), (0, 2), (0, 2), (10, 3)] {
+            let mut time = world.resource_mut::<Time>();
+            time.advance_by(Duration::from_millis(step));
+            world.run_system_once(remember).unwrap();
+            assert_eq!(world.get::<Trail>(hurtbox).unwrap().0.len(), places);
+        }
     }
 
     #[test]

@@ -4,8 +4,9 @@ use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, WindowMode};
 use odyssey_common::ScreenId;
 
+use crate::absence::wait_for_players;
 use crate::dungeon::{Run, Site};
-use crate::players::{Hub, Shot, Target, View};
+use crate::players::{Hub, ReadInput, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
@@ -38,8 +39,8 @@ pub(crate) enum Screen {
 }
 
 impl Screen {
-    /// Where Escape goes.
-    const fn back(self) -> Option<Self> {
+    /// Where Escape goes, and a game that everyone has left.
+    pub(crate) const fn back(self) -> Option<Self> {
         match self {
             Self::Title => None,
             Self::Range | Self::Loads | Self::Shotgun | Self::Dungeon => Some(Self::Games),
@@ -108,6 +109,7 @@ pub(crate) struct GamePlugin;
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>()
+            .add_systems(PreUpdate, wait_for_players.after(ReadInput))
             .add_systems(
                 Update,
                 (

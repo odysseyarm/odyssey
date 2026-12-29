@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use bevy::ecs::system::RunSystemOnce as _;
 use bevy::state::app::StatesPlugin;
+use bevy::time::TimeUpdateStrategy;
 use odyssey_hub_client::session::Desktop;
+use odyssey_hub_common::device::DeviceGate;
 
 use super::*;
 use crate::players::tests::tracker;
@@ -162,6 +164,80 @@ fn the_shot_that_opens_a_game_does_not_fire_in_it() {
         app.update();
         assert_eq!(app.world().resource::<Fired>().0, 0, "{action:?}");
     }
+}
+
+/// A round of Skim on a calibrated screen, with a frame every 0.1 s and one player.
+fn skim() -> App {
+    let mut app = app();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        100,
+    )));
+    app.world_mut()
+        .resource_mut::<Hub>()
+        .calibrate(&[ScreenId::new(0)], None);
+    show(&mut app, Screen::Playing);
+    let rules = Rules {
+        reflections: false,
+        leaning: false,
+    };
+    app.insert_resource(Round::new(Mode::Skim, 1, rules));
+    app.world_mut().resource_mut::<Hub>().trackers = vec![tracker(1)];
+    app.update();
+    app.update();
+    app
+}
+
+/// Seconds that the round moves on in ten frames.
+fn passed(app: &mut App) -> f32 {
+    let clock = |app: &App| app.world().resource::<Round>().clock;
+    // A change of the players takes effect with the next frame.
+    app.update();
+    let before = clock(app);
+    for _ in 0..10 {
+        app.update();
+    }
+    clock(app) - before
+}
+
+#[test]
+fn a_game_waits_for_its_tracker_to_come_back() {
+    let mut app = skim();
+    assert!((passed(&mut app) - 1.0).abs() < 1e-3);
+    app.world_mut().resource_mut::<Hub>().trackers.clear();
+    assert!(passed(&mut app).abs() < 1e-6);
+    // A tracker that connects again has not aimed yet.
+    app.world_mut().resource_mut::<Hub>().trackers = vec![Tracker::new([1; 6])];
+    assert!(passed(&mut app).abs() < 1e-6);
+    app.world_mut().resource_mut::<Hub>().trackers = vec![tracker(1)];
+    assert!((passed(&mut app) - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn an_aim_gets_older_while_a_game_waits() {
+    let mut app = skim();
+    let mut hub = app.world_mut().resource_mut::<Hub>();
+    hub.trackers[0].gate = DeviceGate::UpdateRequired;
+    let aimed = |app: &App| app.world().resource::<Hub>().trackers[0].aimed().is_some();
+    assert!(aimed(&app));
+    assert!(passed(&mut app).abs() < 1e-6);
+    assert!(!aimed(&app));
+}
+
+#[test]
+fn a_game_without_players_goes_back_to_the_menu_and_the_clock_runs_there() {
+    let mut app = skim();
+    app.world_mut().resource_mut::<Hub>().trackers.clear();
+    for _ in 0..1190 {
+        app.update();
+    }
+    let shown = |app: &App| *app.world().resource::<State<Screen>>().get();
+    assert_eq!(shown(&app), Screen::Playing);
+    assert!(app.world().resource::<Time<Virtual>>().is_paused());
+    for _ in 0..20 {
+        app.update();
+    }
+    assert_eq!(shown(&app), Screen::Title);
+    assert!(!app.world().resource::<Time<Virtual>>().is_paused());
 }
 
 #[test]

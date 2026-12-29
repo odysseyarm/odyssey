@@ -785,7 +785,8 @@ fn place_window(
 
 fn read_hub(
     mut link: Option<ResMut<Link>>,
-    time: Res<Time>,
+    // An aim gets older while a game waits.
+    time: Res<Time<Real>>,
     arguments: Res<Arguments>,
     settings: Res<Settings>,
     screen: Res<State<Screen>>,
