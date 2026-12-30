@@ -16,14 +16,13 @@ use donger_common::usb_device::UsbTx;
 use donger_common::{links, usb_connection, usb_device};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::usb::{Endpoint, In, Out};
-use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{NoopRawMutex, ThreadModeRawMutex};
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::driver::{Endpoint as _, EndpointError, EndpointIn as _, EndpointOut as _};
 use nalgebra::Vector3;
-use odyssey_cv::exposure::{ExposureController, Limits, Setting, Spot};
+use odyssey_cv::exposure::{ExposureController, Setting, Spot};
 use odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
@@ -107,11 +106,6 @@ const IMAGE_SAVED_REGISTERS: [u8; 18] = [
 /// under a second.
 const IMAGE_RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What the user configured: the stored settings, then what a host wrote. The adaptive controller
-/// drifts the live exposure and gain away from it, so FlashSettings persists these two instead of
-/// reading the registers back.
-static USER: Mutex<ThreadModeRawMutex, Cell<UserExposure>> =
-    Mutex::new(Cell::new(UserExposure::ZERO));
 static RESET_EXPOSURE: AtomicBool = AtomicBool::new(false);
 
 /// Newest hub hint with the time it arrived. Hints are only useful fresh, so a newer one
@@ -278,36 +272,6 @@ pub trait PagInterrupt {
     async fn wait(&mut self);
 }
 
-/// Reads the persisted PAG settings back from the sensor's bank 0 registers.
-async fn read_pag_settings<P: PagSensor>(pag: &mut P) -> Result<PagSettings, P::Error> {
-    let exposure = pag.read_register(0, EXPOSURE_REGISTER).await?;
-    let gain = pag.read_register(0, GAIN_REGISTER).await?;
-    let light_threshold = pag.read_register(0, LIGHT_THRESHOLD_REGISTER).await?;
-    let area_min_lo = pag.read_register(0, AREA_MIN_REGISTERS[0]).await?;
-    let area_min_hi = pag.read_register(0, AREA_MIN_REGISTERS[1]).await?;
-    let area_max_lo = pag.read_register(0, AREA_MAX_REGISTERS[0]).await?;
-    let area_max_hi = pag.read_register(0, AREA_MAX_REGISTERS[1]).await?;
-    let circle_r_min = pag.read_register(0, regs::CIRCLE_R_LB).await?;
-    let circle_r_max = pag.read_register(0, regs::CIRCLE_R_UB).await?;
-    let circle_k_min = pag.read_register(0, regs::CIRCLE_K_LB).await?;
-    let circle_k_max = pag.read_register(0, regs::CIRCLE_K_UB).await?;
-    let frame_rate = pag.read_register(0, FRAME_RATE_REGISTER).await?;
-
-    Ok(PagSettings {
-        exposure,
-        gain,
-        light_threshold,
-        area_min: u16::from_le_bytes([area_min_lo, area_min_hi]),
-        area_max: u16::from_le_bytes([area_max_lo, area_max_hi]),
-        circle_r_min,
-        circle_r_max,
-        circle_k_min,
-        circle_k_max,
-        frame_rate,
-        auto_exposure: None,
-    })
-}
-
 /// Hardware handed to [`run`]. Settings are borrowed synchronously through `with_settings`.
 #[expect(
     missing_debug_implementations,
@@ -360,8 +324,6 @@ where
         streams.report_link(usb, l2cap_bridge::session_generation())
     };
     let streams_on = || streams.on(report_link());
-    let user = crate::settings::with_settings(|s| UserExposure::from_settings(&s.pag));
-    USER.lock(|cell| cell.set(user));
 
     let l2cap = l2cap_bridge::channels();
 
@@ -626,10 +588,6 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                                     Ok(()) => {
                                         let configured =
                                             Exposure::from_steps(pair.exposure).register();
-                                        update_user_setting(|user| {
-                                            user.exposure = configured;
-                                            user.gain = pair.gain;
-                                        });
                                         crate::settings::with_settings(|s| {
                                             s.pag.exposure = configured;
                                             s.pag.gain = pair.gain;
@@ -671,8 +629,8 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         match write_in_idle(&mut *pag, &[write]).await {
                             Ok(()) => {
                                 if register.bank == 0 {
-                                    update_user_setting(|user| {
-                                        user.set_register(register.address, register.data);
+                                    crate::settings::with_settings(|s| {
+                                        s.pag.set_register(register.address, register.data);
                                     });
                                 }
                                 Some(Ok(Response::Ok))
@@ -802,38 +760,16 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     .transpose(),
                 Request::NrfDfu(_) => Some(Err(Error::Unsupported)),
 
-                // FlashSettings needs the PAG registers, so object mode serves it; device control
-                // serves every other request.
                 Request::FlashSettings => {
-                    defmt::info!("[object_mode] FlashSettings received");
-
-                    // Snapshot the PAG registers (NF sensor only) so they persist too.
-                    let pag_settings = {
-                        let mut pag = pag.lock().await;
-                        read_pag_settings(&mut *pag).await
-                    };
-
-                    let result = crate::settings::with_settings(|settings| {
+                    crate::settings::with_settings(|settings| {
                         settings.general_write();
-                        let mut pag_settings = pag_settings?;
-                        let user = user_setting();
-                        pag_settings.exposure = user.exposure;
-                        pag_settings.gain = user.gain;
-                        pag_settings.auto_exposure = settings.pag.auto_exposure;
-                        settings.pag = pag_settings;
                         settings.pag_write();
-                        Ok(Response::Ok)
                     });
-                    match &result {
-                        Ok(_) => defmt::info!("[object_mode] Settings queued for flash"),
-                        Err(e) => defmt::error!(
-                            "[object_mode] PAG settings not read, so only the general ones are saved: {:?}",
-                            e
-                        ),
-                    }
-                    Some(result.map_err(|_: P::Error| Error::Failed))
+                    defmt::info!("[object_mode] Settings queued for flash");
+                    Some(Ok(Response::Ok))
                 }
 
+                // Device control serves every other request.
                 request => {
                     let forwarded = device_control::try_send_forwarded(id, request, origin);
                     (!forwarded).then_some(Err(Error::Busy))
@@ -1364,86 +1300,10 @@ fn now_ms() -> u32 {
     Instant::now().as_millis() as u32
 }
 
-/// The registers that set exposure and gain, and those the adaptive controller has to respect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct UserExposure {
-    exposure: u8,
-    gain: u8,
-    /// It caps the exposure the controller may climb to.
-    frame_rate: u8,
-    light_threshold: u8,
-    area_min: [u8; 2],
-    area_max: [u8; 2],
-}
-
-impl UserExposure {
-    const ZERO: Self = Self {
-        exposure: 0,
-        gain: 0,
-        frame_rate: 0,
-        light_threshold: 0,
-        area_min: [0; 2],
-        area_max: [0; 2],
-    };
-
-    fn from_settings(pag: &PagSettings) -> Self {
-        Self {
-            exposure: pag.exposure,
-            gain: pag.gain,
-            frame_rate: pag.frame_rate,
-            light_threshold: pag.light_threshold,
-            area_min: pag.area_min.to_le_bytes(),
-            area_max: pag.area_max.to_le_bytes(),
-        }
-    }
-
-    /// Takes over what a host wrote to a register of bank 0. Other registers don't matter here.
-    fn set_register(&mut self, address: u8, data: u8) {
-        match address {
-            EXPOSURE_REGISTER => self.exposure = data,
-            GAIN_REGISTER => self.gain = data,
-            FRAME_RATE_REGISTER => self.frame_rate = data,
-            LIGHT_THRESHOLD_REGISTER => self.light_threshold = data,
-            _ => {
-                let area_min = AREA_MIN_REGISTERS.iter().zip(&mut self.area_min);
-                let area_max = AREA_MAX_REGISTERS.iter().zip(&mut self.area_max);
-                for (register, byte) in area_min.chain(area_max) {
-                    if *register == address {
-                        *byte = data;
-                    }
-                }
-            }
-        }
-    }
-
-    fn start(self) -> Setting {
-        Setting {
-            exposure: Exposure::from_register(self.exposure).steps(),
-            gain: self.gain,
-        }
-    }
-
-    fn limits(self) -> Limits {
-        Limits::new(
-            self.start(),
-            self.frame_rate,
-            u16::from_le_bytes(self.area_min),
-            u16::from_le_bytes(self.area_max),
-            self.light_threshold,
-        )
-    }
-}
-
-fn user_setting() -> UserExposure {
-    USER.lock(Cell::get)
-}
-
-fn update_user_setting(change: impl FnOnce(&mut UserExposure)) {
-    USER.lock(|cell| {
-        let mut user = cell.get();
-        change(&mut user);
-        cell.set(user);
-    });
+/// What the user configured, saved or not. The adaptive controller moves the camera's exposure and
+/// gain away from it.
+fn user_setting() -> PagSettings {
+    crate::settings::with_settings(|s| s.pag)
 }
 
 fn auto_exposure_enabled() -> bool {
@@ -1691,38 +1551,5 @@ async fn image_session<P: PagSensor>(
         {
             return end;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_written_register_changes_the_setting_that_is_stored_under_it() {
-        let mut stored = PagSettings::default();
-        let mut user = UserExposure::from_settings(&stored);
-        for (address, data) in [
-            (EXPOSURE_REGISTER, 1),
-            (GAIN_REGISTER, 2),
-            (FRAME_RATE_REGISTER, 3),
-            (LIGHT_THRESHOLD_REGISTER, 4),
-            (AREA_MIN_REGISTERS[0], 5),
-            (AREA_MIN_REGISTERS[1], 6),
-            (AREA_MAX_REGISTERS[0], 7),
-            (AREA_MAX_REGISTERS[1], 8),
-        ] {
-            user.set_register(address, data);
-        }
-        stored.exposure = 1;
-        stored.gain = 2;
-        stored.frame_rate = 3;
-        stored.light_threshold = 4;
-        stored.area_min = 0x0605;
-        stored.area_max = 0x0807;
-        assert_eq!(user, UserExposure::from_settings(&stored));
-
-        user.set_register(0x23, 9);
-        assert_eq!(user, UserExposure::from_settings(&stored));
     }
 }
