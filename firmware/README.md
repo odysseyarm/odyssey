@@ -244,10 +244,19 @@ the application uses the same value everywhere else.
 
 A unit without USB power also turns itself off when nobody has used it for 15
 minutes, or when its battery is empty. Its light blinks red quickly for a second
-first. Reports and requests over Bluetooth count as use, and so does a pairing
-that is under way. A connection alone does not. `tracker-link` decides this in
+first. Requests over Bluetooth count as use, and so do reports while the unit
+moves, and a pairing that is under way. A connection alone does not, and neither
+do reports from a unit that lies still, because Odyssey asks for them for as long
+as it is open. `tracker-link` decides this in
 [`unused.rs`](tracker-link/src/unused.rs), with host tests. The legacy VM can't
 turn itself off.
+
+A unit that is off starts its processor when the cable supplies it. It then
+brings up USB and turns on once a computer has configured it. A charger never
+does, so there the unit stays off until somebody presses the button. Its light
+shows red while it charges and green when the battery is full. A unit that was
+turned off with the cable in stays off at a computer too, and doesn't show up on
+USB. The rule is in [`start.rs`](tracker-link/src/start.rs).
 
 `wake-lite1` and `off-lite1` power a Lite1 on and off when it sits on a YKUSH3
 port with an SWD probe attached:
@@ -257,18 +266,18 @@ cargo xtask firmware wake-lite1 --probe <VID:PID:SERIAL> --ykush <serial> --port
 cargo xtask firmware off-lite1 --probe <VID:PID:SERIAL> --ykush <serial> --port <1-3>
 ```
 
-A Lite1 that powers up on USB can stay in a charging wait with its network core
-held in reset. probe-rs treats the held core as locked and attaches only after
-erasing the chip, so `wake-lite1` does not attach to wake the unit. Instead, it
-switches the port on, waits for the probe to read the supply, and pulses
-nRESET. After a pin reset, the application boots straight through. The command
+A Lite1 that is off on USB holds its network core in reset. probe-rs treats the
+held core as locked and attaches only after erasing the chip, so `wake-lite1`
+does not attach to wake the unit. Instead, it switches the port on, waits for the
+probe to read the supply, and pulses nRESET. After a pin reset, the application
+boots straight through, whatever is at the other end of the cable. The command
 then waits until probe-rs can attach, which needs the application to release
 the network core. It repeats the pulse up to three times before it fails. The
 probe must have nRESET wired to the unit, so probes without a reset line, such
 as the Raspberry Pi Debug Probe, can't be used.
 
-`off-lite1` switches the port off. A unit still in the charging wait then
-enters ship mode by itself. A booted unit keeps running on its battery, so the
+`off-lite1` switches the port off. A unit that is off on USB then enters ship
+mode by itself. A booted unit keeps running on its battery, so the
 command sets the application's pending ship-mode flag through probe-rs and
 resets the unit, which then enters ship mode. The command reports which of the
 two happened. It counts the unit as off once the probe reads its supply below

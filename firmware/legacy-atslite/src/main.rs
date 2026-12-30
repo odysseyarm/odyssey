@@ -33,7 +33,7 @@ use embassy_usb::msos;
 use legacy_atslite::l2cap::AtsliteL2capChannels;
 use legacy_atslite::pins::Board;
 use legacy_atslite::platform::AtslitePlatform;
-use legacy_atslite::pmic_leds::{LedIdx, LedState, PmicLedAnimator, PmicLedsHandle};
+use legacy_atslite::pmic_leds::{LedIdx, PmicLedAnimator, PmicLedsHandle};
 use legacy_atslite::{
     Irqs, ble, imu, nrf5340_init, power, power_button, power_state, split_board, utils,
 };
@@ -244,20 +244,63 @@ async fn main(spawner: Spawner) {
 
     defmt::info!("Power button handling...");
     let mut pwr_btn = Input::new_async(board.pmic.pwr_btn, Irqs, gpio::Pull::Up);
-    defmt::info!("handle_boot_vbus_policy...");
-    power::handle_boot_vbus_policy(pmic, pmic_leds)
-        .await
-        .unwrap();
-    defmt::info!("handle_pending_ship...");
-    power::handle_pending_ship(pmic, pmic_leds, &mut pwr_btn)
-        .await
-        .unwrap();
-    defmt::info!("Setting LED state TurningOn...");
-    pmic_leds.set_state(LedState::TurningOn);
-    let pwr_btn_task = pwr_btn;
+    let start = power::start(pmic, pmic_leds, &mut pwr_btn).await.unwrap();
+
+    // The control task answers bonds and pairing on the legacy USB link.
+    atslite_common::device_control::register_usb_sink(usb::try_send_reply);
+
+    static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
+    let dfu_state = DFU_STATE.init(Control::new(
+        AppDfuMarker { flash: nvmc },
+        DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
+        ResetDeferred,
+    ));
+
+    let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
+    let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
+        AtslitePlatform::PRODUCT as u16,
+        utils::device_id(),
+        FIRMWARE_VERSION,
+        odyssey_version::cargo_semver!(),
+        DEVICE_INTERFACE_GUID,
+        p.USBD,
+        Irqs,
+        vbus,
+        |builder| {
+            startup_diagnostics::register(builder, None);
+            // DFU runtime interface, for detach.
+            usb_dfu(
+                builder,
+                dfu_state,
+                embassy_time::Duration::from_millis(2500),
+                |func| {
+                    func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
+                    func.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+                        "DeviceInterfaceGUIDs",
+                        msos::PropertyData::RegMultiSz(&[DFU_INTERFACE_GUID]),
+                    ));
+                },
+            );
+        },
+    );
+    spawner.spawn(usb::run_usb(usb_dev).unwrap());
+    spawner.spawn(dfu_reset_task().unwrap());
+
+    // Raise the PMIC current limit each time USB enumerates.
+    spawner.spawn(usb_pmic_config_task(usb_cfg, pmic).unwrap());
+
+    // A tracker that only the cable started waits here for a computer. The sensors and Bluetooth
+    // come up afterwards.
+    power::turn_on(
+        start,
+        pmic,
+        pmic_leds,
+        &mut pwr_btn,
+        usb_cfg.wait_until_active(),
+    )
+    .await;
     defmt::info!("Spawning power_button_task...");
-    spawner.spawn(power_button_task(pwr_btn_task, pmic, pmic_leds).unwrap());
-    defmt::info!("Power tasks spawned");
+    spawner.spawn(power_button_task(pwr_btn, pmic, pmic_leds).unwrap());
 
     Phase::Sensors.publish();
     defmt::info!("Initializing PAJ sensors...");
@@ -349,46 +392,6 @@ async fn main(spawner: Spawner) {
         atslite_common::ota::BOOT_FAILED.signal(());
     }
 
-    // The control task answers bonds and pairing on the legacy USB link.
-    atslite_common::device_control::register_usb_sink(usb::try_send_reply);
-
-    static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
-    let dfu_state = DFU_STATE.init(Control::new(
-        AppDfuMarker { flash: nvmc },
-        DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
-        ResetDeferred,
-    ));
-
-    let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
-    let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
-        AtslitePlatform::PRODUCT as u16,
-        utils::device_id(),
-        FIRMWARE_VERSION,
-        odyssey_version::cargo_semver!(),
-        DEVICE_INTERFACE_GUID,
-        p.USBD,
-        Irqs,
-        vbus,
-        |builder| {
-            startup_diagnostics::register(builder, None);
-            // DFU runtime interface, for detach.
-            usb_dfu(
-                builder,
-                dfu_state,
-                embassy_time::Duration::from_millis(2500),
-                |func| {
-                    func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
-                    func.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
-                        "DeviceInterfaceGUIDs",
-                        msos::PropertyData::RegMultiSz(&[DFU_INTERFACE_GUID]),
-                    ));
-                },
-            );
-        },
-    );
-    spawner.spawn(usb::run_usb(usb_dev).unwrap());
-    spawner.spawn(dfu_reset_task().unwrap());
-
     Phase::Settings.publish();
     let nvmc_async = nvmc.lock(|_f| {
         // SAFETY: All NVMC access runs on the thread executor and uses blocking operations.
@@ -424,9 +427,6 @@ async fn main(spawner: Spawner) {
         )
         .unwrap(),
     );
-
-    // Raise the PMIC current limit each time USB enumerates.
-    spawner.spawn(usb_pmic_config_task(usb_cfg, pmic).unwrap());
 
     // Seed for trouble-host's PRNG. CryptoCell has to be disabled afterwards or
     // the CPU cannot sleep.

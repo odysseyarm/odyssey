@@ -78,7 +78,7 @@ pub(crate) enum Cmd {
     /// recovers the unit but wipes settings and bonds. Run only after the unit has booted.
     LockDebugLite1(provision::LockArgs),
     /// Power a Lite1 on a test rig on through its YKUSH3 port, then pulse its
-    /// probe's nRESET line so it boots past the charging wait. Needs
+    /// probe's nRESET line so it boots without waiting for a computer. Needs
     /// `probe-rs` on `PATH` and a probe with nRESET wired to the unit.
     WakeLite1(rig::RigArgs),
     /// Power a Lite1 on a test rig off: switch its YKUSH3 port off, then set
