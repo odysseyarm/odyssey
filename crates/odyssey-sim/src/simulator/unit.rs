@@ -20,8 +20,8 @@ use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
     BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, DeviceKind, Error, Hello,
-    HostHello, HostMsg, MAX_RELAYED_TRANSFER, PairingError, PairingResult, Prop, PropId, Request,
-    Response, Stream, StreamAction, UnitMsg,
+    HostHello, HostMsg, Link, MAX_RELAYED_TRANSFER, PairingError, PairingResult, PerLink, Prop,
+    PropId, Request, Response, StreamSet, Streams, UnitMsg,
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
@@ -151,25 +151,6 @@ struct Course {
     ahead: VecDeque<(u64, ScenePose)>,
 }
 
-/// The link a request arrived on, which is where its answer goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Link {
-    Usb,
-    /// Relayed by the dongle the unit is connected to.
-    Ble,
-}
-
-/// What the host on one link set up. It ends with its connection.
-#[derive(Default)]
-pub(crate) struct Host {
-    /// Whether its `Hello` was compatible.
-    pub(crate) negotiated: bool,
-    /// Report streams it switched on.
-    streams: Vec<Stream>,
-    /// Whether it ever switched one on.
-    asked: bool,
-}
-
 /// What a unit needs from the rest of the model while it handles one event.
 pub(crate) struct Io<'a> {
     pub(crate) now_ms: u64,
@@ -184,8 +165,8 @@ pub(crate) struct Unit {
     pub(crate) name: String,
     pub(crate) plugged: bool,
     pub(crate) usb: Option<mpsc::Sender<ToHost>>,
-    pub(crate) usb_generation: u64,
-    pub(crate) usb_host: Host,
+    /// Counts its USB connections.
+    pub(crate) usb_generation: u32,
     /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
     /// reads no `v1` transfer and sends none.
     pub(crate) interface_protocol: u8,
@@ -195,7 +176,11 @@ pub(crate) struct Unit {
     pub(crate) bonded: bool,
     /// The dongle this unit is connected to over BLE.
     pub(crate) link: Option<Uuid>,
-    pub(crate) ble_host: Host,
+    /// Counts its BLE sessions.
+    ble_session: u32,
+    /// Whether the host on each link speaks a compatible protocol, once it said `Hello`.
+    pub(crate) hellos: PerLink<Option<bool>>,
+    streams: Streams,
     /// The hosts it is paired with, at most `MAX_BONDS` as in the firmware.
     pub(crate) bonds: Vec<BondEntry>,
     pub(crate) pairing_deadline: Option<u64>,
@@ -251,13 +236,17 @@ impl Unit {
             name: "Odyssey Simulator".to_owned(),
             plugged: false,
             usb_generation: 0,
-            usb_host: Host::default(),
             interface_protocol: USB_INTERFACE_PROTOCOL,
             protocol: HostHello::TO_TRACKER.protocol,
             in_range: true,
             bonded: false,
             link: None,
-            ble_host: Host::default(),
+            ble_session: 0,
+            hellos: PerLink::new(),
+            streams: match sensor_model {
+                SensorModel::Pag7665qn => Streams::default(),
+                SensorModel::Paj7025 => Streams::without_spots(),
+            },
             usb: None,
             bonds: Vec::new(),
             pairing_deadline: None,
@@ -300,7 +289,7 @@ impl Unit {
         state.uuid = self.uuid;
         state.name.clone_from(&self.name);
         state.usb = self.plugged;
-        state.usb_generation = self.usb_generation;
+        state.usb_generation = u64::from(self.usb_generation);
         state.interface_protocol = self.interface_protocol;
         state.ble_in_range = self.in_range;
         state.dongle = self.link;
@@ -336,7 +325,6 @@ impl Unit {
     /// Ends the USB connection, so the host has to open the unit again.
     fn reenumerate(&mut self) {
         self.usb_generation = self.usb_generation.wrapping_add(1);
-        self.usb_host = Host::default();
         self.disconnect_usb();
     }
 
@@ -344,24 +332,46 @@ impl Unit {
     pub(crate) fn set_link(&mut self, dongle: Option<Uuid>) {
         if self.link != dongle {
             self.link = dongle;
-            self.ble_host = Host::default();
+            self.ble_session = self.ble_session.wrapping_add(1);
         }
     }
 
-    /// The link that carries the reports, as in the firmware: USB once its host has switched a
-    /// stream on, else that to its dongle.
+    /// The link to the host on USB, or to the next one there.
+    pub(crate) const fn usb_link(&self) -> Link {
+        Link::Usb {
+            generation: self.usb_generation,
+        }
+    }
+
+    /// The link to the host behind its dongle, or to the next one there.
+    pub(crate) const fn ble_link(&self) -> Link {
+        Link::Ble {
+            session: self.ble_session,
+        }
+    }
+
+    const fn is_up(&self, link: Link) -> bool {
+        match link {
+            Link::Usb { .. } => self.plugged,
+            Link::Ble { .. } => self.link.is_some(),
+        }
+    }
+
+    pub(crate) fn negotiated(&self, link: Link) -> bool {
+        self.hellos.get(link) == Some(true)
+    }
+
+    /// The link that carries the reports, if it is up.
     fn report_link(&self) -> Option<Link> {
-        if self.plugged && self.usb_host.asked {
-            Some(Link::Usb)
-        } else {
-            self.link.map(|_| Link::Ble)
-        }
+        let usb = self.plugged.then_some(self.usb_generation);
+        let link = self.streams.report_link(usb, self.ble_session);
+        self.is_up(link).then_some(link)
     }
 
-    /// Whether the host that gets the reports switched `stream` on.
-    fn streams(&self, stream: Stream) -> bool {
+    /// The streams that the host that gets the reports switched on.
+    pub(crate) fn wanted(&self) -> StreamSet {
         self.report_link()
-            .is_some_and(|link| self.host(link).streams.contains(&stream))
+            .map_or_default(|link| self.streams.on(link))
     }
 
     /// A unit with another descriptor is another firmware, so the host must reopen it.
@@ -376,7 +386,7 @@ impl Unit {
     pub(crate) fn set_protocol(&mut self, protocol: [u16; 3]) {
         if self.protocol != protocol {
             self.protocol = protocol;
-            self.ble_host = Host::default();
+            self.ble_session = self.ble_session.wrapping_add(1);
             self.reenumerate();
         }
     }
@@ -390,8 +400,8 @@ impl Unit {
         errors: &mut Errors,
     ) {
         let limit = match link {
-            Link::Usb => USB_TRANSFER,
-            Link::Ble => MAX_RELAYED_TRANSFER,
+            Link::Usb { .. } => USB_TRANSFER,
+            Link::Ble { .. } => MAX_RELAYED_TRANSFER,
         };
         let sent = encode(message, limit)
             .and_then(|transfer| self.send_transfer((unit_channel(message), transfer), link, ble));
@@ -410,8 +420,8 @@ impl Unit {
             return Ok(());
         }
         match link {
-            Link::Usb => send(self.usb.as_ref(), transfer),
-            Link::Ble => relay(self.address(), transfer, ble),
+            Link::Usb { .. } => send(self.usb.as_ref(), transfer),
+            Link::Ble { .. } => relay(self.address(), transfer, ble),
         }
     }
 
@@ -468,7 +478,7 @@ impl Unit {
         errors: &mut Errors,
     ) {
         let message = UnitMsg::PairingResult(PairingResult { result });
-        self.deliver(&message, Link::Usb, None, errors);
+        self.deliver(&message, self.usb_link(), None, errors);
     }
 
     pub(crate) fn cancel_pairing(&mut self, error: PairingError, errors: &mut Errors) {
@@ -570,10 +580,11 @@ impl Unit {
         }) {
             self.last_shot = Some(io.now_ms);
             self.shots = self.shots.wrapping_add(1);
-            let report = ImpactReport {
-                timestamp: timestamp(io.now_ms),
-            };
-            self.report(UnitMsg::ImpactReport(report), Stream::Impact);
+            if self.wanted().impact {
+                self.reports.push(UnitMsg::ImpactReport(ImpactReport {
+                    timestamp: timestamp(io.now_ms),
+                }));
+            }
             self.send_reports(io);
         }
     }
@@ -642,8 +653,8 @@ impl Unit {
 
     fn hello(&self, link: Link) -> Hello {
         let max_message = match link {
-            Link::Usb => USB_TRANSFER,
-            Link::Ble => BLE_SDU,
+            Link::Usb { .. } => USB_TRANSFER,
+            Link::Ble { .. } => BLE_SDU,
         };
         let mut hello = Hello::new(
             DeviceKind::Tracker,
@@ -657,20 +668,6 @@ impl Unit {
         hello.netcore_version = NETCORE;
         hello.bootloader_version = BOOTLOADER;
         hello
-    }
-
-    fn host(&self, link: Link) -> &Host {
-        match link {
-            Link::Usb => &self.usb_host,
-            Link::Ble => &self.ble_host,
-        }
-    }
-
-    fn host_mut(&mut self, link: Link) -> &mut Host {
-        match link {
-            Link::Usb => &mut self.usb_host,
-            Link::Ble => &mut self.ble_host,
-        }
     }
 
     fn prop(&self, id: PropId) -> Result<Prop, Error> {
@@ -687,11 +684,7 @@ impl Unit {
 
     /// The transfer a host sent on `link`: USB bulk, or relayed by the dongle.
     pub(crate) fn transfer(&mut self, bytes: &[u8], link: Link, io: &mut Io<'_>) {
-        let reachable = match link {
-            Link::Usb => self.plugged,
-            Link::Ble => self.link.is_some(),
-        };
-        if self.interface_protocol == 0 || !reachable {
+        if self.interface_protocol == 0 || !self.is_up(link) {
             return;
         }
         for item in Reader::<HostMsg>::new(Channel::Control, bytes) {
@@ -723,7 +716,7 @@ impl Unit {
     fn request(&mut self, id: u16, body: Request, link: Link, io: &mut Io<'_>) {
         let key = body.key();
         let mut follow_up = None;
-        let result = if matches!(&body, Request::Hello(_)) || self.host(link).negotiated {
+        let result = if matches!(&body, Request::Hello(_)) || self.negotiated(link) {
             self.handle_request(body, link, io.now_ms, &mut follow_up, io.errors)
         } else {
             Err(Error::Unsupported)
@@ -768,7 +761,7 @@ impl Unit {
             }
             Request::Hello(host) => {
                 let hello = self.hello(link);
-                self.host_mut(link).negotiated = hello.accepts(&host);
+                self.hellos.set(link, Some(hello.accepts(&host)));
                 Response::Hello(hello)
             }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
@@ -844,26 +837,7 @@ impl Unit {
                 Response::Ok
             }
             Request::StreamUpdate(update) => {
-                let has_spots = self.sensor.is_some();
-                let host = self.host_mut(link);
-                match update.action {
-                    StreamAction::DisableAll => host.streams.clear(),
-                    StreamAction::Enable | StreamAction::Disable => {
-                        match update.stream {
-                            Stream::Unknown(_) => return Err(Error::Unsupported),
-                            Stream::Spots if !has_spots => {
-                                return Err(Error::Unsupported);
-                            }
-                            _ => {}
-                        }
-                        host.streams.retain(|stream| *stream != update.stream);
-                        if update.action == StreamAction::Enable {
-                            host.streams.push(update.stream);
-                            host.asked = true;
-                        }
-                    }
-                    StreamAction::Unknown(_) => return Err(Error::Unsupported),
-                }
+                self.streams.update(link, update)?;
                 Response::Ok
             }
             Request::WriteRegister(mut register) => {
@@ -942,7 +916,7 @@ impl Unit {
         link: Link,
         now_ms: u64,
     ) -> Option<ImageStatus> {
-        let ble = link == Link::Ble;
+        let ble = matches!(link, Link::Ble { .. });
         let (generation, status) = match command {
             ImageCommand::Renew { generation } => {
                 if !ble
@@ -1084,7 +1058,7 @@ impl Unit {
                 status: ImageStatusCode::LeaseExpired,
             });
             self.images = None;
-            self.deliver(&expired, Link::Usb, None, io.errors);
+            self.deliver(&expired, self.usb_link(), None, io.errors);
         }
         if let Some(images) = &mut self.images
             && self
@@ -1097,20 +1071,13 @@ impl Unit {
         self.send_reports(io);
     }
 
-    /// Queues a stream report, if the host enabled `stream`.
-    fn report(&mut self, message: UnitMsg, stream: Stream) {
-        if self.streams(stream) {
-            self.reports.push(message);
-        }
-    }
-
     /// Sends the queued reports to the host that gets them.
     fn send_reports(&mut self, io: &mut Io<'_>) {
         let reports = std::mem::take(&mut self.reports);
         let Some(link) = self.report_link() else {
             return;
         };
-        if !self.host(link).negotiated {
+        if !self.negotiated(link) {
             return;
         }
         let sent = pack(reports).and_then(|transfers| {
@@ -1136,14 +1103,16 @@ impl Unit {
         if self.course.is_some() {
             self.gyro = device_axes(turned / (elapsed_ms as f64 / 1000.0));
         }
+        let wanted = self.wanted();
         for sampled_ms in self.last_imu + 1..=now_ms {
             let batch = self
                 .imu
                 .push(timestamp(sampled_ms), self.accel.into(), self.gyro.into());
             if let Some(batch) = batch
                 && self.image_mode_generation.is_none()
+                && wanted.imu
             {
-                self.report(UnitMsg::ImuBatch(batch), Stream::Imu);
+                self.reports.push(UnitMsg::ImuBatch(batch));
             }
         }
         self.last_imu = now_ms;
@@ -1155,13 +1124,13 @@ impl Unit {
             return;
         }
         let camera = self.configs.camera_nf;
-        let spots = self.streams(Stream::Spots);
+        let wanted = self.wanted();
         let report = match &mut self.sensor {
             Some(sensor) => {
                 let markers =
                     io.world
                         .targets(&self.pose, &camera, self.sensor_model.report_grid());
-                let diagnostic = spots.then(|| SpotsReport {
+                let diagnostic = wanted.spots.then(|| SpotsReport {
                     exposure: Exposure::from_register(self.registers[&EXPOSURE]).steps(),
                     gain: self.registers[&GAIN],
                     spots: List::default(),
@@ -1185,7 +1154,7 @@ impl Unit {
                             })
                             .expect("the plant limits each frame to 16 detections");
                     }
-                    self.report(UnitMsg::SpotsReport(diagnostic), Stream::Spots);
+                    self.reports.push(UnitMsg::SpotsReport(diagnostic));
                 }
                 frame.report(timestamp(io.now_ms))
             }
@@ -1197,21 +1166,24 @@ impl Unit {
             ),
         };
         // As in the firmware, a frame goes out with the motion up to it.
-        if self.streams(Stream::Markers)
-            && let Some(batch) = self.imu.take()
-        {
-            self.report(UnitMsg::ImuBatch(batch), Stream::Imu);
+        if wanted.markers {
+            if let Some(batch) = self.imu.take()
+                && wanted.imu
+            {
+                self.reports.push(UnitMsg::ImuBatch(batch));
+            }
+            self.reports.push(UnitMsg::from(report));
         }
-        self.report(UnitMsg::from(report), Stream::Markers);
     }
 
     fn emit_battery(&mut self, now_ms: u64) {
         self.last_battery = Some(now_ms);
-        let report = BatteryReport {
-            percent: self.battery_percent,
-            charging: self.charging,
-        };
-        self.report(UnitMsg::BatteryReport(report), Stream::Battery);
+        if self.wanted().battery {
+            self.reports.push(UnitMsg::BatteryReport(BatteryReport {
+                percent: self.battery_percent,
+                charging: self.charging,
+            }));
+        }
     }
 }
 

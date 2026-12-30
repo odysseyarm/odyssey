@@ -1054,19 +1054,21 @@ fn a_restarted_unit_reconnects_and_forgets_its_sessions() {
     let unit = model.units.get_mut(&UNIT_UUID).unwrap();
     unit.plugged = true;
     unit.usb = Some(sender);
-    unit.ble_host.negotiated = true;
+    unit.hellos.set(unit.ble_link(), Some(true));
     ask(&mut model, 1, Request::Hello(HostHello::TO_TRACKER));
     ask(&mut model, 2, Request::Reboot);
     let _ = (from_dongle(&mut transfers), usb.try_recv());
 
     model.tick(model.time_ms + 50);
     let unit = &model.units[&UNIT_UUID];
-    assert!(unit.link.is_none() && !unit.ble_host.negotiated && !unit.usb_host.negotiated);
+    assert_eq!(unit.link, None);
+    assert!(!unit.negotiated(unit.ble_link()) && !unit.negotiated(unit.usb_link()));
     assert_eq!(connected(&model, DONGLE_UUID), &[] as &[Uuid]);
 
     model.tick(model.time_ms + 50);
     assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
-    assert!(!model.units[&UNIT_UUID].ble_host.negotiated);
+    let unit = &model.units[&UNIT_UUID];
+    assert!(!unit.negotiated(unit.ble_link()));
 }
 
 #[test]

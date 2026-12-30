@@ -11,11 +11,9 @@
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use donger_common::links::{self, Link};
-use donger_common::streams::{StreamSet, Streams};
 pub use donger_common::usb_device::UsbConfigHandle;
 use donger_common::usb_device::UsbTx;
-use donger_common::{usb_connection, usb_device};
+use donger_common::{links, usb_connection, usb_device};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::usb::{Endpoint, In, Out};
 use embassy_sync::blocking_mutex::Mutex;
@@ -35,7 +33,9 @@ use odyssey_protocol::pag7665::{
     FRAME_RATE_REGISTER, GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
 };
 use odyssey_protocol::v1::rpc::{ERROR_KEY, tracker_requests};
-use odyssey_protocol::v1::{Error, HostMsg, Request, Response, UNIT_USB_RX, UnitMsg};
+use odyssey_protocol::v1::{
+    Error, HostMsg, Link, Request, Response, StreamSet, Streams, UNIT_USB_RX, UnitMsg,
+};
 use odyssey_protocol::{
     BatteryReport, ImuBatcher, List, MotionClock, Port, ReadRegisterResponse, SpotFeature,
     SpotsReport,
