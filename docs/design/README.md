@@ -156,7 +156,7 @@ Desktop builds these in `components/ui.rs`.
 | Control | Use |
 |---|---|
 | Switch | On or off, applied at once, in a settings row |
-| Checkbox | On or off in a narrow panel or a form. Its label is right beside it |
+| Checkbox | On or off in a narrow panel, a form or a list. Its label is right beside it and ticks it too |
 | Segmented control | Two to four short options that all fit |
 | Dropdown | More options, or long ones |
 | Picture tiles | A choice that is easier to see than to read, such as a display |

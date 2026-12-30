@@ -1,13 +1,12 @@
 //! Which screens a tracker uses: all that Odyssey puts together, or only the ones someone chose.
 
-use gpui::component::Disableable as _;
-use gpui::component::checkbox::Checkbox;
 use gpui::{Context, Div, ParentElement as _, SharedString, Styled as _, div};
 use odyssey_common::ScreenId;
 use odyssey_hub_common::config::screens_label;
 
 use super::DevicesView;
 use super::changes::Change;
+use crate::components::checkbox::checkbox;
 use crate::components::ui::{self, Button, ButtonKind, button};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::screen_label;
@@ -123,7 +122,7 @@ impl DevicesView {
                 .flex_col()
                 .gap_2()
                 .child(modes)
-                .child(div().flex().flex_col().gap_1().children(rows))
+                .child(div().flex().flex_col().gap_2().children(rows))
                 .children(apply),
         )
     }
@@ -157,9 +156,8 @@ impl DevicesView {
         cx: &Context<'_, Self>,
     ) -> Div {
         let picked = picked.to_vec();
-        let tick = Checkbox::new(SharedString::from(format!("use-screen-{}", id.get())))
-            .label(screen_label(id))
-            .checked(picked.contains(&id))
+        let box_id = SharedString::from(format!("use-screen-{}", id.get()));
+        let tick = checkbox(box_id, screen_label(id), picked.contains(&id), p)
             .disabled(self.changing || refusal.is_some())
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 let mut screens = picked.clone();

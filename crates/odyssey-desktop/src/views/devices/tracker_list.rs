@@ -1,6 +1,5 @@
 //! The trackers as a table, in which several can be changed at once.
 
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::Input;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -14,6 +13,7 @@ use super::changes::Change;
 use super::entry::{Entry, Filter, exposure_name, shown};
 use super::grid::FEW;
 use super::{DevicesView, Open};
+use crate::components::checkbox::checkbox;
 use crate::components::firmware_update::{dongle_discovery_error, update_note};
 use crate::components::scroll::scroll_area;
 use crate::components::sensor_settings::override_label;
@@ -231,18 +231,20 @@ impl DevicesView {
             .text_xs()
             .text_color(p.fg_muted)
             .when(several, |row| {
-                row.child(Checkbox::new("tick-all").checked(all).on_click(cx.listener(
-                    move |this, checked: &bool, _, cx| {
-                        for uuid in &ids {
-                            if *checked {
-                                this.ticked.insert(*uuid);
-                            } else {
-                                this.ticked.remove(uuid);
+                row.child(
+                    checkbox("tick-all", "Select all trackers", all, p)
+                        .box_only()
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            for uuid in &ids {
+                                if *checked {
+                                    this.ticked.insert(*uuid);
+                                } else {
+                                    this.ticked.remove(uuid);
+                                }
                             }
-                        }
-                        cx.notify();
-                    },
-                )))
+                            cx.notify();
+                        })),
+                )
             })
             .child(div().size_2())
             .child(div().flex_1().child("Name"))
@@ -303,11 +305,18 @@ impl DevicesView {
                             this.set_ticked(uuid, !ticked, cx);
                         }))
                         .child(
-                            Checkbox::new(SharedString::from(format!("tick-{id}")))
-                                .checked(ticked)
-                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            checkbox(
+                                SharedString::from(format!("tick-{id}")),
+                                format!("Select {label}"),
+                                ticked,
+                                p,
+                            )
+                            .box_only()
+                            .on_click(cx.listener(
+                                move |this, checked: &bool, _, cx| {
                                     this.set_ticked(uuid, *checked, cx);
-                                })),
+                                },
+                            )),
                         ),
                 )
             })

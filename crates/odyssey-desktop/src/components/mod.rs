@@ -1,6 +1,7 @@
 //! Shared GPUI components and the model entities behind them.
 
 pub(crate) mod art;
+pub(crate) mod checkbox;
 pub(crate) mod firmware_update;
 pub(crate) mod image_viewer;
 pub(crate) mod marker_power;

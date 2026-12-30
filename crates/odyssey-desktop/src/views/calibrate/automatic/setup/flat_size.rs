@@ -1,13 +1,13 @@
 //! The size question for a flat screen, answered by the display, the tech or
 //! the camera.
 
-use gpui::component::checkbox::Checkbox;
 use gpui::{
     AnyElement, App, Div, Entity, FontWeight, IntoElement as _, ParentElement as _, Styled as _,
-    div,
+    div, px,
 };
 
 use super::size_box::SizeBox;
+use crate::components::checkbox::{LABEL_INDENT, checkbox};
 use crate::components::wizard::{Icon, icon};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::{Finding, SizeOrigin};
@@ -141,33 +141,27 @@ fn finding_summary(p: &Palette, state: &Wizard, finding: &Finding) -> Div {
 fn prefer_camera_toggle(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> Div {
     let prefer_camera = wizard.read(cx).prefer_camera_size();
     let wizard = wizard.clone();
+    let toggle = checkbox(
+        "prefer-camera-size",
+        "Measure the size with the camera",
+        prefer_camera,
+        p,
+    )
+    .on_click(move |checked, _, cx| {
+        let checked = *checked;
+        wizard.update(cx, |w, cx| w.set_prefer_camera_size(checked, cx));
+    });
     div()
         .flex()
-        .w_auto()
-        .items_start()
-        .gap_3()
-        .child(
-            Checkbox::new("prefer-camera-size")
-                .checked(prefer_camera)
-                .on_click(move |checked, _, cx| {
-                    let checked = *checked;
-                    wizard.update(cx, |w, cx| w.set_prefer_camera_size(checked, cx));
-                }),
-        )
+        .flex_col()
+        .gap_1()
+        .text_base()
+        .child(div().flex().child(toggle))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .text_base()
-                .text_color(p.fg_strong)
-                .child("Measure the size with the camera")
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(p.fg_muted)
-                        .child("Odyssey uses the camera's measurement instead of the size the TV reports, for every screen. A size you enter or measure by hand still comes first."),
-                ),
+                .pl(px(LABEL_INDENT))
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child("Odyssey uses the camera's measurement instead of the size the TV reports, for every screen. A size you enter or measure by hand still comes first."),
         )
 }
