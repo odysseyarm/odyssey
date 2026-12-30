@@ -1,5 +1,8 @@
+use odyssey_hub_common::accessory::AccessoryProblem;
 use odyssey_hub_common::config::ScreenGroupError;
-use odyssey_hub_server_interface::{FailureReason, status_with_reason};
+use odyssey_hub_server_interface::{
+    FailureReason, status_with_accessory_problem, status_with_reason,
+};
 use tonic::{Code, Status};
 
 use crate::accessory_store::AccessoryEditError;
@@ -56,6 +59,9 @@ pub(super) enum RpcError {
     /// The accessories can't be changed as asked.
     #[error(transparent)]
     Accessory(#[from] AccessoryEditError),
+    /// The accessory or its radio can't do that now.
+    #[error(transparent)]
+    AccessoryProblem(#[from] AccessoryProblem),
 }
 
 impl RpcError {
@@ -66,7 +72,7 @@ impl RpcError {
             | Self::Accessory(
                 AccessoryEditError::WrongAssignment(_) | AccessoryEditError::Invalid(_),
             ) => Code::InvalidArgument,
-            Self::ScreenGroup(_) => Code::FailedPrecondition,
+            Self::ScreenGroup(_) | Self::AccessoryProblem(_) => Code::FailedPrecondition,
             Self::NotFound(_) | Self::Accessory(AccessoryEditError::NotFound) => Code::NotFound,
             Self::TaskEnded(_) | Self::TaskBusy(_) => Code::Unavailable,
             Self::ReplyDropped(_)
@@ -99,13 +105,17 @@ impl RpcError {
             | Self::TaskFailed(Task::Device, TaskError::Other(_))
             | Self::Failed(_)
             | Self::ScreenGroup(_)
-            | Self::Accessory(_) => None,
+            | Self::Accessory(_)
+            | Self::AccessoryProblem(_) => None,
         }
     }
 }
 
 impl From<RpcError> for Status {
     fn from(error: RpcError) -> Self {
+        if let RpcError::AccessoryProblem(problem) = error {
+            return status_with_accessory_problem(Code::FailedPrecondition, problem);
+        }
         let message = error.to_string();
         match error.reason() {
             Some(reason) => status_with_reason(error.code(), message, reason),
@@ -116,7 +126,7 @@ impl From<RpcError> for Status {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_server_interface::failure_reason;
+    use odyssey_hub_server_interface::{accessory_problem, failure_reason};
 
     use super::*;
 
@@ -154,6 +164,21 @@ mod tests {
             assert_eq!(status.code(), Code::Internal);
             assert_eq!(status.message(), text);
             assert_eq!(failure_reason(&status), reason);
+        }
+    }
+
+    /// Desktop shows a problem it knows as it is, and adds advice to others.
+    #[test]
+    fn an_accessory_problem_reaches_the_client_whole() {
+        for problem in [
+            AccessoryProblem::DongleFull,
+            AccessoryProblem::Other("no reply".into()),
+        ] {
+            let status = Status::from(RpcError::from(problem.clone()));
+            assert_eq!(status.code(), Code::FailedPrecondition);
+            assert_eq!(status.message(), problem.to_string());
+            assert_eq!(failure_reason(&status), None);
+            assert_eq!(accessory_problem(&status), Some(problem));
         }
     }
 }

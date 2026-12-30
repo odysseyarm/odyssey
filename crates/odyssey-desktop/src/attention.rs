@@ -1,9 +1,9 @@
 //! What on the Devices page needs someone to act, for the mark beside it in the menu.
 
-use odyssey_hub_common::accessory::AccessoryConnectionState;
 use odyssey_hub_common::device::{DeviceGate, DfuMode};
 
 use crate::hub::Hub;
+use crate::views::accessories::radios::accessory_problem_text;
 use crate::views::{device_name_in, dongle_message, gate_message};
 
 /// One line for each problem, starting with the name of the device.
@@ -28,19 +28,11 @@ pub(crate) fn problems(hub: &Hub) -> Vec<String> {
         .accessory_radios
         .iter()
         .flat_map(|radio| &radio.connections)
-        .filter(|connection| {
-            matches!(
-                connection.state,
-                AccessoryConnectionState::Failed | AccessoryConnectionState::RadioUnavailable
-            )
-        })
         .filter_map(|connection| {
             let (info, _) = hub.accessories.get(&connection.address)?;
-            let problem = connection.error.clone();
-            Some((
-                info.name.clone(),
-                problem.unwrap_or_else(|| "Couldn't connect.".to_owned()),
-            ))
+            let problem = connection.problem.as_ref()?;
+            let text = accessory_problem_text(&info.radio, connection.state, problem);
+            Some((info.name.clone(), text))
         })
         .collect();
     accessories.sort();
@@ -55,7 +47,8 @@ pub(crate) fn problems(hub: &Hub) -> Vec<String> {
 mod tests {
     use gpui::TestAppContext;
     use odyssey_hub_common::accessory::{
-        AccessoryConnectionInfo, AccessoryInfo, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
+        AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo, AccessoryProblem,
+        AccessoryRadio, AccessoryRadioInfo, AccessoryType,
     };
     use odyssey_hub_common::device::Device;
 
@@ -99,17 +92,23 @@ mod tests {
                 hub.accessories = [
                     ([5; 6], (board("Left board"), false)),
                     ([6; 6], (board("Right board"), false)),
+                    ([7; 6], (board("Board that is off"), false)),
                 ]
                 .into();
                 hub.accessory_radios = vec![AccessoryRadioInfo {
                     connections: [
-                        ([5; 6], AccessoryConnectionState::Connected),
-                        ([6; 6], AccessoryConnectionState::Failed),
+                        ([5; 6], AccessoryConnectionState::Connected, None),
+                        (
+                            [6; 6],
+                            AccessoryConnectionState::Failed,
+                            Some(AccessoryProblem::BoardOutdated),
+                        ),
+                        ([7; 6], AccessoryConnectionState::OutOfRange, None),
                     ]
-                    .map(|(address, state)| AccessoryConnectionInfo {
+                    .map(|(address, state, problem)| AccessoryConnectionInfo {
                         address,
                         state,
-                        error: None,
+                        problem,
                         firmware_version: None,
                     })
                     .into(),
@@ -124,7 +123,7 @@ mod tests {
                     capacity: None,
                     accessory_capacity: None,
                     nearby: vec![],
-                    error: None,
+                    problem: None,
                 }];
             });
             let problems = problems(hub.read(cx));

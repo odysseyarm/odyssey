@@ -547,11 +547,31 @@ enum AccessoryConnectionState {
   CONNECTED = 2;
   FAILED = 3;
   RADIO_UNAVAILABLE = 4;
+  OUT_OF_RANGE = 5; // The radio hasn't heard it for a while.
+}
+message AccessoryProblem {
+  enum Kind {
+    OTHER = 0; // Only the text says it.
+    RADIO_OFF = 1;
+    NO_RADIO = 2;
+    DONGLE_UNPLUGGED = 3;
+    DONGLE_OUTDATED = 4;
+    DONGLE_FULL = 5; // It has no place for another connection.
+    DONGLE_PAIRINGS_FULL = 6;
+    BOARD_OUTDATED = 7;
+    DESKTOP_OUTDATED = 8;
+    BOARD_MISMATCH = 9; // The board or Desktop is outdated.
+    PAIR_AGAIN = 10;
+    NOT_READY = 11;
+    DONGLE_UNUSABLE = 12; // The dongle list says what it needs.
+  }
+  Kind kind = 1;
+  string text = 2;
 }
 message AccessoryConnectionInfo {
   uint64 address = 1;
   AccessoryConnectionState state = 2;
-  optional string error = 3;
+  AccessoryProblem problem = 3;
   optional string firmware_version_string = 4; // Last firmware identity the accessory reported, as Device.firmware_version_string.
 }
 message DiscoveredAccessory {
@@ -573,7 +593,7 @@ message AccessoryRadioInfo {
   optional uint32 accessory_capacity = 10;
   repeated AccessoryConnectionInfo connections = 11;
   repeated DiscoveredAccessory nearby = 12;
-  optional string error = 13;
+  AccessoryProblem problem = 13;
 }
 message AccessoryRadiosReply {
   repeated AccessoryRadioInfo radios = 1;
@@ -671,6 +691,7 @@ message ZeroRequest {
 // only its code and its text.
 message FailureDetails {
   FailureReason reason = 1;
+  AccessoryProblem accessory_problem = 2; // Only from calls of `Internal`.
 }
 
 enum FailureReason {

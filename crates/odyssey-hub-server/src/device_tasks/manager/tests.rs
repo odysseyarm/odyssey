@@ -1,6 +1,7 @@
 use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
-    AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
+    AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap, AccessoryProblem, AccessoryRadio,
+    AccessoryRadioInfo, AccessoryType,
 };
 use odyssey_hub_common::device::DeviceGate;
 use odyssey_protocol::v1::HostHello;
@@ -518,7 +519,7 @@ impl SimulatedDongle {
     }
 
     /// Puts `board` in pairing mode, pairs it and saves it for `screen`.
-    async fn pair(&self, board: [u8; 6], screen: Option<ScreenId>) -> Result<(), String> {
+    async fn pair(&self, board: [u8; 6], screen: Option<ScreenId>) -> Result<(), AccessoryProblem> {
         self.control
             .execute(Command::MarkerPairing { uuid: board })
             .await
@@ -570,6 +571,51 @@ async fn a_simulated_marker_board_pairs_through_the_dongle_and_lights_on_demand(
 }
 
 #[tokio::test]
+async fn an_accessory_too_many_and_one_that_is_off_say_so() {
+    use AccessoryConnectionState as State;
+    use odyssey_protocol::accessory::ACCESSORY_CAPACITY;
+
+    let dongle = SimulatedDongle::new().await;
+    let sensors: Vec<_> = (10..)
+        .map(accessory_uuid)
+        .take(ACCESSORY_CAPACITY + 2)
+        .collect();
+    let off = sensors[0];
+    for &uuid in &sensors {
+        let kind = odyssey_sim::AccessoryKind::DryFireMag;
+        for command in [
+            Command::AddAccessory { uuid, kind },
+            Command::AccessoryRange {
+                uuid,
+                in_range: uuid != off,
+            },
+        ] {
+            dongle.control.execute(command).await.unwrap();
+        }
+    }
+    dongle.configured.send_modify(|configured| {
+        configured.extend(sensors.iter().map(|&uuid| {
+            let info = AccessoryInfo {
+                radio: dongle.radio.clone(),
+                ..AccessoryInfo::with_defaults("Sensor", AccessoryType::DryFireMag)
+            };
+            (uuid, info)
+        }));
+    });
+    let full = Some(AccessoryProblem::DongleFull);
+    dongle
+        .wait_for("one is too many and one is off", |radios| {
+            let links = radios.iter().flat_map(|radio| &radio.connections);
+            let links: Vec<_> = links.map(|link| (link.state, &link.problem)).collect();
+            let count = |wanted| links.iter().filter(|link| **link == wanted).count();
+            count((State::Connected, &None)) == ACCESSORY_CAPACITY
+                && count((State::Failed, &full)) == 1
+                && count((State::OutOfRange, &None)) == 1
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn a_full_dongle_gives_the_place_of_a_forgotten_board_to_a_new_one() {
     let dongle = SimulatedDongle::new().await;
     let boards: Vec<_> = (10..)
@@ -589,8 +635,10 @@ async fn a_full_dongle_gives_the_place_of_a_forgotten_board_to_a_new_one() {
         dongle.pair(board, None).await.unwrap();
     }
     // Every board is still in use, so none loses its place.
-    let error = dongle.pair(new, None).await.unwrap_err();
-    assert!(error.contains("already has 6 marker boards"), "{error}");
+    assert_eq!(
+        dongle.pair(new, None).await,
+        Err(AccessoryProblem::DonglePairingsFull)
+    );
 
     let saved = dongle.configured.borrow().clone();
     let forgotten = paired[1];

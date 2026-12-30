@@ -155,8 +155,11 @@ This file records user-visible changes in each release. The format follows [Keep
 - On Windows, accessories work again after you turn Bluetooth off and on, and Odyssey no longer uses a little more memory every second.
 - A dongle keeps finding accessories when many of them are around.
 - A marker board that is connecting no longer starts over when you use another screen or a second app uses the same one.
-- Accessories no longer lists what a dongle hasn't heard for a minute, and a saved marker board that is off shows as **Not within range** again.
-- When a shot accessory can't connect, Accessories asks you to check that it is on and within range. Before, it told you to unplug the dongle or turn Bluetooth off.
+- Accessories no longer lists what a dongle hasn't heard for a minute, and a saved marker board that is off no longer shows as connected.
+- An accessory that is off shows as **Off or not within range** and no longer counts as a problem. Before, a shot sensor that was off showed an error.
+- When an accessory can't be used, Devices says why and what to do. For example, Bluetooth is turned off, the dongle isn't plugged in or already has three accessories connected, or the marker board has to be paired again. Before, it showed the error text of the system. Pairing and resetting a marker board say it too.
+- A computer without Bluetooth, or with Bluetooth turned off, no longer needs attention in Devices. Its tile says **Not available** or **Turned off**.
+- You can choose the screen of a marker board while the board is off.
 - A marker board whose firmware doesn't match your version of Odyssey now says so over a dongle. Before, the message blamed the dongle's firmware.
 - You can pair another marker board with a dongle that has paired with six before, if you no longer use one of those with it. Odyssey then drops the oldest one you don't use. Before, the seventh board never paired, even after **Forget accessory**. The dongle needs the firmware that comes with this version.
 - A marker board that you updated over USB shows its new firmware version. Before, Accessories could keep showing the old one and offer the update again.

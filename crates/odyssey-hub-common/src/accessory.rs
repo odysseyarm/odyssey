@@ -61,15 +61,78 @@ pub enum AccessoryConnectionState {
     Idle,
     Connecting,
     Connected,
+    /// The radio hears it, and still can't connect.
     Failed,
     RadioUnavailable,
+    /// The radio hasn't heard it for a while. It is turned off, too far away or connected to
+    /// something else.
+    OutOfRange,
+}
+
+/// Why an accessory or a radio doesn't work. Its text tells the user what to do, except for
+/// [`Other`](Self::Other).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+pub enum AccessoryProblem {
+    #[error("Bluetooth is turned off. Turn it on in your computer's settings.")]
+    RadioOff,
+    #[error(
+        "Odyssey can't find this computer's Bluetooth. Plug in its Bluetooth adapter, or use an Odyssey dongle."
+    )]
+    NoRadio,
+    #[error("The dongle isn't plugged in. Plug it into this computer.")]
+    DongleUnplugged,
+    #[error("The dongle's firmware is too old for accessories. Update the dongle in Devices.")]
+    DongleOutdated,
+    /// It is plugged in, and its entry in the dongle list says what it needs.
+    #[error("Odyssey can't use this dongle. Select the dongle in Devices to see what it needs.")]
+    DongleUnusable,
+    #[error(
+        "The dongle is connected to as many accessories as it can be. Turn one of them off, or use another dongle."
+    )]
+    DongleFull,
+    #[error(
+        "This dongle already has {} marker boards. Forget one of them, or use another dongle.",
+        odyssey_protocol::accessory::BOND_CAPACITY
+    )]
+    DonglePairingsFull,
+    #[error(
+        "The marker board needs a firmware update. Connect it by USB and select Install update in Devices."
+    )]
+    BoardOutdated,
+    #[error("Update Odyssey to use this marker board.")]
+    DesktopOutdated,
+    /// A dongle can't tell which of the two is older.
+    #[error(
+        "The marker board's firmware doesn't work with this version of Odyssey. Update Odyssey and the marker board."
+    )]
+    BoardMismatch,
+    #[error("The marker board didn't accept this connection. Pair it again.")]
+    PairAgain,
+    /// The radio was only just found.
+    #[error("Odyssey isn't ready yet. Wait a moment, then try again.")]
+    NotReady,
+    /// What a radio, an accessory or the system reported.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<String> for AccessoryProblem {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<&str> for AccessoryProblem {
+    fn from(error: &str) -> Self {
+        Self::Other(error.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessoryConnectionInfo {
     pub address: [u8; 6],
     pub state: AccessoryConnectionState,
-    pub error: Option<String>,
+    pub problem: Option<AccessoryProblem>,
     /// Full firmware identity the accessory last reported, absent until the hub has read it.
     pub firmware_version: Option<String>,
 }
@@ -98,7 +161,7 @@ pub struct AccessoryRadioInfo {
     pub accessory_capacity: Option<u32>,
     pub connections: Vec<AccessoryConnectionInfo>,
     pub nearby: Vec<DiscoveredAccessory>,
-    pub error: Option<String>,
+    pub problem: Option<AccessoryProblem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

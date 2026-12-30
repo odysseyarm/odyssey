@@ -19,7 +19,8 @@ use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, ValueNotific
 use btleplug::platform::Peripheral;
 use futures::{Stream, StreamExt as _};
 use odyssey_hub_common::accessory::{
-    AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryType, DiscoveredAccessory,
+    AccessoryInfo, AccessoryInfoMap, AccessoryProblem, AccessoryRadio, AccessoryType,
+    DiscoveredAccessory,
 };
 use odyssey_protocol::accessory::{self, Capabilities, Command, Event, Profile, Reply};
 use odyssey_protocol::marker_control::{self, Mode};
@@ -141,7 +142,7 @@ impl RadioBackend {
         &self,
         address: [u8; 6],
         nearby: &mut watch::Receiver<HashMap<[u8; 6], Peripheral>>,
-    ) -> Result<Link, String> {
+    ) -> Result<Link, AccessoryProblem> {
         match self {
             Self::Native(_) => {
                 let find = async {
@@ -206,7 +207,7 @@ impl Link {
         &mut self,
         info: &AccessoryInfo,
         purpose: LinkPurpose,
-    ) -> Result<(), String> {
+    ) -> Result<(), AccessoryProblem> {
         let enroll = purpose == LinkPurpose::Enroll;
         match self {
             Self::Native {
@@ -320,7 +321,13 @@ impl Link {
                             attempt += 1;
                             tokio::time::sleep(DONGLE_CONNECT_RETRY).await;
                         }
-                        other => break other.map_err(|error| error.to_string())?,
+                        // It hasn't been paired yet, so pairing it again is no advice.
+                        Err(
+                            error @ DongleRequestError::Usb(odyssey_usb::Error::Accessory(
+                                accessory::Error::Security,
+                            )),
+                        ) if enroll => return Err(error.to_string().into()),
+                        other => break other?,
                     }
                 }
                 if info.ty != AccessoryType::MarkerControlBoard {
@@ -339,8 +346,8 @@ impl Link {
                         // The dongle offers a board with another protocol version updates only.
                         DongleRequestError::Usb(odyssey_usb::Error::Accessory(
                             accessory::Error::Unsupported,
-                        )) => MARKER_MISMATCH_ADVICE.to_string(),
-                        error => error.to_string(),
+                        )) => AccessoryProblem::BoardMismatch,
+                        error => error.into(),
                     })?;
                     *demand_open = true;
                 }
@@ -352,17 +359,14 @@ impl Link {
     /// Makes sure that the dongle has a place for the pairing with this marker board. A full one
     /// drops the oldest pairing that no accessory in `saved` uses, such as that of a board that
     /// was forgotten or has moved to another radio.
-    pub(super) async fn make_room(&self, saved: &AccessoryInfoMap) -> Result<(), String> {
+    pub(super) async fn make_room(&self, saved: &AccessoryInfoMap) -> Result<(), AccessoryProblem> {
         let Self::Dongle {
             list, id, address, ..
         } = self
         else {
             return Ok(());
         };
-        let paired = list
-            .accessory_bonds(id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let paired = list.accessory_bonds(id).await?;
         let Some(paired) = paired
             .filter(|paired| paired.len() >= accessory::BOND_CAPACITY && !paired.contains(address))
         else {
@@ -372,19 +376,12 @@ impl Link {
         let unused = paired
             .into_iter()
             .find(|board| saved.get(board).is_none_or(|info| info.radio != radio))
-            .ok_or_else(|| {
-                format!(
-                    "This dongle already has {} marker boards. Forget one of them, or use another dongle.",
-                    accessory::BOND_CAPACITY
-                )
-            })?;
+            .ok_or(AccessoryProblem::DonglePairingsFull)?;
         tracing::info!(
             ?unused,
             "Dropping an unused marker board from the full dongle"
         );
-        list.remove_accessory_bond(id, unused)
-            .await
-            .map_err(|error| error.to_string())
+        Ok(list.remove_accessory_bond(id, unused).await?)
     }
 
     pub(super) async fn marker_window(&self) -> Result<MarkerWindow, String> {
@@ -515,19 +512,19 @@ impl Link {
                     ota_version: (!hello.compatibility.is_gt() && hello.ota_supported)
                         .then(|| format_marker_version(hello.firmware_version))
                         .flatten(),
-                    advice: marker_update_advice(hello),
+                    problem: marker_version_problem(hello),
                 })
             }
             Self::Dongle {
                 firmware_version, ..
             } => Some(super::MarkerUpdateStatus {
                 ota_version: Some(format_marker_version(*firmware_version)?),
-                advice: None,
+                problem: None,
             }),
         }
     }
 
-    pub(super) async fn marker_demand(&self, active: bool) -> Result<(), String> {
+    pub(super) async fn marker_demand(&self, active: bool) -> Result<(), AccessoryProblem> {
         match self {
             Self::Native {
                 peripheral,
@@ -542,7 +539,8 @@ impl Link {
                     "Marker demand write",
                     peripheral.write(characteristic, &[u8::from(active)], WriteType::WithResponse),
                 )
-                .await
+                .await?;
+                Ok(())
             }
             Self::Dongle {
                 list, id, address, ..
@@ -560,7 +558,7 @@ impl Link {
         }
     }
 
-    pub(super) async fn marker_mode(&self, mode: Mode) -> Result<(), String> {
+    pub(super) async fn marker_mode(&self, mode: Mode) -> Result<(), AccessoryProblem> {
         match self {
             Self::Native { peripheral, .. } => {
                 let characteristic =
@@ -570,7 +568,8 @@ impl Link {
                     "Marker mode write",
                     peripheral.write(&characteristic, &[mode as u8], WriteType::WithResponse),
                 )
-                .await
+                .await?;
+                Ok(())
             }
             Self::Dongle {
                 list, id, address, ..
@@ -588,7 +587,10 @@ impl Link {
         }
     }
 
-    pub(super) async fn notification(&mut self, ty: AccessoryType) -> Result<Vec<u8>, String> {
+    pub(super) async fn notification(
+        &mut self,
+        ty: AccessoryType,
+    ) -> Result<Vec<u8>, AccessoryProblem> {
         match self {
             Self::Native {
                 peripheral,
@@ -615,7 +617,7 @@ impl Link {
                 };
                 tokio::select! {
                     received = received => received,
-                    error = link_lost(|| io(peripheral.is_connected())) => Err(error),
+                    error = link_lost(|| io(peripheral.is_connected())) => Err(error.into()),
                 }
             }
             Self::Dongle {
@@ -635,7 +637,11 @@ impl Link {
                     Event::Error {
                         address: peer,
                         error,
-                    } if peer == *address => return Err(error.to_string()),
+                    } if peer == *address => {
+                        return Err(
+                            DongleRequestError::from(odyssey_usb::Error::Accessory(error)).into(),
+                        );
+                    }
                     _ => {}
                 }
             },
@@ -643,7 +649,7 @@ impl Link {
     }
 
     /// Closes the link, after telling a marker board that takes demand on it to stop.
-    pub(super) async fn disconnect(&mut self) -> Result<(), String> {
+    pub(super) async fn disconnect(&mut self) -> Result<(), AccessoryProblem> {
         let (Self::Native { demand_open, .. } | Self::Dongle { demand_open, .. }) = self;
         let off = if std::mem::take(demand_open) {
             self.marker_demand(false).await
@@ -651,7 +657,9 @@ impl Link {
             Ok(())
         };
         let disconnected = match self {
-            Self::Native { peripheral, .. } => io(peripheral.disconnect()).await,
+            Self::Native { peripheral, .. } => {
+                io(peripheral.disconnect()).await.map_err(Into::into)
+            }
             Self::Dongle {
                 list, id, address, ..
             } => done(list, id, Command::Disconnect { address: *address }).await,
@@ -857,25 +865,24 @@ fn parse_marker_hello(response: &[u8]) -> Result<MarkerHello, String> {
     })
 }
 
-const MARKER_MISMATCH_ADVICE: &str = "The marker board's firmware doesn't work with this version of Odyssey. Update Odyssey and the marker board.";
-
-fn marker_update_advice(hello: &MarkerHello) -> Option<&'static str> {
+const fn marker_version_problem(hello: &MarkerHello) -> Option<AccessoryProblem> {
     match hello.compatibility {
-        Ordering::Less => Some(
-            "Marker board needs a firmware update. Connect it by USB and select Install update in Devices.",
-        ),
-        Ordering::Greater => Some("Update Odyssey to use this marker board."),
+        Ordering::Less => Some(AccessoryProblem::BoardOutdated),
+        Ordering::Greater => Some(AccessoryProblem::DesktopOutdated),
         Ordering::Equal => None,
     }
 }
 
-fn check_marker_protocol(hello: &MarkerHello, purpose: LinkPurpose) -> Result<(), String> {
+fn check_marker_protocol(
+    hello: &MarkerHello,
+    purpose: LinkPurpose,
+) -> Result<(), AccessoryProblem> {
     if purpose == LinkPurpose::Update {
         if !hello.ota_supported {
             return Err("Marker firmware has no supported OTA revision".into());
         }
-    } else if let Some(advice) = marker_update_advice(hello) {
-        return Err(advice.into());
+    } else if let Some(problem) = marker_version_problem(hello) {
+        return Err(problem);
     }
     Ok(())
 }
@@ -893,10 +900,8 @@ async fn request_done(
     }
 }
 
-async fn done(list: &DongleList, id: &str, command: Command) -> Result<(), String> {
-    request_done(list, id, command)
-        .await
-        .map_err(|error| error.to_string())
+async fn done(list: &DongleList, id: &str, command: Command) -> Result<(), AccessoryProblem> {
+    Ok(request_done(list, id, command).await?)
 }
 
 pub(super) async fn discover_dongle(
@@ -923,7 +928,7 @@ pub(super) async fn discover_dongle(
                     Ok(event) => nearby.hear(event, &mut pairing_windows),
                     // Every advertisement is an event, so a missed one is soon repeated.
                     Err(broadcast::error::RecvError::Lagged(_)) => false,
-                    Err(closed) => return Err(closed.to_string()),
+                    Err(closed) => return Err(closed.to_string().into()),
                 }
             };
             if changed {
@@ -940,12 +945,12 @@ pub(super) async fn discover_dongle(
             unreachable_code,
             reason = "the loop never breaks; the Ok fixes the block's error type"
         )]
-        Ok::<(), String>(())
+        Ok::<(), AccessoryProblem>(())
     };
     tokio::select! {
         () = cancel.cancelled() => {}
-        result = run => if let Err(error) = result {
-            let _ = events.send(RadioEvent::RadioError { radio, error }).await;
+        result = run => if let Err(problem) = result {
+            let _ = events.send(RadioEvent::RadioProblem { radio, problem }).await;
         }
     }
     if list.task_sender(&id).is_some() {
@@ -1087,11 +1092,9 @@ async fn publish_capabilities(
     id: &str,
     radio: &AccessoryRadio,
     events: &mpsc::Sender<RadioEvent>,
-) -> Result<(), String> {
-    let Reply::Capabilities(capabilities) = list
-        .accessory_request(id, Command::Capabilities())
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<(), AccessoryProblem> {
+    let Reply::Capabilities(capabilities) =
+        list.accessory_request(id, Command::Capabilities()).await?
     else {
         return Err("Dongle did not report accessory capabilities".into());
     };
@@ -1120,7 +1123,7 @@ async fn publish_capabilities(
             capabilities,
         })
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string().into())
 }
 
 #[cfg(test)]

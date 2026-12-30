@@ -1,6 +1,6 @@
 //! The app's pages.
 
-mod accessories;
+pub(crate) mod accessories;
 mod app_update_notice;
 pub(crate) mod calibrate;
 mod device_label;

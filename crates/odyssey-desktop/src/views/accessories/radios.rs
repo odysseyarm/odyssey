@@ -69,40 +69,38 @@ fn radio_label(hub: &Hub, radios: &[AccessoryRadioInfo], selected: &AccessoryRad
     }
 }
 
-const BLUETOOTH_OFF_SUMMARY: &str = "Odyssey can't use this computer's Bluetooth. Make sure Bluetooth is turned on in your computer's settings.";
-
-/// Platform Bluetooth errors name the OS API, not what the user should do.
-pub(crate) fn radio_error_summary<'a>(
-    radio: &AccessoryRadio,
-    error: &'a str,
-) -> std::borrow::Cow<'a, str> {
-    const OFF_SIGNATURES: [&str; 6] = [
-        "device not ready",
-        "winrt",
-        "radio is off",
-        "0x800710df",
-        "no adapter",
-        "no bluetooth adapter",
-    ];
-    let is_dongle = matches!(radio, AccessoryRadio::Dongle { .. });
-    let lower = error.to_lowercase();
-    if !is_dongle && OFF_SIGNATURES.iter().any(|sig| lower.contains(sig)) {
-        return BLUETOOTH_OFF_SUMMARY.into();
-    }
-    let advice = if is_dongle {
+/// What to tell the user about a dongle or this computer's Bluetooth.
+pub(crate) fn radio_problem_text(radio: &AccessoryRadio, problem: &AccessoryProblem) -> String {
+    let advice = if matches!(radio, AccessoryRadio::Dongle { .. }) {
         "Odyssey couldn't use this dongle. Unplug it, then plug it back in."
     } else {
         "Odyssey couldn't use this computer's Bluetooth. Turn Bluetooth off, then turn it back on."
     };
-    with_detail(advice, error).into()
+    problem_text(problem, advice)
 }
 
-/// What to do about an accessory that didn't connect, although its radio works.
-pub(super) fn connect_error_summary(error: &str) -> String {
-    with_detail(
+/// What to tell the user about an accessory that uses `radio` and is in `state`.
+pub(crate) fn accessory_problem_text(
+    radio: &AccessoryRadio,
+    state: AccessoryConnectionState,
+    problem: &AccessoryProblem,
+) -> String {
+    if state == AccessoryConnectionState::RadioUnavailable {
+        return radio_problem_text(radio, problem);
+    }
+    problem_text(
+        problem,
         "Make sure the accessory is turned on and within range. Odyssey keeps trying to connect.",
-        error,
     )
+}
+
+/// The hub words what it knows for the user. Everything else names a call of the system or a step
+/// of the protocol, so it needs `advice`.
+fn problem_text(problem: &AccessoryProblem, advice: &str) -> String {
+    match problem {
+        AccessoryProblem::Other(error) => with_detail(advice, error),
+        known => known.to_string(),
+    }
 }
 
 fn with_detail(advice: &str, error: &str) -> String {
@@ -305,23 +303,37 @@ mod tests {
     }
 
     #[test]
-    fn radio_error_summary_hides_winrt_text_and_truncates_the_rest() {
-        let native = AccessoryRadio::System;
+    fn a_known_problem_is_told_as_it_is_and_others_get_advice() {
+        let dongle = AccessoryRadio::Dongle { id: "A".into() };
+        let off = AccessoryProblem::RadioOff;
         assert_eq!(
-            radio_error_summary(&native, "WinRT error: 0x800710DF (The device is not ready)"),
-            BLUETOOTH_OFF_SUMMARY,
+            radio_problem_text(&AccessoryRadio::System, &off),
+            off.to_string()
         );
         let long = format!("{}\nsecond line", "x".repeat(200));
-        let summary = radio_error_summary(&native, &long);
-        assert!(summary.ends_with(&format!("({}…)", "x".repeat(120))));
-        assert!(!summary.contains("second"));
+        let text = radio_problem_text(&AccessoryRadio::System, &long.into());
+        assert!(text.ends_with(&format!("({}…)", "x".repeat(120))));
+        assert!(!text.contains("second"));
         assert_eq!(
-            radio_error_summary(&native, "scan timed out"),
+            radio_problem_text(&AccessoryRadio::System, &"scan timed out".into()),
             "Odyssey couldn't use this computer's Bluetooth. Turn Bluetooth off, then turn it back on. (scan timed out)",
         );
+        let no_reply = "no reply".into();
+        let on_the_dongle =
+            "Odyssey couldn't use this dongle. Unplug it, then plug it back in. (no reply)";
+        assert_eq!(radio_problem_text(&dongle, &no_reply), on_the_dongle);
         assert_eq!(
-            radio_error_summary(&AccessoryRadio::Dongle { id: "A".into() }, "no adapter"),
-            "Odyssey couldn't use this dongle. Unplug it, then plug it back in. (no adapter)",
+            accessory_problem_text(
+                &dongle,
+                AccessoryConnectionState::RadioUnavailable,
+                &no_reply
+            ),
+            on_the_dongle,
+        );
+        // The dongle works, so it isn't to blame.
+        assert_eq!(
+            accessory_problem_text(&dongle, AccessoryConnectionState::Failed, &no_reply),
+            "Make sure the accessory is turned on and within range. Odyssey keeps trying to connect. (no reply)",
         );
     }
 
@@ -345,7 +357,7 @@ mod tests {
             accessory_capacity: None,
             connections: Vec::new(),
             nearby: Vec::new(),
-            error: None,
+            problem: None,
         };
         let mut radios = vec![default];
         assert!(find_radio(&radios, &selected).is_none());

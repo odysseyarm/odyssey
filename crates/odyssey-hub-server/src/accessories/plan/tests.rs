@@ -44,10 +44,10 @@ fn version(patch: u8) -> FirmwareVersion {
     format!("0.1.{patch}").parse().unwrap()
 }
 
-fn answered(patch: u8, advice: Option<&'static str>) -> MarkerUpdateStatus {
+fn answered(patch: u8, problem: Option<AccessoryProblem>) -> MarkerUpdateStatus {
     MarkerUpdateStatus {
         ota_version: Some(version(patch).to_string()),
-        advice,
+        problem,
     }
 }
 
@@ -69,7 +69,7 @@ struct Manager {
     running: Vec<Running>,
     /// Requests that got no answer yet.
     waiting: BTreeSet<u32>,
-    refused: Vec<(u32, String)>,
+    refused: Vec<(u32, AccessoryProblem)>,
     requests: u32,
 }
 
@@ -86,6 +86,7 @@ impl Manager {
             refused: Vec::new(),
             requests: 0,
         };
+        manager.plan.enumerated(None, HashMap::new());
         manager.set_radio(&first(), Some((true, true)));
         manager.make_default(Some(&first()));
         manager
@@ -104,6 +105,19 @@ impl Manager {
                 is_default,
                 ..empty_radio(radio.clone(), "test".into())
             });
+        }
+    }
+
+    /// `radio` hears these accessories and no others.
+    fn hear(&mut self, radio: &AccessoryRadio, addresses: &[Address]) {
+        if let Some(info) = self.plan.radio_mut(radio) {
+            let heard = addresses.iter().map(|&address| DiscoveredAccessory {
+                address,
+                name: "test".into(),
+                ty: AccessoryType::DryFireMag,
+                pairing_window_expires_at_ms: None,
+            });
+            info.nearby = heard.collect();
         }
     }
 
@@ -162,9 +176,9 @@ impl Manager {
                     assert!(!session.stopping, "stopped once");
                     session.stopping = true;
                 }
-                Step::Refuse { request, error } => {
+                Step::Refuse { request, problem } => {
                     assert!(self.waiting.remove(&request), "one answer");
-                    self.refused.push((request, error));
+                    self.refused.push((request, problem));
                 }
             }
         }
@@ -272,10 +286,19 @@ impl Manager {
             .unwrap()
     }
 
+    /// How clients see the accessory at `address`, which belongs to `radio`.
+    fn link(
+        &self,
+        radio: &AccessoryRadio,
+        address: Address,
+    ) -> (AccessoryConnectionState, Option<AccessoryProblem>) {
+        let mut connections = self.published(radio).connections.into_iter();
+        let link = connections.find(|link| link.address == address).unwrap();
+        (link.state, link.problem)
+    }
+
     fn state(&self, radio: &AccessoryRadio, address: Address) -> AccessoryConnectionState {
-        let connections = self.published(radio).connections;
-        let at = connections.iter().find(|link| link.address == address);
-        at.unwrap().state
+        self.link(radio, address).0
     }
 }
 
@@ -317,12 +340,15 @@ fn a_request_without_a_radio_hears_why() {
     let missing = manager.request(A, elsewhere.clone()).unwrap();
     manager.run();
     manager.set_radio(&dongle(), Some((true, false)));
-    manager.plan.radio_mut(&dongle()).unwrap().error = Some("too old".into());
-    let unsupported = manager.request(A, elsewhere).unwrap();
+    let just_found = manager.request(A, elsewhere.clone()).unwrap();
+    manager.run();
+    manager.plan.radio_mut(&dongle()).unwrap().problem = Some(AccessoryProblem::DongleOutdated);
+    let outdated = manager.request(A, elsewhere).unwrap();
     manager.run();
     let expected = [
-        (missing, RADIO_UNAVAILABLE.to_owned()),
-        (unsupported, "too old".to_owned()),
+        (missing, AccessoryProblem::DongleUnplugged),
+        (just_found, AccessoryProblem::NotReady),
+        (outdated, AccessoryProblem::DongleOutdated),
     ];
     assert_eq!(manager.refused, expected);
 }
@@ -368,7 +394,8 @@ fn version_checks_back_off_until_the_marker_answers() {
     }
     // One that needs an update is asked again, but is in reach.
     manager.settle();
-    manager.plan.marker_updated(A, answered(3, Some("Update")));
+    let outdated = AccessoryProblem::BoardOutdated;
+    manager.plan.marker_updated(A, answered(3, Some(outdated)));
     manager.end(A);
     manager.settle();
     manager.now = manager.plan.next_check(manager.now).unwrap();
@@ -466,7 +493,7 @@ fn what_an_earlier_session_says_does_not_count() {
     manager.end(A);
     manager.run();
     manager.plan.reported(A, earlier, SessionStatus::Connected);
-    assert_eq!(manager.state(&first(), A), AccessoryConnectionState::Idle);
+    assert!(!manager.plan.published().1[&A].1);
     manager.plan.ended(A, earlier);
     assert!(!manager.run(), "the new session goes on");
 }
@@ -516,14 +543,8 @@ fn an_accessory_never_moves_to_another_radio_by_itself() {
     let mag = accessory(AccessoryType::DryFireMag, dongle());
     let mut manager = Manager::new([(A, mag.clone())]);
     manager.set_radio(&dongle(), Some((true, true)));
-    let seen = DiscoveredAccessory {
-        address: A,
-        name: "mag".into(),
-        ty: AccessoryType::DryFireMag,
-        pairing_window_expires_at_ms: None,
-    };
     for radio in [first(), dongle()] {
-        manager.plan.radio_mut(&radio).unwrap().nearby = vec![seen.clone()];
+        manager.hear(&radio, &[A]);
     }
     manager.run();
     manager.report(A, SessionStatus::Connected);
@@ -570,17 +591,163 @@ fn an_adapter_counts_its_connections_and_has_no_limit() {
 }
 
 #[test]
-fn advice_stays_until_the_marker_is_updated() {
+fn a_board_that_needs_an_update_says_so_until_it_has_one() {
     let mut manager = Manager::new([(A, board())]);
-    let advice = "Update marker board";
-    for (advice, state) in [
-        (Some(advice), AccessoryConnectionState::Failed),
+    manager.hear(&first(), &[A]);
+    for (problem, state) in [
+        (
+            Some(AccessoryProblem::BoardOutdated),
+            AccessoryConnectionState::Failed,
+        ),
         (None, AccessoryConnectionState::Idle),
     ] {
-        manager.plan.marker_updated(A, answered(3, advice));
-        let link = manager.published(&first()).connections.remove(0);
-        assert_eq!((link.state, link.error.as_deref()), (state, advice));
+        manager.plan.marker_updated(A, answered(3, problem.clone()));
+        assert_eq!(manager.link(&first(), A), (state, problem));
         assert!(!manager.plan.published().1[&A].1);
+    }
+}
+
+#[test]
+fn an_accessory_that_is_off_is_out_of_range_and_not_a_failure() {
+    use AccessoryConnectionState as State;
+
+    let failed = || SessionStatus::Failed("no answer".into());
+    for info in [mag(), board()] {
+        let mut manager = Manager::new([(A, info)]);
+        manager.demand(1);
+        manager.run();
+        for (status, heard, off) in [
+            (SessionStatus::Idle, State::Idle, State::OutOfRange),
+            (
+                SessionStatus::Searching,
+                State::Connecting,
+                State::OutOfRange,
+            ),
+            (
+                SessionStatus::Connecting,
+                State::Connecting,
+                State::OutOfRange,
+            ),
+            (failed(), State::Failed, State::OutOfRange),
+            // A shot sensor doesn't advertise while it is connected.
+            (SessionStatus::Connected, State::Connected, State::Connected),
+        ] {
+            manager.report(A, status);
+            manager.hear(&first(), &[A]);
+            assert_eq!(manager.state(&first(), A), heard);
+            manager.hear(&first(), &[B]);
+            assert_eq!(manager.link(&first(), A), (off, None));
+        }
+    }
+}
+
+#[test]
+fn someone_who_pairs_an_accessory_sees_it_connect() {
+    let mut manager = Manager::new([]);
+    manager.request(A, mag());
+    manager.run();
+    manager.report(A, SessionStatus::Connecting);
+    assert_eq!(
+        manager.state(&first(), A),
+        AccessoryConnectionState::Connecting
+    );
+}
+
+/// Each tells the user something else to do.
+#[test]
+fn a_radio_that_cannot_be_used_says_why() {
+    use AccessoryProblem as Problem;
+    type Situation = fn(&mut Manager);
+
+    let on_dongle = || accessory(AccessoryType::DryFireMag, dongle());
+    let native = |id: &str| {
+        let radio = AccessoryRadio::Native { id: id.into() };
+        accessory(AccessoryType::DryFireMag, radio)
+    };
+    let stack = || Problem::from("the Bluetooth service stopped");
+    let turned_off: Situation = |manager| manager.set_radio(&first(), Some((false, true)));
+    let gone: Situation = |manager| manager.set_radio(&first(), None);
+    let failed: Situation = |manager| {
+        manager.set_radio(&first(), None);
+        let problem = "the Bluetooth service stopped".into();
+        manager.plan.enumerated(Some(problem), HashMap::new());
+    };
+    let off_on_windows: Situation = |manager| {
+        manager.set_radio(&first(), None);
+        let problem = AccessoryProblem::RadioOff;
+        manager.plan.enumerated(Some(problem), HashMap::new());
+    };
+    let nothing: Situation = |_| {};
+    let needs_attention: Situation = |manager| {
+        let problem = Some(AccessoryProblem::DongleUnusable);
+        manager
+            .plan
+            .enumerated(None, [("dongle".into(), problem)].into());
+    };
+    let old_dongle: Situation = |manager| {
+        manager.set_radio(&dongle(), Some((true, false)));
+        manager.plan.radio_mut(&dongle()).unwrap().problem = Some(AccessoryProblem::DongleOutdated);
+    };
+    for (what, info, happens, expected) in [
+        ("turned off", mag(), turned_off, Problem::RadioOff),
+        ("turned off", native("first"), turned_off, Problem::RadioOff),
+        ("off on Windows", mag(), off_on_windows, Problem::RadioOff),
+        ("no adapter", mag(), gone, Problem::NoRadio),
+        (
+            "another adapter",
+            native("second"),
+            nothing,
+            Problem::NoRadio,
+        ),
+        ("broken", mag(), failed, stack()),
+        ("unplugged", on_dongle(), nothing, Problem::DongleUnplugged),
+        // What is wrong with the computer's own Bluetooth is no news about a dongle.
+        ("unplugged", on_dongle(), failed, Problem::DongleUnplugged),
+        (
+            "old dongle",
+            on_dongle(),
+            old_dongle,
+            Problem::DongleOutdated,
+        ),
+        // It is plugged in, so "plug it in" would be wrong.
+        (
+            "no permission",
+            on_dongle(),
+            needs_attention,
+            Problem::DongleUnusable,
+        ),
+    ] {
+        let mut manager = Manager::new([(A, info.clone())]);
+        happens(&mut manager);
+        manager.settle();
+        let radio = manager.plan.route(&info.radio).unwrap_or(&info.radio);
+        let radio = manager.published(radio);
+        assert_eq!(radio.problem, Some(expected.clone()), "{what}");
+        let link = &radio.connections[0];
+        assert_eq!(link.state, AccessoryConnectionState::RadioUnavailable);
+        assert_eq!(link.problem, Some(expected), "{what}");
+    }
+}
+
+/// Otherwise every start of Odyssey would show a false alarm for a moment.
+#[test]
+fn a_radio_that_nobody_has_asked_yet_is_no_problem() {
+    let info = accessory(AccessoryType::DryFireMag, dongle());
+    let not_listed = Plan::<u32>::new([(A, info.clone())].into(), MarkerDemandCounts::default());
+    let mut just_found = Manager::new([(A, info.clone())]);
+    just_found.set_radio(&dongle(), Some((true, false)));
+    let mut starting = Manager::new([(A, info)]);
+    let unusable = [("dongle".into(), None)].into();
+    starting.plan.enumerated(None, unusable);
+    for plan in [&not_listed, &just_found.plan, &starting.plan] {
+        let (radios, _) = plan.published();
+        let radio = radios.iter().find(|radio| radio.radio == dongle()).unwrap();
+        assert_eq!(radio.problem, None);
+        let link = &radio.connections[0];
+        assert_eq!(
+            (link.state, &link.problem),
+            (AccessoryConnectionState::Connecting, &None)
+        );
     }
 }
 
@@ -595,7 +762,8 @@ enum Happening {
     Report(Index, SessionStatus),
     /// A session ends, whether it was asked to or not.
     End(Index),
-    MarkerUpdate(Address, Option<&'static str>),
+    MarkerUpdate(Address, Option<AccessoryProblem>),
+    Hear(AccessoryRadio, Vec<Address>),
     Usb(Address, u8),
     Wait(u64),
 }
@@ -634,8 +802,10 @@ fn happening() -> impl Strategy<Value = Happening> {
         2 => (address(), info()).prop_map(|(address, info)| Happening::Request(address, info)),
         2 => (any::<Index>(), status).prop_map(|(session, status)| Happening::Report(session, status)),
         4 => any::<Index>().prop_map(Happening::End),
-        1 => (address(), prop::option::of(Just("Update")))
-            .prop_map(|(address, advice)| Happening::MarkerUpdate(address, advice)),
+        1 => (address(), prop::option::of(Just(AccessoryProblem::BoardOutdated)))
+            .prop_map(|(address, problem)| Happening::MarkerUpdate(address, problem)),
+        2 => (radio(), prop::collection::vec(address(), 0..3))
+            .prop_map(|(radio, heard)| Happening::Hear(radio, heard)),
         1 => (address(), 0..3_u8).prop_map(|(address, patch)| Happening::Usb(address, patch)),
         2 => (0..400_u64).prop_map(Happening::Wait),
     ]
@@ -665,9 +835,10 @@ impl Manager {
                     self.end(address);
                 }
             }
-            Happening::MarkerUpdate(address, advice) => {
-                self.plan.marker_updated(address, answered(1, advice));
+            Happening::MarkerUpdate(address, problem) => {
+                self.plan.marker_updated(address, answered(1, problem));
             }
+            Happening::Hear(radio, addresses) => self.hear(&radio, &addresses),
             Happening::Usb(address, patch) => self.plan.seen_on_usb(address, version(patch)),
             Happening::Wait(seconds) => self.now += Duration::from_secs(seconds),
         }
@@ -696,9 +867,14 @@ impl Manager {
             self.waiting, running,
             "every request runs or got its answer"
         );
-        let (_, map) = self.plan.published();
+        let (radios, map) = self.plan.published();
         let published: BTreeSet<_> = map.keys().collect();
         assert_eq!(published, self.configured.keys().collect());
+        for link in radios.iter().flat_map(|radio| &radio.connections) {
+            use AccessoryConnectionState as State;
+            let troubled = matches!(link.state, State::Failed | State::RadioUnavailable);
+            assert_eq!(link.problem.is_some(), troubled, "{link:?}");
+        }
     }
 }
 

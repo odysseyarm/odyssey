@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use odyssey_hub_common::accessory::{
     AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap,
-    AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
+    AccessoryMap, AccessoryProblem, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
 };
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use tokio::time::Instant;
@@ -19,8 +19,6 @@ use super::{MarkerDemandCounts, MarkerUpdateStatus, SessionStatus, marker_active
 /// radio for up to 10 s when the marker is off, so the wait doubles up to [`CHECK_RETRY_MAX`].
 const CHECK_RETRY: Duration = Duration::from_secs(10);
 const CHECK_RETRY_MAX: Duration = Duration::from_secs(300);
-const RADIO_UNAVAILABLE: &str =
-    "Selected accessory radio unavailable or accessory capability not supported";
 
 pub(super) type Address = [u8; 6];
 
@@ -49,7 +47,7 @@ pub(super) enum Step<R> {
     /// The request can't start.
     Refuse {
         request: R,
-        error: String,
+        problem: AccessoryProblem,
     },
 }
 
@@ -127,8 +125,13 @@ pub(super) struct Plan<R> {
     configured: AccessoryInfoMap,
     demand: MarkerDemandCounts,
     radios: HashMap<AccessoryRadio, AccessoryRadioInfo>,
+    /// Whether the radios have been listed at least once.
+    enumerated: bool,
     /// Why the host's own Bluetooth can't be used.
-    native_error: Option<String>,
+    native_problem: Option<AccessoryProblem>,
+    /// The dongles that are plugged in and can't be used, by serial number. `None` for one that may
+    /// be ready in a moment.
+    unusable_dongles: HashMap<String, Option<AccessoryProblem>>,
     places: BTreeMap<Address, Place<R>>,
     generation: u64,
     marker_updates: HashMap<Address, MarkerUpdateStatus>,
@@ -143,7 +146,9 @@ impl<R> Plan<R> {
             configured,
             demand,
             radios: HashMap::new(),
-            native_error: None,
+            enumerated: false,
+            native_problem: None,
+            unusable_dongles: HashMap::new(),
             places: BTreeMap::new(),
             generation: 0,
             marker_updates: HashMap::new(),
@@ -172,10 +177,17 @@ impl<R> Plan<R> {
         self.demand = demand;
     }
 
-    /// Returns whether that is news.
-    pub(super) fn set_native_error(&mut self, error: Option<String>) -> bool {
-        let changed = self.native_error != error;
-        self.native_error = error;
+    /// The radios have been listed, with `native_problem` for the host's own Bluetooth. Returns
+    /// whether that problem is news.
+    pub(super) fn enumerated(
+        &mut self,
+        native_problem: Option<AccessoryProblem>,
+        unusable_dongles: HashMap<String, Option<AccessoryProblem>>,
+    ) -> bool {
+        self.enumerated = true;
+        self.unusable_dongles = unusable_dongles;
+        let changed = self.native_problem != native_problem;
+        self.native_problem = native_problem;
         changed
     }
 
@@ -183,8 +195,8 @@ impl<R> Plan<R> {
         self.radios.insert(radio.radio.clone(), radio);
     }
 
-    pub(super) fn remove_radio(&mut self, radio: &AccessoryRadio) {
-        self.radios.remove(radio);
+    pub(super) fn remove_radio(&mut self, radio: &AccessoryRadio) -> Option<AccessoryRadioInfo> {
+        self.radios.remove(radio)
     }
 
     pub(super) fn radio_mut(&mut self, radio: &AccessoryRadio) -> Option<&mut AccessoryRadioInfo> {
@@ -350,7 +362,7 @@ impl<R> Plan<R> {
             && self
                 .marker_updates
                 .get(&address)
-                .is_none_or(|status| status.advice.is_some())
+                .is_none_or(|status| status.problem.is_some())
             && self
                 .checks
                 .get(&address)
@@ -381,11 +393,11 @@ impl<R> Plan<R> {
         let Some(radio) = self.usable_radio(&info.radio).cloned() else {
             self.places.remove(&address);
             if let Work::Requested(request) = work {
-                let error = self
-                    .route(&info.radio)
-                    .and_then(|radio| self.radios.get(radio)?.error.clone())
-                    .unwrap_or_else(|| RADIO_UNAVAILABLE.into());
-                steps.push(Step::Refuse { request, error });
+                let problem = self.radio_problem(&info.radio);
+                steps.push(Step::Refuse {
+                    request,
+                    problem: problem.unwrap_or(AccessoryProblem::NotReady),
+                });
             }
             return;
         };
@@ -424,6 +436,67 @@ impl<R> Plan<R> {
         (radio.available && radio.accessory_supported).then_some(&radio.radio)
     }
 
+    /// Why nothing can be reached over `radio`, or what it last had trouble with. `None` while
+    /// nobody knows yet.
+    fn radio_problem(&self, radio: &AccessoryRadio) -> Option<AccessoryProblem> {
+        let known = self.route(radio).and_then(|radio| self.radios.get(radio));
+        if let Some(known) = known.filter(|known| known.available) {
+            return known.problem.clone();
+        }
+        if !self.enumerated {
+            return None;
+        }
+        if let AccessoryRadio::Dongle { id } = radio {
+            return match self.unusable_dongles.get(id) {
+                Some(problem) => problem.clone(),
+                None => Some(AccessoryProblem::DongleUnplugged),
+            };
+        }
+        let own = self.native_problem.clone();
+        own.or(Some(match known {
+            Some(_) => AccessoryProblem::RadioOff,
+            None => AccessoryProblem::NoRadio,
+        }))
+    }
+
+    /// How the accessory at `address` is doing over the radio that clients see as `radio`.
+    fn connection_state(
+        &self,
+        address: Address,
+        radio: &AccessoryRadioInfo,
+    ) -> (AccessoryConnectionState, Option<AccessoryProblem>) {
+        use AccessoryConnectionState as State;
+
+        if !radio.available || !radio.accessory_supported {
+            return match &radio.problem {
+                Some(problem) => (State::RadioUnavailable, Some(problem.clone())),
+                // It was only just found.
+                None => (State::Connecting, None),
+            };
+        }
+        let marker = self.marker_updates.get(&address);
+        if let Some(problem) = marker.and_then(|status| status.problem.clone()) {
+            return (State::Failed, Some(problem));
+        }
+        let session = self.session_on(address, &radio.radio);
+        let status = session.and_then(|session| session.status.as_ref());
+        // A session tries to reach an accessory that is off as well.
+        let wanted_now = session.is_some_and(|session| session.kind == Kind::Requested);
+        let heard = radio.nearby.iter().any(|item| item.address == address);
+        match status.unwrap_or(&SessionStatus::Idle) {
+            SessionStatus::Connected => (State::Connected, None),
+            _ if !heard && !wanted_now => (State::OutOfRange, None),
+            SessionStatus::Idle => (State::Idle, None),
+            SessionStatus::Searching | SessionStatus::Connecting => (State::Connecting, None),
+            SessionStatus::Failed(problem) => (State::Failed, Some(problem.clone())),
+        }
+    }
+
+    fn session_on(&self, address: Address, radio: &AccessoryRadio) -> Option<&Session> {
+        let session = self.places.get(&address)?.session.as_ref();
+        session.filter(|session| session.radio == *radio)
+    }
+
     /// The radios and accessories as clients see them.
     pub(super) fn published(&self) -> (Vec<AccessoryRadioInfo>, AccessoryMap) {
         let mut configured = self.configured.clone();
@@ -436,12 +509,10 @@ impl<R> Plan<R> {
         }
         let mut radios: Vec<_> = self.radios.values().cloned().collect();
         if !radios.iter().any(|radio| radio.is_default) {
-            let mut system = empty_radio(
+            radios.push(empty_radio(
                 AccessoryRadio::System,
                 "System Bluetooth (unavailable)".into(),
-            );
-            system.error.clone_from(&self.native_error);
-            radios.push(system);
+            ));
         }
         for radio in &mut radios {
             radio.connections.clear();
@@ -473,45 +544,21 @@ impl<R> Plan<R> {
                     radios.len() - 1
                 });
             let radio = &mut radios[index];
-            if !radio.available && !matches!(route, AccessoryRadio::Dongle { .. }) {
-                radio.error.clone_from(&self.native_error);
-            }
-            let status = self
-                .places
-                .get(&address)
-                .and_then(|place| place.session.as_ref())
-                .filter(|session| session.radio == *route)
-                .and_then(|session| session.status.as_ref());
-            let marker = self.marker_updates.get(&address);
-            let (state, error) = if !radio.available || !radio.accessory_supported {
-                (
-                    AccessoryConnectionState::RadioUnavailable,
-                    Some(
-                        radio
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| RADIO_UNAVAILABLE.into()),
-                    ),
-                )
-            } else if let Some(advice) = marker.and_then(|status| status.advice) {
-                (AccessoryConnectionState::Failed, Some(advice.into()))
-            } else {
-                status.unwrap_or(&SessionStatus::Idle).published()
-            };
+            radio.problem = self.radio_problem(route);
+            let (state, problem) = self.connection_state(address, radio);
             if !matches!(radio.radio, AccessoryRadio::Dongle { .. }) {
-                if state == AccessoryConnectionState::Connected {
-                    radio.connected_accessories += 1;
-                }
-                if state == AccessoryConnectionState::Connecting
-                    && status != Some(&SessionStatus::Searching)
-                {
-                    radio.connecting_accessories += 1;
+                let session = self.session_on(address, route);
+                match session.and_then(|session| session.status.as_ref()) {
+                    Some(SessionStatus::Connected) => radio.connected_accessories += 1,
+                    Some(SessionStatus::Connecting) => radio.connecting_accessories += 1,
+                    _ => {}
                 }
             }
+            let marker = self.marker_updates.get(&address);
             radio.connections.push(AccessoryConnectionInfo {
                 address,
                 state,
-                error,
+                problem,
                 firmware_version: marker.and_then(|status| status.ota_version.clone()),
             });
             if let Some(persisted) = self.configured.get(&address) {
@@ -522,6 +569,7 @@ impl<R> Plan<R> {
             }
         }
         for radio in &mut radios {
+            radio.problem = self.radio_problem(&radio.radio);
             radio
                 .connections
                 .sort_by_key(|connection| connection.address);
@@ -555,7 +603,7 @@ pub(super) fn empty_radio(radio: AccessoryRadio, name: String) -> AccessoryRadio
         accessory_capacity: None,
         connections: Vec::new(),
         nearby: Vec::new(),
-        error: None,
+        problem: None,
     }
 }
 

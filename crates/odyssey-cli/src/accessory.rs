@@ -104,9 +104,9 @@ fn print_radios(radios: &[AccessoryRadioInfo]) {
             radio_value(&radio.radio),
             if radio.available { "" } else { " unavailable" },
             radio
-                .error
+                .problem
                 .as_ref()
-                .map_or_else(String::new, |error| format!(" error: {error}")),
+                .map_or_else(String::new, |problem| format!(": {problem}")),
         );
         for connection in &radio.connections {
             println!(
@@ -114,9 +114,9 @@ fn print_radios(radios: &[AccessoryRadioInfo]) {
                 format_bd_addr(connection.address),
                 connection.state,
                 connection
-                    .error
+                    .problem
                     .as_ref()
-                    .map_or_else(String::new, |error| format!(": {error}")),
+                    .map_or_else(String::new, |problem| format!(": {problem}")),
             );
         }
         for nearby in &radio.nearby {

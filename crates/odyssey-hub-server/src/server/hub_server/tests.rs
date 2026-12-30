@@ -1,3 +1,5 @@
+use odyssey_hub_common::accessory::AccessoryProblem;
+
 use super::*;
 
 fn server() -> HubServer {
@@ -46,7 +48,7 @@ async fn radio_rpc_stream_preserves_unknown_capacity_fixed_route_errors_and_clon
         accessory_capacity: None,
         connections: Vec::new(),
         nearby: Vec::new(),
-        error: None,
+        problem: None,
     };
     snapshots.send_replace(vec![native.clone()]);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -85,11 +87,11 @@ async fn radio_rpc_stream_preserves_unknown_capacity_fixed_route_errors_and_clon
     native.available = false;
     native.connected_accessories = 0;
     native.connecting_accessories = 0;
-    native.error = Some("org.bluez.Error.NotReady: adapter powered off".into());
+    native.problem = Some(AccessoryProblem::RadioOff);
     native.connections.push(AccessoryConnectionInfo {
         address: [7; 6],
         state: AccessoryConnectionState::RadioUnavailable,
-        error: Some("org.bluez.Error.NotReady: adapter powered off".into()),
+        problem: Some(AccessoryProblem::RadioOff),
         firmware_version: None,
     });
     snapshots.send_replace(vec![native.clone()]);

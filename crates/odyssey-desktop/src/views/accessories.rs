@@ -3,7 +3,7 @@
 
 mod edits;
 mod hub_sync;
-pub(super) mod radios;
+pub(crate) mod radios;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU64;
@@ -20,8 +20,8 @@ use hub_sync::Known;
 use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
     AccessoryAssignment, AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo,
-    AccessoryInfoMap, AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
-    DiscoveredAccessory, NewAccessory,
+    AccessoryInfoMap, AccessoryMap, AccessoryProblem, AccessoryRadio, AccessoryRadioInfo,
+    AccessoryType, DiscoveredAccessory, NewAccessory,
 };
 use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
 use odyssey_hub_server::firmware;
@@ -29,7 +29,7 @@ use odyssey_hub_server::firmware;
 use super::devices::{Sheet, fact};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::components::wizard::Icon;
-use crate::hub::{Hub, HubHandle, MarkerUpdate, marker_present};
+use crate::hub::{Hub, HubHandle, MarkerUpdate};
 use crate::runtime;
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::screen_label;
@@ -195,22 +195,45 @@ struct Link<'a> {
     state: AccessoryConnectionState,
     connection: Option<&'a AccessoryConnectionInfo>,
     radio: Option<&'a AccessoryRadioInfo>,
-    /// A board that is turned off or out of range.
-    away: bool,
 }
 
-const fn link_words(state: AccessoryConnectionState) -> (&'static str, Icon) {
+impl Link<'_> {
+    fn is_away(&self) -> bool {
+        self.state == AccessoryConnectionState::OutOfRange
+    }
+
+    fn problem(&self) -> Option<&AccessoryProblem> {
+        self.connection?.problem.as_ref()
+    }
+
+    fn words(&self) -> (&'static str, Icon) {
+        link_words(self.state, self.problem())
+    }
+}
+
+const fn link_words(
+    state: AccessoryConnectionState,
+    problem: Option<&AccessoryProblem>,
+) -> (&'static str, Icon) {
     match state {
         AccessoryConnectionState::Idle => ("Connects when needed", Icon::Check),
         AccessoryConnectionState::Connecting => ("Connecting…", Icon::Info),
         AccessoryConnectionState::Connected => ("Connected", Icon::Check),
         AccessoryConnectionState::Failed => ("Couldn't connect", Icon::Warning),
-        AccessoryConnectionState::RadioUnavailable => ("Bluetooth unavailable", Icon::Warning),
+        AccessoryConnectionState::RadioUnavailable => {
+            let words = match problem {
+                Some(AccessoryProblem::DongleUnplugged) => "Dongle not plugged in",
+                Some(AccessoryProblem::RadioOff) => "Bluetooth is turned off",
+                _ => "Bluetooth unavailable",
+            };
+            (words, Icon::Warning)
+        }
+        AccessoryConnectionState::OutOfRange => ("Off or not within range", Icon::Info),
     }
 }
 
-fn link_status(state: AccessoryConnectionState, p: &Palette) -> Div {
-    let (words, glyph) = link_words(state);
+fn link_status(link: &Link<'_>, p: &Palette) -> Div {
+    let (words, glyph) = link.words();
     let ink = match glyph {
         Icon::Check => p.success_ink,
         Icon::Warning => p.warning_ink,
@@ -448,32 +471,20 @@ impl AccessoriesView {
 
     /// How this computer reaches a paired accessory right now.
     fn link<'a>(&self, id: [u8; 6], radios: &'a [AccessoryRadioInfo]) -> Link<'a> {
-        let info = &self.infos[&id];
-        let is_board = info.ty == AccessoryType::MarkerControlBoard;
-        let radio = radios::find_radio(radios, &info.radio);
+        let radio = radios::find_radio(radios, &self.infos[&id].radio);
         let connection = radio.and_then(|radio| {
             radio
                 .connections
                 .iter()
                 .find(|connection| connection.address == id)
         });
-        let fallback = if radio.is_none_or(|radio| !radio.available) {
-            AccessoryConnectionState::RadioUnavailable
-        } else if self.is_connected(id) {
-            AccessoryConnectionState::Connected
-        } else if is_board {
-            AccessoryConnectionState::Idle
-        } else {
-            AccessoryConnectionState::Connecting
-        };
-        let failed = connection.is_some_and(|connection| {
-            connection.state == AccessoryConnectionState::Failed && connection.error.is_some()
-        });
         Link {
-            state: connection.map_or(fallback, |connection| connection.state),
+            // The hub lists the connection of one that was only just added a moment later.
+            state: connection.map_or(AccessoryConnectionState::Connecting, |connection| {
+                connection.state
+            }),
             connection,
             radio,
-            away: is_board && !marker_present(radios, id) && !failed,
         }
     }
 
@@ -495,17 +506,13 @@ impl AccessoriesView {
         let info = &self.infos[&id];
         let is_board = info.ty == AccessoryType::MarkerControlBoard;
         let link = self.link(id, radios);
-        let reachable = !link.away && link.state != AccessoryConnectionState::RadioUnavailable;
+        let reachable = !link.is_away() && link.state != AccessoryConnectionState::RadioUnavailable;
         Listed {
             id,
             name: info.name.clone(),
             is_board,
             reachable,
-            status: if link.away {
-                ui::status(Icon::Info, p.fg_muted, "Not within range", p)
-            } else {
-                link_status(link.state, p)
-            },
+            status: link_status(&link, p),
             note: if is_board && self.firmware(&link).1 {
                 Some("Firmware update".into())
             } else if is_board {
@@ -547,14 +554,7 @@ impl AccessoriesView {
             .is_some_and(|radio| radio.available && radio.accessory_supported);
 
         let mut sheet = Sheet {
-            facts: vec![(
-                "Status",
-                fact(if link.away {
-                    "Not within range"
-                } else {
-                    link_words(link.state).0
-                }),
-            )],
+            facts: vec![("Status", fact(link.words().0))],
             ..Sheet::default()
         };
         if let Some(installed) = installed {
@@ -562,11 +562,8 @@ impl AccessoriesView {
         }
         sheet.facts.push(("Address", fact(format_address(id))));
 
-        let error = link
-            .connection
-            .and_then(|connection| connection.error.as_ref());
-        if let Some(error) = error {
-            let text = error_summary(info, link.state, error);
+        if let Some(problem) = link.problem() {
+            let text = radios::accessory_problem_text(&info.radio, link.state, problem);
             sheet
                 .notices
                 .push(ui::alert(AlertKind::Danger, p, text).into_any_element());
@@ -587,7 +584,7 @@ impl AccessoriesView {
                 .into_any_element(),
             });
         }
-        if is_board && !link.away && (newer || updating == Some(id)) {
+        if is_board && !link.is_away() && (newer || updating == Some(id)) {
             let label = if updating == Some(id) {
                 "Updating…"
             } else {
@@ -602,34 +599,35 @@ impl AccessoriesView {
             );
         }
 
-        if !link.away {
-            let (label, note) = if is_board {
-                ("Screen", "The markers turn on while you use this screen.")
-            } else {
-                ("Tracker", "Tells Odyssey when you fire this tracker.")
-            };
-            if let Some(select) = self.selects.get(&id) {
-                let select = self.dropdown(id, select, format!("{label} for {}", info.name));
-                sheet
-                    .rows
-                    .push(ui::row(p, label, Some(note.into()), select).into_any_element());
-            }
+        let (label, note) = if is_board {
+            ("Screen", "The markers turn on while you use this screen.")
+        } else {
+            ("Tracker", "Tells Odyssey when you fire this tracker.")
+        };
+        if let Some(select) = self.selects.get(&id) {
+            let select = self.dropdown(id, select, format!("{label} for {}", info.name));
+            sheet
+                .rows
+                .push(ui::row(p, label, Some(note.into()), select).into_any_element());
+        }
+        // Another connection may hear one that its own doesn't, and then it can move there.
+        if !link.is_away() || is_heard(&radios, id) {
             sheet.rows.push(self.radio_row(id, info, &radios, p, cx));
-            if is_board {
-                let label = if self.resetting == Some(id) {
-                    "Resetting…"
-                } else {
-                    "Reset"
-                };
-                let reset = button("reset-auto", label, ButtonKind::Secondary, p)
-                    .small()
-                    .disabled(self.is_radio_busy() || self.is_changing(id) || !usable)
-                    .on_click(cx.listener(move |this, _, _, cx| this.reset_marker_mode(id, cx)));
-                let note = "If the markers stay on after you're done, reset it.";
-                sheet.rows.push(
-                    ui::row(p, "Automatic mode", Some(note.into()), reset).into_any_element(),
-                );
-            }
+        }
+        if is_board && !link.is_away() {
+            let label = if self.resetting == Some(id) {
+                "Resetting…"
+            } else {
+                "Reset"
+            };
+            let reset = button("reset-auto", label, ButtonKind::Secondary, p)
+                .small()
+                .disabled(self.is_radio_busy() || self.is_changing(id) || !usable)
+                .on_click(cx.listener(move |this, _, _, cx| this.reset_marker_mode(id, cx)));
+            let note = "If the markers stay on after you're done, reset it.";
+            sheet
+                .rows
+                .push(ui::row(p, "Automatic mode", Some(note.into()), reset).into_any_element());
         }
         let forget = button("forget-accessory", "Forget", ButtonKind::Secondary, p)
             .small()
@@ -801,44 +799,17 @@ fn marker_bundled_version() -> Option<FirmwareVersion> {
     entry.version.parse().ok()
 }
 
-fn error_summary(info: &AccessoryInfo, state: AccessoryConnectionState, error: &str) -> String {
-    match (state, info.ty) {
-        // The hub words these for the user, and they can ask for an update.
-        (AccessoryConnectionState::Failed, AccessoryType::MarkerControlBoard) => error.into(),
-        (AccessoryConnectionState::Failed, _) => radios::connect_error_summary(error),
-        _ => radios::radio_error_summary(&info.radio, error).into_owned(),
-    }
+/// Whether an accessory can be paired over any of `radios` right now.
+fn is_heard(radios: &[AccessoryRadioInfo], id: [u8; 6]) -> bool {
+    let mut usable = radios
+        .iter()
+        .filter(|radio| radio.available && radio.accessory_supported);
+    usable.any(|radio| radio.nearby.iter().any(|seen| seen.address == id))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_shot_sensor_that_is_off_does_not_blame_the_radio() {
-        let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
-        info.radio = AccessoryRadio::Dongle { id: "A".into() };
-        let error = "accessory not discovered on selected dongle";
-        assert_eq!(
-            error_summary(&info, AccessoryConnectionState::Failed, error),
-            format!(
-                "Make sure the accessory is turned on and within range. Odyssey keeps trying to connect. ({error})"
-            ),
-        );
-        assert_eq!(
-            error_summary(
-                &info,
-                AccessoryConnectionState::RadioUnavailable,
-                "no reply"
-            ),
-            "Odyssey couldn't use this dongle. Unplug it, then plug it back in. (no reply)",
-        );
-        info.ty = AccessoryType::MarkerControlBoard;
-        assert_eq!(
-            error_summary(&info, AccessoryConnectionState::Failed, "Update it"),
-            "Update it",
-        );
-    }
 
     fn discovered_radio(id: &str, name: &str) -> AccessoryRadioInfo {
         AccessoryRadioInfo {
@@ -859,28 +830,17 @@ mod tests {
                 ty: AccessoryType::MarkerControlBoard,
                 pairing_window_expires_at_ms: Some(0),
             }],
-            error: None,
+            problem: None,
         }
     }
 
     #[test]
-    fn a_saved_board_needs_a_live_advertisement_or_connection() {
+    fn only_a_radio_that_can_be_used_hears_an_accessory() {
         let mut radio = discovered_radio("usb", "Odyssey Markers");
-        let address = [1; 6];
-        assert!(marker_present(std::slice::from_ref(&radio), address));
-        assert!(!marker_present(std::slice::from_ref(&radio), [2; 6]));
-        radio.nearby.clear();
-        radio.connections.push(AccessoryConnectionInfo {
-            address,
-            state: AccessoryConnectionState::Idle,
-            error: None,
-            firmware_version: Some("0.1.3".into()),
-        });
-        assert!(!marker_present(std::slice::from_ref(&radio), address));
-        radio.connections[0].state = AccessoryConnectionState::Connected;
-        assert!(marker_present(std::slice::from_ref(&radio), address));
+        assert!(is_heard(std::slice::from_ref(&radio), [1; 6]));
+        assert!(!is_heard(std::slice::from_ref(&radio), [2; 6]));
         radio.available = false;
-        assert!(!marker_present(&[radio], address));
+        assert!(!is_heard(&[radio], [1; 6]));
     }
 
     #[test]
