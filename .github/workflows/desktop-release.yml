@@ -612,7 +612,7 @@ jobs:
         if: needs.check-version.outputs.release_type == 'nightly'
         env:
           GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
-        run: gh api repos/odysseyarm/odysseyarm.github.io/dispatches -f event_type=odyssey-release
+        run: gh api repos/odysseyarm/site/dispatches -f event_type=odyssey-release
 
   desktop-manifest:
     name: Publish Desktop update manifest

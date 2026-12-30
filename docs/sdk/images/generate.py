@@ -6,7 +6,7 @@
 --simple-icons: the icons/ folder of the simple-icons npm package (CC0 logo
   shapes for the engine chart), e.g. from `npm pack simple-icons`.
 --emblem: the Odyssey Arm emblem, e.g. src/assets/images/emblem.png in
-  odysseyarm/odysseyarm.github.io.
+  odysseyarm/site.
 Needs Pillow. Writes the SVGs next to this script unless --out is given.
 
 Every diagram takes its colors from CSS variables, so the website can theme it
