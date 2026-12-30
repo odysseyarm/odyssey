@@ -443,3 +443,29 @@ fn ui_state_written_before_screens_existed_still_loads() {
     assert_eq!(state.calibration_screens, vec![]);
     assert_eq!(state.display_kinds, vec![]);
 }
+
+#[test]
+fn a_zero_is_read_whatever_is_saved_about_how_it_was_taken() {
+    type Zero = SavedZero<[u8; 2]>;
+    let offset = nalgebra::Isometry3::from_parts(
+        nalgebra::Translation3::new(0.0, -0.0635, 0.1),
+        nalgebra::UnitQuaternion::from_euler_angles(0.1, 0.2, 0.3),
+    );
+    let read = |json: &str| json5::from_str::<Zero>(json).unwrap();
+    let write = |taken| json5::to_string(&SavedZero { offset, taken }).unwrap();
+
+    let earlier = json5::to_string(&offset).unwrap();
+    assert_eq!(write(None), earlier);
+    let taken = None;
+    assert_eq!(read(&earlier), SavedZero { offset, taken });
+    let another = json5::to_string(&SavedZero {
+        offset,
+        taken: Some("in another form"),
+    });
+    assert_eq!(read(&another.unwrap()), SavedZero { offset, taken });
+
+    let taken = Some([1, 2]);
+    assert_eq!(read(&write(taken)), SavedZero { offset, taken });
+    let earlier: nalgebra::Isometry3<f32> = json5::from_str(&write(taken)).unwrap();
+    assert_eq!(earlier, offset, "an earlier version reads the zero");
+}

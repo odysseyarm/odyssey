@@ -2,16 +2,17 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use nalgebra::{Isometry3, Translation3};
+use nalgebra::Translation3;
 use odyssey_hub_common::config::{
-    ConfigCorruptionEvent, ConfigFileType, ConfigLoadResult, accessory_map_async,
-    device_offsets_async, device_shot_delays_async, screen_calibrations_async, screens_dir,
-    sight_offsets_async, ui_state_async,
+    ConfigCorruptionEvent, ConfigFileType, ConfigLoadResult, SavedZero, accessory_map_async,
+    device_shot_delays_async, screen_calibrations_async, screens_dir, sight_offsets_async,
+    ui_state_async, zeros_async,
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::accessory_store::AccessoryStore;
+use crate::device_tasks::ZeroAnchor;
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::ScreenGroupStore;
 use crate::screen_watch::{ScreenCalibrationWatcher, ScreenCalibrations};
@@ -23,7 +24,7 @@ use crate::screen_watch::{ScreenCalibrationWatcher, ScreenCalibrations};
 pub(crate) struct StartupConfig {
     pub screen_calibrations: ScreenCalibrations,
     pub screen_groups: ScreenGroupStore,
-    pub device_offsets: Arc<Mutex<HashMap<[u8; 6], Isometry3<f32>>>>,
+    pub zeros: HashMap<[u8; 6], SavedZero<ZeroAnchor>>,
     pub sight_offsets: Arc<Mutex<HashMap<[u8; 6], Translation3<f32>>>>,
     pub device_shot_delays: HashMap<[u8; 6], u16>,
     pub accessories: AccessoryStore,
@@ -83,10 +84,10 @@ impl StartupConfig {
                 .keep_up_with(screen_calibrations.clone(), screen_watch_cancel),
         );
 
-        let device_offsets = take_value(
-            device_offsets_async().await,
+        let zeros = take_value(
+            zeros_async().await,
             ConfigFileType::DeviceOffsets,
-            "Device offsets",
+            "Zeros",
             &mut corruptions,
         );
         let sight_offsets = take_value(
@@ -111,7 +112,7 @@ impl StartupConfig {
         Self {
             screen_calibrations,
             screen_groups,
-            device_offsets: Arc::new(Mutex::new(device_offsets)),
+            zeros,
             sight_offsets: Arc::new(Mutex::new(sight_offsets)),
             device_shot_delays,
             accessories: AccessoryStore::saved(accessories),

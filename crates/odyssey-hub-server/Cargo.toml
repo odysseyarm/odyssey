@@ -42,7 +42,7 @@ odyssey-version = { path = "../odyssey-version" }
 firmware-image = { path = "../../firmware/firmware-image" }
 odyssey-firmware-manifest = { workspace = true }
 nalgebra = "0.35"
-opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro" }
+opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro", features = ["serde-serialize"] }
 odyssey-autocalib = { workspace = true }
 odyssey-cv = { workspace = true }
 odyssey-common = { path = "../odyssey-common" }

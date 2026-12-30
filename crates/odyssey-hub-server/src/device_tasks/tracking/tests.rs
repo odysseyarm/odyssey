@@ -691,7 +691,7 @@ fn frames_are_read_with_the_refined_camera_until_the_tracker_is_reset() {
 fn the_zero_goes_back_when_a_refinement_is_dropped() {
     type DropRefinement = fn(&mut DeviceTracker);
     let screen = MovedMarker4::new();
-    let ways: [(&str, DropRefinement); 4] = [
+    let ways: [(&str, DropRefinement); 5] = [
         ("new list", |tracker| tracker.refinement.source = None),
         ("another screen", |tracker| {
             tracker.select_screen_scope(ScreenScope::Automatic);
@@ -707,6 +707,11 @@ fn the_zero_goes_back_when_a_refinement_is_dropped() {
             let basis = tracker.take_zero();
             *tracker = lite1_tracker();
             tracker.put_back_zero(basis);
+        }),
+        ("restart", |tracker| {
+            let zero = through_the_file(&tracker.zero_to_save(Isometry3::identity()));
+            *tracker = lite1_tracker();
+            tracker.put_back_zero(zero.taken.into());
         }),
     ];
     for (name, drop_refinement) in ways {
@@ -725,6 +730,58 @@ fn the_zero_goes_back_when_a_refinement_is_dropped() {
         let zero = tracker.pending_zero.take().expect("zero recomputed");
         assert!(zero.angle_to(&followed) < 1e-4, "{name}");
     }
+}
+
+fn through_the_file(zero: &SavedZero<ZeroAnchor>) -> SavedZero<ZeroAnchor> {
+    let read = json5::from_str(&json5::to_string(zero).unwrap()).unwrap();
+    assert_eq!(*zero, read);
+    read
+}
+
+/// The hub saves the corrected marker too, so the next start has the new pattern and the old zero.
+#[test]
+fn a_saved_zero_stays_on_target_when_a_marker_is_corrected_after_it() {
+    let screen = MovedMarker4::new();
+    let (tracker, stored_zero) = screen.zeroed();
+    let offset = Isometry3::from_parts(Translation3::identity(), stored_zero);
+    let saved = through_the_file(&tracker.zero_to_save(offset));
+    assert_eq!(saved.offset, offset);
+
+    let mut tracker = lite1_tracker();
+    tracker.put_back_zero(saved.taken.into());
+    screen.settle(&mut tracker, &screen.truth);
+    let followed = tracker.pending_zero.expect("zero recomputed");
+    let (stale, kept) = (
+        screen.miss(&tracker, stored_zero),
+        screen.miss(&tracker, followed),
+    );
+    assert!(kept < 1e-3, "followed zero misses by {kept}");
+    assert!(stale > 5.0 * kept, "stale zero misses by only {stale}");
+
+    // A zero that is saved before the next aim has the correction as well.
+    let saved = tracker.zero_to_save(offset);
+    assert_eq!(saved.offset.rotation, followed);
+    let mut tracker = lite1_tracker();
+    tracker.put_back_zero(saved.taken.into());
+    screen.settle(&mut tracker, &screen.truth);
+    assert_eq!(tracker.pending_zero, None, "it is right already");
+}
+
+#[tokio::test]
+async fn a_tracker_starts_with_its_saved_zero_and_how_it_was_taken() {
+    let (tracker, zero) = MovedMarker4::new().zeroed();
+    let offset = Isometry3::from_parts(Translation3::identity(), zero);
+    let zero = tracker.zero_to_save(offset);
+    let uuid = [1; 6];
+    let saved = SavedSettings {
+        zeros: [(uuid, zero.clone())].into(),
+        ..SavedSettings::default()
+    };
+    let context = DeviceTaskContext::new(mpsc::channel(4).0, broadcast::channel(8).0, saved);
+    let offsets = context.device_offsets.lock().await;
+    assert_eq!(offsets.get(&uuid), Some(&offset));
+    let bases = context.zero_bases.lock().await;
+    assert_eq!(bases[&uuid].anchor, zero.taken);
 }
 
 #[test]

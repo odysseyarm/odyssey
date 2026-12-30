@@ -31,11 +31,11 @@ use odyssey_autocalib::session::{Correction, MovedMarker, load_calibration, save
 use odyssey_common::{MarkerPower, ScreenId, ros_opencv_intrinsics_type_convert};
 use odyssey_cv::dynamic_calibration::{CalibrationEstimator, Intrinsics, MARKERS, Refinement};
 use odyssey_cv::foveated::{
-    FoveatedAimpointState, GapNoise, Marker, MarkerMatching,
-    identify_markers_from_screen_calibration,
+    FoveatedAimpointState, GapNoise, Marker, identify_markers_from_screen_calibration,
 };
 use odyssey_cv::timeline::{Sample, Timeline};
 use odyssey_cv::{helpers as ats_helpers, to_normalized_image_coordinates, undistort_points};
+use odyssey_hub_common::config::SavedZero;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{
     BatteryEvent, DeviceEventKind, ImpactEvent, ImuEvent, Pose, TrackingEvent,
@@ -53,7 +53,9 @@ use super::messages::DeviceTaskMessage;
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 
 mod unmatched;
+mod zero_anchor;
 use unmatched::UnmatchedFrames;
+pub(crate) use zero_anchor::ZeroAnchor;
 
 /// Madgwick filter sample period before the real one is measured, and its gain.
 const MADGWICK_INITIAL_SAMPLE_PERIOD_S: f32 = 1.0 / 100.0;
@@ -253,26 +255,8 @@ struct SeenFrame {
     gravity: UnitVector3<f32>,
 }
 
-/// What the camera saw when the user zeroed. When the optics or marker pattern in use change, this
-/// frame is solved again, and the zero follows the change in pose, so the zero point stays on
-/// target without zeroing again.
-#[derive(Debug)]
-struct ZeroAnchor {
-    screen_id: ScreenId,
-    frame: SeenFrame,
-    pose: Isometry3<f32>,
-    /// The pose that `frame` alone gave when the zero was taken. Every later solve is compared with
-    /// this one, so changes don't add up and going back gives the same zero again.
-    solved: Isometry3<f32>,
-    translation: Translation3<f32>,
-    target: Point2<f32>,
-    /// The optics and pattern the zero is right for.
-    camera: RosOpenCvIntrinsics<f32>,
-    screen: odyssey_common::ScreenCalibration<f32>,
-}
-
 /// How the zero in use was taken, which goes with it when it is replaced and put back.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct ZeroBasis {
     anchor: Option<ZeroAnchor>,
     pending: Option<UnitQuaternion<f32>>,
@@ -283,6 +267,16 @@ pub(super) struct ZeroBasis {
 pub(super) struct ReplacedZero {
     pub(super) offset: Option<Isometry3<f32>>,
     pub(super) basis: ZeroBasis,
+}
+
+impl From<Option<ZeroAnchor>> for ZeroBasis {
+    /// For a saved zero.
+    fn from(anchor: Option<ZeroAnchor>) -> Self {
+        Self {
+            anchor,
+            pending: None,
+        }
+    }
 }
 
 #[cfg(all(test, feature = "sim"))]
@@ -456,19 +450,21 @@ impl DeviceTracker {
                 self.seen_frames.back()?,
             )
         };
-        let frame = frame.clone();
         let camera = self.near_field().clone();
         let screen = self.screen_in_use(screen_id)?.clone();
-        Some(ZeroAnchor {
-            screen_id,
-            solved: frame.solve(&camera, &screen)?,
-            frame,
-            pose,
-            translation,
-            target,
-            camera,
-            screen,
-        })
+        ZeroAnchor::new(frame, pose, translation, target, camera, screen)
+    }
+
+    /// The zero as it has to be saved: `offset` with the latest correction that no aim has used yet,
+    /// and how it was taken.
+    pub(super) fn zero_to_save(&self, offset: Isometry3<f32>) -> SavedZero<ZeroAnchor> {
+        SavedZero {
+            offset: Isometry3 {
+                rotation: self.pending_zero.unwrap_or(offset.rotation),
+                ..offset
+            },
+            taken: self.zero_anchor.clone(),
+        }
     }
 
     /// The zero was cleared or replaced by a saved one, so no refinement may adjust it.
@@ -1298,55 +1294,6 @@ impl DeviceTracker {
             corrected,
             Correction::of_moved_markers(screen_id, stored.clone(), confirmed),
         ));
-    }
-}
-
-impl SeenFrame {
-    /// The pose this frame alone gives.
-    fn solve(
-        &self,
-        camera: &RosOpenCvIntrinsics<f32>,
-        screen: &odyssey_common::ScreenCalibration<f32>,
-    ) -> Option<Isometry3<f32>> {
-        let markers = build_markers_from_points(&self.near_points, camera, None);
-        odyssey_cv::foveated::do_pnp(
-            MarkerMatching {
-                nf: self.matched,
-                wf: [None; MARKERS],
-            },
-            &markers,
-            &[],
-            self.gravity,
-            &screen.object_points,
-        )
-    }
-}
-
-impl ZeroAnchor {
-    /// Whether `screen` is the calibration the zero was taken on, apart from corrected markers.
-    fn is_on(&self, screen: &odyssey_common::ScreenCalibration<f32>) -> bool {
-        let uncorrected = odyssey_common::ScreenCalibration {
-            object_points: self.screen.object_points,
-            ..screen.clone()
-        };
-        uncorrected == self.screen
-    }
-
-    /// The zero rotation that keeps the zero point on target with this camera and pattern. `None`
-    /// when it is right already or the frame can't be solved with them.
-    fn rezero(
-        &mut self,
-        camera: &RosOpenCvIntrinsics<f32>,
-        screen: &odyssey_common::ScreenCalibration<f32>,
-    ) -> Option<UnitQuaternion<f32>> {
-        if *camera == self.camera && *screen == self.screen {
-            return None;
-        }
-        let pose = self.frame.solve(camera, screen)? * self.solved.inverse() * self.pose;
-        let rotation = zero_rotation_for_pose(&pose, screen, self.translation, self.target)?;
-        self.camera = camera.clone();
-        self.screen = screen.clone();
-        Some(rotation)
     }
 }
 

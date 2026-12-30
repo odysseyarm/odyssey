@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use nalgebra::{Isometry3, Point2, Translation3};
 use odyssey_common::ScreenId;
+use odyssey_hub_common::config::{SavedZero, zero_save_async, zeros_async};
 use odyssey_hub_common::zero::ZeroOutcome;
 use tokio::sync::oneshot;
 
 use super::{Harness, UUID, start_handler};
 use crate::device_tasks::context::Calibrations;
 use crate::device_tasks::messages::DeviceTaskMessage;
-use crate::device_tasks::tracking::ZeroBasis;
+use crate::device_tasks::tracking::{ZeroAnchor, ZeroBasis};
 
 #[tokio::test]
 async fn zeroing_without_a_pose_reports_failure() {
@@ -51,6 +52,20 @@ fn reset_and_clear_zero_follow_the_saved_offset() {
     assert!(status.success());
 }
 
+async fn save_offset(uuid: [u8; 6], offset: Isometry3<f32>) {
+    let zero = SavedZero::<ZeroAnchor> {
+        offset,
+        taken: None,
+    };
+    zero_save_async(uuid, Some(zero)).await.unwrap();
+}
+
+async fn saved_offsets() -> HashMap<[u8; 6], Isometry3<f32>> {
+    let zeros = zeros_async::<ZeroAnchor>().await.into_value();
+    let offsets = zeros.into_iter().map(|(uuid, zero)| (uuid, zero.offset));
+    offsets.collect()
+}
+
 #[tokio::test]
 #[ignore = "runs inside reset_and_clear_zero_follow_the_saved_offset"]
 async fn zero_scenarios() {
@@ -77,9 +92,7 @@ async fn zero_scenarios() {
     assert_eq!(offset(&harness).await, None);
 
     // Saved: reset restores it after an unsaved zero.
-    odyssey_hub_common::config::device_offset_save_async(UUID, Some(saved))
-        .await
-        .unwrap();
+    save_offset(UUID, saved).await;
     harness
         .context
         .device_offsets
@@ -94,9 +107,7 @@ async fn zero_scenarios() {
     let outcome = harness.zero(DeviceTaskMessage::ClearZero).await;
     assert_eq!(outcome, ZeroOutcome::Done);
     assert_eq!(offset(&harness).await, None);
-    let on_disk = odyssey_hub_common::config::device_offsets_async()
-        .await
-        .into_value();
+    let on_disk = saved_offsets().await;
     assert_eq!(on_disk.get(&UUID), Some(&saved));
 
     // Undo brings back the removed zero once.
@@ -124,15 +135,11 @@ async fn zero_scenarios() {
 
     // Saving a removed zero removes the saved one too.
     assert_eq!(harness.save_zero().await, ZeroOutcome::Done);
-    let disk = odyssey_hub_common::config::device_offsets_async()
-        .await
-        .into_value();
+    let disk = saved_offsets().await;
     assert_eq!(disk, HashMap::new());
 
     let other = [42; 6];
-    odyssey_hub_common::config::device_offset_save_async(other, Some(saved))
-        .await
-        .unwrap();
+    save_offset(other, saved).await;
     harness
         .context
         .device_offsets
@@ -140,9 +147,7 @@ async fn zero_scenarios() {
         .await
         .insert(other, unsaved);
     let fitted = Isometry3::translation(0.021, -0.076, 0.);
-    odyssey_hub_common::config::device_offset_save_async(UUID, Some(fitted))
-        .await
-        .unwrap();
+    save_offset(UUID, fitted).await;
     let outcome = harness.zero(DeviceTaskMessage::ResetZero).await;
     assert_eq!(outcome, ZeroOutcome::Done);
     let screen = (
@@ -187,9 +192,7 @@ async fn zero_scenarios() {
         assert_eq!(answer.await.unwrap().unwrap(), Some([0.0, 0.0]));
     }
     assert_eq!(harness.save_zero().await, ZeroOutcome::Done);
-    let disk = odyssey_hub_common::config::device_offsets_async()
-        .await
-        .into_value();
+    let disk = saved_offsets().await;
     assert_eq!(disk[&UUID].translation, Translation3::identity());
     assert_eq!(disk[&other], saved, "the other tracker's zero wasn't saved");
 
@@ -224,6 +227,25 @@ async fn zero_scenarios() {
     assert_eq!(outcome, ZeroOutcome::Done);
     let zero = offset(&harness).await.unwrap();
     assert_eq!(zero.translation, fitted.translation);
+
+    // How a zero was taken is saved and comes back with it.
+    let zero = SavedZero {
+        offset: fitted,
+        taken: Some(ZeroAnchor::example()),
+    };
+    zero_save_async(UUID, Some(zero.clone())).await.unwrap();
+    for change in [Some(DeviceTaskMessage::ResetZero as fn(_) -> _), None] {
+        let outcome = match change {
+            Some(change) => harness.zero(change).await,
+            None => {
+                zero_save_async::<ZeroAnchor>(UUID, None).await.unwrap();
+                harness.save_zero().await
+            }
+        };
+        assert_eq!(outcome, ZeroOutcome::Done);
+        let saved = zeros_async().await.into_value();
+        assert_eq!(saved.get(&UUID), Some(&zero));
+    }
 
     // Nothing can be written once a folder is in the way of the file.
     let file = root.join("device_offsets.json");

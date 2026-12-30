@@ -1,12 +1,13 @@
 //! What the hub keeps per tracker in the user's settings. Simulated trackers have nothing there,
 //! so that trying them out leaves the user's own files alone.
 
-use nalgebra::{Isometry3, Translation3};
+use nalgebra::Translation3;
 use odyssey_hub_common::config::{
-    ConfigError, device_offset_save_async, device_offsets_async, device_shot_delay_save_async,
-    device_shot_delays_async, sight_offset_save_async, sight_offsets_async,
+    ConfigError, SavedZero, device_shot_delay_save_async, device_shot_delays_async,
+    sight_offset_save_async, sight_offsets_async, zero_save_async, zeros_async,
 };
 
+use crate::device_tasks::ZeroAnchor;
 #[cfg(feature = "sim")]
 use crate::sim::persists;
 
@@ -15,25 +16,21 @@ const fn persists(_uuid: [u8; 6]) -> bool {
     true
 }
 
-pub(crate) async fn saved_zero(uuid: [u8; 6]) -> Option<Isometry3<f32>> {
+pub(crate) async fn saved_zero(uuid: [u8; 6]) -> Option<SavedZero<ZeroAnchor>> {
     if !persists(uuid) {
         return None;
     }
-    device_offsets_async()
-        .await
-        .into_value()
-        .get(&uuid)
-        .copied()
+    zeros_async().await.into_value().remove(&uuid)
 }
 
 pub(crate) async fn save_zero(
     uuid: [u8; 6],
-    zero: Option<Isometry3<f32>>,
+    zero: Option<SavedZero<ZeroAnchor>>,
 ) -> Result<(), ConfigError> {
     if !persists(uuid) {
         return Ok(());
     }
-    device_offset_save_async(uuid, zero).await
+    zero_save_async(uuid, zero).await
 }
 
 /// The sight offset of a tracker without a zero.
@@ -77,6 +74,8 @@ pub(crate) async fn save_shot_delay(uuid: [u8; 6], ms: u16) -> Result<(), Config
 mod tests {
     use std::collections::HashMap;
 
+    use nalgebra::Isometry3;
+
     use super::*;
 
     const CONFIG_ROOT_ENV: &str = "ODYSSEY_TRACKER_SETTINGS_TEST_ROOT";
@@ -105,15 +104,18 @@ mod tests {
         let real = [1, 2, 3, 4, 5, 6];
         let simulated = *b"SIM\0\0\x01";
         assert!(odyssey_sim::is_simulated(&simulated));
-        let zero = Isometry3::translation(0.0, 0.1, 0.0);
+        let zero = SavedZero {
+            offset: Isometry3::translation(0.0, 0.1, 0.0),
+            taken: None,
+        };
         let sight_offset = Translation3::new(0.0, 0.05, 0.0);
         for uuid in [real, simulated] {
-            save_zero(uuid, Some(zero)).await.unwrap();
+            save_zero(uuid, Some(zero.clone())).await.unwrap();
             save_shot_delay(uuid, 20).await.unwrap();
         }
         assert_eq!(
-            device_offsets_async().await.into_value(),
-            HashMap::from([(real, zero)])
+            zeros_async().await.into_value(),
+            HashMap::from([(real, zero.clone())])
         );
         assert_eq!(
             device_shot_delays_async().await.into_value(),
