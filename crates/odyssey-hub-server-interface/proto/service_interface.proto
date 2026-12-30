@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package odyssey.service_interface;
 
+// RPCs for every app, also ones made with an older SDK. docs/development/hub-api.md has the rules for
+// new ones.
 service Service {
   rpc GetDeviceList(DeviceListRequest) returns (DeviceListReply) {}
   rpc SubscribeDeviceList(SubscribeDeviceListRequest) returns (stream DeviceListReply) {}
