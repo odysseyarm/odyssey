@@ -10,6 +10,8 @@ use std::time::Duration;
 use odyssey_protocol::v1;
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
+use tokio::sync::oneshot::error::TryRecvError;
+use tokio::time::Instant;
 
 use crate::{Error, Result};
 
@@ -81,6 +83,27 @@ impl<T> RequestTable<T> {
         .map_err(|_elapsed| Error::Timeout(timeout))?
     }
 
+    /// Reserves an id and sends the request under it with `send`, but leaves it to the caller to
+    /// look for the answer.
+    ///
+    /// # Errors
+    /// Returns [`Error::Closed`] once the link is gone, [`Error::Busy`] while too many requests
+    /// wait, or the error of `send`.
+    pub(super) fn start(
+        self: &Arc<Self>,
+        key: v1::rpc::WireKey,
+        timeout: Duration,
+        send: impl FnOnce(u16) -> Result<()>,
+    ) -> Result<Started<T>> {
+        let (slot, answer) = self.reserve(key)?;
+        send(slot.id)?;
+        Ok(Started {
+            _slot: slot,
+            answer,
+            until: Instant::now() + timeout,
+        })
+    }
+
     /// Reserves an id for a request that expects one answer.
     fn reserve(
         self: &Arc<Self>,
@@ -143,7 +166,23 @@ impl<T> RequestTable<T> {
     }
 }
 
+/// A request that was sent, and that nobody waits for.
+#[derive(Debug)]
+pub(super) struct Started<T> {
+    _slot: Slot<T>,
+    answer: oneshot::Receiver<Answer<T>>,
+    until: Instant,
+}
+
+impl<T> Started<T> {
+    /// Whether the answer can still come.
+    pub(super) fn is_waiting(&mut self) -> bool {
+        Instant::now() < self.until && matches!(self.answer.try_recv(), Err(TryRecvError::Empty))
+    }
+}
+
 /// A reserved id. Dropping it releases the id, so a cancelled request leaks nothing.
+#[derive(Debug)]
 struct Slot<T> {
     table: Arc<RequestTable<T>>,
     id: u16,

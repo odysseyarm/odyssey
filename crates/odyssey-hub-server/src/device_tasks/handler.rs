@@ -31,6 +31,7 @@ use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_usb::device::{GeneralSettings, VmDevice};
 use tokio::sync::mpsc;
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 use tracing::{Instrument as _, debug, info, warn};
@@ -38,7 +39,7 @@ use tracing::{Instrument as _, debug, info, warn};
 use super::context::DeviceTaskContext;
 use super::messages::{DeviceTaskMessage, ImageConflict, Message, TaskError};
 use super::sensor_streams::{SensorStreams, StreamRestartTimers};
-use super::tracking::DeviceTracker;
+use super::tracking::{DeviceTracker, SolvedCalibration};
 use crate::log_spans;
 
 /// Default budget for one request/response round trip to a unit.
@@ -72,6 +73,8 @@ pub(super) struct DeviceHandler {
     self_tx: mpsc::WeakSender<DeviceTaskMessage>,
     cable_in_use: Arc<AtomicBool>,
     tracker: DeviceTracker,
+    /// A solve of the tracker's calibration, on another thread.
+    solving: Option<JoinHandle<SolvedCalibration>>,
     screen_groups: screen_groups::ScreenGroups,
     stream_timers: StreamRestartTimers,
     image_session: Option<images::ImageSession>,
@@ -84,7 +87,7 @@ pub(super) struct DeviceHandler {
 impl DeviceHandler {
     /// Runs a handler for `init` on its own task. The task is owned by the caller, which
     /// watches for it finishing (see [`DeviceHandles`](super::device_handles::DeviceHandles)).
-    pub(super) fn spawn(init: DeviceHandlerInit) -> tokio::task::JoinHandle<()> {
+    pub(super) fn spawn(init: DeviceHandlerInit) -> JoinHandle<()> {
         let span = log_spans::device(init.device.uuid);
         tokio::spawn(async move { Box::pin(Self::start(init).await.run()).await }.instrument(span))
     }
@@ -114,7 +117,6 @@ impl DeviceHandler {
             info!("Device {uuid:02x?} starts without its camera models");
         }
         let mut tracker = DeviceTracker::new(general_settings.as_ref());
-        tracker.set_hint_sink(self_tx.clone());
         let mut screen_groups = screen_groups::ScreenGroups::new(
             uuid,
             context.screen_groups.current(),
@@ -148,6 +150,7 @@ impl DeviceHandler {
             self_tx,
             cable_in_use,
             tracker,
+            solving: None,
             screen_groups,
             stream_timers: StreamRestartTimers::new(),
             image_session: None,
@@ -210,6 +213,9 @@ impl DeviceHandler {
                     if !self.stream_timers.is_paused() && self.has_unusable_reports() =>
                 {
                     self.on_streams_retry_due().await;
+                }
+                solved = finished(&mut self.solving), if self.solving.is_some() => {
+                    self.on_solved(solved);
                 }
                 reports = self.links.next_transfer(), if self.links.are_streaming() => {
                     self.on_sensor_reports(reports).await;
@@ -332,7 +338,6 @@ impl DeviceHandler {
                 self.finish_zero(DeviceEventKind::ZeroResult, outcome, reply);
             }
             DeviceTaskMessage::WriteVendor(tag, data) => self.on_write_vendor(tag, &data).await,
-            DeviceTaskMessage::MarkerHint(hint) => self.on_marker_hint(hint).await,
             DeviceTaskMessage::OtaExchange { frame, reply } => {
                 let result = self.on_ota_exchange(&frame).await;
                 let _ = reply.send(result);
@@ -432,6 +437,13 @@ impl DeviceHandler {
 async fn closed(link: Option<&VmDevice>) {
     match link {
         Some(link) => link.closed().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn finished<T>(task: &mut Option<JoinHandle<T>>) -> Result<T, JoinError> {
+    match task {
+        Some(task) => task.await,
         None => std::future::pending().await,
     }
 }

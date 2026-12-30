@@ -660,6 +660,10 @@ async fn drive(
         };
         if let Some(event) = event {
             tracker.handle_reports(&device, vec![event], &context).await;
+            // The hub solves on another thread. Here, the results have to be the same every time.
+            if let Some(solve) = tracker.take_solve() {
+                tracker.solved(solve.run());
+            }
         }
         let mut output = Output {
             sample_index,

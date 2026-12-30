@@ -1,10 +1,13 @@
 //! Pausing, restarting and consuming a unit's sensor streams.
 
+use odyssey_protocol::v1::Capabilities;
 use odyssey_usb::device::VmDevice;
-use tracing::{info, warn};
+use tokio::task::JoinError;
+use tracing::{debug, info, warn};
 
 use super::DeviceHandler;
 use crate::device_tasks::sensor_streams::{DeviceStreamEvent, SensorStreams};
+use crate::device_tasks::tracking::SolvedCalibration;
 
 impl DeviceHandler {
     /// Stops the sensor streams ahead of a register or config round trip.
@@ -111,6 +114,40 @@ impl DeviceHandler {
         if has_frame {
             self.sync_screen_groups().await;
             self.screen_groups.verify(&self.tracker);
+            self.send_marker_hint();
+            if let Some(solve) = self.tracker.take_solve() {
+                self.solving = Some(tokio::task::spawn_blocking(|| solve.run()));
+            }
+        }
+    }
+
+    pub(super) fn on_solved(&mut self, solved: Result<SolvedCalibration, JoinError>) {
+        self.solving = None;
+        match solved {
+            Ok(solved) => self.tracker.solved(solved),
+            Err(error) => warn!("Couldn't refine the calibration: {error}"),
+        }
+    }
+
+    /// Sends the hint that is due without waiting for the tracker, because the reports would wait
+    /// too. Only auto exposure uses hints.
+    fn send_marker_hint(&mut self) {
+        let Some(hint) = self.tracker.take_hint() else {
+            return;
+        };
+        let Some(link) = self.links.in_use().map(|link| &link.device) else {
+            return;
+        };
+        // Older firmware cannot decode the packet.
+        let takes_hints = link
+            .hello()
+            .capabilities
+            .contains(Capabilities::MARKER_HINT);
+        if takes_hints
+            && !self.screen_groups.exposure.is_auto_off()
+            && let Err(error) = link.send_marker_hint(hint)
+        {
+            debug!("Dropped a marker hint: {error}");
         }
     }
 }

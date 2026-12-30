@@ -152,8 +152,6 @@ pub(crate) enum DeviceTaskMessage {
     /// Send a vendor packet. The USB layer rejects invalid tags and payloads over
     /// `VendorData::CAPACITY` bytes.
     WriteVendor(u8, Vec<u8>),
-    /// Send a marker hint on the events link, for units whose protocol carries it.
-    MarkerHint(odyssey_protocol::marker_hint::MarkerHint),
     /// Send one acknowledged OTA frame and return the device's raw OTA status.
     OtaExchange {
         frame: Vec<u8>,
@@ -291,13 +289,9 @@ pub(super) enum ImageConflict {
 }
 
 impl DeviceTaskMessage {
-    /// Whether the message would fill the log: marker hints come ten times a second while a
-    /// tracker tracks, and the update messages carry the whole firmware.
+    /// Whether the message would fill the log. The update messages carry the whole firmware.
     pub(super) fn is_bulk(&self) -> bool {
-        matches!(
-            self,
-            Self::MarkerHint(_) | Self::OtaExchange { .. } | Self::WriteOtaObject { .. }
-        )
+        matches!(self, Self::OtaExchange { .. } | Self::WriteOtaObject { .. })
     }
 
     pub(super) fn image_conflict(&self) -> ImageConflict {
@@ -322,7 +316,6 @@ impl DeviceTaskMessage {
             | Self::SetExposureMode { .. }
             | Self::GetSightOffset(_)
             | Self::WriteVendor(..)
-            | Self::MarkerHint(_)
             | Self::Zero { .. }
             | Self::ClearZero(_)
             | Self::UndoZeroChange(_)
