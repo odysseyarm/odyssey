@@ -76,7 +76,7 @@ async fn a_board_the_dongle_can_only_update_asks_for_the_update() {
         link.connect(&info, LinkPurpose::Use).await
     };
     let ((), connected) = tokio::join!(dongle, session);
-    assert_eq!(connected, Err(MARKER_MISMATCH_ADVICE.into()));
+    assert_eq!(connected, Err(AccessoryProblem::BoardMismatch));
 }
 
 #[tokio::test(start_paused = true)]
@@ -115,7 +115,7 @@ async fn discovery_goes_on_after_more_advertisements_than_it_could_read() {
                     break nearby;
                 }
             }
-            RadioEvent::RadioError { error, .. } => panic!("discovery ended: {error}"),
+            RadioEvent::RadioProblem { problem, .. } => panic!("discovery ended: {problem}"),
             _ => {}
         }
     };
@@ -226,17 +226,15 @@ fn marker_agreement_checks_identity_and_protocol_but_not_the_tracker_schema() {
     check_marker_protocol(&ota, LinkPurpose::Update).unwrap();
     check_marker_protocol(&ota, LinkPurpose::Use).unwrap_err();
     assert_eq!(
-        marker_update_advice(&ota),
-        Some(
-            "Marker board needs a firmware update. Connect it by USB and select Install update in Devices."
-        )
+        marker_version_problem(&ota),
+        Some(AccessoryProblem::BoardOutdated)
     );
     let mut newer = hello;
     newer.protocol = [u16::MAX, 0, 0];
     let newer = parse_marker_hello(&encode(newer, HELLO_KEY)).unwrap();
     assert_eq!(
-        marker_update_advice(&newer),
-        Some("Update Odyssey to use this marker board.")
+        marker_version_problem(&newer),
+        Some(AccessoryProblem::DesktopOutdated)
     );
 }
 

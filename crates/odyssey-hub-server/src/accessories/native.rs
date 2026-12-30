@@ -11,7 +11,9 @@ use btleplug::api::{Central as _, Manager as _, Peripheral as _, ScanFilter};
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
-use odyssey_hub_common::accessory::{AccessoryRadio, AccessoryType, DiscoveredAccessory};
+use odyssey_hub_common::accessory::{
+    AccessoryProblem, AccessoryRadio, AccessoryType, DiscoveredAccessory,
+};
 use odyssey_protocol::marker_control;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -34,12 +36,9 @@ pub(super) type NativeRadio = Manager;
 /// btleplug never frees what an adapter registers with the system, so none is made just to look
 /// at the radio.
 #[cfg(not(target_os = "linux"))]
-async fn scan_adapter(manager: &Manager) -> Result<Adapter, String> {
-    io(manager.adapters())
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "No Bluetooth adapter".into())
+async fn scan_adapter(manager: &Manager) -> Result<Adapter, AccessoryProblem> {
+    let adapters = io(manager.adapters()).await?;
+    adapters.into_iter().next().ok_or(AccessoryProblem::NoRadio)
 }
 
 pub(super) struct NativeManager {
@@ -47,14 +46,14 @@ pub(super) struct NativeManager {
 }
 
 impl NativeManager {
-    pub(super) async fn new() -> Result<Self, String> {
+    pub(super) async fn new() -> Result<Self, AccessoryProblem> {
         Ok(Self {
             manager: io(Manager::new()).await?,
         })
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) async fn enumerate(&self) -> Result<Vec<RadioDescriptor>, String> {
+    pub(super) async fn enumerate(&self) -> Result<Vec<RadioDescriptor>, AccessoryProblem> {
         let adapters = io(self.manager.adapters()).await?;
         let bluez = io(bluez().await?.get_adapters()).await?;
         let default = native_ble::default_adapter(&bluez).map(|adapter| &adapter.id);
@@ -81,7 +80,7 @@ impl NativeManager {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(super) async fn enumerate(&self) -> Result<Vec<RadioDescriptor>, String> {
+    pub(super) async fn enumerate(&self) -> Result<Vec<RadioDescriptor>, AccessoryProblem> {
         // Windows ends a scan for good when the radio turns off. The radio is not listed while it
         // is off, so that turning it on starts a new one.
         #[cfg(target_os = "windows")]
@@ -100,7 +99,7 @@ impl NativeManager {
 
 /// Whether this computer has a Bluetooth radio. Fails while the radio is off.
 #[cfg(target_os = "windows")]
-async fn windows_radio_present() -> Result<bool, String> {
+async fn windows_radio_present() -> Result<bool, AccessoryProblem> {
     use windows::Devices::Radios::{Radio, RadioKind, RadioState};
 
     let radios = Radio::GetRadiosAsync()
@@ -117,7 +116,7 @@ async fn windows_radio_present() -> Result<bool, String> {
         }
     }
     if present {
-        return Err("The Bluetooth radio is off".into());
+        return Err(AccessoryProblem::RadioOff);
     }
     Ok(false)
 }
@@ -215,8 +214,8 @@ pub(super) async fn discover(
         () = cancel.cancelled() => return,
         adapter = scan_adapter(&native) => match adapter {
             Ok(adapter) => adapter,
-            Err(error) => {
-                let _ = events.send(RadioEvent::RadioError { radio, error }).await;
+            Err(problem) => {
+                let _ = events.send(RadioEvent::RadioProblem { radio, problem }).await;
                 return;
             }
         },
@@ -311,7 +310,8 @@ pub(super) async fn discover(
     tokio::select! {
         () = cancel.cancelled() => {}
         result = run => if let Err(error) = result {
-            let _ = events.send(RadioEvent::RadioError { radio, error }).await;
+            let problem = error.into();
+            let _ = events.send(RadioEvent::RadioProblem { radio, problem }).await;
         }
     }
     let _ = io(adapter.stop_scan()).await;

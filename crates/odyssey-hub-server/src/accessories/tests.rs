@@ -4,7 +4,7 @@ use odyssey_hub_common::firmware_version::FirmwareVersion;
 use super::*;
 use crate::device_list::Finder;
 use crate::device_list::tests::device;
-use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
+use crate::device_tasks::{DongleInfo, DongleTaskMessage};
 
 const LAST_SCREEN: ScreenId = ScreenId::new(odyssey_common::MAX_SCREEN_ID);
 
@@ -299,7 +299,7 @@ async fn a_board_updated_over_usb_is_known_by_its_bluetooth_address() {
         address,
         status: MarkerUpdateStatus {
             ota_version: Some("0.1.3".into()),
-            advice: None,
+            problem: None,
         },
     });
     manager.device_list.add_found(Finder::Cable, board.clone());
@@ -361,6 +361,53 @@ async fn a_board_in_use_over_a_dongle_reports_its_version() {
     };
     assert_eq!(version.expect("reported").as_deref(), Some("0.1.4"));
     task.abort();
+}
+
+/// The hub asks an old dongle again every second, and the answer stays the same.
+#[tokio::test(start_paused = true)]
+async fn what_is_wrong_with_a_dongle_stays_while_it_is_asked_again() {
+    let (list, mut incoming) = listed_dongle();
+    let (mut manager, _info_sender, _demand) = manager_for_state_test(HashMap::new());
+    manager.dongle_list = list;
+    let mut snapshots = manager.handle.snapshots.subscribe();
+    let stop = manager.stop.clone();
+    let updates = manager.updates.clone();
+    let events = broadcast::channel(4).0;
+    let dongle = async {
+        for _ in 0..3 {
+            updates
+                .send(RadioEvent::Enumerated(Ok(Vec::new())))
+                .await
+                .unwrap();
+            let (command, reply) = next_command(&mut incoming, &events).await;
+            assert_eq!(command, wire::Command::Capabilities());
+            let error = odyssey_usb::Error::Accessory(wire::Error::Unsupported);
+            reply.send(Err(error)).unwrap();
+            let (command, reply) = next_command(&mut incoming, &events).await;
+            assert_eq!(command, wire::Command::Scan { enabled: false });
+            reply.send(Ok(wire::Reply::Done())).unwrap();
+            // The worker ends, and the hub hears why.
+            time::sleep(Duration::from_secs(1)).await;
+        }
+        stop.cancel();
+    };
+    let watched = async {
+        let mut seen = Vec::new();
+        while snapshots.changed().await.is_ok() {
+            let radios = snapshots.borrow_and_update().clone();
+            let dongle = radios.into_iter().find(|radio| !radio.is_default);
+            seen.push(dongle.and_then(|dongle| dongle.problem));
+        }
+        seen
+    };
+    let run = async {
+        manager.run().await;
+        drop(manager);
+    };
+    let ((), (), seen) = tokio::join!(dongle, run, watched);
+    let known = seen.iter().skip_while(|problem| problem.is_none());
+    let known: Vec<_> = known.flatten().collect();
+    assert_eq!(known, [&AccessoryProblem::DongleOutdated], "{seen:?}");
 }
 
 #[tokio::test]

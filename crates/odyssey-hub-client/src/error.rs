@@ -1,5 +1,6 @@
 use std::error::Error as _;
 
+use odyssey_hub_common::accessory::AccessoryProblem;
 use odyssey_hub_server_interface as proto;
 
 /// Why a call failed, for the cases that a program can act on.
@@ -55,6 +56,15 @@ impl RpcError {
             proto::FailureReason::DeviceNotConnected => Some(FailureReason::DeviceNotConnected),
             proto::FailureReason::SharedExposure => Some(FailureReason::SharedExposure),
         }
+    }
+
+    /// Returns what the accessory or its radio needs, if the hub knows it. Its text tells the user
+    /// what to do.
+    ///
+    /// Since: Unreleased.
+    pub fn accessory_problem(&self) -> Option<AccessoryProblem> {
+        proto::accessory_problem(&self.0)
+            .filter(|problem| !matches!(problem, AccessoryProblem::Other(_)))
     }
 
     /// Consumes the error, returning its gRPC status.
@@ -115,6 +125,17 @@ impl ClientError {
             Self::Rpc(error) => error.reason(),
             Self::Transport(_) => Some(FailureReason::HubNotRunning),
             Self::Io(_) => None,
+        }
+    }
+
+    /// Returns what the accessory or its radio needs, if the hub knows it. See
+    /// [`RpcError::accessory_problem`].
+    ///
+    /// Since: Unreleased.
+    pub fn accessory_problem(&self) -> Option<AccessoryProblem> {
+        match self {
+            Self::Rpc(error) => error.accessory_problem(),
+            Self::Transport(_) | Self::Io(_) => None,
         }
     }
 }

@@ -32,15 +32,13 @@ enum Board {
     /// Connected and asked to light. A board switched off by its button stays dark anyway,
     /// so only the camera can confirm the markers are on.
     Connected,
-    Offline(Option<String>),
+    Offline,
 }
 
 fn screen_board(hub: &Hub, screen: ScreenId) -> Board {
     let Some(address) = hub.accessories.iter().find_map(|(address, (info, _))| {
-        (info.ty == AccessoryType::MarkerControlBoard
-            && info.screen_id == Some(screen)
-            && crate::hub::marker_present(&hub.accessory_radios, *address))
-        .then_some(*address)
+        (info.ty == AccessoryType::MarkerControlBoard && info.screen_id == Some(screen))
+            .then_some(*address)
     }) else {
         return Board::None;
     };
@@ -51,9 +49,12 @@ fn screen_board(hub: &Hub, screen: ScreenId) -> Board {
         .find(|connection| connection.address == address);
     match connection.map(|connection| connection.state) {
         Some(AccessoryConnectionState::Connected) => Board::Connected,
-        Some(AccessoryConnectionState::Failed | AccessoryConnectionState::RadioUnavailable) => {
-            Board::Offline(connection.and_then(|connection| connection.error.clone()))
+        // One that is off lights once someone turns it on. Without its radio, that takes a press
+        // of its button, as for markers without a board.
+        Some(AccessoryConnectionState::OutOfRange | AccessoryConnectionState::RadioUnavailable) => {
+            Board::None
         }
+        Some(AccessoryConnectionState::Failed) => Board::Offline,
         _ => Board::Connecting,
     }
 }
@@ -206,12 +207,9 @@ impl Render for MarkersStep {
                 "Marker board connected",
                 "The screen is now dark. Keep the camera where it is. Press Measure when all six markers are found.".to_owned(),
             ),
-            Board::Offline(error) => (
+            Board::Offline => (
                 "Turn on the tracker markers",
-                format!(
-                    "Odyssey couldn't reach this screen's marker board{}. Press the button until the light stays green, or check the board on the Accessories page.",
-                    error.as_ref().map_or_default(|error| format!(" ({error})"))
-                ),
+                "Odyssey couldn't connect to this screen's marker board. Press its button until the light stays green. To see what is wrong, select the board in Devices.".to_owned(),
             ),
         };
         step_page(p, title, Some(subtitle.into()), content, footer)
@@ -235,7 +233,7 @@ fn marker_banner(p: &Palette, wizard: &Wizard, board: &Board) -> AnyElement {
             Board::Connected => Some(
                 "The camera sees no markers. If the board's light is yellow, press its button once to return to automatic mode.",
             ),
-            Board::None | Board::Offline(_) => None,
+            Board::None | Board::Offline => None,
         };
         if let Some(detail) = detail {
             return status_banner(

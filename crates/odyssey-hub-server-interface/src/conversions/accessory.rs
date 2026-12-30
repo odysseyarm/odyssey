@@ -189,6 +189,7 @@ impl From<common::accessory::AccessoryConnectionState> for crate::AccessoryConne
             State::Connected => Self::Connected,
             State::Failed => Self::Failed,
             State::RadioUnavailable => Self::RadioUnavailable,
+            State::OutOfRange => Self::OutOfRange,
         }
     }
 }
@@ -201,6 +202,56 @@ impl From<crate::AccessoryConnectionState> for common::accessory::AccessoryConne
             crate::AccessoryConnectionState::Connected => Self::Connected,
             crate::AccessoryConnectionState::Failed => Self::Failed,
             crate::AccessoryConnectionState::RadioUnavailable => Self::RadioUnavailable,
+            crate::AccessoryConnectionState::OutOfRange => Self::OutOfRange,
+        }
+    }
+}
+
+impl From<common::accessory::AccessoryProblem> for crate::AccessoryProblem {
+    fn from(problem: common::accessory::AccessoryProblem) -> Self {
+        use common::accessory::AccessoryProblem as Problem;
+
+        use crate::accessory_problem::Kind;
+        let kind = match problem {
+            Problem::RadioOff => Kind::RadioOff,
+            Problem::NoRadio => Kind::NoRadio,
+            Problem::DongleUnplugged => Kind::DongleUnplugged,
+            Problem::DongleOutdated => Kind::DongleOutdated,
+            Problem::DongleUnusable => Kind::DongleUnusable,
+            Problem::DongleFull => Kind::DongleFull,
+            Problem::DonglePairingsFull => Kind::DonglePairingsFull,
+            Problem::BoardOutdated => Kind::BoardOutdated,
+            Problem::DesktopOutdated => Kind::DesktopOutdated,
+            Problem::BoardMismatch => Kind::BoardMismatch,
+            Problem::PairAgain => Kind::PairAgain,
+            Problem::NotReady => Kind::NotReady,
+            Problem::Other(_) => Kind::Other,
+        };
+        Self {
+            kind: kind.into(),
+            // Also for the others, so that a client which doesn't know the kind can show it.
+            text: problem.to_string(),
+        }
+    }
+}
+
+impl From<crate::AccessoryProblem> for common::accessory::AccessoryProblem {
+    fn from(problem: crate::AccessoryProblem) -> Self {
+        use crate::accessory_problem::Kind;
+        match Kind::try_from(problem.kind).unwrap_or(Kind::Other) {
+            Kind::RadioOff => Self::RadioOff,
+            Kind::NoRadio => Self::NoRadio,
+            Kind::DongleUnplugged => Self::DongleUnplugged,
+            Kind::DongleOutdated => Self::DongleOutdated,
+            Kind::DongleUnusable => Self::DongleUnusable,
+            Kind::DongleFull => Self::DongleFull,
+            Kind::DonglePairingsFull => Self::DonglePairingsFull,
+            Kind::BoardOutdated => Self::BoardOutdated,
+            Kind::DesktopOutdated => Self::DesktopOutdated,
+            Kind::BoardMismatch => Self::BoardMismatch,
+            Kind::PairAgain => Self::PairAgain,
+            Kind::NotReady => Self::NotReady,
+            Kind::Other => Self::Other(problem.text),
         }
     }
 }
@@ -224,7 +275,7 @@ impl From<common::accessory::AccessoryRadioInfo> for crate::AccessoryRadioInfo {
                 .map(|connection| crate::AccessoryConnectionInfo {
                     address: address_to_key(connection.address),
                     state: crate::AccessoryConnectionState::from(connection.state) as i32,
-                    error: connection.error,
+                    problem: connection.problem.map(Into::into),
                     firmware_version_string: connection.firmware_version,
                 })
                 .collect(),
@@ -238,7 +289,7 @@ impl From<common::accessory::AccessoryRadioInfo> for crate::AccessoryRadioInfo {
                     pairing_window_expires_at_ms: nearby.pairing_window_expires_at_ms,
                 })
                 .collect(),
-            error: value.error,
+            problem: value.problem.map(Into::into),
         }
     }
 }
@@ -283,7 +334,7 @@ impl TryFrom<crate::AccessoryRadioInfo> for common::accessory::AccessoryRadioInf
                         state: crate::AccessoryConnectionState::try_from(connection.state)
                             .map_err(|_conversion_error| "unknown accessory connection state")?
                             .into(),
-                        error: connection.error,
+                        problem: connection.problem.map(Into::into),
                         firmware_version: connection.firmware_version_string,
                     })
                 })
@@ -301,7 +352,7 @@ impl TryFrom<crate::AccessoryRadioInfo> for common::accessory::AccessoryRadioInf
                     })
                 })
                 .collect::<Result<_, Self::Error>>()?,
-            error: value.error,
+            problem: value.problem.map(Into::into),
         })
     }
 }
@@ -586,15 +637,20 @@ mod tests {
             connecting_accessories: 2,
             available: true,
             accessory_supported: true,
-            error: Some("org.bluez.Error.Failed: connection canceled".into()),
+            problem: Some(
+                common::accessory::AccessoryProblem::from(
+                    "org.bluez.Error.Failed: connection canceled",
+                )
+                .into(),
+            ),
             ..Default::default()
         };
         let decoded = common::accessory::AccessoryRadioInfo::try_from(native.clone()).unwrap();
         assert_eq!(decoded.connected_accessories, 8);
         assert_eq!(decoded.capacity, None);
         assert_eq!(
-            decoded.error.as_deref(),
-            Some("org.bluez.Error.Failed: connection canceled")
+            decoded.problem,
+            Some("org.bluez.Error.Failed: connection canceled".into())
         );
         let mut bounded = native;
         bounded.capacity = Some(9);
@@ -602,6 +658,36 @@ mod tests {
             common::accessory::AccessoryRadioInfo::try_from(bounded).unwrap_err(),
             "radio count exceeds reported capacity"
         );
+    }
+
+    #[test]
+    fn problems_arrive_as_they_were_sent() {
+        use common::accessory::AccessoryProblem as Problem;
+
+        for problem in [
+            Problem::RadioOff,
+            Problem::NoRadio,
+            Problem::DongleUnplugged,
+            Problem::DongleOutdated,
+            Problem::DongleUnusable,
+            Problem::DongleFull,
+            Problem::DonglePairingsFull,
+            Problem::BoardOutdated,
+            Problem::DesktopOutdated,
+            Problem::BoardMismatch,
+            Problem::PairAgain,
+            Problem::NotReady,
+            Problem::Other("GATT failed".to_owned()),
+        ] {
+            let sent = crate::AccessoryProblem::from(problem.clone());
+            assert_eq!(sent.text, problem.to_string());
+            assert_eq!(Problem::from(sent), problem);
+        }
+        let newer = crate::AccessoryProblem {
+            kind: 1000,
+            text: "The battery is empty. Charge it.".to_owned(),
+        };
+        assert_eq!(Problem::from(newer.clone()), Problem::Other(newer.text));
     }
 
     #[test]

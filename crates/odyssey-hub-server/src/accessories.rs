@@ -39,7 +39,7 @@ use std::time::Duration;
 use btleplug::platform::Peripheral;
 use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
-    AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap, AccessoryMap, AccessoryRadio,
+    AccessoryInfo, AccessoryInfoMap, AccessoryMap, AccessoryProblem, AccessoryRadio,
     AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
 };
 use odyssey_hub_common::device::DfuMode;
@@ -55,6 +55,7 @@ use uuid::Uuid;
 use self::plan::{Address, Plan, Start, Step, Work, empty_radio};
 use self::transport::{Link, LinkPurpose, RadioBackend};
 use crate::device_list::DeviceList;
+use crate::device_tasks::DongleState;
 use crate::dongle_list::DongleList;
 use crate::log_spans;
 
@@ -127,8 +128,8 @@ pub(crate) enum ResetMarkerModeError {
     NotConfigured,
     #[error("accessory is not a marker control board")]
     NotMarker,
-    #[error("{0}")]
-    Failed(String),
+    #[error(transparent)]
+    Failed(AccessoryProblem),
 }
 
 pub(crate) struct OneShotCommand {
@@ -140,7 +141,7 @@ pub(crate) struct OneShotCommand {
 /// `reply` is answered when the operation ends or cannot start.
 struct OneShot {
     action: OneShotAction,
-    reply: oneshot::Sender<Result<AccessoryRadio, String>>,
+    reply: oneshot::Sender<Result<AccessoryRadio, AccessoryProblem>>,
 }
 
 #[derive(Clone)]
@@ -165,7 +166,7 @@ impl AccessoryRadios {
         &self,
         address: [u8; 6],
         info: AccessoryInfo,
-    ) -> Result<AccessoryRadio, String> {
+    ) -> Result<AccessoryRadio, AccessoryProblem> {
         self.one_shot(address, info, OneShotAction::Enroll).await
     }
 
@@ -213,15 +214,17 @@ impl AccessoryRadios {
                 result,
             },
         )
-        .await?;
+        .await
+        .map_err(|problem| problem.to_string())?;
         response.await.map_err(|error| error.to_string())?
     }
+
     async fn one_shot(
         &self,
         address: [u8; 6],
         info: AccessoryInfo,
         action: OneShotAction,
-    ) -> Result<AccessoryRadio, String> {
+    ) -> Result<AccessoryRadio, AccessoryProblem> {
         let (reply, response) = oneshot::channel();
         self.commands
             .send(OneShotCommand {
@@ -245,7 +248,7 @@ struct RadioDescriptor {
 }
 
 enum RadioEvent {
-    Enumerated(Result<Vec<RadioDescriptor>, String>),
+    Enumerated(Result<Vec<RadioDescriptor>, AccessoryProblem>),
     Discovery {
         radio: AccessoryRadio,
         nearby: Vec<DiscoveredAccessory>,
@@ -254,9 +257,9 @@ enum RadioEvent {
         radio: AccessoryRadio,
         capabilities: wire::Capabilities,
     },
-    RadioError {
+    RadioProblem {
         radio: AccessoryRadio,
-        error: String,
+        problem: AccessoryProblem,
     },
     Connection {
         address: [u8; 6],
@@ -295,24 +298,13 @@ enum SessionStatus {
     Searching,
     Connecting,
     Connected,
-    Failed(String),
-}
-
-impl SessionStatus {
-    /// What clients see. They don't tell searching from connecting.
-    fn published(&self) -> (AccessoryConnectionState, Option<String>) {
-        match self {
-            Self::Idle => (AccessoryConnectionState::Idle, None),
-            Self::Searching | Self::Connecting => (AccessoryConnectionState::Connecting, None),
-            Self::Connected => (AccessoryConnectionState::Connected, None),
-            Self::Failed(error) => (AccessoryConnectionState::Failed, Some(error.clone())),
-        }
-    }
+    Failed(AccessoryProblem),
 }
 
 struct MarkerUpdateStatus {
     ota_version: Option<String>,
-    advice: Option<&'static str>,
+    /// Its firmware and Odyssey don't work together, apart from updates.
+    problem: Option<AccessoryProblem>,
 }
 
 struct AccessoryManager {
@@ -469,8 +461,8 @@ impl AccessoryManager {
                     session.stop.cancel();
                 }
             }
-            Step::Refuse { request, error } => {
-                let _ = request.reply.send(Err(error));
+            Step::Refuse { request, problem } => {
+                let _ = request.reply.send(Err(problem));
             }
         }
     }
@@ -511,21 +503,34 @@ impl AccessoryManager {
     fn apply(&mut self, event: RadioEvent) {
         match event {
             RadioEvent::Enumerated(result) => {
-                let (mut descriptors, error) = match result {
+                let (mut descriptors, problem) = match result {
                     Ok(descriptors) => (descriptors, None),
-                    Err(error) => (Vec::new(), Some(error)),
+                    Err(problem) => (Vec::new(), Some(problem)),
                 };
-                if self.plan.set_native_error(error.clone())
-                    && let Some(error) = error
-                {
-                    warn!("Native Bluetooth enumeration failed: {error}");
-                }
-                let ready_dongles = self.dongle_list.snapshot().into_iter().filter(|dongle| {
-                    self.dongle_list
-                        .task_sender(&dongle.id)
-                        .is_some_and(|sender| !sender.is_closed())
+                let (ready_dongles, unusable_dongles): (Vec<_>, Vec<_>) =
+                    self.dongle_list.snapshot().into_iter().partition(|dongle| {
+                        self.dongle_list
+                            .task_sender(&dongle.id)
+                            .is_some_and(|sender| !sender.is_closed())
+                    });
+                let unusable_dongles = unusable_dongles.into_iter().map(|dongle| {
+                    let problem = match dongle.state {
+                        DongleState::Ready => None,
+                        DongleState::UpdateRequired => Some(AccessoryProblem::DongleOutdated),
+                        DongleState::DesktopUpdateRequired | DongleState::Refused(_) => {
+                            Some(AccessoryProblem::DongleUnusable)
+                        }
+                    };
+                    (dongle.id, problem)
                 });
-                descriptors.extend(ready_dongles.map(|dongle| RadioDescriptor {
+                if self
+                    .plan
+                    .enumerated(problem.clone(), unusable_dongles.collect())
+                    && let Some(problem) = problem
+                {
+                    warn!("The computer's own Bluetooth can't be used: {problem}");
+                }
+                descriptors.extend(ready_dongles.into_iter().map(|dongle| RadioDescriptor {
                     radio: AccessoryRadio::Dongle {
                         id: dongle.id.clone(),
                     },
@@ -544,13 +549,13 @@ impl AccessoryManager {
                     })
                     .map(|(radio, _)| radio.clone())
                     .collect();
-                let mut peripherals = HashMap::new();
+                let mut replaced = HashMap::new();
                 for radio in removed {
-                    self.plan.remove_radio(&radio);
+                    let problem = self.plan.remove_radio(&radio).and_then(|info| info.problem);
                     if let Some(worker) = self.radios.remove(&radio) {
                         worker.stop.cancel();
                         self.retired.push(worker.task);
-                        peripherals.insert(radio, (worker.available, worker.nearby));
+                        replaced.insert(radio, (worker.available, worker.nearby, problem));
                     }
                 }
                 for descriptor in descriptors {
@@ -559,10 +564,11 @@ impl AccessoryManager {
                         continue;
                     }
                     let stop = self.stop.child_token();
-                    let nearby = peripherals
+                    // A worker that failed starts again. What was wrong counts until it gets further.
+                    let (nearby, problem) = replaced
                         .remove(&descriptor.radio)
-                        .filter(|(available, _)| *available == descriptor.available)
-                        .map_or_else(|| watch::Sender::new(HashMap::new()), |(_, nearby)| nearby);
+                        .filter(|(available, ..)| *available == descriptor.available)
+                        .map_or_default(|(_, nearby, problem)| (nearby, problem));
                     let discovered = nearby.clone();
                     let backend = descriptor.backend.clone();
                     let updates = self.updates.clone();
@@ -582,6 +588,7 @@ impl AccessoryManager {
                     let mut info = empty_radio(descriptor.radio.clone(), descriptor.name);
                     info.is_default = descriptor.is_default;
                     info.available = descriptor.available;
+                    info.problem = problem;
                     info.accessory_supported =
                         matches!(descriptor.backend, RadioBackend::Native(_));
                     self.plan.add_radio(info);
@@ -601,6 +608,7 @@ impl AccessoryManager {
                 if let Some(info) = self.plan.radio_mut(&radio) {
                     nearby.sort_by_key(|item| item.address);
                     info.nearby = nearby;
+                    info.problem = None;
                 }
             }
             RadioEvent::Capabilities {
@@ -614,12 +622,12 @@ impl AccessoryManager {
                     info.connected_accessories = u32::from(capabilities.connected_accessories);
                     info.connecting_accessories = u32::from(capabilities.connecting_accessories);
                     info.connected_trackers = u32::from(capabilities.connected_trackers);
-                    info.error = None;
+                    info.problem = None;
                 }
             }
-            RadioEvent::RadioError { radio, error } => {
+            RadioEvent::RadioProblem { radio, problem } => {
                 if let Some(info) = self.plan.radio_mut(&radio) {
-                    info.error = Some(error);
+                    info.problem = Some(problem);
                 }
             }
             RadioEvent::Connection {
@@ -678,7 +686,8 @@ impl AccessoryManager {
                             result,
                         } => {
                             let update = context.marker_ota_update(&desktop_version).await;
-                            let outer = update.as_ref().map(|_| ()).map_err(Clone::clone);
+                            let outer = update.as_ref().map(|_| ());
+                            let outer = outer.map_err(|error| error.as_str().into());
                             let _ = result.send(update);
                             outer
                         }
@@ -755,7 +764,9 @@ impl SessionContext {
     ) -> Result<String, String> {
         let mut link = tokio::select! {
             () = self.stop.cancelled() => return Err("Marker OTA canceled".into()),
-            link = self.backend.link(self.address, &mut self.nearby) => link?,
+            link = self.backend.link(self.address, &mut self.nearby) => {
+                link.map_err(|problem| problem.to_string())?
+            }
         };
         self.report(SessionStatus::Connecting).await;
         if let Err(error) = link.connect(&self.info, LinkPurpose::Update).await {
@@ -777,7 +788,7 @@ impl SessionContext {
     }
 
     /// Connects once, reads the marker's Hello version through an OTA query and disconnects.
-    async fn marker_version(mut self) -> Result<(), String> {
+    async fn marker_version(mut self) -> Result<(), AccessoryProblem> {
         let mut link = tokio::select! {
             () = self.stop.cancelled() => return Err("Marker version read canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
@@ -786,7 +797,8 @@ impl SessionContext {
             () = self.stop.cancelled() => Err("Marker version read canceled".into()),
             result = async {
                 link.connect(&self.info, LinkPurpose::Update).await?;
-                ota::read_status(&mut link).await.map(|_status| ())
+                ota::read_status(&mut link).await?;
+                Ok(())
             } => result,
         };
         self.report_marker_update(&link).await;
@@ -805,7 +817,7 @@ impl SessionContext {
                 .await;
         }
     }
-    async fn enroll(mut self) -> Result<(), String> {
+    async fn enroll(mut self) -> Result<(), AccessoryProblem> {
         let mut link = tokio::select! {
             () = self.stop.cancelled() => return Err("Accessory enrollment canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
@@ -833,7 +845,7 @@ impl SessionContext {
         }
     }
 
-    async fn reset_marker_mode(mut self) -> Result<(), String> {
+    async fn reset_marker_mode(mut self) -> Result<(), AccessoryProblem> {
         let mut link = tokio::select! {
             () = self.stop.cancelled() => return Err("Marker mode reset canceled".into()),
             link = self.backend.link(self.address, &mut self.nearby) => link?,
@@ -959,7 +971,7 @@ impl SessionContext {
         }
     }
 
-    async fn connected(&mut self, link: &mut Link) -> Result<(), String> {
+    async fn connected(&mut self, link: &mut Link) -> Result<(), AccessoryProblem> {
         let marker = self.info.ty == AccessoryType::MarkerControlBoard;
         if marker {
             link.marker_demand(true).await?;

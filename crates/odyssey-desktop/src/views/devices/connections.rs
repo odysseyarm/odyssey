@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use gpui::{AnyElement, Context, IntoElement as _, div};
 use odyssey_hub_client::client::DongleInfo;
-use odyssey_hub_common::accessory::{AccessoryRadio, AccessoryRadioInfo};
+use odyssey_hub_common::accessory::{AccessoryProblem, AccessoryRadio, AccessoryRadioInfo};
 
 use super::grid::Tile;
 use super::sheet::{Sheet, fact};
@@ -15,7 +15,7 @@ use crate::components::firmware_update::dongle_updates;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::components::wizard::{Icon, icon};
 use crate::theme::Palette;
-use crate::views::accessories::radios::{connection_name, radio_error_summary, radio_value};
+use crate::views::accessories::radios::{connection_name, radio_problem_text, radio_value};
 use crate::views::device_label::{bonded_tracker_name, format_address};
 use crate::views::dongle_message;
 
@@ -84,6 +84,8 @@ fn tracker_summary(dongle: &DongleInfo) -> &'static str {
 struct State {
     working: bool,
     problems: Vec<String>,
+    /// Why this computer's Bluetooth isn't there, which is fine if nobody needs it.
+    note: Option<String>,
 }
 
 fn state(connection: &Connection<'_>, updating: bool) -> State {
@@ -96,19 +98,20 @@ fn state(connection: &Connection<'_>, updating: bool) -> State {
         .map(Into::into)
         .into_iter()
         .collect();
-    if let Some(info) = connection.info {
-        if let Some(error) = &info.error {
-            problems.push(radio_error_summary(&connection.radio, error).into_owned());
-        } else if !info.available && connection.dongle.is_some() {
-            problems.push("Odyssey can't use this dongle right now.".into());
-        } else if !info.accessory_supported && connection.dongle.is_some() {
-            problems
-                .push("To pair accessories with this dongle, update its firmware first.".into());
+    let mut note = None;
+    if let Some(problem) = connection.info.and_then(|info| info.problem.as_ref()) {
+        let text = radio_problem_text(&connection.radio, problem);
+        match problem {
+            AccessoryProblem::RadioOff | AccessoryProblem::NoRadio => note = Some(text),
+            // It already says what it needs.
+            _ if message.is_some() => {}
+            _ => problems.push(text),
         }
     }
     State {
         working: connection.dongle.is_some() && message.is_none(),
         problems,
+        note,
     }
 }
 
@@ -165,11 +168,18 @@ impl DevicesView {
 
     pub(super) fn connection_tiles(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Vec<Tile> {
         self.with_connections(p, cx, |_, connection, name, update, _| {
-            let State { working, problems } = state(connection, update.is_some());
+            let State {
+                working, problems, ..
+            } = state(connection, update.is_some());
             let dongle = connection.dongle.filter(|_| working);
             let connected = dongle.is_some_and(|dongle| !dongle.connected_devices.is_empty());
             let first = if !problems.is_empty() {
-                ui::status(Icon::Warning, p.warning_ink, "Needs attention", p)
+                let problem = connection.info.and_then(|info| info.problem.as_ref());
+                let words = match problem {
+                    Some(AccessoryProblem::DongleUnplugged) => "Not plugged in",
+                    _ => "Needs attention",
+                };
+                ui::status(Icon::Warning, p.warning_ink, words, p)
             } else if let Some(dongle) = dongle {
                 let (glyph, ink) = if connected {
                     (Icon::Check, p.success_ink)
@@ -179,9 +189,13 @@ impl DevicesView {
                 ui::status(glyph, ink, tracker_summary(dongle), p)
             } else if connection.info.is_some_and(|info| info.available) {
                 ui::status(Icon::Check, p.success_ink, "On", p)
-            } else if connection.info.is_some() {
+            } else if let Some(problem) = connection.info.and_then(|info| info.problem.as_ref()) {
                 // Many computers have no Bluetooth, and a dongle does the same.
-                ui::status(Icon::Info, p.fg_muted, "Not available", p)
+                let words = match problem {
+                    AccessoryProblem::RadioOff => "Turned off",
+                    _ => "Not available",
+                };
+                ui::status(Icon::Info, p.fg_muted, words, p)
             } else {
                 ui::status(Icon::Info, p.fg_muted, "Starting…", p)
             };
@@ -223,7 +237,11 @@ impl DevicesView {
             if connection.radio != *radio {
                 return None;
             }
-            let State { working, problems } = state(connection, update.is_some());
+            let State {
+                working,
+                problems,
+                note,
+            } = state(connection, update.is_some());
             let dongle = connection.dongle.filter(|_| working);
             let mut facts = Vec::new();
             if let Some(dongle) = dongle {
@@ -279,6 +297,7 @@ impl DevicesView {
             let notices = problems
                 .into_iter()
                 .map(|problem| ui::alert(AlertKind::Warning, p, problem).into_any_element())
+                .chain(note.map(|note| ui::alert(AlertKind::Info, p, note).into_any_element()))
                 .chain(update)
                 .collect();
             let sheet = Sheet {
@@ -370,7 +389,7 @@ mod tests {
             accessory_capacity: None,
             connections: Vec::new(),
             nearby: Vec::new(),
-            error: None,
+            problem: None,
         }
     }
 
@@ -425,5 +444,42 @@ mod tests {
         assert!(list[0].info.is_some() && list[0].dongle.is_some());
         assert!(list[1].info.is_none() && list[1].dongle.is_some());
         assert!(list[2].info.is_none() && list[2].dongle.is_none());
+    }
+
+    fn bluetooth(problem: AccessoryProblem) -> AccessoryRadioInfo {
+        AccessoryRadioInfo {
+            available: false,
+            problem: Some(problem),
+            ..radio(AccessoryRadio::System)
+        }
+    }
+
+    #[test]
+    fn a_computer_without_bluetooth_needs_no_attention() {
+        for problem in [AccessoryProblem::RadioOff, AccessoryProblem::NoRadio] {
+            let text = problem.to_string();
+            let radios = [bluetooth(problem)];
+            let state = state(&connections(&radios, &[], &[])[0], false);
+            assert_eq!(state.problems, [""; 0]);
+            assert_eq!(state.note, Some(text));
+        }
+        let radios = [bluetooth("the service stopped".into())];
+        let state = state(&connections(&radios, &[], &[])[0], false);
+        assert_eq!((state.problems.len(), state.note), (1, None));
+    }
+
+    #[test]
+    fn a_dongle_says_what_it_needs_once() {
+        let mut dongles = [dongle("A")];
+        dongles[0].state = odyssey_hub_client::client::DongleState::UpdateRequired;
+        let radios = [AccessoryRadioInfo {
+            problem: Some(AccessoryProblem::DongleOutdated),
+            ..radio(AccessoryRadio::Dongle { id: "A".into() })
+        }];
+        let message = dongle_message(dongles[0].state).unwrap();
+        let list = connections(&radios, &dongles, &[]);
+        assert_eq!(state(&list[0], false).problems, [message]);
+        // The offered update says it.
+        assert_eq!(state(&list[0], true).problems, [""; 0]);
     }
 }

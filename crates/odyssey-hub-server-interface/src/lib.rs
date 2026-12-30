@@ -6,7 +6,9 @@ mod failure;
 mod proto;
 
 pub use conversions::{camera_from_wire, camera_to_wire, version_from_wire};
-pub use failure::{failure_reason, status_with_reason};
+pub use failure::{
+    accessory_problem, failure_reason, status_with_accessory_problem, status_with_reason,
+};
 pub use proto::*;
 
 /// The name of the socket that the hub listens on. On Windows it is a pipe under `\\.\pipe\`.

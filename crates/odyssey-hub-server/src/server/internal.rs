@@ -389,7 +389,7 @@ impl Internal for HubServer {
             .accessory_radios
             .enroll(address, new.clone().into())
             .await
-            .map_err(Status::failed_precondition)?;
+            .map_err(RpcError::from)?;
         let edit = |accessories: &mut _| pair(accessories, address, new);
         self.accessories.edit(edit).await.map_err(RpcError::from)?;
         Ok(ok_empty())
@@ -409,9 +409,8 @@ impl Internal for HubServer {
             .await
             .map_err(|error| match error {
                 ResetMarkerModeError::NotConfigured => Status::not_found(error.to_string()),
-                ResetMarkerModeError::NotMarker | ResetMarkerModeError::Failed(_) => {
-                    Status::failed_precondition(error.to_string())
-                }
+                ResetMarkerModeError::NotMarker => Status::failed_precondition(error.to_string()),
+                ResetMarkerModeError::Failed(problem) => RpcError::from(problem).into(),
             })?;
         Ok(ok_empty())
     }

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use odyssey_hub_common::accessory::AccessoryProblem;
 use odyssey_protocol::control::ble_address;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -37,6 +38,24 @@ impl DongleRequestError {
                     )
             )
         )
+    }
+}
+
+impl From<DongleRequestError> for AccessoryProblem {
+    fn from(error: DongleRequestError) -> Self {
+        use odyssey_protocol::accessory::Error as Accessory;
+        match &error {
+            DongleRequestError::Unavailable(_)
+            | DongleRequestError::Disconnected(_)
+            | DongleRequestError::Usb(odyssey_usb::Error::Closed) => Self::DongleUnplugged,
+            DongleRequestError::Usb(odyssey_usb::Error::Accessory(accessory)) => match accessory {
+                Accessory::Unsupported => Self::DongleOutdated,
+                Accessory::Capacity => Self::DongleFull,
+                Accessory::Security => Self::PairAgain,
+                _ => Self::Other(error.to_string()),
+            },
+            _ => Self::Other(error.to_string()),
+        }
     }
 }
 
@@ -109,13 +128,15 @@ impl DongleList {
     pub(crate) async fn subscribe_accessory_events(
         &self,
         id: &str,
-    ) -> Result<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>, String> {
+    ) -> Result<
+        tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>,
+        DongleRequestError,
+    > {
         // The dongle's task answers this without asking the dongle.
         self.request_within(Duration::from_secs(5), id, |reply| {
             DongleTaskMessage::SubscribeAccessoryEvents { reply }
         })
         .await
-        .map_err(|error| error.to_string())
     }
 
     async fn request<T>(

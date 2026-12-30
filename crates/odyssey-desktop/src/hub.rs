@@ -17,9 +17,7 @@ use futures::{Stream, StreamExt as _, stream};
 use futures_concurrency::stream::Merge as _;
 use gpui::{Context, Entity, Global};
 use odyssey_hub_client::client::{Client, DongleInfo, RpcError};
-use odyssey_hub_common::accessory::{
-    AccessoryConnectionState, AccessoryMap, AccessoryRadioInfo, AccessoryType,
-};
+use odyssey_hub_common::accessory::{AccessoryMap, AccessoryRadioInfo};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events as oe;
 use odyssey_hub_common::screens::ScreenGroupList;
@@ -368,18 +366,6 @@ impl Follower {
             });
         }
     }
-}
-
-pub(crate) fn marker_present(radios: &[AccessoryRadioInfo], address: [u8; 6]) -> bool {
-    radios.iter().any(|radio| {
-        radio.available
-            && radio.accessory_supported
-            && (radio.nearby.iter().any(|item| {
-                item.address == address && item.ty == AccessoryType::MarkerControlBoard
-            }) || radio.connections.iter().any(|link| {
-                link.address == address && link.state == AccessoryConnectionState::Connected
-            }))
-    })
 }
 
 impl Hub {

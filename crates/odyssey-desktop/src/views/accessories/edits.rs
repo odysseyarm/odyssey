@@ -2,10 +2,40 @@
 
 use gpui::Context;
 use odyssey_hub_client::client::{Client, ClientError};
-use odyssey_hub_common::accessory::{AccessoryAssignment, AccessoryType, NewAccessory};
+use odyssey_hub_common::accessory::{
+    AccessoryAssignment, AccessoryProblem, AccessoryType, NewAccessory,
+};
+use tokio::task::JoinError;
 
 use super::{AccessoriesView, PairingWindow, pairing_expiry, pairing_window, unix_time_ms};
 use crate::runtime;
+
+/// Why the hub didn't do something with an accessory.
+enum Failure {
+    /// The hub knows what the user has to do.
+    Known(AccessoryProblem),
+    Other(String),
+}
+
+impl Failure {
+    fn of(outcome: Result<Result<(), ClientError>, JoinError>) -> Result<(), Self> {
+        match outcome {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(error
+                .accessory_problem()
+                .map_or_else(|| Self::Other(error.to_string()), Self::Known)),
+            Err(error) => Err(Self::Other(error.to_string())),
+        }
+    }
+
+    /// What to tell the user after `failed`. `advice` is for a failure that the hub can't explain.
+    fn text(&self, failed: &str, advice: &str) -> String {
+        match self {
+            Self::Known(problem) => format!("{failed} {problem}"),
+            Self::Other(error) => format!("{failed}{advice} ({error})"),
+        }
+    }
+}
 
 impl AccessoriesView {
     pub(super) fn enroll(
@@ -39,20 +69,16 @@ impl AccessoriesView {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sent = accessory.clone();
-            let outcome = runtime::spawn(async move {
-                client.enroll_accessory(id, sent).await.map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(std::convert::identity);
+            let outcome =
+                runtime::spawn(async move { client.enroll_accessory(id, sent).await }).await;
             let _ = this.update(cx, |this, cx| {
-                match outcome {
+                match Failure::of(outcome) {
                     Ok(()) => {
                         // The hub's own copy names the radio it paired on, and can be here first.
                         this.infos.entry(id).or_insert_with(|| accessory.into());
                         this.radio_drafts.remove(&id);
                     }
-                    Err(error) => {
+                    Err(failure) => {
                         let hint = if accessory.ty == AccessoryType::MarkerControlBoard {
                             let radios = &this.hub.read(cx).accessory_radios;
                             let expiry = pairing_expiry(radios, &accessory.radio, id);
@@ -65,8 +91,9 @@ impl AccessoriesView {
                         } else {
                             " Make sure the accessory is turned on and within range, then try again."
                         };
-                        this.edit_error = Some(format!(
-                            "Couldn't pair the accessory. Its saved Bluetooth connection hasn't changed.{hint} ({error})"
+                        this.edit_error = Some(failure.text(
+                            "Couldn't pair the accessory. Its saved Bluetooth connection hasn't changed.",
+                            hint,
                         ));
                         this.radio_drafts.remove(&id);
                         this.forget_shown_assignments();
@@ -92,19 +119,12 @@ impl AccessoriesView {
         self.edit_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let outcome = runtime::spawn(async move {
-                client
-                    .reset_marker_mode(id)
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(std::convert::identity);
+            let outcome = runtime::spawn(async move { client.reset_marker_mode(id).await }).await;
             let _ = this.update(cx, |this, cx| {
-                if let Err(error) = outcome {
-                    this.edit_error = Some(format!(
-                        "Couldn't reset automatic mode. Make sure the marker board is turned on and within range, then select Reset automatic mode again. ({error})"
+                if let Err(failure) = Failure::of(outcome) {
+                    this.edit_error = Some(failure.text(
+                        "Couldn't reset automatic mode.",
+                        " Make sure the marker board is turned on and within range, then select Reset again.",
                     ));
                 }
                 this.resetting = None;
@@ -181,5 +201,24 @@ impl AccessoriesView {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_the_hub_can_explain_replaces_the_general_advice() {
+        let failed = "Couldn't pair the accessory.";
+        let advice = " Move closer, then try again.";
+        assert_eq!(
+            Failure::Known(AccessoryProblem::DongleOutdated).text(failed, advice),
+            format!("{failed} {}", AccessoryProblem::DongleOutdated),
+        );
+        assert_eq!(
+            Failure::Other("timed out".into()).text(failed, advice),
+            "Couldn't pair the accessory. Move closer, then try again. (timed out)",
+        );
     }
 }
