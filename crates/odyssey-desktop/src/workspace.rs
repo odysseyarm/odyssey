@@ -236,6 +236,24 @@ impl Workspace {
         self.read_calibrations(cx);
     }
 
+    /// Has the workspace as if its files said that `screen` is calibrated on `monitor`. They are
+    /// read on another thread, so whatever they say comes at any moment of a test.
+    #[cfg(test)]
+    pub(crate) fn have_calibrated(
+        &mut self,
+        monitor: DisplayId,
+        screen: ScreenId,
+        cx: &mut Context<Self>,
+    ) {
+        self.calibration_task = None;
+        self.calibration_loading = false;
+        self.saved_calibration_ids = vec![screen];
+        let attached = self.monitors.read(cx).monitors().iter();
+        let calibrated = attached.filter(|info| info.id == monitor);
+        self.links = calibrated.map(|info| info.link(screen)).collect();
+        self.relink(cx);
+    }
+
     fn read_calibrations(&mut self, cx: &mut Context<Self>) {
         self.calibration_loading = true;
         self.calibrations_outdated = false;

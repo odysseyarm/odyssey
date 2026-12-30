@@ -17,16 +17,11 @@ fn open_zero(cx: &mut TestAppContext) -> WindowHandle<ZeroView> {
         let monitor = cx.primary_display().expect("the test display").id();
         ZeroView::new(monitor, window, cx)
     });
-    // What the workspace loads must not replace the state below.
-    cx.run_until_parked();
     window
         .update(cx, |zero, window, cx| {
-            let screen = ScreenId::new(3);
             let monitor = zero.monitor;
-            zero.workspace.update(cx, |workspace, _| {
-                workspace.calibration_loading = false;
-                workspace.saved_calibration_ids = vec![screen];
-                workspace.calibrations.insert(monitor, screen);
+            zero.workspace.update(cx, |workspace, cx| {
+                workspace.have_calibrated(monitor, ScreenId::new(3), cx);
                 workspace.selected_device = Some(TRACKER);
             });
             connect(zero, true, window, cx);
