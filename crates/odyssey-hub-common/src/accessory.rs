@@ -7,6 +7,8 @@ use std::num::NonZeroU64;
 use odyssey_common::ScreenId;
 use serde::{Deserialize, Serialize};
 
+use crate::firmware_version::FirmwareVersion;
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AccessoryType {
     DryFireMag,
@@ -126,6 +128,17 @@ impl From<&str> for AccessoryProblem {
     fn from(error: &str) -> Self {
         Self::Other(error.to_owned())
     }
+}
+
+/// How far a Bluetooth update of a marker board is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerUpdateStep {
+    /// So many bytes of the firmware are on the board. After the last one, it restarts.
+    Sending { sent: u32, total: u32 },
+    /// The board runs this version now.
+    Installed(FirmwareVersion),
+    /// The board had this version already, which is the one that Odyssey would install.
+    AlreadyCurrent(FirmwareVersion),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

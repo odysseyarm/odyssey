@@ -13,9 +13,10 @@
 
 use std::time::Duration;
 
-use odyssey_hub_common::accessory::AccessoryInfo;
+use odyssey_hub_common::accessory::{AccessoryInfo, AccessoryProblem, MarkerUpdateStep};
 use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
 use odyssey_protocol::ota::{self, Code, Request, Status};
+use tokio::sync::watch;
 
 use super::Link;
 use super::transport::LinkPurpose;
@@ -27,23 +28,24 @@ use crate::firmware::{self, MARKER_BOOTLOADER};
 const APP_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-/// Updates the connected marker to the firmware the manifest offers it.
-///
-/// Errors are user-facing text.
+/// How many bytes of the firmware the board has, and how many there are.
+pub(super) type Progress = watch::Sender<(u32, u32)>;
+
+/// Updates the connected marker to the firmware the manifest offers it, and tells `progress` how
+/// much of it the board has.
 pub(super) async fn update(
     link: &mut Link,
     info: &AccessoryInfo,
     desktop_version: &semver::Version,
-) -> Result<String, String> {
+    progress: &Progress,
+) -> Result<MarkerUpdateStep, AccessoryProblem> {
     let status = read_status(link).await?;
     if status.supported == 0 {
-        return Err(
-            "Marker firmware does not support OTA; connect this marker by USB first".into(),
-        );
+        return Err(AccessoryProblem::BoardOutdated);
     }
 
     let manifest = firmware::load_manifest()
-        .map_err(|error| format!("Could not load firmware manifest: {error}"))?;
+        .map_err(|error| format!("the firmware list can't be read: {error}"))?;
     // The marker is single-core: it reports no net core and its entries carry no net-core image.
     let entry = firmware::select_firmware(
         &manifest,
@@ -52,54 +54,53 @@ pub(super) async fn update(
         &semver::Version::new(0, 0, 0),
     )
     .offered
-    .ok_or_else(|| "No marker firmware is installable; connect this marker by USB".to_string())?
+    .ok_or("this version of Odyssey has no firmware for the board")?
     .clone();
     let installed = link.marker_firmware_version().known().map(Into::into);
     let bundled = entry
         .version
         .parse::<FirmwareVersion>()
-        .map_err(|_unreadable| format!("Marker firmware version {} is invalid", entry.version))?;
+        .map_err(|_unreadable| format!("the firmware version {} is invalid", entry.version))?;
     match radio_plan(installed, &bundled) {
         RadioPlan::Install => {}
         RadioPlan::Current => {
             // An earlier update may have lost the board before it could confirm the new firmware.
             // The board goes back to the old one unless someone does.
             if status.error == Code::AwaitingConfirmation {
-                firmware::ota::confirm_application(
-                    &mut MarkerOtaTransport { link, info },
-                    status.app_slot,
-                )
-                .await
-                .map_err(|error| error.to_string())?;
+                let mut transport = MarkerOtaTransport {
+                    link,
+                    info,
+                    progress,
+                };
+                firmware::ota::confirm_application(&mut transport, status.app_slot)
+                    .await
+                    .map_err(|error| error.to_string())?;
             }
-            return Ok(format!("Marker firmware is up to date ({bundled})"));
+            return Ok(MarkerUpdateStep::AlreadyCurrent(bundled));
         }
-        RadioPlan::Newer(installed) => {
-            return Err(format!(
-                "This marker runs firmware {installed}, newer than the {bundled} this Odyssey app carries; update Odyssey instead"
-            ));
-        }
+        RadioPlan::Newer => return Err(AccessoryProblem::DesktopOutdated),
     }
     if entry.requires_bootloader > MARKER_BOOTLOADER {
-        return Err(format!(
-            "Marker firmware requires bootloader {}; connect this marker by USB",
-            entry.requires_bootloader
-        ));
+        // Only an update over USB brings the bootloader.
+        return Err(AccessoryProblem::BoardOutdated);
     }
 
     let app_file = entry
         .files
         .get("app")
-        .ok_or_else(|| "Marker manifest is missing app image".to_string())?;
+        .ok_or("the firmware list has no image for the board")?;
     let app = firmware::read_marker_ota(&entry.version, app_file)
-        .map_err(|error| format!("Could not read verified marker app: {error}"))?;
+        .map_err(|error| format!("the firmware can't be read: {error}"))?;
 
-    let app_version = bundled;
     let app_image = firmware::ota::VerifiedImage {
         bytes: &app,
         manifest: app_file,
     };
-    let mut transport = MarkerOtaTransport { link, info };
+    let mut transport = MarkerOtaTransport {
+        link,
+        info,
+        progress,
+    };
     firmware::ota::send(
         &mut transport,
         &entry,
@@ -108,7 +109,7 @@ pub(super) async fn update(
             app_a: None,
             app_b: None,
             netcore: None,
-            app_version,
+            app_version: bundled,
             running_netcore: FirmwareVersion::default(),
             known_bootloader_floor: &MARKER_BOOTLOADER,
             bootloader: None,
@@ -116,18 +117,14 @@ pub(super) async fn update(
         },
     )
     .await
-    .map_err(|error| match error {
-        OtaError::Transport(_) => format!(
-            "{error}. Retry over Bluetooth. If the board won't reconnect, plug it in over USB and choose Install update in Devices."
-        ),
-        _ => error.to_string(),
-    })?;
-    Ok(format!("Marker updated to {}", entry.version))
+    .map_err(|error| error.to_string())?;
+    Ok(MarkerUpdateStep::Installed(bundled))
 }
 
 struct MarkerOtaTransport<'a> {
     link: &'a mut Link,
     info: &'a AccessoryInfo,
+    progress: &'a Progress,
 }
 
 impl OtaTransport for MarkerOtaTransport<'_> {
@@ -144,6 +141,8 @@ impl OtaTransport for MarkerOtaTransport<'_> {
         bytes: &[u8],
         chunk_size: usize,
     ) -> Result<(), OtaError> {
+        let total = u32::try_from(bytes.len())
+            .map_err(|_conversion_error| OtaError::InvalidImage("image"))?;
         let mut window = self
             .link
             .marker_window()
@@ -173,7 +172,8 @@ impl OtaTransport for MarkerOtaTransport<'_> {
             let receipt = window.receive().await.map_err(OtaError::Transport)?;
             let status = check_status(Status::decode(&receipt).map_err(OtaError::Status)?)?;
             confirmed = (confirmed + chunk_size).min(bytes.len());
-            check_receipt(status, image, confirmed, bytes.len())?;
+            let received = check_receipt(status, image, confirmed, bytes.len())?;
+            self.progress.send_replace((received, total));
             let tenth = confirmed * 10 / bytes.len();
             if tenth > last_tenth {
                 last_tenth = tenth;
@@ -229,7 +229,7 @@ pub(super) async fn read_status(link: &mut Link) -> Result<Status, String> {
 enum RadioPlan {
     Install,
     Current,
-    Newer(FirmwareVersion),
+    Newer,
 }
 
 /// What a radio update does with `bundled` on a marker reporting `installed`. A marker
@@ -239,7 +239,7 @@ fn radio_plan(installed: Option<FirmwareVersion>, bundled: &FirmwareVersion) -> 
         Some(installed) if installed.channel != FirmwareChannel::Dev => {
             match installed.cmp(bundled) {
                 std::cmp::Ordering::Equal => RadioPlan::Current,
-                std::cmp::Ordering::Greater => RadioPlan::Newer(installed),
+                std::cmp::Ordering::Greater => RadioPlan::Newer,
                 std::cmp::Ordering::Less => RadioPlan::Install,
             }
         }
@@ -249,7 +249,93 @@ fn radio_plan(installed: Option<FirmwareVersion>, bundled: &FirmwareVersion) -> 
 
 #[cfg(test)]
 mod tests {
+    use odyssey_protocol::v1::MarkerOtaReply;
+    use tokio::sync::{broadcast, mpsc};
+
+    use super::super::HashMap;
+    use super::super::tests::listed_dongle;
+    use super::super::transport::RadioBackend;
     use super::*;
+    use crate::device_tasks::DongleTaskMessage;
+
+    /// Passes frames to a board that takes everything it gets.
+    async fn dongle(mut incoming: mpsc::Receiver<DongleTaskMessage>, size: usize) {
+        let events = broadcast::channel(4).0;
+        let mut received = 0;
+        let mut receipts = std::collections::VecDeque::new();
+        while let Some(message) = incoming.recv().await {
+            match message {
+                DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
+                    reply.send(Ok(events.subscribe())).unwrap();
+                }
+                DongleTaskMessage::MarkerOta { request, reply } => {
+                    let status =
+                        if let Ok(Request::Data { data, .. }) = Request::decode(&request.frame.0) {
+                            received += data.len();
+                            receipts.push_back(received);
+                            None
+                        } else {
+                            let offset = receipts.pop_front().unwrap();
+                            let whole = offset == size;
+                            Some(Status {
+                                error: Code::Ok,
+                                app_slot: 0,
+                                supported: ota::Image::Application.bit(),
+                                staged: if whole {
+                                    ota::Image::Application.bit()
+                                } else {
+                                    0
+                                },
+                                receiving: (!whole).then_some(ota::Image::Application),
+                                offset: if whole { 0 } else { offset as u32 },
+                            })
+                        };
+                    let answer = MarkerOtaReply {
+                        status: status.map(Status::encode),
+                        max_frame: 20,
+                        firmware_version: "0.1.4".parse().unwrap(),
+                    };
+                    reply.send(Ok(answer)).unwrap();
+                }
+                _ => panic!("unexpected dongle request"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn progress_follows_what_the_board_has_confirmed() {
+        let (list, incoming) = listed_dongle();
+        let firmware = [7; 100];
+        let dongle = tokio::spawn(dongle(incoming, firmware.len()));
+        let mut nearby = watch::channel(HashMap::new()).1;
+        let radio = RadioBackend::Dongle(list, "test".into());
+        let mut link = radio.link([1; 6], &mut nearby).await.unwrap();
+        let info = AccessoryInfo::with_defaults(
+            "board",
+            odyssey_hub_common::accessory::AccessoryType::MarkerControlBoard,
+        );
+        let (progress, mut seen) = watch::channel((0, 0));
+        let watched = tokio::spawn(async move {
+            let mut all = Vec::new();
+            while seen.changed().await.is_ok() {
+                all.push(*seen.borrow_and_update());
+            }
+            all
+        });
+        let mut transport = MarkerOtaTransport {
+            link: &mut link,
+            info: &info,
+            progress: &progress,
+        };
+        transport
+            .send_data(ota::Image::Application, &firmware, 12)
+            .await
+            .unwrap();
+        drop((progress, link));
+        dongle.abort();
+        let expected: Vec<_> = (1..=9).map(|n| ((n * 12).min(100), 100)).collect();
+        assert_eq!(watched.await.unwrap(), expected);
+    }
 
     #[test]
     fn radio_compares_full_identities() {
@@ -262,14 +348,8 @@ mod tests {
             RadioPlan::Install
         );
         assert_eq!(radio_plan(Some(bundled), &bundled), RadioPlan::Current);
-        assert_eq!(
-            radio_plan(Some(newer_nightly), &bundled),
-            RadioPlan::Newer(newer_nightly)
-        );
-        assert_eq!(
-            radio_plan(Some(v("0.1.5")), &bundled),
-            RadioPlan::Newer(v("0.1.5"))
-        );
+        assert_eq!(radio_plan(Some(newer_nightly), &bundled), RadioPlan::Newer);
+        assert_eq!(radio_plan(Some(v("0.1.5")), &bundled), RadioPlan::Newer);
         assert_eq!(
             radio_plan(Some(v("9.9.9-dev")), &bundled),
             RadioPlan::Install

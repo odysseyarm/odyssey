@@ -67,11 +67,11 @@ const _: () = {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OtaError {
-    #[error("OTA transport failed: {0}; recover this unit over USB")]
+    #[error("the connection failed: {0}")]
     Transport(String),
     #[error("device does not support radio OTA; update over USB first")]
     Unsupported,
-    #[error("device reported {0}; recover this unit over USB")]
+    #[error("the device reported {0}")]
     Device(Code),
     #[error("invalid OTA status: {0}")]
     Status(Code),
@@ -255,12 +255,14 @@ fn ensure_image(image: VerifiedImage<'_>, name: &'static str) -> Result<(), OtaE
     Ok(())
 }
 
+/// Checks that the device has the first `end` bytes of an image with `size` bytes, and returns
+/// how many that are.
 pub(crate) fn check_receipt(
     status: Status,
     image: Image,
     end: usize,
     size: usize,
-) -> Result<(), OtaError> {
+) -> Result<u32, OtaError> {
     let expected =
         u32::try_from(end).map_err(|_conversion_error| OtaError::InvalidImage("image"))?;
     let staged = end == size && status.receiving.is_none() && status.staged & image.bit() != 0;
@@ -270,7 +272,7 @@ pub(crate) fn check_receipt(
             actual: status.offset,
         });
     }
-    Ok(())
+    Ok(expected)
 }
 
 /// Writes one data object of a tracker image over USB.

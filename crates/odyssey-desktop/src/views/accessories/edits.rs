@@ -11,7 +11,7 @@ use super::{AccessoriesView, PairingWindow, pairing_expiry, pairing_window, unix
 use crate::runtime;
 
 /// Why the hub didn't do something with an accessory.
-enum Failure {
+pub(crate) enum Failure {
     /// The hub knows what the user has to do.
     Known(AccessoryProblem),
     Other(String),
@@ -19,21 +19,25 @@ enum Failure {
 
 impl Failure {
     fn of(outcome: Result<Result<(), ClientError>, JoinError>) -> Result<(), Self> {
-        match outcome {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(error
-                .accessory_problem()
-                .map_or_else(|| Self::Other(error.to_string()), Self::Known)),
-            Err(error) => Err(Self::Other(error.to_string())),
-        }
+        outcome
+            .map_err(|error| Self::Other(error.to_string()))?
+            .map_err(Self::from)
     }
 
     /// What to tell the user after `failed`. `advice` is for a failure that the hub can't explain.
-    fn text(&self, failed: &str, advice: &str) -> String {
+    pub(crate) fn text(&self, failed: &str, advice: &str) -> String {
         match self {
             Self::Known(problem) => format!("{failed} {problem}"),
             Self::Other(error) => format!("{failed}{advice} ({error})"),
         }
+    }
+}
+
+impl From<ClientError> for Failure {
+    fn from(error: ClientError) -> Self {
+        error
+            .accessory_problem()
+            .map_or_else(|| Self::Other(error.to_string()), Self::Known)
     }
 }
 

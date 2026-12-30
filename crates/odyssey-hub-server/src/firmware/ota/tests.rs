@@ -22,13 +22,13 @@ fn marker_receipts_cannot_skip_chunks_or_stage_early() {
         receiving: Some(app),
         offset: 440,
     };
-    assert!(super::check_receipt(receipt, app, 220, 444).is_err());
-    super::check_receipt(receipt, app, 440, 444).unwrap();
+    super::check_receipt(receipt, app, 220, 444).unwrap_err();
+    assert_eq!(super::check_receipt(receipt, app, 440, 444).unwrap(), 440);
     receipt.receiving = None;
     receipt.offset = 0;
     receipt.staged = app.bit();
-    assert!(super::check_receipt(receipt, app, 440, 444).is_err());
-    super::check_receipt(receipt, app, 444, 444).unwrap();
+    super::check_receipt(receipt, app, 440, 444).unwrap_err();
+    assert_eq!(super::check_receipt(receipt, app, 444, 444).unwrap(), 444);
 }
 
 struct Flash {
@@ -404,7 +404,6 @@ async fn checksum_failure_never_commits_and_can_recover_over_usb() {
         matches!(&error, OtaError::Device(Code::Checksum)),
         "unexpected OTA failure: {error:?}"
     );
-    assert!(error.to_string().contains("USB"));
     assert_eq!(device.flash.committed.len(), 0);
     assert!(!device.reset);
     let status = device.receiver.status(device.slot, device.supported);

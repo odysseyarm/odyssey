@@ -37,10 +37,11 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use btleplug::platform::Peripheral;
+use futures::{FutureExt as _, Stream, StreamExt as _};
 use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
     AccessoryInfo, AccessoryInfoMap, AccessoryMap, AccessoryProblem, AccessoryRadio,
-    AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
+    AccessoryRadioInfo, AccessoryType, DiscoveredAccessory, MarkerUpdateStep,
 };
 use odyssey_hub_common::device::DfuMode;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, ImpactEvent};
@@ -48,6 +49,7 @@ use odyssey_protocol::{accessory as wire, marker_control};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{self, JoinError, JoinHandle, JoinSet};
 use tokio::time::{self, Instant};
+use tokio_stream::wrappers::WatchStream;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, warn};
 use uuid::Uuid;
@@ -113,22 +115,19 @@ impl Drop for MarkerDemandGuard {
 enum OneShotAction {
     Enroll,
     ResetMarkerMode,
-    /// The marker update reports its outcome message through its own channel;
-    /// the one-shot reply only carries the radio the operation ran on.
     MarkerOta {
         desktop_version: semver::Version,
-        result: oneshot::Sender<Result<String, String>>,
+        progress: ota::Progress,
+        /// Told how an update ended that worked. The reply has what went wrong.
+        outcome: oneshot::Sender<MarkerUpdateStep>,
     },
 }
 
-/// Why a marker mode reset was refused before touching any radio.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum ResetMarkerModeError {
-    #[error("accessory is not configured")]
+/// Why a marker board didn't do what it was asked.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MarkerRequestError {
     NotConfigured,
-    #[error("accessory is not a marker control board")]
     NotMarker,
-    #[error(transparent)]
     Failed(AccessoryProblem),
 }
 
@@ -175,48 +174,46 @@ impl AccessoryRadios {
         &self,
         address: [u8; 6],
         configured: &AccessoryInfoMap,
-    ) -> Result<(), ResetMarkerModeError> {
-        let info = configured
-            .get(&address)
-            .ok_or(ResetMarkerModeError::NotConfigured)?;
-        if info.ty != AccessoryType::MarkerControlBoard {
-            return Err(ResetMarkerModeError::NotMarker);
-        }
-        self.one_shot(address, info.clone(), OneShotAction::ResetMarkerMode)
+    ) -> Result<(), MarkerRequestError> {
+        let info = marker_board(address, configured)?;
+        self.one_shot(address, info, OneShotAction::ResetMarkerMode)
             .await
             .map(|_| ())
-            .map_err(ResetMarkerModeError::Failed)
+            .map_err(MarkerRequestError::Failed)
     }
 
-    /// Updates a configured marker over its saved radio and returns the
-    /// outcome message shown to the user.
+    /// Updates a configured marker over its saved radio.
     ///
-    /// Resolves once the marker has rebooted and reported the new versions, or
-    /// with the reason it did not.
+    /// The stream ends once the marker has rebooted and reported the new version, or with the
+    /// reason it did not. The update goes on when nobody reads the stream.
     pub(crate) async fn update_marker_ota(
         &self,
         address: [u8; 6],
         configured: &AccessoryInfoMap,
         desktop_version: semver::Version,
-    ) -> Result<String, String> {
-        let info = configured
-            .get(&address)
-            .ok_or_else(|| "Marker is not configured".to_string())?;
-        if info.ty != AccessoryType::MarkerControlBoard {
-            return Err("Accessory is not a marker control board".into());
-        }
-        let (result, response) = oneshot::channel();
-        self.one_shot(
-            address,
-            info.clone(),
-            OneShotAction::MarkerOta {
-                desktop_version,
-                result,
-            },
-        )
-        .await
-        .map_err(|problem| problem.to_string())?;
-        response.await.map_err(|error| error.to_string())?
+    ) -> Result<
+        impl Stream<Item = Result<MarkerUpdateStep, AccessoryProblem>> + use<>,
+        MarkerRequestError,
+    > {
+        let info = marker_board(address, configured)?;
+        let (progress, steps) = watch::channel((0, 0));
+        let (outcome, ended) = oneshot::channel();
+        let action = OneShotAction::MarkerOta {
+            desktop_version,
+            progress,
+            outcome,
+        };
+        let reply = self
+            .request(address, info, action)
+            .await
+            .map_err(MarkerRequestError::Failed)?;
+        let sending = WatchStream::from_changes(steps)
+            .map(|(sent, total)| Ok(MarkerUpdateStep::Sending { sent, total }));
+        let end = async {
+            reply.await.map_err(|error| error.to_string())??;
+            Ok(ended.await.map_err(|error| error.to_string())?)
+        };
+        Ok(sending.chain(end.into_stream()))
     }
 
     async fn one_shot(
@@ -225,6 +222,17 @@ impl AccessoryRadios {
         info: AccessoryInfo,
         action: OneShotAction,
     ) -> Result<AccessoryRadio, AccessoryProblem> {
+        let reply = self.request(address, info, action).await?;
+        reply.await.map_err(|error| error.to_string())?
+    }
+
+    /// Hands an operation to the manager, which answers when it ends or can't start.
+    async fn request(
+        &self,
+        address: [u8; 6],
+        info: AccessoryInfo,
+        action: OneShotAction,
+    ) -> Result<oneshot::Receiver<Result<AccessoryRadio, AccessoryProblem>>, AccessoryProblem> {
         let (reply, response) = oneshot::channel();
         self.commands
             .send(OneShotCommand {
@@ -233,9 +241,22 @@ impl AccessoryRadios {
                 request: OneShot { action, reply },
             })
             .await
-            .map_err(|e| e.to_string())?;
-        response.await.map_err(|e| e.to_string())?
+            .map_err(|error| error.to_string())?;
+        Ok(response)
     }
+}
+
+/// The saved information of the marker board at `address`.
+fn marker_board(
+    address: Address,
+    configured: &AccessoryInfoMap,
+) -> Result<AccessoryInfo, MarkerRequestError> {
+    let info = configured.get(&address);
+    let info = info.ok_or(MarkerRequestError::NotConfigured)?;
+    if info.ty != AccessoryType::MarkerControlBoard {
+        return Err(MarkerRequestError::NotMarker);
+    }
+    Ok(info.clone())
 }
 
 #[derive(Clone)]
@@ -683,14 +704,14 @@ impl AccessoryManager {
                         OneShotAction::ResetMarkerMode => context.reset_marker_mode().await,
                         OneShotAction::MarkerOta {
                             desktop_version,
-                            result,
-                        } => {
-                            let update = context.marker_ota_update(&desktop_version).await;
-                            let outer = update.as_ref().map(|_| ());
-                            let outer = outer.map_err(|error| error.as_str().into());
-                            let _ = result.send(update);
-                            outer
-                        }
+                            progress,
+                            outcome,
+                        } => context
+                            .marker_ota_update(&desktop_version, &progress)
+                            .await
+                            .map(|step| {
+                                let _ = outcome.send(step);
+                            }),
                     };
                     tracing::info!(?address, ?result, "Accessory one-shot finished");
                     let _ = reply.send(result.map(|()| radio));
@@ -761,24 +782,21 @@ impl SessionContext {
     async fn marker_ota_update(
         mut self,
         desktop_version: &semver::Version,
-    ) -> Result<String, String> {
+        progress: &ota::Progress,
+    ) -> Result<MarkerUpdateStep, AccessoryProblem> {
         let mut link = tokio::select! {
             () = self.stop.cancelled() => return Err("Marker OTA canceled".into()),
-            link = self.backend.link(self.address, &mut self.nearby) => {
-                link.map_err(|problem| problem.to_string())?
-            }
+            link = self.backend.link(self.address, &mut self.nearby) => link?,
         };
         self.report(SessionStatus::Connecting).await;
         if let Err(error) = link.connect(&self.info, LinkPurpose::Update).await {
             let _ = link.disconnect().await;
-            return Err(format!(
-                "Could not connect to marker over selected Bluetooth radio: {error}"
-            ));
+            return Err(error);
         }
         // A radio that goes away doesn't end the update, which connects again by itself.
         let result = tokio::select! {
             () = self.shutdown.cancelled() => Err("Marker OTA canceled".into()),
-            result = ota::update(&mut link, &self.info, desktop_version) => result,
+            result = ota::update(&mut link, &self.info, desktop_version, progress) => result,
         };
         if result.is_ok() {
             self.report_marker_update(&link).await;

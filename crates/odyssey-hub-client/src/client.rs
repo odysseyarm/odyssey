@@ -7,6 +7,7 @@ use interprocess::local_socket::{
     GenericFilePath, GenericNamespaced, Name, NameType as _, ToFsName as _, ToNsName as _,
 };
 use odyssey_hub_common as common;
+use odyssey_hub_common::accessory::MarkerUpdateStep;
 use odyssey_hub_common::config::{
     ExposureMode, ScreenExposurePreset, ScreenGroupChange, ScreenGroupId, ScreenId,
 };
@@ -555,24 +556,30 @@ impl Client {
             .await?;
         Ok(())
     }
-    /// Updates a configured marker board over its selected Bluetooth radio.
+    /// Updates a configured marker board over its selected Bluetooth radio. The stream ends with
+    /// [`MarkerUpdateStep::Installed`], [`MarkerUpdateStep::AlreadyCurrent`] or an error. The
+    /// update goes on when the stream is dropped.
     ///
     /// # Errors
     ///
-    /// Returns an error if the update fails or the board cannot be verified after it reconnects.
+    /// Returns an error if the request fails, for example because the board isn't paired.
     pub async fn update_marker_ota(
         &self,
         address: [u8; 6],
         desktop_version: &str,
-    ) -> Result<String, ClientError> {
+    ) -> Result<impl futures::Stream<Item = Result<MarkerUpdateStep, RpcError>> + use<>, ClientError>
+    {
         let request = proto::MarkerOtaRequest::from((address, desktop_version.to_owned()));
-        let reply = self
+        let steps = self
             .internal
             .clone()
             .update_marker_ota(request)
             .await?
             .into_inner();
-        Ok(reply.version)
+        Ok(steps.map(|step| {
+            step.map_err(RpcError::from)
+                .and_then(|step| step.try_into().map_err(invalid_reply))
+        }))
     }
 
     /// Streams hub events and requests marker illumination until this stream is dropped.

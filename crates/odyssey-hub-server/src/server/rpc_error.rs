@@ -5,6 +5,7 @@ use odyssey_hub_server_interface::{
 };
 use tonic::{Code, Status};
 
+use crate::accessories::MarkerRequestError;
 use crate::accessory_store::AccessoryEditError;
 use crate::device_tasks::TaskError;
 
@@ -107,6 +108,18 @@ impl RpcError {
             | Self::ScreenGroup(_)
             | Self::Accessory(_)
             | Self::AccessoryProblem(_) => None,
+        }
+    }
+}
+
+impl From<MarkerRequestError> for RpcError {
+    fn from(error: MarkerRequestError) -> Self {
+        match error {
+            MarkerRequestError::NotConfigured => AccessoryEditError::NotFound.into(),
+            MarkerRequestError::NotMarker => {
+                AccessoryEditError::Invalid("the accessory is not a marker board").into()
+            }
+            MarkerRequestError::Failed(problem) => problem.into(),
         }
     }
 }

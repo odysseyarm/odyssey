@@ -714,18 +714,59 @@ async fn reset_marker_mode_rejects_non_marker_and_unknown_without_queueing_radio
     ]);
     assert_eq!(
         radios.reset_marker_mode([1; 6], &configured).await,
-        Err(ResetMarkerModeError::NotMarker)
+        Err(MarkerRequestError::NotMarker)
     );
     assert_eq!(
         radios.reset_marker_mode([3; 6], &configured).await,
-        Err(ResetMarkerModeError::NotConfigured)
+        Err(MarkerRequestError::NotConfigured)
     );
     assert!(commands.try_recv().is_err());
     drop(commands);
     assert!(matches!(
         radios.reset_marker_mode([2; 6], &configured).await,
-        Err(ResetMarkerModeError::Failed(_))
+        Err(MarkerRequestError::Failed(_))
     ));
+}
+
+/// Desktop shows a bar while the firmware goes to the board, and then how it ended.
+#[tokio::test]
+async fn an_update_ends_with_its_outcome_or_with_what_went_wrong() {
+    let (radios, mut commands) = AccessoryRadios::new();
+    let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+    let configured = AccessoryInfoMap::from([([2; 6], info)]);
+    let mut started = async || {
+        let version = semver::Version::new(1, 0, 0);
+        let steps = radios.update_marker_ota([2; 6], &configured, version).await;
+        let request = commands.try_recv().unwrap().request;
+        let OneShotAction::MarkerOta {
+            progress, outcome, ..
+        } = request.action
+        else {
+            panic!("expected an update");
+        };
+        (steps.unwrap(), progress, outcome, request.reply)
+    };
+    let sending = |sent| Ok(MarkerUpdateStep::Sending { sent, total: 9 });
+
+    let (steps, progress, outcome, reply) = started().await;
+    let mut steps = std::pin::pin!(steps);
+    for sent in [4, 9] {
+        progress.send_replace((sent, 9));
+        assert_eq!(steps.next().await, Some(sending(sent)));
+    }
+    let installed = MarkerUpdateStep::Installed("0.1.4".parse().unwrap());
+    outcome.send(installed).unwrap();
+    drop(progress);
+    reply.send(Ok(AccessoryRadio::System)).unwrap();
+    assert_eq!(steps.next().await, Some(Ok(installed)));
+    assert_eq!(steps.next().await, None);
+
+    let (steps, progress, outcome, reply) = started().await;
+    progress.send_replace((4, 9));
+    drop((progress, outcome));
+    reply.send(Err(AccessoryProblem::BoardOutdated)).unwrap();
+    let steps: Vec<_> = steps.collect().await;
+    assert_eq!(steps, [sending(4), Err(AccessoryProblem::BoardOutdated)]);
 }
 
 fn assigned_device() -> Device {
