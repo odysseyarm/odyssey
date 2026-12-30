@@ -1,10 +1,12 @@
+use std::f32::consts::TAU;
 use std::fmt::Write as _;
 
+use bevy::math::Vec2;
 use expect_test::expect;
 use proptest::prelude::*;
 
 use super::*;
-use crate::window::DESIGN_EYE;
+use crate::window::{DESIGN_EYE, screen_point};
 
 const ALL: Rules = Rules {
     reflections: true,
@@ -313,7 +315,83 @@ fn no_target_takes_the_place_of_one_that_can_still_be_hit() {
     assert!(hits(&mut round, ONE, glass, 0.0));
     assert!(round.free(Kind::Float).is_empty());
     round.advance(2.0 * LATEST);
-    assert_eq!(round.free(Kind::Float), [1]);
+    assert_eq!(round.free(Kind::Float), [(Kind::Float, 1)]);
+}
+
+fn players(count: u8) -> Vec<Shooter> {
+    (1..=count).map(|id| Shooter::Tracker([id; 6])).collect()
+}
+
+#[test]
+fn a_group_gets_more_targets_and_more_places() {
+    let targets = |count: u8| {
+        let mut round = Round::new(Mode::Skim, 1, ALL);
+        round.rules.leaning = count < 2;
+        round.seat(players(count), 16.0 / 9.0, None);
+        let (mut appeared, mut more) = (0, false);
+        while !round.finished() {
+            for event in round.advance(1.0 / 60.0) {
+                if let Event::Appeared(target) = event {
+                    appeared += 1;
+                    more |= target.slot >= target.kind.alone();
+                }
+            }
+            // Somebody hits every target after 2 s.
+            let clock = round.clock;
+            round
+                .targets
+                .retain(|target| target.leaves_at > clock + 3.0);
+        }
+        assert_eq!(more, count > 1, "{count} players");
+        appeared
+    };
+    expect!["[55, 83, 110, 165, 165]"].assert_eq(&format!("{:?}", [1, 2, 3, 5, 8].map(targets)));
+}
+
+#[test]
+fn a_kind_without_a_free_place_gives_its_turn_to_another() {
+    let mut round = Round::new(Mode::Skim, 1, ALL);
+    round.rules.leaning = false;
+    let places = Kind::Float.alone() + Kind::Sunk.alone() + Kind::Mirror.alone();
+    for _ in 0..places {
+        let target = round.appear().unwrap();
+        assert_ne!(target.kind, Kind::Lean);
+    }
+    assert_eq!(round.appear(), None);
+}
+
+/// The view stands still for a group, so nobody could look around whatever covers a target.
+#[test]
+fn a_group_sees_all_of_its_own_places_and_they_cover_no_other() {
+    let mut round = Round::new(Mode::Skim, 1, ALL);
+    round.clock = 1.0;
+    for kind in [Kind::Float, Kind::Sunk, Kind::Mirror] {
+        for slot in 0..kind.slots().len() {
+            round.place(kind, slot, 9.0);
+        }
+    }
+    // The water bends the line to a sunk one.
+    let above = |target: &Target| target.kind != Kind::Sunk;
+    for target in round.targets.clone().into_iter().filter(above) {
+        for step in 0..8_u8 {
+            let turn = f32::from(step) * TAU / 8.0;
+            let rim = Vec2::from_angle(turn) * target.radius * 0.9;
+            let mut seen = target;
+            seen.center += rim.extend(0.0);
+            let glass = aim(DESIGN_EYE, seen);
+            let mut only = round.clone();
+            only.targets = vec![target];
+            let alone = only.shoot(ONE, DESIGN_EYE, glass, 0.0).1;
+            let hit = matches!(alone[..], [Event::Hit { .. }]);
+            if target.slot >= target.kind.alone() {
+                let at = screen_point(glass, 16.0 / 10.0);
+                let on_screen = at.min_element() > 0.0 && at.max_element() < 1.0;
+                assert!(hit && on_screen, "{target:?} at {rim}");
+            }
+            let together = round.clone().shoot(ONE, DESIGN_EYE, glass, 0.0).1;
+            assert_eq!(together, alone, "{target:?} at {rim}");
+        }
+    }
 }
 
 #[test]

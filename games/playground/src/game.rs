@@ -250,10 +250,7 @@ fn play(
     let count = round.clock.min(0.0).floor();
     round.rules = rules(&hub, &settings, *supported);
     let aspect = aspect(&window);
-    let mut events = Vec::new();
-    if round.mode() == Mode::Steady {
-        events = round.seat(hub.present(&settings), aspect, hub.sight());
-    }
+    let mut events = round.seat(hub.present(&settings), aspect, hub.sight());
     for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         let color = hub.color(shot.shooter);
         let glass = glass_point(shot.aim, aspect);

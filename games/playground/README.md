@@ -6,7 +6,7 @@ behind the glass of the player's screen. Any number of people can play. Choose *
 to pick a game, and press **Esc** to leave it:
 
 - **Skim** is a 60-second round. Targets float, sink, hide behind pillars, or show only
-  in the water's reflection.
+  in the water's reflection. A group gets more targets, but none behind the pillars.
 - **Steady** gives each player ten shots at their own ringed plate. Rings score from 1
   to 10. The round ends when everyone has shot, or when nobody has shot for 30 seconds.
   Plates are sized from the calibrated screen and the player who stands farthest away.

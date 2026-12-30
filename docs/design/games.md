@@ -61,6 +61,8 @@ over bright and dark scenes.
 - When players share targets, let a shot score a target that another player hit up to 0.3 seconds
   before. That is how late a report can be, and nobody can see a hit that soon. Count a target once
   for each player.
+- Show more shared targets to a group, so that nobody has to wait for one. Skim shows (n + 1) / 2
+  times as many for n players, but at most 3 times (starting values).
 - Take player colors from `--oa-player-1` to `--oa-player-4`, in the order the
   trackers connect. A mouse that plays next to trackers is white. Show the player's
   name wherever color identifies them, because colors repeat after four players.

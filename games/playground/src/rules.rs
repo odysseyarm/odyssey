@@ -24,6 +24,8 @@ const STEADY_PAUSE: f32 = 4.0;
 const STEADY_IDLE: f32 = 30.0;
 /// Seconds of warning before that.
 const STEADY_WARNING: f32 = 10.0;
+/// Most times as many targets as for one player. More would not find a place. Starting value.
+const MAX_CROWD: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -88,12 +90,25 @@ impl Kind {
         }
     }
 
-    fn slots(self) -> &'static [Vec3] {
-        const FLOAT: [Vec3; 4] = [
+    /// The places for one player. A group has [more](Self::slots).
+    const fn alone(self) -> usize {
+        match self {
+            Self::Float => 4,
+            _ => self.slots().len(),
+        }
+    }
+
+    const fn slots(self) -> &'static [Vec3] {
+        const FLOAT: [Vec3; 8] = [
             Vec3::new(0.0, -0.18, -3.4),
             Vec3::new(-0.55, 0.42, -4.6),
             Vec3::new(0.6, 0.5, -5.2),
             Vec3::new(0.05, 0.75, -6.4),
+            // In front of the baffles, and between them and the pillars.
+            Vec3::new(-1.1, 0.25, -2.6),
+            Vec3::new(1.1, 0.25, -2.6),
+            Vec3::new(-1.04, 0.29, -4.2),
+            Vec3::new(1.04, 0.29, -4.2),
         ];
         const SUNK: [Vec3; 3] = [
             Vec3::new(-0.9, -0.85, -2.5),
@@ -302,8 +317,8 @@ impl Round {
         self.mode == Mode::Skim && self.over.is_some()
     }
 
-    /// Tells Steady who can shoot now. Plates are laid out until the first shot, and then keep their
-    /// size, so someone who joins later shares one.
+    /// Tells the round who can shoot now. Steady lays out its plates until the first shot. They then
+    /// keep their size, so someone who joins later shares one.
     pub(crate) fn seat(
         &mut self,
         present: Vec<Shooter>,
@@ -311,6 +326,10 @@ impl Round {
         sight: Option<Sight>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        if self.mode == Mode::Skim {
+            self.present = present;
+            return events;
+        }
         if (self.scores.is_empty() || self.seats.is_empty()) && self.seats != present {
             self.last_shot = self.last_shot.max(self.clock);
             events.extend(self.targets.drain(..).map(Event::Left));
@@ -444,8 +463,10 @@ impl Round {
             if let Some(target) = self.appear() {
                 events.push(Event::Appeared(target));
             }
-            // From one every 1.6 s to one every 0.7 s.
-            self.next_at += 1.6 - 0.9 * (self.next_at / ROUND_SECONDS);
+            // From one every 1.6 s to one every 0.7 s, and more for a group.
+            let crowd = f32::midpoint(self.present.len().max(1) as f32, 1.0);
+            let wait = 1.6 - 0.9 * (self.next_at / ROUND_SECONDS);
+            self.next_at += wait / crowd.min(MAX_CROWD);
         }
         events
     }
@@ -542,17 +563,28 @@ impl Round {
         } else {
             Kind::Float
         };
-        let free = self.free(kind);
-        let slot = *free.get(self.dice.roll(free.len().max(1) as u32) as usize)?;
+        let mut free = self.free(kind);
+        if free.is_empty() {
+            let kinds = [Kind::Float, Kind::Sunk, Kind::Lean, Kind::Mirror];
+            let allowed = kinds.into_iter().filter(|kind| self.rules.allow(*kind));
+            free = allowed.flat_map(|kind| self.free(kind)).collect();
+        }
+        let (kind, slot) = *free.get(self.dice.roll(free.len().max(1) as u32) as usize)?;
         Some(self.place(kind, slot, self.next_at + 5.0))
     }
 
     /// The places of `kind` without a target. A late shot must not hit what comes after its target.
-    fn free(&self, kind: Kind) -> Vec<usize> {
+    fn free(&self, kind: Kind) -> Vec<(Kind, usize)> {
         let gone = self.gone.iter().map(|gone| &gone.target);
         let taken: Vec<_> = self.targets.iter().chain(gone).collect();
-        (0..kind.slots().len())
+        let places = if self.present.len() > 1 {
+            kind.slots().len()
+        } else {
+            kind.alone()
+        };
+        (0..places)
             .filter(|slot| !taken.iter().any(|t| t.kind == kind && t.slot == *slot))
+            .map(|slot| (kind, slot))
             .collect()
     }
 
