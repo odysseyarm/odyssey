@@ -1129,7 +1129,7 @@ mod tests {
         let clicks = Rc::new(Cell::new(0));
         let counted = Rc::clone(&clicks);
         let (window, shell) = open_shell(cx, |cx| cx.new(|_| Clicks(counted)).into());
-        let mut cx = gpui::VisualTestContext::from_window(window, cx);
+        let mut cx = VisualTestContext::from_window(window, cx);
         let size = cx.update(|window, _| window.viewport_size());
         let below_the_question = gpui::point(size.width * 0.6, size.height - px(40.0));
 

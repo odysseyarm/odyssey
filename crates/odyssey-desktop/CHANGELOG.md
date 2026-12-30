@@ -51,7 +51,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - The camera and shot detection settings of a tracker come first in its **Details**, with **Save tracker settings** and **Try without saving** after the fields.
 - Calibration shows which screens already have a calibration.
 - In Settings, **Reduce motion** is a switch, and the app version comes last.
-- Closing the Odyssey window quits Odyssey, and there is no icon in the system tray anymore. If a game is using a tracker, or a zero or a calibration isn't saved, Odyssey asks first. Minimize the window to keep Odyssey running while you play.
+- Closing the Odyssey window quits Odyssey, and there is no icon in the system tray anymore. If a game is using a tracker, a device is getting new firmware, or a zero or a calibration isn't saved, Odyssey asks first. Minimize the window to keep Odyssey running while you play.
 - When you select Identify, the display number and label use the same font as the rest of Odyssey.
 - Zero tracker has a **Zero on each shot** checkbox instead of a separate Zero on next shot button. Tick it to zero by firing: aim at the center of the target and fire as often as you need, then select **Save zero**. It is off each time Zero tracker opens, so firing changes nothing until you tick it. The Z key zeroes without a shot.
 
