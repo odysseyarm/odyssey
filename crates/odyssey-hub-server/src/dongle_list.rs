@@ -235,7 +235,7 @@ mod tests {
     fn update_never_adds_and_upsert_replaces() {
         let list = DongleList::default();
         list.update(dongle("a", 1));
-        assert!(list.snapshot().is_empty());
+        assert_eq!(list.snapshot(), []);
 
         let (commands, _received) = mpsc::channel(1);
         list.upsert(dongle("a", 1), commands.clone());

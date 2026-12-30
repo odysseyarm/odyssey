@@ -42,8 +42,9 @@ service Service {
   rpc SubscribeShotDelay(SubscribeShotDelayRequest) returns (stream GetShotDelayReply) {}
 }
 
-// Calls for our own tools. They carry no compatibility promise and can change or disappear in any
-// release. Desktop runs the hub in its own process and doesn't need any: it calls the functions of
+// Calls for our own tools, which can change or disappear in any release.
+//
+// Desktop runs the hub in its own process and doesn't need any: it calls the functions of
 // `HubService`.
 service Internal {
   rpc GetAccessoryRadios(EmptyRequest) returns (AccessoryRadiosReply) {}

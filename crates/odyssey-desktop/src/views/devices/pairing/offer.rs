@@ -188,7 +188,7 @@ impl PairingOffer {
         let ask = self.rule.update(now, &hub.devices, &hub.dongles);
         let offer = self.rule.offer(now, &hub.dongles);
         for device in ask {
-            self.ask(device, cx);
+            self.ask(device.uuid, cx);
         }
         let in_use = (self.card.as_ref()).is_some_and(|card| card.read(cx).in_use());
         match offer {
@@ -209,13 +209,12 @@ impl PairingOffer {
 
     /// Asks a tracker what it is paired with. The dongles that are plugged in don't know that it
     /// uses this computer's Bluetooth.
-    fn ask(&mut self, device: Device, cx: &Context<'_, Self>) {
+    fn ask(&mut self, tracker: [u8; 6], cx: &Context<'_, Self>) {
         let Some(service) = self.hub.read(cx).service() else {
             // The hub tells when it is back, and then this asks again.
-            self.rule.plugged.remove(&device.uuid);
+            self.rule.plugged.remove(&tracker);
             return;
         };
-        let tracker = device.uuid;
         let device = service.device(tracker);
         cx.spawn(async move |this, cx| {
             let bonds = on_runtime(async move { device.bonds().await }).await;
