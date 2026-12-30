@@ -100,40 +100,50 @@ let
         ]
       );
   };
+  # The folders of `crates` and of every crate they use by path, directly or through
+  # `workspace = true`.
+  crateClosure =
+    crates:
+    let
+      root = ../.;
+      relative = path: lib.removePrefix "${toString root}/" (toString path);
+      manifestOf = directory: builtins.fromTOML (builtins.readFile (root + "/${directory}/Cargo.toml"));
+      shared = (manifestOf ".").workspace.dependencies;
+      pathDependencies =
+        crate:
+        let
+          manifest = manifestOf crate;
+          tables = [ manifest ] ++ builtins.attrValues (manifest.target or { });
+          dependencies = lib.concatMap (
+            table:
+            lib.concatMap (kind: lib.attrsToList (table.${kind} or { })) [
+              "dependencies"
+              "dev-dependencies"
+              "build-dependencies"
+            ]
+          ) tables;
+          resolve =
+            { name, value }:
+            if value.workspace or false then
+              lib.optional (shared.${name} ? path) (relative (root + "/${shared.${name}.path}"))
+            else
+              lib.optional (value ? path) (relative (root + "/${crate}/${value.path}"));
+        in
+        lib.concatMap resolve dependencies;
+    in
+    map (item: item.key) (
+      builtins.genericClosure {
+        startSet = map (key: { inherit key; }) crates;
+        operator = item: map (key: { inherit key; }) (pathDependencies item.key);
+      }
+    );
   # What Cargo reads to resolve `crates`: them, the crates they use by path, and the files at
   # the root. The SDKs and most firmware are other workspaces, so a dependency layer built from
   # this does not rebuild when only their manifests change.
   workspaceSource =
     crates:
     let
-      root = ../.;
-      relative = path: lib.removePrefix "${toString root}/" (toString path);
-      pathDependencies =
-        crate:
-        let
-          manifest = builtins.fromTOML (builtins.readFile (root + "/${crate}/Cargo.toml"));
-          tables = [ manifest ] ++ builtins.attrValues (manifest.target or { });
-          dependencies = lib.concatMap (
-            table:
-            lib.concatMap (kind: builtins.attrValues (table.${kind} or { })) [
-              "dependencies"
-              "dev-dependencies"
-              "build-dependencies"
-            ]
-          ) tables;
-        in
-        map (dependency: relative (root + "/${crate}/${dependency.path}")) (
-          lib.filter (dependency: dependency ? path) dependencies
-        );
-      directories = [
-        ".cargo"
-      ]
-      ++ map (item: item.key) (
-        builtins.genericClosure {
-          startSet = map (key: { inherit key; }) crates;
-          operator = item: map (key: { inherit key; }) (pathDependencies item.key);
-        }
-      );
+      directories = [ ".cargo" ] ++ crateClosure crates;
       within = directory: path: path == directory || lib.hasPrefix "${directory}/" path;
     in
     lib.cleanSourceWith {
@@ -228,6 +238,7 @@ in
     firmwareVersionFor
     firmwareTemplateFor
     source
+    crateClosure
     workspaceSource
     hostCrates
     vendor

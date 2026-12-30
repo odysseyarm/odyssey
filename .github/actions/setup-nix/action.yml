@@ -16,6 +16,10 @@ inputs:
   private-secret-access-key:
     required: false
     default: ''
+  max-jobs:
+    description: How many builds run at the same time
+    required: false
+    default: '2'
 runs:
   using: composite
   steps:
@@ -25,7 +29,7 @@ runs:
         # format, so mismatched versions cannot share builds.
         install_url: https://releases.nixos.org/nix/nix-2.35.3/install
         extra_nix_config: |
-          max-jobs = 2
+          max-jobs = ${{ inputs.max-jobs }}
           # 0 gives each build every core. Most jobs run one large Cargo build at a time.
           cores = 0
           # Any "experimental-features" text here stops the action adding its nix-command and

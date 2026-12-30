@@ -15,7 +15,8 @@ name: UniFFI Build
 # natively on a darwin builder. The public setup-nix cache is safe here: the SDK
 # lockfiles do not resolve the private odyssey-cv dependency.
 #
-# All artifacts follow the naming scheme: <language>-<platform>-<target>
+# Every job uploads its wheels as python-<job> and its C# libraries as dotnet-natives-<job>, with a
+# folder for each target.
 
 on:
   workflow_call:
@@ -42,17 +43,37 @@ permissions:
   contents: read
 
 jobs:
-  # Wheel builds use the project-local uniffi-bindgen: maturin detects the
-  # workspace bin and runs `cargo run --bin uniffi-bindgen`, so bindings match
-  # the uniffi version in Cargo.lock. The pip pin in pyproject.toml only covers
-  # builds where that bin is unavailable, so this job fails if it drifts from
-  # the lockfile. (Pure text check, needs no Nix.)
-  check-pyproject-pin:
-    name: Check pyproject uniffi-bindgen pin
+  # Few jobs, because the organization can only run 20 at once. Each builds several targets, two at
+  # a time, and takes about as long as the macos job.
+  #
+  # No s390x wheel: json5 -> pest pins psm to =0.1.24, whose s390x assembly does not build with the
+  # manylinux image's binutils. The SDK drives USB devices from desktops, so a mainframe wheel buys
+  # nothing anyway.
+  linux:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - job: main
+            name: Linux x86_64 and Windows, with tests
+            wheels: linux-auto-x86_64 windows-x86_64-pc-windows-msvc
+            natives: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc
+            checks: sdk-uniffi-lint sdk-uniffi-tests sdk-python-wheel-import sdk-dotnet-client
+          - job: glibc
+            name: Linux glibc
+            wheels: linux-auto-x86 linux-auto-aarch64 linux-auto-armv7 linux-auto-ppc64le
+            natives: aarch64-unknown-linux-gnu
+          - job: musl
+            name: Linux musl
+            wheels: linux-musllinux_1_2-x86_64 linux-musllinux_1_2-x86 linux-musllinux_1_2-aarch64 linux-musllinux_1_2-armv7
     steps:
       - uses: actions/checkout@v5
-      - name: Verify pin matches Cargo.lock
+      # maturin runs the uniffi-bindgen of the workspace, so the bindings match the uniffi version
+      # in Cargo.lock. The pip pin in pyproject.toml only covers builds where that program is
+      # unavailable, so this fails if it drifts from the lock file.
+      - name: Check the uniffi-bindgen version in pyproject.toml
+        if: matrix.job == 'main'
         run: |
           version=$(grep -A1 '^name = "uniffi"$' sdk/odyssey-hub-client-uniffi/Cargo.lock | grep '^version' | cut -d'"' -f2)
           if [ -z "$version" ]; then
@@ -64,231 +85,135 @@ jobs:
             echo "pyproject.toml build-system pin does not match Cargo.lock uniffi $version — update it to uniffi-bindgen==$pin" >&2
             exit 1
           fi
-
-  python-linux:
-    name: Python linux ${{ matrix.platform.manylinux }} ${{ matrix.platform.target }}
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        platform:
-          - target: x86_64
-            manylinux: auto
-          - target: x86
-            manylinux: auto
-          - target: aarch64
-            manylinux: auto
-          - target: armv7
-            manylinux: auto
-          # No s390x wheel: json5 -> pest pins psm to =0.1.24, whose s390x
-          # assembly does not build with the manylinux image's binutils. The
-          # SDK drives USB devices from desktops, so a mainframe wheel buys
-          # nothing anyway.
-          - target: ppc64le
-            manylinux: auto
-          - target: x86_64
-            manylinux: musllinux_1_2
-          - target: x86
-            manylinux: musllinux_1_2
-          - target: aarch64
-            manylinux: musllinux_1_2
-          - target: armv7
-            manylinux: musllinux_1_2
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-nix
-        with:
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-      - name: Lint SDK workspace
-        if: matrix.platform.target == 'x86_64' && matrix.platform.manylinux == 'auto'
-        run: nix build -L --no-link .#checks.x86_64-linux.sdk-uniffi-lint
-      - name: Test SDK workspace
-        if: matrix.platform.target == 'x86_64' && matrix.platform.manylinux == 'auto'
-        run: nix build -L --no-link .#checks.x86_64-linux.sdk-uniffi-tests
-      # maturin (in the sandbox) builds the wheel with zig as the linker and
-      # audits it against the manylinux2014 / musllinux_1_2 policy.
-      - name: Build wheels
-        id: build
-        run: |
-          out=$(nix build -L --no-link --print-out-paths .#sdk-python-linux-${{ matrix.platform.manylinux }}-${{ matrix.platform.target }})
-          echo "out=$out" >> "$GITHUB_OUTPUT"
-      - name: Collect wheels
-        run: |
-          mkdir -p dist
-          cp -L "${{ steps.build.outputs.out }}"/dist/*.whl dist/
-      # pip install + import, in a derivation, for the wheel the builder can run.
-      - name: Test wheel
-        if: matrix.platform.target == 'x86_64' && matrix.platform.manylinux == 'auto'
-        run: nix build -L --no-link .#checks.x86_64-linux.sdk-python-wheel-import
-      - uses: ./.github/actions/push-cache
-        if: github.event_name != 'pull_request'
-        with:
-          public-builds: .#sdk-python-linux-${{ matrix.platform.manylinux }}-${{ matrix.platform.target }}
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - uses: ./.github/actions/push-cache
-        if: matrix.platform.target == 'x86_64' && matrix.platform.manylinux == 'auto' && github.event_name != 'pull_request'
-        with:
-          public-builds: .#checks.x86_64-linux.sdk-python-wheel-import
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - name: Upload wheels
-        uses: actions/upload-artifact@v6
-        with:
-          name: python-linux-${{ matrix.platform.manylinux }}-${{ matrix.platform.target }}
-          path: dist
-
-  python-windows:
-    name: Python windows ${{ matrix.target }} (cross via xwin)
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        target: [x86_64-pc-windows-msvc]
-    steps:
-      - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      # maturin cross-compiles this target through its cargo-xwin backend, with the
-      # hash-pinned sysroot from nix/xwin.nix.
-      - name: Build wheels
+      # maturin audits each wheel against the manylinux2014 or musllinux_1_2 policy. The checks
+      # install the x86_64 wheel and import it, and run the C# client.
+      - name: Build and test
         id: build
+        env:
+          WHEELS: ${{ matrix.wheels }}
+          NATIVES: ${{ matrix.natives }}
+          CHECKS: ${{ matrix.checks }}
         run: |
-          out=$(nix build -L --no-link --print-out-paths .#sdk-python-windows-${{ matrix.target }})
-          echo "out=$out" >> "$GITHUB_OUTPUT"
-      - name: Collect wheels
-        run: |
-          mkdir -p dist
-          cp -L "${{ steps.build.outputs.out }}"/dist/*.whl dist/
+          set -eu
+          wheels=
+          for wheel in $WHEELS; do wheels="$wheels .#sdk-python-$wheel"; done
+          natives=
+          for triple in $NATIVES; do natives="$natives .#sdk-dotnet-native-$triple"; done
+          checks=
+          for check in $CHECKS; do checks="$checks .#checks.x86_64-linux.$check"; done
+          # shellcheck disable=SC2086
+          nix build -L --no-link --keep-going $wheels $natives $checks
+          echo "builds=$wheels $natives $checks" >> "$GITHUB_OUTPUT"
+          mkdir -p wheels
+          # shellcheck disable=SC2086
+          for out in $(nix build --no-link --print-out-paths $wheels); do
+            cp -L "$out"/dist/*.whl wheels/
+          done
+          for triple in $NATIVES; do
+            mkdir -p "natives/$triple"
+            cp -L "$(nix build --no-link --print-out-paths ".#sdk-dotnet-native-$triple")"/* "natives/$triple/"
+          done
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:
-          public-builds: .#sdk-python-windows-${{ matrix.target }}
+          public-builds: ${{ steps.build.outputs.builds }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Upload wheels
-        uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v6
         with:
-          name: python-windows-${{ matrix.target }}
-          path: dist
+          name: python-${{ matrix.job }}
+          path: wheels
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: matrix.natives
+        with:
+          name: dotnet-natives-${{ matrix.job }}
+          path: natives
+          if-no-files-found: error
 
   # Everything that needs a Mac, in one job: hosted Macs are scarce, and a run
   # fails when any of its jobs gets none.
   macos:
-    name: Python + DotNet natives macos
+    name: macOS
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-      - name: Build wheels and natives
+      - name: Build and test
+        id: build
+        env:
+          WHEELS: macos-x86_64 macos-aarch64
+          NATIVES: x86_64-apple-darwin aarch64-apple-darwin
+          CHECKS: sdk-python-wheel-import
         run: |
           set -eu
-          for arch in x86_64 aarch64; do
-            wheel=$(nix build -L --no-link --print-out-paths ".#sdk-python-macos-$arch")
-            native=$(nix build -L --no-link --print-out-paths ".#sdk-dotnet-native-$arch-apple-darwin")
-            mkdir -p "dist/$arch" "natives/$arch"
-            cp -L "$wheel"/dist/*.whl "dist/$arch/"
-            cp -L "$native"/* "natives/$arch/"
+          wheels=
+          for wheel in $WHEELS; do wheels="$wheels .#sdk-python-$wheel"; done
+          natives=
+          for triple in $NATIVES; do natives="$natives .#sdk-dotnet-native-$triple"; done
+          checks=
+          for check in $CHECKS; do checks="$checks .#checks.aarch64-darwin.$check"; done
+          # shellcheck disable=SC2086
+          nix build -L --no-link --keep-going $wheels $natives $checks
+          echo "builds=$wheels $natives $checks" >> "$GITHUB_OUTPUT"
+          mkdir -p wheels
+          # shellcheck disable=SC2086
+          for out in $(nix build --no-link --print-out-paths $wheels); do
+            cp -L "$out"/dist/*.whl wheels/
           done
-      - name: Test wheel
-        run: nix build -L --no-link .#checks.aarch64-darwin.sdk-python-wheel-import
+          for triple in $NATIVES; do
+            mkdir -p "natives/$triple"
+            cp -L "$(nix build --no-link --print-out-paths ".#sdk-dotnet-native-$triple")"/* "natives/$triple/"
+          done
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:
-          public-builds: .#sdk-python-macos-x86_64 .#sdk-python-macos-aarch64 .#sdk-dotnet-native-x86_64-apple-darwin .#sdk-dotnet-native-aarch64-apple-darwin .#checks.aarch64-darwin.sdk-python-wheel-import
+          public-builds: ${{ steps.build.outputs.builds }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - uses: actions/upload-artifact@v6
         with:
-          name: python-macos-x86_64
-          path: dist/x86_64
+          name: python-macos
+          path: wheels
+          if-no-files-found: error
       - uses: actions/upload-artifact@v6
         with:
-          name: python-macos-aarch64
-          path: dist/aarch64
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-native-x86_64-apple-darwin
-          path: natives/x86_64/libohc_uniffi.dylib
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-native-aarch64-apple-darwin
-          path: natives/aarch64/libohc_uniffi.dylib
+          name: dotnet-natives-macos
+          path: natives
+          if-no-files-found: error
 
   # C# NuGet ships one package with all native libs (runtimes/<rid>/native).
-  # Natives: linux via cargo-zigbuild and windows via cargo-xwin in Nix
-  # derivations on one linux runner, macos in the macos job above.
-  dotnet-natives-linux:
-    name: DotNet natives linux + windows
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-nix
-        with:
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build natives (nix)
-        run: |
-          set -eu
-          for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-            out=$(nix build -L --no-link --print-out-paths ".#sdk-dotnet-native-$triple")
-            mkdir -p "natives/$triple"
-            cp -L "$out"/* "natives/$triple/"
-          done
-      - name: Test C# client
-        run: nix build -L --no-link .#checks.x86_64-linux.sdk-dotnet-client
-      - uses: ./.github/actions/push-cache
-        if: github.event_name != 'pull_request'
-        with:
-          public-builds: .#sdk-dotnet-native-x86_64-unknown-linux-gnu .#sdk-dotnet-native-aarch64-unknown-linux-gnu .#sdk-dotnet-native-x86_64-pc-windows-msvc
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-native-x86_64-unknown-linux-gnu
-          path: natives/x86_64-unknown-linux-gnu/libohc_uniffi.so
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-native-aarch64-unknown-linux-gnu
-          path: natives/aarch64-unknown-linux-gnu/libohc_uniffi.so
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-native-x86_64-pc-windows-msvc
-          path: natives/x86_64-pc-windows-msvc/ohc_uniffi.dll
-
   dotnet-package:
     name: DotNet pack NuGet
     runs-on: ubuntu-latest
-    needs: [macos, dotnet-natives-linux]
+    needs: [macos, linux]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
       - name: Download natives
         uses: actions/download-artifact@v6
         with:
-          pattern: dotnet-native-*
+          pattern: dotnet-natives-*
+          path: natives
+          merge-multiple: true
       - name: Place natives in target dirs
         run: |
           for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin; do
             mkdir -p "sdk/odyssey-hub-client-uniffi/target/$triple/release"
-            mv dotnet-native-"$triple"/* "sdk/odyssey-hub-client-uniffi/target/$triple/release/"
+            mv "natives/$triple"/* "sdk/odyssey-hub-client-uniffi/target/$triple/release/"
           done
       # uniffi-bindgen-cs is built from the pinned NordSecurity tag in nix/sdk.nix
       # (keep it in sync with UNIFFI_BINDGEN_CS_TAG in crates/xtask/src/sdk.rs).

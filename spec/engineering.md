@@ -25,7 +25,8 @@ Two caches hold build outputs: a public one and a private one that needs credent
 
 - **CI is authoritative.** The local push checks are a convenience and can be bypassed.
 - **Pull requests reach `master` through the merge queue** ([merge-queue](decisions/merge-queue.md)), which runs the required checks on the commit that will land.
-- **`.github/actions/impact` selects the jobs a change needs,** and a required check that is skipped still reports success.
+- **`.github/actions/impact` selects the jobs a change needs,** and a required check that is skipped still reports success. On `master` it compares with the last commit that the workflow passed on.
+- **Start few jobs.** The organization can run 20 at once, and one that waits takes longer than one that does two things.
 - **Heavy jobs may run on the workstation's runners** ([workstation-runners](decisions/workstation-runners.md)). The workflows that route jobs there are an open area of the [roadmap](roadmap.md#workstation-runners).
 
 ## CI rebuilds only what changed

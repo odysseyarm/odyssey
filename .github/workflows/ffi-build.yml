@@ -50,104 +50,58 @@ permissions:
 jobs:
   # crate-type = ["staticlib", "cdylib"], so one derivation per platform
   # produces both linkages (libs/ holds the final bundle file names) and the
-  # cbindgen headers (include/).
+  # cbindgen headers (include/), which are the same for every target.
   ffi-linux:
-    name: FFI linux ${{ matrix.triplet }} (${{ matrix.target }})
+    name: FFI linux and windows, with tests
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            triplet: linux_x64
-          - target: aarch64-unknown-linux-gnu
-            triplet: linux_arm64
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-      - name: Lint SDK
-        if: matrix.triplet == 'linux_x64'
-        run: nix build -L --no-link .#checks.x86_64-linux.sdk-ffi-lint
-      - name: Test SDK
-        if: matrix.triplet == 'linux_x64'
-        run: nix build -L --no-link .#checks.x86_64-linux.sdk-ffi-tests
-      - name: Build (nix, cargo-zigbuild)
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      # The checks build the samples against the installed CMake package, the way install.md
+      # describes. The MSVC CRT and Windows SDK are a hash-pinned fixed-output derivation
+      # (nix/xwin.nix), so the build downloads nothing itself.
+      - name: Build and test
         id: build
         run: |
-          out=$(nix build -L --no-link --print-out-paths .#sdk-ffi-${{ matrix.triplet }})
-          echo "out=$out" >> "$GITHUB_OUTPUT"
-      # Builds them against the installed CMake package, the way install.md describes.
-      - name: Build samples
-        if: matrix.triplet == 'linux_x64'
-        run: nix build -L --no-link .#checks.x86_64-linux.sdk-ffi-samples
+          set -eu
+          libs=".#sdk-ffi-linux_x64 .#sdk-ffi-linux_arm64 .#sdk-ffi-win_x64"
+          checks=
+          for check in lint tests samples; do checks="$checks .#checks.x86_64-linux.sdk-ffi-$check"; done
+          # shellcheck disable=SC2086
+          nix build -L --no-link --keep-going $libs $checks
+          echo "builds=$libs $checks" >> "$GITHUB_OUTPUT"
+          mkdir -p libs headers
+          # shellcheck disable=SC2086
+          for out in $(nix build --no-link --print-out-paths $libs); do
+            cp -L "$out"/libs/* libs/
+          done
+          chmod u+w libs/*
+          cp -rL "$(nix build --no-link --print-out-paths .#sdk-ffi-linux_x64)"/include/. headers/
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:
-          public-builds: .#sdk-ffi-${{ matrix.triplet }}
+          public-builds: ${{ steps.build.outputs.builds }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - name: Collect libs
-        run: |
-          set -eu
-          mkdir -p libs
-          cp -L "${{ steps.build.outputs.out }}"/libs/* libs/
-          chmod u+w libs/*
-          # The headers are identical for every target, so one copy is uploaded.
-          if [ "${{ matrix.triplet }}" = linux_x64 ]; then
-            mkdir -p headers
-            cp -rL "${{ steps.build.outputs.out }}"/include/. headers/
-          fi
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - uses: actions/upload-artifact@v6
         with:
-          name: ohc-libs-${{ matrix.triplet }}
+          name: ohc-libs-linux-windows
           path: libs
-      - name: Upload headers
-        if: matrix.triplet == 'linux_x64'
-        uses: actions/upload-artifact@v6
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
         with:
           name: ohc-headers
           path: headers
-
-  ffi-windows:
-    name: FFI windows x64 (cross via xwin)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-nix
-        with:
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      # The MSVC CRT and Windows SDK are a hash-pinned fixed-output derivation
-      # (nix/xwin.nix), so the build downloads nothing itself.
-      - name: Build (nix, cargo-xwin)
-        id: build
-        run: |
-          out=$(nix build -L --no-link --print-out-paths .#sdk-ffi-win_x64)
-          echo "out=$out" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/push-cache
-        if: github.event_name != 'pull_request'
-        with:
-          public-builds: .#sdk-ffi-win_x64
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Collect libs
-        run: |
-          set -eu
-          mkdir -p libs
-          cp -L "${{ steps.build.outputs.out }}"/libs/* libs/
-          chmod u+w libs/*
-      - uses: actions/upload-artifact@v6
-        with:
-          name: ohc-libs-win_x64
-          path: libs
+          if-no-files-found: error
 
   # One job for both targets: hosted Macs are scarce, and a run fails when any of
   # its jobs gets none.
@@ -183,7 +137,7 @@ jobs:
   bundle:
     name: Bundle SDK zip
     runs-on: ubuntu-latest
-    needs: [ffi-linux, ffi-windows, ffi-macos]
+    needs: [ffi-linux, ffi-macos]
     steps:
       - uses: actions/checkout@v5
       - name: Assemble SDK skeleton

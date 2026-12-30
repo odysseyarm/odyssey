@@ -1,5 +1,5 @@
 name: Select affected suites
-description: Report which CI suites a pull request or merge group can affect. Needs a full-history checkout.
+description: Report which CI suites a change can affect. Needs a full-history checkout, and permission to read actions to find the last commit of the default branch that passed.
 
 outputs:
   host:
@@ -17,9 +17,9 @@ outputs:
   cache:
     description: Public cache boundary self-test
     value: ${{ steps.select.outputs.cache }}
-  host_ci:
-    description: Any of host, xtask, protocols, proofs or cache
-    value: ${{ steps.select.outputs.host_ci }}
+  host_jobs:
+    description: The jobs of Host CI that have something to do, as a JSON matrix
+    value: ${{ steps.select.outputs.host_jobs }}
   tracking:
     description: Tracking regression suites
     value: ${{ steps.select.outputs.tracking }}
@@ -53,4 +53,5 @@ runs:
         HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         REF_NAME: ${{ github.ref_name }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        GH_TOKEN: ${{ github.token }}
       run: python3 "$GITHUB_ACTION_PATH/impact.py" >> "$GITHUB_OUTPUT"

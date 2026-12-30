@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Decide which CI suites a change can affect, as `suite=true|false` lines.
+"""Decide which CI suites a change can affect, as `suite=true|false` lines, and which jobs Host CI
+needs for them.
 
 Pull requests, merge groups and manual runs on a feature branch compare against
-their base. Every other event runs every suite, as does any failure here: a
+their base. A push to the default branch compares against the last commit there
+that the same workflow passed on, so a failed or replaced run leaves its changes
+to the next one. Every other event runs every suite, as does any failure here: a
 selector that guesses wrong must cost time, never coverage.
 
 A suite is affected by the Cargo path-dependency closure of its crates plus the
@@ -18,6 +21,7 @@ to running everything.
 
 from __future__ import annotations
 
+import json
 import os
 import posixpath
 import subprocess
@@ -389,6 +393,8 @@ def comparison(environment: dict[str, str]) -> tuple[str, str] | None:
     if event in ("pull_request", "merge_group"):
         return environment["BASE"], environment["HEAD"]
     default = environment.get("DEFAULT_BRANCH", "")
+    if event == "push" and default and environment.get("REF_NAME") == default:
+        return last_passed(environment), "HEAD"
     if (
         event == "workflow_dispatch"
         and default
@@ -398,6 +404,44 @@ def comparison(environment: dict[str, str]) -> tuple[str, str] | None:
     return None
 
 
+def is_ancestor(commit: str) -> bool:
+    """Whether HEAD contains `commit`. A commit that the checkout doesn't have isn't one."""
+    return (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", commit, "HEAD"],
+            check=False,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
+def passed_commits(environment: dict[str, str]) -> list[str]:
+    """Commits of the default branch that this workflow passed on, newest first."""
+    repository = environment["GITHUB_REPOSITORY"]
+    # "owner/repo/.github/workflows/host-ci.yml@refs/heads/master"
+    workflow = posixpath.basename(environment["GITHUB_WORKFLOW_REF"].split("@")[0])
+    runs = subprocess.run(
+        [
+            "gh",
+            "api",
+            f"repos/{repository}/actions/workflows/{workflow}/runs"
+            f"?branch={environment['DEFAULT_BRANCH']}&event=push&status=success&per_page=50",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return [run["head_sha"] for run in json.loads(runs)["workflow_runs"]]
+
+
+def last_passed(environment: dict[str, str]) -> str:
+    for commit in passed_commits(environment):
+        if is_ancestor(commit):
+            return commit
+    raise LookupError("no earlier commit passed this workflow")
+
+
 def changed_files(base: str, head: str) -> list[str]:
     listing = git("diff", "--name-only", "--no-renames", "-z", f"{base}...{head}")
     return [path for path in listing.split("\0") if path]
@@ -405,10 +449,10 @@ def changed_files(base: str, head: str) -> list[str]:
 
 def select(environment: dict[str, str]) -> tuple[dict[str, str | None], str]:
     everything: dict[str, str | None] = {suite: "run everything" for suite in SUITES}
-    compared = comparison(environment)
-    if compared is None:
-        return everything, f"{environment.get('EVENT', 'unknown')} runs every suite"
     try:
+        compared = comparison(environment)
+        if compared is None:
+            return everything, f"{environment.get('EVENT', 'unknown')} runs every suite"
         manifests = [
             p for p in git("ls-files", "-z", "--", "*Cargo.toml").split("\0") if p
         ]
@@ -416,7 +460,7 @@ def select(environment: dict[str, str]) -> tuple[dict[str, str | None], str]:
         changed = changed_files(*compared)
         return affected(
             changed, build_rules(graph, workspace)
-        ), f"{len(changed)} changed files"
+        ), f"{len(changed)} changed files since {compared[0][:12]}"
     except Exception as error:  # noqa: BLE001 - a selector failure must never skip tests
         return (
             everything,
@@ -425,12 +469,27 @@ def select(environment: dict[str, str]) -> tuple[dict[str, str | None], str]:
 
 
 def render(result: dict[str, str | None]) -> dict[str, bool]:
-    """Per-suite flags plus `host_ci`, which gates the shared host-ci workflow."""
-    flags = {suite: result[suite] is not None for suite in SUITES}
-    flags["host_ci"] = any(
-        flags[suite] for suite in ("host", "xtask", "protocols", "proofs", "cache")
-    )
-    return flags
+    """Whether each suite runs."""
+    return {suite: result[suite] is not None for suite in SUITES}
+
+
+def host_jobs(flags: dict[str, bool]) -> list[dict[str, str]]:
+    """The matrix of Host CI: the jobs of `host_jobs.toml` with what the selected suites build."""
+    parts = tomllib.loads((Path(__file__).parent / "host_jobs.toml").read_text())
+    jobs: dict[str, dict[str, list[str]]] = {}
+    for part in parts["part"]:
+        if flags[part["suite"]]:
+            job = jobs.setdefault(
+                part["job"],
+                {"suites": [], "first": [], "builds": [], "proofs": [], "cache": []},
+            )
+            job["suites"].append(part["suite"])
+            for kind in ("first", "builds", "proofs", "cache"):
+                job[kind] += [f".#{output}" for output in part.get(kind, [])]
+    return [
+        {"job": name, **{kind: " ".join(values) for kind, values in job.items()}}
+        for name, job in jobs.items()
+    ]
 
 
 def main() -> None:
@@ -438,6 +497,7 @@ def main() -> None:
     flags = render(result)
     for name, value in flags.items():
         print(f"{name}={'true' if value else 'false'}")
+    print(f"host_jobs={json.dumps(host_jobs(flags))}")
     lines = [f"Suite selection: {note}"]
     lines += [f"- {suite}: {result[suite] or 'skipped'}" for suite in SUITES]
     print("\n".join(lines), file=sys.stderr)
