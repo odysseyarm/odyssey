@@ -34,56 +34,6 @@ let
   readable = root.origSrc or root;
   base = toString readable + "/";
   tomlOf = dir: builtins.fromTOML (builtins.readFile (readable + "/${dir}/Cargo.toml"));
-  rootToml = builtins.fromTOML (builtins.readFile (readable + "/Cargo.toml"));
-
-  # "a/b/../c" -> "a/c"
-  join =
-    dir: rel:
-    lib.concatStringsSep "/" (
-      lib.foldl' (
-        parts: part:
-        if part == ".." then
-          lib.init parts
-        else if part == "." || part == "" then
-          parts
-        else
-          parts ++ [ part ]
-      ) [ ] (lib.splitString "/" "${dir}/${rel}")
-    );
-
-  pathDeps =
-    dir:
-    let
-      toml = tomlOf dir;
-      tables = [ toml ] ++ lib.attrValues (toml.target or { });
-      deps = lib.concatMap (
-        table:
-        lib.attrsToList (
-          (table.dependencies or { }) // (table.build-dependencies or { }) // (table.dev-dependencies or { })
-        )
-      ) tables;
-      resolve =
-        { name, value }:
-        if !(builtins.isAttrs value) then
-          [ ]
-        else if value.workspace or false then
-          let
-            shared = (rootToml.workspace.dependencies or { }).${name} or null;
-          in
-          lib.optional (builtins.isAttrs shared && shared ? path) (join "" shared.path)
-        else
-          lib.optional (value ? path) (join dir value.path);
-    in
-    lib.concatMap resolve deps;
-
-  closure =
-    dir:
-    map (node: node.key) (
-      lib.genericClosure {
-        startSet = [ { key = dir; } ];
-        operator = { key, ... }: map (key: { inherit key; }) (pathDeps key);
-      }
-    );
 
   mkSource =
     {
@@ -118,7 +68,7 @@ let
       files ? [ ],
     }:
     mkSource {
-      dirs = closure dir ++ [ "firmware/memory" ];
+      dirs = common.crateClosure [ dir ] ++ [ "firmware/memory" ];
       inherit files;
     };
 

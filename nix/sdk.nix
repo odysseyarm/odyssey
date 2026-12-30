@@ -56,11 +56,22 @@ let
     dir = "sdk/odyssey-hub-client-uniffi";
     package = "odyssey-hub-client-uniffi";
   };
+  # An SDK reads its own folder and the crates it uses, so a change elsewhere doesn't rebuild it.
+  # The lock file at the root belongs to another workspace.
+  sourceOf =
+    workspaces:
+    lib.cleanSourceWith {
+      src = common.workspaceSource (map (ws: ws.dir) workspaces);
+      filter = path: _: path != "${common.source.origSrc}/Cargo.lock";
+    };
   argsFor =
     ws: suffix:
     common.cargoArgs {
       workspace = ws.dir;
       pname = "${ws.package}${suffix}";
+    }
+    // {
+      src = sourceOf [ ws ];
     };
   gnu = {
     x86_64 = "x86_64-unknown-linux-gnu";
@@ -189,32 +200,40 @@ let
           '';
           installPhase = install;
         };
-      wheel = derive {
-        pname = "${ws.package}-wheel-${triple}";
-        nativeBuildInputs = base.nativeBuildInputs ++ [
-          maturin
-          pkgs.python3
-        ];
-        # nixpkgs' python hooks export _PYTHON_HOST_PLATFORM, which maturin
-        # honors over its own manylinux/macOS platform tag detection.
-        buildPhase = ''
-          runHook preBuild
-          unset _PYTHON_HOST_PLATFORM
-          maturin build --release --locked --offline --out dist --target ${triple} ${backend.maturin}
-          runHook postBuild
-        '';
-        installPhase = ''
-          mkdir -p $out/dist
-          cp dist/*.whl $out/dist/
-        '';
-      };
+      # With `native`, a file name, the library is also the output of that name: C# loads the same
+      # one that is in the wheel.
+      wheel =
+        {
+          native ? null,
+        }:
+        derive {
+          pname = "${ws.package}-wheel-${triple}";
+          outputs = [ "out" ] ++ lib.optional (native != null) "native";
+          nativeBuildInputs = base.nativeBuildInputs ++ [
+            maturin
+            pkgs.python3
+          ];
+          # nixpkgs' python hooks export _PYTHON_HOST_PLATFORM, which maturin
+          # honors over its own manylinux/macOS platform tag detection.
+          buildPhase = ''
+            runHook preBuild
+            unset _PYTHON_HOST_PLATFORM
+            maturin build --release --locked --offline --out dist --target ${triple} ${backend.maturin}
+            runHook postBuild
+          '';
+          installPhase = ''
+            mkdir -p $out/dist
+            cp dist/*.whl $out/dist/
+          ''
+          + lib.optionalString (native != null) (installFiles triple "$native" { ${native} = native; });
+        };
     };
 
-  # Install `from` (relative to target/<triple>/release) as `to` under $out/<dir>.
+  # Install `from` (relative to target/<triple>/release) as `to` in `dir`.
   installFiles = triple: dir: files: ''
-    mkdir -p $out/${dir}
+    mkdir -p "${dir}"
     ${lib.concatStringsSep "\n" (
-      lib.mapAttrsToList (to: from: "cp target/${triple}/release/${from} $out/${dir}/${to}") files
+      lib.mapAttrsToList (to: from: ''cp target/${triple}/release/${from} "${dir}/${to}"'') files
     )}
   '';
 
@@ -226,7 +245,7 @@ let
     triplet: triple: files:
     (mkTarget ffi triple).native {
       suffix = "-libs-${triplet}";
-      install = installFiles triple "libs" files + "\n" + ffiHeaders;
+      install = installFiles triple "$out/libs" files + "\n" + ffiHeaders;
     };
   ffiLinux =
     triplet: triple:
@@ -258,48 +277,47 @@ let
 
   # ---- UniFFI: Python wheels ---------------------------------------------------
   # Artifact names keep the CI scheme python-<os>-<manylinux>-<target>.
+  wheelFor =
+    triple:
+    (mkTarget uniffi triple).wheel (
+      lib.optionalAttrs (dotnetFiles ? ${triple}) { native = dotnetFiles.${triple}; }
+    );
   wheelRows =
     lib.optionalAttrs stdenv.hostPlatform.isLinux (
       lib.mapAttrs' (
-        arch: triple: lib.nameValuePair "sdk-python-linux-auto-${arch}" (mkTarget uniffi triple).wheel
+        arch: triple: lib.nameValuePair "sdk-python-linux-auto-${arch}" (wheelFor triple)
       ) gnu
       // lib.mapAttrs' (
-        arch: triple:
-        lib.nameValuePair "sdk-python-linux-musllinux_1_2-${arch}" (mkTarget uniffi triple).wheel
+        arch: triple: lib.nameValuePair "sdk-python-linux-musllinux_1_2-${arch}" (wheelFor triple)
       ) musl
       // {
-        "sdk-python-windows-${windows}" = (mkTarget uniffi windows).wheel;
+        "sdk-python-windows-${windows}" = wheelFor windows;
       }
     )
     // lib.optionalAttrs stdenv.hostPlatform.isDarwin (
       lib.mapAttrs' (
         name: triple:
-        lib.nameValuePair "sdk-python-macos-${if name == "x64" then "x86_64" else "aarch64"}" (mkTarget uniffi triple)
-        .wheel
+        lib.nameValuePair "sdk-python-macos-${if name == "x64" then "x86_64" else "aarch64"}" (
+          wheelFor triple
+        )
       ) macos
     );
 
   # ---- UniFFI: C# natives -------------------------------------------------------
   # One file per triple, named as the NuGet project expects it under
   # target/<triple>/release/.
-  dotnetNative =
-    triple: file:
-    (mkTarget uniffi triple).native {
-      suffix = "-native";
-      install = installFiles triple "" { ${file} = file; };
-    };
-  dotnetRows =
+  dotnetFiles =
     lib.optionalAttrs stdenv.hostPlatform.isLinux {
-      "sdk-dotnet-native-${gnu.x86_64}" = dotnetNative gnu.x86_64 "libohc_uniffi.so";
-      "sdk-dotnet-native-${gnu.aarch64}" = dotnetNative gnu.aarch64 "libohc_uniffi.so";
-      "sdk-dotnet-native-${windows}" = dotnetNative windows "ohc_uniffi.dll";
+      ${gnu.x86_64} = "libohc_uniffi.so";
+      ${gnu.aarch64} = "libohc_uniffi.so";
+      ${windows} = "ohc_uniffi.dll";
     }
     // lib.optionalAttrs stdenv.hostPlatform.isDarwin (
-      lib.mapAttrs' (
-        _: triple:
-        lib.nameValuePair "sdk-dotnet-native-${triple}" (dotnetNative triple "libohc_uniffi.dylib")
-      ) macos
+      lib.genAttrs (lib.attrValues macos) (_: "libohc_uniffi.dylib")
     );
+  dotnetRows = lib.mapAttrs' (
+    triple: _: lib.nameValuePair "sdk-dotnet-native-${triple}" (wheelFor triple).native
+  ) dotnetFiles;
 
   # ---- UniFFI: C# bindings generator ---------------------------------------------
   # Pinned to the tag the C# project and xtask name (v<tool>+v<uniffi>, must
@@ -427,7 +445,7 @@ let
         ];
       }
       ''
-        sdk=${common.source}/${ffi.dir}
+        sdk=${sourceOf [ ffi ]}/${ffi.dir}
         mkdir bundle
         cp -r $sdk/{CMakeLists.txt,Config.cmake.in,VERSION,cmake} bundle/
         cp -r ${ffiRows.sdk-ffi-linux_x64}/include bundle/include
@@ -551,7 +569,7 @@ let
   # no hub to connect to here, so they only show that the native library loads and errors arrive.
   dotnetClient = pkgs.runCommand "sdk-dotnet-client" { nativeBuildInputs = [ dotnetSdk ]; } ''
     ${dotnetEnv}
-    cp -r --no-preserve=mode ${common.source}/sdk/odyssey-hub-client-uniffi/dotnet dotnet
+    cp -r --no-preserve=mode ${sourceOf [ uniffi ]}/${uniffi.dir}/dotnet dotnet
     cp -r --no-preserve=mode ${csBindings} dotnet/OdysseyHubClient/OdysseyHubClient/generated
     mkdir -p target/x86_64-unknown-linux-gnu/release
     cp ${dotnetRows.sdk-dotnet-native-x86_64-unknown-linux-gnu}/* target/x86_64-unknown-linux-gnu/release/
@@ -626,7 +644,16 @@ in
       args = uniffiHostArgs;
       command = "cargo clippy --locked --offline --workspace --all-targets -- -D warnings";
     };
-    sdk-ffi-tests = testCheck "sdk-ffi-tests" ffiHostArgs;
+    # One of them compares the calls of both SDKs.
+    sdk-ffi-tests = testCheck "sdk-ffi-tests" (
+      ffiHostArgs
+      // {
+        src = sourceOf [
+          ffi
+          uniffi
+        ];
+      }
+    );
     sdk-uniffi-tests = testCheck "sdk-uniffi-tests" uniffiHostArgs;
     sdk-python-wheel-import = wheelImport "sdk-python-wheel-import" nativeWheel;
   }

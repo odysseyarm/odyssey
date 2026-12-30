@@ -13,12 +13,16 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+  # Everything once a week, in case the selector misses what a change affects.
+  schedule:
+    - cron: '17 6 * * 1'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
+  actions: read
   contents: read
 
 jobs:

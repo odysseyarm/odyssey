@@ -1,0 +1,65 @@
+# What Host CI builds, by suite. Parts with the same job run on one machine, and a job without a
+# selected suite doesn't start. Few jobs, because the organization can only run 20 at once.
+#
+# first:  built and cached before the rest, so it is kept when the rest fails.
+# builds: flake outputs to build.
+# proofs: the same, for checks whose result is an empty file. Only the result is cached.
+# cache:  what goes to the private cache afterwards, with everything it was built from.
+
+[[part]]
+job = "programs"
+suite = "host"
+builds = ["host"]
+cache = ["host"]
+
+[[part]]
+job = "tests"
+suite = "host"
+builds = ["checks.x86_64-linux.host-tests", "checks.x86_64-linux.phone-page"]
+cache = ["checks.x86_64-linux.host-tests", "checks.x86_64-linux.phone-page"]
+
+[[part]]
+job = "lint"
+suite = "host"
+first = ["host-lint-deps"]
+builds = ["checks.x86_64-linux.host-lint", "checks.x86_64-linux.next-tracker-protocol-tests"]
+cache = ["checks.x86_64-linux.host-lint", "checks.x86_64-linux.next-tracker-protocol-tests"]
+
+[[part]]
+job = "protocols"
+suite = "protocols"
+builds = [
+  "checks.x86_64-linux.postcard-compatibility",
+  "checks.x86_64-linux.better-dfu-tests",
+  "checks.x86_64-linux.better-ota-tests",
+  "checks.x86_64-linux.ota-channel-tests",
+  "checks.x86_64-linux.dongle-link-tests",
+  "checks.x86_64-linux.hci-commands-tests",
+  "checks.x86_64-linux.ble-crypto-tests",
+  "checks.x86_64-linux.donger-common-tests",
+  "checks.x86_64-linux.paj7025-tests",
+  "checks.x86_64-linux.pag7665qn-tests",
+  "checks.x86_64-linux.report-queue-tests",
+  "checks.x86_64-linux.tracker-link-tests",
+  "checks.x86_64-linux.firmware-image-tests",
+  "checks.x86_64-linux.lite1-boot-tests",
+  "checks.x86_64-linux.marker-control-board-tests",
+  "checks.x86_64-linux.ble-sim",
+]
+cache = ["protocol-deps", "checks.x86_64-linux.postcard-compatibility"]
+
+[[part]]
+job = "repository"
+suite = "xtask"
+builds = ["xtask", "checks.x86_64-linux.xtask-tests", "checks.x86_64-linux.xtask-lint", "firmware-legacy-vm-images"]
+cache = ["xtask-deps", "checks.x86_64-linux.xtask-tests", "checks.x86_64-linux.xtask-lint"]
+
+[[part]]
+job = "repository"
+suite = "proofs"
+proofs = ["checks.x86_64-linux.release-proofs", "checks.x86_64-linux.wire-proofs", "checks.x86_64-linux.slot-table-proofs", "checks.x86_64-linux.tracker-exposure-proofs"]
+
+# Only runs the cache action's own test.
+[[part]]
+job = "repository"
+suite = "cache"

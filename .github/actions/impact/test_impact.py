@@ -3,12 +3,17 @@
 Run with `python3 -m unittest discover -s .github/actions/impact`.
 """
 
+import json
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import impact
+
+PUSH = {"EVENT": "push", "REF_NAME": "master", "DEFAULT_BRANCH": "master"}
 
 # A miniature workspace: protocol <- protocol-macros, hub-server through
 # `workspace = true`, an excluded SDK that reaches protocol through a target
@@ -267,6 +272,10 @@ class SelectionTests(unittest.TestCase):
             select("sdk/odyssey-hub-client-uniffi/uniffi.toml"), {"uniffi"}
         )
 
+    def test_a_changed_call_in_one_sdk_runs_the_comparison_with_the_other(self) -> None:
+        affected = select("sdk/odyssey-hub-client-uniffi/src/client.rs")
+        self.assertLessEqual({"ffi", "uniffi"}, affected)
+
     def test_samples_run_the_suite_that_builds_them(self) -> None:
         self.assertEqual(select("sdk/odyssey-hub-client-ffi/samples/a.c"), {"ffi"})
 
@@ -292,7 +301,8 @@ class SelectionTests(unittest.TestCase):
                 self.assertTrue(any(impact.inside(crate, path) for path in listed))
 
     def test_a_change_to_a_tested_firmware_crate_runs_its_tests(self) -> None:
-        workflow = (ROOT / ".github/workflows/host-ci.yml").read_text()
+        built = impact.host_jobs(dict.fromkeys(impact.SUITES, True))
+        builds = " ".join(job["builds"] for job in built).split()
         firmware = (ROOT / "nix/firmware.nix").read_text()
         tested = {
             name: directory
@@ -301,7 +311,7 @@ class SelectionTests(unittest.TestCase):
                 firmware,
                 re.M,
             )
-            if f"checks.x86_64-linux.{name}\n" in workflow
+            if f".#checks.x86_64-linux.{name}" in builds
         }
         self.assertIn("tracker-link-tests", tested)
         manifests = [
@@ -316,6 +326,27 @@ class SelectionTests(unittest.TestCase):
                 with self.subTest(check=name, crate=crate):
                     changed = f"{crate}/src/lib.rs"
                     self.assertTrue(impact.affected([changed], rules)["protocols"])
+
+    def host_jobs(self, *selected: str) -> dict[str, dict[str, str]]:
+        flags = {suite: suite in selected for suite in impact.SUITES}
+        return {job["job"]: job for job in impact.host_jobs(flags)}
+
+    def test_host_ci_starts_no_job_without_a_selected_suite(self) -> None:
+        self.assertEqual(self.host_jobs(), {})
+        self.assertEqual(self.host_jobs("ffi", "format"), {})
+        self.assertEqual(set(self.host_jobs("host")), {"programs", "tests", "lint"})
+
+    def test_a_shared_host_ci_job_builds_only_the_selected_suites(self) -> None:
+        proofs = self.host_jobs("proofs")["repository"]
+        self.assertEqual((proofs["suites"], proofs["builds"]), ("proofs", ""))
+        both = self.host_jobs("proofs", "xtask")["repository"]
+        self.assertEqual(both["suites"], "xtask proofs")
+        self.assertEqual(both["proofs"], proofs["proofs"])
+        self.assertIn(".#xtask ", both["builds"])
+
+    def test_every_suite_of_host_ci_has_a_job(self) -> None:
+        for suite in ("host", "xtask", "protocols", "proofs", "cache"):
+            self.assertTrue(self.host_jobs(suite), suite)
 
     def test_a_manifest_with_a_byte_order_mark_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -375,7 +406,7 @@ class SelectionTests(unittest.TestCase):
                 impact.load_graph(Path(directory), ["Cargo.toml"])
 
     def test_events_without_a_base_run_everything(self) -> None:
-        for event in ("push", "schedule", "workflow_dispatch"):
+        for event in ("schedule", "workflow_dispatch"):
             environment = {
                 "EVENT": event,
                 "REF_NAME": "master",
@@ -388,6 +419,52 @@ class SelectionTests(unittest.TestCase):
             "DEFAULT_BRANCH": "master",
         }
         self.assertEqual(impact.comparison(branch), ("origin/master", "HEAD"))
+
+    def test_a_push_compares_with_the_newest_passed_commit_it_contains(self) -> None:
+        with (
+            mock.patch.object(impact, "passed_commits", return_value=["c", "b", "a"]),
+            mock.patch.object(impact, "is_ancestor", side_effect=lambda c: c != "c"),
+        ):
+            self.assertEqual(impact.comparison(PUSH), ("b", "HEAD"))
+
+    def test_a_push_without_a_passed_commit_runs_everything(self) -> None:
+        with mock.patch.object(impact, "passed_commits", return_value=[]):
+            self.assert_runs_everything(PUSH)
+
+    def test_a_push_runs_everything_when_the_runs_cannot_be_read(self) -> None:
+        failure = subprocess.CalledProcessError(1, "gh")
+        with mock.patch.object(impact, "passed_commits", side_effect=failure):
+            self.assert_runs_everything(PUSH)
+
+    def test_a_push_elsewhere_than_the_default_branch_runs_everything(self) -> None:
+        self.assert_runs_everything({**PUSH, "REF_NAME": "main"})
+
+    def assert_runs_everything(self, environment: dict[str, str]) -> None:
+        result, _ = impact.select(environment)
+        self.assertEqual([s for s in impact.SUITES if result[s] is None], [])
+
+    def test_the_passed_commits_are_those_of_the_calling_workflow(self) -> None:
+        runs = json.dumps({"workflow_runs": [{"head_sha": "b"}, {"head_sha": "a"}]})
+        environment = {
+            **PUSH,
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/fmt.yml@refs/heads/master",
+        }
+        with mock.patch.object(
+            subprocess, "run", return_value=mock.Mock(stdout=runs)
+        ) as run:
+            self.assertEqual(impact.passed_commits(environment), ["b", "a"])
+        self.assertIn(
+            "repos/owner/repo/actions/workflows/fmt.yml/runs?branch=master&event=push&status=success",
+            run.call_args.args[0][2],
+        )
+
+    def test_every_workflow_that_selects_suites_may_read_its_runs(self) -> None:
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            text = path.read_text()
+            if "./.github/actions/impact" in text:
+                with self.subTest(workflow=path.name):
+                    self.assertIn("\npermissions:\n  actions: read\n", text)
 
 
 if __name__ == "__main__":
