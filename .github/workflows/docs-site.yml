@@ -1,11 +1,11 @@
 name: Docs site
 
-# The website (odysseyarm/odysseyarm.github.io) copies docs/ in when it builds
+# The website (odysseyarm/site) copies docs/ in when it builds
 # and lists the latest Odyssey Desktop release on its downloads page. This asks
 # it to rebuild whenever either changes, so neither waits for its daily build.
 #
 # Needs the SITE_DISPATCH_TOKEN secret: a fine-grained token with
-# "Contents: read and write" on odysseyarm/odysseyarm.github.io (that is the
+# "Contents: read and write" on odysseyarm/site (that is the
 # permission GitHub requires to send a repository_dispatch event). Without the
 # secret this job does nothing.
 
@@ -35,6 +35,6 @@ jobs:
             echo "::notice::SITE_DISPATCH_TOKEN is not set; the website will pick this up in its next scheduled build."
             exit 0
           fi
-          gh api repos/odysseyarm/odysseyarm.github.io/dispatches \
+          gh api repos/odysseyarm/site/dispatches \
             -f event_type="$EVENT" \
             -f "client_payload[ref]=$GITHUB_SHA"

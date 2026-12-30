@@ -12,7 +12,7 @@ rationale belong in [the specification](../../spec/README.md).
 The root [AGENTS.md](../../AGENTS.md) only points coding agents to these pages.
 
 User instructions for the Desktop application belong in the
-[website repository](https://github.com/odysseyarm/odysseyarm.github.io).
+[website repository](https://github.com/odysseyarm/site).
 Do not copy user walkthroughs or private infrastructure provisioning procedures
 into the contributor guide. Keep component-specific references beside their code.
 Delete instructions that no longer apply. Don't keep them as migration history.

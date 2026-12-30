@@ -12,7 +12,7 @@ One look for Odyssey Desktop, the pages it opens on a phone, the games, and the 
 | Phone calibration page | `crates/odyssey-phone-capture/src/web/index.html` |
 | Remote control page | `crates/odyssey-desktop/src/remote/remote.css` |
 | Playground | `games/playground/src/theme.rs` |
-| Website and docs | `src/styles/tokens.css` in [odysseyarm.github.io](https://github.com/odysseyarm/odysseyarm.github.io) |
+| Website and docs | `src/styles/tokens.css` in [site](https://github.com/odysseyarm/site) |
 
 ## Principles
 

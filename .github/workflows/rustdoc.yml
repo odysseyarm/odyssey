@@ -150,7 +150,7 @@ jobs:
             echo "::notice::SITE_DISPATCH_TOKEN is not set; website will pick docs up on its next scheduled build."
             exit 0
           fi
-          gh api repos/odysseyarm/odysseyarm.github.io/dispatches \
+          gh api repos/odysseyarm/site/dispatches \
             -f event_type="$EVENT" \
             -f "client_payload[ref]=$API_REF" \
             -f "client_payload[label]=$version"
