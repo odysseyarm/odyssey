@@ -16,7 +16,7 @@ use odyssey_hub_common::events::TrackingEvent;
 use tokio_util::sync::CancellationToken;
 
 use super::device_state::{DeviceState, Failure, Operation};
-use super::zeroing::DISCONNECTED;
+use super::zeroing::{DISCONNECTED, SAVE_DISCONNECTED};
 use crate::components::sight_offset::{Offset, SightOffset, field_text, parse_origin, presets};
 use crate::components::ui::{self, AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
@@ -48,6 +48,8 @@ pub(super) struct DeviceControls {
 }
 
 const NOT_SAVED: &str = "The zero has changed but isn't saved yet. To keep it, select Save zero.";
+
+const UNKNOWN: &str = "The last change got no answer, so the zero may be wrong. Zero again.";
 
 impl DeviceControls {
     pub(super) fn new(
@@ -176,7 +178,7 @@ impl DeviceControls {
     }
 
     /// What came of the last change to the zero, or that it isn't saved.
-    fn message(&self) -> Option<(AlertKind, SharedString)> {
+    pub(super) fn message(&self) -> Option<(AlertKind, SharedString)> {
         let state = &self.state;
         if let Some(operation) = state.pending {
             return Some((AlertKind::Info, operation.label().into()));
@@ -189,7 +191,12 @@ impl DeviceControls {
         } else {
             AlertKind::Success
         };
-        let text = state.notice.or(state.unsaved.then_some(NOT_SAVED))?;
+        let text = match state.notice {
+            Some(notice) => notice,
+            None if state.unknown => UNKNOWN,
+            None if state.unsaved => NOT_SAVED,
+            None => return None,
+        };
         Some((kind, text.into()))
     }
 
@@ -302,7 +309,7 @@ impl Render for DeviceControls {
                 ButtonKind::Secondary
             },
             Operation::Save,
-            unsaved && !self.state.unknown && self.sight_inputs.is_none(),
+            self.state.can_save() && self.sight_inputs.is_none(),
         );
         let undo = action(
             "zero-undo",
@@ -329,7 +336,7 @@ impl Render for DeviceControls {
         let possible = Operation::ALL
             .into_iter()
             .flat_map(|operation| [operation.label(), operation.done(true)])
-            .chain([NOT_SAVED, DISCONNECTED])
+            .chain([NOT_SAVED, UNKNOWN, DISCONNECTED, SAVE_DISCONNECTED])
             .map(|text| line((AlertKind::Info, text.into())));
         div()
             .flex()

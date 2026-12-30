@@ -143,6 +143,11 @@ impl DeviceState {
         }
     }
 
+    /// Whether there is a zero to save, and it is known to be the one the user checked.
+    pub(super) fn can_save(&self) -> bool {
+        self.unsaved && !self.unknown && self.pending.is_none()
+    }
+
     /// Whether the last change to the zero can be undone.
     pub(super) fn can_undo(&self) -> bool {
         self.replaced.is_some() && self.pending.is_none()

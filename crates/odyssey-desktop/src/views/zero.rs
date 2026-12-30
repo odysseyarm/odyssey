@@ -149,6 +149,7 @@ struct ZeroView {
     /// Zero on each shot. Only lasts while this window is open, so a later session never moves a
     /// saved zero by surprise.
     zero_on_each_shot: bool,
+    _focus_lost: Subscription,
     _hub_changed: Subscription,
     _workspace_changed: Subscription,
     control_changes: Vec<Subscription>,
@@ -174,6 +175,10 @@ impl ZeroView {
                 cx.defer(crate::shell::raise_main);
                 true
             }
+        });
+        // A button that was clicked has the focus, and loses it when it is disabled.
+        let focus_lost = cx.on_focus_lost(window, |zero: &mut Self, window, cx| {
+            zero.focus.focus(window, cx)
         });
         let tracker_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search trackers"));
@@ -213,6 +218,7 @@ impl ZeroView {
             focus,
             tracker_search,
             zero_on_each_shot: false,
+            _focus_lost: focus_lost,
             _hub_changed: hub_changed,
             _workspace_changed: workspace_changed,
             control_changes: Vec::new(),
@@ -386,7 +392,10 @@ impl Render for ZeroView {
             .id("zero-window")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|zero, event: &KeyDownEvent, window, cx| {
-                if !event.is_held {
+                // Ctrl+Z means undo elsewhere, so it must not take a new zero here.
+                let modifiers = event.keystroke.modifiers;
+                let shortcut = modifiers.control || modifiers.alt || modifiers.platform;
+                if !event.is_held && !shortcut {
                     zero.key_down(&event.keystroke.key, window, cx);
                 }
             }))

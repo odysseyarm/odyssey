@@ -17,6 +17,8 @@ fn open_zero(cx: &mut TestAppContext) -> WindowHandle<ZeroView> {
         let monitor = cx.primary_display().expect("the test display").id();
         ZeroView::new(monitor, window, cx)
     });
+    // What the workspace loads must not replace the state below.
+    cx.run_until_parked();
     window
         .update(cx, |zero, window, cx| {
             let screen = ScreenId::new(3);
@@ -169,4 +171,96 @@ fn an_unsaved_zero_is_remembered_after_the_window_closes(cx: &mut TestAppContext
         cx.set_global(ZeroWindow::Closed(HashMap::from([(uuid, controls)])));
         assert_eq!(left_unsaved(cx), Some(uuid));
     });
+}
+
+#[gpui::test]
+fn z_zeroes_whatever_was_clicked_last_and_ctrl_z_never_does(cx: &mut TestAppContext) {
+    let window = open_zero(cx);
+    let show = |unsaved, cx: &mut TestAppContext| {
+        window
+            .update(cx, |zero, _, cx| {
+                zero.controls[&TRACKER].update(cx, |controls, cx| {
+                    controls.state.unsaved = unsaved;
+                    cx.notify();
+                });
+            })
+            .expect("test window open");
+        cx.run_until_parked();
+    };
+    let zeroes = |keys, cx: &mut TestAppContext| {
+        window
+            .update(cx, |zero, _, cx| {
+                zero.controls[&TRACKER].update(cx, |controls, _| controls.state.error = None);
+                see(zero, Some(3), cx);
+            })
+            .expect("test window open");
+        cx.simulate_keystrokes(window.into(), keys);
+        window
+            .read_with(cx, |zero, cx| {
+                // Without a hub, a change of the zero ends in this message.
+                zero.controls[&TRACKER].read(cx).state.error.is_some()
+            })
+            .expect("test window open")
+    };
+    show(true, cx);
+    for keys in ["ctrl-z", "alt-z", "cmd-z"] {
+        assert!(!zeroes(keys, cx), "{keys} means something else");
+    }
+    assert!(zeroes("shift-z", cx), "as with Caps Lock");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("zero-save", cx);
+    })
+    .expect("test window open");
+    // The save disables the button that has the focus now.
+    show(false, cx);
+    assert!(zeroes("z", cx));
+}
+
+#[gpui::test]
+fn a_change_without_an_answer_never_asks_to_save(cx: &mut TestAppContext) {
+    let window = open_zero(cx);
+    window
+        .update(cx, |zero, _, cx| {
+            zero.controls[&TRACKER].update(cx, |controls, _| {
+                let failure = Failure {
+                    message: "The tracker didn't answer.".to_owned(),
+                    unknown: true,
+                };
+                controls.state.begin(Operation::Apply);
+                controls.state.finish(Operation::Apply, Err(failure));
+                // As when the edit of the sight offset is cancelled.
+                controls.state.error = None;
+                let (_, message) = controls.message().expect("it says something");
+                assert!(message.contains("Zero again"), "{message}");
+            });
+        })
+        .expect("test window open");
+}
+
+#[gpui::test]
+fn the_panel_names_a_chosen_tracker_that_sends_nothing(cx: &mut TestAppContext) {
+    let window = open_zero(cx);
+    window
+        .update(cx, |zero, window, cx| {
+            let tracker = |events_connected, firmware: u32| Device {
+                events_connected,
+                firmware_version: [firmware, 0, 0],
+                ..crate::test_app::tracker(TRACKER)
+            };
+            let mut list = |devices: Vec<Device>, zero: &mut ZeroView| {
+                zero.hub.clone().update(cx, |hub, _| hub.devices = devices);
+                zero.sync_devices(window, cx);
+                zero.chosen().map(|device| device.firmware_version[0])
+            };
+            zero.known.clear();
+            let silent = list(vec![tracker(false, 1)], zero);
+            assert_eq!(silent, Some(1));
+            list(vec![tracker(true, 2)], zero);
+            let updated = list(vec![tracker(false, 3)], zero);
+            assert_eq!(updated, Some(3));
+            let unplugged = list(Vec::new(), zero);
+            assert_eq!(unplugged, Some(3), "it keeps its place");
+        })
+        .expect("test window open");
 }

@@ -17,14 +17,14 @@ impl ZeroView {
                 .cloned();
             controls.update(cx, |controls, cx| controls.sync_connection(device, cx));
         }
+        for known in &mut self.known {
+            if let Some(device) = devices.iter().find(|device| device.uuid == known.uuid) {
+                known.clone_from(device);
+            }
+        }
         for device in devices.iter().filter(|device| device.events_connected) {
-            match self
-                .known
-                .iter_mut()
-                .find(|known| known.uuid == device.uuid)
-            {
-                Some(known) => known.clone_from(device),
-                None => self.known.push(device.clone()),
+            if self.known.iter().all(|known| known.uuid != device.uuid) {
+                self.known.push(device.clone());
             }
             if self.controls.contains_key(&device.uuid) {
                 continue;
