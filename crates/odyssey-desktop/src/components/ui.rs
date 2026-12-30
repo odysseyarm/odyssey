@@ -184,6 +184,12 @@ impl RenderOnce for Button {
             .cursor_pointer()
             .tab_index(0)
             .focus_visible(move |style| {
+                // The ring is drawn behind the button and would fill one without a background.
+                let style = if self.kind == ButtonKind::Ghost {
+                    style.bg(hover)
+                } else {
+                    style
+                };
                 style.shadow(vec![
                     BoxShadow::new(px(0.), px(0.), p.surface.into()).spread_radius(px(2.)),
                     BoxShadow::new(px(0.), px(0.), p.accent_ink.into()).spread_radius(px(4.)),

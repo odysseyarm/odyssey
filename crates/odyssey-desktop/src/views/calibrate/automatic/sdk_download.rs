@@ -18,8 +18,6 @@ use crate::theme::PALETTE;
 
 #[cfg(feature = "sdk-download")]
 mod online {
-    use gpui::component::Disableable as _;
-    use gpui::component::checkbox::Checkbox;
     use gpui::{
         AppContext as _, Context, Entity, EventEmitter, Global, IntoElement, ParentElement as _,
         Render, Styled as _, Subscription, Window, div, px,
@@ -27,6 +25,7 @@ mod online {
 
     use super::super::ui::{link_button, working_row};
     use super::super::wizard::Wizard;
+    use crate::components::checkbox::checkbox;
     use crate::components::ui::{ButtonKind, button};
     use crate::sdk_install::{self, Installed, Phase};
     use crate::theme::PALETTE;
@@ -194,14 +193,21 @@ mod online {
                     move |_, _, cx| cx.open_url(&url),
                 ))
                 .child(
-                    Checkbox::new("sdk-accept")
-                        .checked(self.accepted)
+                    div().text_sm().child(
+                        checkbox(
+                            "sdk-accept",
+                            "I accept Orbbec's End User License Agreement",
+                            self.accepted,
+                            p,
+                        )
                         .disabled(working)
-                        .label("I accept Orbbec's End User License Agreement")
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.accepted = *checked;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, checked: &bool, _, cx| {
+                                this.accepted = *checked;
+                                cx.notify();
+                            },
+                        )),
+                    ),
                 )
                 .children(status)
                 .child(

@@ -54,6 +54,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Closing the Odyssey window quits Odyssey, and there is no icon in the system tray anymore. If a game is using a tracker, a device is getting new firmware, or a zero or a calibration isn't saved, Odyssey asks first. Minimize the window to keep Odyssey running while you play.
 - When you select Identify, the display number and label use the same font as the rest of Odyssey.
 - Zero tracker shows when to zero as three pictures: **Now** (or the Z key), **Next shot** and **Every shot**. Words under the target say what to do and when it worked, large enough to read from where you shoot. **Next shot** turns itself off after it zeroed. **Every shot** stays on until you save, select it again or leave the page. Both are off each time Zero tracker opens.
+- Checkboxes are larger. When you calibrate with a depth camera, selecting the text **Measure the size with the camera** ticks it too.
 
 ### Added
 
