@@ -1,0 +1,90 @@
+name: Desktop prebuild
+
+# Builds in a pull request what the installers would otherwise wait for after the merge: the
+# dependencies of Desktop and the tools, and the firmware. Only what no cache has yet, so most pull
+# requests build nothing. Nothing waits for this. If it isn't done by the merge, desktop-release.yml
+# builds the rest itself.
+
+on:
+  pull_request:
+    paths:
+      - crates/**
+      - firmware/**
+      - nix/**
+      - flake.nix
+      - flake.lock
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/**
+      - .github/actions/setup-nix/**
+      - .github/actions/push-cache/**
+      - .github/workflows/desktop-deps.yml
+      - .github/workflows/desktop-prebuild.yml
+
+# A build that is running ends and fills the cache, also after another push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  missing:
+    name: Find what no cache has
+    # Only these can read and write the private cache.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      builds: ${{ steps.missing.outputs.builds }}
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@github.com/odysseyarm/odyssey-cv.git
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Find what no cache has
+        id: missing
+        run: |
+          set -euo pipefail
+          builds='[]'
+          # A job for each line: its name, then what it builds.
+          while read -r job outputs; do
+            missing=
+            for output in $outputs; do
+              plan=$(nix build --dry-run ".#$output" 2>&1)
+              if grep -q 'will be built' <<<"$plan"; then missing="$missing .#$output"; fi
+            done
+            echo "$job:${missing:- nothing}"
+            if [ -n "$missing" ]; then
+              builds=$(jq -c --arg job "$job" --arg layers "${missing# }" '. + [{job: $job, layers: $layers}]' <<<"$builds")
+            fi
+          done <<'JOBS'
+          firmware firmware-linked
+          windows desktop-windows-deps xtask-windows-deps cargo-packager-windows
+          windows-gui desktop-windows-gui-deps tools-windows-deps
+          appimage desktop-appimage-deps tools-linux-deps
+          nixos desktop-nixos-deps
+          JOBS
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Prebuild ${{ matrix.job }}
+    needs: missing
+    if: needs.missing.outputs.builds != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.missing.outputs.builds) }}
+    uses: ./.github/workflows/desktop-deps.yml
+    with:
+      layers: ${{ matrix.layers }}
+    secrets: inherit
