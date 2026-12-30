@@ -4,6 +4,7 @@ use gpui::component::input::Input;
 use gpui::{
     Context, Div, InteractiveElement as _, ParentElement as _, Stateful, Styled as _, div, px,
 };
+use odyssey_hub_common::device::Device;
 
 use super::ZeroView;
 use crate::components::scroll::scroll_area;
@@ -15,6 +16,12 @@ use crate::views::device_label::{FEW_TRACKERS, device_label_in, other_trackers};
 const LIST_HEIGHT: f32 = 140.;
 
 impl ZeroView {
+    /// The chosen tracker as the hub lists it now, or as it was before it disconnected.
+    pub(super) fn chosen(&self) -> Option<&Device> {
+        let mut devices = self.devices.iter().chain(&self.known);
+        devices.find(|device| self.selected_device == Some(device.uuid))
+    }
+
     /// The chosen tracker stays on top. The others get a button each, or with more than a few, a
     /// search and a list that scrolls in its own space. A tracker that disconnects keeps its place,
     /// so nothing moves.
@@ -25,14 +32,10 @@ impl ZeroView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let few = self.known.len() <= FEW_TRACKERS;
-        let chosen = self
-            .known
-            .iter()
-            .find(|device| self.selected_device == Some(device.uuid))
-            .map_or_else(
-                || "No tracker chosen".to_owned(),
-                |device| device_label_in(device, &self.known),
-            );
+        let chosen = self.chosen().map_or_else(
+            || "No tracker chosen".to_owned(),
+            |device| device_label_in(device, &self.known),
+        );
         let sidebar = sidebar.child(
             div()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
