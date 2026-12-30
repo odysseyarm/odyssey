@@ -7,10 +7,10 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use eros::Context as _;
 use odyssey_hub_common::device::Device;
+use odyssey_protocol::control::TRACKER_RETRY_PAUSE;
 use odyssey_protocol::v1::{Capabilities, Hello};
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use parking_lot::Mutex;
@@ -28,10 +28,6 @@ use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
 use crate::log_spans;
-
-/// How long a unit is left alone after its link ends or fails to open, so a unit that
-/// advertises but refuses the link is not retried on every scan.
-const RELINK_BACKOFF: Duration = Duration::from_secs(10);
 
 /// Units listed without a handler, by BLE address. Shared with the link tasks that list them.
 type UnservedUnits = Arc<Mutex<HashMap<DeviceAddress, Device>>>;
@@ -177,7 +173,7 @@ enum Outcome {
     Listed,
 }
 
-/// Opens, registers and watches one unit's link, then waits out the back-off.
+/// Opens, registers and watches one unit's link, then waits as long as a dongle does.
 async fn serve_unit(
     address: DeviceAddress,
     context: DeviceTaskContext,
@@ -206,7 +202,7 @@ async fn serve_unit(
         Ok(Outcome::Listed) => {}
         Err(e) => warn!("System Bluetooth link to {address:02x?} failed: {e}"),
     }
-    tokio::time::sleep(RELINK_BACKOFF).await;
+    tokio::time::sleep(TRACKER_RETRY_PAUSE).await;
 }
 
 /// Connects to the unit and gives it a handler with the new link, or lists it

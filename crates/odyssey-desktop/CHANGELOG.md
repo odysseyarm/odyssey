@@ -227,6 +227,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker that uses this computer's Bluetooth no longer shows as also connected by USB when it isn't.
 - A tracker that moves from this computer's Bluetooth to a dongle works right away. Before, Odyssey could keep sending its settings over the old connection until that one timed out. If the dongle needs an update, the tracker also leaves the list when the dongle loses it.
 - On Windows, Odyssey no longer crashes when a Bluetooth device nearby sends a broken advertisement, and it sees that a marker board is in pairing mode.
+- On Linux, a tracker on this computer's own Bluetooth connects again after 5 seconds when it was out of range or turned off for a moment, as it does with a dongle. Before, it took 10.
 - On Linux, Odyssey finds trackers and accessories faster over this computer's Bluetooth, because it no longer looks for classic Bluetooth devices, such as headphones, at the same time.
 - A tracker that needs a firmware update stays listed over its dongle after you pull its cable. Before, it could disappear until it connected to the dongle again.
 - A tracker, dongle or marker board that is plugged in but can't be opened is listed with the reason: another program uses it, or Linux needs the [USB rules](https://github.com/odysseyarm/odyssey/blob/master/docs/install/linux.md#usb-access), which the AppImage now contains. It connects by itself once it can. Before, it didn't show up at all.

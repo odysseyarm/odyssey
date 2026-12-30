@@ -9,6 +9,14 @@ use odyssey_protocol_macros::protocol_type;
 /// traffic use L2CAP.
 pub const TRACKER_SERVICE_UUID: u128 = 0x9b7a1001_4f4e_4f44_5953_53455941524d;
 
+/// How long a host leaves a tracker alone after its Bluetooth link ended or failed to open.
+///
+/// A tracker that keeps refusing is then not asked in a tight loop, and one that opened a pairing
+/// window has time to pair with another host first.
+///
+/// Since: Unreleased.
+pub const TRACKER_RETRY_PAUSE: core::time::Duration = core::time::Duration::from_secs(5);
+
 /// A BLE bond as firmware stores it in flash. The wire counterpart is [`crate::v1::BondRecord`].
 ///
 /// Since: Odyssey Desktop 0.6.0.
