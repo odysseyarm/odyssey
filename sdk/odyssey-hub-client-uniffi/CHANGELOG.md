@@ -5,6 +5,8 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.5.0 - 2026-12-29
+
 ### Added
 
 - `Session` is for apps with a loop, such as games. It connects in the background, and again whenever Odyssey Desktop restarts. Call `update` (`Update` in C#) once per frame, then read the devices, the screens and where each device is aimed. `next_event` (`NextEvent` in C#) gives you each shot with the aim from the moment the trigger broke. It needs an Odyssey Desktop newer than 0.7.5.

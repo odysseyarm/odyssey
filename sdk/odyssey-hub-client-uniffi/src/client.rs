@@ -9,7 +9,7 @@ use crate::ffi_common::{Device, Event, ScreenInfo, ZeroOutcome};
 
 /// Why a call failed, for the cases that an app can act on.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.5.0.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureReason {
     /// Odyssey Desktop isn't running, or closed before it answered. Connect again with a new
@@ -71,7 +71,7 @@ impl RpcFailure {
     ///
     /// Odyssey Desktop 0.7.5 and older only give `DesktopNotRunning` and `DesktopTooOld`.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn reason(&self) -> Option<FailureReason> {
         self.reason
     }
@@ -250,7 +250,7 @@ pub struct AccessoryMapStream {
 
 /// A stream of calibrated screens from `subscribe_screen_list`.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.5.0.
 #[derive(uniffi::Object)]
 pub struct ScreenListStream {
     pub inner: SharedStream<Vec<odyssey_hub_common::ScreenInfo>>,
@@ -337,7 +337,7 @@ impl DeviceListStream {
 impl ScreenListStream {
     /// Returns the next list of calibrated screens, waiting until one arrives.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     ///
     /// # Errors
     ///
@@ -768,7 +768,7 @@ impl Client {
     /// connection failure. Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with
     /// `DesktopTooOld` as the reason.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     #[uniffi::method]
     pub async fn get_screen_list(&self) -> Result<Vec<ScreenInfo>, ClientError> {
         self.until_closed(self.client().await?.get_screen_list())
@@ -785,7 +785,7 @@ impl Client {
     /// connection failure. Odyssey Desktop 0.7.5 and earlier don't have this call, so it fails with
     /// `DesktopTooOld` as the reason.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     #[uniffi::method]
     pub async fn subscribe_screen_list(&self) -> Result<ScreenListStream, ClientError> {
         let client = self.client().await?;
@@ -868,7 +868,7 @@ impl Client {
     /// accessory isn't in the map, and 3 (`INVALID_ARGUMENT`) if its type doesn't go with
     /// `assignment`.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     #[uniffi::method]
     pub async fn assign_accessory(
         &self,
@@ -890,7 +890,7 @@ impl Client {
     /// typed RPC or connection failure. The gRPC status is 5 (`NOT_FOUND`) if the accessory isn't
     /// in the map.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     #[uniffi::method]
     pub async fn forget_accessory(&self, key: u64) -> Result<(), ClientError> {
         let address = accessory_address(key)?;
