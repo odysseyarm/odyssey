@@ -304,7 +304,7 @@ async fn hint_loop(hints: watch::Receiver<MarkerHintState>, device: &VmDevice) -
             continue;
         }
         if let Err(error) = device.send_marker_hint(hint) {
-            tracing::warn!(%error, "failed to send marker hint");
+            tracing::debug!(%error, "dropped a marker hint");
         }
     }
 }

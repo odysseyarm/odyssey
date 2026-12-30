@@ -278,10 +278,11 @@ impl VmDevice {
     /// `MARKER_HINT` capability.
     ///
     /// # Errors
-    /// Returns an error if the link is closed or has no room. The hint is dropped then, because it
-    /// would be too old by the time there is.
+    /// Returns [`Error::Closed`], or [`Error::Busy`] while the last hint has no answer yet or the link
+    /// has no room. The hint is dropped then: on a slow link, hints would queue up and arrive when
+    /// the markers are somewhere else.
     pub fn send_marker_hint(&self, hint: MarkerHint) -> Result<()> {
-        self.core.try_send_detached(Request::MarkerHint(hint))
+        self.core.send_marker_hint(hint)
     }
 
     /// Runs one OTA request frame (`odyssey_protocol::ota::Request` encoding) and returns the
