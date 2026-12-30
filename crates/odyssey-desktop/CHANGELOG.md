@@ -38,7 +38,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Pages and panels show a thin scrollbar while you scroll, when you point at the right edge, and for a moment when there is more below.
 - These steps no longer ask first. They happen right away and offer **Undo**: moving trackers, restoring an earlier calibration, calibrating a screen again, removing a zero, and going back to the zero you last saved. A tracker can disconnect and come back before you undo a change to its zero.
 - Zero tracker closes without asking when a zero isn't saved. Home then says so and has a **Go back** button. The zero stays in use until you close the app.
-- Zero tracker keeps **Save zero**, **Go back to saved zero** and **Remove zero** together under the zero button. The sight offset and shot delay are below them.
+- Zero tracker keeps every button in its place. Before, they moved whenever the tracker lost or found the screen, and after each zero. **Save zero**, **Undo**, **Go back to saved zero** and **Remove zero** are together under the zero button, and the sight offset and shot delay are below them.
 - The sight offset drawing on Zero tracker shows the tracker mounted on a pistol, with the distances to your line of sight. Drag it to look from another side. While you edit the sight offset, the drawing follows the numbers you type.
 - The trackers on the same screens share one exposure and gain. Change them with **Edit exposure** in a card's menu on Screens, which needs no tracker, or in a tracker's settings. Trackers that aren't connected get them when they connect.
 - Screens with high-power markers start with 500 µs and gain 1, because these markers are too bright for a tracker's usual exposure. Screens you already calibrated get it too, unless you set an exposure for them. Trackers with a custom or auto exposure keep it.
@@ -54,7 +54,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - On Windows, closing the Odyssey window removes it from the taskbar. Odyssey keeps your trackers connected. The first time you close the window, a Windows notification explains how to open Odyssey or quit from its system tray icon.
 - On Linux and macOS, closing the Odyssey window closes it while Odyssey keeps running in the system tray and your trackers stay connected. Select Open on the tray icon to bring the window back on Home. On macOS, clicking Odyssey in the Dock also brings it back. Without a system tray, closing the window quits Odyssey. If a calibration has progress you haven't saved, closing asks whether to leave it first, and while it saves, the window closes once the save finishes.
 - When you select Identify, the display number and label use the same font as the rest of Odyssey.
-- Zero tracker zeroes on each shot while **Zero on each shot** is on: aim at the center of the target and fire as often as you need, then select **Save zero**. Turn it off to fire without changing the zero. It is on each time Zero tracker opens. The Z key still zeroes without a shot. There is no separate Zero on next shot button.
+- Zero tracker has a **Zero on each shot** checkbox instead of a separate Zero on next shot button. Tick it to zero by firing: aim at the center of the target and fire as often as you need, then select **Save zero**. It is off each time Zero tracker opens, so firing changes nothing until you tick it. The Z key zeroes without a shot.
 
 ### Added
 
@@ -86,6 +86,8 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- On Windows, the screen picker shows a display's own resolution when Windows scales it. A 4K display at 200 % was shown as 1920 × 1080. You don't need to calibrate again.
+- The Z key zeroes no matter what you clicked last in Zero tracker.
 - A saved zero stays on target after you restart Odyssey. While you play, Odyssey corrects the positions of your markers and what it knows about the camera, and moves the zero along. Before, it forgot how after a restart or after **Go back to saved zero**, so shots could land a few millimeters off until you zeroed again. Save your zero once more for this to start.
 - Odyssey asks you to update the dongle when its firmware is too old and the tracker's isn't. Before, it asked for an update of the tracker, even right after you updated it.
 - Esc goes back on every step of a calibration. Before, it could do nothing after you selected a button.

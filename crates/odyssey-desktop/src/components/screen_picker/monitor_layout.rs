@@ -76,18 +76,27 @@ impl MonitorInfo {
         self.key.name.as_deref().unwrap_or("Display")
     }
 
+    /// Width and height in the display's own pixels, or in logical pixels where the system tells
+    /// only those. The key is always in logical pixels: a 4K display at 200 % is 1920 × 1080 there.
+    pub(crate) fn pixels(&self) -> (u32, u32) {
+        self.physical
+            .and_then(|area| Some((area.width.try_into().ok()?, area.height.try_into().ok()?)))
+            .unwrap_or((self.key.width, self.key.height))
+    }
+
     pub(crate) fn resolution(&self) -> String {
-        format!("{} × {}", self.key.width, self.key.height)
+        let (width, height) = self.pixels();
+        format!("{width} × {height}")
     }
 
     /// Width by height, unless the display reports no height.
     pub(crate) fn aspect(&self) -> Option<f64> {
-        let key = &self.key;
-        (key.height > 0).then(|| f64::from(key.width) / f64::from(key.height))
+        let (width, height) = self.pixels();
+        (height > 0).then(|| f64::from(width) / f64::from(height))
     }
 
-    /// Whether `other` is the same display at the same resolution, so that a pixel has the same
-    /// size on both.
+    /// Whether `other` is the same display at the same resolution and scale, so that a logical
+    /// pixel has the same size on both.
     pub(crate) fn same_pixels(&self, other: &Self) -> bool {
         self.id == other.id
             && (self.key.width, self.key.height) == (other.key.width, other.key.height)

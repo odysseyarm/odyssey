@@ -270,14 +270,8 @@ fn linked_screen(monitor: &MonitorInfo, cx: &App) -> Option<ScreenId> {
 
 async fn read_finding(monitor: MonitorInfo, demo: bool) -> Finding {
     if demo {
-        let key = &monitor.key;
-        let [width_m, height_m] = demo_scene(
-            f64::from(key.width) / f64::from(key.height.max(1)),
-            DEMO_DIAGONAL_IN,
-            true,
-            0.0,
-        )
-        .screen_size_m;
+        let aspect = monitor.aspect().unwrap_or(f64::NAN);
+        let [width_m, height_m] = demo_scene(aspect, DEMO_DIAGONAL_IN, true, 0.0).screen_size_m;
         return Finding::demo(width_m, height_m);
     }
     tokio::task::spawn_blocking(move || Finding::of_display(&monitor))

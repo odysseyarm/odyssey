@@ -18,6 +18,14 @@ impl ZeroView {
             controls.update(cx, |controls, cx| controls.sync_connection(device, cx));
         }
         for device in devices.iter().filter(|device| device.events_connected) {
+            match self
+                .known
+                .iter_mut()
+                .find(|known| known.uuid == device.uuid)
+            {
+                Some(known) => known.clone_from(device),
+                None => self.known.push(device.clone()),
+            }
             if self.controls.contains_key(&device.uuid) {
                 continue;
             }
@@ -47,21 +55,7 @@ impl ZeroView {
     }
 
     pub(super) fn sync_selection(&mut self, cx: &mut Context<Self>) {
-        let selected = self.workspace.read(cx).selected_device;
-        if self.selected_device != selected {
-            if let Some(controls) = self
-                .selected_device
-                .and_then(|uuid| self.controls.get(&uuid))
-            {
-                controls.update(cx, |controls, cx| {
-                    controls
-                        .state
-                        .cancel("You switched trackers. Stopped waiting for a shot.");
-                    cx.notify();
-                });
-            }
-            self.selected_device = selected;
-        }
+        self.selected_device = self.workspace.read(cx).selected_device;
     }
 
     /// The screen that this display shows, if trackers can find it by a saved calibration.
@@ -99,11 +93,6 @@ impl ZeroView {
             if ready != controls.read(cx).ready {
                 controls.update(cx, |controls, cx| {
                     controls.ready = ready;
-                    if !ready {
-                        controls.state.cancel(
-                            "The tracker lost sight of the screen. Stopped waiting for a shot.",
-                        );
-                    }
                     cx.notify();
                 });
                 cx.notify();

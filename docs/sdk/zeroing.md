@@ -27,14 +27,14 @@ Most users zero in Odyssey Desktop:
 
 <!-- steps -->
 1. Select **Zero tracker**.
-2. Use a stable shooting position. Aim at the center of the target and fire.
-   While **Zero on each shot** is on, each shot zeroes the tracker.
+2. Use a stable shooting position. Aim at the center of the target and press
+   **Z**.
 3. Aim at the center again. If the orange cross is on the center, select
-   **Save zero**. If not, fire again.
+   **Save zero**. If not, press **Z** again.
 <!-- /steps -->
 
-To fire without changing the zero, turn off **Zero on each shot**. To
-zero without firing, aim at the center of the target and press **Z**.
+To zero by firing, tick **Zero on each shot**. Each shot then zeroes the tracker
+until you untick it or leave the page.
 
 If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 

@@ -152,6 +152,26 @@ fn displays_with_different_scales_lie_side_by_side() {
     assert!(!window.overlaps(&monitors[1].area()));
 }
 
+/// The key is in logical pixels, which are rounded. The size a person knows, and the shape that
+/// calibration works with, come from the display's own pixels.
+#[test]
+fn a_scaled_display_has_the_resolution_and_shape_of_its_own_pixels() {
+    for (width, height) in [(1920, 1080), (1707, 960), (2194, 1234)] {
+        let mut scaled = monitor(None, 0, 0, width, height, true);
+        scaled.physical = Some(DesktopRect {
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        });
+        assert_eq!(scaled.pixels(), (3840, 2160));
+        assert_eq!(scaled.resolution(), "3840 × 2160");
+        assert_eq!(scaled.aspect(), Some(16.0 / 9.0));
+    }
+    let unknown = monitor(None, 0, 0, 1920, 1080, true);
+    assert_eq!(unknown.resolution(), "1920 × 1080");
+}
+
 #[test]
 fn touching_edges_do_not_overlap() {
     let rect = |x, y, width, height| DesktopRect {

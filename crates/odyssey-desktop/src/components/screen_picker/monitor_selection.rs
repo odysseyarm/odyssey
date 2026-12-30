@@ -15,7 +15,7 @@ use crate::ui_state::UiStateWriter;
 /// GPUI exposes neither a display's name nor its scale factor, so the key is in
 /// logical pixels with no name. Physical pixels would need the scale of a window
 /// already on that display, which would make the key change when a window
-/// opens there. Callers that need physical pixels use their own window's scale.
+/// opens there. [`MonitorInfo::pixels`] has them where the system tells them.
 /// Two displays can share a key, so it does not tell attached displays apart.
 fn monitor_key_of(display: &dyn PlatformDisplay) -> MonitorKey {
     let bounds = display.bounds();

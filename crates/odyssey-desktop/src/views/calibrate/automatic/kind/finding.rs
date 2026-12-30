@@ -100,7 +100,7 @@ fn source_words(source: &LookupSource) -> String {
 impl Finding {
     /// Looks up what the attached display `monitor` says. Reads files or the registry.
     pub(crate) fn of_display(monitor: &MonitorInfo) -> Self {
-        let picture = (monitor.key.width, monitor.key.height);
+        let picture = monitor.pixels();
         // The key has no name, because displays are saved under it.
         Self::for_picture(
             &display::lookup(monitor.os_name.as_deref(), picture),

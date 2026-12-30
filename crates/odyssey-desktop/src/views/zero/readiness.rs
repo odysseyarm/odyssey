@@ -2,6 +2,7 @@
 
 use gpui::App;
 use odyssey_common::ScreenId;
+use odyssey_hub_common::device::Availability;
 
 use super::{TRACKING_MAX_AGE, ZeroView};
 
@@ -11,6 +12,7 @@ pub(super) enum Readiness {
     SelectTracker,
     Disconnected,
     NoAim,
+    Unsupported,
     CheckingCalibration,
     /// `others`: another display is calibrated.
     NotCalibrated {
@@ -18,57 +20,78 @@ pub(super) enum Readiness {
     },
     GettingReady,
     DelayUnknown,
-    /// The zero is changing. `ready`: the tracker sees the screen meanwhile.
-    Working {
-        ready: bool,
-    },
     OtherScreen,
     NoMarkers,
     Ready,
 }
 
 impl Readiness {
+    /// Every value, for the space that the message takes.
+    pub(super) const ALL: [Self; 13] = [
+        Self::NoTracker,
+        Self::SelectTracker,
+        Self::Disconnected,
+        Self::NoAim,
+        Self::Unsupported,
+        Self::CheckingCalibration,
+        Self::NotCalibrated { others: false },
+        Self::NotCalibrated { others: true },
+        Self::GettingReady,
+        Self::DelayUnknown,
+        Self::OtherScreen,
+        Self::NoMarkers,
+        Self::Ready,
+    ];
+
     pub(super) fn is_ready(self) -> bool {
-        matches!(self, Self::Ready | Self::Working { ready: true })
+        self == Self::Ready
     }
 
-    /// Whether a wrong zero can be why the tracker doesn't see the screen.
-    pub(super) fn zero_may_be_the_cause(self) -> bool {
-        matches!(self, Self::OtherScreen | Self::NoMarkers)
-    }
-
-    pub(super) fn message(self, zero_on_each_shot: bool) -> &'static str {
+    /// What is the case, and what to do about it.
+    pub(super) fn message(self, zero_on_each_shot: bool) -> (&'static str, &'static str) {
         match self {
-            Self::NoTracker => "No trackers connected. Turn on a tracker or plug it in.",
-            Self::SelectTracker => "Select a tracker above.",
-            Self::Disconnected => {
-                "The tracker isn't connected. Turn it on or plug it in, or select another tracker above."
-            }
-            Self::NoAim => {
-                "This device isn't sending its aim. Make sure it's a tracker and it's turned on, or select another device above."
-            }
-            Self::CheckingCalibration => "Checking the screen calibration…",
-            Self::NotCalibrated { others: false } => {
-                "This display isn't calibrated yet. Go back to Home and calibrate it."
-            }
-            Self::NotCalibrated { others: true } => {
-                "This display isn't calibrated yet. Go back to Home, then calibrate it or choose the display you calibrated."
-            }
-            Self::GettingReady => "Getting ready…",
-            Self::DelayUnknown => "Couldn't read the shot delay. Select Reload shot delay below.",
-            Self::Working { .. } => "Working…",
-            Self::OtherScreen => {
-                "The tracker is pointed at a different screen. Point it at this screen."
-            }
-            Self::NoMarkers => {
-                "The tracker can't see this screen's markers yet. Make sure the markers are turned on, then point the tracker at the center of the target."
-            }
-            Self::Ready if zero_on_each_shot => {
-                "Ready. Aim at the center of the target and fire. To zero without firing, press the Z key. If the Z key does nothing, click the target once, then try again."
-            }
-            Self::Ready => {
-                "Ready. Aim at the center of the target and press the Z key. If nothing happens, click the target once, then try again."
-            }
+            Self::NoTracker => ("No tracker connected", "Turn on a tracker or plug it in."),
+            Self::SelectTracker => ("Choose a tracker", "Select one of the trackers above."),
+            Self::Disconnected => ("The tracker isn't connected", "Turn it on or plug it in."),
+            Self::NoAim => (
+                "This device doesn't send its aim",
+                "Make sure it's a tracker and it's turned on, or select another one above.",
+            ),
+            Self::Unsupported => (
+                "This tracker can't be zeroed",
+                "Select another one above, or check for updates in Devices.",
+            ),
+            Self::CheckingCalibration => ("Checking the screen calibration…", ""),
+            Self::NotCalibrated { others: false } => (
+                "This display isn't calibrated yet",
+                "Go back to Home and calibrate it.",
+            ),
+            Self::NotCalibrated { others: true } => (
+                "This display isn't calibrated yet",
+                "Go back to Home, then calibrate it or choose the display you calibrated.",
+            ),
+            Self::GettingReady => ("Getting ready…", ""),
+            Self::DelayUnknown => (
+                "Couldn't read the shot delay",
+                "Select Reload shot delay at the end of this panel.",
+            ),
+            // A wrong zero can be why the tracker doesn't find the screen.
+            Self::OtherScreen => (
+                "The tracker points at another screen",
+                "Point it at this one. If it already does, select Remove zero.",
+            ),
+            Self::NoMarkers => (
+                "The tracker can't see this screen",
+                "Turn on the markers and point it at the target. If it already does, select Remove zero.",
+            ),
+            Self::Ready if zero_on_each_shot => (
+                "Ready",
+                "Aim at the center of the target and fire, or press the Z key.",
+            ),
+            Self::Ready => (
+                "Ready",
+                "Aim at the center of the target and press the Z key.",
+            ),
         }
     }
 }
@@ -88,6 +111,9 @@ impl ZeroView {
         if !device.events_connected {
             return Readiness::NoAim;
         }
+        if device.availability.alignment == Availability::Unavailable {
+            return Readiness::Unsupported;
+        }
         let workspace = self.workspace.read(cx);
         if workspace.calibration_loading {
             return Readiness::CheckingCalibration;
@@ -106,13 +132,7 @@ impl ZeroView {
         if !controls.delay_loaded {
             return Readiness::DelayUnknown;
         }
-        let sight = self.sight(uuid, screen, cx);
-        if controls.state.pending.is_some() {
-            return Readiness::Working {
-                ready: sight.is_ready(),
-            };
-        }
-        sight
+        self.sight(uuid, screen, cx)
     }
 
     /// Whether tracker `uuid` sees `screen`: `Ready`, `OtherScreen` or `NoMarkers`.
@@ -144,7 +164,6 @@ mod tests {
 
     use gpui::TestAppContext;
 
-    use super::super::device_state::Operation;
     use super::super::history::tests::event_at;
     use super::*;
     use crate::workspace::WorkspaceHandle;
@@ -215,11 +234,6 @@ mod tests {
                 event.aimpoint.x = 0.5;
                 zero.tracking.insert(uuid, (event, Instant::now()));
                 check(zero, Readiness::Ready, cx);
-
-                controls.update(cx, |controls, _| controls.state.begin(Operation::Apply));
-                check(zero, Readiness::Working { ready: true }, cx);
-                zero.tracking.clear();
-                check(zero, Readiness::Working { ready: false }, cx);
             })
             .expect("test window open");
     }
