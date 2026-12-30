@@ -43,15 +43,18 @@ permissions:
   contents: read
 
 # A Nightly that is building runs to its end, or a busy day of merges would publish none. The
-# commits that land meanwhile share the next one: GitHub keeps only the newest run that waits.
+# commits that land meanwhile share the next one: GitHub keeps only the newest run that waits. So a
+# run that only checks the packages has a group of its own, or it could take a Nightly's place. The
+# time limits below keep a job that hangs from holding up every Nightly after it.
 concurrency:
-  group: desktop-release-${{ github.ref }}
+  group: desktop-release-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release && '-check' || '' }}
   cancel-in-progress: false
 
 jobs:
   check-version:
     name: Choose stable or nightly version
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.check.outputs.version }}
       release_type: ${{ steps.check.outputs.release_type }}
@@ -100,6 +103,7 @@ jobs:
     name: Build and cache firmware pack
     needs: check-version
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       ODYSSEY_BUILD_VERSION: ${{ needs.check-version.outputs.version }}
@@ -171,6 +175,7 @@ jobs:
     name: Cross-build Windows executables
     needs: [check-version, firmware-pack, windows-deps]
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       ODYSSEY_BUILD_VERSION: ${{ needs.check-version.outputs.version }}
@@ -213,6 +218,7 @@ jobs:
     name: Cross-build Windows GUI smoke test
     needs: check-version
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       ODYSSEY_BUILD_VERSION: ${{ needs.check-version.outputs.version }}
@@ -265,6 +271,7 @@ jobs:
     name: Bundle MSI
     needs: [check-version, windows-build]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       ODYSSEY_BUILD_VERSION: ${{ needs.check-version.outputs.version }}
@@ -367,6 +374,7 @@ jobs:
     name: Bundle AppImage
     needs: [check-version, firmware-pack, appimage-deps]
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       ODYSSEY_BUILD_VERSION: ${{ needs.check-version.outputs.version }}
@@ -408,6 +416,7 @@ jobs:
     name: Build and cache NixOS desktop
     needs: [check-version, firmware-pack, nixos-deps]
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       ODYSSEY_BUILD_VERSION: ${{ needs.check-version.outputs.version }}
@@ -450,6 +459,7 @@ jobs:
     name: Build developer tools (${{ matrix.system }})
     needs: check-version
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       matrix:
         system: [windows, linux]
@@ -494,6 +504,7 @@ jobs:
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [check-version, firmware-pack, bundle, windows-ui-smoke, appimage, nixos-prebuilt, tools]
     # Only master may replace the rolling Nightly release; other branches build and test without publishing.
     # always() keeps a cancelled run publishing once it has started, so a Nightly is never half replaced.
@@ -606,6 +617,7 @@ jobs:
   desktop-manifest:
     name: Publish Desktop update manifest
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [check-version, github-release]
     if: always() && needs.github-release.result == 'success'
     steps:
@@ -629,6 +641,7 @@ jobs:
   nix-channels:
     name: Publish Nix channels
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [check-version, github-release]
     if: always() && needs.github-release.result == 'success'
     # Stable tags and master builds queue separately, so both can reach this job at once;
