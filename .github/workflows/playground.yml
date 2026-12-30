@@ -19,8 +19,12 @@ on:
       - Cargo.toml
       - rust-toolchain.toml
       - nix/default.nix
+      - nix/common.nix
+      - nix/playground.nix
+      - nix/vendor.nix
       - flake.lock
       - .github/actions/setup-nix/**
+      - .github/actions/push-cache/**
       - .github/workflows/playground.yml
   pull_request:
     paths: *paths
@@ -36,15 +40,27 @@ permissions:
 jobs:
   playground:
     runs-on: ubuntu-latest
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-    defaults:
-      run:
-        working-directory: games/playground
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      # Pull requests from forks have no keys. They build the dependencies themselves.
       - uses: ./.github/actions/setup-nix
-      - name: Lint
-        run: nix develop ../..#games --command cargo clippy --locked --all-targets -- -D warnings
-      - name: Test
-        run: nix develop ../..#games --command cargo test --locked
+        with:
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      # Bevy, for the most part.
+      - name: Build the dependencies
+        id: layers
+        run: bash .github/actions/push-cache/build-layers.sh .#playground-deps
+      - name: Cache new dependencies privately
+        if: steps.layers.outputs.built != '' && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]'
+        continue-on-error: true
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: ${{ steps.layers.outputs.built }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Lint and test
+        run: nix build -L --no-link --keep-going .#checks.x86_64-linux.playground-lint .#checks.x86_64-linux.playground-tests

@@ -144,6 +144,30 @@ let
       nativeEnvironment
       ;
   };
+  # What Bevy links, and what winit, wgpu and the X11 libraries load at run time.
+  gameLibraries = with pkgs; [
+    alsa-lib
+    libx11
+    libxcb
+    libxcursor
+    libxi
+    libxkbcommon
+    libxrandr
+    vulkan-loader
+    wayland
+  ];
+  playground =
+    if system == "x86_64-linux" then
+      import ./playground.nix {
+        crane = (inputs.crane.mkLib pkgs).overrideToolchain (_: toolchain);
+        libraries = gameLibraries;
+        inherit pkgs toolchain common;
+      }
+    else
+      {
+        packages = { };
+        checks = { };
+      };
   sdk = import ./sdk.nix {
     inherit
       pkgs
@@ -268,6 +292,7 @@ in
     // desktopNixos.packages
     // windows.packages
     // toolsLinux.packages
+    // playground.packages
     // {
       cargo-release = pkgs.cargo-release;
     }
@@ -282,6 +307,7 @@ in
     // appimage.checks
     // desktopNixos.checks
     // windows.checks
+    // playground.checks
     // {
       # Runs mypy --strict (mypy.ini) over every tracked .py file, which is also
       # what the python-types workflow runs. The fileset keeps the derivation
@@ -335,29 +361,14 @@ in
   }
   # `pkgs`, and `lib` from it, fail on x86_64-darwin, where the shells can still be listed.
   // inputs.nixpkgs.lib.optionalAttrs (inputs.nixpkgs.lib.hasSuffix "-linux" system) {
-    games =
-      let
-        libraries = with pkgs; [
-          alsa-lib
-          libx11
-          libxcb
-          libxcursor
-          libxi
-          libxkbcommon
-          libxrandr
-          vulkan-loader
-          wayland
-        ];
-      in
-      pkgs.mkShell {
-        packages = [
-          toolchain
-          pkgs.pkg-config
-          pkgs.protobuf
-        ];
-        buildInputs = libraries;
-        # winit, wgpu and the X11 libraries load these at run time.
-        LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
-      };
+    games = pkgs.mkShell {
+      packages = [
+        toolchain
+        pkgs.pkg-config
+        pkgs.protobuf
+      ];
+      buildInputs = gameLibraries;
+      LD_LIBRARY_PATH = lib.makeLibraryPath gameLibraries;
+    };
   };
 }
