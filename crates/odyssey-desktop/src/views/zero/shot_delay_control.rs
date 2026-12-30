@@ -119,7 +119,7 @@ impl DeviceControls {
     }
 
     fn set_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || self.state.armed {
+        if self.busy() {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -145,7 +145,7 @@ impl DeviceControls {
     }
 
     fn reset_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || self.state.armed {
+        if self.busy() {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -173,7 +173,7 @@ impl DeviceControls {
     }
 
     fn set_and_save_shot_delay(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || self.state.armed {
+        if self.busy() {
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -204,7 +204,7 @@ impl DeviceControls {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let busy = self.busy() || self.state.armed || !self.connected;
+        let busy = self.busy() || !self.connected;
         div()
             .flex()
             .flex_col()

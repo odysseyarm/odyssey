@@ -22,6 +22,8 @@ One look for Odyssey Desktop, the pages it opens on a phone, the games, and the 
 - **Keep the page quiet.** The room is often dark and the person is looking at a target.
 - **Show what's true now.** Leave out controls that can't do anything yet, and say what's
   missing instead.
+- **Keep everything in its place.** Only the person moves things on a page. See
+  [Things that change by themselves](#things-that-change-by-themselves).
 
 ## Color
 
@@ -115,6 +117,21 @@ between components.
 - **Use `scroll_area`** (`components/scroll.rs`) for whatever scrolls in Desktop. Its scrollbar shows
   that there is more.
 
+### Things that change by themselves
+
+A tracker loses the screen, a device connects, a command finishes. The person did none of that, and
+may be aiming or about to press a button, so nothing on the page may move because of it.
+
+- **Give a live message its own space,** as large as its longest text. In Desktop, `steady`
+  (`components/ui.rs`) does that. Keep the texts short, so that the space stays small.
+- **Keep buttons where they are.** On a page with live data, disable what can't be used right now
+  instead of removing it, and keep its label.
+- **Change the color, the icon or the words,** not the size or the order.
+- **Keep a device's place in a list** while it is away.
+- **Put text of unknown length last,** such as an error from the system, where nothing is below it.
+- **Moving things is fine when the person asked for it,** by opening a section or choosing another
+  tracker.
+
 ## Components
 
 Desktop builds these in `components/ui.rs`.
@@ -138,7 +155,8 @@ Desktop builds these in `components/ui.rs`.
 
 | Control | Use |
 |---|---|
-| Switch | On or off, applied at once |
+| Switch | On or off, applied at once, in a settings row |
+| Checkbox | On or off in a narrow panel or a form. Its label is right beside it |
 | Segmented control | Two to four short options that all fit |
 | Dropdown | More options, or long ones |
 | Picture tiles | A choice that is easier to see than to read, such as a display |
@@ -155,7 +173,8 @@ Desktop builds these in `components/ui.rs`.
 - **Show an icon beside the text, without a box.** A tinted box looks like something to select.
 - **Show it where the problem is.** The menu marks the page, and the page marks the device.
 - **Give one step that fixes it,** as a button if Odyssey can do it.
-- **Reserve space for live messages,** so that they don't move what someone is about to select.
+- **Reserve space for live messages.** See
+  [Things that change by themselves](#things-that-change-by-themselves).
 - **Use badges for short facts,** such as "Recommended". They are gray, because they aren't news.
 
 ### Icons
@@ -237,4 +256,4 @@ grep -rnE '\b(rgba?|hsla?)\(|0x[0-9a-fA-F]{6}\b' . | grep -v '^./theme.rs'
 ```
 
 Look at each page you change in a window of 1100 × 760 px, with nothing connected, one tracker, and
-many.
+many. Then unplug a tracker and turn it away from the screen: nothing may move.

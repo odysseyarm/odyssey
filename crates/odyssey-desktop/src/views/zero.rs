@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use device_controls::DeviceControls;
+use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
-use gpui::component::switch::Switch;
 use gpui::{
     App, AppContext as _, Context, DisplayId, Entity, FocusHandle, Focusable as _, FontWeight,
     Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
@@ -29,13 +29,14 @@ use history::HistoryByDevice;
 use odyssey_common::ScreenId;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
+use readiness::Readiness;
 
 use crate::components::screen_picker::fullscreen_options;
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{self, AlertKind, ButtonKind, alert, button};
 use crate::components::wizard::Icon;
 use crate::hub::{Hub, HubHandle};
-use crate::theme::{self, PALETTE, RADIUS_LG};
+use crate::theme::{self, PALETTE};
 use crate::workspace::{Workspace, WorkspaceHandle};
 
 /// Target and live aim use the same full-window coordinate space, not sidebar bounds.
@@ -137,15 +138,18 @@ struct ZeroView {
     workspace: Entity<Workspace>,
     monitor: DisplayId,
     devices: Vec<Device>,
+    /// Every tracker that was connected while this window is open.
+    known: Vec<Device>,
     controls: Controls,
     selected_device: Option<[u8; 6]>,
     history: HistoryByDevice,
     tracking: HashMap<[u8; 6], (TrackingEvent, Instant)>,
     focus: FocusHandle,
     tracker_search: Entity<InputState>,
-    /// Keep zeroing on each shot. Only lasts while this window is open, so a later
-    /// session never moves a saved zero by surprise.
+    /// Zero on each shot. Only lasts while this window is open, so a later session never moves a
+    /// saved zero by surprise.
     zero_on_each_shot: bool,
+    _focus_lost: Subscription,
     _hub_changed: Subscription,
     _workspace_changed: Subscription,
     control_changes: Vec<Subscription>,
@@ -165,12 +169,16 @@ impl ZeroView {
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             if let Some(this) = this.upgrade() {
-                this.update(cx, |zero, cx| zero.request_close(window, cx));
+                this.update(cx, |zero, cx| zero.close(window, cx));
                 false
             } else {
                 cx.defer(crate::shell::raise_main);
                 true
             }
+        });
+        // A button that was clicked has the focus, and loses it when it is disabled.
+        let focus_lost = cx.on_focus_lost(window, |zero: &mut Self, window, cx| {
+            zero.focus.focus(window, cx);
         });
         let tracker_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search trackers"));
@@ -202,13 +210,15 @@ impl ZeroView {
             workspace,
             monitor,
             devices: Vec::new(),
+            known: Vec::new(),
             controls,
             selected_device: None,
             history: HistoryByDevice::new(),
             tracking: HashMap::new(),
             focus,
             tracker_search,
-            zero_on_each_shot: true,
+            zero_on_each_shot: false,
+            _focus_lost: focus_lost,
             _hub_changed: hub_changed,
             _workspace_changed: workspace_changed,
             control_changes: Vec::new(),
@@ -229,17 +239,7 @@ impl ZeroView {
         zero
     }
 
-    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for controls in self.controls.values() {
-            controls.update(cx, |controls, cx| {
-                controls.state.cancel("Stopped waiting for a shot.");
-                cx.notify();
-            });
-        }
-        self.leave(window, cx);
-    }
-
-    fn leave(&mut self, window: &mut Window, cx: &mut App) {
+    fn close(&mut self, window: &mut Window, cx: &mut App) {
         self.history_task.take();
         cx.set_global(ZeroWindow::Closed(std::mem::take(&mut self.controls)));
         window.remove_window();
@@ -248,19 +248,15 @@ impl ZeroView {
         cx.defer(crate::shell::raise_main);
     }
 
-    fn capture_now(&mut self, cx: &mut Context<Self>) {
-        self.refresh_readiness(cx);
-        if let Some(controls) = self
-            .selected_device
-            .and_then(|uuid| self.controls.get(&uuid))
-            .cloned()
-        {
-            controls.update(cx, |controls, cx| {
-                controls.state.arm(controls.ready);
-                cx.notify();
-            });
-            self.capture_selected(None, cx);
-        }
+    /// Whether a field of the panel takes the keys.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.tracker_search
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+            || self
+                .controls
+                .values()
+                .any(|controls| controls.read(cx).typing(window, cx))
     }
 
     fn key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,23 +269,11 @@ impl ZeroView {
                 self.tracker_search
                     .update(cx, |search, cx| search.set_value("", window, cx));
                 self.focus.focus(window, cx);
-            } else if let Some(controls) = self
-                .selected_device
-                .and_then(|uuid| self.controls.get(&uuid))
-                .cloned()
-                && controls.read(cx).state.armed
-            {
-                controls.update(cx, |controls, cx| {
-                    controls
-                        .state
-                        .cancel("Stopped waiting for a shot. The zero is unchanged.");
-                    cx.notify();
-                });
             } else {
-                self.request_close(window, cx);
+                self.close(window, cx);
             }
-        } else if key.eq_ignore_ascii_case("z") && self.focus.is_focused(window) {
-            self.capture_now(cx);
+        } else if key.eq_ignore_ascii_case("z") && !self.typing(window, cx) {
+            self.capture_selected(None, cx);
         }
     }
 }
@@ -311,7 +295,7 @@ impl Render for ZeroView {
         });
         let back = button("zero-return", "Back to Home", ButtonKind::Secondary, p)
             .icon_only(Icon::Back)
-            .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx)));
+            .on_click(cx.listener(|zero, _, window, cx| zero.close(window, cx)));
         let title = div()
             .text_xl()
             .font_weight(FontWeight::BOLD)
@@ -359,75 +343,48 @@ impl Render for ZeroView {
                 );
             }
         }
-        sidebar = sidebar.child(alert(
-            if ready {
+        let each_shot = self.zero_on_each_shot;
+        let status = |readiness: Readiness| {
+            let (what, next) = readiness.message(each_shot);
+            let kind = if readiness.is_ready() {
                 AlertKind::Success
             } else {
                 AlertKind::Info
-            },
-            p,
-            div().child(readiness.message(self.zero_on_each_shot)),
+            };
+            let what = div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg_strong)
+                .child(what);
+            alert(kind, p, div().child(what).child(next))
+        };
+        sidebar = sidebar.child(ui::steady(
+            status(readiness),
+            Readiness::ALL.into_iter().map(status),
         ));
-        if let Some(controls) = selected
-            .as_ref()
-            .filter(|_| readiness.zero_may_be_the_cause())
-        {
-            let controls = controls.clone();
-            sidebar = sidebar
-                .child(div().text_sm().text_color(p.fg_muted).child("If this message stays while the tracker points at the screen, the tracker's zero may be the cause. Remove the zero, then zero again."))
-                .child(button("zero-remove-hint", "Remove zero", ButtonKind::Secondary, p).small()
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| controls.update(cx, DeviceControls::remove_zero)));
-        }
         if let Some(controls) = selected {
-            let each_shot = self.zero_on_each_shot;
-            let toggle = Switch::new("zero-each-shot")
-                .checked(each_shot)
-                .accessibility_label("Zero on each shot")
-                .on_click(cx.listener(|zero, checked: &bool, window, cx| {
-                    zero.zero_on_each_shot = *checked;
-                    if !*checked
-                        && let Some(controls) = zero
-                            .selected_device
-                            .and_then(|uuid| zero.controls.get(&uuid))
-                            .cloned()
-                    {
-                        controls.update(cx, |controls, cx| {
-                            controls.state.cancel("Stopped waiting for a shot.");
-                            cx.notify();
-                        });
-                    }
-                    zero.focus.focus(window, cx);
-                    cx.notify();
-                }));
-            let note = "Turn this off to fire without changing the zero.";
-            sidebar = sidebar.child(
-                ui::row(p, "Zero on each shot", Some(note.into()), toggle)
-                    .flex_none()
-                    .rounded(px(RADIUS_LG))
-                    .bg(p.surface),
-            );
+            let kind = if each_shot || changed {
+                ButtonKind::Secondary
+            } else {
+                ButtonKind::Primary
+            };
             sidebar = sidebar
                 .child(
-                    button(
-                        "zero-capture",
-                        if changed {
-                            "Zero again without a shot (Z key)"
-                        } else {
-                            "Zero without a shot (Z key)"
-                        },
-                        if each_shot || changed {
-                            ButtonKind::Secondary
-                        } else {
-                            ButtonKind::Primary
-                        },
-                        p,
-                    )
-                    .disabled(!ready || busy)
-                    .on_click(cx.listener(|zero, _, window, cx| {
-                        zero.focus.focus(window, cx);
-                        zero.capture_now(cx);
-                    })),
+                    button("zero-capture", "Zero now (Z key)", kind, p)
+                        .disabled(!ready || busy)
+                        .on_click(cx.listener(|zero, _, window, cx| {
+                            zero.focus.focus(window, cx);
+                            zero.capture_selected(None, cx);
+                        })),
+                )
+                .child(
+                    Checkbox::new("zero-each-shot")
+                        .label("Zero on each shot")
+                        .checked(each_shot)
+                        .on_click(cx.listener(|zero, checked: &bool, window, cx| {
+                            zero.zero_on_each_shot = *checked;
+                            zero.focus.focus(window, cx);
+                            cx.notify();
+                        })),
                 )
                 .child(controls);
         }
@@ -435,7 +392,10 @@ impl Render for ZeroView {
             .id("zero-window")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|zero, event: &KeyDownEvent, window, cx| {
-                if !event.is_held {
+                // Ctrl+Z means undo elsewhere, so it must not take a new zero here.
+                let modifiers = event.keystroke.modifiers;
+                let shortcut = modifiers.control || modifiers.alt || modifiers.platform;
+                if !event.is_held && !shortcut {
                     zero.key_down(&event.keystroke.key, window, cx);
                 }
             }))
@@ -476,30 +436,4 @@ impl Render for ZeroView {
 }
 
 #[cfg(test)]
-mod tests {
-    use gpui::TestAppContext;
-
-    use super::*;
-    use crate::workspace::Alignment;
-
-    #[gpui::test]
-    fn an_unsaved_zero_is_remembered_after_the_window_closes(cx: &mut TestAppContext) {
-        crate::test_app::start(cx);
-        let uuid = [7; 6];
-        let window = cx.add_window(|window, cx| {
-            cx.global::<WorkspaceHandle>()
-                .0
-                .clone()
-                .update(cx, |workspace, cx| {
-                    workspace.set_alignment(uuid, Alignment::Applied, cx);
-                });
-            let hub = cx.global::<HubHandle>().0.clone();
-            DeviceControls::new(crate::test_app::tracker(uuid), hub, window, cx)
-        });
-        let controls = window.root(cx).expect("test window open");
-        cx.update(|cx| {
-            cx.set_global(ZeroWindow::Closed(HashMap::from([(uuid, controls)])));
-            assert_eq!(left_unsaved(cx), Some(uuid));
-        });
-    }
-}
+mod tests;

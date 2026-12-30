@@ -14,6 +14,10 @@ use super::history::closest_sample;
 use super::{ANSWER_TIMEOUT, ZERO_TARGET, ZeroView};
 use crate::hub::Hub;
 
+pub(super) const DISCONNECTED: &str = "The tracker disconnected before it answered, so the zero may be wrong. Reconnect it, then zero again.";
+
+pub(super) const SAVE_DISCONNECTED: &str = "The tracker disconnected before it answered, so the zero may not be saved. Reconnect it, then select Save zero again.";
+
 pub(super) async fn run_operation(
     tracker: DeviceClient,
     operation: Operation,
@@ -38,21 +42,43 @@ pub(super) async fn run_operation(
             Operation::Undo => tracker.undo_zero_change().await,
         }
     };
-    let message = tokio::select! {
-        () = disconnected.cancelled() => "The tracker disconnected before it answered, so the zero may be wrong. Reconnect it, then zero again.".to_owned(),
+    let silence = tokio::select! {
+        () = disconnected.cancelled() => Silence::Disconnected,
         answer = tokio::time::timeout(ANSWER_TIMEOUT, change) => match answer {
             Ok(Ok(outcome)) => return result(outcome, unsaved),
-            Ok(Err(error)) => error.to_string(),
-            Err(_elapsed) => format!(
-                "The tracker didn't answer within {} seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.",
-                ANSWER_TIMEOUT.as_secs()
-            ),
+            Ok(Err(error)) => Silence::Error(error.to_string()),
+            Err(_elapsed) => Silence::TooLong,
         },
     };
-    Err(Failure {
+    Err(no_result(operation, silence))
+}
+
+/// Why nobody knows what came of a change.
+enum Silence {
+    Disconnected,
+    TooLong,
+    Error(String),
+}
+
+fn no_result(operation: Operation, silence: Silence) -> Failure {
+    // The zero in use stays as it was, so saving can be tried again.
+    let saves = operation == Operation::Save;
+    let seconds = ANSWER_TIMEOUT.as_secs();
+    let message = match silence {
+        Silence::Error(error) => error,
+        Silence::Disconnected if saves => SAVE_DISCONNECTED.to_owned(),
+        Silence::Disconnected => DISCONNECTED.to_owned(),
+        Silence::TooLong if saves => format!(
+            "The tracker didn't answer within {seconds} seconds, so the zero may not be saved. Make sure it's turned on and nearby, then select Save zero again."
+        ),
+        Silence::TooLong => format!(
+            "The tracker didn't answer within {seconds} seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again."
+        ),
+    };
+    Failure {
         message,
-        unknown: true,
-    })
+        unknown: !saves,
+    }
 }
 
 /// What to do about a change that didn't work. **Go back to saved zero** is only there while the
@@ -77,7 +103,7 @@ fn result(outcome: ZeroOutcome, unsaved: bool) -> Result<(), Failure> {
             }
         )),
         ZeroOutcome::NotSaved(problem) => known(format!(
-            "Couldn't save the zero. Stay on this screen and select Try again. ({problem})"
+            "Couldn't save the zero. Stay on this screen and select Save zero again. ({problem})"
         )),
         ZeroOutcome::Unknown => Failure {
             message: "An unknown error occurred, so the zero may be wrong. Zero again.".to_owned(),
@@ -99,9 +125,6 @@ impl ZeroView {
         let Some(controls) = self.controls.get(&uuid).cloned() else {
             return;
         };
-        if !controls.read(cx).state.armed || !controls.read(cx).ready {
-            return;
-        }
         let sample = closest_sample(
             &self.history,
             uuid,
@@ -113,21 +136,17 @@ impl ZeroView {
         });
     }
 
-    /// While Keep zeroing on each shot is checked, every shot zeroes the selected
-    /// tracker and replaces its unsaved zero. Otherwise only an armed tracker zeroes.
-    fn zero_on_shot(&mut self, device: &Device, impact_timestamp: u32, cx: &mut Context<Self>) {
-        if self.selected_device != Some(device.uuid) {
-            return;
+    /// While Zero on each shot is ticked, every shot zeroes the selected tracker and replaces its
+    /// unsaved zero. Otherwise shots change nothing.
+    pub(super) fn zero_on_shot(
+        &mut self,
+        device: &Device,
+        impact_timestamp: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.zero_on_each_shot && self.selected_device == Some(device.uuid) {
+            self.capture_selected(Some(impact_timestamp), cx);
         }
-        if self.zero_on_each_shot
-            && let Some(controls) = self.controls.get(&device.uuid).cloned()
-        {
-            controls.update(cx, |controls, cx| {
-                controls.state.arm(controls.ready);
-                cx.notify();
-            });
-        }
-        self.capture_selected(Some(impact_timestamp), cx);
     }
 }
 
@@ -155,7 +174,9 @@ pub(super) fn zero_on_impact(hub: &Entity<Hub>, cx: &mut Context<ZeroView>) -> T
 
 #[cfg(test)]
 mod tests {
+    use super::super::device_state::DeviceState;
     use super::*;
+    use crate::workspace::Alignment;
 
     fn message(outcome: ZeroOutcome, unsaved: bool) -> String {
         let failure = result(outcome, unsaved).unwrap_err();
@@ -168,6 +189,21 @@ mod tests {
         for unsaved in [true, false] {
             let message = message(ZeroOutcome::NothingToPutBack, unsaved);
             assert_eq!(message.contains("Go back to saved zero"), unsaved);
+        }
+    }
+
+    #[test]
+    fn a_save_without_an_answer_can_be_tried_again() {
+        for operation in Operation::ALL {
+            for silence in [Silence::Disconnected, Silence::TooLong] {
+                let saves = operation == Operation::Save;
+                let failure = no_result(operation, silence);
+                assert_eq!(failure.message.contains("select Save zero again"), saves);
+                let mut state = DeviceState::new(Alignment::Applied);
+                state.begin(operation);
+                state.finish(operation, Err(failure));
+                assert_eq!(state.can_save(), saves, "{operation:?}");
+            }
         }
     }
 

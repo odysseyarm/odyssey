@@ -417,6 +417,24 @@ pub(crate) fn alert(kind: AlertKind, p: &Palette, content: impl IntoElement) -> 
         .child(div().flex_1().min_w_0().child(content))
 }
 
+/// `shown` in the space of the largest of `possible`, so that what is below stays where it is
+/// when a live message changes. All of them lie in one cell of a grid, and only `shown` is painted.
+pub(crate) fn steady(
+    shown: impl IntoElement,
+    possible: impl IntoIterator<Item = impl IntoElement>,
+) -> Div {
+    let cell = || div().col_start(1).row_start(1);
+    div()
+        .grid()
+        .grid_cols(1)
+        .child(cell().child(shown))
+        .children(
+            possible
+                .into_iter()
+                .map(|other| cell().invisible().child(other)),
+        )
+}
+
 /// A horizontal progress bar filled to `percent` (clamped to 100).
 pub(crate) fn progress_bar(p: &Palette, percent: usize) -> impl IntoElement {
     div()

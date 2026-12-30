@@ -16,32 +16,42 @@ use crate::views::device_label::{FEW_TRACKERS, device_label_in, other_trackers};
 const LIST_HEIGHT: f32 = 140.;
 
 impl ZeroView {
+    /// The chosen tracker as the hub lists it now, or as it was before it disconnected.
+    pub(super) fn chosen(&self) -> Option<&Device> {
+        let mut devices = self.devices.iter().chain(&self.known);
+        devices.find(|device| self.selected_device == Some(device.uuid))
+    }
+
     /// The chosen tracker stays on top. The others get a button each, or with more than a few, a
-    /// search and a list that scrolls in its own space.
+    /// search and a list that scrolls in its own space. A tracker that disconnects keeps its place,
+    /// so nothing moves.
     pub(super) fn tracker_choice(
         &self,
         sidebar: Stateful<Div>,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let connected = |device: &&Device| device.events_connected;
-        let few = self.devices.iter().filter(connected).count() <= FEW_TRACKERS;
-        let chosen = self
-            .devices
-            .iter()
-            .find(|device| self.selected_device == Some(device.uuid))
-            .map(|device| {
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(p.fg_strong)
-                    .child(device_label_in(device, &self.devices))
-            });
-        let sidebar = sidebar.children(chosen);
+        let few = self.known.len() <= FEW_TRACKERS;
+        let chosen = self.chosen().map_or_else(
+            || "No tracker chosen".to_owned(),
+            |device| device_label_in(device, &self.known),
+        );
+        let sidebar = sidebar.child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(p.fg_strong)
+                .child(chosen),
+        );
         let switch = |uuid: [u8; 6], label: String, cx: &mut Context<Self>| {
             let id =
                 u64::from_le_bytes([uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5], 0, 0]);
+            let connected = self
+                .devices
+                .iter()
+                .any(|device| device.uuid == uuid && device.events_connected);
             button(("zero-tracker", id), label, ButtonKind::Ghost, p)
                 .small()
+                .disabled(!connected)
                 .on_click(cx.listener(move |zero, _, window, cx| {
                     zero.workspace
                         .update(cx, |workspace, cx| workspace.select_device(uuid, cx));
@@ -57,8 +67,7 @@ impl ZeroView {
         } else {
             self.tracker_search.read(cx).value().to_string()
         };
-        let mut others = other_trackers(&self.devices, self.selected_device, &search);
-        others.retain(|(_, device)| device.events_connected);
+        let others = other_trackers(&self.known, self.selected_device, &search);
         if few {
             return sidebar.children(
                 others

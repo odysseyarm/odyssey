@@ -1,5 +1,5 @@
-//! One tracker's state in the zero window: whether a shot is armed, the operation in flight, the
-//! alignment, and the last error.
+//! One tracker's state in the zero window: the operation in flight, the alignment, and what came of
+//! the last operation.
 //!
 //! The transitions here depend on neither the window nor the device's transport.
 
@@ -18,6 +18,14 @@ pub(super) enum Operation {
 }
 
 impl Operation {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Apply,
+        Self::Save,
+        Self::Reset,
+        Self::Clear,
+        Self::Undo,
+    ];
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Apply => "Zeroing…",
@@ -25,6 +33,20 @@ impl Operation {
             Self::Reset => "Going back to the saved zero…",
             Self::Clear => "Removing zero…",
             Self::Undo => "Putting the zero back…",
+        }
+    }
+
+    /// What to say once it is done. `unsaved`: the zero in use now isn't the saved one.
+    pub(super) fn done(self, unsaved: bool) -> &'static str {
+        match self {
+            Self::Apply => {
+                "Zeroed, but not saved yet. If the orange cross is on the center, select Save zero. If not, zero again."
+            }
+            Self::Save => "Zero saved.",
+            Self::Reset => "The tracker is back to the zero you last saved.",
+            Self::Clear => "Zero removed. Select Save zero to keep it removed, or zero again.",
+            Self::Undo if unsaved => "The zero is back, but it isn't saved yet.",
+            Self::Undo => "The zero is back.",
         }
     }
 }
@@ -41,13 +63,11 @@ struct Replaced {
 }
 
 pub(super) struct DeviceState {
-    pub(super) armed: bool,
     pub(super) pending: Option<Operation>,
     pub(super) alignment: Alignment,
     pub(super) unsaved: bool,
     pub(super) unknown: bool,
     pub(super) error: Option<String>,
-    pub(super) retry: Option<Operation>,
     pub(super) notice: Option<&'static str>,
     /// The state that a reset or removal replaced, while it can be undone.
     replaced: Option<Replaced>,
@@ -58,13 +78,11 @@ pub(super) struct DeviceState {
 impl DeviceState {
     pub(super) fn new(alignment: Alignment) -> Self {
         Self {
-            armed: false,
             pending: None,
             alignment,
             unsaved: alignment == Alignment::Applied,
             unknown: false,
             error: None,
-            retry: None,
             notice: None,
             replaced: None,
             shot_delay: 0,
@@ -72,30 +90,12 @@ impl DeviceState {
         }
     }
 
-    pub(super) fn arm(&mut self, ready: bool) {
-        if ready && self.pending.is_none() {
-            self.armed = true;
-            self.error = None;
-            self.retry = None;
-            self.notice = None;
-        }
-    }
-
-    pub(super) fn cancel(&mut self, message: &'static str) {
-        if self.armed {
-            self.armed = false;
-            self.notice = Some(message);
-        }
-    }
-
     pub(super) fn begin(&mut self, operation: Operation) -> bool {
         if self.pending.is_some() {
             return false;
         }
-        self.armed = false;
         self.pending = Some(operation);
         self.error = None;
-        self.retry = None;
         self.notice = None;
         true
     }
@@ -125,17 +125,7 @@ impl DeviceState {
                     Operation::Save | Operation::Reset => false,
                     Operation::Undo => replaced.is_some_and(|replaced| replaced.unsaved),
                 };
-                self.notice = Some(match operation {
-                    Operation::Apply => {
-                        "Zero set. To confirm, aim at the center of the target again. If the orange cross is on the center, select Save zero. If not, zero again."
-                    }
-                    Operation::Save => "Zero saved.",
-                    Operation::Reset => "The tracker is back to the zero you last saved.",
-                    Operation::Clear => {
-                        "Zero removed. Select Save zero to keep it removed, or zero again."
-                    }
-                    Operation::Undo => "The zero is back.",
-                });
+                self.notice = Some(operation.done(self.unsaved));
             }
             Err(failure) => {
                 if failure.unknown {
@@ -148,11 +138,14 @@ impl DeviceState {
                 if operation == Operation::Undo {
                     // The hub has nothing left to put back, so another try would fail too.
                     self.replaced = None;
-                } else {
-                    self.retry = Some(operation);
                 }
             }
         }
+    }
+
+    /// Whether there is a zero to save, and it is known to be the one the user checked.
+    pub(super) fn can_save(&self) -> bool {
+        self.unsaved && !self.unknown && self.pending.is_none()
     }
 
     /// Whether the last change to the zero can be undone.
@@ -186,9 +179,7 @@ mod tests {
     #[test]
     fn failed_apply_never_advances_to_save() {
         let mut state = DeviceState::new(Alignment::NotVerified);
-        state.arm(true);
         assert!(state.begin(Operation::Apply));
-        assert!(!state.armed);
         state.finish(
             Operation::Apply,
             Err(Failure {
@@ -198,7 +189,7 @@ mod tests {
         );
         assert_eq!(state.alignment, Alignment::NotVerified);
         assert!(!state.unsaved);
-        assert_eq!(state.retry, Some(Operation::Apply));
+        assert!(state.error.is_some());
     }
 
     #[test]
@@ -224,17 +215,6 @@ mod tests {
         state.finish(Operation::Save, Ok(()));
         assert_eq!(state.alignment, Alignment::Saved);
         assert!(!state.has_unsaved_zero());
-    }
-
-    #[test]
-    fn cancellation_prevents_capture_and_unready_tracker_cannot_arm() {
-        let mut state = DeviceState::new(Alignment::NotVerified);
-        state.arm(false);
-        assert!(!state.armed);
-        state.arm(true);
-        state.cancel("Tracker disconnected. Capture cancelled.");
-        assert!(!state.armed);
-        assert!(state.pending.is_none());
     }
 
     #[test]
@@ -319,7 +299,6 @@ mod tests {
             }),
         );
         assert!(!state.can_undo());
-        assert_eq!(state.retry, None);
         assert!(state.error.is_some());
         assert!(state.unsaved, "the zero is still removed");
     }
