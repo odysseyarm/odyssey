@@ -15,8 +15,8 @@ use odyssey_hub_server_interface::{
     AutoExposureReply, Bond, CancelDonglePairingRequest, CancelPairingRequest,
     ChooseScreensRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply,
     EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureMode, ListBondsReply,
-    ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MoveAllTrackersRequest,
-    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, PairWithDongleReply,
+    ListBondsRequest, MarkerOtaRequest, MarkerOtaStep, MoveAllTrackersRequest, MoveTrackersRequest,
+    PairSystemBluetoothReply, PairSystemBluetoothRequest, PairWithDongleReply,
     PairWithDongleRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
     RemoveScreenGroupRequest, ScreenGroupChangeReply, ScreenGroupListReply, SetDeviceNameRequest,
     SetGroupExposureRequest, SetTrackerExposureRequest, SightOffsetReply,
@@ -36,7 +36,6 @@ use super::device_uuid::{requested_trackers, requested_uuid};
 use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte};
-use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{
     DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome, check_exposure,
 };
@@ -114,6 +113,7 @@ impl Internal for HubServer {
     type StreamImagesStream = crate::device_tasks::image_stream::ImageResponseStream;
     type SubscribeScreenGroupListStream = ReceiverStream<Result<ScreenGroupListReply, Status>>;
     type SubscribeTrackerScreensStream = BoxStream<'static, Result<TrackerScreensReply, Status>>;
+    type UpdateMarkerOtaStream = BoxStream<'static, Result<MarkerOtaStep, Status>>;
 
     async fn rezero(
         &self,
@@ -407,17 +407,13 @@ impl Internal for HubServer {
         self.accessory_radios
             .reset_marker_mode(address, &configured)
             .await
-            .map_err(|error| match error {
-                ResetMarkerModeError::NotConfigured => Status::not_found(error.to_string()),
-                ResetMarkerModeError::NotMarker => Status::failed_precondition(error.to_string()),
-                ResetMarkerModeError::Failed(problem) => RpcError::from(problem).into(),
-            })?;
+            .map_err(RpcError::from)?;
         Ok(ok_empty())
     }
     async fn update_marker_ota(
         &self,
         request: tonic::Request<MarkerOtaRequest>,
-    ) -> Result<Response<MarkerOtaReply>, Status> {
+    ) -> Result<Response<Self::UpdateMarkerOtaStream>, Status> {
         let (address, desktop_version): ([u8; 6], String) = request
             .into_inner()
             .try_into()
@@ -426,12 +422,15 @@ impl Internal for HubServer {
             Status::invalid_argument(format!("invalid desktop version: {error}"))
         })?;
         let configured = self.accessories.current();
-        let version = self
+        let steps = self
             .accessory_radios
             .update_marker_ota(address, &configured, desktop_version)
             .await
-            .map_err(Status::failed_precondition)?;
-        Ok(Response::new(MarkerOtaReply { version }))
+            .map_err(RpcError::from)?;
+        Ok(Response::new(Box::pin(steps.map(|step| {
+            step.map(Into::into)
+                .map_err(|problem| RpcError::from(problem).into())
+        }))))
     }
 
     async fn bring_to_front(

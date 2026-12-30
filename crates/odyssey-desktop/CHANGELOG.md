@@ -20,6 +20,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - The **Automatic calibration** button is called **Calibrate** now.
 - Pairing a tracker with a dongle takes one button and about a second. Plug both into the computer, and select **Add a device** on Devices, then **Pair**. Before, you started pairing on each of them and waited for up to two minutes while they looked for each other. Odyssey then says when the tracker is connected, and when another computer or dongle still has it. Pairing is part of Devices instead of a page of its own. The computers and dongles a tracker is paired with are in its **Details**.
 - Odyssey offers to pair a tracker that isn't paired when you plug in both the tracker and a dongle. Select **Pair**, or **Not now** to keep things as they are.
+- Updating a marker board over Bluetooth shows how much of the firmware has arrived. Before, the button said "Updating…" for about two and a half minutes.
 - A dongle is called after the tracker it is paired with, for example "Dongle for Left gun". Before, it was called by its serial number, which is on its page now.
 - Devices shows each tracker, dongle and accessory as a tile with its picture, how it is connected, its battery and any problem. Select one to open its settings and its firmware. Before, a dongle was spread over a firmware card, a connection card and the pairing page.
 - With more than five trackers, Devices lists them one per line with their screen, exposure, battery and connection. Trackers with a problem or a low battery come first, and you can search the list or show one screen. **Pictures** shows them as tiles instead.
@@ -158,6 +159,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Accessories no longer lists what a dongle hasn't heard for a minute, and a saved marker board that is off no longer shows as connected.
 - An accessory that is off shows as **Off or not within range** and no longer counts as a problem. Before, a shot sensor that was off showed an error.
 - When an accessory can't be used, Devices says why and what to do. For example, Bluetooth is turned off, the dongle isn't plugged in or already has three accessories connected, or the marker board has to be paired again. Before, it showed the error text of the system. Pairing and resetting a marker board say it too.
+- When a marker board can't be updated over Bluetooth, Odyssey says what to do: update Odyssey, connect the board by USB, or move closer and try again. Before, one message could tell you to use USB and to try Bluetooth again.
 - A computer without Bluetooth, or with Bluetooth turned off, no longer needs attention in Devices. Its tile says **Not available** or **Turned off**.
 - You can choose the screen of a marker board while the board is off.
 - A marker board whose firmware doesn't match your version of Odyssey now says so over a dongle. Before, the message blamed the dongle's firmware.

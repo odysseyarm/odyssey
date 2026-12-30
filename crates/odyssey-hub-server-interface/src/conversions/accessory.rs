@@ -4,6 +4,7 @@ use odyssey_hub_common as common;
 
 use super::UNRECOGNIZED;
 use super::hardware_address::{address_from_key, address_to_key};
+use crate::marker_ota_step::{Sending, Step};
 use crate::{
     AccessoryFeature, AccessoryInfo, AccessoryInfoMap, AccessoryMapReply, AccessoryStatus,
     AccessoryType,
@@ -499,6 +500,33 @@ impl TryFrom<crate::MarkerOtaRequest> for ([u8; 6], String) {
     }
 }
 
+impl From<common::accessory::MarkerUpdateStep> for crate::MarkerOtaStep {
+    fn from(step: common::accessory::MarkerUpdateStep) -> Self {
+        use common::accessory::MarkerUpdateStep as From;
+
+        Self {
+            step: Some(match step {
+                From::Sending { sent, total } => Step::Sending(Sending { sent, total }),
+                From::Installed(version) => Step::Installed(version.to_string()),
+                From::AlreadyCurrent(version) => Step::AlreadyCurrent(version.to_string()),
+            }),
+        }
+    }
+}
+
+impl TryFrom<crate::MarkerOtaStep> for common::accessory::MarkerUpdateStep {
+    type Error = &'static str;
+
+    fn try_from(value: crate::MarkerOtaStep) -> Result<Self, Self::Error> {
+        let version = |text: &str| text.parse().map_err(|_error| "invalid firmware version");
+        Ok(match value.step.ok_or("missing update step")? {
+            Step::Sending(Sending { sent, total }) => Self::Sending { sent, total },
+            Step::Installed(text) => Self::Installed(version(&text)?),
+            Step::AlreadyCurrent(text) => Self::AlreadyCurrent(version(&text)?),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use odyssey_hub_common::config::ScreenId;
@@ -586,6 +614,24 @@ mod tests {
             ..update
         })
         .expect_err("a longer address must not become another board's");
+    }
+
+    #[test]
+    fn update_steps_arrive_as_they_were_sent() {
+        use common::accessory::MarkerUpdateStep;
+
+        let version = "0.1.4-nightly.20261210.t103752.gf6829a8826cc"
+            .parse()
+            .unwrap();
+        for step in [
+            MarkerUpdateStep::Sending { sent: 0, total: 9 },
+            MarkerUpdateStep::Installed(version),
+            MarkerUpdateStep::AlreadyCurrent(version),
+        ] {
+            assert_eq!(crate::MarkerOtaStep::from(step).try_into(), Ok(step));
+        }
+        MarkerUpdateStep::try_from(crate::MarkerOtaStep { step: None })
+            .expect_err("a step of a newer hub is no progress");
     }
 
     #[test]

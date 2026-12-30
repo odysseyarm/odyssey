@@ -16,14 +16,17 @@ use backon::{ConstantBuilder, Retryable as _};
 use futures::{Stream, StreamExt as _, stream};
 use futures_concurrency::stream::Merge as _;
 use gpui::{Context, Entity, Global};
-use odyssey_hub_client::client::{Client, DongleInfo, RpcError};
-use odyssey_hub_common::accessory::{AccessoryMap, AccessoryRadioInfo};
+use odyssey_hub_client::client::{Client, ClientError, DongleInfo, RpcError};
+use odyssey_hub_common::accessory::{
+    AccessoryMap, AccessoryProblem, AccessoryRadioInfo, MarkerUpdateStep,
+};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events as oe;
 use odyssey_hub_common::screens::ScreenGroupList;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::runtime;
+use crate::views::accessories::edits::Failure;
 use crate::views::{DongleTrackers, device_name_in, dongle_name};
 
 /// How long to wait before dialling the hub server again after a session ends
@@ -60,15 +63,30 @@ pub(crate) struct Hub {
 #[derive(Clone)]
 pub(crate) struct MarkerUpdate {
     pub board: [u8; 6],
-    /// What to tell the user. `None` while the update runs.
-    pub result: Option<Result<String, String>>,
+    /// How far it is, or what to tell the user. `None` until the board takes the firmware.
+    pub step: Option<Result<MarkerUpdateStep, String>>,
 }
 
 impl MarkerUpdate {
     /// The board that is being updated.
     pub(crate) fn running(&self) -> Option<[u8; 6]> {
-        self.result.is_none().then_some(self.board)
+        let sending = matches!(self.step, None | Some(Ok(MarkerUpdateStep::Sending { .. })));
+        sending.then_some(self.board)
     }
+}
+
+/// Updates a marker board over Bluetooth, and sends every step of it to `steps`.
+async fn follow_marker_update(
+    client: &Client,
+    board: [u8; 6],
+    steps: &mpsc::UnboundedSender<Result<MarkerUpdateStep, Failure>>,
+) -> Result<(), ClientError> {
+    let version = env!("ODYSSEY_BUILD_VERSION");
+    let mut update = pin!(client.update_marker_ota(board, version).await?);
+    while let Some(step) = update.next().await {
+        let _ = steps.send(Ok(step?));
+    }
+    Ok(())
 }
 
 /// The app-wide hub entity.
@@ -418,39 +436,46 @@ impl Hub {
         {
             return;
         }
-        cx.notify();
-        let Some(client) = self.client() else {
-            self.marker_update = Some(MarkerUpdate {
-                board,
-                result: Some(Err(
-                    "Odyssey isn't ready yet. Wait a moment and try again.".into()
-                )),
-            });
-            return;
-        };
-        self.marker_update = Some(MarkerUpdate {
-            board,
-            result: None,
+        let client = self.client();
+        self.show_marker_update(board, None, cx);
+        let (steps, mut shown) = mpsc::unbounded_channel();
+        runtime::spawn(async move {
+            let ended = match client {
+                Some(client) => follow_marker_update(&client, board, &steps)
+                    .await
+                    .map_err(Failure::from),
+                None => Err(Failure::Known(AccessoryProblem::NotReady)),
+            };
+            if let Err(failure) = ended {
+                let _ = steps.send(Err(failure));
+            }
         });
         cx.spawn(async move |this, cx| {
-            let result = runtime::spawn(async move {
-                client
-                    .update_marker_ota(board, env!("ODYSSEY_BUILD_VERSION"))
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(std::convert::identity);
-            let _ = this.update(cx, |hub, cx| {
-                hub.marker_update = Some(MarkerUpdate {
-                    board,
-                    result: Some(result),
+            while let Some(step) = shown.recv().await {
+                let _ = this.update(cx, |hub, cx| {
+                    hub.show_marker_update(board, Some(step), cx);
                 });
-                cx.notify();
-            });
+            }
         })
         .detach();
+    }
+
+    fn show_marker_update(
+        &mut self,
+        board: [u8; 6],
+        step: Option<Result<MarkerUpdateStep, Failure>>,
+        cx: &mut Context<Self>,
+    ) {
+        let step = step.map(|step| {
+            step.map_err(|failure| {
+                failure.text(
+                    "Couldn't update the marker board.",
+                    " Make sure it's turned on and within range, then try again. If it doesn't connect, plug it in by USB and select Install update in Devices.",
+                )
+            })
+        });
+        self.marker_update = Some(MarkerUpdate { board, step });
+        cx.notify();
     }
 
     fn apply(&mut self, change: Change, cx: &mut Context<Self>) {

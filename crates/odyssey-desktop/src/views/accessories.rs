@@ -1,7 +1,7 @@
 //! Marker boards and shot sensors on the Devices page: the ones that are paired, and the ones
 //! nearby that can be.
 
-mod edits;
+pub(crate) mod edits;
 mod hub_sync;
 pub(crate) mod radios;
 
@@ -21,12 +21,13 @@ use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
     AccessoryAssignment, AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo,
     AccessoryInfoMap, AccessoryMap, AccessoryProblem, AccessoryRadio, AccessoryRadioInfo,
-    AccessoryType, DiscoveredAccessory, NewAccessory,
+    AccessoryType, DiscoveredAccessory, MarkerUpdateStep, NewAccessory,
 };
 use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
 use odyssey_hub_server::firmware;
 
 use super::devices::{Sheet, fact};
+use crate::components::firmware_update::percent_complete;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::components::wizard::Icon;
 use crate::hub::{Hub, HubHandle, MarkerUpdate};
@@ -194,6 +195,8 @@ pub(super) struct Listed {
 struct Link<'a> {
     state: AccessoryConnectionState,
     connection: Option<&'a AccessoryConnectionInfo>,
+    /// Its firmware is being updated over Bluetooth. The hub then has no other connection to it.
+    updating: bool,
     radio: Option<&'a AccessoryRadioInfo>,
 }
 
@@ -207,6 +210,9 @@ impl Link<'_> {
     }
 
     fn words(&self) -> (&'static str, Icon) {
+        if self.updating {
+            return ("Updating…", Icon::Info);
+        }
         link_words(self.state, self.problem())
     }
 }
@@ -232,8 +238,7 @@ const fn link_words(
     }
 }
 
-fn link_status(link: &Link<'_>, p: &Palette) -> Div {
-    let (words, glyph) = link.words();
+fn link_status((words, glyph): (&'static str, Icon), p: &Palette) -> Div {
     let ink = match glyph {
         Icon::Check => p.success_ink,
         Icon::Warning => p.warning_ink,
@@ -469,8 +474,14 @@ impl AccessoriesView {
         )
     }
 
-    /// How this computer reaches a paired accessory right now.
-    fn link<'a>(&self, id: [u8; 6], radios: &'a [AccessoryRadioInfo]) -> Link<'a> {
+    /// How this computer reaches a paired accessory right now. `updating` is the board whose
+    /// update runs.
+    fn link<'a>(
+        &self,
+        id: [u8; 6],
+        radios: &'a [AccessoryRadioInfo],
+        updating: Option<[u8; 6]>,
+    ) -> Link<'a> {
         let radio = radios::find_radio(radios, &self.infos[&id].radio);
         let connection = radio.and_then(|radio| {
             radio
@@ -484,6 +495,7 @@ impl AccessoriesView {
                 connection.state
             }),
             connection,
+            updating: updating == Some(id),
             radio,
         }
     }
@@ -502,17 +514,19 @@ impl AccessoriesView {
         (installed, newer)
     }
 
-    fn list_one(&self, id: [u8; 6], radios: &[AccessoryRadioInfo], p: &Palette) -> Listed {
+    fn list_one(&self, id: [u8; 6], hub: &Hub, p: &Palette) -> Listed {
+        let radios = &hub.accessory_radios;
+        let updating = hub.marker_update.as_ref().and_then(MarkerUpdate::running);
         let info = &self.infos[&id];
         let is_board = info.ty == AccessoryType::MarkerControlBoard;
-        let link = self.link(id, radios);
+        let link = self.link(id, radios, updating);
         let reachable = !link.is_away() && link.state != AccessoryConnectionState::RadioUnavailable;
         Listed {
             id,
             name: info.name.clone(),
             is_board,
             reachable,
-            status: link_status(&link, p),
+            status: link_status(link.words(), p),
             note: if is_board && self.firmware(&link).1 {
                 Some("Firmware update".into())
             } else if is_board {
@@ -525,14 +539,14 @@ impl AccessoriesView {
 
     /// The paired accessories, connected ones first.
     pub(super) fn listed(&self, p: &Palette, cx: &Context<'_, Self>) -> Vec<Listed> {
-        let radios = &self.hub.read(cx).accessory_radios;
+        let hub = self.hub.read(cx);
         let mut ids: Vec<_> = self.infos.keys().copied().collect();
         ids.sort_by_key(|id| {
             let is_board = self.infos[id].ty == AccessoryType::MarkerControlBoard;
             (!is_board, !self.is_connected(*id), *id)
         });
         ids.into_iter()
-            .map(|id| self.list_one(id, radios, p))
+            .map(|id| self.list_one(id, hub, p))
             .collect()
     }
 
@@ -544,10 +558,13 @@ impl AccessoriesView {
         cx: &mut Context<'_, Self>,
     ) -> Option<(Listed, Sheet)> {
         let info = self.infos.get(&id)?;
-        let radios = self.hub.read(cx).accessory_radios.clone();
-        let listed = self.list_one(id, &radios, p);
+        let hub = self.hub.read(cx);
+        let radios = hub.accessory_radios.clone();
+        let update = hub.marker_update.clone();
+        let listed = self.list_one(id, hub, p);
         let is_board = listed.is_board;
-        let link = self.link(id, &radios);
+        let updating = update.as_ref().and_then(MarkerUpdate::running);
+        let link = self.link(id, &radios, updating);
         let (installed, newer) = self.firmware(&link);
         let usable = link
             .radio
@@ -568,30 +585,12 @@ impl AccessoriesView {
                 .notices
                 .push(ui::alert(AlertKind::Danger, p, text).into_any_element());
         }
-        let update = self.hub.read(cx).marker_update.clone();
-        let updating = update.as_ref().and_then(MarkerUpdate::running);
-        if let Some(result) = update
-            .filter(|update| update.board == id)
-            .and_then(|update| update.result)
-        {
-            sheet.notices.push(match result {
-                Ok(message) => ui::alert(AlertKind::Success, p, message).into_any_element(),
-                Err(error) => ui::alert(
-                    AlertKind::Danger,
-                    p,
-                    format!("Couldn't update the marker board: {error}"),
-                )
-                .into_any_element(),
-            });
+        if let Some(update) = update.filter(|update| update.board == id) {
+            sheet.notices.push(BoardUpdate::of(&update).render(p));
         }
-        if is_board && !link.is_away() && (newer || updating == Some(id)) {
-            let label = if updating == Some(id) {
-                "Updating…"
-            } else {
-                "Update firmware"
-            };
+        if is_board && !link.is_away() && newer && !link.updating {
             sheet.action = Some(
-                button("marker-ota", label, ButtonKind::Primary, p)
+                button("marker-ota", "Update firmware", ButtonKind::Primary, p)
                     .disabled(!usable || updating.is_some())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hub.update(cx, |hub, cx| hub.update_marker(id, cx));
@@ -622,7 +621,7 @@ impl AccessoriesView {
             };
             let reset = button("reset-auto", label, ButtonKind::Secondary, p)
                 .small()
-                .disabled(self.is_radio_busy() || self.is_changing(id) || !usable)
+                .disabled(self.is_radio_busy() || self.is_changing(id) || link.updating || !usable)
                 .on_click(cx.listener(move |this, _, _, cx| this.reset_marker_mode(id, cx)));
             let note = "If the markers stay on after you're done, reset it.";
             sheet
@@ -631,7 +630,7 @@ impl AccessoriesView {
         }
         let forget = button("forget-accessory", "Forget", ButtonKind::Secondary, p)
             .small()
-            .disabled(self.is_changing(id))
+            .disabled(self.is_changing(id) || link.updating)
             .on_click(cx.listener(move |this, _, _, cx| this.forget(id, cx)));
         let note = "To use it again, you'll have to pair it again.";
         sheet
@@ -799,6 +798,54 @@ fn marker_bundled_version() -> Option<FirmwareVersion> {
     entry.version.parse().ok()
 }
 
+/// What the page of a board says about its update over Bluetooth.
+#[derive(Debug, PartialEq, Eq)]
+enum BoardUpdate {
+    Running { text: String, percent: usize },
+    Done(String),
+    Failed(String),
+}
+
+impl BoardUpdate {
+    fn of(update: &MarkerUpdate) -> Self {
+        let (text, percent) = match &update.step {
+            None => ("Connecting to the marker board…".into(), 0),
+            Some(Ok(MarkerUpdateStep::Sending { sent, total })) if sent < total => {
+                let percent = percent_complete(*sent as usize, *total as usize);
+                let text = format!("Updating the firmware… {percent}%. Keep the board turned on.");
+                (text, percent)
+            }
+            Some(Ok(MarkerUpdateStep::Sending { .. })) => {
+                ("Restarting the marker board…".into(), 100)
+            }
+            Some(Ok(MarkerUpdateStep::Installed(version))) => {
+                return Self::Done(format!("The marker board now has firmware {version}."));
+            }
+            Some(Ok(MarkerUpdateStep::AlreadyCurrent(version))) => {
+                return Self::Done(format!(
+                    "The marker board already has the newest firmware, {version}."
+                ));
+            }
+            Some(Err(failed)) => return Self::Failed(failed.clone()),
+        };
+        Self::Running { text, percent }
+    }
+
+    fn render(self, p: &Palette) -> AnyElement {
+        match self {
+            Self::Running { text, percent } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_sm().child(text))
+                .child(ui::progress_bar(p, percent))
+                .into_any_element(),
+            Self::Done(text) => ui::alert(AlertKind::Success, p, text).into_any_element(),
+            Self::Failed(text) => ui::alert(AlertKind::Danger, p, text).into_any_element(),
+        }
+    }
+}
+
 /// Whether an accessory can be paired over any of `radios` right now.
 fn is_heard(radios: &[AccessoryRadioInfo], id: [u8; 6]) -> bool {
     let mut usable = radios
@@ -831,6 +878,31 @@ mod tests {
                 pairing_window_expires_at_ms: Some(0),
             }],
             problem: None,
+        }
+    }
+
+    #[test]
+    fn an_update_shows_a_bar_until_the_board_runs_the_new_firmware() {
+        let version = "0.1.4".parse().unwrap();
+        let sending = |sent| Some(Ok(MarkerUpdateStep::Sending { sent, total: 200 }));
+        for (step, percent) in [
+            (None, Some(0)),
+            (sending(99), Some(49)),
+            (sending(200), Some(100)),
+            (Some(Ok(MarkerUpdateStep::Installed(version))), None),
+            (Some(Ok(MarkerUpdateStep::AlreadyCurrent(version))), None),
+            (Some(Err("It's off.".into())), None),
+        ] {
+            let update = MarkerUpdate {
+                board: [1; 6],
+                step,
+            };
+            let bar = match BoardUpdate::of(&update) {
+                BoardUpdate::Running { percent, .. } => Some(percent),
+                BoardUpdate::Done(_) | BoardUpdate::Failed(_) => None,
+            };
+            assert_eq!(bar, percent, "{:?}", update.step);
+            assert_eq!(update.running(), percent.map(|_| [1; 6]));
         }
     }
 

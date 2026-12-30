@@ -77,7 +77,7 @@ pub(super) const BYTES_PER_KB: usize = 1024;
 pub(super) const FACTORY_UPDATE_BODY: &str = "Newer firmware for this tracker can't be installed from the Odyssey app. The tracker keeps working with the firmware it has. Contact Odyssey support to get the factory update.";
 
 /// Whole percent of `total` that `progress` covers. An empty image counts as 0.
-pub(super) fn percent_complete(progress: usize, total: usize) -> usize {
+pub(crate) fn percent_complete(progress: usize, total: usize) -> usize {
     (progress * 100).checked_div(total).unwrap_or(0)
 }
 
