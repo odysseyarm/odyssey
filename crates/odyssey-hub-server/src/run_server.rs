@@ -167,7 +167,7 @@ pub async fn run_server(
     let saved = SavedSettings {
         screen_calibrations: config.screen_calibrations,
         screen_groups: config.screen_groups,
-        device_offsets: config.device_offsets,
+        zeros: config.zeros,
         sight_offsets: config.sight_offsets,
         screens_dir: odyssey_hub_common::config::screens_dir()
             .ok()

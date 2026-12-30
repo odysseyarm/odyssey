@@ -531,8 +531,41 @@ fn saved_entries<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result
 /// Sight origin in tracker coordinates, in meters, when the mount has not been measured.
 pub const DEFAULT_SIGHT_ORIGIN: nalgebra::Vector3<f32> = nalgebra::Vector3::new(0.0, -0.0635, 0.0);
 
-pub async fn device_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebra::Isometry3<f32>>>
+/// The zero of a tracker as it is saved.
+///
+/// `T` is how it was taken, which only the hub reads. When that is missing or can't be read, the zero
+/// itself still counts.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedZero<T> {
+    #[serde(flatten)]
+    pub offset: nalgebra::Isometry3<f32>,
+    #[serde(
+        default = "Option::default",
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none",
+        bound(deserialize = "T: serde::de::DeserializeOwned")
+    )]
+    pub taken: Option<T>,
+}
+
+/// Reads a value that another version of Odyssey may have written in another form.
+fn readable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
 {
+    use serde::Deserialize as _;
+
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let read = serde_json::from_value(value);
+    Ok(read.unwrap_or_else(|error| {
+        tracing::warn!("How a zero was taken can't be read, so it stays as it is: {error}");
+        None
+    }))
+}
+
+pub async fn zeros_async<T: serde::de::DeserializeOwned>()
+-> ConfigLoadResult<HashMap<[u8; 6], SavedZero<T>>> {
     load_tracker_entries(ZEROS_FILE).await
 }
 
@@ -561,10 +594,13 @@ pub async fn sight_offset_save_async(
 /// # Errors
 /// Returns an error if the config directory is unavailable, the saved zeros can't be read, or
 /// writing the file fails.
-pub async fn device_offset_save_async(
+pub async fn zero_save_async<T>(
     uuid: [u8; 6],
-    zero: Option<nalgebra::Isometry3<f32>>,
-) -> Result<(), ConfigError> {
+    zero: Option<SavedZero<T>>,
+) -> Result<(), ConfigError>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+{
     let path = config_root()?.join(ZEROS_FILE);
     tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, zero)).await??;
     Ok(())
