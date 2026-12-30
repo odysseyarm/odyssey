@@ -178,7 +178,7 @@ impl ZeroView {
         });
         // A button that was clicked has the focus, and loses it when it is disabled.
         let focus_lost = cx.on_focus_lost(window, |zero: &mut Self, window, cx| {
-            zero.focus.focus(window, cx)
+            zero.focus.focus(window, cx);
         });
         let tracker_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search trackers"));
