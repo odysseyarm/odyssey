@@ -32,7 +32,16 @@ pub enum Session<D = VmDevice> {
     /// The peer only speaks older wire protocols. Only USB DFU reaches it.
     UpdateRequired,
     /// USB DFU is the only update path, but `Hello` identified the installed images.
-    DfuOnly { hello: Box<Hello> },
+    DfuOnly {
+        /// What the peer reported about itself.
+        hello: Box<Hello>,
+    },
+    /// The unit speaks this protocol, but the dongle that reaches it is older and passes nothing
+    /// on but updates.
+    DongleUpdateRequired {
+        /// What the unit reported about itself.
+        hello: Box<Hello>,
+    },
     /// The peer belongs to a newer compatibility family.
     /// It gets no control or streams until Desktop updates.
     DesktopUpdateRequired,
@@ -42,14 +51,15 @@ impl<D> Session<D> {
     /// Returns the connected device.
     ///
     /// # Errors
-    /// Returns [`Error::UpdateRequired`] or [`Error::DesktopUpdateRequired`] for the other
-    /// outcomes.
+    /// Returns [`Error::UpdateRequired`], [`Error::DongleUpdateRequired`] or
+    /// [`Error::DesktopUpdateRequired`] for the other outcomes.
     pub fn into_device(self) -> Result<D> {
         match self {
             Self::Ready { device, .. } => Ok(device),
             Self::UpdateRequired | Self::DfuOnly { .. } | Self::UpdateOnly { .. } => {
                 Err(Error::UpdateRequired)
             }
+            Self::DongleUpdateRequired { .. } => Err(Error::DongleUpdateRequired),
             Self::DesktopUpdateRequired => Err(Error::DesktopUpdateRequired),
         }
     }
@@ -65,15 +75,13 @@ pub(super) fn refuse_generation<D>(interface_protocol: u8) -> Option<Session<D>>
     }
 }
 
-/// How a peer gets new firmware, which decides what is left of the link to an older one.
+/// Which updates go over the link to a peer, and so what is left of it when the peer is older.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Updates {
-    /// Through USB DFU, without this link.
-    Dfu,
-    /// Over this link, if the peer has the updater.
-    OverLink,
-    /// The same, and the link carries nothing else, also for a peer of this protocol version.
-    OverLinkOnly,
+    /// None. A tracker gets new firmware through USB DFU.
+    None,
+    /// Those of the marker boards behind it, if the peer has the updater.
+    MarkerBoards,
 }
 
 /// The session for a peer that answered `Hello`.
@@ -82,16 +90,12 @@ pub(super) fn judge<D>(device: D, hello: Hello, updates: Updates) -> Session<D> 
     let hello = Box::new(hello);
     match (hello.protocol_compatibility(), updates) {
         (Ordering::Greater, _) => Session::DesktopUpdateRequired,
-        (Ordering::Equal, Updates::Dfu | Updates::OverLink) => Session::Ready { device, hello },
-        (Ordering::Less, Updates::Dfu) => Session::DfuOnly { hello },
-        (Ordering::Equal, Updates::OverLinkOnly)
-        | (Ordering::Less, Updates::OverLink | Updates::OverLinkOnly) => {
-            if has_updater {
-                Session::UpdateOnly { device, hello }
-            } else {
-                Session::UpdateRequired
-            }
+        (Ordering::Equal, _) => Session::Ready { device, hello },
+        (Ordering::Less, Updates::None) => Session::DfuOnly { hello },
+        (Ordering::Less, Updates::MarkerBoards) if has_updater => {
+            Session::UpdateOnly { device, hello }
         }
+        (Ordering::Less, Updates::MarkerBoards) => Session::UpdateRequired,
     }
 }
 
@@ -162,22 +166,17 @@ mod tests {
         let older = [0, 5, 9];
         let newer = [1, 0, 0];
         for (updates, protocol, ota_revision, expected) in [
-            (Updates::Dfu, current, 0, "ready"),
-            (Updates::Dfu, newer_patch, UPDATER, "ready"),
-            (Updates::Dfu, older, 0, "DFU only"),
-            (Updates::Dfu, older, UPDATER, "DFU only"),
-            (Updates::Dfu, newer, UPDATER, "Desktop update"),
-            (Updates::OverLink, current, 0, "ready"),
-            (Updates::OverLink, newer_patch, UPDATER, "ready"),
-            (Updates::OverLink, older, 0, "update required"),
-            (Updates::OverLink, older, UPDATER, "update only"),
-            (Updates::OverLink, older, UPDATER + 1, "update required"),
-            (Updates::OverLink, newer, UPDATER, "Desktop update"),
-            (Updates::OverLinkOnly, current, 0, "update required"),
-            (Updates::OverLinkOnly, current, UPDATER, "update only"),
-            (Updates::OverLinkOnly, older, 0, "update required"),
-            (Updates::OverLinkOnly, older, UPDATER, "update only"),
-            (Updates::OverLinkOnly, newer, UPDATER, "Desktop update"),
+            (Updates::None, current, 0, "ready"),
+            (Updates::None, newer_patch, UPDATER, "ready"),
+            (Updates::None, older, 0, "DFU only"),
+            (Updates::None, older, UPDATER, "DFU only"),
+            (Updates::None, newer, UPDATER, "Desktop update"),
+            (Updates::MarkerBoards, current, 0, "ready"),
+            (Updates::MarkerBoards, newer_patch, UPDATER, "ready"),
+            (Updates::MarkerBoards, older, 0, "update required"),
+            (Updates::MarkerBoards, older, UPDATER, "update only"),
+            (Updates::MarkerBoards, older, UPDATER + 1, "update required"),
+            (Updates::MarkerBoards, newer, UPDATER, "Desktop update"),
         ] {
             let mut peer = hello(protocol, DATA_SCHEMA_HASH);
             peer.ota_revision = ota_revision;
@@ -185,6 +184,7 @@ mod tests {
                 Session::Ready { hello, .. } => ("ready", Some(hello)),
                 Session::UpdateOnly { hello, .. } => ("update only", Some(hello)),
                 Session::DfuOnly { hello } => ("DFU only", Some(hello)),
+                Session::DongleUpdateRequired { hello } => ("dongle update", Some(hello)),
                 Session::UpdateRequired => ("update required", None),
                 Session::DesktopUpdateRequired => ("Desktop update", None),
             };

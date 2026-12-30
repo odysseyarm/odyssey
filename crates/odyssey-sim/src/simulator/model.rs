@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use super::accessory::{self, Accessories, Accessory};
 use super::dongle::{Bond, Dongle};
-use super::unit::{Io, Link, Unit};
+use super::unit::{Io, Unit};
 use super::world::World;
 use super::{
     AccessoryKind, Command, DONGLE_UUID, STEP_MS, SensorModel, SimError, Snapshot, Target,
@@ -202,7 +202,7 @@ impl Model {
 
     /// A transfer the host sent over the unit's USB endpoint.
     pub(crate) fn unit_transfer(&mut self, uuid: Uuid, bytes: &[u8]) {
-        self.with_unit(uuid, |unit, io| unit.transfer(bytes, Link::Usb, io));
+        self.with_unit(uuid, |unit, io| unit.transfer(bytes, unit.usb_link(), io));
         self.reconcile();
     }
 
@@ -229,12 +229,12 @@ impl Model {
                     unit,
                     channel,
                     bytes,
-                }) if dongle.negotiated
+                }) if dongle.access.relays(&bytes)
                     && channel == Channel::Control
                     && dongle.connected.contains(&unit) =>
                 {
                     if let Some(uuid) = self.unit_at(unit) {
-                        self.with_unit(uuid, |unit, io| unit.transfer(&bytes, Link::Ble, io));
+                        self.with_unit(uuid, |unit, io| unit.transfer(&bytes, unit.ble_link(), io));
                     }
                 }
                 Item::Message(HostToDongle::Relay { unit, channel, .. }) => {

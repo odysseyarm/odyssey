@@ -4,12 +4,12 @@
 use bevy::math::{Vec2, Vec3};
 use bevy::prelude::Resource;
 
-use super::roster::Roster;
 use super::rules::{Load, PATH_STEP, STEP, across, step};
+use super::shells::Shells;
 use crate::dice::Dice;
 use crate::players::Shooter;
 use crate::range::{FLOOR, FOOT};
-use crate::rules::Score;
+use crate::roster::Roster;
 
 /// Radius of a standard clay, 108 mm wide: <https://www.rrandgc.com/sporting-clays-faqs>
 pub(crate) const DISC: f32 = 0.054;
@@ -310,6 +310,7 @@ pub(crate) enum Event {
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct Clays {
     pub(crate) roster: Roster,
+    pub(crate) shells: Shells,
     stands: [Flight; Flight::ALL.len()],
     /// How many times clays were thrown before.
     throw: usize,
@@ -327,6 +328,7 @@ impl Clays {
         dice.shuffle(&mut stands);
         Self {
             roster: Roster::default(),
+            shells: Shells::default(),
             stands,
             throw: 0,
             phase: Phase::Pause(PAUSE),
@@ -374,7 +376,7 @@ impl Clays {
                 for (index, clay) in self.targets.iter_mut().enumerate() {
                     clay.thrown = at + GAP * index as f32;
                 }
-                self.roster.reload();
+                self.shells.reload();
                 self.phase = Phase::Called(at);
                 events.push(Event::Called);
             }
@@ -415,10 +417,10 @@ impl Clays {
         let flying: Vec<usize> = (0..self.targets.len())
             .filter(|index| self.targets[*index].at(clock).is_some())
             .collect();
-        if flying.is_empty() || self.roster.left(by) == 0 || dir.z >= 0.0 {
+        if flying.is_empty() || self.shells.left(by) == 0 || dir.z >= 0.0 {
             return None;
         }
-        self.roster.fire(by);
+        self.shells.fire(by);
 
         let shell = Load::Birdshot.shell();
         let dir = dir.normalize();
@@ -478,7 +480,7 @@ impl Clays {
                 broke += 1;
             }
         }
-        Score::of(&mut self.roster.scores, by).count(broke);
+        self.roster.score(by).count(broke);
         Some(Fired { lead, paths })
     }
 }

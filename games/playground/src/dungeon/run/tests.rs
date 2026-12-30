@@ -6,6 +6,7 @@ use super::super::group::WOUND;
 use super::super::sounds::tests::clips;
 use super::*;
 use crate::players::LATEST;
+use crate::roster::tests::players as crowd;
 use crate::window::within_room;
 
 const ONE: Shooter = Shooter::Tracker([1; 6]);
@@ -21,13 +22,14 @@ fn play(
     aim: impl Fn(&Run) -> Option<Aimed>,
     check: impl Fn(&Run),
 ) -> (Run, String) {
-    let mut run = Run::new(site, seed, players);
+    let everyone = crowd(9);
+    let mut run = Run::new(site, seed, &everyone[..players]);
     let mut log = String::new();
     let mut next = 2.0;
     let _ = writeln!(log, "  0.0 {}", room(&run));
     while !matches!(run.stage, Stage::Jailer | Stage::Over) {
         assert!(run.clock < 600.0, "seed {seed} never ends: {run:?}");
-        let mut events = run.advance(FRAME, players);
+        let mut events = run.advance(FRAME, &everyone[..players]);
         if run.clock >= next {
             next += pace;
             events.extend(run.shoot(ONE, aim(&run), 0.0));
@@ -49,7 +51,7 @@ fn play(
         }
     }
     let group = &run.group;
-    let points: u32 = group.scores.iter().map(|score| score.points).sum();
+    let points: u32 = group.roster.scores().iter().map(|score| score.points).sum();
     let _ = writeln!(
         log,
         "{} of {} hearts, {points} points",
@@ -61,12 +63,12 @@ fn play(
 #[test]
 fn nobody_chooses_for_a_group_that_shoots() {
     for stage in [Stage::Prizes, Stage::Doors] {
-        let mut run = Run::new(Site::Dungeon, 1, 1);
+        let mut run = Run::new(Site::Dungeon, 1, &[ONE]);
         run.room.prizes = vec![Prize::ALL[0]];
         run.begin(stage);
         let seconds = |run: &mut Run, seconds: f32| {
             for _ in 0..(seconds / FRAME) as u32 {
-                run.advance(FRAME, 1);
+                run.advance(FRAME, &[ONE]);
             }
         };
         for _ in 0..4 {
@@ -138,27 +140,27 @@ fn attack_time(run: &mut Run) -> f32 {
     run.room.creatures[0].begin(Act::Ready);
     run.room.rest = 0.0;
     while run.threats().next().is_none() {
-        run.advance(FRAME, 1);
+        run.advance(FRAME, &[ONE]);
     }
     let start = run.clock;
-    while run.advance(FRAME, 1) != [Event::Hurt(0)] {}
+    while run.advance(FRAME, &[ONE]) != [Event::Hurt(0)] {}
     run.clock - start
 }
 
 #[test]
 fn attacks_follow_how_well_the_group_plays() {
-    let mut run = Run::new(Site::Dungeon, 1, 1);
+    let mut run = Run::new(Site::Dungeon, 1, &[ONE]);
     let normal = attack_time(&mut run);
     assert!((normal - WARNING).abs() < 0.05, "{normal}");
     // The first attack took a heart.
     let slower = attack_time(&mut run);
     assert!(slower > normal * 1.1, "{slower}");
 
-    for (hurt, faster) in [(true, false), (false, true)] {
-        let mut run = Run::new(Site::Dungeon, 1, 1);
+    for (hurts, faster) in [(1, false), (0, true)] {
+        let mut run = Run::new(Site::Dungeon, 1, &[ONE]);
         run.room.creatures.clear();
-        run.room.hurt = hurt;
-        assert_eq!(run.advance(FRAME, 1), [Event::Cleared]);
+        run.room.hurts = hurts;
+        assert_eq!(run.advance(FRAME, &[ONE]), [Event::Cleared]);
         assert_eq!(run.group.pace < 1.0, faster);
     }
 }
@@ -224,7 +226,7 @@ fn every_seed_and_group_makes_rooms_that_can_be_played() {
 fn a_full_room_is_still_stronger_for_a_larger_group() {
     for (site, seed) in seeds() {
         for players in [1, 2, 4, 9] {
-            let mut run = Run::new(site, seed, players);
+            let mut run = Run::new(site, seed, &crowd(9)[..players]);
             let theme = run.room.theme;
             let want = strength(ROOMS - 1, players);
             run.room = Room::new(site, ROOMS - 1, theme, want, &mut run.dice);
@@ -242,10 +244,10 @@ fn a_full_room_is_still_stronger_for_a_larger_group() {
 #[test]
 fn prizes_differ_and_always_help() {
     for (site, seed) in seeds() {
-        let mut run = Run::new(site, seed, 1);
+        let mut run = Run::new(site, seed, &[ONE]);
         for _ in 0..ROOMS {
             run.room.creatures.clear();
-            run.advance(FRAME, 1);
+            run.advance(FRAME, &[ONE]);
             assert_eq!(run.stage, Stage::Prizes);
             let prizes = run.room.prizes.clone();
             assert_eq!(prizes.len(), 3, "seed {seed}: {prizes:?}");
@@ -253,15 +255,15 @@ fn prizes_differ_and_always_help() {
                 assert!(prize.helps(site, &run.group), "seed {seed}: {prize:?}");
                 assert!(!prizes[..index].contains(prize), "seed {seed}: {prizes:?}");
             }
-            run.advance(RISE, 1);
+            run.advance(RISE, &[ONE]);
             run.shoot(
                 ONE,
                 Some(Aimed::Prize(run.dice.clone().roll(3) as usize)),
                 0.0,
             );
-            run.advance(SINK, 1);
+            run.advance(SINK, &[ONE]);
             run.shoot(ONE, Some(Aimed::Door(0)), 0.0);
-            run.advance(OPEN + GLIDE, 1);
+            run.advance(OPEN + GLIDE, &[ONE]);
         }
         assert_eq!(run.room.number, ROOMS);
     }
@@ -305,13 +307,13 @@ fn a_stopped_worm_rises_at_another_place() {
     let before = run.room.creatures[0].at();
     run.shoot(ONE, BODY, 0.0);
     assert_eq!(run.room.creatures[0].act, Act::Diving);
-    run.advance(SUNK, 1);
+    run.advance(SUNK, &[ONE]);
     assert!(run.room.creatures[0].hidden());
     assert_eq!(run.shoot(ONE, BODY, 0.0), [Event::Missed]);
-    assert_eq!(run.advance(DIVE - SUNK, 1), [Event::Rippled(0)]);
+    assert_eq!(run.advance(DIVE - SUNK, &[ONE]), [Event::Rippled(0)]);
     let pool = run.room.creatures[0].pool();
     assert_eq!(run.shoot(ONE, BODY, 0.0), [Event::Missed]);
-    assert_eq!(run.advance(RIPPLE, 1), [Event::Splashed(0)]);
+    assert_eq!(run.advance(RIPPLE, &[ONE]), [Event::Splashed(0)]);
     assert_eq!(run.room.creatures[0].act, Act::Waking);
     assert_eq!(Some(run.room.creatures[0].at()), pool);
     assert!(run.room.creatures[0].at().distance(before) > 1.0);
@@ -340,7 +342,7 @@ fn a_rat_leaves_its_den_without_a_jump() {
             run.room.creatures[0].wakes = 0.0;
             let mut last = run.room.creatures[0].at();
             while run.room.creatures[0].act != Act::Ready {
-                run.advance(FRAME, 1);
+                run.advance(FRAME, &[ONE]);
                 let at = run.room.creatures[0].at();
                 let step = at.distance(last);
                 assert!(step < 0.12, "{step} m in one frame from {last} on {path:?}");
@@ -356,8 +358,7 @@ fn facing(kind: Kind) -> Run {
         Kind::Rat | Kind::Roach | Kind::Worm | Kind::Giant => Site::Sewer,
         _ => Site::Dungeon,
     };
-    let mut run = Run::new(site, 1, 1);
-    run.advance(GRACE, 1);
+    let mut run = Run::new(site, 1, &[ONE]);
     let place = (Path::Lane(0.0), kind.near());
     let (path, home) = if kind.swims() {
         sewer::pools(kind)[0]
@@ -381,7 +382,7 @@ fn a_hit_stops_an_attack_only_before_it_arrives() {
         let mut hurt = false;
         let end = WARNING + if late { 0.05 } else { -0.05 };
         for _ in 0..(end / FRAME) as u32 {
-            hurt |= run.advance(FRAME, 1).contains(&Event::Hurt(0));
+            hurt |= run.advance(FRAME, &[ONE]).contains(&Event::Hurt(0));
         }
         assert_eq!(hurt, late);
         let events = run.shoot(ONE, BODY, 0.0);
@@ -395,25 +396,57 @@ fn a_shot_that_is_reported_late_still_stops_the_attack() {
     for (ago, stops) in [(0.2, true), (0.05, false)] {
         let mut run = facing(Kind::Skeleton);
         run.group.hearts = 1;
-        run.advance(WARNING - Kind::Skeleton.attack().hit, 1);
-        let events = run.advance(Kind::Skeleton.attack().hit + 0.1, 1);
+        run.advance(WARNING - Kind::Skeleton.attack().hit, &[ONE]);
+        let events = run.advance(Kind::Skeleton.attack().hit + 0.1, &[ONE]);
         assert_eq!(events, [Event::Hurt(0)]);
         assert_eq!(run.stage, Stage::Fighting, "a report can still arrive");
         let events = run.shoot(ONE, BODY, ago);
         assert_eq!(events.contains(&Event::Stopped { by: ONE }), stops);
         assert_eq!(run.group.hearts, u32::from(stops));
-        run.advance(LATEST, 1);
+        run.advance(LATEST, &[ONE]);
         assert_eq!(run.stage == Stage::Lost, !stops);
     }
 }
 
 #[test]
+fn a_late_stop_gives_back_the_pace_and_the_clean_room() {
+    // The slowest pace does not change with a lost heart, so it cannot be worked out backward.
+    for pace in [1.0, 1.7, 1.8] {
+        let mut run = facing(Kind::Skeleton);
+        run.group.pace = pace;
+        run.advance(WARNING - Kind::Skeleton.attack().hit, &[ONE]);
+        let events = run.advance(Kind::Skeleton.attack().hit + 0.1, &[ONE]);
+        assert_eq!(events, [Event::Hurt(0)]);
+        assert!(run.group.pace >= pace);
+        run.shoot(ONE, BODY, 0.2);
+        assert_eq!((run.group.pace, run.room.hurts), (pace, 0));
+        run.room.creatures.clear();
+        assert_eq!(run.advance(FRAME, &[ONE]), [Event::Cleared]);
+        assert!(run.group.pace < pace);
+    }
+}
+
+#[test]
+fn a_run_follows_who_joins_and_who_leaves() {
+    let two = crowd(2);
+    let mut run = Run::new(Site::Dungeon, 1, &[ONE]);
+    let mut state = |present: &[Shooter]| {
+        run.advance(FRAME, present);
+        (run.group.guard(), run.group.roster.number(two[1]))
+    };
+    assert_eq!(state(&[ONE]), (2, None));
+    assert_eq!(state(&two), (3, Some(2)));
+    assert_eq!(state(&[ONE]).0, 2);
+    assert_eq!(state(&[]).0, 2);
+}
+
+#[test]
 fn a_run_goes_on_and_ends_when_everyone_leaves_after_a_room() {
     for site in [Site::Dungeon, Site::Sewer] {
-        let mut run = Run::new(site, 1, 1);
+        let mut run = Run::new(site, 1, &[ONE]);
         run.room.creatures.clear();
         while run.stage != Stage::Over {
-            run.advance(FRAME, 1);
+            run.advance(FRAME, &[ONE]);
             assert!(run.clock < 150.0, "{:?} never ends", run.stage);
         }
         assert_eq!((run.room.number, run.won()), (1, false));
@@ -495,18 +528,18 @@ fn a_slime_splits_and_the_room_is_clear_only_after_both_halves() {
     run.shoot(ONE, BODY, 0.0);
     assert_eq!(run.room.creatures.len(), 3);
     for id in [1, 2] {
-        run.advance(2.0, 1);
+        run.advance(2.0, &[ONE]);
         assert_eq!(run.stage, Stage::Fighting);
         run.shoot(ONE, Some(Aimed::Creature { id, shield: false }), 0.0);
     }
-    assert_eq!(run.advance(1.1, 1), [Event::Cleared]);
+    assert_eq!(run.advance(1.1, &[ONE]), [Event::Cleared]);
 }
 
 #[test]
 fn a_chest_opens_once_and_does_not_hold_up_the_group() {
     let mut run = facing(Kind::Chest);
     run.room.creatures[0] = Creature::new(Kind::Chest, Path::Lane(0.0), CHEST);
-    assert_eq!(run.advance(FRAME, 1), [Event::Cleared]);
+    assert_eq!(run.advance(FRAME, &[ONE]), [Event::Cleared]);
     let opened = Event::Opened {
         by: ONE,
         points: 200,
@@ -526,7 +559,7 @@ fn a_barrel_breaks_once_and_keeps_the_streak() {
         points: SCRAP,
     };
     assert_eq!(run.shoot(ONE, prop, 0.0), [broke]);
-    assert_eq!(run.group.scores[0].streak, 2);
+    assert_eq!(run.group.roster.scores()[0].streak, 2);
     assert_eq!(run.shoot(ONE, prop, 0.0), [Event::Missed]);
     run.room = Room::new(run.site, 1, run.room.theme, strength(1, 1), &mut run.dice);
     assert_eq!(run.shoot(ONE, prop, 0.0), [broke]);
@@ -536,13 +569,13 @@ fn a_barrel_breaks_once_and_keeps_the_streak() {
 fn a_shot_before_the_prizes_are_up_takes_nothing() {
     let mut run = facing(Kind::Bat);
     run.shoot(ONE, BODY, 0.0);
-    run.advance(1.1, 1);
+    run.advance(1.1, &[ONE]);
     assert_eq!(run.stage, Stage::Prizes);
     assert_eq!(run.shoot(ONE, Some(Aimed::Prize(0)), 0.0), [Event::Missed]);
-    run.advance(RISE, 1);
+    run.advance(RISE, &[ONE]);
     assert_eq!(run.shoot(ONE, Some(Aimed::Prize(0)), 0.0), [Event::Took(0)]);
     assert_eq!(run.shoot(ONE, Some(Aimed::Door(0)), 0.0), [Event::Missed]);
-    assert_eq!(run.group.scores[0].shots, 1);
+    assert_eq!(run.group.roster.scores()[0].shots, 1);
 }
 
 #[test]
@@ -554,10 +587,10 @@ fn the_jailer_meets_what_the_group_carries() {
         run.take(Some(ONE), prize);
     }
     run.begin(Stage::Leaving(0));
-    assert_eq!(run.advance(OPEN + GLIDE, 1), [Event::Entered]);
+    assert_eq!(run.advance(OPEN + GLIDE, &[ONE]), [Event::Entered]);
     let Run { fight, group, .. } = &mut run;
     let fight = fight.as_mut().unwrap();
-    fight.advance(group, GRACE, 1);
+    fight.advance(group, 1.0);
     let opened = super::super::rules::Event::LockBroke(0);
     assert!(fight.shoot(group, ONE, None, 0.0).contains(&opened));
     assert_eq!((group.hearts, group.most), (3, 6));
@@ -570,9 +603,9 @@ fn the_mark_of_a_lost_heart_fades_as_fast_in_front_of_the_jailer() {
     for fight in [None, Some(Fight::new(1))] {
         run.fight = fight;
         run.group.hurt();
-        run.advance(WOUND / 4.0, 1);
+        run.advance(WOUND / 4.0, &[ONE]);
         if let Some(fight) = &mut run.fight {
-            fight.advance(&mut run.group, WOUND / 4.0, 1);
+            fight.advance(&mut run.group, WOUND / 4.0);
         }
         assert!((run.group.wound - 0.75).abs() < 1e-6, "{}", run.group.wound);
     }

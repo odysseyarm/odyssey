@@ -335,8 +335,8 @@ async fn a_dongle_that_connects_is_listed_until_it_is_unplugged() {
 }
 
 /// Plugs in a dongle whose firmware has the protocol version `dongle`, paired with a tracker
-/// whose firmware has `tracker`. Returns how the hub lists the dongle and, through a dongle
-/// that it uses, the tracker.
+/// whose firmware has `tracker`. Returns how the hub lists the dongle and, unless it is too new to
+/// be asked for it, the tracker.
 async fn listed_as(tracker: [u16; 3], dongle: [u16; 3]) -> (DongleState, Option<DeviceGate>) {
     let simulator = Simulator::new();
     for command in [
@@ -363,24 +363,33 @@ async fn listed_as(tracker: [u16; 3], dongle: [u16; 3]) -> (DongleState, Option<
     let Message::DongleConnect(dongle, _) = next(&mut messages).await else {
         panic!("expected DongleConnect");
     };
-    if dongle.state != DongleState::Ready {
+    if dongle.state == DongleState::DesktopUpdateRequired {
         return (dongle.state, None);
     }
     loop {
-        if let Message::Connect(tracker, _) | Message::Found(_, tracker) = next(&mut messages).await
-        {
-            return (dongle.state, Some(tracker.gate));
+        let (tracker, is_served) = match next(&mut messages).await {
+            Message::Connect(tracker, _) => (tracker, true),
+            Message::Found(_, tracker) => (tracker, false),
+            _ => continue,
+        };
+        assert_eq!(is_served, tracker.gate == DeviceGate::None);
+        // Nothing is read from what a newer one says.
+        if tracker.gate != DeviceGate::DesktopUpdateRequired {
+            assert_eq!(tracker.uuid, UNIT_UUID);
+            assert_ne!(tracker.firmware_version, [0; 3]);
         }
+        return (dongle.state, Some(tracker.gate));
     }
 }
 
 #[tokio::test]
-async fn only_the_device_from_another_protocol_family_is_refused() {
+async fn only_the_device_from_another_protocol_family_is_to_be_updated() {
     let older = [0, 5, 0];
     let newer = |[major, minor, _]: [u16; 3]| [major, minor + 1, 0];
     let tracker = HostHello::TO_TRACKER.protocol;
     let dongle = HostHello::TO_DONGLE.protocol;
     let ready = |gate| (DongleState::Ready, Some(gate));
+    let outdated = |gate| (DongleState::UpdateRequired, Some(gate));
     for (tracker, dongle, expected) in [
         (tracker, dongle, ready(DeviceGate::None)),
         (older, dongle, ready(DeviceGate::UpdateRequired)),
@@ -389,7 +398,13 @@ async fn only_the_device_from_another_protocol_family_is_refused() {
             dongle,
             ready(DeviceGate::DesktopUpdateRequired),
         ),
-        (tracker, older, (DongleState::UpdateRequired, None)),
+        (tracker, older, outdated(DeviceGate::DongleUpdateRequired)),
+        (older, older, outdated(DeviceGate::UpdateRequired)),
+        (
+            newer(tracker),
+            older,
+            outdated(DeviceGate::DesktopUpdateRequired),
+        ),
         (
             tracker,
             newer(dongle),

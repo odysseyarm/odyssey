@@ -8,7 +8,7 @@ use odyssey_protocol::marker_control::Mode;
 use odyssey_protocol::v1::{
     BLE_SDU, BondRecord, Capabilities, DONGLE_RX, DeviceKind, DongleRequest, DongleResponse,
     HostHello, MarkerOtaExchange, PairingStart, Request, Response, Stream, StreamAction,
-    StreamUpdate, UnitMsg, UpdateBondName,
+    StreamUpdate, UnitMsg, UpdateBondName, rpc,
 };
 use odyssey_protocol::{List, Port, ota};
 
@@ -122,7 +122,7 @@ fn the_dongle_answers_hello_as_a_dongle() {
     else {
         panic!("Hello is answered: {messages:?}");
     };
-    assert_eq!(*key, odyssey_protocol::v1::rpc::DONGLE_HELLO_KEY);
+    assert_eq!(*key, rpc::DONGLE_HELLO_KEY);
     assert_eq!(hello.kind, DeviceKind::Dongle);
     assert_eq!(hello.serial, DONGLE_UUID);
     assert_eq!(hello.protocol, HostHello::TO_DONGLE.protocol);
@@ -130,54 +130,95 @@ fn the_dongle_answers_hello_as_a_dongle() {
     assert!(hello.firmware_version.known().is_some());
 }
 
+/// The first thing that a real dongle tells a host whose protocol it doesn't speak is `Hello`. After
+/// that, it lists its unit and lets updates through.
 #[test]
-fn dongle_advertises_its_family_but_refuses_control_until_compatible() {
+fn a_dongle_gives_a_host_of_another_protocol_only_what_updates_need() {
     let mut model = model();
     let mut transfers = plugged_dongle(&mut model);
+    run(
+        &mut model,
+        Target::default(),
+        Command::BleRange { in_range: true },
+    );
+    run(
+        &mut model,
+        Target::default(),
+        Command::Pair { timeout_ms: 500 },
+    );
+    from_dongle(&mut transfers);
+    let mut ask = |id, request| {
+        model.mux_transfer(DONGLE_UUID, &dongle_request(id, request));
+        let mut answers = from_dongle(&mut transfers);
+        let Some(DongleToHost::Response { result, .. }) = answers.pop() else {
+            panic!("the dongle answers");
+        };
+        assert!(answers.is_empty());
+        result
+    };
+    ask(1, DongleRequest::ListDevices).expect_err("it hasn't said hello");
+
     let [major, minor, _] = HostHello::TO_DONGLE.protocol;
     for protocol in [[major, minor - 1, 9], [major, minor + 1, 0]] {
-        let request = DongleRequest::Hello(HostHello { protocol });
-        model.mux_transfer(DONGLE_UUID, &dongle_request(1, request));
-        assert!(matches!(
-            from_dongle(&mut transfers).as_slice(),
-            [DongleToHost::Response {
-                key: odyssey_protocol::v1::rpc::DONGLE_HELLO_KEY,
-                result: Ok(DongleResponse::Hello(hello)),
-                ..
-            }] if hello.protocol == HostHello::TO_DONGLE.protocol
-        ));
-        assert!(!model.dongles[&DONGLE_UUID].negotiated);
-
-        model.mux_transfer(DONGLE_UUID, &dongle_request(2, DongleRequest::ListDevices));
-        assert!(matches!(
-            from_dongle(&mut transfers).as_slice(),
-            [DongleToHost::Response {
-                result: Err(Error::Unsupported),
-                ..
-            }]
-        ));
+        let hello = ask(2, DongleRequest::Hello(HostHello { protocol }));
+        assert!(matches!(hello, Ok(DongleResponse::Hello(hello))
+            if hello.protocol == HostHello::TO_DONGLE.protocol));
+        let Ok(DongleResponse::SupportedEndpoints(keys)) =
+            ask(3, DongleRequest::SupportedEndpoints)
+        else {
+            panic!("it says what is left");
+        };
+        assert_eq!(keys[..], *rpc::DONGLE_UPDATE_ENDPOINT_KEYS);
+        let listed = ask(4, DongleRequest::ListDevices);
+        assert!(
+            matches!(listed, Ok(DongleResponse::Devices(units)) if units[..] == [UNIT_ADDRESS])
+        );
+        let refused = ask(5, DongleRequest::ListBonds);
+        assert!(matches!(refused, Err(Error::Unsupported)));
     }
+
+    ask(6, DongleRequest::Hello(HostHello::TO_DONGLE)).expect("it speaks this one");
+    ask(7, DongleRequest::ListBonds).expect("everything is there");
+}
+
+#[test]
+fn a_dongle_passes_only_updates_on_for_a_host_of_another_protocol() {
+    let mut model = model();
+    let mut transfers = plugged_dongle(&mut model);
+    run(
+        &mut model,
+        Target::default(),
+        Command::BleRange { in_range: true },
+    );
+    run(
+        &mut model,
+        Target::default(),
+        Command::Pair { timeout_ms: 500 },
+    );
+    let [major, minor, _] = HostHello::TO_DONGLE.protocol;
+    let protocol = [major, minor + 1, 0];
+    model.mux_transfer(
+        DONGLE_UUID,
+        &dongle_request(1, DongleRequest::Hello(HostHello { protocol })),
+    );
+    from_dongle(&mut transfers);
 
     model.mux_transfer(
         DONGLE_UUID,
-        &dongle_request(3, DongleRequest::Hello(HostHello::TO_DONGLE)),
+        &relay_to_unit(1, Request::Hello(HostHello::TO_TRACKER)),
     );
     assert!(matches!(
-        from_dongle(&mut transfers).as_slice(),
-        [DongleToHost::Response {
-            key,
-            result: Ok(DongleResponse::Hello(_)),
-            ..
-        }] if *key == odyssey_protocol::v1::rpc::DONGLE_HELLO_KEY
+        relayed(&mut transfers).as_slice(),
+        [(
+            Channel::Control,
+            UnitMsg::Response {
+                result: Ok(Response::Hello(_)),
+                ..
+            }
+        )]
     ));
-    model.mux_transfer(DONGLE_UUID, &dongle_request(4, DongleRequest::ListDevices));
-    assert!(matches!(
-        from_dongle(&mut transfers).as_slice(),
-        [DongleToHost::Response {
-            result: Ok(DongleResponse::Devices(_)),
-            ..
-        }]
-    ));
+    model.mux_transfer(DONGLE_UUID, &relay_to_unit(2, Request::ListBonds));
+    assert!(relayed(&mut transfers).is_empty());
 }
 
 #[test]
@@ -284,7 +325,7 @@ fn an_undecodable_dongle_request_is_answered_unsupported() {
                 id: 1,
                 key,
                 result: Err(Error::Unsupported)
-            }] if *key == odyssey_protocol::v1::rpc::ERROR_KEY
+            }] if *key == rpc::ERROR_KEY
         ),
         "{messages:?}"
     );
@@ -721,7 +762,7 @@ fn a_unit_reached_through_the_dongle_answers_over_the_relay() {
             Channel::Control,
             UnitMsg::Response {
                 id: 1,
-                key: odyssey_protocol::v1::rpc::HELLO_KEY,
+                key: rpc::HELLO_KEY,
                 result: Ok(Response::Hello(hello)),
             },
         ),
@@ -1054,19 +1095,21 @@ fn a_restarted_unit_reconnects_and_forgets_its_sessions() {
     let unit = model.units.get_mut(&UNIT_UUID).unwrap();
     unit.plugged = true;
     unit.usb = Some(sender);
-    unit.ble_host.negotiated = true;
+    unit.hellos.set(unit.ble_link(), Some(true));
     ask(&mut model, 1, Request::Hello(HostHello::TO_TRACKER));
     ask(&mut model, 2, Request::Reboot);
     let _ = (from_dongle(&mut transfers), usb.try_recv());
 
     model.tick(model.time_ms + 50);
     let unit = &model.units[&UNIT_UUID];
-    assert!(unit.link.is_none() && !unit.ble_host.negotiated && !unit.usb_host.negotiated);
+    assert_eq!(unit.link, None);
+    assert!(!unit.negotiated(unit.ble_link()) && !unit.negotiated(unit.usb_link()));
     assert_eq!(connected(&model, DONGLE_UUID), &[] as &[Uuid]);
 
     model.tick(model.time_ms + 50);
     assert_eq!(connected(&model, DONGLE_UUID), [UNIT_ADDRESS]);
-    assert!(!model.units[&UNIT_UUID].ble_host.negotiated);
+    let unit = &model.units[&UNIT_UUID];
+    assert!(!unit.negotiated(unit.ble_link()));
 }
 
 #[test]

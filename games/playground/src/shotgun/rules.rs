@@ -4,11 +4,11 @@
 use bevy::math::{Vec2, Vec3};
 use bevy::prelude::Resource;
 
-use super::roster::Roster;
+use super::shells::Shells;
 use crate::dice::Dice;
 use crate::players::Shooter;
 use crate::range::{FLOOR, FOOT, INCH, YARD, group};
-use crate::rules::Score;
+use crate::roster::Roster;
 
 const GRAVITY: f32 = 9.806_65;
 /// ICAO standard atmosphere at sea level: density in kg/m³ and speed of sound in m/s.
@@ -321,6 +321,7 @@ pub(crate) enum Event {
 pub(crate) struct Round {
     pub(crate) load: Load,
     pub(crate) roster: Roster,
+    pub(crate) shells: Shells,
     /// Yards of the target in each stage.
     stages: [u8; STAGES],
     pub(crate) stage: usize,
@@ -336,6 +337,7 @@ impl Round {
         let mut round = Self {
             load,
             roster: Roster::default(),
+            shells: Shells::default(),
             stages: [0; STAGES],
             stage: 0,
             phase: Phase::Ready(READY),
@@ -378,7 +380,7 @@ impl Round {
             }
             Phase::Open => {
                 let idle = self.clock >= self.last_shot + IDLE;
-                if self.roster.spent() || idle {
+                if self.shells.spent(&self.roster) || idle {
                     self.phase = Phase::Shown(self.clock + HOLD);
                 }
             }
@@ -388,7 +390,7 @@ impl Round {
                     return Some(Event::Finished);
                 }
                 self.stage += 1;
-                self.roster.reload();
+                self.shells.reload();
                 self.phase = Phase::Ready(self.clock + READY);
                 return Some(Event::Next);
             }
@@ -400,10 +402,10 @@ impl Round {
     /// Fires a shell from `from` along `dir`. Nothing happens while the target takes no shots or
     /// once the player's shells are spent.
     pub(crate) fn shoot(&mut self, by: Shooter, from: Vec3, dir: Vec3) -> Option<Pattern> {
-        if self.phase != Phase::Open || self.roster.left(by) == 0 || dir.z >= 0.0 {
+        if self.phase != Phase::Open || self.shells.left(by) == 0 || dir.z >= 0.0 {
             return None;
         }
-        self.roster.fire(by);
+        self.shells.fire(by);
         self.last_shot = self.clock;
 
         let shell = self.load.shell();
@@ -441,7 +443,7 @@ impl Round {
         }
         pattern.width = group(&pattern.holes);
 
-        let score = Score::of(&mut self.roster.scores, by);
+        let score = self.roster.score(by);
         score.shots += 1;
         score.hits += u32::from(pattern.on_target > 0);
         score.points += pattern.on_target;
@@ -586,7 +588,7 @@ mod tests {
                 );
             }
             if round.advance(0.5, &[ONE]) == Some(Event::Finished) {
-                let score = round.roster.scores[0];
+                let score = round.roster.scores()[0];
                 let _ = writeln!(log, "{} pellets from {} shells", score.points, score.shots);
             }
         }

@@ -61,6 +61,7 @@ impl From<common::device::Device> for Device {
                 CommonDeviceGate::SchemaMismatch => DeviceGate::SchemaMismatch,
                 CommonDeviceGate::NoUsbPermission => DeviceGate::NoUsbPermission,
                 CommonDeviceGate::UsbInUse => DeviceGate::UsbInUse,
+                CommonDeviceGate::DongleUpdateRequired => DeviceGate::DongleUpdateRequired,
             } as i32,
             events_transport: match d.events_transport {
                 common::device::EventsTransport::Wired => EventsTransport::Wired as i32,
@@ -182,6 +183,7 @@ impl TryFrom<Device> for common::device::Device {
                 Ok(DeviceGate::SchemaMismatch) => CommonDeviceGate::SchemaMismatch,
                 Ok(DeviceGate::NoUsbPermission) => CommonDeviceGate::NoUsbPermission,
                 Ok(DeviceGate::UsbInUse) => CommonDeviceGate::UsbInUse,
+                Ok(DeviceGate::DongleUpdateRequired) => CommonDeviceGate::DongleUpdateRequired,
                 Err(_unknown_gate) => CommonDeviceGate::Unknown,
             },
             firmware_version,

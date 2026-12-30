@@ -168,7 +168,7 @@ fn play(
         let dir = glass_point(shot.aim, aspect) * eye.unit - from;
         let Some(fired) = round.shoot(shot.shooter, from, dir, shot.ago) else {
             sounds.write(Sound::Tick);
-            let spent = round.phase == Phase::Flying && round.roster.left(shot.shooter) == 0;
+            let spent = round.phase == Phase::Flying && round.shells.left(shot.shooter) == 0;
             let why = if spent {
                 "No shells left"
             } else {

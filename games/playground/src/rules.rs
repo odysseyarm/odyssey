@@ -7,13 +7,16 @@ use bevy::prelude::Resource;
 use crate::dice::Dice;
 use crate::optics::{self, Path, Shape};
 use crate::plates::{self, Plate, Sight};
-use crate::players::Shooter;
+use crate::players::{LATEST, Shooter};
+use crate::roster::Roster;
 
 pub(crate) const ROUND_SECONDS: f32 = 60.0;
 const COUNTDOWN: f32 = 3.0;
 const HITS_PER_MULTIPLIER: u32 = 3;
 const MAX_MULTIPLIER: u32 = 5;
 const SKIP_BONUS: u32 = 100;
+/// Time to see that the round is over. Starting value.
+const SKIM_PAUSE: f32 = 2.0;
 pub(crate) const STEADY_SHOTS: u32 = 10;
 const RINGS: u32 = 10;
 /// Time to look at the plates after the last shot.
@@ -22,6 +25,8 @@ const STEADY_PAUSE: f32 = 4.0;
 const STEADY_IDLE: f32 = 30.0;
 /// Seconds of warning before that.
 const STEADY_WARNING: f32 = 10.0;
+/// Most times as many targets as for one player. More would not find a place. Starting value.
+const MAX_CROWD: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -86,12 +91,25 @@ impl Kind {
         }
     }
 
-    fn slots(self) -> &'static [Vec3] {
-        const FLOAT: [Vec3; 4] = [
+    /// The places for one player. A group has [more](Self::slots).
+    const fn alone(self) -> usize {
+        match self {
+            Self::Float => 4,
+            _ => self.slots().len(),
+        }
+    }
+
+    const fn slots(self) -> &'static [Vec3] {
+        const FLOAT: [Vec3; 8] = [
             Vec3::new(0.0, -0.18, -3.4),
             Vec3::new(-0.55, 0.42, -4.6),
             Vec3::new(0.6, 0.5, -5.2),
             Vec3::new(0.05, 0.75, -6.4),
+            // In front of the baffles, and between them and the pillars.
+            Vec3::new(-1.1, 0.25, -2.6),
+            Vec3::new(1.1, 0.25, -2.6),
+            Vec3::new(-1.04, 0.29, -4.2),
+            Vec3::new(1.04, 0.29, -4.2),
         ];
         const SUNK: [Vec3; 3] = [
             Vec3::new(-0.9, -0.85, -2.5),
@@ -121,6 +139,17 @@ pub(crate) struct Target {
     leaves_at: f32,
 }
 
+/// A target that was hit or has left. The report of a shot arrives late, and two players can shoot
+/// at the same target before either sees the other's hit.
+#[derive(Debug, Clone)]
+struct Gone {
+    target: Target,
+    /// Shots fired before this time on the clock still count.
+    until: f32,
+    /// Each player scores it once.
+    hit_by: Vec<Shooter>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Event {
     Started,
@@ -144,6 +173,8 @@ pub(crate) enum Event {
     Missed {
         by: Shooter,
     },
+    /// Skim takes no more shots.
+    TimeUp,
     Finished,
 }
 
@@ -161,7 +192,7 @@ pub(crate) struct Score {
 }
 
 impl Score {
-    const fn new(shooter: Shooter) -> Self {
+    pub(crate) const fn new(shooter: Shooter) -> Self {
         Self {
             shooter,
             points: 0,
@@ -172,16 +203,6 @@ impl Score {
             streak: 0,
             best_streak: 0,
         }
-    }
-
-    /// The score of a player, which starts with their first shot.
-    pub(crate) fn of(scores: &mut Vec<Self>, shooter: Shooter) -> &mut Self {
-        let index = scores.iter().position(|score| score.shooter == shooter);
-        let index = index.unwrap_or_else(|| {
-            scores.push(Self::new(shooter));
-            scores.len() - 1
-        });
-        &mut scores[index]
     }
 
     /// Counts a shot. One without points is a miss, which ends the streak.
@@ -210,19 +231,15 @@ impl Score {
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct Round {
     mode: Mode,
-    /// The players of Steady, in the order of their numbers.
-    seats: Vec<Shooter>,
-    /// The players who can shoot now.
-    present: Vec<Shooter>,
+    pub(crate) roster: Roster,
     plates: Vec<Plate>,
     last_shot: f32,
-    /// When the last shot of Steady was decided.
+    /// When the round took its last shot. What was fired before that still counts.
     over: Option<f32>,
     /// Seconds since play started. Negative during the countdown.
     pub(crate) clock: f32,
-    /// Scores in the order of the first shots.
-    pub(crate) scores: Vec<Score>,
     targets: Vec<Target>,
+    gone: Vec<Gone>,
     pub(crate) rules: Rules,
     next_at: f32,
     next_id: u32,
@@ -253,14 +270,13 @@ impl Round {
     pub(crate) fn new(mode: Mode, seed: u32, rules: Rules) -> Self {
         Self {
             mode,
-            seats: Vec::new(),
-            present: Vec::new(),
+            roster: Roster::default(),
             plates: Vec::new(),
             last_shot: 0.0,
             over: None,
             clock: -COUNTDOWN,
-            scores: Vec::new(),
             targets: Vec::new(),
+            gone: Vec::new(),
             rules,
             next_at: 0.0,
             next_id: 0,
@@ -273,73 +289,63 @@ impl Round {
     }
 
     pub(crate) fn finished(&self) -> bool {
-        match self.mode {
-            Mode::Skim => self.clock >= ROUND_SECONDS,
-            Mode::Steady => self.over.is_some_and(|at| self.clock >= at + STEADY_PAUSE),
-        }
+        let pause = match self.mode {
+            Mode::Skim => SKIM_PAUSE,
+            Mode::Steady => STEADY_PAUSE,
+        };
+        self.over.is_some_and(|at| self.clock >= at + pause)
     }
 
-    /// Tells Steady who can shoot now. Plates are laid out during the countdown, or once someone
-    /// can play, and then keep their size, so someone who joins later shares one.
+    /// The time of Skim is up, and the results are about to show.
+    pub(crate) fn time_up(&self) -> bool {
+        self.mode == Mode::Skim && self.over.is_some()
+    }
+
+    /// Tells the round who can shoot now. Steady lays out its plates until the first shot. They then
+    /// keep their size, so someone who joins later shares one.
     pub(crate) fn seat(
         &mut self,
-        present: Vec<Shooter>,
+        present: &[Shooter],
         aspect: f32,
         sight: Option<Sight>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        if (self.clock < 0.0 || self.seats.is_empty()) && self.seats != present {
+        let open = self.roster.scores().is_empty() || self.plates.is_empty();
+        if self.mode == Mode::Steady && open && self.roster.present() != present {
+            // The numbers follow the plates.
+            self.roster = Roster::default();
             self.last_shot = self.last_shot.max(self.clock);
             events.extend(self.targets.drain(..).map(Event::Left));
-            self.plates = plates::arrange(&present, aspect, sight);
-            self.seats.clone_from(&present);
+            self.plates = plates::arrange(present, aspect, sight);
             for slot in 0..self.plates.len() {
                 let Plate { center, radius, .. } = self.plates[slot];
                 let target = self.put(Kind::Plate, slot, center, radius, f32::INFINITY);
                 events.push(Event::Appeared(target));
             }
         }
-        for player in &present {
-            if !self.seats.contains(player) {
-                self.seats.push(*player);
-                if let Some(plate) = self.plates.iter_mut().min_by_key(|p| p.owners.len()) {
-                    plate.owners.push(*player);
-                }
+        self.roster.join(present);
+        for player in present {
+            let seated = |plate: &Plate| plate.owners.contains(player);
+            if !self.plates.iter().any(seated)
+                && let Some(plate) = self.plates.iter_mut().min_by_key(|p| p.owners.len())
+            {
+                plate.owners.push(*player);
             }
         }
-        self.present = present;
         events
-    }
-
-    /// Whether a player with a seat is here or has shot. A tracker that drops out for a moment
-    /// comes back to its score, and one that left without a shot was never in the round.
-    fn takes_part(&self, player: Shooter) -> bool {
-        self.present.contains(&player) || self.shots(player) > 0
-    }
-
-    fn players(&self) -> impl Iterator<Item = Shooter> {
-        let seats = self.seats.iter().copied();
-        seats.filter(|player| self.takes_part(*player))
     }
 
     /// The plates, with the owners who take part.
     pub(crate) fn plates(&self) -> Vec<Plate> {
         let mut plates = self.plates.clone();
         for plate in &mut plates {
-            plate.owners.retain(|owner| self.takes_part(*owner));
+            plate.owners.retain(|owner| self.roster.takes_part(*owner));
         }
         plates
     }
 
-    /// Tells players apart when there are several.
-    pub(crate) fn number(&self, shooter: Shooter) -> Option<usize> {
-        let seat = self.seats.iter().position(|seat| *seat == shooter)?;
-        (self.players().count() > 1).then_some(seat + 1)
-    }
-
     pub(crate) fn shots(&self, shooter: Shooter) -> u32 {
-        let score = self.scores.iter().find(|score| score.shooter == shooter);
-        score.map_or(0, |score| score.shots)
+        self.roster.score_of(shooter).map_or(0, |score| score.shots)
     }
 
     /// Seconds until Steady ends because nobody shoots, once that is close.
@@ -351,11 +357,12 @@ impl Round {
 
     /// The players with the most points, once a Steady round with several players is decided.
     pub(crate) fn winners(&self) -> Vec<Shooter> {
-        if self.over.is_none() || self.players().count() < 2 {
+        if self.over.is_none() || self.roster.players().count() < 2 {
             return Vec::new();
         }
-        let best = self.scores.iter().map(|score| score.points).max();
-        self.scores
+        let scores = self.roster.scores();
+        let best = scores.iter().map(|score| score.points).max();
+        scores
             .iter()
             .filter(|score| score.points > 0 && Some(score.points) == best)
             .map(|score| score.shooter)
@@ -363,17 +370,10 @@ impl Round {
     }
 
     fn decide(&mut self) {
-        let done = !self.scores.is_empty()
-            && self
-                .players()
-                .all(|player| self.shots(player) >= STEADY_SHOTS);
+        let done = self.roster.all(|player| self.shots(player) >= STEADY_SHOTS);
         if self.over.is_none() && (done || self.clock >= self.last_shot + STEADY_IDLE) {
             self.over = Some(self.clock);
         }
-    }
-
-    fn score(&mut self, shooter: Shooter) -> &mut Score {
-        Score::of(&mut self.scores, shooter)
     }
 
     pub(crate) fn advance(&mut self, seconds: f32) -> Vec<Event> {
@@ -388,82 +388,101 @@ impl Round {
         }
         if self.mode == Mode::Steady {
             self.decide();
+        } else if self.over.is_none() && self.clock >= ROUND_SECONDS {
+            self.over = Some(ROUND_SECONDS);
+            events.push(Event::TimeUp);
         }
         if self.finished() {
             events.extend(self.targets.drain(..).map(Event::Left));
             events.push(Event::Finished);
             return events;
         }
-        let (clock, rules) = (self.clock, self.rules);
+        if self.mode == Mode::Steady {
+            return events;
+        }
+        let (clock, rules, over) = (self.clock, self.rules, self.over);
+        self.gone.retain(|gone| gone.until > clock - LATEST);
         self.targets.retain(|target| {
-            let stays = target.leaves_at > clock && rules.allow(target.kind);
+            let stays = over.is_none() && target.leaves_at > clock && rules.allow(target.kind);
             if !stays {
                 events.push(Event::Left(*target));
+                self.gone.push(Gone {
+                    target: *target,
+                    until: target.leaves_at.min(over.unwrap_or(clock)),
+                    hit_by: Vec::new(),
+                });
             }
             stays
         });
-        if self.mode == Mode::Steady {
+        if over.is_some() {
             return events;
         }
         while self.next_at <= self.clock {
             if let Some(target) = self.appear() {
                 events.push(Event::Appeared(target));
             }
-            // From one every 1.6 s to one every 0.7 s.
-            self.next_at += 1.6 - 0.9 * (self.next_at / ROUND_SECONDS);
+            // From one every 1.6 s to one every 0.7 s, and more for a group.
+            let crowd = f32::midpoint(self.roster.size() as f32, 1.0);
+            let wait = 1.6 - 0.9 * (self.next_at / ROUND_SECONDS);
+            self.next_at += wait / crowd.min(MAX_CROWD);
         }
         events
     }
 
-    /// `glass` is where the player aims on the screen plane, seen from `eye`.
-    pub(crate) fn shoot(&mut self, by: Shooter, eye: Vec3, glass: Vec3) -> (Path, Vec<Event>) {
-        let obstacles = PILLARS.iter().chain(&BAFFLES);
-        let mut shapes: Vec<Shape> = self
-            .targets
-            .iter()
-            .map(
-                |&Target {
-                     kind,
-                     center,
-                     radius,
-                     ..
-                 }| match kind {
-                    Kind::Plate => Shape::Disc { center, radius },
-                    _ => Shape::Sphere { center, radius },
-                },
-            )
-            .collect();
-        shapes.extend(obstacles.map(|&(center, half)| Shape::Block { center, half }));
-        let path = optics::trace(glass, glass - eye, &shapes);
-        if self.clock < 0.0 || self.over.is_some() || self.finished() {
+    /// `glass` is where the player aims on the screen plane, seen from `eye`. The shot was fired `ago`
+    /// seconds before now.
+    pub(crate) fn shoot(
+        &mut self,
+        by: Shooter,
+        eye: Vec3,
+        glass: Vec3,
+        ago: f32,
+    ) -> (Path, Vec<Event>) {
+        let fired = self.clock - ago;
+        let (path, struck) = follow(eye, glass, &self.targets);
+        if fired < 0.0 || self.over.is_some_and(|over| fired >= over) {
             return (path, Vec::new());
         }
-        let struck = path.hit.filter(|index| *index < self.targets.len());
         if self.mode == Mode::Steady {
             let target = struck.map(|index| self.targets[index]);
             let events = self.mark(by, target, path.points[path.points.len() - 1]);
             return (path, events);
         }
-        let target = struck.map(|index| self.targets.remove(index));
-        let score = self.score(by);
-        let Some(target) = target else {
-            score.count(0);
-            return (path, vec![Event::Missed { by }]);
-        };
-        let skips = path.skips;
+        if let Some(index) = struck {
+            let target = self.targets.remove(index);
+            self.gone.push(Gone {
+                target,
+                until: self.clock + LATEST,
+                hit_by: vec![by],
+            });
+            let event = self.hit(by, target, path.skips);
+            return (path, vec![event]);
+        }
+        let counts = |gone: &&mut Gone| fired < gone.until && !gone.hit_by.contains(&by);
+        let mut gone: Vec<_> = self.gone.iter_mut().filter(counts).collect();
+        let targets: Vec<_> = gone.iter().map(|gone| gone.target).collect();
+        let (late, struck) = follow(eye, glass, &targets);
+        if let Some(index) = struck {
+            gone[index].hit_by.push(by);
+            let event = self.hit(by, targets[index], late.skips);
+            return (late, vec![event]);
+        }
+        self.roster.score(by).count(0);
+        (path, vec![Event::Missed { by }])
+    }
+
+    fn hit(&mut self, by: Shooter, target: Target, skips: u32) -> Event {
         let bonus = if skips > 0 { SKIP_BONUS } else { 0 };
+        let score = self.roster.score(by);
         let points = (target.kind.points() + bonus) * score.multiplier();
         score.count(points);
         score.skip_hits += u32::from(skips > 0);
-        (
-            path,
-            vec![Event::Hit {
-                by,
-                target,
-                points,
-                skips,
-            }],
-        )
+        Event::Hit {
+            by,
+            target,
+            points,
+            skips,
+        }
     }
 
     fn mark(&mut self, by: Shooter, target: Option<Target>, at: Vec3) -> Vec<Event> {
@@ -475,7 +494,7 @@ impl Round {
         if target.is_some_and(|target| !own(target)) {
             return vec![Event::WrongPlate { by }];
         }
-        let score = self.score(by);
+        let score = self.roster.score(by);
         // Not `Score::count`, because Steady has no streak, and the points would show a multiplier.
         score.shots += 1;
         let event = target.map_or(Event::Missed { by }, |target| {
@@ -502,16 +521,29 @@ impl Round {
         } else {
             Kind::Float
         };
-        let free: Vec<usize> = (0..kind.slots().len())
-            .filter(|slot| {
-                !self
-                    .targets
-                    .iter()
-                    .any(|t| t.kind == kind && t.slot == *slot)
-            })
-            .collect();
-        let slot = *free.get(self.dice.roll(free.len().max(1) as u32) as usize)?;
+        let mut free = self.free(kind);
+        if free.is_empty() {
+            let kinds = [Kind::Float, Kind::Sunk, Kind::Lean, Kind::Mirror];
+            let allowed = kinds.into_iter().filter(|kind| self.rules.allow(*kind));
+            free = allowed.flat_map(|kind| self.free(kind)).collect();
+        }
+        let (kind, slot) = *free.get(self.dice.roll(free.len().max(1) as u32) as usize)?;
         Some(self.place(kind, slot, self.next_at + 5.0))
+    }
+
+    /// The places of `kind` without a target. A late shot must not hit what comes after its target.
+    fn free(&self, kind: Kind) -> Vec<(Kind, usize)> {
+        let gone = self.gone.iter().map(|gone| &gone.target);
+        let taken: Vec<_> = self.targets.iter().chain(gone).collect();
+        let places = if self.roster.size() > 1 {
+            kind.slots().len()
+        } else {
+            kind.alone()
+        };
+        (0..places)
+            .filter(|slot| !taken.iter().any(|t| t.kind == kind && t.slot == *slot))
+            .map(|slot| (kind, slot))
+            .collect()
     }
 
     fn place(&mut self, kind: Kind, slot: usize, leaves_at: f32) -> Target {
@@ -540,6 +572,23 @@ impl Round {
         self.targets.push(target);
         target
     }
+}
+
+/// The path of a shot among `targets` and the obstacles, and the index of the target that it hits.
+fn follow(eye: Vec3, glass: Vec3, targets: &[Target]) -> (Path, Option<usize>) {
+    let solids = targets.iter().map(|target| {
+        let &Target { center, radius, .. } = target;
+        match target.kind {
+            Kind::Plate => Shape::Disc { center, radius },
+            _ => Shape::Sphere { center, radius },
+        }
+    });
+    let obstacles = PILLARS.iter().chain(&BAFFLES);
+    let obstacles = obstacles.map(|&(center, half)| Shape::Block { center, half });
+    let shapes: Vec<Shape> = solids.chain(obstacles).collect();
+    let path = optics::trace(glass, glass - eye, &shapes);
+    let struck = path.hit.filter(|index| *index < targets.len());
+    (path, struck)
 }
 
 #[cfg(test)]

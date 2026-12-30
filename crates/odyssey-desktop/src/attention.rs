@@ -1,7 +1,7 @@
 //! What on the Devices page needs someone to act, for the mark beside it in the menu.
 
 use odyssey_hub_common::accessory::AccessoryConnectionState;
-use odyssey_hub_common::device::DfuMode;
+use odyssey_hub_common::device::{DeviceGate, DfuMode};
 
 use crate::hub::Hub;
 use crate::views::{device_name_in, dongle_message, gate_message};
@@ -10,6 +10,8 @@ use crate::views::{device_name_in, dongle_message, gate_message};
 pub(crate) fn problems(hub: &Hub) -> Vec<String> {
     let trackers = hub.devices.iter().filter_map(|device| {
         let problem = match gate_message(device.gate) {
+            // The dongle is in this list too, and it is what has to be updated.
+            Some(_) if device.gate == DeviceGate::DongleUpdateRequired => return None,
             Some(message) => message,
             None if device.dfu != DfuMode::None && !device.control => {
                 "In update mode. Finish or restart its firmware update."
@@ -55,7 +57,7 @@ mod tests {
     use odyssey_hub_common::accessory::{
         AccessoryConnectionInfo, AccessoryInfo, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
     };
-    use odyssey_hub_common::device::{Device, DeviceGate};
+    use odyssey_hub_common::device::Device;
 
     use super::*;
     use crate::hub::HubHandle;
@@ -73,6 +75,11 @@ mod tests {
                         gate: DeviceGate::UpdateRequired,
                         name: Device::name_bytes("Red pistol"),
                         ..tracker([2; 6])
+                    },
+                    // Its dongle is what has to be updated.
+                    Device {
+                        gate: DeviceGate::DongleUpdateRequired,
+                        ..tracker([7; 6])
                     },
                     // It is being updated right now.
                     Device {

@@ -17,6 +17,8 @@ pub(super) enum Unserved {
     UpdateRequired,
     /// The unit's minimum wire-protocol version exceeds the maximum this Desktop build supports.
     DesktopUpdateRequired,
+    /// The dongle that reaches the unit only speaks older wire protocols. The unit is fine.
+    DongleUpdateRequired,
     /// A unit behind Bluetooth or a dongle that does not answer `Hello`.
     ConnectOverUsb,
 }
@@ -27,18 +29,23 @@ impl Unserved {
         match self {
             Self::UpdateRequired => DeviceGate::UpdateRequired,
             Self::DesktopUpdateRequired => DeviceGate::DesktopUpdateRequired,
+            Self::DongleUpdateRequired => DeviceGate::DongleUpdateRequired,
             Self::ConnectOverUsb => DeviceGate::ConnectOverUsb,
         }
     }
 }
 
-/// The device-list entry of a unit behind Bluetooth that answered but is not served. Without a
-/// `Hello` its BLE address stands in for its uuid, and nothing else about it is known.
+/// The device-list entry of a unit behind Bluetooth that is not served. Without a `Hello` its BLE
+/// address stands in for its uuid, and nothing else about it is known.
 pub(super) fn unserved_radio_device(
     address: [u8; 6],
     name: [u8; 33],
     unserved: Unserved,
+    hello: Option<&Hello>,
 ) -> Device {
+    if let Some(hello) = hello {
+        return radio_device(hello, unserved.gate(), name, DeviceAvailability::default());
+    }
     Device {
         uuid: address,
         transport: Transport::UsbMux,
@@ -58,11 +65,11 @@ pub(super) fn unserved_radio_device(
     }
 }
 
-/// The device-list entry of a unit behind Bluetooth that a handler serves, before it gets a link:
-/// it has no control and no events yet. `update_only` units speak an older protocol.
+/// The device-list entry of a unit behind Bluetooth that answered `Hello`, without a link: it has
+/// no control and no events.
 pub(super) fn radio_device(
     hello: &Hello,
-    update_only: bool,
+    gate: DeviceGate,
     name: [u8; 33],
     availability: DeviceAvailability,
 ) -> Device {
@@ -74,11 +81,7 @@ pub(super) fn radio_device(
         transport: Transport::UsbMux,
         control: false,
         dfu: DfuMode::None,
-        gate: if update_only {
-            DeviceGate::UpdateRequired
-        } else {
-            schema_gate(hello.serial, hello)
-        },
+        gate,
         firmware_identity: firmware_identity(hello).unwrap_or_default(),
         firmware_version: hello.firmware_version.core(),
         events_transport: EventsTransport::Bluetooth,
@@ -92,7 +95,7 @@ pub(super) fn radio_device(
     }
 }
 
-/// A unit that answered, or the reason it will not be served.
+/// A unit to serve, or the reason it will not be served and what it said about itself.
 pub(super) enum Connection {
     Ready { device: VmDevice, hello: Box<Hello> },
     Unserved(Unserved, Option<Box<Hello>>),
@@ -101,12 +104,14 @@ pub(super) enum Connection {
 /// Sorts a connection attempt. Only errors that are not a gate outcome stay errors.
 pub(super) fn classify(attempt: Result<Session>) -> Result<Connection> {
     match attempt {
-        Ok(Session::Ready { device, hello } | Session::UpdateOnly { device, hello }) => {
-            Ok(Connection::Ready { device, hello })
-        }
-        Ok(Session::DfuOnly { hello }) => {
+        Ok(Session::Ready { device, hello }) => Ok(Connection::Ready { device, hello }),
+        Ok(Session::DfuOnly { hello } | Session::UpdateOnly { hello, .. }) => {
             Ok(Connection::Unserved(Unserved::UpdateRequired, Some(hello)))
         }
+        Ok(Session::DongleUpdateRequired { hello }) => Ok(Connection::Unserved(
+            Unserved::DongleUpdateRequired,
+            Some(hello),
+        )),
         Ok(Session::UpdateRequired) => Ok(Connection::Unserved(Unserved::UpdateRequired, None)),
         Ok(Session::DesktopUpdateRequired) => {
             info!("A unit requires a newer Odyssey Desktop");
@@ -240,23 +245,33 @@ mod tests {
     }
 
     #[test]
-    fn a_radio_unit_is_listed_with_what_its_hello_says() {
-        let readable = hello("1.2.3", odyssey_protocol::DATA_SCHEMA_HASH);
-        let mut unreadable = hello("1.2.3", [0xAA; 8]);
-        unreadable.extensions.0.clear();
-        for (hello, update_only, gate) in [
-            (&readable, false, DeviceGate::None),
-            (&unreadable, false, DeviceGate::SchemaMismatch),
-            (&unreadable, true, DeviceGate::UpdateRequired),
+    fn an_unserved_radio_unit_is_listed_with_what_its_hello_says() {
+        let mut older = hello("1.2.3", [0xAA; 8]);
+        older.extensions.0.clear();
+        for (session, expected) in [
+            (
+                Session::DfuOnly {
+                    hello: Box::new(older.clone()),
+                },
+                DeviceGate::UpdateRequired,
+            ),
+            (
+                Session::DongleUpdateRequired {
+                    hello: Box::new(older.clone()),
+                },
+                DeviceGate::DongleUpdateRequired,
+            ),
         ] {
-            let device = radio_device(
-                hello,
-                update_only,
-                Device::name_bytes("unit"),
-                DeviceAvailability::default(),
-            );
-            assert_eq!(device.gate, gate);
+            let Ok(Connection::Unserved(unserved, hello)) = classify(Ok(session)) else {
+                panic!("{expected:?} is not served");
+            };
+            let name = Device::name_bytes("unit");
+            let device = unserved_radio_device([7; 6], name, unserved, hello.as_deref());
+            assert_eq!(device.gate, expected);
+            assert_eq!(device.uuid, older.serial);
+            assert_eq!(device.product_id, older.product_id);
             assert_eq!(device.firmware_version, [1, 2, 3]);
+            assert_eq!(device.name(), "unit");
             assert!(!device.control && !device.events_connected);
         }
     }
@@ -270,7 +285,7 @@ mod tests {
                 DeviceGate::DesktopUpdateRequired,
             ),
         ] {
-            let device = unserved_radio_device([7; 6], Device::name_bytes("unit"), unserved);
+            let device = unserved_radio_device([7; 6], Device::name_bytes("unit"), unserved, None);
             assert_eq!(device.uuid, [7; 6], "{unserved:?}");
             assert_eq!(device.gate, state, "{unserved:?}");
             assert!(!device.control, "{unserved:?}");

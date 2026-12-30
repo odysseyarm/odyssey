@@ -94,6 +94,10 @@ fn hub_gates_round_trip() {
             DeviceGate::NoUsbPermission,
         ),
         (CommonDeviceGate::UsbInUse, DeviceGate::UsbInUse),
+        (
+            CommonDeviceGate::DongleUpdateRequired,
+            DeviceGate::DongleUpdateRequired,
+        ),
     ] {
         let wire = Device {
             uuid: vec![0; 6],
