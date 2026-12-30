@@ -272,6 +272,10 @@ class SelectionTests(unittest.TestCase):
             select("sdk/odyssey-hub-client-uniffi/uniffi.toml"), {"uniffi"}
         )
 
+    def test_a_changed_call_in_one_sdk_runs_the_comparison_with_the_other(self) -> None:
+        affected = select("sdk/odyssey-hub-client-uniffi/src/client.rs")
+        self.assertLessEqual({"ffi", "uniffi"}, affected)
+
     def test_samples_run_the_suite_that_builds_them(self) -> None:
         self.assertEqual(select("sdk/odyssey-hub-client-ffi/samples/a.c"), {"ffi"})
 
