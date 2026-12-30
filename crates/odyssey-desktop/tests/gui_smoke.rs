@@ -360,14 +360,28 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
 /// Closing the window quits Odyssey, after a question while a game follows the trackers.
 #[cfg(windows)]
 fn check_quit(desktop: &mut Desktop, runtime: &tokio::runtime::Runtime) {
+    use odyssey_sim::{Command, Target};
+
+    let client = desktop.client.as_mut().expect("the app is connected");
     let _game = runtime.block_on(async {
+        odyssey_hub_server::sim::Control::connect()
+            .await
+            .expect("connect to the simulator")
+            .execute(Target::default(), Command::UnitUsb { plugged: true })
+            .await
+            .expect("plug in a simulated tracker");
         let game = odyssey_hub_client::client::Client::connect()
             .await
             .expect("connect as a game does");
         game.subscribe_events().await.expect("follow the trackers")
     });
+    client
+        .click(Selector::id("Home"))
+        .expect("go to the page that names the tracker");
+    client
+        .wait_visible(&Selector::id("change-tracker"), Duration::from_secs(10))
+        .expect("the tracker connects");
     close_window(&desktop.child);
-    let client = desktop.client.as_mut().expect("the app is connected");
     let quit = Selector::id("question-confirm");
     client
         .wait_visible(&quit, Duration::from_secs(5))
