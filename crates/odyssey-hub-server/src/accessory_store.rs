@@ -20,7 +20,7 @@ pub(crate) struct AccessoryStore {
 
 /// Why the accessories stay as they are.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AccessoryEditError {
+pub enum AccessoryEditError {
     #[error("accessory not found")]
     NotFound,
     #[error(transparent)]

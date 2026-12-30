@@ -95,7 +95,7 @@ async fn every_simulated_unit_and_dongle_is_managed_without_usb_discovery() {
 
 #[tokio::test]
 async fn a_tracker_and_a_dongle_that_are_plugged_in_pair_without_a_pairing_window() {
-    use odyssey_hub_server_interface::DonglePairing;
+    use odyssey_hub_common::dongle::DonglePairing;
     use odyssey_protocol::control::ble_address;
 
     let simulator = Simulator::new();

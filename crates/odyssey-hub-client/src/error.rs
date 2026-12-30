@@ -67,6 +67,16 @@ impl RpcError {
             .filter(|problem| !matches!(problem, AccessoryProblem::Other(_)))
     }
 
+    /// The answer to a request to zero without a sight offset, which an older hub calls invalid.
+    /// Nothing else about such a request can be.
+    pub(crate) fn from_rezero(status: tonic::Status) -> Self {
+        Self(if status.code() == tonic::Code::InvalidArgument {
+            tonic::Status::unimplemented("Odyssey Desktop is too old to keep the sight offset")
+        } else {
+            status
+        })
+    }
+
     /// Consumes the error, returning its gRPC status.
     ///
     /// Since: Odyssey Desktop 0.6.3.

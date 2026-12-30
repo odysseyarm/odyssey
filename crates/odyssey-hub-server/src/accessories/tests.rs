@@ -1,10 +1,11 @@
 use odyssey_hub_common::device::Device;
+use odyssey_hub_common::dongle::DongleInfo;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 
 use super::*;
 use crate::device_list::Finder;
 use crate::device_list::tests::device;
-use crate::device_tasks::{DongleInfo, DongleTaskMessage};
+use crate::device_tasks::DongleTaskMessage;
 
 const LAST_SCREEN: ScreenId = ScreenId::new(odyssey_common::MAX_SCREEN_ID);
 

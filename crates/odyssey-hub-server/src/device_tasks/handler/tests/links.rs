@@ -15,7 +15,7 @@ use super::{
     over_dongle, over_radio, start_handler, start_handler_with_links, start_unit_over_ble,
 };
 use crate::device_tasks::handler::CALL_TIMEOUT;
-use crate::device_tasks::messages::{DeviceTaskMessage, Message};
+use crate::device_tasks::messages::{DeviceTaskMessage, ImpactSetting, Message};
 
 async fn simulated_dongle(simulator: &odyssey_sim::Simulator) -> odyssey_usb::device::MuxDevice {
     simulator
@@ -102,7 +102,7 @@ async fn a_tracker_that_moves_to_a_dongle_is_not_controlled_over_its_old_link() 
         .send(DeviceTaskMessage::RemoveRadio(Arc::clone(&computer)))
         .await;
     harness
-        .ask(|reply| DeviceTaskMessage::CancelPairing { reply })
+        .ask(|reply| DeviceTaskMessage::ClearBond { reply })
         .await
         .expect_err("a dongle carries no control");
     assert_eq!(old.requests().len(), 0);
@@ -442,13 +442,11 @@ async fn pulling_usb_gives_control_back_to_the_bluetooth_link() {
         assert_eq!(unplugged.transport, Transport::UsbMux);
         assert_eq!(unplugged.control, !moves_to_a_dongle);
         let (reply, answer) = oneshot::channel();
-        harness
-            .send(DeviceTaskMessage::CancelPairing { reply })
-            .await;
+        harness.send(DeviceTaskMessage::ClearBond { reply }).await;
         let answer = answer.await.unwrap();
         assert_eq!(answer.is_ok(), !moves_to_a_dongle);
         if !moves_to_a_dongle {
-            assert!(ble.receives(|r| matches!(r, Request::CancelPairing)).await);
+            assert!(ble.receives(|r| matches!(r, Request::ClearBonds)).await);
         }
     }
 }
@@ -469,7 +467,7 @@ async fn a_request_that_fails_over_a_pulled_cable_goes_over_ble() {
     let (reply, answer) = oneshot::channel();
     harness
         .send(DeviceTaskMessage::WriteConfig {
-            kind: 0,
+            setting: ImpactSetting::Threshold,
             value: 42,
             reply,
         })

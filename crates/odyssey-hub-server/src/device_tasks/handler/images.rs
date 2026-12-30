@@ -1,27 +1,31 @@
-//! Live image capture for the image RPC, run inside the unit's handler.
+//! Live image capture, run inside the unit's handler.
 //!
 //! Camera ownership stays in the handler, next to the unit's controls and transport
-//! changes, instead of an RPC task opening another USB handle.
+//! changes, instead of another task opening another USB handle.
+
+use std::time::Duration;
 
 use futures::StreamExt as _;
-use futures::stream::BoxStream;
 use odyssey_protocol::ProductId;
-use odyssey_protocol::image::{ImageFrame, ImageStatusCode, ImageStreamConfig};
+use odyssey_protocol::image::{
+    IMAGE_LEASE_RENEW_INTERVAL_MS, ImageFrame, ImageStatusCode, ImageStreamConfig,
+};
 use odyssey_usb::image::ImageStream;
-use tonic::Status;
+use tokio::time::{Interval, MissedTickBehavior, interval};
 use tracing::warn;
 
 use super::{DeviceHandler, Link};
-use crate::device_tasks::image_stream::{ImageDelivery, ImageResponseStream};
+use crate::device_tasks::image_stream::{ImageDelivery, ImageError, ImageFrames};
 
 // Budget for starting or stopping an image session. A start can need a status wait and a
 // cleanup Stop before it reports old firmware as unsupported, and the budget covers both.
-const IMAGE_SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+const IMAGE_SESSION_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(super) struct ImageSession {
     stream: ImageStream,
     delivery: ImageDelivery,
-    renewals: BoxStream<'static, ()>,
+    /// When to tell the unit that somebody still wants the pictures.
+    renewal: Interval,
 }
 
 pub(super) async fn next_image_event(
@@ -34,43 +38,29 @@ pub(super) async fn next_image_event(
         tokio::select! {
             biased;
             () = session.delivery.closed() => return None,
-            renewal = session.renewals.next() => match renewal {
-                // A closed stream already reports Closed through the frame path.
-                Some(()) => { let _ = session.stream.renew_lease(); }
-                None => return None,
-            },
+            // A closed stream already reports Closed through the frame path.
+            _ = session.renewal.tick() => { let _ = session.stream.renew_lease(); }
             frame = session.stream.next() => return frame,
         }
     }
 }
 
-fn image_error(error: odyssey_usb::Error) -> Status {
+fn image_error(error: odyssey_usb::Error) -> ImageError {
     match error {
         odyssey_usb::Error::ImageUsbRequired
-        | odyssey_usb::Error::ImageStatus(ImageStatusCode::UsbRequired) => {
-            Status::failed_precondition("image capture requires USB events transport")
-        }
+        | odyssey_usb::Error::ImageStatus(ImageStatusCode::UsbRequired) => ImageError::NoCable,
         odyssey_usb::Error::ImageUnsupported
-        | odyssey_usb::Error::ImageStatus(ImageStatusCode::Unsupported) => {
-            // Not "unimplemented", which tells a client that the hub is too old for the call.
-            Status::failed_precondition("device firmware does not support live images")
-        }
+        | odyssey_usb::Error::ImageStatus(ImageStatusCode::Unsupported) => ImageError::Unsupported,
         odyssey_usb::Error::ImageStatus(ImageStatusCode::UnsupportedCamera) => {
-            Status::invalid_argument("camera is not supported by this device")
+            ImageError::UnsupportedCamera
         }
-        odyssey_usb::Error::ImageStatus(ImageStatusCode::Busy) => {
-            Status::resource_exhausted("device already has an active image session")
-        }
+        odyssey_usb::Error::ImageStatus(ImageStatusCode::Busy) => ImageError::Busy,
         odyssey_usb::Error::ImageStatus(ImageStatusCode::RebootRequired) => {
-            Status::failed_precondition(
-                "Legacy image mode requires reboot/power-cycle and reconnect to restore tracking.",
-            )
+            ImageError::RebootRequired
         }
-        odyssey_usb::Error::ImageStatus(ImageStatusCode::LeaseExpired) => {
-            Status::deadline_exceeded("image capture lease expired; device restored tracking")
-        }
-        odyssey_usb::Error::InvalidImage(reason) => Status::data_loss(reason),
-        error => Status::unavailable(format!("image transport failed: {error}")),
+        odyssey_usb::Error::ImageStatus(ImageStatusCode::LeaseExpired) => ImageError::LeaseExpired,
+        odyssey_usb::Error::InvalidImage(reason) => ImageError::Damaged(reason),
+        error => ImageError::Transport(error.to_string()),
     }
 }
 
@@ -91,8 +81,7 @@ impl DeviceHandler {
     pub(super) async fn start_image_session(
         &mut self,
         config: ImageStreamConfig,
-        renewals: BoxStream<'static, ()>,
-    ) -> Result<ImageResponseStream, Status> {
+    ) -> Result<ImageFrames, ImageError> {
         if self
             .image_session
             .as_ref()
@@ -101,27 +90,19 @@ impl DeviceHandler {
             self.stop_image_session(None).await;
         }
         if self.image_session.is_some() {
-            return Err(Status::resource_exhausted(
-                "device already has an active image session",
-            ));
+            return Err(ImageError::Busy);
         }
         if self.image_reboot_required {
-            return Err(Status::failed_precondition(
-                "Legacy image mode requires reboot/power-cycle and reconnect.",
-            ));
+            return Err(ImageError::RebootRequired);
         }
         if !ImageStreamConfig::FPS.contains(&config.fps) {
-            return Err(Status::invalid_argument(
-                "image FPS must be between 1 and 15",
-            ));
+            return Err(ImageError::UnsupportedRate);
         }
         let Some(device) = (self.links.cable())
             .filter(|cable| cable.can_stream())
             .map(|cable: &Link| cable.device.clone())
         else {
-            return Err(Status::failed_precondition(
-                "image capture requires connected USB events transport",
-            ));
+            return Err(ImageError::NoCable);
         };
         // Firmware owns marker/image interleaving. Keep IMU, impact and battery
         // subscriptions alive rather than disabling every sensor for diagnostics.
@@ -144,17 +125,19 @@ impl DeviceHandler {
                 }
                 return Err(match result {
                     Ok(Err(error)) => image_error(error),
-                    Err(_) => Status::deadline_exceeded("image start timed out"),
+                    Err(_) => ImageError::StartTimedOut,
                     Ok(Ok(_)) => unreachable!(),
                 });
             }
         };
         self.image_reboot_required = needs_reboot_after_images(self.device.product_id);
         let (delivery, response) = ImageDelivery::channel();
+        let mut renewal = interval(Duration::from_millis(IMAGE_LEASE_RENEW_INTERVAL_MS));
+        renewal.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.image_session = Some(ImageSession {
             stream,
             delivery,
-            renewals,
+            renewal,
         });
         Ok(response)
     }
@@ -163,7 +146,7 @@ impl DeviceHandler {
         match frame {
             Some(Ok(frame)) => {
                 if let Some(session) = &self.image_session {
-                    session.delivery.publish(frame.into());
+                    session.delivery.publish(frame);
                 }
             }
             Some(Err(error)) => self.stop_image_session(Some(image_error(error))).await,
@@ -171,7 +154,7 @@ impl DeviceHandler {
         }
     }
 
-    pub(super) async fn stop_image_session(&mut self, error: Option<Status>) {
+    pub(super) async fn stop_image_session(&mut self, error: Option<ImageError>) {
         let Some(mut session) = self.image_session.take() else {
             return;
         };
@@ -192,7 +175,7 @@ impl DeviceHandler {
             }
             Err(_) => {
                 warn!("Image stop timed out for {:02x?}", self.device.uuid);
-                Some(Status::deadline_exceeded("image stop timed out"))
+                Some(ImageError::StopTimedOut)
             }
         };
         session.delivery.finish(error.or(cleanup_error));

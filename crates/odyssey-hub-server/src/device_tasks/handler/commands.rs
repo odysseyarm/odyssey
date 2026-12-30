@@ -3,9 +3,9 @@
 
 use std::pin::pin;
 
+use odyssey_hub_common::bond::{Bond, SystemPairingResult};
 use odyssey_hub_common::config::ScreenExposurePreset;
 use odyssey_hub_common::device::Device;
-use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_protocol::control::ble_address;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::pag7665::{
@@ -20,44 +20,27 @@ use tracing::{Instrument as _, debug, info, warn};
 use super::{
     CALL_TIMEOUT, DeviceHandler, Link, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout,
 };
-use crate::device_tasks::messages::{
-    BondInfo, Message, Reply, SystemPairingOutcome, TaskError, pairing_failure,
-};
+use crate::device_tasks::messages::{ImpactSetting, Message, Reply, TaskError};
 use crate::device_tasks::native_ble;
 
-/// A setting that clients can read and write by number.
-#[derive(Clone, Copy)]
-enum Setting {
-    ImpactThreshold,
-    SuppressMs,
-}
-
-impl Setting {
-    fn from_kind(kind: u8) -> Result<Self, TaskError> {
-        match kind {
-            0 => Ok(Self::ImpactThreshold),
-            1 => Ok(Self::SuppressMs),
-            _ => Err(format!("unknown config kind: {kind}").into()),
-        }
-    }
-
+impl ImpactSetting {
     fn id(self) -> ConfigId {
         match self {
-            Self::ImpactThreshold => ConfigId::ImpactThreshold,
+            Self::Threshold => ConfigId::ImpactThreshold,
             Self::SuppressMs => ConfigId::SuppressMs,
         }
     }
 
     fn with_value(self, value: u8) -> ConfigValue {
         match self {
-            Self::ImpactThreshold => ConfigValue::ImpactThreshold(value),
+            Self::Threshold => ConfigValue::ImpactThreshold(value),
             Self::SuppressMs => ConfigValue::SuppressMs(value),
         }
     }
 
     fn value_in(self, answer: &ConfigValue) -> Result<u8, TaskError> {
         match (self, answer) {
-            (Self::ImpactThreshold, ConfigValue::ImpactThreshold(value))
+            (Self::Threshold, ConfigValue::ImpactThreshold(value))
             | (Self::SuppressMs, ConfigValue::SuppressMs(value)) => Ok(*value),
             _ => Err("the tracker answered with another setting".into()),
         }
@@ -281,14 +264,7 @@ impl DeviceHandler {
         let _ = reply.send(result.and(kept));
     }
 
-    pub(super) async fn on_read_config(&mut self, kind: u8, reply: Reply<u8>) {
-        let setting = match Setting::from_kind(kind) {
-            Ok(setting) => setting,
-            Err(error) => {
-                let _ = reply.send(Err(error));
-                return;
-            }
-        };
+    pub(super) async fn on_read_config(&mut self, setting: ImpactSetting, reply: Reply<u8>) {
         let links = self.request_links();
         self.pause_sensor_streams(&links, "ReadConfig").await;
         let result = call_over_links(
@@ -302,14 +278,13 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
-    pub(super) async fn on_write_config(&mut self, kind: u8, value: u8, reply: Reply<()>) {
-        let config = match Setting::from_kind(kind) {
-            Ok(setting) => setting.with_value(value),
-            Err(error) => {
-                let _ = reply.send(Err(error));
-                return;
-            }
-        };
+    pub(super) async fn on_write_config(
+        &mut self,
+        setting: ImpactSetting,
+        value: u8,
+        reply: Reply<()>,
+    ) {
+        let config = setting.with_value(value);
         let links = self.request_links();
         self.pause_sensor_streams(&links, "WriteConfig").await;
         let result = call_over_links(
@@ -335,77 +310,6 @@ impl DeviceHandler {
         )
         .await;
         self.end_saving().await;
-        let _ = reply.send(result);
-    }
-
-    pub(super) async fn on_start_pairing(&mut self, timeout_ms: u32, reply: Reply<()>) {
-        let uuid = self.device.uuid;
-        let device = match self.pairing_link() {
-            Ok(device) => device,
-            Err(error) => {
-                let _ = reply.send(Err(error));
-                return;
-            }
-        };
-        info!("StartPairing: sending start_pairing({timeout_ms}ms) to device {uuid:02x?}");
-        let result = call_with_timeout(
-            SLOW_CALL_TIMEOUT,
-            "start_pairing",
-            device.start_pairing(timeout_ms),
-        )
-        .await;
-        info!("StartPairing result for {uuid:02x?}: {result:?}");
-        if result.is_ok() {
-            self.spawn_pairing_result_watcher(device);
-        }
-        let _ = reply.send(result);
-    }
-
-    /// Reports the outcome of a pairing attempt as a `PairingResult` event once the unit
-    /// settles it. An attempt that a newer one replaces reports nothing.
-    ///
-    /// Detached on purpose: it only waits for one answer from the unit and broadcasts it,
-    /// and it ends on its own when the link drops.
-    fn spawn_pairing_result_watcher(&self, device: VmDevice) {
-        let context = self.context.clone();
-        let reporting_device = self.device.clone();
-        tokio::spawn(
-            async move {
-                let (success, paired_address, paired_name, error) =
-                    match device.wait_pairing_event().await {
-                        Ok(bonded) => (true, bonded.addr, bonded.name.to_string(), String::new()),
-                        // The newer attempt has a watcher of its own.
-                        Err(UsbError::PairingReplaced) => return,
-                        Err(UsbError::Pairing(error)) => {
-                            (false, [0; 6], String::new(), pairing_failure(error).into())
-                        }
-                        Err(e) => (false, [0; 6], String::new(), e.to_string()),
-                    };
-                context.emit_device_event(
-                    &reporting_device,
-                    DeviceEventKind::PairingResult {
-                        success,
-                        paired_address,
-                        paired_name,
-                        error,
-                    },
-                );
-            }
-            .in_current_span(),
-        );
-    }
-
-    pub(super) async fn on_cancel_pairing(&mut self, reply: Reply<()>) {
-        let uuid = self.device.uuid;
-        let Some(device) = self.links.control().map(|link| &link.device) else {
-            warn!("CancelPairing: no control device for {uuid:02x?}");
-            let _ = reply.send(Err(no_control_link()));
-            return;
-        };
-        info!("CancelPairing: sending cancel to device {uuid:02x?}");
-        let result =
-            call_with_timeout(CALL_TIMEOUT, "cancel_pairing", device.cancel_pairing()).await;
-        info!("CancelPairing result for {uuid:02x?}: {result:?}");
         let _ = reply.send(result);
     }
 
@@ -437,7 +341,7 @@ impl DeviceHandler {
         Ok(device)
     }
 
-    pub(super) async fn on_list_bonds(&mut self, reply: Reply<Vec<BondInfo>>) {
+    pub(super) async fn on_list_bonds(&mut self, reply: Reply<Vec<Bond>>) {
         let result = async {
             let device = self.bond_management_link()?;
             let slots = call_with_timeout(CALL_TIMEOUT, "list_bonds", device.list_bonds()).await?;
@@ -445,7 +349,7 @@ impl DeviceHandler {
             Ok::<_, TaskError>(
                 slots
                     .into_iter()
-                    .map(|slot| BondInfo {
+                    .map(|slot| Bond {
                         bd_addr: slot.addr,
                         connected: slot.connected,
                         this_computer: adapters.contains(&slot.addr),
@@ -482,7 +386,7 @@ impl DeviceHandler {
     pub(super) fn on_pair_system_bluetooth(
         &mut self,
         timeout_ms: u32,
-        reply: Reply<SystemPairingOutcome>,
+        reply: Reply<SystemPairingResult>,
     ) {
         let Some(cable) = self.links.cable() else {
             // The adapter is already linked to a unit that it controls, and a second link would
@@ -565,11 +469,11 @@ impl DeviceHandler {
     }
 }
 
-fn pairing_outcome(error: &UsbError) -> Option<SystemPairingOutcome> {
+fn pairing_outcome(error: &UsbError) -> Option<SystemPairingResult> {
     match error {
-        UsbError::Pairing(PairingError::BondsFull) => Some(SystemPairingOutcome::BondsFull),
-        UsbError::Pairing(PairingError::Timeout) => Some(SystemPairingOutcome::Timeout),
-        UsbError::Pairing(PairingError::Cancelled) => Some(SystemPairingOutcome::Cancelled),
+        UsbError::Pairing(PairingError::BondsFull) => Some(SystemPairingResult::BondsFull),
+        UsbError::Pairing(PairingError::Timeout) => Some(SystemPairingResult::Timeout),
+        UsbError::Pairing(PairingError::Cancelled) => Some(SystemPairingResult::Cancelled),
         _ => None,
     }
 }
@@ -582,7 +486,7 @@ async fn pair_system_bluetooth(
     device: &VmDevice,
     unit: [u8; 6],
     timeout_ms: u32,
-) -> Result<SystemPairingOutcome, TaskError> {
+) -> Result<SystemPairingResult, TaskError> {
     call_with_timeout(
         SLOW_CALL_TIMEOUT,
         "start_pairing",
@@ -611,7 +515,7 @@ async fn pair_system_bluetooth(
         }
     };
     match result {
-        Ok(_) => Ok(SystemPairingOutcome::Paired),
+        Ok(_) => Ok(SystemPairingResult::Paired),
         Err(error) => pairing_outcome(&error).ok_or_else(|| error.into()),
     }
 }

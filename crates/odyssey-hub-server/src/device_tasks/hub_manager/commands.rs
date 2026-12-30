@@ -1,7 +1,7 @@
 //! Routing of a dongle's commands: accessory requests go to the dongle at once, and pairing
 //! and bond commands queue for the hub manager.
 
-use odyssey_hub_server_interface::DonglePairing;
+use odyssey_hub_common::dongle::DonglePairing;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -10,13 +10,6 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use super::super::messages::{AccessoryReply, DongleTaskMessage, Reply};
 
 pub(super) enum ControlCommand {
-    StartPairing {
-        timeout_ms: u32,
-        reply: Reply<()>,
-    },
-    CancelPairing {
-        reply: Reply<()>,
-    },
     PairTracker {
         tracker: VmDevice,
         reply: Reply<DonglePairing>,
@@ -30,9 +23,7 @@ impl ControlCommand {
     fn reject(self) {
         let error = "Dongle control command queue unavailable".into();
         match self {
-            Self::StartPairing { reply, .. }
-            | Self::CancelPairing { reply }
-            | Self::ClearBonds { reply } => {
+            Self::ClearBonds { reply } => {
                 let _ = reply.send(Err(error));
             }
             Self::PairTracker { reply, .. } => {
@@ -99,12 +90,6 @@ pub(super) fn dispatch(
                 DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
                     let _ = reply.send(Ok(hub.subscribe_accessory_events()));
                     continue;
-                }
-                DongleTaskMessage::StartPairing { timeout_ms, reply } => {
-                    ControlCommand::StartPairing { timeout_ms, reply }
-                }
-                DongleTaskMessage::CancelPairing { reply } => {
-                    ControlCommand::CancelPairing { reply }
                 }
                 DongleTaskMessage::PairTracker { tracker, reply } => {
                     ControlCommand::PairTracker { tracker, reply }
@@ -212,10 +197,7 @@ mod tests {
         for _ in 0..=super::super::DONGLE_COMMAND_CHANNEL_CAPACITY {
             let (reply, _) = oneshot::channel();
             commands_tx
-                .send(DongleTaskMessage::StartPairing {
-                    timeout_ms: 1000,
-                    reply,
-                })
+                .send(DongleTaskMessage::ClearBonds { reply })
                 .await
                 .unwrap();
         }

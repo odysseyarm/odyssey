@@ -24,7 +24,7 @@ use super::{DeviceHandler, DeviceHandlerInit, Link, Links, Owner, Radio};
 use crate::device_tasks::context::{
     Calibrations, DeviceTaskContext, SavedSettings, ScreenCalibrations,
 };
-use crate::device_tasks::messages::{DeviceTaskMessage, Message, Reply, TaskError};
+use crate::device_tasks::messages::{DeviceTaskMessage, ImpactSetting, Message, Reply, TaskError};
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
 use crate::screen_group_store::ScreenGroupStore;
 
@@ -466,18 +466,18 @@ impl Harness {
     }
 
     /// Messages are handled in order, so once this reply arrives everything sent before
-    /// it has been handled. An unknown config kind is refused without touching a link.
+    /// it has been handled. This one is answered without touching a link.
     async fn barrier(&self) {
         let (reply, answer) = oneshot::channel();
         self.commands
-            .send(DeviceTaskMessage::ReadConfig { kind: 9, reply })
+            .send(DeviceTaskMessage::GetSightOffset(reply))
             .await
             .expect("handler is running");
         let result = tokio::time::timeout(WAIT, answer)
             .await
             .expect("handler answers")
             .expect("handler replies");
-        result.expect_err("the handler refuses the request");
+        result.expect("the handler always knows");
     }
 
     /// Makes a change to the zero, whose answer and event have to agree.
@@ -623,21 +623,6 @@ async fn closing_the_control_channel_ends_the_handler_with_a_disconnect() {
     assert_eq!(device.uuid, UUID);
 }
 
-#[tokio::test]
-async fn unknown_config_kind_is_refused() {
-    let harness = start_handler();
-    let (reply, answer) = oneshot::channel();
-    harness
-        .commands
-        .send(DeviceTaskMessage::ReadConfig { kind: 9, reply })
-        .await
-        .unwrap();
-    answer
-        .await
-        .unwrap()
-        .expect_err("the handler refuses the request");
-}
-
 fn reads_config(request: &Request) -> bool {
     matches!(request, Request::ReadConfig(_))
 }
@@ -686,7 +671,10 @@ async fn reports_come_back_after_a_refused_request() {
     harness.barrier().await;
     ble.requests();
     harness
-        .ask(|reply| DeviceTaskMessage::ReadConfig { kind: 0, reply })
+        .ask(|reply| DeviceTaskMessage::ReadConfig {
+            setting: ImpactSetting::Threshold,
+            reply,
+        })
         .await
         .expect_err("the fake unit refuses it");
     let actions = ble.stream_actions();

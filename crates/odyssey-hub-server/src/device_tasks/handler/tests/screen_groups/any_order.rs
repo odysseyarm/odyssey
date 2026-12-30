@@ -360,7 +360,7 @@ impl Scene {
         };
         let reply = screens.borrow().clone();
         Shown {
-            mode: reply.exposure_mode().into(),
+            mode: reply.exposure_mode,
             error: reply.apply_error,
         }
     }
