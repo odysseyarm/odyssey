@@ -249,7 +249,7 @@ fn an_idle_tracker_does_not_hold_up_a_round_of_steady() {
     let line = round.plates()[0].center - DESIGN_EYE;
     let glass = DESIGN_EYE + line * (DESIGN_EYE.z / -line.z);
     for _ in 0..STEADY_SHOTS {
-        round.shoot(Shooter::Tracker([1; 6]), DESIGN_EYE, glass);
+        round.shoot(Shooter::Tracker([1; 6]), DESIGN_EYE, glass, 0.0);
     }
     round.advance(0.1);
     assert_eq!(round.closing(), None);

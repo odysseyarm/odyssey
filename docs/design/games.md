@@ -38,6 +38,8 @@ over bright and dark scenes.
 - Take no shots from trackers in the first 0.7 seconds of a page or a game (starting value).
   Players still fire at what was there before, and would press a button that they have not
   read. The mouse and the keyboard work at once.
+- When the time of a game is up, say so for 2 seconds before the results (starting value). Count
+  the shots that were fired in time and reported late.
 - The mouse always works menus. During play, it is a player only when a setting,
   off by default, says so. It never takes the place of a tracker that can't play.
 - When nobody can play, say why and what to do, on the page where players choose a
@@ -56,6 +58,9 @@ over bright and dark scenes.
   wait for it. A player who only lowers the ATS stays a player.
 - Keep points, streak, and accuracy per player. One player's miss never affects
   another player.
+- When players share targets, let a shot score a target that another player hit up to 0.3 seconds
+  before. That is how late a report can be, and nobody can see a hit that soon. Count a target once
+  for each player.
 - Take player colors from `--oa-player-1` to `--oa-player-4`, in the order the
   trackers connect. A mouse that plays next to trackers is white. Show the player's
   name wherever color identifies them, because colors repeat after four players.

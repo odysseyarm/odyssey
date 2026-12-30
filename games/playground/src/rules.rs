@@ -7,13 +7,15 @@ use bevy::prelude::Resource;
 use crate::dice::Dice;
 use crate::optics::{self, Path, Shape};
 use crate::plates::{self, Plate, Sight};
-use crate::players::Shooter;
+use crate::players::{LATEST, Shooter};
 
 pub(crate) const ROUND_SECONDS: f32 = 60.0;
 const COUNTDOWN: f32 = 3.0;
 const HITS_PER_MULTIPLIER: u32 = 3;
 const MAX_MULTIPLIER: u32 = 5;
 const SKIP_BONUS: u32 = 100;
+/// Time to see that the round is over. Starting value.
+const SKIM_PAUSE: f32 = 2.0;
 pub(crate) const STEADY_SHOTS: u32 = 10;
 const RINGS: u32 = 10;
 /// Time to look at the plates after the last shot.
@@ -121,6 +123,17 @@ pub(crate) struct Target {
     leaves_at: f32,
 }
 
+/// A target that was hit or has left. The report of a shot arrives late, and two players can shoot
+/// at the same target before either sees the other's hit.
+#[derive(Debug, Clone)]
+struct Gone {
+    target: Target,
+    /// Shots fired before this time on the clock still count.
+    until: f32,
+    /// Each player scores it once.
+    hit_by: Vec<Shooter>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Event {
     Started,
@@ -144,6 +157,8 @@ pub(crate) enum Event {
     Missed {
         by: Shooter,
     },
+    /// Skim takes no more shots.
+    TimeUp,
     Finished,
 }
 
@@ -216,13 +231,14 @@ pub(crate) struct Round {
     present: Vec<Shooter>,
     plates: Vec<Plate>,
     last_shot: f32,
-    /// When the last shot of Steady was decided.
+    /// When the round took its last shot. What was fired before that still counts.
     over: Option<f32>,
     /// Seconds since play started. Negative during the countdown.
     pub(crate) clock: f32,
     /// Scores in the order of the first shots.
     pub(crate) scores: Vec<Score>,
     targets: Vec<Target>,
+    gone: Vec<Gone>,
     pub(crate) rules: Rules,
     next_at: f32,
     next_id: u32,
@@ -261,6 +277,7 @@ impl Round {
             clock: -COUNTDOWN,
             scores: Vec::new(),
             targets: Vec::new(),
+            gone: Vec::new(),
             rules,
             next_at: 0.0,
             next_id: 0,
@@ -273,10 +290,16 @@ impl Round {
     }
 
     pub(crate) fn finished(&self) -> bool {
-        match self.mode {
-            Mode::Skim => self.clock >= ROUND_SECONDS,
-            Mode::Steady => self.over.is_some_and(|at| self.clock >= at + STEADY_PAUSE),
-        }
+        let pause = match self.mode {
+            Mode::Skim => SKIM_PAUSE,
+            Mode::Steady => STEADY_PAUSE,
+        };
+        self.over.is_some_and(|at| self.clock >= at + pause)
+    }
+
+    /// The time of Skim is up, and the results are about to show.
+    pub(crate) fn time_up(&self) -> bool {
+        self.mode == Mode::Skim && self.over.is_some()
     }
 
     /// Tells Steady who can shoot now. Plates are laid out until the first shot, and then keep their
@@ -388,21 +411,33 @@ impl Round {
         }
         if self.mode == Mode::Steady {
             self.decide();
+        } else if self.over.is_none() && self.clock >= ROUND_SECONDS {
+            self.over = Some(ROUND_SECONDS);
+            events.push(Event::TimeUp);
         }
         if self.finished() {
             events.extend(self.targets.drain(..).map(Event::Left));
             events.push(Event::Finished);
             return events;
         }
-        let (clock, rules) = (self.clock, self.rules);
+        if self.mode == Mode::Steady {
+            return events;
+        }
+        let (clock, rules, over) = (self.clock, self.rules, self.over);
+        self.gone.retain(|gone| gone.until > clock - LATEST);
         self.targets.retain(|target| {
-            let stays = target.leaves_at > clock && rules.allow(target.kind);
+            let stays = over.is_none() && target.leaves_at > clock && rules.allow(target.kind);
             if !stays {
                 events.push(Event::Left(*target));
+                self.gone.push(Gone {
+                    target: *target,
+                    until: target.leaves_at.min(over.unwrap_or(clock)),
+                    hit_by: Vec::new(),
+                });
             }
             stays
         });
-        if self.mode == Mode::Steady {
+        if over.is_some() {
             return events;
         }
         while self.next_at <= self.clock {
@@ -415,55 +450,60 @@ impl Round {
         events
     }
 
-    /// `glass` is where the player aims on the screen plane, seen from `eye`.
-    pub(crate) fn shoot(&mut self, by: Shooter, eye: Vec3, glass: Vec3) -> (Path, Vec<Event>) {
-        let obstacles = PILLARS.iter().chain(&BAFFLES);
-        let mut shapes: Vec<Shape> = self
-            .targets
-            .iter()
-            .map(
-                |&Target {
-                     kind,
-                     center,
-                     radius,
-                     ..
-                 }| match kind {
-                    Kind::Plate => Shape::Disc { center, radius },
-                    _ => Shape::Sphere { center, radius },
-                },
-            )
-            .collect();
-        shapes.extend(obstacles.map(|&(center, half)| Shape::Block { center, half }));
-        let path = optics::trace(glass, glass - eye, &shapes);
-        if self.clock < 0.0 || self.over.is_some() || self.finished() {
+    /// `glass` is where the player aims on the screen plane, seen from `eye`. The shot was fired `ago`
+    /// seconds before now.
+    pub(crate) fn shoot(
+        &mut self,
+        by: Shooter,
+        eye: Vec3,
+        glass: Vec3,
+        ago: f32,
+    ) -> (Path, Vec<Event>) {
+        let fired = self.clock - ago;
+        let (path, struck) = follow(eye, glass, &self.targets);
+        if fired < 0.0 || self.over.is_some_and(|over| fired >= over) {
             return (path, Vec::new());
         }
-        let struck = path.hit.filter(|index| *index < self.targets.len());
         if self.mode == Mode::Steady {
             let target = struck.map(|index| self.targets[index]);
             let events = self.mark(by, target, path.points[path.points.len() - 1]);
             return (path, events);
         }
-        let target = struck.map(|index| self.targets.remove(index));
-        let score = self.score(by);
-        let Some(target) = target else {
-            score.count(0);
-            return (path, vec![Event::Missed { by }]);
-        };
-        let skips = path.skips;
+        if let Some(index) = struck {
+            let target = self.targets.remove(index);
+            self.gone.push(Gone {
+                target,
+                until: self.clock + LATEST,
+                hit_by: vec![by],
+            });
+            let event = self.hit(by, target, path.skips);
+            return (path, vec![event]);
+        }
+        let counts = |gone: &&mut Gone| fired < gone.until && !gone.hit_by.contains(&by);
+        let mut gone: Vec<_> = self.gone.iter_mut().filter(counts).collect();
+        let targets: Vec<_> = gone.iter().map(|gone| gone.target).collect();
+        let (late, struck) = follow(eye, glass, &targets);
+        if let Some(index) = struck {
+            gone[index].hit_by.push(by);
+            let event = self.hit(by, targets[index], late.skips);
+            return (late, vec![event]);
+        }
+        self.score(by).count(0);
+        (path, vec![Event::Missed { by }])
+    }
+
+    fn hit(&mut self, by: Shooter, target: Target, skips: u32) -> Event {
         let bonus = if skips > 0 { SKIP_BONUS } else { 0 };
+        let score = self.score(by);
         let points = (target.kind.points() + bonus) * score.multiplier();
         score.count(points);
         score.skip_hits += u32::from(skips > 0);
-        (
-            path,
-            vec![Event::Hit {
-                by,
-                target,
-                points,
-                skips,
-            }],
-        )
+        Event::Hit {
+            by,
+            target,
+            points,
+            skips,
+        }
     }
 
     fn mark(&mut self, by: Shooter, target: Option<Target>, at: Vec3) -> Vec<Event> {
@@ -502,16 +542,18 @@ impl Round {
         } else {
             Kind::Float
         };
-        let free: Vec<usize> = (0..kind.slots().len())
-            .filter(|slot| {
-                !self
-                    .targets
-                    .iter()
-                    .any(|t| t.kind == kind && t.slot == *slot)
-            })
-            .collect();
+        let free = self.free(kind);
         let slot = *free.get(self.dice.roll(free.len().max(1) as u32) as usize)?;
         Some(self.place(kind, slot, self.next_at + 5.0))
+    }
+
+    /// The places of `kind` without a target. A late shot must not hit what comes after its target.
+    fn free(&self, kind: Kind) -> Vec<usize> {
+        let gone = self.gone.iter().map(|gone| &gone.target);
+        let taken: Vec<_> = self.targets.iter().chain(gone).collect();
+        (0..kind.slots().len())
+            .filter(|slot| !taken.iter().any(|t| t.kind == kind && t.slot == *slot))
+            .collect()
     }
 
     fn place(&mut self, kind: Kind, slot: usize, leaves_at: f32) -> Target {
@@ -540,6 +582,23 @@ impl Round {
         self.targets.push(target);
         target
     }
+}
+
+/// The path of a shot among `targets` and the obstacles, and the index of the target that it hits.
+fn follow(eye: Vec3, glass: Vec3, targets: &[Target]) -> (Path, Option<usize>) {
+    let solids = targets.iter().map(|target| {
+        let &Target { center, radius, .. } = target;
+        match target.kind {
+            Kind::Plate => Shape::Disc { center, radius },
+            _ => Shape::Sphere { center, radius },
+        }
+    });
+    let obstacles = PILLARS.iter().chain(&BAFFLES);
+    let obstacles = obstacles.map(|&(center, half)| Shape::Block { center, half });
+    let shapes: Vec<Shape> = solids.chain(obstacles).collect();
+    let path = optics::trace(glass, glass - eye, &shapes);
+    let struck = path.hit.filter(|index| *index < targets.len());
+    (path, struck)
 }
 
 #[cfg(test)]

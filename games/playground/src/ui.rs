@@ -46,6 +46,7 @@ pub(crate) struct Choice {
 #[derive(Component, Clone, Copy)]
 enum Live {
     Clock,
+    /// The seconds until the start, and later that the time is up.
     Countdown,
     Score(Shooter),
     /// Shots left in Steady, or how it ended.
@@ -1878,9 +1879,12 @@ fn refresh(hub: Res<Hub>, played: Played, hits: Res<Hits>, mut texts: Query<(&Li
                 let left = (ROUND_SECONDS - round.clock.max(0.0)).ceil() as u32;
                 format!("{}:{:02}", left / 60, left % 60)
             }),
-            Live::Countdown => round
-                .filter(|round| round.clock < 0.0)
-                .map(|round| format!("{:.0}", (-round.clock).ceil())),
+            Live::Countdown => round.and_then(|round| {
+                if round.time_up() {
+                    return Some("Time's up".into());
+                }
+                (round.clock < 0.0).then(|| format!("{:.0}", (-round.clock).ceil()))
+            }),
             Live::Score(shooter) => game.map(|game| game.points(shooter)),
             Live::Left(shooter) => round.map(|round| {
                 let winners = round.winners();
@@ -2195,6 +2199,8 @@ mod tests {
         let mut skim = Round::new(Mode::Skim, 1, RULES);
         let score = Score::of(&mut skim.scores, Shooter::Mouse);
         (score.points, score.shots, score.hits, score.streak) = (700, 5, 5, 5);
+        let mut late = skim.clone();
+        late.advance(64.0);
         let mut steady = Round::new(Mode::Steady, 1, RULES);
         steady.seat(vec![Shooter::Mouse, Shooter::Tracker([1; 6])], 1.0, None);
         let mut slow = steady.clone();
@@ -2205,6 +2211,7 @@ mod tests {
         paper.advance(2.0, &mouse);
         let shown = [
             shown(Screen::Playing, skim.clone()),
+            shown(Screen::Playing, late),
             shown(Screen::Results, skim),
             shown(Screen::Playing, steady.clone()),
             shown(Screen::Playing, slow),
@@ -2218,6 +2225,7 @@ mod tests {
         ];
         expect![[r#"
             Mouse | 700 ×2 | 1:00 | 3 | Press Esc to leave the game
+            Mouse | 700 ×2 | 0:00 | Time's up | Press Esc to leave the game
             Skim results | Mouse | 700 | 100% accuracy | 0 in a row | 0 skip shots | Play again | Choose a game | Main menu
             1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | 3 | Press Esc to leave the game
             1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | Nobody is shooting. Ending in 5 | Press Esc to leave the game

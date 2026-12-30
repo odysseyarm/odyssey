@@ -257,7 +257,7 @@ fn play(
     for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         let color = hub.color(shot.shooter);
         let glass = glass_point(shot.aim, aspect);
-        let (path, results) = round.shoot(shot.shooter, eye.position, glass);
+        let (path, results) = round.shoot(shot.shooter, eye.position, glass, shot.ago);
         sounds.write(Sound::Shot);
         scene::spawn_tracers(
             &mut commands,
@@ -308,7 +308,7 @@ fn play(
     }
     for event in events {
         match event {
-            Event::Started => {
+            Event::Started | Event::TimeUp => {
                 sounds.write(Sound::Start);
             }
             Event::Appeared(target) => scene::spawn_target(&mut commands, &kit, target),

@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use expect_test::expect;
+use proptest::prelude::*;
 
 use super::*;
 use crate::window::DESIGN_EYE;
@@ -43,7 +44,7 @@ fn play(seed: u32, eye: Vec3) -> String {
         let mut events = round.advance(1.0 / 60.0);
         if let Some(due) = pending.iter().position(|(at, _)| *at <= round.clock) {
             let (_, target) = pending.remove(due);
-            events.extend(round.shoot(ONE, eye, aim(eye, target)).1);
+            events.extend(round.shoot(ONE, eye, aim(eye, target), 0.0).1);
         }
         for event in events {
             let _ = match event {
@@ -70,6 +71,7 @@ fn play(seed: u32, eye: Vec3) -> String {
                 Event::Missed { .. } => writeln!(log, "{:5.2} miss", round.clock),
                 Event::WrongPlate { .. } => writeln!(log, "{:5.2} wrong plate", round.clock),
                 Event::Marked { ring, .. } => writeln!(log, "{:5.2} ring {ring}", round.clock),
+                Event::TimeUp => writeln!(log, "{:5.2} time is up", round.clock),
                 Event::Finished => writeln!(log, "{:5.2} finished", round.clock),
             };
         }
@@ -152,10 +154,10 @@ fn mirror_targets_are_hidden_from_a_direct_shot() {
             slot: 0,
             leaves_at: 9.0,
         });
-        let direct = round.clone().shoot(ONE, DESIGN_EYE, glass).1;
+        let direct = round.clone().shoot(ONE, DESIGN_EYE, glass, 0.0).1;
         assert_eq!(direct, [Event::Missed { by: ONE }]);
         let target = round.targets[0];
-        let (path, events) = round.shoot(ONE, DESIGN_EYE, aim(DESIGN_EYE, target));
+        let (path, events) = round.shoot(ONE, DESIGN_EYE, aim(DESIGN_EYE, target), 0.0);
         assert!(
             matches!(
                 events[..],
@@ -231,28 +233,134 @@ fn one_player_missing_keeps_the_streak_of_another() {
     round.clock = 1.0;
     round.targets = vec![floating(0, 0), floating(1, 1)];
     let [first, second] = [round.targets[0], round.targets[1]];
-    round.shoot(ONE, DESIGN_EYE, aim(DESIGN_EYE, first));
-    round.shoot(TWO, DESIGN_EYE, Vec3::new(0.0, 0.44, 0.0));
-    round.shoot(ONE, DESIGN_EYE, aim(DESIGN_EYE, second));
+    round.shoot(ONE, DESIGN_EYE, aim(DESIGN_EYE, first), 0.0);
+    round.shoot(TWO, DESIGN_EYE, Vec3::new(0.0, 0.44, 0.0), 0.0);
+    round.shoot(ONE, DESIGN_EYE, aim(DESIGN_EYE, second), 0.0);
     assert_eq!((round.score(ONE).streak, round.score(ONE).points), (2, 200));
     assert_eq!((round.score(TWO).shots, round.score(TWO).hits), (1, 0));
 }
 
-#[test]
-fn only_the_first_of_two_shots_takes_a_target() {
+/// A round at 1 s with one target, which leaves at `leaves_at`, and where to aim for it. No other
+/// target appears.
+fn single(leaves_at: f32) -> (Round, Vec3) {
     let mut round = Round::new(Mode::Skim, 1, ALL);
     round.clock = 1.0;
-    round.targets = vec![floating(0, 1)];
-    let glass = aim(DESIGN_EYE, round.targets[0]);
-    let first = round.shoot(TWO, DESIGN_EYE, glass).1;
-    assert!(
-        matches!(first[..], [Event::Hit { by: TWO, .. }]),
-        "{first:?}"
-    );
+    round.next_at = f32::INFINITY;
+    let target = Target {
+        leaves_at,
+        ..floating(0, 1)
+    };
+    round.targets = vec![target];
+    (round, aim(DESIGN_EYE, target))
+}
+
+fn hits(round: &mut Round, by: Shooter, glass: Vec3, ago: f32) -> bool {
+    let events = round.shoot(by, DESIGN_EYE, glass, ago).1;
+    matches!(events[..], [Event::Hit { by: who, .. }] if who == by)
+}
+
+#[test]
+fn a_player_who_is_a_little_slower_scores_the_target_too() {
+    let (mut round, glass) = single(9.0);
+    assert!(hits(&mut round, TWO, glass, 0.0));
+    round.advance(LATEST - 0.01);
+    assert!(hits(&mut round, ONE, glass, 0.0));
     assert_eq!(
-        round.shoot(ONE, DESIGN_EYE, glass).1,
-        [Event::Missed { by: ONE }]
+        (round.score(ONE).points, round.score(TWO).points),
+        (100, 100)
     );
+}
+
+#[test]
+fn a_target_that_was_hit_a_while_ago_is_a_miss() {
+    let (mut round, glass) = single(9.0);
+    assert!(hits(&mut round, TWO, glass, 0.0));
+    round.advance(LATEST + 0.1);
+    assert!(hits(&mut round.clone(), ONE, glass, 0.15));
+    assert!(!hits(&mut round, ONE, glass, 0.05));
+}
+
+#[test]
+fn nobody_scores_a_target_twice() {
+    let (mut round, glass) = single(9.0);
+    let three = Shooter::Tracker([3; 6]);
+    for player in [ONE, TWO, three] {
+        assert!(hits(&mut round, player, glass, 0.0));
+    }
+    for player in [ONE, TWO, three] {
+        assert!(!hits(&mut round, player, glass, 0.0));
+        assert_eq!(
+            (round.score(player).hits, round.score(player).shots),
+            (1, 2)
+        );
+    }
+}
+
+#[test]
+fn a_shot_from_before_a_target_left_counts() {
+    let (mut round, glass) = single(2.0);
+    assert_eq!(round.advance(1.1), [Event::Left(round.gone[0].target)]);
+    assert!(hits(&mut round.clone(), ONE, glass, 0.15));
+    assert!(!hits(&mut round, ONE, glass, 0.05));
+}
+
+#[test]
+fn no_target_takes_the_place_of_one_that_can_still_be_hit() {
+    let (mut round, glass) = single(9.0);
+    round
+        .targets
+        .extend([0, 2, 3].map(|slot| floating(1, slot)));
+    assert!(hits(&mut round, ONE, glass, 0.0));
+    assert!(round.free(Kind::Float).is_empty());
+    round.advance(2.0 * LATEST);
+    assert_eq!(round.free(Kind::Float), [1]);
+}
+
+#[test]
+fn skim_takes_shots_from_before_its_end_and_then_shows_the_results() {
+    let (mut round, glass) = single(99.0);
+    round.clock = ROUND_SECONDS - 0.1;
+    let target = round.targets[0];
+    assert_eq!(round.advance(0.2), [Event::TimeUp, Event::Left(target)]);
+    assert!(round.time_up() && !round.finished());
+    assert_eq!(round.shoot(ONE, DESIGN_EYE, glass, 0.05).1, []);
+    assert!(round.scores.is_empty(), "a shot after the end is no miss");
+    assert!(hits(&mut round, ONE, glass, 0.2));
+    assert!(round.advance(SKIM_PAUSE - 0.2).is_empty());
+    assert_eq!(round.advance(0.2), [Event::Finished]);
+}
+
+proptest! {
+    /// Two players fire at one target, less than `LATEST` apart and before it leaves. Their
+    /// reports arrive in any order.
+    #[test]
+    fn two_shots_at_one_target_keep_both_streaks(
+        fired in 1.0..2.0_f32,
+        apart in 0.0..0.99_f32,
+        age in (0.0..=1.0_f32, 0.0..=1.0_f32),
+        stays in 0.001..1.0_f32,
+        frame in 0.004..0.1_f32,
+        first in any::<bool>(),
+    ) {
+        let second = fired + apart * LATEST;
+        let (mut round, glass) = single(second + stays);
+        let (one, two) = if first { (ONE, TWO) } else { (TWO, ONE) };
+        // A report waits for its frame, and is never older than `LATEST` then.
+        let due = |fired: f32, age: f32| fired + age * (LATEST - frame);
+        let mut shots = vec![(one, fired, due(fired, age.0)), (two, second, due(second, age.1))];
+        while !shots.is_empty() {
+            let clock = round.clock;
+            shots.retain(|&(by, fired, due)| {
+                if due > clock {
+                    return true;
+                }
+                hits(&mut round, by, glass, clock - fired);
+                false
+            });
+            round.advance(frame);
+        }
+        prop_assert_eq!((round.score(ONE).streak, round.score(TWO).streak), (1, 1));
+    }
 }
 
 #[test]
@@ -273,7 +381,7 @@ fn a_round_ends_once_and_clears_its_targets() {
 fn at_plate(round: &mut Round, by: Shooter, plate: usize, out: f32) -> Option<Event> {
     let mut seen = round.targets[plate];
     seen.center.x += seen.radius * out;
-    let events = round.shoot(by, DESIGN_EYE, aim(DESIGN_EYE, seen)).1;
+    let events = round.shoot(by, DESIGN_EYE, aim(DESIGN_EYE, seen), 0.0).1;
     events.first().copied()
 }
 
@@ -414,6 +522,6 @@ fn joining_moves_plates_only_until_the_first_shot() {
 #[test]
 fn shots_during_the_countdown_do_not_count() {
     let mut round = Round::new(Mode::Skim, 5, ALL);
-    assert!(round.shoot(ONE, DESIGN_EYE, Vec3::ZERO).1.is_empty());
+    assert!(round.shoot(ONE, DESIGN_EYE, Vec3::ZERO, 0.0).1.is_empty());
     assert!(round.scores.is_empty());
 }
