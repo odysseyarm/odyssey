@@ -2,6 +2,7 @@ use odyssey_hub_common::config::ScreenGroupError;
 use odyssey_hub_server_interface::{FailureReason, status_with_reason};
 use tonic::{Code, Status};
 
+use crate::accessory_store::AccessoryEditError;
 use crate::device_tasks::TaskError;
 
 /// Whose task an RPC talks to.
@@ -52,16 +53,26 @@ pub(super) enum RpcError {
     /// The screen groups can't be changed as asked.
     #[error(transparent)]
     ScreenGroup(ScreenGroupError),
+    /// The accessories can't be changed as asked.
+    #[error(transparent)]
+    Accessory(#[from] AccessoryEditError),
 }
 
 impl RpcError {
     fn code(&self) -> Code {
         match self {
-            Self::MissingField(_) | Self::InvalidField(_) => Code::InvalidArgument,
+            Self::MissingField(_)
+            | Self::InvalidField(_)
+            | Self::Accessory(
+                AccessoryEditError::WrongAssignment(_) | AccessoryEditError::Invalid(_),
+            ) => Code::InvalidArgument,
             Self::ScreenGroup(_) => Code::FailedPrecondition,
-            Self::NotFound(_) => Code::NotFound,
+            Self::NotFound(_) | Self::Accessory(AccessoryEditError::NotFound) => Code::NotFound,
             Self::TaskEnded(_) | Self::TaskBusy(_) => Code::Unavailable,
-            Self::ReplyDropped(_) | Self::TaskFailed(..) | Self::Failed(_) => Code::Internal,
+            Self::ReplyDropped(_)
+            | Self::TaskFailed(..)
+            | Self::Failed(_)
+            | Self::Accessory(AccessoryEditError::NotSaved(_)) => Code::Internal,
         }
     }
 
@@ -87,7 +98,8 @@ impl RpcError {
             | Self::TaskFailed(Task::Dongle, _)
             | Self::TaskFailed(Task::Device, TaskError::Other(_))
             | Self::Failed(_)
-            | Self::ScreenGroup(_) => None,
+            | Self::ScreenGroup(_)
+            | Self::Accessory(_) => None,
         }
     }
 }

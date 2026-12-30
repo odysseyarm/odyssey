@@ -198,7 +198,7 @@ impl AccessoriesView {
                         let Some(radio) = parse_radio(value) else {
                             return;
                         };
-                        if this.edit_pending {
+                        if this.is_changing(id) {
                             // The select kept the user's pick, so force a resync to the saved radio.
                             this.forget_shown_assignments();
                             cx.notify();
@@ -241,12 +241,18 @@ impl AccessoriesView {
         let expires = pairing_expiry(radios, draft, id);
         let is_board = info.ty == AccessoryType::MarkerControlBoard;
         let ready = !is_board || pairing_window(expires, unix_time_ms()) == PairingWindow::Open;
-        let select = self
-            .radio_selects
-            .get(&id)
-            .map(|select| self.dropdown(select, format!("Bluetooth connection for {}", info.name)));
-        let mut next = info.clone();
-        next.radio = draft.clone();
+        let select = self.radio_selects.get(&id).map(|select| {
+            self.dropdown(
+                id,
+                select,
+                format!("Bluetooth connection for {}", info.name),
+            )
+        });
+        let next = NewAccessory {
+            name: info.name.clone(),
+            ty: info.ty,
+            radio: draft.clone(),
+        };
         let label = if self.enrolling == Some(id) {
             "Pairing…"
         } else if moves {
@@ -256,7 +262,7 @@ impl AccessoriesView {
         };
         let pair = button("enroll-radio", label, ButtonKind::Secondary, p)
             .small()
-            .disabled(self.edit_pending || !available || !ready)
+            .disabled(self.is_radio_busy() || self.is_changing(id) || !available || !ready)
             .on_click(cx.listener(move |this, _, _, cx| this.enroll(id, next.clone(), cx)));
         let hint = if is_board {
             Some(pairing_hint(expires, p).0)

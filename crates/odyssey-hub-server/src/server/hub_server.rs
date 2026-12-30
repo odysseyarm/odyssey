@@ -1,13 +1,11 @@
 //! `HubServer`, the state the RPCs share with the device tasks, and the helpers that build
 //! list replies and subscription streams from it.
 
-use std::sync::Arc;
-
 use futures::stream::BoxStream;
 use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::{AccessoryInfoMap, AccessoryMap};
 use odyssey_hub_server_interface::{
-    BondedTracker, DeviceListReply, Dongle, DongleListReply, FirmwareVersion,
+    AccessoryMapReply, BondedTracker, DeviceListReply, Dongle, DongleListReply, FirmwareVersion,
 };
 use odyssey_usb::Refusal;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -18,6 +16,7 @@ use tonic::Status;
 use super::rpc_error::{RpcError, Task};
 use super::shot_delays::ShotDelays;
 use super::task_sender::TaskSender;
+use crate::accessory_store::AccessoryStore;
 use crate::device_list::DeviceList;
 use crate::device_tasks::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage};
 use crate::dongle_list::DongleList;
@@ -42,11 +41,11 @@ pub(crate) struct HubServer {
 
     pub shot_delays: ShotDelays,
 
-    /// The configured accessories and whether each is connected. The accessory manager changes it
-    /// too, and every subscriber gets it whole.
-    pub accessory_map: watch::Sender<AccessoryMap>,
+    pub accessories: AccessoryStore,
+    /// What the accessory manager works with, and whether each is connected. Only the manager writes
+    /// it.
+    pub accessory_connections: watch::Sender<AccessoryMap>,
     pub accessory_radios: crate::accessories::AccessoryRadios,
-    pub accessory_config_lock: Arc<tokio::sync::Mutex<()>>,
 
     /// Live dongles, kept apart from `device_list`.
     pub dongle_list: DongleList,
@@ -56,8 +55,6 @@ pub(crate) struct HubServer {
 
     /// Messages to the desktop app.
     pub app_message_sender: mpsc::UnboundedSender<crate::Message>,
-    /// Incoming accessory info, watched by the accessory manager.
-    pub accessory_info_sender: watch::Sender<AccessoryInfoMap>,
 }
 
 impl HubServer {
@@ -114,34 +111,45 @@ impl HubServer {
             .unwrap_or(0)
     }
 
-    /// Saves the configured accessories, then tells the clients and the accessory manager.
-    /// `_editing` is the lock on `accessory_config_lock`, held since `accessories` was read.
-    pub(super) async fn store_accessory_info(
-        &self,
-        _editing: &tokio::sync::MutexGuard<'_, ()>,
-        accessories: AccessoryInfoMap,
-    ) -> Result<(), RpcError> {
-        save_accessory_info(&accessories).await.map_err(|error| {
-            RpcError::Failed(format!("failed to save accessory info map: {error}"))
-        })?;
-        self.merge_accessory_info(accessories.clone());
-        self.accessory_info_sender.send_replace(accessories);
-        Ok(())
+    /// The paired accessories, and whether each is connected.
+    pub(super) fn accessory_map(&self) -> AccessoryMap {
+        accessory_map(
+            &self.accessories.current(),
+            &self.accessory_connections.borrow(),
+        )
     }
 
-    /// Takes new accessory info into the shared map. A changed accessory type needs a
-    /// new notification subscription, so it does not keep its connected flag.
-    fn merge_accessory_info(&self, info: AccessoryInfoMap) {
-        self.accessory_map.send_modify(|map| {
-            map.retain(|id, _| info.contains_key(id));
-            for (id, info) in info {
-                let connected = map.get(&id).is_some_and(|(previous, connected)| {
-                    previous.ty == info.ty && previous.radio == info.radio && *connected
-                });
-                map.insert(id, (info, connected));
+    /// [`Self::accessory_map`] now and again after every change.
+    pub(super) fn accessory_map_updates(
+        &self,
+    ) -> BoxStream<'static, Result<AccessoryMapReply, Status>> {
+        let saved = self.accessories.subscribe();
+        let connections = self.accessory_connections.subscribe();
+        let changed = WatchStream::new(saved.clone())
+            .map(drop)
+            .merge(WatchStream::from_changes(connections.clone()).map(drop));
+        let mut sent = None;
+        Box::pin(changed.filter_map(move |()| {
+            let map = accessory_map(&saved.borrow(), &connections.borrow());
+            if sent.as_ref() == Some(&map) {
+                return None;
             }
-        });
+            sent = Some(map.clone());
+            Some(Ok(map.into()))
+        }))
     }
+}
+
+/// The accessories in `saved` with whether each is connected. A connection of the manager doesn't
+/// count when it is of another type or over another radio, because the manager is about to end it.
+fn accessory_map(saved: &AccessoryInfoMap, connections: &AccessoryMap) -> AccessoryMap {
+    let entries = saved.iter().map(|(id, info)| {
+        let connected = connections.get(id).is_some_and(|(used, connected)| {
+            *connected && used.ty == info.ty && used.radio == info.radio
+        });
+        (*id, (info.clone(), connected))
+    });
+    entries.collect()
 }
 
 /// Sends a client the reply built from the current value of `state`, and again after every change.
@@ -216,17 +224,6 @@ fn dongle_list_reply_from(dongles: &[DongleInfo]) -> DongleListReply {
             })
             .collect(),
     }
-}
-
-/// Saves the configured accessories, leaving simulated ones out of the user's own files.
-async fn save_accessory_info(info: &AccessoryInfoMap) -> Result<(), common::config::ConfigError> {
-    #[cfg(feature = "sim")]
-    let info = &info
-        .iter()
-        .filter(|(address, _)| crate::sim::persists(**address))
-        .map(|(address, info)| (*address, info.clone()))
-        .collect();
-    common::config::accessory_map_save_async(info).await
 }
 
 #[cfg(test)]

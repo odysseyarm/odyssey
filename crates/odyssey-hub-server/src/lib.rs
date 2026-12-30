@@ -6,6 +6,7 @@
 //! switched off.
 
 mod accessories;
+mod accessory_store;
 mod bind_local_socket;
 mod device_list;
 mod device_tasks;

@@ -70,6 +70,8 @@ service! {
         get_device_list(DeviceListRequest) -> DeviceListReply;
         get_accessory_map(AccessoryMapRequest) -> AccessoryMapReply;
         update_accessory_info_map(AccessoryInfoMap) -> EmptyReply;
+        forget_accessory(ForgetAccessoryRequest) -> EmptyReply;
+        assign_accessory(AssignAccessoryRequest) -> EmptyReply;
         get_screen_info_by_id(ScreenInfoByIdRequest) -> ScreenInfoReply;
         get_screen_list(ScreenListRequest) -> ScreenListReply;
         write_vendor(WriteVendorRequest) -> EmptyReply;

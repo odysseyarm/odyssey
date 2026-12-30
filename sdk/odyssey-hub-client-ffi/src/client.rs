@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::Handle;
-use crate::accessory::{Accessory, accessories, accessory_map};
+use crate::accessory::{Accessory, AccessoryAssignment, accessories};
 use crate::device::Device;
 use crate::event::{Event, ScreenInfo, TrackingEvent};
 use crate::funny::{Vector2f32, Vector3f32};
@@ -691,46 +691,86 @@ pub unsafe extern "C" fn client_subscribe_accessory_map(
     }
 }
 
-/// Replaces the settings of every accessory. An accessory that isn't in the array is removed.
+/// Has the accessory with `address` belong to a device, a screen or nothing.
 ///
-/// Get the accessories first, change what you need, and pass all of them. `connected` is ignored.
+/// Fails with gRPC code 5 (`NOT_FOUND`) if the user hasn't added it, and with code 3
+/// (`INVALID_ARGUMENT`) if its type doesn't go with `assignment`.
 ///
 /// # Safety
 ///
 /// * `handle` must be a live runtime from `rt_init`.
 /// * `client` must be a live client from `client_new`.
 /// * `userdata` must be thread-safe and stay valid until it is released.
-/// * `accessories` must point to `len` accessories with valid texts, or be null if `len` is 0.
+/// * `address` must point to 6 bytes. The SDK copies them before this returns.
 ///
 /// See the crate's ownership contract for the full rules.
 ///
 /// Since: Unreleased.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn client_update_accessory_info_map(
+pub unsafe extern "C" fn client_assign_accessory(
     handle: *const Handle,
     client: *const Client,
     userdata: UserObj,
-    accessories: *const Accessory,
-    len: usize,
+    address: *const u8,
+    assignment: AccessoryAssignment,
     callback: extern "C" fn(userdata: *mut c_void, error: *const Error),
 ) {
-    // SAFETY: This function has the same requirements.
-    let map = unsafe { accessory_map(accessories, len) };
+    // SAFETY: The API requires 6 bytes.
+    let address = unsafe { address_from(address) };
     // SAFETY: This function has the same requirements.
     unsafe {
         request(
             handle,
             client,
             userdata,
-            async move |client| {
-                client
-                    .update_accessory_info_map(map?)
-                    .await
-                    .map_err(Failure::from)
-            },
+            async move |client| client.assign_accessory(address, assignment.into()).await,
             pass_done(callback),
         );
     }
+}
+
+/// Forgets the accessory with `address`. To use it again, the user has to add it again.
+///
+/// Fails with gRPC code 5 (`NOT_FOUND`) if the user hasn't added it.
+///
+/// # Safety
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until it is released.
+/// * `address` must point to 6 bytes. The SDK copies them before this returns.
+///
+/// See the crate's ownership contract for the full rules.
+///
+/// Since: Unreleased.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn client_forget_accessory(
+    handle: *const Handle,
+    client: *const Client,
+    userdata: UserObj,
+    address: *const u8,
+    callback: extern "C" fn(userdata: *mut c_void, error: *const Error),
+) {
+    // SAFETY: The API requires 6 bytes.
+    let address = unsafe { address_from(address) };
+    // SAFETY: This function has the same requirements.
+    unsafe {
+        request(
+            handle,
+            client,
+            userdata,
+            async move |client| client.forget_accessory(address).await,
+            pass_done(callback),
+        );
+    }
+}
+
+/// # Safety
+///
+/// `address` must point to 6 bytes.
+pub(crate) const unsafe fn address_from(address: *const u8) -> [u8; 6] {
+    // SAFETY: The caller passes 6 bytes, and bytes have no alignment.
+    unsafe { *address.cast() }
 }
 
 /// Gets the corners of screen `screen_id`, in meters.

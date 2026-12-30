@@ -31,7 +31,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Response, Status};
 
 use super::HubServer;
-use super::accessory_info::accept;
+use super::accessory_info::pair;
 use super::device_uuid::{requested_trackers, requested_uuid};
 use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
@@ -381,20 +381,17 @@ impl Internal for HubServer {
         &self,
         request: tonic::Request<odyssey_hub_server_interface::EnrollAccessoryRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
-        let (address, mut info): ([u8; 6], common::accessory::AccessoryInfo) = request
+        let (address, mut new): ([u8; 6], common::accessory::NewAccessory) = request
             .into_inner()
             .try_into()
             .map_err(Status::invalid_argument)?;
-        accept(&mut info, None).map_err(Status::invalid_argument)?;
-        info.radio = self
+        new.radio = self
             .accessory_radios
-            .enroll(address, info.clone())
+            .enroll(address, new.clone().into())
             .await
             .map_err(Status::failed_precondition)?;
-        let editing = self.accessory_config_lock.lock().await;
-        let mut accessories = self.accessory_info_sender.borrow().clone();
-        accessories.insert(address, info);
-        self.store_accessory_info(&editing, accessories).await?;
+        let edit = |accessories: &mut _| pair(accessories, address, new);
+        self.accessories.edit(edit).await.map_err(RpcError::from)?;
         Ok(ok_empty())
     }
 
@@ -406,7 +403,7 @@ impl Internal for HubServer {
             .into_inner()
             .try_into()
             .map_err(Status::invalid_argument)?;
-        let configured = self.accessory_info_sender.borrow().clone();
+        let configured = self.accessories.current();
         self.accessory_radios
             .reset_marker_mode(address, &configured)
             .await
@@ -429,7 +426,7 @@ impl Internal for HubServer {
         let desktop_version = semver::Version::parse(&desktop_version).map_err(|error| {
             Status::invalid_argument(format!("invalid desktop version: {error}"))
         })?;
-        let configured = self.accessory_info_sender.borrow().clone();
+        let configured = self.accessories.current();
         let version = self
             .accessory_radios
             .update_marker_ota(address, &configured, desktop_version)

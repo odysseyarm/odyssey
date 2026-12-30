@@ -9,13 +9,12 @@ fn server() -> HubServer {
         screen_calibrations: ScreenCalibrations::default(),
         screen_groups: ScreenGroupStore::default(),
         shot_delays: ShotDelays::default(),
-        accessory_map: watch::Sender::default(),
+        accessories: AccessoryStore::default(),
+        accessory_connections: watch::Sender::default(),
         accessory_radios: crate::accessories::AccessoryRadios::new().0,
-        accessory_config_lock: Arc::default(),
         dongle_list: DongleList::default(),
         dongle_list_change_sender: watch::Sender::default(),
         app_message_sender: mpsc::unbounded_channel().0,
-        accessory_info_sender: watch::channel(AccessoryInfoMap::new()).0,
     }
 }
 #[tokio::test]
@@ -106,13 +105,9 @@ async fn radio_rpc_stream_preserves_unknown_capacity_fixed_route_errors_and_clon
     let error = client
         .enroll_accessory(EnrollAccessoryRequest {
             address: 1 << 48,
-            info: Some(
-                common::accessory::AccessoryInfo::with_defaults(
-                    "markers",
-                    common::accessory::AccessoryType::MarkerControlBoard,
-                )
-                .into(),
-            ),
+            name: "markers".to_owned(),
+            ty: odyssey_hub_server_interface::AccessoryType::MarkerControlBoard as i32,
+            radio: Some(AccessoryRadio::System.into()),
         })
         .await
         .unwrap_err();
@@ -162,7 +157,7 @@ async fn the_screen_list_follows_the_calibrations() {
     ];
     server
         .screen_calibrations
-        .store(Arc::new(calibrations.into_iter().collect()));
+        .store(std::sync::Arc::new(calibrations.into_iter().collect()));
     let list = tokio::time::timeout(std::time::Duration::from_secs(2), lists.next())
         .await
         .expect("a new calibration is announced")
@@ -502,35 +497,59 @@ fn a_subscriber_gets_the_current_state_and_then_the_newest() {
 }
 
 #[test]
-fn accessory_info_replacement_removes_absent_entries_and_keeps_connection_state() {
-    use common::accessory::{AccessoryInfo, AccessoryType};
+fn an_accessory_is_connected_only_as_it_is_saved() {
+    use common::accessory::{AccessoryInfo, AccessoryRadio, AccessoryType};
 
-    let server = server();
-    let old = AccessoryInfo::with_defaults("old", AccessoryType::DryFireMag);
-    let updated = AccessoryInfo::with_defaults("updated", AccessoryType::MantisX);
-    server
-        .accessory_map
-        .send_replace([([1; 6], (old.clone(), true)), ([2; 6], (old, false))].into());
-
-    server.merge_accessory_info([([1; 6], updated.clone())].into());
+    let magazine = AccessoryInfo::with_defaults("magazine", AccessoryType::DryFireMag);
+    let renamed = AccessoryInfo {
+        name: "renamed".to_owned(),
+        ..magazine.clone()
+    };
+    let another_type = AccessoryInfo::with_defaults("magazine", AccessoryType::MantisX);
+    let another_radio = AccessoryInfo {
+        radio: AccessoryRadio::Dongle { id: "A".to_owned() },
+        ..magazine.clone()
+    };
+    let used = |connected| AccessoryMap::from([([1; 6], (magazine.clone(), connected))]);
+    for (saved, connections, connected) in [
+        (&magazine, used(true), true),
+        (&magazine, used(false), false),
+        (&magazine, AccessoryMap::new(), false),
+        (&renamed, used(true), true),
+        (&another_type, used(true), false),
+        (&another_radio, used(true), false),
+    ] {
+        let map = accessory_map(&[([1; 6], saved.clone())].into(), &connections);
+        let expected = AccessoryMap::from([([1; 6], (saved.clone(), connected))]);
+        assert_eq!(map, expected);
+    }
+    // One that is still pairing isn't saved yet.
     assert_eq!(
-        *server.accessory_map.borrow(),
-        [([1; 6], (updated, false))].into()
+        accessory_map(&AccessoryInfoMap::new(), &used(true)),
+        AccessoryMap::new()
     );
 }
 
 /// The accessory manager can see a connection come up while a change to the settings goes out.
 #[tokio::test]
 async fn subscribers_end_on_the_newest_accessory_map() {
-    use common::accessory::{AccessoryInfo, AccessoryType};
+    use common::accessory::{AccessoryAssignment, AccessoryInfo, AccessoryType};
     use futures::FutureExt as _;
-    use odyssey_hub_server_interface::SubscribeAccessoryMapRequest;
     use odyssey_hub_server_interface::service_server::Service as _;
+    use odyssey_hub_server_interface::{
+        AssignAccessoryRequest, ForgetAccessoryRequest, SubscribeAccessoryMapRequest,
+    };
+    use tonic::Request;
 
     let server = server();
-    let info = AccessoryInfo::with_defaults("magazine", AccessoryType::DryFireMag);
+    let mut info = AccessoryInfo::with_defaults("magazine", AccessoryType::DryFireMag);
+    let added = info.clone();
+    let add = |accessories: &mut AccessoryInfoMap| {
+        accessories.insert([1; 6], added);
+        Ok(())
+    };
     let mut maps = server
-        .subscribe_accessory_map(tonic::Request::new(SubscribeAccessoryMapRequest {}))
+        .subscribe_accessory_map(Request::new(SubscribeAccessoryMapRequest {}))
         .await
         .unwrap()
         .into_inner();
@@ -540,15 +559,38 @@ async fn subscribers_end_on_the_newest_accessory_map() {
     };
     assert_eq!(sent(), Some(AccessoryMap::new()));
 
-    server.merge_accessory_info([([1; 6], info.clone())].into());
+    server.accessories.edit(add).await.unwrap();
     assert_eq!(sent(), Some([([1; 6], (info.clone(), false))].into()));
 
-    server.merge_accessory_info([([1; 6], info.clone())].into());
-    server.accessory_map.send_modify(|map| {
-        map.insert([1; 6], (info.clone(), true));
-    });
-    assert_eq!(sent(), Some([([1; 6], (info, true))].into()));
-    assert_eq!(sent(), None, "nothing older follows");
+    let device = AccessoryAssignment::Device([1, 2, 3, 4, 5, 6]);
+    server
+        .assign_accessory(Request::new(AssignAccessoryRequest::from((
+            [1; 6],
+            Some(device),
+        ))))
+        .await
+        .unwrap();
+    // The manager doesn't know the new device yet.
+    server
+        .accessory_connections
+        .send_replace([([1; 6], (info.clone(), true))].into());
+    info.assign(Some(device)).unwrap();
+    assert_eq!(sent(), Some([([1; 6], (info.clone(), true))].into()));
+    server
+        .accessory_connections
+        .send_replace([([1; 6], (info.clone(), true))].into());
+    assert_eq!(sent(), None, "nothing changed for a client");
+    let disconnected = AccessoryMap::from([([1; 6], (info, false))]);
+    server
+        .accessory_connections
+        .send_replace(disconnected.clone());
+    assert_eq!(sent(), Some(disconnected));
+
+    let forget = || Request::new(ForgetAccessoryRequest::from([1; 6]));
+    server.forget_accessory(forget()).await.unwrap();
+    assert_eq!(sent(), Some(AccessoryMap::new()));
+    let missing = server.forget_accessory(forget()).await.unwrap_err();
+    assert_eq!(missing.code(), tonic::Code::NotFound);
 }
 
 #[test]

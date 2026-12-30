@@ -521,8 +521,8 @@ impl Client {
         Ok(())
     }
 
-    /// Enrolls the accessory securely on the selected radio, then saves it without replacing
-    /// other accessories.
+    /// Enrolls the accessory securely on the selected radio, then saves it. One that is paired
+    /// again keeps what it belongs to.
     ///
     /// # Errors
     ///
@@ -532,11 +532,11 @@ impl Client {
     pub async fn enroll_accessory(
         &self,
         address: [u8; 6],
-        info: common::accessory::AccessoryInfo,
+        accessory: common::accessory::NewAccessory,
     ) -> Result<(), ClientError> {
         self.internal
             .clone()
-            .enroll_accessory(proto::EnrollAccessoryRequest::from((address, info)))
+            .enroll_accessory(proto::EnrollAccessoryRequest::from((address, accessory)))
             .await?;
         Ok(())
     }
@@ -734,7 +734,45 @@ impl Client {
         }))
     }
 
+    /// Forgets a paired accessory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the accessory isn't paired, or the hub RPC fails.
+    ///
+    /// Since: Unreleased.
+    pub async fn forget_accessory(&self, address: [u8; 6]) -> Result<(), ClientError> {
+        self.rpc
+            .clone()
+            .forget_accessory(proto::ForgetAccessoryRequest::from(address))
+            .await?;
+        Ok(())
+    }
+
+    /// Has a paired accessory belong to `assignment`, or to nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the accessory isn't paired, its type doesn't go with `assignment`, or the
+    /// hub RPC fails.
+    ///
+    /// Since: Unreleased.
+    pub async fn assign_accessory(
+        &self,
+        address: [u8; 6],
+        assignment: Option<common::accessory::AccessoryAssignment>,
+    ) -> Result<(), ClientError> {
+        self.rpc
+            .clone()
+            .assign_accessory(proto::AssignAccessoryRequest::from((address, assignment)))
+            .await?;
+        Ok(())
+    }
+
     /// Replaces the saved accessory settings with `map` and applies them.
+    ///
+    /// A change that another app made since you read the map is lost. To change one accessory, use
+    /// [`Self::assign_accessory`] or [`Self::forget_accessory`].
     ///
     /// # Errors
     ///

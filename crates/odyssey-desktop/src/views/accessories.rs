@@ -5,7 +5,7 @@ mod edits;
 mod hub_sync;
 pub(super) mod radios;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,8 +19,9 @@ use gpui::{
 use hub_sync::Known;
 use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
-    AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap,
-    AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
+    AccessoryAssignment, AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo,
+    AccessoryInfoMap, AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
+    DiscoveredAccessory, NewAccessory,
 };
 use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
 use odyssey_hub_server::firmware;
@@ -225,7 +226,8 @@ pub(super) struct AccessoriesView {
     radio_selects: HashMap<[u8; 6], AssignSelect>,
     radio_drafts: HashMap<[u8; 6], AccessoryRadio>,
     edit_error: Option<String>,
-    edit_pending: bool,
+    /// Accessories with a change that the hub hasn't answered yet.
+    saving: HashSet<[u8; 6]>,
     enrolling: Option<[u8; 6]>,
     resetting: Option<[u8; 6]>,
     marker_bundled: Option<FirmwareVersion>,
@@ -285,7 +287,7 @@ impl AccessoriesView {
             radio_selects: HashMap::new(),
             radio_drafts: HashMap::new(),
             edit_error: None,
-            edit_pending: false,
+            saving: HashSet::new(),
             enrolling: None,
             resetting: None,
             marker_bundled: None,
@@ -400,7 +402,7 @@ impl AccessoriesView {
                                 .get(&id)
                                 .is_some_and(|info| info.screen_id != screen)
                             {
-                                this.assign_screen(id, screen, cx);
+                                this.assign(id, screen.map(AccessoryAssignment::Screen), cx);
                             }
                             return;
                         }
@@ -415,7 +417,7 @@ impl AccessoriesView {
                         {
                             return;
                         }
-                        this.assign(id, assignment, cx);
+                        this.assign(id, assignment.map(AccessoryAssignment::device), cx);
                     },
                 );
                 AssignSelect {
@@ -435,11 +437,11 @@ impl AccessoriesView {
         }
     }
 
-    fn dropdown(&self, select: &AssignSelect, label: String) -> Div {
+    fn dropdown(&self, id: [u8; 6], select: &AssignSelect, label: String) -> Div {
         div().flex_none().w(px(DROPDOWN_WIDTH)).child(
             Select::new(&select.state)
                 .menu_width(px(320.0))
-                .disabled(self.edit_pending)
+                .disabled(self.is_changing(id))
                 .accessibility_label(label),
         )
     }
@@ -607,7 +609,7 @@ impl AccessoriesView {
                 ("Tracker", "Tells Odyssey when you fire this tracker.")
             };
             if let Some(select) = self.selects.get(&id) {
-                let select = self.dropdown(select, format!("{label} for {}", info.name));
+                let select = self.dropdown(id, select, format!("{label} for {}", info.name));
                 sheet
                     .rows
                     .push(ui::row(p, label, Some(note.into()), select).into_any_element());
@@ -621,7 +623,7 @@ impl AccessoriesView {
                 };
                 let reset = button("reset-auto", label, ButtonKind::Secondary, p)
                     .small()
-                    .disabled(self.edit_pending || !usable)
+                    .disabled(self.is_radio_busy() || self.is_changing(id) || !usable)
                     .on_click(cx.listener(move |this, _, _, cx| this.reset_marker_mode(id, cx)));
                 let note = "If the markers stay on after you're done, reset it.";
                 sheet.rows.push(
@@ -631,8 +633,8 @@ impl AccessoriesView {
         }
         let forget = button("forget-accessory", "Forget", ButtonKind::Secondary, p)
             .small()
-            .disabled(self.edit_pending)
-            .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)));
+            .disabled(self.is_changing(id))
+            .on_click(cx.listener(move |this, _, _, cx| this.forget(id, cx)));
         let note = "To use it again, you'll have to pair it again.";
         sheet
             .rows
@@ -676,7 +678,7 @@ impl AccessoriesView {
             .radio_selects
             .get(&id)
             .filter(|_| nearby.radios.len() > 1)
-            .map(|select| self.dropdown(select, format!("Bluetooth connection for {name}")));
+            .map(|select| self.dropdown(id, select, format!("Bluetooth connection for {name}")));
         let label = if self.enrolling == Some(id) {
             "Pairing…"
         } else {
@@ -688,10 +690,14 @@ impl AccessoriesView {
             ButtonKind::Secondary,
             p,
         )
-        .disabled(self.edit_pending || route_info.is_none() || !ready)
+        .disabled(self.is_radio_busy() || route_info.is_none() || !ready)
         .on_click(cx.listener({
-            let name = name.clone();
-            move |this, _, _, cx| this.add(id, name.clone(), ty, route.clone(), cx)
+            let accessory = NewAccessory {
+                name: name.clone(),
+                ty,
+                radio: route,
+            };
+            move |this, _, _, cx| this.enroll(id, accessory.clone(), cx)
         }));
         let hint = if is_board {
             pairing_hint(expires, p).0

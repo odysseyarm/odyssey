@@ -16,7 +16,7 @@ This release changes every callback. [What to change in your app](#what-to-chang
 - `client_save_zero` and `client_save_shot_delay` keep a zero and a shot delay after a restart of Odyssey Desktop.
 - `client_rezero` zeroes a device and keeps the sight offset that the user measured.
 - `client_close` ends every request and subscription of a client.
-- `client_get_accessory_map`, `client_subscribe_accessory_map` and `client_update_accessory_info_map` read and change the accessories that the user added. `client_write_vendor` sends a vendor packet to a device.
+- `client_get_accessory_map` and `client_subscribe_accessory_map` read the accessories that the user added. `client_assign_accessory` has one belong to a device or a screen, and `client_forget_accessory` forgets one. Both need an Odyssey Desktop newer than 0.7.5. `client_write_vendor` sends a vendor packet to a device.
 - `BATTERY_EVENT` has the battery level of a device. `PAIRING_RESULT` and `DONGLE_PAIRING_RESULT` say how a pairing ended.
 - `ohc_UserObj` has a `release` function. The SDK calls it exactly once, when it doesn't need your userdata anymore, so that you can free it there. It can be null.
 

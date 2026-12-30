@@ -134,6 +134,70 @@ impl AccessoryInfo {
     }
 }
 
+/// An accessory to pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAccessory {
+    pub name: String,
+    pub ty: AccessoryType,
+    pub radio: AccessoryRadio,
+}
+
+impl From<NewAccessory> for AccessoryInfo {
+    fn from(NewAccessory { name, ty, radio }: NewAccessory) -> Self {
+        Self {
+            radio,
+            ..Self::with_defaults(name, ty)
+        }
+    }
+}
+
+/// What an accessory belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessoryAssignment {
+    /// The device with this uuid gets the shots of a sensor.
+    Device([u8; 6]),
+    /// A marker board lights the markers of this screen.
+    Screen(ScreenId),
+}
+
+impl AccessoryAssignment {
+    /// The device that [`AccessoryInfo::assignment`] names.
+    #[must_use]
+    pub const fn device(uuid: NonZeroU64) -> Self {
+        let [a, b, c, d, e, f, ..] = uuid.get().to_le_bytes();
+        Self::Device([a, b, c, d, e, f])
+    }
+}
+
+/// An accessory of this type can't belong to that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a marker board belongs to a screen, and a shot sensor to a device")]
+pub struct WrongAssignment;
+
+impl AccessoryInfo {
+    /// Has the accessory belong to `assignment` and to nothing else. `None` leaves it unassigned.
+    ///
+    /// # Errors
+    /// Returns an error, and changes nothing, if the type of the accessory doesn't go with it.
+    pub fn assign(
+        &mut self,
+        assignment: Option<AccessoryAssignment>,
+    ) -> Result<(), WrongAssignment> {
+        let board = self.ty == AccessoryType::MarkerControlBoard;
+        let (device, screen) = match assignment {
+            None => (None, None),
+            Some(AccessoryAssignment::Device([a, b, c, d, e, f])) if !board => {
+                let uuid = u64::from_le_bytes([a, b, c, d, e, f, 0, 0]);
+                (NonZeroU64::new(uuid), None)
+            }
+            Some(AccessoryAssignment::Screen(screen)) if board => (None, Some(screen)),
+            Some(_) => return Err(WrongAssignment),
+        };
+        (self.assignment, self.screen_id) = (device, screen);
+        Ok(())
+    }
+}
+
 pub type AccessoryConnected = bool;
 pub type AccessoryMap = std::collections::HashMap<[u8; 6], (AccessoryInfo, AccessoryConnected)>;
 pub type AccessoryInfoMap = std::collections::HashMap<[u8; 6], AccessoryInfo>;
@@ -157,6 +221,35 @@ mod tests {
         let reloaded: AccessoryInfo =
             serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
         assert_eq!(reloaded, selected);
+    }
+
+    #[test]
+    fn an_accessory_belongs_to_what_its_type_goes_with() {
+        let device = AccessoryAssignment::Device([1, 2, 3, 4, 5, 6]);
+        let screen = AccessoryAssignment::Screen(ScreenId::new(2));
+        for (ty, fits, wrong, expected) in [
+            (
+                AccessoryType::DryFireMag,
+                device,
+                screen,
+                (NonZeroU64::new(0x0605_0403_0201), None),
+            ),
+            (
+                AccessoryType::MarkerControlBoard,
+                screen,
+                device,
+                (None, Some(ScreenId::new(2))),
+            ),
+        ] {
+            let unassigned = AccessoryInfo::with_defaults("accessory", ty);
+            let mut info = unassigned.clone();
+            assert_eq!(info.assign(Some(fits)), Ok(()));
+            assert_eq!((info.assignment, info.screen_id), expected);
+            assert_eq!(info.assign(Some(wrong)), Err(WrongAssignment));
+            assert_eq!((info.assignment, info.screen_id), expected);
+            assert_eq!(info.assign(None), Ok(()));
+            assert_eq!(info, unassigned);
+        }
     }
 
     #[test]

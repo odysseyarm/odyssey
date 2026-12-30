@@ -1,41 +1,25 @@
-//! Changes to the hub's accessory list.
-//!
-//! Only one whole-map replacement may be in flight at a time, so rapid edits
-//! cannot overwrite each other's snapshots. Changes are shown only once the
-//! hub accepts them.
-
-use std::num::NonZeroU64;
+//! Changes to the hub's accessory list. The list shows them only once the hub accepts them.
 
 use gpui::Context;
-use odyssey_common::ScreenId;
-use odyssey_hub_common::accessory::{
-    AccessoryInfo, AccessoryInfoMap, AccessoryRadio, AccessoryType,
-};
+use odyssey_hub_client::client::{Client, ClientError};
+use odyssey_hub_common::accessory::{AccessoryAssignment, AccessoryType, NewAccessory};
 
 use super::{AccessoriesView, PairingWindow, pairing_expiry, pairing_window, unix_time_ms};
 use crate::runtime;
 
 impl AccessoriesView {
-    pub(super) fn add(
+    pub(super) fn enroll(
         &mut self,
         id: [u8; 6],
-        name: String,
-        ty: AccessoryType,
-        radio: AccessoryRadio,
+        accessory: NewAccessory,
         cx: &mut Context<'_, Self>,
     ) {
-        let mut info = AccessoryInfo::with_defaults(name, ty);
-        info.radio = radio;
-        self.enroll(id, info, cx);
-    }
-
-    pub(super) fn enroll(&mut self, id: [u8; 6], info: AccessoryInfo, cx: &mut Context<'_, Self>) {
-        if self.edit_pending {
+        if self.is_radio_busy() || self.is_changing(id) {
             return;
         }
-        if info.ty == AccessoryType::MarkerControlBoard
+        if accessory.ty == AccessoryType::MarkerControlBoard
             && pairing_window(
-                pairing_expiry(&self.hub.read(cx).accessory_radios, &info.radio, id),
+                pairing_expiry(&self.hub.read(cx).accessory_radios, &accessory.radio, id),
                 unix_time_ms(),
             ) != PairingWindow::Open
         {
@@ -50,12 +34,11 @@ impl AccessoriesView {
             cx.notify();
             return;
         };
-        self.edit_pending = true;
         self.enrolling = Some(id);
         self.edit_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let sent = info.clone();
+            let sent = accessory.clone();
             let outcome = runtime::spawn(async move {
                 client.enroll_accessory(id, sent).await.map_err(|error| error.to_string())
             })
@@ -66,13 +49,13 @@ impl AccessoriesView {
                 match outcome {
                     Ok(()) => {
                         // The hub's own copy names the radio it paired on, and can be here first.
-                        this.infos.entry(id).or_insert(info);
+                        this.infos.entry(id).or_insert_with(|| accessory.into());
                         this.radio_drafts.remove(&id);
                     }
                     Err(error) => {
-                        let hint = if info.ty == AccessoryType::MarkerControlBoard {
+                        let hint = if accessory.ty == AccessoryType::MarkerControlBoard {
                             let radios = &this.hub.read(cx).accessory_radios;
-                            let expiry = pairing_expiry(radios, &info.radio, id);
+                            let expiry = pairing_expiry(radios, &accessory.radio, id);
                             // A board that is still ready to pair failed for another reason,
                             // which follows in the message.
                             match pairing_window(expiry, unix_time_ms()) {
@@ -89,7 +72,6 @@ impl AccessoriesView {
                         this.forget_shown_assignments();
                     }
                 }
-                this.edit_pending = false;
                 this.enrolling = None;
                 cx.notify();
             });
@@ -98,7 +80,7 @@ impl AccessoriesView {
     }
 
     pub(super) fn reset_marker_mode(&mut self, id: [u8; 6], cx: &mut Context<'_, Self>) {
-        if self.edit_pending {
+        if self.is_radio_busy() || self.is_changing(id) {
             return;
         }
         let Some(client) = self.hub.read(cx).client() else {
@@ -106,7 +88,6 @@ impl AccessoriesView {
             cx.notify();
             return;
         };
-        self.edit_pending = true;
         self.resetting = Some(id);
         self.edit_error = None;
         cx.notify();
@@ -126,7 +107,6 @@ impl AccessoriesView {
                         "Couldn't reset automatic mode. Make sure the marker board is turned on and within range, then select Reset automatic mode again. ({error})"
                     ));
                 }
-                this.edit_pending = false;
                 this.resetting = None;
                 cx.notify();
             });
@@ -134,84 +114,69 @@ impl AccessoriesView {
         .detach();
     }
 
-    pub(super) fn remove(&mut self, id: [u8; 6], cx: &mut Context<'_, Self>) {
-        self.commit("remove", cx, |infos| {
-            infos.remove(&id);
+    pub(super) fn forget(&mut self, id: [u8; 6], cx: &mut Context<'_, Self>) {
+        self.commit(id, cx, async move |client| {
+            client.forget_accessory(id).await
         });
     }
 
-    /// Hands the accessory to the device with this uuid, or to none.
+    /// Has the accessory belong to a device, a screen or nothing.
     pub(super) fn assign(
         &mut self,
         id: [u8; 6],
-        device_uuid: Option<NonZeroU64>,
+        assignment: Option<AccessoryAssignment>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.commit("assign", cx, |infos| {
-            if let Some(info) = infos.get_mut(&id) {
-                info.assignment = device_uuid;
-            }
+        self.commit(id, cx, async move |client| {
+            client.assign_accessory(id, assignment).await
         });
     }
 
-    pub(super) fn assign_screen(
+    /// Whether a change to this accessory is on its way, so that another one has to wait.
+    pub(super) fn is_changing(&self, id: [u8; 6]) -> bool {
+        self.saving.contains(&id) || self.enrolling == Some(id) || self.resetting == Some(id)
+    }
+
+    /// Whether an accessory is being paired or reset. Both use the radio, one at a time.
+    pub(super) fn is_radio_busy(&self) -> bool {
+        self.enrolling.is_some() || self.resetting.is_some()
+    }
+
+    /// Sends a change of one accessory. The list shows it when the hub has accepted it.
+    fn commit<F>(
         &mut self,
         id: [u8; 6],
-        screen_id: Option<ScreenId>,
         cx: &mut Context<'_, Self>,
-    ) {
-        self.commit("assign screen", cx, |infos| {
-            if let Some(info) = infos.get_mut(&id) {
-                info.screen_id = screen_id;
-            }
-        });
-    }
-
-    fn commit(
-        &mut self,
-        action: &'static str,
-        cx: &mut Context<'_, Self>,
-        edit: impl FnOnce(&mut AccessoryInfoMap),
-    ) {
-        if self.edit_pending {
+        change: impl FnOnce(Client) -> F,
+    ) where
+        F: Future<Output = Result<(), ClientError>> + Send + 'static,
+    {
+        if self.is_changing(id) {
             return;
         }
-        self.edit_pending = true;
         self.edit_error = None;
-        let mut next = self.infos.clone();
-        edit(&mut next);
-
+        cx.notify();
         let Some(client) = self.hub.read(cx).client() else {
-            tracing::warn!("Failed to {action} accessory: not connected to the hub");
-            self.edit_pending = false;
             self.edit_error = Some("Couldn't save the accessory change. Odyssey isn't ready yet. Wait a moment and try again.".into());
             self.forget_shown_assignments();
-            cx.notify();
             return;
         };
-        cx.notify();
+        self.saving.insert(id);
+        let change = runtime::spawn(change(client));
         cx.spawn(async move |this, cx| {
-            let sent = next.clone();
-            let outcome = runtime::spawn(async move {
-                client
-                    .update_accessory_info_map(sent)
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(std::convert::identity);
-            // The hub publishes the canonical map for an accepted write, so applying
-            // `next` here would drop accessories it added while the call was in flight.
+            let outcome = change
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|outcome| outcome.map_err(|error| error.to_string()));
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = outcome {
-                    tracing::error!("Failed to {action} accessory: {error}");
+                    tracing::error!("Failed to change an accessory: {error}");
                     this.edit_error = Some(format!(
                         "Couldn't save the accessory change. Try again. ({error})"
                     ));
                     this.forget_shown_assignments();
                 }
-                this.edit_pending = false;
+                this.saving.remove(&id);
                 cx.notify();
             });
         })

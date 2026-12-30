@@ -72,7 +72,9 @@ fn both_sdks_have_the_same_calls() {
     let uniffi = methods(&parse(&format!("{UNIFFI}/client.rs")), "Client");
     assert!(uniffi.contains("get_device_list"), "it reads the methods");
     // C# and Python free a client when nothing uses it anymore.
-    assert_same(&c, &uniffi, &["free"], &[]);
+    // Deprecated, so C never got it.
+    let deprecated = ["update_accessory_info_map"];
+    assert_same(&c, &uniffi, &["free"], &deprecated);
 }
 
 #[test]

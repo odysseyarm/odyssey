@@ -203,6 +203,9 @@ This file records user-visible changes in each release. The format follows [Keep
 - Selecting **Measure** right after moving **Marker brightness** measures with the brightness on the slider. Before, the camera could still use the one before it.
 - An automatic correction no longer replaces a calibration that you save or restore at the same moment.
 - If you leave Setup while the camera software downloads and come back, Setup shows the download instead of offering to start a second one.
+- A change to one accessory no longer undoes a change that another app makes to the accessories at the same moment. When an app made with SDK 0.3.0 changed an accessory, shot sensors paired with a dongle also stopped working, because Odyssey then looked for them with this computer's Bluetooth.
+- While one accessory pairs, you can change the others.
+- In the developer tools, `odyssey-cli accessory enroll` keeps the screen of a marker board that is already paired.
 - An accessory that connects or disconnects at the moment you change an accessory's settings shows its new state. Before, the old one could stay until the next change.
 - A legacy ATS VM in update mode is no longer listed as a dongle that needs to be set up.
 - When you change something on a tracker or dongle that has just been removed, the error says that it wasn't found. Before, it only said "device" or "dongle".

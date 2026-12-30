@@ -9,6 +9,7 @@ This directory contains Odyssey's developer documentation: contributor guides, d
 | Report a problem or submit a change | [Contributing](../CONTRIBUTING.md) |
 | Build the host, SDK, or firmware; use the binary caches | [Builds and caches](development/builds.md) |
 | Understand or change wire messages, session start, or compatibility gates | [Device protocol](development/protocol.md) |
+| Add or change a call between the hub and its apps | [Hub API](development/hub-api.md) |
 | Change report packing, relay sizing, or encoded sizes | [Report streaming](development/report-streaming.md) |
 | Test Desktop workflows and simulator behavior | [Desktop development](development/desktop.md) |
 | Write code with timers, retries, or messages in any order | [State machines without I/O](development/state-machines.md) |

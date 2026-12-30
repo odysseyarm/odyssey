@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use odyssey_hub_client::session as native;
 
+use crate::client::address_from;
 use crate::device::Device;
 use crate::event::{ScreenInfo, TrackingEvent};
 use crate::fits_header;
@@ -248,7 +249,7 @@ pub unsafe extern "C" fn session_aim(
     // SAFETY: The API requires a live handle.
     let session = unsafe { &*session };
     // SAFETY: The API requires 6 bytes.
-    let device = unsafe { uuid(device) };
+    let device = unsafe { address_from(device) };
     let found = session.native.aim(device);
     if let Some(found) = found {
         // SAFETY: The API requires a writable event.
@@ -278,7 +279,7 @@ pub unsafe extern "C" fn session_new_aims(
     // SAFETY: The API requires a live handle.
     let session = unsafe { &*session };
     // SAFETY: The API requires 6 bytes.
-    let device = unsafe { uuid(device) };
+    let device = unsafe { address_from(device) };
     let aims = session.new_aims.get(&device);
     // SAFETY: The API requires a writable length.
     unsafe { lend(aims.map_or_default(Vec::as_slice), len) }
@@ -337,7 +338,7 @@ pub unsafe extern "C" fn session_zero(session: *const Session, device: *const u8
     // SAFETY: The API requires a live handle.
     let session = unsafe { &*session };
     // SAFETY: The API requires 6 bytes.
-    let device = unsafe { uuid(device) };
+    let device = unsafe { address_from(device) };
     session.native.zero(device, x, y);
 }
 
@@ -355,7 +356,7 @@ pub unsafe extern "C" fn session_reset_zero(session: *const Session, device: *co
     // SAFETY: The API requires a live handle.
     let session = unsafe { &*session };
     // SAFETY: The API requires 6 bytes.
-    let device = unsafe { uuid(device) };
+    let device = unsafe { address_from(device) };
     session.native.reset_zero(device);
 }
 
@@ -373,16 +374,8 @@ pub unsafe extern "C" fn session_save_zero(session: *const Session, device: *con
     // SAFETY: The API requires a live handle.
     let session = unsafe { &*session };
     // SAFETY: The API requires 6 bytes.
-    let device = unsafe { uuid(device) };
+    let device = unsafe { address_from(device) };
     session.native.save_zero(device);
-}
-
-/// # Safety
-///
-/// `device` must point to 6 bytes.
-const unsafe fn uuid(device: *const u8) -> [u8; 6] {
-    // SAFETY: The caller passes 6 bytes, and bytes have no alignment.
-    unsafe { *device.cast() }
 }
 
 /// # Safety
