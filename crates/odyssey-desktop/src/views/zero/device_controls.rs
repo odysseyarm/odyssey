@@ -15,7 +15,7 @@ use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_server::HubService;
 use tokio_util::sync::CancellationToken;
 
-use super::device_state::{DeviceState, Failure, Operation};
+use super::device_state::{DeviceState, Failure, Operation, ZeroingShots};
 use super::zeroing::{DISCONNECTED, SAVE_DISCONNECTED};
 use crate::components::sight_offset::{Offset, SightOffset, field_text, parse_origin, presets};
 use crate::components::ui::{self, AlertKind, ButtonKind, alert, button};
@@ -111,6 +111,8 @@ impl DeviceControls {
         self.sight_inputs = None;
         self.shown_revision = self.state.shot_delay_revision();
         self.ready = false;
+        // A shot never changes a zero by surprise when the window opens again.
+        self.state.zeroing_shots = ZeroingShots::None;
         if self.connected {
             self.load_shot_delay(cx);
             self.load_sight_offset(cx);
@@ -191,8 +193,8 @@ impl DeviceControls {
         } else {
             AlertKind::Success
         };
-        let text = match state.notice {
-            Some(notice) => notice,
+        let text = match state.done {
+            Some(operation) => operation.done(state.unsaved),
             None if state.unknown => UNKNOWN,
             None if state.unsaved => NOT_SAVED,
             None => return None,

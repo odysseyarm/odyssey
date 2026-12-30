@@ -3,7 +3,9 @@
 //! The target has no color, so the aim is the only colored thing on it. Its paper is bright, so
 //! that dark iron sights stand out against it, and its center is dark for a red dot sight.
 
-use gpui::{Div, ParentElement as _, Rgba, Styled as _, div, px, relative};
+use gpui::{
+    AnyElement, Div, IntoElement as _, ParentElement as _, Rgba, Styled as _, div, px, relative,
+};
 
 use crate::theme::{PALETTE, TARGET};
 
@@ -83,6 +85,42 @@ pub(super) fn target(diameter: f32) -> Div {
         .child(line(-half, edge - long, LINE_WIDTH, long))
         .child(disc(even(diameter * BULL)).bg(TARGET.bull))
         .child(disc(even(diameter * CENTER)).bg(TARGET.paper))
+}
+
+/// The width and height of [`picture`].
+pub(super) const PICTURE: f32 = 48.0;
+const PICTURE_RING: f32 = 0.7;
+const PICTURE_BULL: f32 = 0.36;
+const PICTURE_HOLE: f32 = 6.0;
+
+/// A small target with these hits, given as parts of its radius from the center.
+pub(super) fn picture(hits: &[[f32; 2]]) -> AnyElement {
+    let hits = hits.iter().map(|hit| {
+        let [x, y] = hit.map(|part| px(part * PICTURE / 2.0));
+        div()
+            .absolute()
+            .left(x)
+            .top(y)
+            .child(disc(PICTURE_HOLE + 2.0 * AIM_EDGE).bg(TARGET.bull))
+            .child(disc(PICTURE_HOLE).bg(PALETTE.accent))
+    });
+    let middle = div()
+        .absolute()
+        .left(relative(0.5))
+        .top(relative(0.5))
+        .child(disc(PICTURE).bg(TARGET.paper))
+        .child(
+            disc(even(PICTURE * PICTURE_RING))
+                .border_1()
+                .border_color(TARGET.line),
+        )
+        .child(disc(even(PICTURE * PICTURE_BULL)).bg(TARGET.bull))
+        .children(hits);
+    div()
+        .relative()
+        .size(px(PICTURE))
+        .child(middle)
+        .into_any_element()
 }
 
 /// The aim, at this part of the window's width and height.

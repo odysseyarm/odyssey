@@ -33,8 +33,8 @@ Most users zero in Odyssey Desktop:
    **Save zero**. If not, press **Z** again.
 <!-- /steps -->
 
-To zero by firing, tick **Zero on each shot**. Each shot then zeroes the tracker
-until you untick it or leave the page.
+To zero by firing, select **Next shot**, then fire at the center. With **Every
+shot**, each shot zeroes again until you save, select it again or leave the page.
 
 If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 

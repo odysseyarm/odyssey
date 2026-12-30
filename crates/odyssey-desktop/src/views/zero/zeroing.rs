@@ -1,7 +1,7 @@
 //! Zero operations for the selected tracker: taking the sample from the moment of the shot,
 //! sending the command, and saying what came of it.
 
-use gpui::{Context, Entity, Task};
+use gpui::{App, Context, Entity, Task};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::zero::ZeroOutcome;
@@ -9,7 +9,7 @@ use odyssey_hub_server::HubDevice;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
-use super::device_state::{Failure, Operation};
+use super::device_state::{Failure, Operation, ZeroingShots};
 use super::history::closest_sample;
 use super::{ANSWER_TIMEOUT, ZERO_TARGET, ZeroView};
 use crate::hub::Hub;
@@ -133,17 +133,26 @@ impl ZeroView {
         });
     }
 
-    /// While Zero on each shot is ticked, every shot zeroes the selected tracker and replaces its
-    /// unsaved zero. Otherwise shots change nothing.
+    /// Zeroes the selected tracker and replaces its unsaved zero, if its shots do that now.
     pub(super) fn zero_on_shot(
         &mut self,
         device: &Device,
         impact_timestamp: u32,
         cx: &mut Context<Self>,
     ) {
-        if self.zero_on_each_shot && self.selected_device == Some(device.uuid) {
+        if self.selected_device == Some(device.uuid) && self.zeroing_shots(cx) != ZeroingShots::None
+        {
             self.capture_selected(Some(impact_timestamp), cx);
         }
+    }
+
+    /// Which shots of the selected tracker zero it.
+    pub(super) fn zeroing_shots(&self, cx: &App) -> ZeroingShots {
+        self.selected_device
+            .and_then(|uuid| self.controls.get(&uuid))
+            .map_or(ZeroingShots::None, |controls| {
+                controls.read(cx).state.zeroing_shots
+            })
     }
 }
 
