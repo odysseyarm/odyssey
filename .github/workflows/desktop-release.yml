@@ -42,11 +42,11 @@ on:
 permissions:
   contents: read
 
-# A new commit on master replaces a Nightly that is still building. Once publishing starts it
-# runs to its end (see github-release), and the new run waits for it. Other runs only queue.
+# A Nightly that is building runs to its end, or a busy day of merges would publish none. The
+# commits that land meanwhile share the next one: GitHub keeps only the newest run that waits.
 concurrency:
   group: desktop-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+  cancel-in-progress: false
 
 jobs:
   check-version:

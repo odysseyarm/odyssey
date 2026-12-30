@@ -57,7 +57,9 @@ async fn save_offset(uuid: [u8; 6], offset: Isometry3<f32>) {
         offset,
         taken: None,
     };
-    zero_save_async(uuid, Some(zero)).await.unwrap();
+    zero_save_async(uuid, Some(zero))
+        .await
+        .expect("the zero can be saved");
 }
 
 async fn saved_offsets() -> HashMap<[u8; 6], Isometry3<f32>> {
@@ -235,12 +237,11 @@ async fn zero_scenarios() {
     };
     zero_save_async(UUID, Some(zero.clone())).await.unwrap();
     for change in [Some(DeviceTaskMessage::ResetZero as fn(_) -> _), None] {
-        let outcome = match change {
-            Some(change) => harness.zero(change).await,
-            None => {
-                zero_save_async::<ZeroAnchor>(UUID, None).await.unwrap();
-                harness.save_zero().await
-            }
+        let outcome = if let Some(change) = change {
+            harness.zero(change).await
+        } else {
+            zero_save_async::<ZeroAnchor>(UUID, None).await.unwrap();
+            harness.save_zero().await
         };
         assert_eq!(outcome, ZeroOutcome::Done);
         let saved = zeros_async().await.into_value();
