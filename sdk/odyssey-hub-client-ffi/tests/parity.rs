@@ -97,10 +97,12 @@ fn both_sdks_have_the_same_events() {
     let c = parse("src/event.rs");
     let uniffi = parse(&format!("{UNIFFI}/ffi_common.rs"));
     let events = |file| variants(file, "Event");
-    // Odyssey Desktop never sends one. The accessory list has what it would say.
-    assert_same(&events(&c), &events(&uniffi), &[], &["AccessoryEvent"]);
+    // Odyssey Desktop never sends an accessory event. The accessory list has what it would say.
+    // Only 0.7.5 and older say how a pairing ended, so C never got these.
+    let only_uniffi = ["AccessoryEvent", "DonglePairingResult"];
+    assert_same(&events(&c), &events(&uniffi), &[], &only_uniffi);
     let kinds = |file| variants(file, "DeviceEventKind");
-    assert_same(&kinds(&c), &kinds(&uniffi), &[], &[]);
+    assert_same(&kinds(&c), &kinds(&uniffi), &[], &["PairingResult"]);
 }
 
 #[test]

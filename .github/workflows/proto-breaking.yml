@@ -1,6 +1,6 @@
 name: Proto Breaking Change Check
 
-# odyssey-hub-server and every client (in-process odyssey-hub-client, the
+# odyssey-hub-server and every client (odyssey-hub-client, the
 # uniffi bindings, the FFI/vcpkg library) talk over the gRPC/protobuf service
 # defined in service_interface.proto. Protobuf tolerates clients and servers at
 # different versions only if field numbers and types are never reused or

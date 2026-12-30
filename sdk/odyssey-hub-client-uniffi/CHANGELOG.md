@@ -17,6 +17,7 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Changed
 
 - **Breaking:** `Device` has no `auto_transport` anymore. It was true for every tracker that Odyssey Desktop can use, because each one picks between USB and Bluetooth on its own. `transport` still says which one it uses.
+- `rezero` (`Rezero` in C#) is now one of the calls that a new Odyssey Desktop keeps. Before, a release could have removed it. It still needs an Odyssey Desktop newer than 0.7.5.
 
 ### Deprecated
 

@@ -5,10 +5,6 @@ use crate::funny::{Matrix3f32, Matrix3x1f32, Vector2f32, Vector3f32};
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[repr(C)]
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "C gets one by pointer, and a box has no layout that C knows"
-)]
 pub enum Event {
     DeviceEvent(DeviceEvent),
 }
