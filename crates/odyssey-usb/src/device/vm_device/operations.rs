@@ -274,12 +274,14 @@ impl VmDevice {
             .await
     }
 
-    /// Sends a marker hint. Callers gate on the `MARKER_HINT` capability.
+    /// Sends a marker hint, without waiting for the link or an answer. Callers gate on the
+    /// `MARKER_HINT` capability.
     ///
     /// # Errors
-    /// Returns transport or timeout errors.
-    pub async fn send_marker_hint(&self, hint: MarkerHint) -> Result<()> {
-        self.core.request_ok(Request::MarkerHint(hint)).await
+    /// Returns an error if the link is closed or has no room. The hint is dropped then, because it
+    /// would be too old by the time there is.
+    pub fn send_marker_hint(&self, hint: MarkerHint) -> Result<()> {
+        self.core.try_send_detached(Request::MarkerHint(hint))
     }
 
     /// Runs one OTA request frame (`odyssey_protocol::ota::Request` encoding) and returns the

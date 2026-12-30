@@ -86,6 +86,9 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- The aim no longer stops for a moment every second or so while you move a tracker. Odyssey now corrects the calibration beside the tracking, instead of stopping the tracking for it.
+- The aim over a dongle no longer waits for an answer from the tracker about ten times a second.
+- The log says how late a tracker's motion was handled, so that a short freeze can be told from missing motion.
 - A saved zero stays on target after you restart Odyssey. While you play, Odyssey corrects the positions of your markers and what it knows about the camera, and moves the zero along. Before, it forgot how after a restart or after **Go back to saved zero**, so shots could land a few millimeters off until you zeroed again. Save your zero once more for this to start.
 - Odyssey asks you to update the dongle when its firmware is too old and the tracker's isn't. Before, it asked for an update of the tracker, even right after you updated it.
 - Esc goes back on every step of a calibration. Before, it could do nothing after you selected a button.

@@ -7,7 +7,6 @@ use odyssey_hub_common::config::ScreenExposurePreset;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_protocol::control::ble_address;
-use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::pag7665::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER, GAIN_REGISTER,
 };
@@ -90,25 +89,6 @@ impl DeviceHandler {
         .await;
         if let Err(e) = result {
             warn!("Failed to send vendor packet: {}", e);
-        }
-    }
-
-    pub(super) async fn on_marker_hint(&mut self, hint: MarkerHint) {
-        let Some(events) = self.links.in_use().map(|link| link.device.clone()) else {
-            return;
-        };
-        // Older firmware cannot decode the packet.
-        if !events
-            .hello()
-            .capabilities
-            .contains(Capabilities::MARKER_HINT)
-        {
-            return;
-        }
-        if let Err(e) =
-            call_with_timeout(CALL_TIMEOUT, "marker_hint", events.send_marker_hint(hint)).await
-        {
-            warn!("Failed to send marker hint: {e}");
         }
     }
 

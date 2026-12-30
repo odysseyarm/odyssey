@@ -133,6 +133,12 @@ impl Core {
         .map_err(|_elapsed| Error::Timeout(REQUEST_TIMEOUT))?
     }
 
+    /// Like [`Self::send_detached`], but returns an error if there is no room for it right now.
+    fn try_send_detached(&self, body: Request) -> Result<()> {
+        let id = self.requests.detached_id();
+        self.sender().try_send(&HostMsg::Request { id, body })
+    }
+
     /// Like [`Self::request_within`], but sends `body` up to `attempts` times until an answer
     /// comes, or returns [`Error::NoResponse`].
     ///

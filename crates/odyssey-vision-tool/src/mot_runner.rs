@@ -29,7 +29,6 @@ const MAX_MARKERS: usize = 16;
 
 /// A hint older than this describes markers that may have moved, so it is not repeated.
 const HINT_FRESH: Duration = Duration::from_millis(300);
-const HINT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// When the filter last matched enough markers, and the hint it produced.
 type MarkerHintState = Option<(Instant, MarkerHint)>;
@@ -304,10 +303,8 @@ async fn hint_loop(hints: watch::Receiver<MarkerHintState>, device: &VmDevice) -
         if at.elapsed() >= HINT_FRESH {
             continue;
         }
-        match tokio::time::timeout(HINT_TIMEOUT, device.send_marker_hint(hint)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "failed to send marker hint"),
-            Err(_elapsed) => tracing::warn!("sending a marker hint timed out"),
+        if let Err(error) = device.send_marker_hint(hint) {
+            tracing::warn!(%error, "failed to send marker hint");
         }
     }
 }

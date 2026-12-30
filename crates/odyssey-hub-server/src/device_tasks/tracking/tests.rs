@@ -7,7 +7,7 @@ use odyssey_hub_common::device::{
 use odyssey_hub_common::events::{DeviceEvent, Event};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::{ImpactReport, ImuReport};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use super::*;
 use crate::device_tasks::context::SavedSettings;
@@ -519,6 +519,27 @@ impl MovedMarker4 {
         tracker.observe_with(0, &self.seen, &[], MarkersReport::UNITS_PER_PX, &list);
     }
 
+    /// Shows the tracker one frame of a walk from one side of the screen to the other and back,
+    /// to and from it. Returns how many markers it matched.
+    fn walk(&self, tracker: &mut DeviceTracker, step: u16) -> usize {
+        let phase = f32::from(step) * 0.1;
+        let side = Rotation3::from_axis_angle(&Vector3::y_axis(), 0.5 * phase.sin());
+        let away = 2.2 + 0.5 * (0.37 * phase).cos();
+        let camera_at = Vector3::new(0.6, 0.5, 0.0) - side * Vector3::new(0.0, 0.0, away);
+        let seen = only_screen(&self.truth).object_points.map(|marker| {
+            let at = side.inverse() * (marker.coords - camera_at);
+            Point2::new(
+                12645.0 * at.x / at.z + 10240.0,
+                12645.0 * at.y / at.z + 7680.0,
+            )
+        });
+        let list = tracker.calibrations_for_frame(Arc::clone(&self.stored));
+        tracker.timeline.reset();
+        tracker
+            .observe_with(0, &seen, &[], MarkersReport::UNITS_PER_PX, &list)
+            .len()
+    }
+
     /// A solve that finds marker 4 this far from where it is.
     fn refinement(&self, error_m: f64) -> Refinement {
         let mut refinement = Refinement {
@@ -557,6 +578,59 @@ impl MovedMarker4 {
         );
         (aim.2.expect("aims at the screen").0 - self.target).norm()
     }
+}
+
+/// Shows the tracker what it sees while someone walks around the screen, until a solve is due.
+fn walk_until_a_solve_is_due(
+    screen: &MovedMarker4,
+    tracker: &mut DeviceTracker,
+) -> CalibrationSolve {
+    (0..1_000)
+        .find_map(|step| {
+            screen.walk(tracker, step);
+            tracker.take_solve()
+        })
+        .expect("a walk shows enough")
+}
+
+#[test]
+fn frames_are_matched_while_a_solve_runs() {
+    let screen = MovedMarker4::new();
+    let mut tracker = lite1_tracker();
+    let solve = walk_until_a_solve_is_due(&screen, &mut tracker);
+    for step in 0..200 {
+        assert_eq!(screen.walk(&mut tracker, step), MARKERS);
+        assert!(tracker.take_solve().is_none(), "one at a time");
+    }
+    assert!(tracker.refinement.accepted.is_none());
+
+    tracker.solved(solve.run());
+    let refined = tracker.screen_in_use(SCREEN).expect("it is calibrated");
+    let truth = only_screen(&screen.truth);
+    let miss = refined.object_points[4] - truth.object_points[4];
+    assert!(miss.norm() < 0.002, "marker 4 is off by {miss}");
+    // The next one starts from nothing.
+    walk_until_a_solve_is_due(&screen, &mut tracker);
+}
+
+#[test]
+fn a_solve_of_a_calibration_that_was_replaced_is_not_used() {
+    let screen = MovedMarker4::new();
+    let mut tracker = lite1_tracker();
+    let solve = walk_until_a_solve_is_due(&screen, &mut tracker);
+    screen.settle(&mut tracker, &screen.truth);
+    tracker.solved(solve.run());
+    assert!(tracker.refinement.accepted.is_none());
+}
+
+#[test]
+fn a_solve_from_before_a_reset_is_not_used() {
+    let screen = MovedMarker4::new();
+    let mut tracker = lite1_tracker();
+    let solve = walk_until_a_solve_is_due(&screen, &mut tracker);
+    tracker.refinement = NearFieldRefinement::default();
+    tracker.solved(solve.run());
+    assert!(tracker.refinement.accepted.is_none());
 }
 
 #[test]
@@ -999,33 +1073,26 @@ async fn a_tracker_turned_away_from_the_screen_has_no_aim() {
     assert!(events.is_empty(), "no event without an aim");
 }
 
-#[test]
-fn hints_wait_for_an_initialized_filter() {
+#[tokio::test]
+async fn hints_wait_for_an_initialized_filter() {
     let calibrations = edge_calibrations();
-    let seen = seen_from_front(&calibrations);
-    let (tx, mut rx) = mpsc::channel(8);
+    let all = seen_points(&calibrations);
     let mut tracker = lite1_tracker();
-    tracker.set_hint_sink(tx.downgrade());
-
-    // Three of the six points cannot start the filter, so nothing is matched or sent.
-    let matched = tracker.observe_with(
-        0,
-        &seen[..3],
-        &[],
-        MarkersReport::UNITS_PER_PX,
-        &calibrations,
-    );
-    assert!(!tracker.timeline.now().init());
-    assert!(matched.is_empty());
-    assert!(!tracker.hints.send(Instant::now(), &matched, 0));
-    rx.try_recv().unwrap_err();
-
-    let matched = tracker.observe_with(0, &seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
-    assert!(tracker.hints.send(Instant::now(), &matched, 0));
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(DeviceTaskMessage::MarkerHint(_))
-    ));
+    let (device, context, _events) = connected(calibrations);
+    // Three of the six points cannot start the filter, so nothing is matched.
+    let mut three = [Point2::origin(); 16];
+    three[..3].copy_from_slice(&all[..3]);
+    for (points, gives_hint) in [(three, false), (all, true)] {
+        let frame = MarkersReport {
+            timestamp: 0,
+            points,
+        };
+        tracker
+            .handle_reports(&device, vec![DeviceStreamEvent::Markers(frame)], &context)
+            .await;
+        assert_eq!(tracker.timeline.now().init(), gives_hint);
+        assert_eq!(tracker.take_hint().is_some(), gives_hint);
+    }
 }
 
 #[test]

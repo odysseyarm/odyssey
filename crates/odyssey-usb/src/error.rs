@@ -62,7 +62,8 @@ pub enum Error {
     /// lost it, or the transport was shut down. Retrying will not help.
     #[error("the link to the device is closed")]
     Closed,
-    /// Every request id is waiting on a reply. Transient.
+    /// Every request id is waiting on a reply, or the link has no room for another message.
+    /// Transient.
     #[error("too many requests in flight")]
     Busy,
     /// A message does not fit one transfer of this link.
