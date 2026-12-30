@@ -31,6 +31,7 @@ Both end in the same functions. The code behind the socket (`rpc` in `odyssey-hu
 ## Public or internal
 
 - **`Service` is for every app.** Released SDKs use it, so extend it only by adding calls and fields. `buf` checks this in CI. To replace a call, deprecate the old one and keep it working.
+- **Never remove a call from `Service`.** Many games are never updated, so an old call may be used forever. If one really can't work anymore, keep its name and have it answer `FAILED_PRECONDITION` with a text that doesn't promise an update: "This app was made for an older version of Odyssey, so this no longer works in it." Without the name, the SDKs would say that Odyssey Desktop is too old.
 - **`Internal` is for our tools and for a second Odyssey that brings the first one to the front.** It can change in any release. The rules above hold here too, but add a `Get…` only when something uses it.
 - **A new field can be missing,** because the app is older. Say in the comment of the field what the hub does then. For a saved value, that is to keep it.
 - **SDKs use plain numbers and text** for things like a screen number. In Rust code, use the types that check them, such as `ScreenId`.
