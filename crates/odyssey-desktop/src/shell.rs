@@ -16,11 +16,12 @@ use odyssey_hub_server::HubService;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::components::firmware_update::FirmwareUpdateManager;
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{self, ButtonKind, button};
 use crate::components::wizard::{Icon, icon};
 use crate::games::Games;
-use crate::hub::{Hub, HubHandle};
+use crate::hub::{Hub, HubHandle, MarkerUpdate};
 use crate::server_status::{ServerExit, ShellMessage, handle_server_status};
 use crate::theme::{self, PALETTE, Palette, RADIUS_SM};
 use crate::ui_state::UiStateWriter;
@@ -98,6 +99,14 @@ fn lost_by_quitting(cx: &App) -> Vec<String> {
             |game| format!("{game} is using your tracker. If you quit, the tracker stops working in the game."),
         ));
     }
+    let (trackers, dongle) = FirmwareUpdateManager::running(cx);
+    let marker_board = hub.marker_update.as_ref().and_then(MarkerUpdate::running);
+    let updating = (trackers.into_iter().map(|uuid| hub.name_of(uuid)))
+        .chain(dongle.then(|| "Your dongle".to_owned()))
+        .chain(marker_board.map(|_| "Your marker board".to_owned()));
+    lost.extend(updating.map(|name| {
+        format!("{name} is getting new firmware. If you quit, the update stops, and the device may not work until you update it again.")
+    }));
     if let Some(uuid) = views::zero::unsaved(cx) {
         lost.push(format!(
             "The zero of {} isn't saved. If you quit, Odyssey forgets the change.",
@@ -277,6 +286,8 @@ impl Shell {
 
     /// Asks the user first. Another question makes way for this one.
     fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+        // The taskbar can close a minimized window, which wouldn't show the question.
+        window.activate_window();
         if self.question.is_none() {
             self.focus_before = window.focused(cx);
             window.focus(&self.question_focus, cx);
@@ -320,12 +331,12 @@ impl Shell {
             self.ask(Question::Leave(Goal::Quit), window, cx);
             return false;
         }
-        self.finish_calibration(cx);
         let lost = lost_by_quitting(cx);
         if !lost.is_empty() {
             self.ask(Question::Quit(lost), window, cx);
             return false;
         }
+        self.finish_calibration(cx);
         true
     }
 
@@ -858,7 +869,8 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
+    use odyssey_hub_common::accessory::MarkerUpdateStep;
 
     use super::*;
     use crate::cli::CalibrateArgs;
@@ -981,6 +993,62 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, _, _| ())
             .expect_err("the window closes");
+    }
+
+    #[gpui::test]
+    fn quitting_during_a_firmware_update_asks_first(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx, empty_page);
+        let mut close = |step| {
+            cx.update_window(window, |_, window, cx| {
+                let hub = cx.global::<HubHandle>().0.clone();
+                hub.update(cx, |hub, _| {
+                    hub.marker_update = Some(MarkerUpdate {
+                        board: [9; 6],
+                        step,
+                    });
+                });
+                should_close(window, cx)
+            })
+            .expect("test window open")
+        };
+        let sending = MarkerUpdateStep::Sending { sent: 1, total: 2 };
+        assert!(!close(None));
+        assert!(!close(Some(Ok(sending))));
+        assert!(close(Some(Err("The board is out of range.".to_owned()))));
+        let question = shell.read_with(cx, |shell, _| shell.question.clone());
+        let Some(Question::Quit(lost)) = question else {
+            panic!("it doesn't ask");
+        };
+        assert!(lost[0].contains("Your marker board"), "{lost:?}");
+    }
+
+    #[gpui::test]
+    fn cancel_keeps_the_calibration_that_was_open(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx, empty_page);
+        views::zero::tests::leave_unsaved([7; 6], cx);
+        cx.update_window(window, |_, window, cx| {
+            calibrate(&shell, Stage::Setup, window, cx);
+            assert!(!should_close(window, cx));
+            shell.update(cx, |shell, cx| shell.cancel(window, cx));
+            assert!(shell.read(cx).calibration.is_some());
+        })
+        .expect("test window open");
+    }
+
+    /// The taskbar can close a window that is minimized.
+    #[gpui::test]
+    fn a_question_brings_the_window_to_the_front(cx: &mut TestAppContext) {
+        let (window, _) = open_shell(cx, empty_page);
+        views::zero::tests::leave_unsaved([7; 6], cx);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.deactivate_window();
+        let closes = cx.update(|window, cx| {
+            assert!(!window.is_window_active());
+            should_close(window, cx)
+        });
+        assert!(!closes);
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
     }
 
     #[gpui::test]

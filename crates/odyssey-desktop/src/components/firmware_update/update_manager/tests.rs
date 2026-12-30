@@ -216,3 +216,24 @@ fn a_unit_whose_update_failed_or_runs_waits_for_the_user() {
     manager.retry_failed([1; 6]);
     assert_eq!(manager.units_to_resume().len(), 1);
 }
+
+#[gpui::test]
+fn only_an_update_that_runs_counts_as_running(cx: &mut gpui::TestAppContext) {
+    let nothing = (Vec::new(), false);
+    assert_eq!(cx.update(|cx| FirmwareUpdateManager::running(cx)), nothing);
+    let manager = FirmwareUpdateManager::new();
+    cx.update(|cx| {
+        let ticker = cx.new(|_| UpdateTicker);
+        cx.set_global(ManagerHandle {
+            manager: manager.clone(),
+            ticker,
+        });
+    });
+    let claim = manager.try_claim([4; 6]).expect("nothing else updates it");
+    let updating = (vec![[4; 6]], false);
+    assert_eq!(cx.update(|cx| FirmwareUpdateManager::running(cx)), updating);
+    // The result stays on the page after that.
+    manager.set_state([4; 6], FirmwareUpdateState::Complete);
+    drop(claim);
+    assert_eq!(cx.update(|cx| FirmwareUpdateManager::running(cx)), nothing);
+}

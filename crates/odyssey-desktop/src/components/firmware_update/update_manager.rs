@@ -448,6 +448,20 @@ impl FirmwareUpdateManager {
             .is_some_and(|device| device.updating)
     }
 
+    /// What is being updated now: the trackers, and whether a dongle is too.
+    pub(crate) fn running(cx: &App) -> (Vec<[u8; 6]>, bool) {
+        let Some(ManagerHandle { manager, .. }) = cx.try_global() else {
+            return (Vec::new(), false);
+        };
+        let states = manager.states.lock();
+        let trackers = states.iter().filter(|(_, device)| device.updating);
+        let mut trackers: Vec<_> = trackers.map(|(uuid, _)| *uuid).collect();
+        drop(states);
+        trackers.sort_unstable();
+        let dongle = manager.dongles.lock().jobs.values().any(|job| job.active);
+        (trackers, dongle)
+    }
+
     pub(crate) fn get_visible_updates(&self) -> Vec<[u8; 6]> {
         let states = self.states.lock();
         let mut uuids: Vec<_> = states
