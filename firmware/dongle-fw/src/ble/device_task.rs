@@ -12,6 +12,7 @@ use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant};
+use odyssey_protocol::control::TRACKER_RETRY_PAUSE;
 use odyssey_protocol::link::{PSM_CONTROL, PSM_DATA};
 use odyssey_protocol::v1::{Channel as UnitChannel, MAX_RELAYED_TRANSFER};
 use trouble_host::Stack;
@@ -28,20 +29,14 @@ use super::task_slots::{self, TaskSlot};
 use super::{DevicePacketChannel, Transfer};
 use crate::storage::BondData;
 
-/// Wait between the end of one connection attempt or session and the next
-/// connect, whatever ended it. A device that keeps failing pairing or
-/// encryption is retried at this pace, never in a tight loop.
-const RETRY_BACKOFF: core::time::Duration =
-    core::time::Duration::from_secs(marker_link::RETRY_PAUSE.as_secs());
-
 /// How long a tracker may take to pair or encrypt, once it is its turn.
 const SECURITY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Owns one device for its whole lifetime.
 ///
 /// Connects, pairs or encrypts, opens the L2CAP channels, relays packets, and reconnects
-/// [`RETRY_BACKOFF`] after any failure or disconnect. Builds its own `Central` from the shared
-/// stack.
+/// [`TRACKER_RETRY_PAUSE`] after any failure or disconnect. Builds its own `Central` from the
+/// shared stack.
 ///
 /// Runs until [`task_slots::stop_requested`] fires for `slot`. A stop drops
 /// whatever step is in progress, disconnects, removes the device from
@@ -71,7 +66,7 @@ pub async fn device_connection_task(
 
     let conn = RefCell::new(None);
     let supervise = async {
-        // An attempt always ends in `Err`, so backon waits `RETRY_BACKOFF` and
+        // An attempt always ends in `Err`, so backon waits `TRACKER_RETRY_PAUSE` and
         // reconnects until the stop signal drops this future.
         let conn = &conn;
         let attempt = |mut central| async move {
@@ -84,7 +79,7 @@ pub async fn device_connection_task(
         let _ = attempt
             .retry(
                 ConstantBuilder::new()
-                    .with_delay(RETRY_BACKOFF)
+                    .with_delay(TRACKER_RETRY_PAUSE)
                     .without_max_times(),
             )
             .sleep(EmbassySleeper)
