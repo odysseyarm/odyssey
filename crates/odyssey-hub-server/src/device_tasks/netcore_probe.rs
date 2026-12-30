@@ -122,7 +122,6 @@ pub(super) fn spawn_netcore_probe(link: ProbeLink, handler: mpsc::Sender<DeviceT
     let hello = link.device().hello();
     if hello.netcore_version.known().is_some()
         || !hello.capabilities.contains(Capabilities::NETCORE_VERSION)
-        || !link.device().control_ready()
     {
         return;
     }
@@ -194,7 +193,6 @@ pub(super) fn spawn_bootloader_probe(link: ProbeLink, handler: mpsc::Sender<Devi
         || !hello
             .capabilities
             .contains(Capabilities::BOOTLOADER_VERSION)
-        || !link.device().control_ready()
     {
         return;
     }

@@ -9,7 +9,9 @@ use odyssey_protocol::v1::{
     DongleResponse, DongleToHost, Error, Hello, HostHello, MAX_DEVICES, PairingError,
     PairingResult, rpc,
 };
-use odyssey_protocol::{DeviceName, FirmwareVersion, List, ProductId, USB_INTERFACE_PROTOCOL};
+use odyssey_protocol::{
+    DeviceName, FirmwareVersion, List, OTA_PROTOCOL_REVISION, ProductId, USB_INTERFACE_PROTOCOL,
+};
 use tokio::sync::mpsc;
 
 use super::accessory::{Accessories, HostSession};
@@ -19,6 +21,46 @@ use super::unit::Unit;
 use super::{DongleState, Uuid};
 
 const FIRMWARE: FirmwareVersion = FirmwareVersion::Stable { core: [0, 1, 15] };
+
+/// What a dongle does for the host since the host said hello.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Access {
+    #[default]
+    None,
+    /// The host has another protocol version, so only updates get through.
+    Updates,
+    Full,
+}
+
+impl Access {
+    fn after(hello: &Hello, host: HostHello) -> Self {
+        if hello.accepts(&host) {
+            Self::Full
+        } else if hello.ota_revision == OTA_PROTOCOL_REVISION {
+            Self::Updates
+        } else {
+            Self::None
+        }
+    }
+
+    fn allows(self, request: &DongleRequest) -> bool {
+        match self {
+            _ if matches!(request, DongleRequest::Hello(_)) => true,
+            Self::None => false,
+            Self::Updates => request.allowed_for_update(),
+            Self::Full => true,
+        }
+    }
+
+    /// Whether it passes `transfer` on to a unit.
+    pub(crate) fn relays(self, transfer: &[u8]) -> bool {
+        match self {
+            Self::None => false,
+            Self::Updates => rpc::is_update_transfer(transfer),
+            Self::Full => true,
+        }
+    }
+}
 
 /// The unit that a dongle is paired with.
 pub(crate) struct Bond {
@@ -44,7 +86,7 @@ pub(crate) struct Dongle {
     /// Units connected over BLE, by their Bluetooth address.
     pub(crate) connected: Vec<Uuid>,
     pub(crate) list_subscribed: bool,
-    pub(crate) negotiated: bool,
+    pub(crate) access: Access,
     /// When the dongle next reports the accessories it hears. `None` while it is not scanning.
     pub(crate) next_advertisement: Option<u64>,
     /// Counts host endpoints, so accessory links close with the one that opened them.
@@ -65,7 +107,7 @@ impl Dongle {
             pairing_deadline: None,
             connected: Vec::new(),
             list_subscribed: false,
-            negotiated: false,
+            access: Access::None,
             next_advertisement: None,
             host_epoch: 0,
         }
@@ -122,7 +164,7 @@ impl Dongle {
     /// Ends the USB connection, so the host has to open the dongle again.
     fn reenumerate(&mut self) {
         self.usb_generation = self.usb_generation.wrapping_add(1);
-        self.negotiated = false;
+        self.access = Access::None;
         self.disconnect_mux();
     }
 
@@ -210,6 +252,7 @@ impl Dongle {
             DONGLE_RX as u16,
         );
         hello.protocol = self.protocol;
+        hello.ota_revision = OTA_PROTOCOL_REVISION;
         hello
     }
 
@@ -223,7 +266,7 @@ impl Dongle {
         errors: &mut Errors,
     ) {
         let key = request.key();
-        if !matches!(&request, DongleRequest::Hello(_)) && !self.negotiated {
+        if !self.access.allows(&request) {
             self.emit(
                 &DongleToHost::Response {
                     id,
@@ -237,15 +280,20 @@ impl Dongle {
         let mut follow_up = Vec::new();
         let result = match request {
             DongleRequest::SupportedEndpoints => {
+                let endpoints = if self.access == Access::Updates {
+                    rpc::DONGLE_UPDATE_ENDPOINT_KEYS
+                } else {
+                    rpc::DONGLE_ENDPOINT_KEYS
+                };
                 let mut supported = List::default();
-                for endpoint in rpc::DONGLE_ENDPOINT_KEYS {
+                for endpoint in endpoints {
                     let _ = supported.0.push(*endpoint);
                 }
                 Ok(DongleResponse::SupportedEndpoints(supported))
             }
             DongleRequest::Hello(host) => {
                 let hello = self.hello();
-                self.negotiated = hello.accepts(&host);
+                self.access = Access::after(&hello, host);
                 Ok(DongleResponse::Hello(hello))
             }
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(self.devices())),

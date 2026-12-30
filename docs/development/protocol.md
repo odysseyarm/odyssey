@@ -11,7 +11,7 @@ use a shared OTA protocol that can run without a compatible control version.
 | Session start | The host sends [`Hello`](#session-start) first, and each peer advertises its protocol version. The host checks the device's compatibility family and, on tracker streams, the report layout. |
 | Control traffic | A request and its successful reply carry the same endpoint key and request ID in a postcard-rpc header. An event carries the key of its topic. If a device can read the request ID of a request that it does not support, it answers with `Error::Unsupported`. |
 | Report traffic | Trackers stream measurements on a separate data channel. Each report has a one-byte tag and no RPC header. |
-| Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
+| Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. Desktop uses this for marker boards. |
 | Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries one length-prefixed message, or several reports one after the other. A sender never splits a message over two transfers. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
 | Version | Trackers, dongles, and marker boards each have their own [protocol version](#protocol-versions). All of them use the `v1` wire family. |
@@ -344,7 +344,7 @@ mean protocol SemVer 1.0.0 or implementation maturity.
 |---|---|
 | USB format generation | Keyed control with structured firmware identities uses format byte 1. For format 0, Desktop skips `Hello` and routes the device to USB update or provisioning. A newer format requires a Desktop update. |
 | Same compatibility family | Allow normal control. Check the report schema hash on tracker streams only. |
-| Different compatibility family | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. For newer firmware it reports `DesktopUpdateRequired`. |
+| Different compatibility family | An older tracker needs an update over USB. An older dongle stays open as `UpdateOnly` if it supports the OTA revision, because marker boards get their updates through it. Otherwise the host reports `UpdateRequired`. For newer firmware it reports `DesktopUpdateRequired`. |
 | Missing relayed or BLE `Hello` | Use USB DFU rather than guessing the protocol, once no `Hello` was answered. This includes marker boards without the Hello characteristic. A tracker's link that closes before the reply is a failed connection to try again, not a missing `Hello`. |
 | Capability bits | Gate optional features even when the versions are compatible. |
 | Same-family data-schema mismatch | Check individual report keys before decoding reports. Control stays available. |
@@ -386,8 +386,10 @@ three components must match.
 | Desktop and firmware | Result |
 |---|---|
 | Same family, such as `0.7.0` and `0.7.1`, or `1.2.0` and `1.3.0` | `Ready`. Each endpoint still requires a matching key. |
-| Older device, different family, supported OTA | `UpdateOnly`. Normal commands and sensor streams are unavailable until the firmware update succeeds. |
-| Older device, different family, no supported OTA | `UpdateRequired`. Use USB to update a tracker or dongle. |
+| Older tracker, different family | `DfuOnly`, which carries the `Hello`. The hub lists the tracker with `DeviceGate::UpdateRequired`. Update it over USB. |
+| Older dongle, different family, supported OTA | `UpdateOnly`. The dongle lists its tracker and updates marker boards. Everything else waits until its own update over USB. |
+| Older dongle, different family, no supported OTA | `UpdateRequired`. Update it over USB. |
+| Same-family tracker behind an older dongle | `DongleUpdateRequired`. The hub lists the tracker with `DeviceGate::DongleUpdateRequired`. The dongle needs the update, not the tracker. |
 | Newer device, different family | `DesktopUpdateRequired`. Update Desktop first. |
 
 The hub exposes compatibility outcomes through `Device.gate` and the

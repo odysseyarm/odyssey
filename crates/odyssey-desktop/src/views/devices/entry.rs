@@ -46,6 +46,7 @@ const fn gate_problem(gate: DeviceGate) -> Option<&'static str> {
         DeviceGate::SchemaMismatch => "Doesn't match this Odyssey app",
         DeviceGate::NoUsbPermission => "Needs USB permission",
         DeviceGate::UsbInUse => "Used by another program",
+        DeviceGate::DongleUpdateRequired => "Its dongle needs an update",
     })
 }
 

@@ -36,10 +36,9 @@ impl DeviceHandler {
             info!("AddRadio for {uuid:02x?}: already streaming, ignoring redundant snapshot");
             return;
         }
-        let ready = device.control_ready();
         let has_cable = self.links.cable().is_some();
         let mut link = Link::new(device.clone());
-        if has_cable && ready && !self.is_in_image_mode() {
+        if has_cable && !self.is_in_image_mode() {
             // Never waits for this link while the cable works: the unit may be out of the
             // dongle's reach.
             link.sensors = SensorStreams::start_when_polled(device.clone(), uuid);
@@ -60,13 +59,11 @@ impl DeviceHandler {
 
         info!("AddRadio - {uuid:02x?} is reached over its BLE link");
         self.adopt_hello(device.hello());
-        if ready {
-            self.stream_timers.end_pause();
-            self.follow_link(&device).await;
-            if !self.image_reboot_required {
-                // It may have been calibrated while it was away.
-                self.read_cameras(&device).await;
-            }
+        self.stream_timers.end_pause();
+        self.follow_link(&device).await;
+        if !self.image_reboot_required {
+            // It may have been calibrated while it was away.
+            self.read_cameras(&device).await;
         }
         self.publish_state().await;
         self.probe_unknown_versions();
@@ -137,7 +134,6 @@ impl DeviceHandler {
         let is_unknown = self.device.netcore_version.known().is_none()
             || self.device.bootloader_version.known().is_none();
         if let Some(link) = self.links.in_use()
-            && link.device.control_ready()
             && is_unknown
         {
             spawn_packet_probes(&self.self_tx, &link.device);

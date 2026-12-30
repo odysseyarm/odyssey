@@ -199,7 +199,7 @@ impl MuxDevice {
         }
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        Ok(judge(device, hello, Updates::OverLink))
+        Ok(judge(device, hello, Updates::MarkerBoards))
     }
 
     /// What the dongle reported in its `Hello`.
