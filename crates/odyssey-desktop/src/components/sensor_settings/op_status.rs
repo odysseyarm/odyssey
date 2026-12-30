@@ -55,7 +55,7 @@ fn failure(context: &str, reason: Option<FailureReason>, detail: String) -> OpSt
     let summary = match reason {
         Some(FailureReason::SharedExposure) => {
             return OpStatus::Failed {
-                summary: "The frame rate can't change while the exposure is shared. Choose Custom under Exposure mode, then try again.".into(),
+                summary: "The frame rate can't change while the exposure is shared. Under Exposure, choose Custom, then try again.".into(),
                 detail: None,
             };
         }
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn the_reason_decides_what_the_user_reads() {
         for (reason, advice) in [
-            (FailureReason::SharedExposure, "Choose Custom"),
+            (FailureReason::SharedExposure, "choose Custom"),
             (FailureReason::DeviceNotConnected, "USB cable"),
             (FailureReason::DeviceGone, "turned on"),
             (FailureReason::HubNotRunning, "Wait a moment"),

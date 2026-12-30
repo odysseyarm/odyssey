@@ -127,7 +127,7 @@ impl DeviceState {
                 };
                 self.notice = Some(match operation {
                     Operation::Apply => {
-                        "Zero set. To confirm, aim at the center of the target again. If the red crosshair is on the center, select Save zero. If not, zero again."
+                        "Zero set. To confirm, aim at the center of the target again. If the orange cross is on the center, select Save zero. If not, zero again."
                     }
                     Operation::Save => "Zero saved.",
                     Operation::Reset => "The tracker is back to the zero you last saved.",
