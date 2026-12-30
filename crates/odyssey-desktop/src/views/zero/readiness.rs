@@ -4,6 +4,7 @@ use gpui::App;
 use odyssey_common::ScreenId;
 use odyssey_hub_common::device::Availability;
 
+use super::device_state::ZeroingShots;
 use super::{TRACKING_MAX_AGE, ZeroView};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +49,7 @@ impl Readiness {
     }
 
     /// What is the case, and what to do about it.
-    pub(super) fn message(self, zero_on_each_shot: bool) -> (&'static str, &'static str) {
+    pub(super) fn message(self, shots: ZeroingShots) -> (&'static str, &'static str) {
         match self {
             Self::NoTracker => ("No tracker connected", "Turn on a tracker or plug it in."),
             Self::SelectTracker => ("Choose a tracker", "Select one of the trackers above."),
@@ -84,13 +85,13 @@ impl Readiness {
                 "The tracker can't see this screen",
                 "Turn on the markers and point it at the target. If it already does, select Remove zero.",
             ),
-            Self::Ready if zero_on_each_shot => (
-                "Ready",
-                "Aim at the center of the target and fire, or press the Z key.",
-            ),
             Self::Ready => (
                 "Ready",
-                "Aim at the center of the target and press the Z key.",
+                match shots {
+                    ZeroingShots::None => "Aim at the center of the target.",
+                    ZeroingShots::Next => "Shoot the center once.",
+                    ZeroingShots::Every => "Shoot the center. Every shot zeroes again.",
+                },
             ),
         }
     }

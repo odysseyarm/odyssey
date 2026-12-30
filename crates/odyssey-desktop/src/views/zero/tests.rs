@@ -1,7 +1,7 @@
 use gpui::test::TestWindowExt as _;
-use gpui::{Bounds, Pixels, TestAppContext};
+use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, size};
 
-use super::device_state::{Failure, Operation};
+use super::device_state::{Failure, Operation, ZeroingShots};
 use super::history::tests::event_at;
 use super::*;
 use crate::workspace::Alignment;
@@ -64,7 +64,8 @@ fn nothing_in_the_panel_moves_when_the_tracker_or_its_zero_changes(cx: &mut Test
             window.render_frame(cx);
             [
                 "zero-capture",
-                "zero-each-shot",
+                "zero-next-shot",
+                "zero-every-shot",
                 "zero-save",
                 "zero-undo",
                 "zero-reset",
@@ -77,13 +78,16 @@ fn nothing_in_the_panel_moves_when_the_tracker_or_its_zero_changes(cx: &mut Test
         .expect("test window open")
     };
     let before = places(cx);
-    let trackers: [(&str, Change); 7] = [
+    let trackers: [(&str, Change); 8] = [
         ("ready", |zero, _, cx| see(zero, Some(3), cx)),
         ("no markers", |zero, _, cx| see(zero, None, cx)),
         ("another screen", |zero, _, cx| see(zero, Some(4), cx)),
-        ("zero on each shot", |zero, _, cx| {
-            zero.zero_on_each_shot = true;
+        ("zero on the next shot", |zero, _, cx| {
+            zero.choose_zeroing_shots(ZeroingShots::Next, cx);
             see(zero, Some(3), cx);
+        }),
+        ("zero on every shot", |zero, _, cx| {
+            zero.choose_zeroing_shots(ZeroingShots::Every, cx);
         }),
         ("not calibrated", |zero, _, cx| {
             zero.workspace
@@ -126,25 +130,88 @@ fn nothing_in_the_panel_moves_when_the_tracker_or_its_zero_changes(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_shot_zeroes_only_while_zero_on_each_shot_is_ticked(cx: &mut TestAppContext) {
+fn the_words_under_the_target_show_in_full_on_every_display(cx: &mut TestAppContext) {
     let window = open_zero(cx);
-    window
-        .update(cx, |zero, _, cx| {
-            let tried = |zero: &ZeroView, cx: &App| {
-                // Without a hub, a change of the zero ends in this message.
+    for [width, height] in [
+        [3840.0, 2160.0],
+        [1920.0, 1080.0],
+        [1280.0, 720.0],
+        [1080.0, 1920.0],
+        [1024.0, 768.0],
+        [800.0, 600.0],
+    ] {
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_resize(size(px(width), px(height)));
+        for seen in [None, Some(3), Some(4)] {
+            window
+                .update(cx, |zero, _, cx| {
+                    zero.choose_zeroing_shots(ZeroingShots::Next, cx);
+                    see(zero, seen, cx);
+                })
+                .expect("test window open");
+            let words = cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    window.find("zero-words").bounds()
+                })
+                .expect("test window open");
+            let name = format!("{width} x {height}, {seen:?}: {words:?}");
+            assert!(words.left() >= px(SIDEBAR_WIDTH), "{name}");
+            assert!(words.right() <= px(width), "{name}");
+            assert!(words.bottom() <= px(height), "{name}");
+            assert!(words.size.width >= px(150.0), "{name}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_shot_zeroes_only_with_next_shot_or_every_shot(cx: &mut TestAppContext) {
+    let window = open_zero(cx);
+    let shoot = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |zero, _, cx| {
+                zero.controls[&TRACKER].update(cx, |controls, _| controls.state.error = None);
+                see(zero, Some(3), cx);
+                zero.zero_on_shot(&crate::test_app::tracker([8; 6]), 1, cx);
+                let tried = |cx: &App| {
+                    // Without a hub, a change of the zero ends in this message.
+                    zero.controls[&TRACKER].read(cx).state.error.is_some()
+                };
+                assert!(!tried(cx), "another tracker's shot");
+                let device = crate::test_app::tracker(TRACKER);
+                zero.zero_on_shot(&device, 1, cx);
                 zero.controls[&TRACKER].read(cx).state.error.is_some()
-            };
-            let device = crate::test_app::tracker(TRACKER);
-            zero.controls[&TRACKER].update(cx, |controls, _| controls.state.error = None);
-            see(zero, Some(3), cx);
-            assert!(!zero.zero_on_each_shot, "it starts unticked");
-            zero.zero_on_shot(&device, 1, cx);
-            assert!(!tried(zero, cx));
-            zero.zero_on_each_shot = true;
-            zero.zero_on_shot(&device, 1, cx);
-            assert!(tried(zero, cx));
+            })
+            .expect("test window open")
+    };
+    let click = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
         })
         .expect("test window open");
+        cx.run_until_parked();
+    };
+    assert!(!shoot(cx), "neither is chosen at first");
+    for id in ["zero-next-shot", "zero-every-shot"] {
+        click(id, cx);
+        assert!(shoot(cx), "{id}");
+        assert!(shoot(cx), "{id} waits for a zero that works");
+        click(id, cx);
+        assert!(!shoot(cx), "a second click on {id} turns it off");
+    }
+    click("zero-every-shot", cx);
+    click("zero-next-shot", cx);
+    window
+        .update(cx, |zero, _, cx| {
+            assert_eq!(zero.zeroing_shots(cx), ZeroingShots::Next, "only one");
+            zero.controls[&TRACKER].update(cx, |controls, _| {
+                controls.state.begin(Operation::Apply);
+                controls.state.finish(Operation::Apply, Ok(()));
+            });
+        })
+        .expect("test window open");
+    assert!(!shoot(cx), "the shots after it test the zero");
 }
 
 /// Closes the Zero window with a zero of this tracker that isn't saved.

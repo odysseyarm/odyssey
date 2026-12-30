@@ -51,6 +51,17 @@ impl Operation {
     }
 }
 
+/// Which shots zero the tracker. The Z key always does. Saving goes back to `None`: the zero is
+/// right then, and another shot would replace it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ZeroingShots {
+    None,
+    /// The next one. When it worked, this goes back to `None`, so that the shots after it can test
+    /// the zero without changing it.
+    Next,
+    Every,
+}
+
 pub(super) struct Failure {
     pub(super) message: String,
     pub(super) unknown: bool,
@@ -68,7 +79,9 @@ pub(super) struct DeviceState {
     pub(super) unsaved: bool,
     pub(super) unknown: bool,
     pub(super) error: Option<String>,
-    pub(super) notice: Option<&'static str>,
+    /// The last operation, once it worked.
+    pub(super) done: Option<Operation>,
+    pub(super) zeroing_shots: ZeroingShots,
     /// The state that a reset or removal replaced, while it can be undone.
     replaced: Option<Replaced>,
     shot_delay: u16,
@@ -83,7 +96,8 @@ impl DeviceState {
             unsaved: alignment == Alignment::Applied,
             unknown: false,
             error: None,
-            notice: None,
+            done: None,
+            zeroing_shots: ZeroingShots::None,
             replaced: None,
             shot_delay: 0,
             shot_delay_revision: 0,
@@ -96,7 +110,7 @@ impl DeviceState {
         }
         self.pending = Some(operation);
         self.error = None;
-        self.notice = None;
+        self.done = None;
         true
     }
 
@@ -125,7 +139,13 @@ impl DeviceState {
                     Operation::Save | Operation::Reset => false,
                     Operation::Undo => replaced.is_some_and(|replaced| replaced.unsaved),
                 };
-                self.notice = Some(operation.done(self.unsaved));
+                self.done = Some(operation);
+                self.zeroing_shots = match (operation, self.zeroing_shots) {
+                    (Operation::Save, _) | (Operation::Apply, ZeroingShots::Next) => {
+                        ZeroingShots::None
+                    }
+                    (_, shots) => shots,
+                };
             }
             Err(failure) => {
                 if failure.unknown {
@@ -190,6 +210,44 @@ mod tests {
         assert_eq!(state.alignment, Alignment::NotVerified);
         assert!(!state.unsaved);
         assert!(state.error.is_some());
+    }
+
+    #[test]
+    fn next_shot_ends_with_a_zero_that_worked_and_both_end_with_a_save() {
+        let failed = |unknown| {
+            Err(Failure {
+                message: "No valid pose".into(),
+                unknown,
+            })
+        };
+        for shots in [ZeroingShots::None, ZeroingShots::Next, ZeroingShots::Every] {
+            let mut state = DeviceState::new(Alignment::Saved);
+            state.zeroing_shots = shots;
+            for (operation, result) in [
+                (Operation::Apply, failed(false)),
+                (Operation::Apply, failed(true)),
+                (Operation::Clear, Ok(())),
+                (Operation::Undo, Ok(())),
+                (Operation::Save, failed(false)),
+                (Operation::Reset, Ok(())),
+            ] {
+                state.begin(operation);
+                state.finish(operation, result);
+                assert_eq!(state.zeroing_shots, shots, "after {operation:?}");
+            }
+            state.begin(Operation::Apply);
+            assert_eq!(state.zeroing_shots, shots, "it may still fail");
+            state.finish(Operation::Apply, Ok(()));
+            let after = match shots {
+                ZeroingShots::Every => ZeroingShots::Every,
+                ZeroingShots::Next | ZeroingShots::None => ZeroingShots::None,
+            };
+            assert_eq!(state.zeroing_shots, after);
+            state.zeroing_shots = shots;
+            state.begin(Operation::Save);
+            state.finish(Operation::Save, Ok(()));
+            assert_eq!(state.zeroing_shots, ZeroingShots::None);
+        }
     }
 
     #[test]

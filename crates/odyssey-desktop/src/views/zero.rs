@@ -11,13 +11,13 @@ mod readiness;
 mod shot_delay_control;
 mod target;
 mod tracker_choice;
+mod when;
 mod zeroing;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use device_controls::DeviceControls;
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
 use gpui::{
     App, AppContext as _, Context, DisplayId, Entity, FocusHandle, Focusable as _, FontWeight,
@@ -158,9 +158,6 @@ struct ZeroView {
     tracking: HashMap<[u8; 6], (TrackingEvent, Instant)>,
     focus: FocusHandle,
     tracker_search: Entity<InputState>,
-    /// Zero on each shot. Only lasts while this window is open, so a later session never moves a
-    /// saved zero by surprise.
-    zero_on_each_shot: bool,
     _focus_lost: Subscription,
     _hub_changed: Subscription,
     _workspace_changed: Subscription,
@@ -229,7 +226,6 @@ impl ZeroView {
             tracking: HashMap::new(),
             focus,
             tracker_search,
-            zero_on_each_shot: false,
             _focus_lost: focus_lost,
             _hub_changed: hub_changed,
             _workspace_changed: workspace_changed,
@@ -301,9 +297,16 @@ impl Render for ZeroView {
             .cloned();
         let readiness = self.readiness(cx);
         let ready = readiness.is_ready();
-        let (busy, changed) = selected.as_ref().map_or((false, false), |controls| {
-            let controls = controls.read(cx);
-            (controls.busy(), controls.state.unsaved)
+        let busy = selected
+            .as_ref()
+            .is_some_and(|controls| controls.read(cx).busy());
+        let words = selected.as_ref().and_then(|controls| {
+            when::words(
+                viewport.width.as_f32(),
+                diameter,
+                &controls.read(cx).state,
+                readiness,
+            )
         });
         let back = button("zero-return", "Back to Home", ButtonKind::Secondary, p)
             .icon_only(Icon::Back)
@@ -324,9 +327,12 @@ impl Render for ZeroView {
             .bg(p.surface_alt)
             .text_color(p.fg)
             .child(div().flex().items_center().gap_3().child(back).child(title))
-            .child(div().text_sm().text_color(p.fg_muted).child(
-                "The orange cross shows where your tracker aims. Zero until it matches your sights, then select Save zero.",
-            ));
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(p.fg_muted)
+                    .child("The orange cross is your tracker's aim."),
+            );
         sidebar = self.tracker_choice(sidebar, p, cx);
         for (&uuid, controls) in &self.controls {
             if self.selected_device != Some(uuid) && controls.read(cx).state.has_unsaved_zero() {
@@ -355,9 +361,9 @@ impl Render for ZeroView {
                 );
             }
         }
-        let each_shot = self.zero_on_each_shot;
+        let shots = self.zeroing_shots(cx);
         let status = |readiness: Readiness| {
-            let (what, next) = readiness.message(each_shot);
+            let (what, next) = readiness.message(shots);
             let kind = if readiness.is_ready() {
                 AlertKind::Success
             } else {
@@ -374,30 +380,8 @@ impl Render for ZeroView {
             Readiness::ALL.into_iter().map(status),
         ));
         if let Some(controls) = selected {
-            let kind = if each_shot || changed {
-                ButtonKind::Secondary
-            } else {
-                ButtonKind::Primary
-            };
             sidebar = sidebar
-                .child(
-                    button("zero-capture", "Zero now (Z key)", kind, p)
-                        .disabled(!ready || busy)
-                        .on_click(cx.listener(|zero, _, window, cx| {
-                            zero.focus.focus(window, cx);
-                            zero.capture_selected(None, cx);
-                        })),
-                )
-                .child(
-                    Checkbox::new("zero-each-shot")
-                        .label("Zero on each shot")
-                        .checked(each_shot)
-                        .on_click(cx.listener(|zero, checked: &bool, window, cx| {
-                            zero.zero_on_each_shot = *checked;
-                            zero.focus.focus(window, cx);
-                            cx.notify();
-                        })),
-                )
+                .child(self.when_to_zero(ready && !busy, p, cx))
                 .child(controls);
         }
         let mut surface = div()
@@ -421,7 +405,8 @@ impl Render for ZeroView {
                     .absolute()
                     .size_full()
                     .on_click(cx.listener(|zero, _, window, cx| zero.focus.focus(window, cx)))
-                    .child(target::target(diameter)),
+                    .child(target::target(diameter))
+                    .children(words),
             );
         if let Some((event, _)) = self
             .selected_device
