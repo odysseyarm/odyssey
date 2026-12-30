@@ -1027,6 +1027,8 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt>(
         let read_at = Instant::now().as_micros() as u32;
         motion_clock.sampled(ts_micros, read_at.wrapping_sub(imu.latency_us()));
 
+        tracker_link::unused::measured(gyro.magnitude());
+
         let batch = motion.borrow_mut().push(ts_micros, accel, gyro);
         if let Some(batch) = batch
             && streams_on().imu

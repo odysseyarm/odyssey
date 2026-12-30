@@ -123,20 +123,7 @@ async fn main(spawner: Spawner) {
 
     defmt::info!("Power button handling...");
     let mut pwr_btn = Input::new_async(board.pmic.pwr_btn, Irqs, Pull::Up);
-    defmt::info!("handle_boot_vbus_policy...");
-    power::handle_boot_vbus_policy(pmic, pmic_leds)
-        .await
-        .unwrap();
-    defmt::info!("handle_pending_ship...");
-    power::handle_pending_ship(pmic, pmic_leds, &mut pwr_btn)
-        .await
-        .unwrap();
-    defmt::info!("Setting LED state TurningOn...");
-    pmic_leds.set_state(LedState::TurningOn);
-    let pwr_btn_task = pwr_btn;
-    defmt::info!("Spawning power_button_task...");
-    spawner.spawn(power_button_task(pwr_btn_task, pmic, pmic_leds).unwrap());
-    defmt::info!("Power tasks spawned");
+    let start = power::start(pmic, pmic_leds, &mut pwr_btn).await.unwrap();
 
     // Boot confirmation and DFU use this synchronous NVMC handle.
     defmt::info!("Initializing NVMC...");
@@ -163,6 +150,73 @@ async fn main(spawner: Spawner) {
     lite1::settings::init_core(&spawner, nvmc_async).await;
     let settings = lite1::settings::init_nodes(Default::default).await;
     defmt::info!("Settings initialized");
+
+    static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
+    let dfu_state = DFU_STATE.init(Control::new(
+        AppDfuMarker { flash: nvmc },
+        DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
+        ResetDeferred,
+    ));
+
+    // The configured device name doubles as the USB product string.
+    static USB_PRODUCT_NAME_BUF: StaticCell<[u8; 32]> = StaticCell::new();
+    let usb_product_name: &'static str = if !settings.general.name.is_empty() {
+        let buf = USB_PRODUCT_NAME_BUF.init([0u8; 32]);
+        let bytes = settings.general.name.as_bytes();
+        let len = bytes.len().min(32);
+        buf[..len].copy_from_slice(&bytes[..len]);
+        core::str::from_utf8(&buf[..len]).unwrap_or("ATS USB")
+    } else {
+        "ATS USB"
+    };
+
+    defmt::info!("Initializing USB...");
+    let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
+    let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
+        lite1::usb::PID,
+        utils::device_id(),
+        FIRMWARE_VERSION,
+        odyssey_version::cargo_semver!(),
+        usb_product_name,
+        DEVICE_INTERFACE_GUID,
+        p.USBD,
+        Irqs,
+        vbus,
+        |builder| {
+            use firmware_image::manufacturing::{Product, usb_serial_from_flash};
+            startup_diagnostics::register(builder, usb_serial_from_flash(Product::Lite1));
+            usb_dfu(
+                builder,
+                dfu_state,
+                embassy_time::Duration::from_millis(2500),
+                |func| {
+                    func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
+                    func.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+                        "DeviceInterfaceGUIDs",
+                        msos::PropertyData::RegMultiSz(&[DFU_INTERFACE_GUID]),
+                    ));
+                },
+            );
+        },
+    );
+    spawner.spawn(usb::run_usb(usb_dev).unwrap());
+    spawner.spawn(dfu_reset_task().unwrap());
+
+    // USB may draw 500 mA from VBUS only once the host has configured it.
+    spawner.spawn(usb_pmic_config_task(usb_cfg, pmic).unwrap());
+
+    // A tracker that only the cable started waits here for a computer. The sensors and Bluetooth
+    // come up afterwards.
+    power::turn_on(
+        start,
+        pmic,
+        pmic_leds,
+        &mut pwr_btn,
+        usb_cfg.wait_until_active(),
+    )
+    .await;
+    defmt::info!("Spawning power_button_task...");
+    spawner.spawn(power_button_task(pwr_btn, pmic, pmic_leds).unwrap());
 
     Phase::Sensors.publish();
     defmt::info!("Resetting PAG7665QN...");
@@ -242,59 +296,8 @@ async fn main(spawner: Spawner) {
         StaticCell::new();
     let pag_mutex = PAG_MUTEX.init(AsyncMutex::new(pag_sensor));
 
-    static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
-    let dfu_state = DFU_STATE.init(Control::new(
-        AppDfuMarker { flash: nvmc },
-        DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
-        ResetDeferred,
-    ));
-
-    // The configured device name doubles as the USB product string.
-    static USB_PRODUCT_NAME_BUF: StaticCell<[u8; 32]> = StaticCell::new();
-    let usb_product_name: &'static str = if !settings.general.name.is_empty() {
-        let buf = USB_PRODUCT_NAME_BUF.init([0u8; 32]);
-        let bytes = settings.general.name.as_bytes();
-        let len = bytes.len().min(32);
-        buf[..len].copy_from_slice(&bytes[..len]);
-        core::str::from_utf8(&buf[..len]).unwrap_or("ATS USB")
-    } else {
-        "ATS USB"
-    };
-
     // Publish only after board initialization; application tasks borrow settings synchronously.
     lite1::settings::publish(settings);
-
-    defmt::info!("Initializing USB...");
-    let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
-    let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
-        lite1::usb::PID,
-        utils::device_id(),
-        FIRMWARE_VERSION,
-        odyssey_version::cargo_semver!(),
-        usb_product_name,
-        DEVICE_INTERFACE_GUID,
-        p.USBD,
-        Irqs,
-        vbus,
-        |builder| {
-            use firmware_image::manufacturing::{Product, usb_serial_from_flash};
-            startup_diagnostics::register(builder, usb_serial_from_flash(Product::Lite1));
-            usb_dfu(
-                builder,
-                dfu_state,
-                embassy_time::Duration::from_millis(2500),
-                |func| {
-                    func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
-                    func.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
-                        "DeviceInterfaceGUIDs",
-                        msos::PropertyData::RegMultiSz(&[DFU_INTERFACE_GUID]),
-                    ));
-                },
-            );
-        },
-    );
-    spawner.spawn(usb::run_usb(usb_dev).unwrap());
-    spawner.spawn(dfu_reset_task().unwrap());
 
     spawner.spawn(
         lite1::device_control_task::device_control_task(FIRMWARE_VERSION_STRING, lite1::usb::PID)
@@ -307,9 +310,6 @@ async fn main(spawner: Spawner) {
             ble::peripheral::set_device_name_initial(settings.general.name.as_str());
         }
     });
-
-    // USB may draw 500 mA from VBUS only once the host has configured it.
-    spawner.spawn(usb_pmic_config_task(usb_cfg, pmic).unwrap());
 
     defmt::info!("Generating BLE seed from CryptoCell...");
     let ble_seed = {

@@ -1,15 +1,15 @@
 //! `wake-lite1` and `off-lite1`: power a Lite1 on a test rig on and off through a
 //! YKUSH3 port and the unit's SWD probe.
 //!
-//! A Lite1 that powers up on USB can wait in a charging state without starting USB,
-//! with its network core held in reset. probe-rs cannot attach to the chip in
-//! that state, so waking pulses the probe's nRESET line instead: the application
-//! boots straight through after a pin reset. The probe needs nRESET wired to the
+//! A Lite1 that powers up on USB stays off until a computer has configured it, with
+//! its network core held in reset. probe-rs cannot attach to the chip in that state,
+//! so waking pulses the probe's nRESET line instead: the application boots straight
+//! through after a pin reset. The probe needs nRESET wired to the
 //! unit. The unit counts as booted once probe-rs can attach, which needs the
 //! network core the application releases; a pulse that does not boot it is
 //! repeated.
 //!
-//! A unit in the charging wait enters ship mode by itself once its port is off.
+//! A unit that is off on USB enters ship mode by itself once its port is off.
 //! A booted unit keeps running on its battery, so powering off then sets the
 //! application's pending ship-mode flag through the probe and resets the unit;
 //! the application finds no USB power and enters ship mode. The unit counts as

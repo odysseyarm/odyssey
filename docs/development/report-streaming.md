@@ -18,7 +18,8 @@ They end with the USB connection or the Bluetooth session.
 A dongle keeps its Bluetooth session when the computer goes to sleep or Odyssey is
 closed. So it ends the session itself once the computer has taken no report for 10
 seconds, and connects again without streams. A tracker without streams turns itself
-off after [15 minutes](../../firmware/tracker-link/src/unused.rs).
+off after [15 minutes](../../firmware/tracker-link/src/unused.rs). So does one that
+lies still for that long while its streams are on.
 
 The tracker measures and sends for one host at a time. USB gets the reports once its
 host has switched a stream on, and keeps them until the cable comes out. Otherwise
