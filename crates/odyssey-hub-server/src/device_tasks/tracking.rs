@@ -4,7 +4,7 @@
 //! to the screen's marker pattern by the ESKF (`odyssey_cv::foveated`). Two things hang off a
 //! match:
 //!
-//! - Marker hints. The matched positions go back to lite1 firmware (`marker_hint_sender.rs`) so
+//! - Marker hints. The matched positions go back to lite1 firmware (`marker_hints.rs`) so
 //!   its exposure controller measures only real markers. `odyssey_cv::exposure` describes the
 //!   whole loop: sensor, firmware exposure controller, `MarkersReport`, ESKF match, hint.
 //! - Calibration refinement. Matched frames feed a `CalibrationEstimator`
@@ -42,14 +42,13 @@ use odyssey_hub_common::events::{
 };
 use odyssey_protocol::MarkersReport;
 use odyssey_protocol::legacy::CombinedMarkersReport;
+use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_usb::device::GeneralSettings;
 use opencv_ros_camera::RosOpenCvIntrinsics;
-use tokio::sync::mpsc;
 use tracing::{info, trace};
 
 use super::context::{Calibrations, DeviceTaskContext};
-use super::marker_hint_sender::MarkerHintSender;
-use super::messages::DeviceTaskMessage;
+use super::marker_hints::MarkerHints;
 use super::sensor_streams::{DeviceStreamEvent, Motion};
 
 mod unmatched;
@@ -181,7 +180,7 @@ pub(super) struct DeviceTracker {
     /// Whether `cameras` are the unit's own.
     has_cameras: bool,
     refinement: NearFieldRefinement,
-    hints: MarkerHintSender,
+    hints: MarkerHints,
     /// Expected brightness of the markers the filter tracks (`MarkerHint::brightness`), from the
     /// screen's marker power and the distance to its markers. Zero until the filter tracks.
     marker_brightness: u32,
@@ -303,14 +302,22 @@ struct NearFieldRefinement {
     /// The screens that the tracker follows, `None` if it follows all of [`Self::source`].
     scoped: Option<Arc<Calibrations>>,
     accepted: Option<AcceptedRefinement>,
-    /// Collects frames until it can solve. Dropped after each accepted refinement and replaced
-    /// when the tracked screen changes.
-    estimator: Option<Box<ScreenEstimator>>,
+    /// Dropped after each accepted refinement and replaced when the tracked screen changes.
+    estimator: Option<ScreenEstimator>,
     /// What the latest accepted solve found for each marker it flagged as moved, waiting for a
     /// later solve to confirm it.
     sightings: [Option<Sighting>; MARKERS],
     /// A confirmed correction for the async caller to write.
     pending_save: Option<(odyssey_common::ScreenCalibration<f32>, Correction)>,
+}
+
+impl NearFieldRefinement {
+    /// The calibrations that frames are matched with. `None` before the first frame.
+    fn in_use(&self) -> Option<Arc<Calibrations>> {
+        let accepted = self.accepted.as_ref().map(|it| &it.calibrations);
+        let list = accepted.or(self.scoped.as_ref()).or(self.source.as_ref());
+        list.map(Arc::clone)
+    }
 }
 
 /// What the latest accepted estimate put in place of the unit's configuration.
@@ -359,7 +366,36 @@ fn view_bin(direction: &Vector3<f64>) -> (i32, i32) {
 #[derive(Debug)]
 struct ScreenEstimator {
     screen_id: ScreenId,
-    estimator: CalibrationEstimator,
+    /// Collects frames until it can solve. `None` while it is away in a [`CalibrationSolve`].
+    estimator: Option<Box<CalibrationEstimator>>,
+    /// Stands for this value, so that a solve from before it was replaced isn't used.
+    owner: Arc<()>,
+}
+
+/// The collected frames, ready to be solved.
+#[derive(Debug)]
+pub(crate) struct CalibrationSolve {
+    estimator: Box<CalibrationEstimator>,
+    owner: Arc<()>,
+}
+
+impl CalibrationSolve {
+    pub(crate) fn run(mut self) -> SolvedCalibration {
+        SolvedCalibration {
+            refinement: self.estimator.solve(),
+            estimator: self.estimator,
+            owner: self.owner,
+        }
+    }
+}
+
+/// What came out of a [`CalibrationSolve`].
+#[derive(Debug)]
+pub(crate) struct SolvedCalibration {
+    /// `None` if the calibration in use is as good.
+    refinement: Option<Refinement>,
+    estimator: Box<CalibrationEstimator>,
+    owner: Arc<()>,
 }
 
 /// Where the unit points on the screen, and how far away it is.
@@ -397,7 +433,7 @@ impl DeviceTracker {
             has_cameras: settings.is_some(),
             cameras,
             refinement: NearFieldRefinement::default(),
-            hints: MarkerHintSender::default(),
+            hints: MarkerHints::default(),
             marker_brightness: 0,
             screen_scope: ScreenScope::Automatic,
             corrected_screen: None,
@@ -408,9 +444,37 @@ impl DeviceTracker {
         }
     }
 
-    /// Where marker hints go. Without one the tracker only tracks.
-    pub(super) fn set_hint_sink(&mut self, sink: mpsc::WeakSender<DeviceTaskMessage>) {
-        self.hints.set_sink(sink);
+    /// The hint to send to the tracker now, if one is due.
+    pub(super) fn take_hint(&mut self) -> Option<MarkerHint> {
+        self.hints.take()
+    }
+
+    /// The solve that is due, if any. Run it away from the reports, because it takes a tenth of a
+    /// second, and give what comes out to [`Self::solved`].
+    pub(super) fn take_solve(&mut self) -> Option<CalibrationSolve> {
+        let screen = self.refinement.estimator.as_mut()?;
+        Some(CalibrationSolve {
+            estimator: screen.estimator.take_if(|estimator| estimator.ready())?,
+            owner: Arc::clone(&screen.owner),
+        })
+    }
+
+    /// Uses what a solve found, unless the camera, the screen or its calibration has changed since
+    /// it was handed out.
+    pub(super) fn solved(&mut self, solved: SolvedCalibration) {
+        let Some(screen) = &mut self.refinement.estimator else {
+            return;
+        };
+        if !Arc::ptr_eq(&screen.owner, &solved.owner) {
+            return;
+        }
+        let screen_id = screen.screen_id;
+        screen.estimator = Some(solved.estimator);
+        if let Some(refinement) = solved.refinement
+            && let Some(calibrations) = self.refinement.in_use()
+        {
+            self.apply_refinement(screen_id, &refinement, &calibrations);
+        }
     }
 
     /// Remembers the frame behind a zero just taken at `target` with `translation`, from the pose
@@ -792,10 +856,10 @@ impl DeviceTracker {
         self.save_pending_correction(context);
         if frame.camera == Camera::Pag7665qn {
             self.log_unmatched(device, timestamp, &frame.near_points, context);
-            // Only a tracking filter yields enough matched points; otherwise the sender holds
-            // back and the firmware's hint expires on its own.
+            // Only a tracking filter yields enough matched points. Without a new hint, the
+            // firmware's expires on its own.
             self.hints
-                .send(Instant::now(), &matched, self.marker_brightness);
+                .matched(Instant::now(), &matched, self.marker_brightness);
         }
     }
 
@@ -1083,10 +1147,7 @@ impl DeviceTracker {
             };
             self.move_zero_with_optics();
         }
-        match &self.refinement.accepted {
-            Some(accepted) => Arc::clone(&accepted.calibrations),
-            None => self.refinement.scoped.clone().unwrap_or(loaded),
-        }
+        self.refinement.in_use().unwrap_or(loaded)
     }
 
     /// Whether the camera can also see markers of calibrated screens that the tracker doesn't
@@ -1128,8 +1189,8 @@ impl DeviceTracker {
         self.zero_anchor = Some(anchor);
     }
 
-    /// Gives the estimator for `screen_id` the frame's matched markers, and applies a solution
-    /// once it accepts one. `matched` indexes `near_markers` in pattern order.
+    /// Gives the estimator for `screen_id` the frame's matched markers. `matched` indexes
+    /// `near_markers` in pattern order.
     fn feed_estimator(
         &mut self,
         screen_id: ScreenId,
@@ -1162,13 +1223,15 @@ impl DeviceTracker {
                 cy: f64::from(cy),
             };
             let markers = calibration.object_points.map(nalgebra::OPoint::cast);
-            self.refinement.estimator = Some(Box::new(ScreenEstimator {
+            let estimator = CalibrationEstimator::new(base, markers, units_per_px);
+            self.refinement.estimator = Some(ScreenEstimator {
                 screen_id,
-                estimator: CalibrationEstimator::new(base, markers, units_per_px),
-            }));
+                estimator: Some(Box::new(estimator)),
+                owner: Arc::default(),
+            });
         }
-        let Some(ScreenEstimator { estimator, .. }) = self.refinement.estimator.as_deref_mut()
-        else {
+        let screen = self.refinement.estimator.as_mut();
+        let Some(estimator) = screen.and_then(|screen| screen.estimator.as_mut()) else {
             return;
         };
         // The marker positions are normalized by the same projection matrix, so this restores
@@ -1185,12 +1248,6 @@ impl DeviceTracker {
             filter.orientation.cast::<f64>(),
         );
         estimator.observe(&pose, observations);
-        if !estimator.ready() {
-            return;
-        }
-        if let Some(refinement) = estimator.solve() {
-            self.apply_refinement(screen_id, &refinement, calibrations);
-        }
     }
 
     /// In memory only: the unit's stored settings and the server's calibrations stay as they

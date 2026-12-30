@@ -9,6 +9,7 @@ use futures::{Stream, StreamExt as _, stream};
 use nusb::DeviceInfo;
 use odyssey_protocol::image::ImageStreamConfig;
 use odyssey_protocol::legacy::CombinedMarkersReport;
+use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{
     Hello, HostHello, HostMsg, ReportSupport, Request, Response, StreamAction, StreamUpdate,
     UnitMsg, WireKey,
@@ -23,6 +24,7 @@ use super::control_transfer::{QUICK_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
 use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
 use super::pairing::Pairing;
+use super::request_table::{RequestTable, Started};
 use super::retry::{STREAM_CONTROL_ATTEMPT_TIMEOUT, STREAM_CONTROL_ATTEMPTS, resend_schedule};
 use super::session::{SchemaMismatch, Session, Updates, judge, refuse_generation};
 use super::transport::{Incoming, LinkKind, TransferTx, Transport, messages};
@@ -80,7 +82,7 @@ fn request_timeout(request: &Request) -> Duration {
 /// What the client tasks and every clone of a [`VmDevice`] share.
 #[derive(Debug)]
 pub(super) struct Core {
-    pub(super) requests: Arc<super::request_table::RequestTable<Response>>,
+    pub(super) requests: Arc<RequestTable<Response>>,
     pub(super) tx: TransferTx,
     pub(super) hello: OnceLock<Hello>,
     endpoints: OnceLock<Option<Vec<WireKey>>>,
@@ -89,6 +91,8 @@ pub(super) struct Core {
     /// Where the dispatcher sends image messages while a capture session runs.
     pub(super) images: Mutex<Option<mpsc::Sender<UnitMsg>>>,
     pub(super) pairing: Pairing,
+    /// The last marker hint that was sent.
+    marker_hint: Mutex<Option<Started<Response>>>,
     link: CancellationToken,
 }
 
@@ -131,6 +135,20 @@ impl Core {
         )
         .await
         .map_err(|_elapsed| Error::Timeout(REQUEST_TIMEOUT))?
+    }
+
+    /// Sends a marker hint if the unit has answered the last one, without waiting for anything.
+    fn send_marker_hint(&self, hint: MarkerHint) -> Result<()> {
+        let mut last = self.marker_hint.lock();
+        if last.as_mut().is_some_and(Started::is_waiting) {
+            return Err(Error::Busy);
+        }
+        let body = Request::MarkerHint(hint);
+        let timeout = request_timeout(&body);
+        *last = Some(self.requests.start(body.key(), timeout, |id| {
+            self.sender().try_send(&HostMsg::Request { id, body })
+        })?);
+        Ok(())
     }
 
     /// Like [`Self::request_within`], but sends `body` up to `attempts` times until an answer
@@ -200,7 +218,7 @@ impl VmDevice {
             limit,
         } = transport;
         let core = Arc::new(Core {
-            requests: Arc::new(super::request_table::RequestTable::new()),
+            requests: Arc::new(RequestTable::new()),
             tx: TransferTx { writer, limit },
             hello: OnceLock::new(),
             endpoints: OnceLock::new(),
@@ -208,6 +226,7 @@ impl VmDevice {
             streams: streams::Streams::default(),
             images: Mutex::new(None),
             pairing: Pairing::default(),
+            marker_hint: Mutex::new(None),
             link: link.clone(),
         });
         let image_link = !kind.is_radio();

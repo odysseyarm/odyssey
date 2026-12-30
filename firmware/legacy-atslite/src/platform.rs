@@ -70,6 +70,10 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         atslite_common::device_control::try_send_forwarded(request_id, request, origin)
     }
 
+    fn measured_turning(rate: f32) {
+        atslite_common::power_state::measured_turning(rate);
+    }
+
     fn set_pending_ship_flag() -> bool {
         atslite_common::power::set_pending_ship_flag();
         true

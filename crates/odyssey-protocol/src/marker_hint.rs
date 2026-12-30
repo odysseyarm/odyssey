@@ -1,7 +1,7 @@
 //! Hub-to-device marker hint, carried in [`crate::v1::Request::MarkerHint`].
 //!
 //! The hub builds a hint from the spots it matched to the marker pattern
-//! (`crates/odyssey-hub-server/src/device_tasks/marker_hint_sender.rs`) and sends it as a one-way
+//! (`crates/odyssey-hub-server/src/device_tasks/marker_hints.rs`) and sends it as a one-way
 //! request. The tracker firmware checks it with [`MarkerHint::validate`] in
 //! `firmware/atslite-common/src/object_mode.rs` and uses it to restrict its exposure controller to
 //! real markers, so a malformed hint is dropped and never half-applied.
