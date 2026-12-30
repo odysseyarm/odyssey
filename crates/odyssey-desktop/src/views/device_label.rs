@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use gpui::ElementId;
-use odyssey_hub_client::client::{BondedTracker, DongleInfo, DongleState};
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
+use odyssey_hub_common::dongle::{BondedTracker, DongleInfo, DongleState};
 use odyssey_protocol::control::ble_address;
 
 use crate::components::ui::{Button, ButtonKind, button};
@@ -301,7 +301,6 @@ pub(crate) fn dongle_message(state: DongleState) -> Option<&'static str> {
         DongleState::DesktopUpdateRequired => {
             "This dongle's firmware is newer than this version of the Odyssey app. Update the Odyssey app to use it."
         }
-        DongleState::Unknown => "Update the Odyssey app to use this dongle.",
         DongleState::NoUsbPermission => NO_USB_PERMISSION,
         DongleState::UsbInUse => USB_IN_USE,
     })
@@ -526,14 +525,5 @@ mod tests {
         assert_eq!(name_some(&["A"]), "A");
         assert_eq!(name_some(&["A", "B"]), "A and B");
         assert_eq!(name_some(&["A", "B", "C"]), "A, B and 1 more");
-    }
-
-    #[test]
-    fn unknown_dongle_state_asks_for_a_desktop_update() {
-        assert_eq!(dongle_message(DongleState::Ready), None);
-        assert_eq!(
-            dongle_message(DongleState::Unknown),
-            Some("Update the Odyssey app to use this dongle.")
-        );
     }
 }

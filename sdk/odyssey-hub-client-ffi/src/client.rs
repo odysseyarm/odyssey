@@ -578,7 +578,7 @@ pub unsafe extern "C" fn client_subscribe_device_list(
 
 /// Passes the events of every device to `callback`, and an error when the subscription ends.
 ///
-/// An event, and every text in it, is lent until the callback returns. It is null with an error.
+/// An event is lent until the callback returns. It is null with an error.
 ///
 /// # Safety
 ///
@@ -604,8 +604,10 @@ pub unsafe extern "C" fn client_subscribe_events(
             userdata,
             async move |client| client.subscribe_events().await,
             move |userdata, error, event| {
-                let mut texts = Texts::default();
-                let event = event.map(|event| Event::new(event, &mut texts));
+                let event = match event.map(Event::new) {
+                    Some(None) => return,
+                    event => event.flatten(),
+                };
                 callback(
                     userdata,
                     error,
@@ -951,9 +953,8 @@ pub unsafe extern "C" fn client_zero(
 ///
 /// Every connected app also gets a `ZeroResult` device event.
 ///
-/// This call uses a part of Odyssey Desktop that has no compatibility promise, so a release can remove
-/// it. Versions up to 0.7.5 don't have it. Without it, the call fails with `DesktopTooOld`. Call
-/// `client_zero` in that case, which replaces the sight offset.
+/// Odyssey Desktop 0.7.5 and older can't keep the sight offset. With them, the call fails with
+/// `DesktopTooOld`. Call `client_zero` in that case, which replaces the sight offset.
 ///
 /// # Safety
 ///

@@ -354,14 +354,42 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
         )
         .expect("USB diagnostics open in Settings");
     #[cfg(windows)]
-    check_close_to_tray(&desktop.child, &runtime);
+    check_quit(&mut desktop, &runtime);
+}
+
+/// Closing the window quits Odyssey, after a question while a game follows the trackers.
+#[cfg(windows)]
+fn check_quit(desktop: &mut Desktop, runtime: &tokio::runtime::Runtime) {
+    let _game = runtime.block_on(async {
+        let game = odyssey_hub_client::client::Client::connect()
+            .await
+            .expect("connect as a game does");
+        game.subscribe_events().await.expect("follow the trackers")
+    });
+    close_window(&desktop.child);
+    let client = desktop.client.as_mut().expect("the app is connected");
+    let quit = Selector::id("question-confirm");
+    client
+        .wait_visible(&quit, Duration::from_secs(5))
+        .expect("Odyssey asks before it quits");
+    // The app can be gone before it answers.
+    let _ = client.click(quit);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = desktop.child.try_wait().expect("the app is a child") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "Odyssey still runs");
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
 }
 
 #[cfg(windows)]
-#[expect(unsafe_code, reason = "the smoke test observes the native window")]
-fn check_close_to_tray(child: &Child, runtime: &tokio::runtime::Runtime) {
+#[expect(unsafe_code, reason = "the smoke test closes the native window")]
+fn close_window(child: &Child) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+        FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
     };
     use windows_sys::w;
 
@@ -371,23 +399,6 @@ fn check_close_to_tray(child: &Child, runtime: &tokio::runtime::Runtime) {
     // SAFETY: pid is writable and an invalid window leaves it at zero.
     unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
     assert_eq!(pid, child.id(), "only close the window owned by this test");
-    let wait_visible = |visible| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        // SAFETY: IsWindowVisible accepts a window handle and returns zero if it is stale.
-        while (unsafe { IsWindowVisible(window) } != 0) != visible {
-            assert!(Instant::now() < deadline, "expected visible={visible}");
-            thread::sleep(Duration::from_millis(50));
-        }
-    };
-    wait_visible(true);
     // SAFETY: WM_CLOSE carries no pointers and targets the test's own window.
     assert_ne!(unsafe { PostMessageW(window, WM_CLOSE, 0, 0) }, 0);
-    wait_visible(false);
-    runtime.block_on(async {
-        let hub = odyssey_hub_client::client::Client::connect()
-            .await
-            .expect("the hub stays running after close");
-        hub.bring_to_front().await.expect("ask Odyssey to reopen");
-    });
-    wait_visible(true);
 }

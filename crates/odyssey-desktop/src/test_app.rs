@@ -12,7 +12,7 @@ use crate::ui_state::UiStateWriter;
 use crate::workspace::{Workspace, WorkspaceHandle};
 use crate::{runtime, theme};
 
-/// Sets up what every view reads: the theme, a hub that isn't connected and the workspace.
+/// Sets up what every view reads: the theme, a hub that doesn't run and the workspace.
 pub(crate) fn start(cx: &mut TestAppContext) {
     // Reads that Tokio finishes wake GPUI from its threads.
     cx.executor().allow_parking();
@@ -21,8 +21,8 @@ pub(crate) fn start(cx: &mut TestAppContext) {
     cx.update(|cx| {
         theme::apply(cx);
         cx.set_global(UiStateWriter::start());
-        let (_, server_ready) = watch::channel(false);
-        let hub = cx.new(|cx| Hub::new(server_ready, cx));
+        let (_, server) = watch::channel(None);
+        let hub = cx.new(|cx| Hub::new(server, cx));
         cx.set_global(HubHandle(hub));
         let workspace = cx.new(Workspace::new);
         cx.set_global(WorkspaceHandle(workspace));

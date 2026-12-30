@@ -5,7 +5,7 @@ use gpui::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
     Window, div,
 };
-use odyssey_hub_client::client::{Bond, SystemPairingResult};
+use odyssey_hub_common::bond::{Bond, SystemPairingResult};
 use odyssey_hub_common::device::Device;
 
 use super::{MAX_BONDS, NOT_CONNECTED, on_runtime};
@@ -113,14 +113,14 @@ impl BondsPanel {
     pub(in crate::views::devices) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         self.refresh_seq += 1;
         let seq = self.refresh_seq;
-        let Some(client) = self.hub.read(cx).client() else {
+        let Some(service) = self.hub.read(cx).service() else {
             self.bonds = Some(Err(NOT_CONNECTED.into()));
             cx.notify();
             return;
         };
-        let device = self.device.clone();
+        let tracker = service.device(self.device.uuid);
         cx.spawn(async move |this, cx| {
-            let bonds = on_runtime(async move { client.device(device).list_bonds().await })
+            let bonds = on_runtime(async move { tracker.bonds().await })
                 .await
                 .map_err(|error| {
                     format!(
@@ -146,7 +146,7 @@ impl BondsPanel {
             cx.notify();
             return;
         }
-        let Some(client) = self.hub.read(cx).client() else {
+        let Some(service) = self.hub.read(cx).service() else {
             self.notice = Notice::Text(NOT_CONNECTED.into());
             cx.notify();
             return;
@@ -157,15 +157,10 @@ impl BondsPanel {
                 .into(),
         );
         cx.notify();
-        let device = self.device.clone();
+        let tracker = service.device(self.device.uuid);
         cx.spawn(async move |this, cx| {
-            let outcome = on_runtime(async move {
-                client
-                    .device(device)
-                    .pair_system_bluetooth(PAIRING_TIMEOUT_MS)
-                    .await
-            })
-            .await;
+            let pair = async move { tracker.pair_system_bluetooth(PAIRING_TIMEOUT_MS).await };
+            let outcome = on_runtime(pair).await;
             if let Err(error) = &outcome {
                 tracing::error!("Failed to pair this computer: {error}");
             }
@@ -182,7 +177,7 @@ impl BondsPanel {
         if self.busy {
             return;
         }
-        let Some(client) = self.hub.read(cx).client() else {
+        let Some(service) = self.hub.read(cx).service() else {
             self.notice = Notice::Text(NOT_CONNECTED.into());
             cx.notify();
             return;
@@ -190,10 +185,9 @@ impl BondsPanel {
         self.busy = true;
         self.notice = Notice::Text("Forgetting this pairing…".into());
         cx.notify();
-        let device = self.device.clone();
+        let tracker = service.device(self.device.uuid);
         cx.spawn(async move |this, cx| {
-            let outcome =
-                on_runtime(async move { client.device(device).remove_bond(bd_addr).await }).await;
+            let outcome = on_runtime(async move { tracker.remove_bond(bd_addr).await }).await;
             if let Err(error) = &outcome {
                 tracing::error!("Failed to remove bond: {error}");
             }

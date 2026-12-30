@@ -196,8 +196,8 @@ impl ConnectedDeviceRow {
         cx.notify();
     }
 
-    /// One rename is sent at a time, with an owned client handle rather than
-    /// anything of the hub held across the RPC.
+    /// One rename is sent at a time, with its own handle of the hub rather than anything
+    /// of the entity held across the call.
     fn submit_rename(&mut self, cx: &mut Context<'_, Self>) {
         if !self.editing || self.rename_pending {
             return;
@@ -206,20 +206,16 @@ impl ConnectedDeviceRow {
         self.editing = false;
         let name = self.name_input.read(cx).value().to_string();
         let device = self.device.clone();
-        let client = self.hub.read(cx).client();
+        let service = self.hub.read(cx).service();
         let rename = runtime::spawn(async move {
-            let Some(client) = client else {
+            let Some(service) = service else {
                 tracing::warn!("Failed to rename device: not connected to the hub");
                 return Err("Odyssey isn't ready yet. Wait a moment and try again.".to_owned());
             };
-            client
-                .device(device)
-                .set_device_name(name)
-                .await
-                .map_err(|e| {
-                    tracing::error!("Failed to rename device: {e}");
-                    e.to_string()
-                })
+            service.device(device.uuid).rename(name).await.map_err(|e| {
+                tracing::error!("Failed to rename device: {e}");
+                e.to_string()
+            })
         });
         cx.spawn(async move |this, cx| {
             let outcome = rename
@@ -335,7 +331,7 @@ impl ConnectedDeviceRow {
             device,
             manifest.as_ref(),
             &self.manager,
-            self.hub.read(cx).client(),
+            self.hub.read(cx).service(),
             p,
         ));
         notices

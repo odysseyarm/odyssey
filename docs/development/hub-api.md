@@ -1,6 +1,11 @@
 # Hub API
 
-Desktop, `odyssey-cli` and every app made with an SDK talk to the hub through the calls in [`service_interface.proto`](../../crates/odyssey-hub-server-interface/proto/service_interface.proto). Several of them can be connected at once, and an app can be older or newer than the hub. This page has the rules for its calls and the reasons for them.
+The Odyssey hub service, or hub for short, talks to the devices and does the tracking. It is a library, `odyssey-hub-server`. Odyssey Desktop runs it inside its own process, and `odyssey-hub` runs it without a window.
+
+- **Desktop calls it directly,** through `HubService`. A call is a Rust function with checked types, and can't lose its connection or meet an older version.
+- **Games, `odyssey-cli` and every other app use its socket,** through the calls in [`service_interface.proto`](../../crates/odyssey-hub-server-interface/proto/service_interface.proto). Several of them can be connected at once, and an app can be older or newer than the hub.
+
+Both end in the same functions. The code behind the socket (`rpc` in `odyssey-hub-server`) only converts and checks what an app sent, then calls `HubService`. So put what a call does into `HubService`, and add a call to the socket only when an app needs it. The rest of this page has the rules for these calls and the reasons for them. The rules for reading and changing hold for `HubService` too.
 
 | | Read | Change |
 |---|---|---|
@@ -26,7 +31,7 @@ Desktop, `odyssey-cli` and every app made with an SDK talk to the hub through th
 ## Public or internal
 
 - **`Service` is for every app.** Released SDKs use it, so extend it only by adding calls and fields. `buf` checks this in CI. To replace a call, deprecate the old one and keep it working.
-- **`Internal` is for Desktop and our tools,** and can change in any release. The rules above hold here too, but add a `Get…` only when something uses it.
+- **`Internal` is for our tools and for a second Odyssey that brings the first one to the front.** It can change in any release. The rules above hold here too, but add a `Get…` only when something uses it.
 - **A new field can be missing,** because the app is older. Say in the comment of the field what the hub does then. For a saved value, that is to keep it.
 - **SDKs use plain numbers and text** for things like a screen number. In Rust code, use the types that check them, such as `ScreenId`.
 

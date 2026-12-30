@@ -82,16 +82,28 @@ pub(crate) fn is_open(cx: &App) -> bool {
     )
 }
 
-/// A tracker whose zero changed and wasn't saved before the Zero window closed. The change stays in
-/// use, and in the window if it opens again, until the app closes.
-pub(crate) fn left_unsaved(cx: &App) -> Option<[u8; 6]> {
-    let ZeroWindow::Closed(controls) = cx.try_global()? else {
-        return None;
-    };
+fn unsaved_in(controls: &Controls, cx: &App) -> Option<[u8; 6]> {
     controls
         .iter()
         .find(|(_, controls)| controls.read(cx).state.has_unsaved_zero())
         .map(|(uuid, _)| *uuid)
+}
+
+/// A tracker whose zero changed and wasn't saved before the Zero window closed. The change stays in
+/// use, and in the window if it opens again, until the app closes.
+pub(crate) fn left_unsaved(cx: &App) -> Option<[u8; 6]> {
+    match cx.try_global()? {
+        ZeroWindow::Closed(controls) => unsaved_in(controls, cx),
+        ZeroWindow::Opening(_) | ZeroWindow::Open(_) => None,
+    }
+}
+
+/// A tracker whose zero gets lost when the app closes.
+pub(crate) fn unsaved(cx: &App) -> Option<[u8; 6]> {
+    match cx.try_global()? {
+        ZeroWindow::Closed(controls) | ZeroWindow::Opening(controls) => unsaved_in(controls, cx),
+        ZeroWindow::Open(window) => unsaved_in(&window.read(cx).ok()?.controls, cx),
+    }
 }
 
 pub(crate) fn open(monitor: DisplayId, cx: &mut App) {
@@ -171,7 +183,7 @@ impl ZeroView {
                 this.update(cx, |zero, cx| zero.close(window, cx));
                 false
             } else {
-                cx.defer(crate::shell::raise_main);
+                cx.defer(crate::shell::activate_main);
                 true
             }
         });
@@ -187,7 +199,7 @@ impl ZeroView {
             cx.notify();
         });
         let (tracking_screen, screen) = tokio::sync::watch::channel(None);
-        let history = history::follow_tracking(screen, cx);
+        let history = history::follow_tracking(&hub, screen, cx);
         let impacts = zeroing::zero_on_impact(&hub, cx);
         let readiness = cx.spawn(async move |this, cx| {
             loop {
@@ -239,7 +251,7 @@ impl ZeroView {
         window.remove_window();
         // Home says when a zero isn't saved, see `left_unsaved`.
         self.workspace.update(cx, |_, cx| cx.notify());
-        cx.defer(crate::shell::raise_main);
+        cx.defer(crate::shell::activate_main);
     }
 
     /// Whether a field of the panel takes the keys.
@@ -427,4 +439,4 @@ impl Render for ZeroView {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

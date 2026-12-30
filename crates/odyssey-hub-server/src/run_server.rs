@@ -34,6 +34,15 @@ enum ServerEvent {
     TonicServer(Result<(), tonic::transport::Error>),
 }
 
+/// Says that the hub stopped, also when it panics. A [`HubService`] that someone keeps doesn't tell.
+struct StopNotice(mpsc::UnboundedSender<Message>);
+
+impl Drop for StopNotice {
+    fn drop(&mut self) {
+        let _ = self.0.send(Message::Stop);
+    }
+}
+
 /// How the hub finds its devices. The default is what a user's hub does.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ServerOptions {
@@ -138,6 +147,7 @@ pub async fn run_server(
     if let Err(e) = sender.send(Message::ServerInit(Ok(started))) {
         tracing::warn!("Failed to send server init message: {}", e);
     }
+    let _stopped = StopNotice(sender.clone());
     tracing::info!("Server running at {name:?}");
 
     // Critical parts are supervised together. The optional Bluetooth manager owns its

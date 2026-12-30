@@ -168,10 +168,9 @@ if outcome == ZeroOutcome::NoAim {
 user measured. `rezero` changes only the angle. It also accepts the tracking
 event your app aimed with, so that the hub zeroes on that exact pose.
 
-`rezero` uses a hub service that has no compatibility promise, so a release of
-Odyssey Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it.
-Without it, the call fails with `DesktopTooOld` as the [reason](./errors.md).
-Fall back to `zero` in that case:
+Odyssey Desktop 0.7.5 and older can't keep the sight offset. With them,
+`rezero` fails with `DesktopTooOld` as the [reason](./errors.md). Fall back to
+`zero` in that case:
 
 ```csharp
 try

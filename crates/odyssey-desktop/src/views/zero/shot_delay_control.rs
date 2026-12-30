@@ -93,21 +93,13 @@ impl DeviceControls {
         if self.busy() {
             return;
         }
-        let Some(client) = self.client(cx) else {
+        let Some(service) = self.service(cx) else {
             return;
         };
-        let device = self.device.clone();
+        let device = service.device(self.device.uuid);
         let revision = self.state.shot_delay_revision();
         self.run_command(
-            async move {
-                client
-                    .device(device)
-                    .get_shot_delay()
-                    .await
-                    .map_err(|error| {
-                        format!("Couldn't read the shot delay. To try again, select Reload shot delay. ({error})")
-                    })
-            },
+            async move { Ok(device.shot_delay().await) },
             move |controls, delay_ms, _| {
                 controls.delay_loaded = true;
                 if controls.state.shot_delay_revision() == revision {
@@ -122,24 +114,13 @@ impl DeviceControls {
         if self.busy() {
             return;
         }
-        let Some(client) = self.client(cx) else {
+        let Some(service) = self.service(cx) else {
             return;
         };
-        let device = self.device.clone();
-        let delay_ms = self.state.shot_delay_ms();
-        self.run_command(
-            async move {
-                client
-                    .device(device)
-                    .set_shot_delay(delay_ms)
-                    .await
-                    .map_err(|error| format!("Couldn't change the shot delay. Select Reload shot delay, then try again. ({error})"))
-            },
-            |controls, (), _| {
-                controls.delay_loaded = true;
-                controls.delay_notice =
-                    Some("Shot delay changed until you close Odyssey. To keep it, select Save delay.");
-            },
+        let device = service.device(self.device.uuid);
+        device.set_shot_delay(self.state.shot_delay_ms());
+        self.shot_delay_changed(
+            "Shot delay changed until you close Odyssey. To keep it, select Save delay.",
             cx,
         );
     }
@@ -148,46 +129,36 @@ impl DeviceControls {
         if self.busy() {
             return;
         }
-        let Some(client) = self.client(cx) else {
+        let Some(service) = self.service(cx) else {
             return;
         };
-        let device = self.device.clone();
-        let revision = self.state.shot_delay_revision();
-        self.run_command(
-            async move {
-                client
-                    .device(device)
-                    .reset_shot_delay()
-                    .await
-                    .map_err(|error| format!("Couldn't restore the default shot delay. Select Reload shot delay, then try again. ({error})"))
-            },
-            move |controls, delay_ms, _| {
-                controls.delay_loaded = true;
-                controls.delay_notice = Some("Default shot delay restored. To keep it, select Save delay.");
-                if controls.state.shot_delay_revision() == revision {
-                    controls.state.set_shot_delay_ms(delay_ms);
-                }
-            },
+        let delay_ms = service.device(self.device.uuid).reset_shot_delay();
+        self.state.set_shot_delay_ms(delay_ms);
+        self.shot_delay_changed(
+            "Default shot delay restored. To keep it, select Save delay.",
             cx,
         );
+    }
+
+    fn shot_delay_changed(&mut self, notice: &'static str, cx: &mut Context<Self>) {
+        self.delay_loaded = true;
+        self.delay_error = None;
+        self.delay_notice = Some(notice);
+        cx.notify();
     }
 
     fn set_and_save_shot_delay(&mut self, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
-        let Some(client) = self.client(cx) else {
+        let Some(service) = self.service(cx) else {
             return;
         };
-        let device = self.device.clone();
-        let delay_ms = self.state.shot_delay_ms();
+        let device = service.device(self.device.uuid);
+        device.set_shot_delay(self.state.shot_delay_ms());
         self.run_command(
             async move {
-                let client = client.device(device);
-                client.set_shot_delay(delay_ms).await.map_err(|error| {
-                    format!("Couldn't save the shot delay. Select Reload shot delay, then try again. ({error})")
-                })?;
-                client.save_shot_delay().await.map_err(|error| {
+                device.save_shot_delay().await.map_err(|error| {
                     format!("Shot delay changed, but Odyssey couldn't save it. Select Reload shot delay, then select Save delay again. ({error})")
                 })
             },

@@ -4,9 +4,9 @@
 use futures::StreamExt as _;
 use gpui::{Context, Div, IntoElement as _, ParentElement as _, Styled as _, div, px};
 use odyssey_common::ScreenId;
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::{ExposureMode, ScreenGroupChange, ScreenGroupId, screens_label};
 use odyssey_hub_common::screens::ScreensInUse;
+use odyssey_hub_server::HubService;
 
 use super::DevicesView;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
@@ -146,10 +146,10 @@ impl DevicesView {
             cx.notify();
             return;
         }
-        let Some(client) = self.start_change(cx) else {
+        let Some(service) = self.start_change(cx) else {
             return;
         };
-        let call = async move { client.move_trackers(&moved, group).await };
+        let call = async move { service.move_trackers(&moved, group).await };
         Self::finish_change(call, cx, move |_, result, _| match result {
             Ok(reply) => Notice {
                 from,
@@ -177,12 +177,12 @@ impl DevicesView {
         if changed.is_empty() {
             return;
         }
-        let Some(client) = self.start_change(cx) else {
+        let Some(service) = self.start_change(cx) else {
             return;
         };
         let change = Change::Screens(screens.clone());
         let text = summary(&change, None, changed.len());
-        let call = async move { client.choose_screens(&changed, &screens).await };
+        let call = async move { service.choose_screens(&changed, &screens).await };
         Self::finish_change(call, cx, move |_, result, _| match result {
             Ok(reply) => Notice {
                 from,
@@ -237,10 +237,10 @@ impl DevicesView {
                 });
             }
             Some(Undo::Move(change)) => {
-                let Some(client) = self.start_change(cx) else {
+                let Some(service) = self.start_change(cx) else {
                     return;
                 };
-                let call = async move { client.undo_screen_group_change(change).await };
+                let call = async move { service.undo_screen_group_change(change).await };
                 Self::finish_change(call, cx, move |_, result, _| match result {
                     Ok(()) => Notice {
                         from,
@@ -267,7 +267,7 @@ impl DevicesView {
         cx: &mut Context<'_, Self>,
         said: impl FnOnce(&[[u8; 6]], usize) -> (String, Option<Undo>) + 'static,
     ) {
-        let Some(client) = self.start_change(cx) else {
+        let Some(service) = self.start_change(cx) else {
             return;
         };
         let hub = self.hub.read(cx);
@@ -275,7 +275,7 @@ impl DevicesView {
             .into_iter()
             .filter_map(|(uuid, mode)| {
                 let device = hub.devices.iter().find(|device| device.uuid == uuid)?;
-                Some((uuid, mode, client.device(device.clone())))
+                Some((uuid, mode, service.device(device.uuid)))
             })
             .collect();
         let asked = calls.len();
@@ -309,16 +309,16 @@ impl DevicesView {
         });
     }
 
-    /// The hub's client, unless another change is still running.
-    fn start_change(&mut self, cx: &mut Context<'_, Self>) -> Option<Client> {
+    /// The hub's service, unless another change is still running.
+    fn start_change(&mut self, cx: &mut Context<'_, Self>) -> Option<HubService> {
         if self.changing {
             return None;
         }
-        let client = self.hub.read(cx).client()?;
+        let service = self.hub.read(cx).service()?;
         self.changing = true;
         self.notice = None;
         cx.notify();
-        Some(client)
+        Some(service)
     }
 
     /// Runs what [`Self::start_change`] began, and shows what `notice` makes of the answer.

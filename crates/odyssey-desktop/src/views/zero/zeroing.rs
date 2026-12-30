@@ -2,10 +2,10 @@
 //! sending the command, and saying what came of it.
 
 use gpui::{Context, Entity, Task};
-use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::zero::ZeroOutcome;
+use odyssey_hub_server::HubDevice;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
@@ -17,7 +17,7 @@ use crate::hub::Hub;
 pub(super) const DISCONNECTED: &str = "The tracker disconnected before it answered, so the zero may be wrong. Reconnect it, then zero again.";
 
 pub(super) async fn run_operation(
-    tracker: DeviceClient,
+    tracker: HubDevice,
     operation: Operation,
     sample: Option<TrackingEvent>,
     origin: Option<[f32; 2]>,
@@ -27,13 +27,10 @@ pub(super) async fn run_operation(
     let target = ZERO_TARGET.into();
     let change = async {
         match operation {
-            Operation::Apply => match origin {
-                Some([x, y]) => {
-                    let translation = nalgebra::Vector3::new(x, y, 0.0).into();
-                    tracker.zero(translation, target, sample).await
-                }
-                None => tracker.rezero(target, sample).await,
-            },
+            Operation::Apply => {
+                let sight = origin.map(|[x, y]| nalgebra::Translation3::new(x, y, 0.0));
+                tracker.zero(sight, target, sample).await
+            }
             Operation::Save => tracker.save_zero().await,
             Operation::Reset => tracker.reset_zero().await,
             Operation::Clear => tracker.clear_zero().await,

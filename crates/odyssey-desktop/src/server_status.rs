@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::UnreadableConfig;
-use odyssey_hub_server::Message;
+use odyssey_hub_server::{HubService, Message, Started};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
@@ -57,21 +57,21 @@ async fn bring_existing_instance_to_front() -> ServerExit {
     }
 }
 
-/// Applies the hub server's status messages until it stops. `server_ready`
-/// turns true once the server listens, and every other outcome goes to `shell`.
+/// Applies the hub server's status messages until it stops. `server` gets the hub once it runs,
+/// and is gone when it stopped. Every other outcome goes to `shell`.
 pub(crate) async fn handle_server_status(
     mut receiver: UnboundedReceiver<Message>,
     shell: tokio::sync::mpsc::UnboundedSender<ShellMessage>,
-    server_ready: watch::Sender<bool>,
+    server: watch::Sender<Option<HubService>>,
 ) -> ServerExit {
     loop {
         match receiver.recv().await {
-            Some(Message::ServerInit(Ok(unreadable))) => {
+            Some(Message::ServerInit(Ok(Started { hub, unreadable }))) => {
                 tracing::info!("Server started");
                 if !unreadable.is_empty() {
                     let _ = shell.send(ShellMessage::UnreadableSettings(unreadable));
                 }
-                let _ = server_ready.send(true);
+                server.send_replace(Some(hub));
             }
             Some(Message::ServerInit(Err(e))) => {
                 if e.kind() == ErrorKind::AddrInUse {

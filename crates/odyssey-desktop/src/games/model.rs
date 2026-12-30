@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use gpui::{AppContext as _, Context, Entity, Task};
+use gpui::{App, AppContext as _, Context, Entity, Task};
 use odyssey_common::ScreenId;
 use odyssey_hub_common::config;
 use semver::Version;
@@ -99,6 +99,8 @@ pub(crate) struct Games {
     pub file: FileStep,
     /// The screen chosen last for each game, by game id.
     screens: BTreeMap<String, ScreenId>,
+    /// The names of the games that were started here and still run.
+    playing: Vec<String>,
     listing: Option<Task<()>>,
 }
 
@@ -209,6 +211,7 @@ impl Games {
             file: FileStep::Idle,
             listing: None,
             screens: BTreeMap::new(),
+            playing: Vec::new(),
         }
     }
 
@@ -438,28 +441,38 @@ impl Games {
         screen_arguments(screen, display.map(|(_, display)| display))
     }
 
+    /// The game that was started last and still runs.
+    pub(crate) fn playing(cx: &App) -> Option<String> {
+        let games = &cx.try_global::<GamesHandle>()?.0;
+        games.read(cx).playing.last().cloned()
+    }
+
     pub(crate) fn play(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(game) = self.installed_game(id).cloned() else {
             return;
         };
         self.failures.remove(id);
         match library::launch(&game, &self.launch_arguments(id, cx)) {
-            Ok(crash) => cx
-                .spawn(async move |this, cx| {
-                    let Ok(status) = crash.await else {
-                        return;
-                    };
+            Ok(crash) => {
+                self.playing.push(game.name.clone());
+                cx.spawn(async move |this, cx| {
+                    let ended = crash.await;
                     let _ = this.update(cx, |this, cx| {
+                        let playing = this.playing.iter().position(|name| *name == game.name);
+                        playing.map(|index| this.playing.remove(index));
                         // A game removed or updated since it started can fail for lack of its
                         // old files, which is no fault of the installed one.
-                        if this.installed_game(&game.id) == Some(&game) {
+                        if let Ok(status) = ended
+                            && this.installed_game(&game.id) == Some(&game)
+                        {
                             let failure = Failure::new(Reason::Crashed, status);
                             this.failures.insert(game.id, (Action::Play, failure));
                             cx.notify();
                         }
                     });
                 })
-                .detach(),
+                .detach();
+            }
             Err(failure) => {
                 self.failures.insert(game.id, (Action::Play, failure));
             }
@@ -660,6 +673,7 @@ mod tests {
             failures: HashMap::new(),
             file: FileStep::Idle,
             screens: BTreeMap::new(),
+            playing: Vec::new(),
             listing: None,
         });
         let failed = runtime::spawn(async { Err(Failure::new(Reason::InUse, "it is open")) });

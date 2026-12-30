@@ -668,10 +668,8 @@ impl Client {
     /// current tracking. Returns how it ended. Every connected app also gets a `ZeroResult`
     /// device event.
     ///
-    /// This call uses a hub service that has no compatibility promise, so a release of Odyssey
-    /// Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it. Without it, the
-    /// call fails with `DesktopTooOld` as the reason. Call `zero` in that case, which replaces the
-    /// sight offset.
+    /// Odyssey Desktop 0.7.5 and older can't keep the sight offset. With them, the call fails with
+    /// `DesktopTooOld` as the reason. Call `zero` in that case, which replaces the sight offset.
     ///
     /// # Errors
     ///

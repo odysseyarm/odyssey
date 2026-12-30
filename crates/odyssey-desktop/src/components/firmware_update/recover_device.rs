@@ -8,8 +8,8 @@ use gpui::{
     AnyElement, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Styled as _, div,
 };
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::Device;
+use odyssey_hub_server::HubService;
 use odyssey_hub_server::firmware::FirmwareManifest;
 use odyssey_protocol::bootloader_diagnostics::DfuReason;
 
@@ -60,7 +60,7 @@ pub(super) fn recover_device(
     device: &Device,
     manifest: Option<&FirmwareManifest>,
     manager: &FirmwareUpdateManager,
-    client: Option<Client>,
+    service: Option<HubService>,
     offer: &Offer<'_>,
     p: &Palette,
 ) -> AnyElement {
@@ -129,7 +129,7 @@ pub(super) fn recover_device(
                     device_type.clone(),
                     vid,
                     pid,
-                    client.clone(),
+                    service.clone(),
                 );
             }),
         )

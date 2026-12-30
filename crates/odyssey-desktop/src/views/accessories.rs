@@ -2,7 +2,6 @@
 //! nearby that can be.
 
 pub(crate) mod edits;
-mod hub_sync;
 pub(crate) mod radios;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,7 +15,6 @@ use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, IntoElement as _,
     ParentElement as _, Rgba, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
-use hub_sync::Known;
 use odyssey_common::ScreenId;
 use odyssey_hub_common::accessory::{
     AccessoryAssignment, AccessoryConnectionInfo, AccessoryConnectionState, AccessoryInfo,
@@ -249,7 +247,8 @@ fn link_status((words, glyph): (&'static str, Icon), p: &Palette) -> Div {
 
 pub(super) struct AccessoriesView {
     hub: Entity<Hub>,
-    known: Known,
+    /// What the hub has, as shown.
+    known: AccessoryMap,
     infos: AccessoryInfoMap,
     radio_selects: HashMap<[u8; 6], AssignSelect>,
     radio_drafts: HashMap<[u8; 6], AccessoryRadio>,
@@ -260,14 +259,13 @@ pub(super) struct AccessoriesView {
     resetting: Option<[u8; 6]>,
     marker_bundled: Option<FirmwareVersion>,
     selects: HashMap<[u8; 6], AssignSelect>,
-    _hub_sync: Task<()>,
     _pairing_clock: Task<()>,
 }
 
 impl AccessoriesView {
     pub(super) fn new(cx: &mut Context<'_, Self>) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
-        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        cx.observe(&hub, |this, _, cx| this.sync(cx)).detach();
         let pairing_clock = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -308,9 +306,9 @@ impl AccessoriesView {
             }
         })
         .detach();
-        Self {
+        let mut this = Self {
             hub,
-            known: Known::new(),
+            known: AccessoryMap::new(),
             infos: AccessoryInfoMap::new(),
             radio_selects: HashMap::new(),
             radio_drafts: HashMap::new(),
@@ -320,12 +318,20 @@ impl AccessoriesView {
             resetting: None,
             marker_bundled: None,
             selects: HashMap::new(),
-            _hub_sync: hub_sync::follow(cx),
             _pairing_clock: pairing_clock,
-        }
+        };
+        this.sync(cx);
+        this
     }
 
-    fn publish(&mut self, map: AccessoryMap, cx: &mut Context<'_, Self>) {
+    /// Takes over the hub's list if it changed.
+    fn sync(&mut self, cx: &mut Context<'_, Self>) {
+        cx.notify();
+        let map = &self.hub.read(cx).accessories;
+        if self.known == *map {
+            return;
+        }
+        let map = map.clone();
         let infos: AccessoryInfoMap = map
             .iter()
             .map(|(id, (info, _))| (*id, info.clone()))
@@ -337,7 +343,6 @@ impl AccessoriesView {
             self.edit_error = None;
         }
         self.known = map;
-        cx.notify();
     }
 
     /// A tracker that an accessory is assigned to, while it isn't connected.

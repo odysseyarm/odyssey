@@ -17,7 +17,7 @@ use super::update_state::{FACTORY_UPDATE_BODY, FirmwareUpdateState};
 
 /// The Odyssey Desktop version this build is, for matching against the oldest
 /// desktop each firmware release declares it needs.
-pub(super) fn desktop_version() -> semver::Version {
+pub(crate) fn desktop_version() -> semver::Version {
     semver::Version::parse(env!("ODYSSEY_BUILD_VERSION"))
         .expect("the build version is validated during release preparation")
 }

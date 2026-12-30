@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use gpui::{AnyElement, Context, IntoElement as _, div};
-use odyssey_hub_client::client::DongleInfo;
 use odyssey_hub_common::accessory::{AccessoryProblem, AccessoryRadio, AccessoryRadioInfo};
+use odyssey_hub_common::dongle::DongleInfo;
 
 use super::grid::Tile;
 use super::sheet::{Sheet, fact};
@@ -371,7 +371,7 @@ impl DevicesView {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_client::client::BondedTracker;
+    use odyssey_hub_common::dongle::BondedTracker;
 
     use super::*;
 
@@ -401,7 +401,7 @@ mod tests {
             firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
             connected_devices: Vec::new(),
             bonded_trackers: Vec::new(),
-            state: odyssey_hub_client::client::DongleState::default(),
+            state: odyssey_hub_common::dongle::DongleState::default(),
         }
     }
 
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn a_dongle_says_what_it_needs_once() {
         let mut dongles = [dongle("A")];
-        dongles[0].state = odyssey_hub_client::client::DongleState::UpdateRequired;
+        dongles[0].state = odyssey_hub_common::dongle::DongleState::UpdateRequired;
         let radios = [AccessoryRadioInfo {
             problem: Some(AccessoryProblem::DongleOutdated),
             ..radio(AccessoryRadio::Dongle { id: "A".into() })

@@ -69,15 +69,8 @@ update-check = ["dep:reqwest"]
 sim = ["odyssey-hub-server/sim", "dep:odyssey-sim"]
 ui-automation = ["dep:gpui-goo"]
 
-[target.'cfg(target_os = "linux")'.dependencies]
-ksni = "0.3.6"
-
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-tray-icon = { version = "0.21", default-features = false }
-
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-tauri-winrt-notification = "0.8"
 windows-registry = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

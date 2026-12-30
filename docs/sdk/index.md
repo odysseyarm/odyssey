@@ -7,12 +7,12 @@
 The Odyssey client SDK provides live access to Odyssey devices from your game,
 simulator, or training app.
 
-![Odyssey devices connect to Odyssey Desktop over USB, Bluetooth, or the dongle. Odyssey Desktop runs the hub, which does the tracking. Your app connects to the hub on the same computer with the client SDK.](./images/data-flow.svg)
+![Odyssey devices connect to Odyssey Desktop over USB, Bluetooth, or the dongle. Odyssey Desktop runs the Odyssey hub service, which does the tracking. Your app connects to it on the same computer with the client SDK.](./images/data-flow.svg)
 
 Your app never talks to a device directly. Odyssey Desktop runs the
-**hub**, which talks to the devices, holds the screen calibration, does the
-tracking, and applies each device's zero. Your app connects to the hub on the
-same computer and subscribes to its events.
+**Odyssey hub service**, or **hub** for short. It talks to the devices, holds
+the screen calibration, does the tracking, and applies each device's zero. Your
+app connects to the hub on the same computer and subscribes to its events.
 
 > [!IMPORTANT]
 > Your app receives tracking data only while Odyssey Desktop is running, the

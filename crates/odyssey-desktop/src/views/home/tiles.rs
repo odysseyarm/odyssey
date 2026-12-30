@@ -123,7 +123,7 @@ impl HomeView {
             .selected_device
             .zip(self.tracker_status(cx))
         else {
-            let text = if hub.client.is_none() {
+            let text = if hub.service.is_none() {
                 "Starting Odyssey…"
             } else if hub.devices.is_empty() {
                 "None connected"

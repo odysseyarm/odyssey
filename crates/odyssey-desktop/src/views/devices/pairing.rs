@@ -6,7 +6,7 @@ mod card;
 mod forget;
 mod offer;
 
-use odyssey_hub_client::client::ClientError;
+use odyssey_hub_server::HubError;
 
 pub(super) use self::bonds_panel::BondsPanel;
 pub(super) use self::card::{PairingCard, PairingEvent, Picked};
@@ -17,12 +17,12 @@ use crate::runtime;
 /// Bond slots of an ATS Lite.
 const MAX_BONDS: usize = 4;
 
-/// The UI-facing reason a call could not be made without a hub connection.
+/// The UI-facing reason a call could not be made while the hub doesn't run.
 const NOT_CONNECTED: &str = "Odyssey isn't ready yet. Wait a moment and try again.";
 
 /// Runs one hub call on the tokio runtime.
 async fn on_runtime<T: Send + 'static>(
-    call: impl Future<Output = Result<T, ClientError>> + Send + 'static,
+    call: impl Future<Output = Result<T, HubError>> + Send + 'static,
 ) -> Result<T, String> {
     runtime::spawn(async move { call.await.map_err(|error| error.to_string()) })
         .await

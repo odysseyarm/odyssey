@@ -8,6 +8,7 @@ pub enum Message {
     ServerInit(Result<Started, std::io::Error>),
     /// Someone started Odyssey again.
     BringToFront,
+    /// The hub stopped after it ran.
     Stop,
 }
 

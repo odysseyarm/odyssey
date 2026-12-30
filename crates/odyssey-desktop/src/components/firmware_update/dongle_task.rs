@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use eros::Context as _;
 use futures::FutureExt as _;
-use odyssey_hub_client::client::DongleState;
+use odyssey_hub_common::dongle::DongleState;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::FirmwareEntry;
 use odyssey_hub_server::firmware::dongle::{
@@ -190,7 +190,7 @@ async fn wait_for_version(
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_client::client::DongleInfo;
+    use odyssey_hub_common::dongle::DongleInfo;
 
     use super::*;
 

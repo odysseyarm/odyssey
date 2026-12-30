@@ -6,8 +6,8 @@ use std::time::Instant;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{Context, Task, Window};
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::Device;
+use odyssey_hub_server::HubService;
 use odyssey_protocol::Port;
 use odyssey_protocol::image::ImageStreamConfig;
 use tokio::task::JoinHandle;
@@ -20,7 +20,7 @@ pub(super) enum SessionEvent {
     Started,
     StartFailed(String),
     Frame(PresentedFrame),
-    /// The stream is over, with the reason to show. The RPC is already released.
+    /// The stream is over, with the reason to show. The camera is already released.
     Ended(String),
 }
 
@@ -35,7 +35,7 @@ impl Drop for AbortOnDrop {
 /// A running image stream. The dialog owns the session, so its lifetime is the stream's lifetime.
 ///
 /// Dropping it aborts the task, including while Start is pending, and
-/// dropping the dedicated RPC stream tells the hub to stop sending pixels. Legacy
+/// dropping the pictures tells the hub to stop the camera. Legacy
 /// sensors still need a reboot or reconnect before they track again.
 pub(super) struct LiveSession {
     _stream: AbortOnDrop,
@@ -44,7 +44,7 @@ pub(super) struct LiveSession {
 
 impl LiveSession {
     pub(super) fn start(
-        client: Option<Client>,
+        service: Option<HubService>,
         device: Device,
         camera: Port,
         fps: u8,
@@ -52,7 +52,7 @@ impl LiveSession {
         cx: &mut Context<ImageDialog>,
     ) -> Self {
         let (events, mut received) = unbounded();
-        let stream = crate::runtime::spawn(stream_images(client, device, camera, fps, events));
+        let stream = crate::runtime::spawn(stream_images(service, device, camera, fps, events));
         let pump = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = received.next().await {
                 let delivered = this.update_in(cx, |dialog, window, cx| {
@@ -71,15 +71,15 @@ impl LiveSession {
 }
 
 async fn stream_images(
-    client: Option<Client>,
+    service: Option<HubService>,
     device: Device,
     camera: Port,
     fps: u8,
     events: UnboundedSender<SessionEvent>,
 ) {
-    let started = match client {
-        Some(client) => client
-            .device(device)
+    let started = match service {
+        Some(service) => service
+            .device(device.uuid)
             .stream_images(ImageStreamConfig { camera, fps })
             .await
             .map_err(|cause| cause.to_string()),

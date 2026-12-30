@@ -1,45 +1,40 @@
-//! The UI's connection to the hub server: the device, dongle, accessory and screen lists, battery
+//! What the hub reports, for the UI: the device, dongle, accessory and screen lists, battery
 //! states, and impact events.
 //!
-//! A tokio follower dials the server once it listens, subscribes to every stream, and forwards
-//! changes to the [`Hub`] entity, dialling again whenever a session ends. Impact
-//! events go out on a broadcast channel instead, so the UI is not woken for each one.
+//! The hub runs in this process, so the UI calls the functions of its [`HubService`]. A Tokio task
+//! follows the lists and forwards every change to the [`Hub`] entity. Impact events go out on a
+//! broadcast channel instead, so the UI is not woken for each one.
 
 use std::collections::HashMap;
-use std::convert::Infallible;
-use std::fmt;
 use std::pin::pin;
 use std::sync::Arc;
-use std::time::Duration;
 
-use backon::{ConstantBuilder, Retryable as _};
-use futures::{Stream, StreamExt as _, stream};
+use futures::{Stream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
 use gpui::{Context, Entity, Global};
-use odyssey_hub_client::client::{Client, ClientError, DongleInfo, RpcError};
 use odyssey_hub_common::accessory::{
     AccessoryMap, AccessoryProblem, AccessoryRadioInfo, MarkerUpdateStep,
 };
 use odyssey_hub_common::device::Device;
+use odyssey_hub_common::dongle::DongleInfo;
 use odyssey_hub_common::events as oe;
 use odyssey_hub_common::screens::ScreenGroupList;
+use odyssey_hub_server::{HubError, HubService};
 use tokio::sync::{broadcast, mpsc, watch};
+use tokio_util::task::AbortOnDropHandle;
 
+use crate::components::firmware_update::desktop_version;
 use crate::runtime;
 use crate::views::accessories::edits::Failure;
 use crate::views::{DongleTrackers, device_name_in, dongle_name};
 
-/// How long to wait before dialling the hub server again after a session ends
-/// or a connection attempt fails.
-const RECONNECT_DELAY: Duration = Duration::from_secs(2);
-
 const IMPACT_CHANNEL_CAPACITY: usize = 64;
 
-/// The hub connection as the UI sees it. One entity per app, reachable from any
-/// view through [`HubHandle`].
+/// The hub as the UI sees it. One entity per app, reachable from any view through [`HubHandle`].
 pub(crate) struct Hub {
-    /// `None` until the first connection to the hub server succeeds.
-    pub client: Option<Client>,
+    /// `None` until the hub runs, and after it stopped.
+    pub service: Option<HubService>,
+    server: watch::Receiver<Option<HubService>>,
     pub devices: Vec<Device>,
     pub dongles: Vec<DongleInfo>,
     dongle_trackers: DongleTrackers,
@@ -56,7 +51,7 @@ pub(crate) struct Hub {
     /// The Bluetooth update of a marker board that started last. It goes on when the page that
     /// started it closes.
     pub marker_update: Option<MarkerUpdate>,
-    impact_events: broadcast::Sender<(Device, oe::ImpactEvent)>,
+    impact_events: Impacts,
 }
 
 /// A Bluetooth firmware update of a marker board.
@@ -77,12 +72,13 @@ impl MarkerUpdate {
 
 /// Updates a marker board over Bluetooth, and sends every step of it to `steps`.
 async fn follow_marker_update(
-    client: &Client,
+    service: &HubService,
     board: [u8; 6],
     steps: &mpsc::UnboundedSender<Result<MarkerUpdateStep, Failure>>,
-) -> Result<(), ClientError> {
-    let version = env!("ODYSSEY_BUILD_VERSION");
-    let mut update = pin!(client.update_marker_ota(board, version).await?);
+) -> Result<(), HubError> {
+    let mut update = service
+        .update_marker_board(board, desktop_version())
+        .await?;
     while let Some(step) = update.next().await {
         let _ = steps.send(Ok(step?));
     }
@@ -95,73 +91,16 @@ pub(crate) struct HubHandle(pub Entity<Hub>);
 
 impl Global for HubHandle {}
 
-/// Server-side streams the hub follows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StreamKind {
-    DeviceList,
-    DongleList,
-    AccessoryRadios,
-    AccessoryMap,
-    Screens,
-    Events,
-}
-
-impl fmt::Display for StreamKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::DeviceList => "device list",
-            Self::DongleList => "dongle list",
-            Self::AccessoryRadios => "accessory radios",
-            Self::AccessoryMap => "accessory map",
-            Self::Screens => "screen list",
-            Self::Events => "event",
-        })
-    }
-}
-
-/// One message from the merged subscription stream, tagged with its origin.
-#[derive(Debug)]
-enum HubUpdate {
-    Devices(Result<Vec<Device>, RpcError>),
-    Dongles(Result<Vec<DongleInfo>, RpcError>),
-    Accessories(Result<AccessoryMap, RpcError>),
-    AccessoryRadios(Result<Vec<AccessoryRadioInfo>, RpcError>),
-    Screens(Result<ScreenGroupList, RpcError>),
-    Event(Result<Box<oe::Event>, RpcError>),
-    /// A stream ran dry. `Merge` keeps polling the others after one ends, so
-    /// the end has to be an item of its own for the session to notice it.
-    Closed(StreamKind),
-}
-
-/// Why a session stopped consuming updates.
-enum SessionEnd {
-    StreamFailed(StreamKind, RpcError),
-    StreamClosed(StreamKind),
-}
-
-/// Why the hub stopped following the server.
-enum LinkDown {
-    Connect(eros::ErrorUnion),
-    Session(SessionEnd),
-}
-
-/// A connected hub: the device list as of connecting, plus every later update.
-struct Subscriptions<Updates> {
-    initial_devices: Vec<Device>,
-    updates: Updates,
-}
-
-/// What the tokio side tells the model.
+/// What the hub reports to the UI.
 enum Change {
-    Connected(Box<Client>),
-    Disconnected,
+    Started(HubService),
+    Stopped,
     Devices(Vec<Device>),
     Dongles(Vec<DongleInfo>),
     Accessories(AccessoryMap),
     AccessoryRadios(Vec<AccessoryRadioInfo>),
     Screens(ScreenGroupList),
-    /// The only device event that changes model state. The rest go over the
-    /// broadcast channels so the UI is not woken at IMU rate.
+    /// The only device event that changes what the UI shows. The UI isn't woken for the others.
     Battery {
         uuid: [u8; 6],
         percent: u8,
@@ -169,239 +108,79 @@ enum Change {
     },
 }
 
-/// Tags a stream's items with `wrap` and appends a [`HubUpdate::Closed`] marker.
-fn tagged<Item>(
-    source: impl Stream<Item = Result<Item, RpcError>>,
-    kind: StreamKind,
-    wrap: fn(Result<Item, RpcError>) -> HubUpdate,
-) -> impl Stream<Item = HubUpdate> {
-    source
-        .map(wrap)
-        .chain(stream::once(std::future::ready(HubUpdate::Closed(kind))))
-}
+type Impacts = broadcast::Sender<(Device, oe::ImpactEvent)>;
 
-/// Interleaves server streams into one. All items already share the
-/// [`HubUpdate`] type, so the differently-typed streams need no boxing.
-fn merged_updates(
-    devices: impl Stream<Item = Result<Vec<Device>, RpcError>>,
-    dongles: impl Stream<Item = Result<Vec<DongleInfo>, RpcError>>,
-    radios: impl Stream<Item = Result<Vec<AccessoryRadioInfo>, RpcError>>,
-    accessories: impl Stream<Item = Result<AccessoryMap, RpcError>>,
-    screens: impl Stream<Item = Result<ScreenGroupList, RpcError>>,
-    events: impl Stream<Item = Result<oe::Event, RpcError>>,
-) -> impl Stream<Item = HubUpdate> {
+/// Every list of the hub now and after each change, and the events of the devices.
+fn updates(service: &HubService, impacts: Impacts) -> impl Stream<Item = Change> + use<> {
+    let events = service.subscribe_events_passive();
     (
-        tagged(devices, StreamKind::DeviceList, HubUpdate::Devices),
-        tagged(dongles, StreamKind::DongleList, HubUpdate::Dongles),
-        tagged(
-            radios,
-            StreamKind::AccessoryRadios,
-            HubUpdate::AccessoryRadios,
-        ),
-        tagged(
-            accessories,
-            StreamKind::AccessoryMap,
-            HubUpdate::Accessories,
-        ),
-        tagged(screens, StreamKind::Screens, HubUpdate::Screens),
-        tagged(events, StreamKind::Events, |event| {
-            HubUpdate::Event(event.map(Box::new))
-        }),
+        service.subscribe_device_list().map(Change::Devices),
+        service.subscribe_dongle_list().map(Change::Dongles),
+        service
+            .subscribe_accessory_radios()
+            .map(Change::AccessoryRadios),
+        service.subscribe_accessory_map().map(Change::Accessories),
+        service.subscribe_screen_group_list().map(Change::Screens),
+        events.filter_map(move |event| std::future::ready(on_event(event, &impacts))),
     )
         .merge()
 }
 
-/// Connects to the hub and subscribes to every stream the hub needs. The client
-/// is a plain value, so nothing is locked across the awaits.
-async fn connect() -> eros::Result<(Client, Subscriptions<impl Stream<Item = HubUpdate> + use<>>)> {
-    let client =
-        eros::Context::context(Client::connect().await, "Failed to connect to hub server")?;
-    tracing::info!("Hub connected successfully");
-
-    let initial_devices =
-        eros::Context::context(client.get_device_list().await, "Failed to get device list")?;
-    let devices = eros::Context::context(
-        client.subscribe_device_list().await,
-        "Failed to subscribe to device list",
-    )?;
-    let dongles = eros::Context::context(
-        client.subscribe_dongle_list().await,
-        "Failed to subscribe to dongle list",
-    )?;
-    let radios = eros::Context::context(
-        client.subscribe_accessory_radios().await,
-        "Failed to subscribe to accessory radios",
-    )?;
-    let accessories = eros::Context::context(
-        client.subscribe_accessory_map().await,
-        "Failed to subscribe to accessory map",
-    )?;
-    let screens = eros::Context::context(
-        client.subscribe_screen_group_list().await,
-        "Failed to subscribe to the screen list",
-    )?;
-    let events = eros::Context::context(
-        client.subscribe_events_passive().await,
-        "Failed to subscribe to events",
-    )?;
-
-    Ok((
-        client,
-        Subscriptions {
-            initial_devices,
-            updates: merged_updates(devices, dongles, radios, accessories, screens, events),
-        },
-    ))
+fn on_event(event: oe::Event, impacts: &Impacts) -> Option<Change> {
+    let oe::Event::DeviceEvent(oe::DeviceEvent(device, kind)) = event else {
+        return None;
+    };
+    match kind {
+        oe::DeviceEventKind::ImpactEvent(impact) => {
+            let _ = impacts.send((device, impact));
+            None
+        }
+        oe::DeviceEventKind::BatteryEvent(battery) => Some(Change::Battery {
+            uuid: device.uuid,
+            percent: battery.percent,
+            charging: battery.charging,
+        }),
+        _ => None,
+    }
 }
 
-/// The tokio half: follows the server and forwards changes to the model.
-#[derive(Clone)]
-struct Follower {
+/// Forwards what the hub reports, from when it runs until it stops.
+async fn follow(
+    mut server: watch::Receiver<Option<HubService>>,
+    impacts: Impacts,
     changes: mpsc::UnboundedSender<Change>,
-    impact_events: broadcast::Sender<(Device, oe::ImpactEvent)>,
+) {
+    let Some(service) = started(&mut server).await else {
+        return;
+    };
+    // The lists stay as they were when the hub stops, so they don't tell.
+    let stopped = async move {
+        let _ = server.wait_for(Option::is_none).await;
+    };
+    let mut updates = pin!(updates(&service, impacts).take_until(stopped));
+    let _ = changes.send(Change::Started(service));
+    while let Some(change) = updates.next().await {
+        let _ = changes.send(change);
+    }
+    let _ = changes.send(Change::Stopped);
 }
 
-impl Follower {
-    /// Follows the hub server for as long as the future lives, reconnecting
-    /// whenever a session ends.
-    async fn run(self, mut server_ready: watch::Receiver<bool>) {
-        // The server has to be listening before the first dial.
-        if server_ready.wait_for(|ready| *ready).await.is_err() {
-            return;
-        }
-        let backoff = ConstantBuilder::new()
-            .with_delay(RECONNECT_DELAY)
-            .without_max_times();
-        // A session never ends well, so with no retry limit this only
-        // completes by being dropped.
-        let _ = (|| {
-            let follower = self.clone();
-            async move { follower.follow_server().await }
-        })
-        .retry(backoff)
-        .notify(|down, delay| match down {
-            LinkDown::Connect(error) => tracing::error!("{error:?}"),
-            LinkDown::Session(SessionEnd::StreamFailed(stream, error)) => {
-                tracing::error!("{stream} stream error: {error}");
-                tracing::warn!("Reconnecting in {delay:?}...");
-            }
-            LinkDown::Session(SessionEnd::StreamClosed(stream)) => {
-                tracing::warn!("{stream} stream ended");
-                tracing::warn!("Reconnecting in {delay:?}...");
-            }
-        })
-        .await;
-    }
-
-    /// Dials the server and applies its updates until the session ends.
-    async fn follow_server(&self) -> Result<Infallible, LinkDown> {
-        tracing::info!("Hub connecting to server...");
-        let (client, subscriptions) = connect().await.map_err(LinkDown::Connect)?;
-        // Publish only once connected, so readers never see a half-dialled
-        // client.
-        let _ = self.changes.send(Change::Connected(Box::new(client)));
-        let end = self.run_session(subscriptions).await;
-        let _ = self.changes.send(Change::Disconnected);
-        Err(LinkDown::Session(end))
-    }
-
-    /// Applies updates until any stream fails or ends. The stale half of a
-    /// broken subscription must not keep serving the UI.
-    async fn run_session(
-        &self,
-        subscriptions: Subscriptions<impl Stream<Item = HubUpdate>>,
-    ) -> SessionEnd {
-        let _ = self
-            .changes
-            .send(Change::Devices(subscriptions.initial_devices));
-
-        let mut updates = pin!(subscriptions.updates);
-        while let Some(update) = updates.next().await {
-            match update {
-                HubUpdate::Devices(Ok(list)) => {
-                    tracing::debug!("Device list update: {} devices", list.len());
-                    let _ = self.changes.send(Change::Devices(list));
-                }
-                HubUpdate::Dongles(Ok(list)) => {
-                    tracing::debug!("Dongle list update: {} dongles", list.len());
-                    let _ = self.changes.send(Change::Dongles(list));
-                }
-                HubUpdate::AccessoryRadios(Ok(list)) => {
-                    let _ = self.changes.send(Change::AccessoryRadios(list));
-                }
-                HubUpdate::Accessories(Ok(map)) => {
-                    let _ = self.changes.send(Change::Accessories(map));
-                }
-                HubUpdate::Screens(Ok(list)) => {
-                    let _ = self.changes.send(Change::Screens(list));
-                }
-                HubUpdate::Event(Ok(event)) => self.handle_event(&event),
-                HubUpdate::Devices(Err(error)) => {
-                    return SessionEnd::StreamFailed(StreamKind::DeviceList, error);
-                }
-                HubUpdate::Dongles(Err(error)) => {
-                    return SessionEnd::StreamFailed(StreamKind::DongleList, error);
-                }
-                HubUpdate::AccessoryRadios(Err(error)) => {
-                    return SessionEnd::StreamFailed(StreamKind::AccessoryRadios, error);
-                }
-                HubUpdate::Accessories(Err(error)) => {
-                    return SessionEnd::StreamFailed(StreamKind::AccessoryMap, error);
-                }
-                HubUpdate::Screens(Err(error)) => {
-                    return SessionEnd::StreamFailed(StreamKind::Screens, error);
-                }
-                HubUpdate::Event(Err(error)) => {
-                    return SessionEnd::StreamFailed(StreamKind::Events, error);
-                }
-                HubUpdate::Closed(stream) => return SessionEnd::StreamClosed(stream),
-            }
-        }
-        // Every stream ends with a `Closed` marker, which returns above.
-        unreachable!("merged stream ended without a Closed marker")
-    }
-
-    fn handle_event(&self, event: &oe::Event) {
-        tracing::trace!("Hub event: {:?}", event);
-        if let oe::Event::DeviceEvent(oe::DeviceEvent(device, kind)) = event {
-            match kind {
-                oe::DeviceEventKind::TrackingEvent(_) => return,
-                oe::DeviceEventKind::ImpactEvent(impact) => {
-                    let _ = self.impact_events.send((device.clone(), *impact));
-                }
-                _ => {}
-            }
-        }
-        if let oe::Event::DeviceEvent(oe::DeviceEvent(
-            device,
-            oe::DeviceEventKind::BatteryEvent(battery),
-        )) = &event
-        {
-            let _ = self.changes.send(Change::Battery {
-                uuid: device.uuid,
-                percent: battery.percent,
-                charging: battery.charging,
-            });
-        }
-    }
+/// The hub, once it runs. `None` if it couldn't start.
+async fn started(server: &mut watch::Receiver<Option<HubService>>) -> Option<HubService> {
+    let service = server.wait_for(Option::is_some).await.ok()?;
+    service.clone()
 }
 
 impl Hub {
-    /// Creates the model and starts following the server once `server_ready`
-    /// turns true. The follower task ends when the model is dropped.
-    pub(crate) fn new(server_ready: watch::Receiver<bool>, cx: &mut Context<Self>) -> Self {
+    /// Creates the model, which follows the hub as soon as `server` has it.
+    pub(crate) fn new(server: watch::Receiver<Option<HubService>>, cx: &mut Context<Self>) -> Self {
         let (impact_events, _) = broadcast::channel(IMPACT_CHANNEL_CAPACITY);
         let (changes, mut receiver) = mpsc::unbounded_channel();
-
-        let follower = Follower {
-            changes,
-            impact_events: impact_events.clone(),
-        };
-        let task = runtime::spawn(follower.run(server_ready));
+        let task = runtime::spawn(follow(server.clone(), impact_events.clone(), changes));
 
         cx.spawn(async move |this, cx| {
             // Aborts the follower when the model drops this task.
-            let _stop = AbortOnDrop(task);
+            let _stop = AbortOnDropHandle::new(task);
             while let Some(change) = receiver.recv().await {
                 let applied = this.update(cx, |hub, cx| hub.apply(change, cx));
                 if applied.is_err() {
@@ -412,7 +191,8 @@ impl Hub {
         .detach();
 
         Self {
-            client: None,
+            service: None,
+            server,
             devices: Vec::new(),
             dongles: Vec::new(),
             dongle_trackers: DongleTrackers::default(),
@@ -436,12 +216,12 @@ impl Hub {
         {
             return;
         }
-        let client = self.client();
+        let service = self.service();
         self.show_marker_update(board, None, cx);
         let (steps, mut shown) = mpsc::unbounded_channel();
         runtime::spawn(async move {
-            let ended = match client {
-                Some(client) => follow_marker_update(&client, board, &steps)
+            let ended = match service {
+                Some(service) => follow_marker_update(&service, board, &steps)
                     .await
                     .map_err(Failure::from),
                 None => Err(Failure::Known(AccessoryProblem::NotReady)),
@@ -480,9 +260,9 @@ impl Hub {
 
     fn apply(&mut self, change: Change, cx: &mut Context<Self>) {
         match change {
-            Change::Connected(client) => self.client = Some(*client),
-            Change::Disconnected => {
-                self.client = None;
+            Change::Started(service) => self.service = Some(service),
+            Change::Stopped => {
+                self.service = None;
                 self.accessory_radios.clear();
                 self.accessory_radio_error =
                     Some("Odyssey isn't ready yet. Wait a moment and try again.".into());
@@ -538,53 +318,18 @@ impl Hub {
         dongle_name(id, listed, &self.dongle_trackers, &self.devices)
     }
 
-    /// The connected client, or `None` before the hub server first answers.
-    pub(crate) fn client(&self) -> Option<Client> {
-        self.client.clone()
+    /// The hub's functions, or `None` while it doesn't run.
+    pub(crate) fn service(&self) -> Option<HubService> {
+        self.service.clone()
+    }
+
+    /// The hub's functions, once it runs. `None` if it couldn't start.
+    pub(crate) fn started(&self) -> impl Future<Output = Option<HubService>> + Send + use<> {
+        let mut server = self.server.clone();
+        async move { started(&mut server).await }
     }
 
     pub(crate) fn subscribe_impact(&self) -> broadcast::Receiver<(Device, oe::ImpactEvent)> {
         self.impact_events.subscribe()
-    }
-}
-
-/// Aborts a tokio task when dropped.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A list stream that ends must surface as a `Closed` item even while the
-    /// other streams stay open. That is what turns a silent stale list into a
-    /// reconnect.
-    #[tokio::test]
-    async fn ended_stream_is_reported_while_others_stay_open() {
-        let devices = stream::iter([Ok::<Vec<Device>, RpcError>(Vec::new())]);
-        let dongles = stream::pending::<Result<Vec<DongleInfo>, RpcError>>();
-        let radios = stream::pending::<Result<Vec<AccessoryRadioInfo>, RpcError>>();
-        let accessories = stream::pending::<Result<AccessoryMap, RpcError>>();
-        let screens = stream::pending::<Result<ScreenGroupList, RpcError>>();
-        let events = stream::pending::<Result<oe::Event, RpcError>>();
-
-        let updates: Vec<HubUpdate> =
-            merged_updates(devices, dongles, radios, accessories, screens, events)
-                .take(2)
-                .collect()
-                .await;
-
-        assert!(matches!(
-            updates.as_slice(),
-            [
-                HubUpdate::Devices(Ok(list)),
-                HubUpdate::Closed(StreamKind::DeviceList)
-            ] if list.is_empty()
-        ));
     }
 }

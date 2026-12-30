@@ -1,10 +1,8 @@
 //! The main window: sidebar, current page, and the app-wide services that live
-//! as long as it does (hub server, hub connection, tray, UI-state writer).
+//! as long as it does (hub server, UI-state writer). Closing it quits Odyssey.
 
 use std::sync::Arc;
 
-use futures::FutureExt as _;
-use futures::future::Shared;
 use gpui::base::FocusTrapElement as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -14,12 +12,14 @@ use gpui::{
     WindowOptions, div, img, px, size,
 };
 use odyssey_hub_common::config::{self, ConfigFile, UnreadableConfig};
+use odyssey_hub_server::HubService;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{self, ButtonKind, button};
 use crate::components::wizard::{Icon, icon};
+use crate::games::Games;
 use crate::hub::{Hub, HubHandle};
 use crate::server_status::{ServerExit, ShellMessage, handle_server_status};
 use crate::theme::{self, PALETTE, Palette, RADIUS_SM};
@@ -28,7 +28,7 @@ use crate::unreadable_settings::UnreadableSettings;
 use crate::views::calibrate::automatic::CalibrateAutomaticView;
 use crate::views::calibrate::automatic::wizard::{Stage, Wizard};
 use crate::workspace::{Workspace, WorkspaceHandle};
-use crate::{attention, cli, runtime, tray, views, window_visibility};
+use crate::{attention, cli, runtime, title_bar, views};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -52,12 +52,59 @@ impl Page {
 
 const MENU_WIDTH: f32 = 80.0;
 
+const LOGO_PNG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/images/logo.png"
+));
+
 /// A part of a page that another page links to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
     Devices(views::DevicesLink),
     /// USB diagnostics in Settings.
     UsbDiagnostics,
+}
+
+/// Where the user wants to go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goal {
+    Page(Page),
+    /// Out of Odyssey.
+    Quit,
+}
+
+/// What the shell asks before it goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Question {
+    /// Leave the calibration? It isn't saved, or is being saved right now.
+    Leave(Goal),
+    /// Quit, although the user loses these things?
+    Quit(Vec<String>),
+}
+
+/// What the user loses by quitting now.
+fn lost_by_quitting(cx: &App) -> Vec<String> {
+    let hub = cx.global::<HubHandle>().0.read(cx);
+    let mut lost = Vec::new();
+    let tracking = hub.devices.iter().any(|device| device.events_connected);
+    if tracking
+        && hub
+            .service
+            .as_ref()
+            .is_some_and(HubService::is_used_by_apps)
+    {
+        lost.push(Games::playing(cx).map_or_else(
+            || "A game or another app is using your tracker. If you quit, the tracker stops working there.".to_owned(),
+            |game| format!("{game} is using your tracker. If you quit, the tracker stops working in the game."),
+        ));
+    }
+    if let Some(uuid) = views::zero::unsaved(cx) {
+        lost.push(format!(
+            "The zero of {} isn't saved. If you quit, Odyssey forgets the change.",
+            hub.name_of(uuid)
+        ));
+    }
+    lost
 }
 
 struct Shell {
@@ -67,16 +114,14 @@ struct Shell {
     unreadable: Entity<UnreadableSettings>,
     wizard: Option<Entity<Wizard>>,
     calibration: Option<AnyView>,
-    /// The page to open once leaving the calibration is confirmed, while the prompt shows.
-    pending_page: Option<Page>,
-    /// Keeps the keyboard in the leave prompt, away from the calibration behind it.
-    leave_focus: FocusHandle,
-    /// What had the keyboard before the leave prompt.
+    /// What the user has to answer first.
+    question: Option<Question>,
+    /// Keeps the keyboard in the question, away from the page behind it.
+    question_focus: FocusHandle,
+    /// What had the keyboard before the question.
     focus_before: Option<FocusHandle>,
     /// What the next page opens with.
     link: Option<Link>,
-    /// The window close waits on the leave prompt, or on the calibration still saving.
-    close_requested: bool,
     /// Another Odyssey is open and doesn't respond, so this one can only close.
     already_open: bool,
     _title_bar: Subscription,
@@ -84,28 +129,36 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        unreadable: Entity<UnreadableSettings>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let view = Self::build(Page::Home, None, window, cx);
-        Self::around(view, window, cx)
+        Self::around(view, unreadable, window, cx)
     }
 
-    fn around(view: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn around(
+        view: AnyView,
+        unreadable: Entity<UnreadableSettings>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         Self {
             page: Page::Home,
-            logo: Arc::new(Image::from_bytes(ImageFormat::Png, tray::LOGO_PNG.to_vec())),
+            logo: Arc::new(Image::from_bytes(ImageFormat::Png, LOGO_PNG.to_vec())),
             view,
-            unreadable: cx.global::<UnreadableDialog>().0.clone(),
+            unreadable,
             wizard: None,
             calibration: None,
-            pending_page: None,
-            leave_focus: cx.focus_handle(),
+            question: None,
+            question_focus: cx.focus_handle(),
             focus_before: None,
             link: None,
-            close_requested: false,
             already_open: false,
             _hub: cx.observe(&hub, |_, _, cx| cx.notify()),
-            _title_bar: window_visibility::keep_title_bar_dark(window),
+            _title_bar: title_bar::keep_dark(window),
         }
     }
 
@@ -222,20 +275,19 @@ impl Shell {
             .is_some_and(|wizard| wizard.read(cx).saving)
     }
 
-    /// Shows the leave prompt, which goes to `page` when it is confirmed.
-    fn ask_to_leave(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_page.is_none() {
+    /// Asks the user first. Another question makes way for this one.
+    fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+        if self.question.is_none() {
             self.focus_before = window.focused(cx);
-            window.focus(&self.leave_focus, cx);
+            window.focus(&self.question_focus, cx);
         }
-        self.pending_page = Some(page);
+        self.question = Some(question);
         cx.notify();
     }
 
-    /// Closes the leave prompt and goes on with the calibration.
-    fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_page = None;
-        self.close_requested = false;
+    /// Closes the question and leaves everything as it is.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.question = None;
         if let Some(focus) = self.focus_before.take() {
             window.focus(&focus, cx);
         }
@@ -244,24 +296,46 @@ impl Shell {
 
     /// Leaves as asked before, once the calibration has nothing left to lose.
     fn leave_when_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.needs_leave_prompt(cx)
+            && let Some(Question::Leave(goal)) = self.question
+        {
+            self.go(goal, window, cx);
+        }
+    }
+
+    fn go(&mut self, goal: Goal, window: &mut Window, cx: &mut Context<Self>) {
+        match goal {
+            Goal::Page(page) => self.navigate(page, window, cx),
+            Goal::Quit => {
+                if self.can_quit(window, cx) {
+                    window.remove_window();
+                }
+            }
+        }
+    }
+
+    /// Whether nothing speaks against quitting. Otherwise the user is asked.
+    fn can_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.needs_leave_prompt(cx) {
-            return;
+            self.ask(Question::Leave(Goal::Quit), window, cx);
+            return false;
         }
-        if std::mem::take(&mut self.close_requested) {
-            self.finish_calibration(cx);
-            window.remove_window();
-        } else if let Some(page) = self.pending_page {
-            self.navigate(page, window, cx);
+        self.finish_calibration(cx);
+        let lost = lost_by_quitting(cx);
+        if !lost.is_empty() {
+            self.ask(Question::Quit(lost), window, cx);
+            return false;
         }
+        true
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.needs_leave_prompt(cx) {
-            self.ask_to_leave(page, window, cx);
+            self.ask(Question::Leave(Goal::Page(page)), window, cx);
             return;
         }
         self.finish_calibration(cx);
-        self.pending_page = None;
+        self.question = None;
         self.focus_before = None;
         if self.page == page {
             cx.notify();
@@ -307,9 +381,9 @@ impl Shell {
 
     fn already_open_alert(p: &Palette) -> gpui::Div {
         let detail = if cfg!(windows) {
-            "Quit it from its icon in the system tray, or end it in Task Manager. Then open Odyssey again."
+            "Close it, or end it in Task Manager. Then open Odyssey again."
         } else {
-            "Quit it from its icon in the system tray, or force it to quit. Then open Odyssey again."
+            "Close it, or force it to quit. Then open Odyssey again."
         };
         div()
             .absolute()
@@ -339,14 +413,25 @@ impl Shell {
             )
     }
 
-    fn leave_prompt(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn question(
+        &self,
+        question: &Question,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let saving = self.saving_calibration(cx);
-        let detail = if saving {
-            "Wait while Odyssey saves your calibration."
-        } else if self.wizard.is_some() {
-            "If you leave, Odyssey stops the camera and discards this calibration. Calibrations you already saved are kept."
-        } else {
-            "If you leave, Odyssey discards this calibration. Calibrations you already saved are kept."
+        let (title, details, confirm) = match question {
+            Question::Leave(_) if saving => (
+                "Saving calibration…",
+                vec!["Wait while Odyssey saves your calibration.".to_owned()],
+                "Leave without saving",
+            ),
+            Question::Leave(_) => (
+                "Leave calibration?",
+                vec!["If you leave, Odyssey stops the camera and discards this calibration. Calibrations you already saved are kept.".to_owned()],
+                "Leave without saving",
+            ),
+            Question::Quit(lost) => ("Quit Odyssey?", lost.clone(), "Quit Odyssey"),
         };
         div()
             .absolute()
@@ -358,7 +443,7 @@ impl Shell {
             .occlude()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.stay(window, cx);
+                    this.cancel(window, cx);
                 }
             }))
             .child(
@@ -367,62 +452,53 @@ impl Shell {
                     .max_w(px(480.0))
                     .m_6()
                     .gap_4()
-                    .child(ui::card_title(
-                        p,
-                        if saving {
-                            "Saving calibration…"
-                        } else {
-                            "Leave calibration?"
-                        },
-                    ))
-                    .child(div().text_sm().child(detail))
+                    .child(ui::card_title(p, title))
+                    .children(details.into_iter().map(|text| div().text_sm().child(text)))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_3()
                             .child(
-                                button("keep-calibrating", "Cancel", ButtonKind::Primary, p)
+                                button("question-cancel", "Cancel", ButtonKind::Primary, p)
                                     .on_click(
-                                        cx.listener(|this, _, window, cx| this.stay(window, cx)),
+                                        cx.listener(|this, _, window, cx| this.cancel(window, cx)),
                                     ),
                             )
                             .child(
-                                button(
-                                    "leave-calibration",
-                                    "Leave without saving",
-                                    ButtonKind::Danger,
-                                    p,
-                                )
-                                .disabled(saving)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        let page = this.pending_page.take();
-                                        this.finish_calibration(cx);
-                                        if std::mem::take(&mut this.close_requested) {
-                                            window.remove_window();
-                                        } else if let Some(page) = page {
-                                            this.navigate(page, window, cx);
-                                        }
-                                    },
-                                )),
+                                button("question-confirm", confirm, ButtonKind::Danger, p)
+                                    .disabled(saving)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm(window, cx);
+                                    })),
                             ),
                     ),
             )
-            .focus_trap("leave-calibration-prompt", &self.leave_focus)
+            .focus_trap("question", &self.question_focus)
+    }
+
+    /// The user gives up what the question is about.
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_calibration(cx);
+        match self.question.take() {
+            Some(Question::Leave(goal)) => self.go(goal, window, cx),
+            Some(Question::Quit(_)) => window.remove_window(),
+            None => {}
+        }
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The wizard takes the keyboard when a step gets ready, also behind the prompt.
-        if self.pending_page.is_some() && !self.leave_focus.contains_focused(window, cx) {
-            window.focus(&self.leave_focus, cx);
+        if self.question.is_some() && !self.question_focus.contains_focused(window, cx) {
+            window.focus(&self.question_focus, cx);
         }
         let palette = &PALETTE;
         let menu = self.menu(palette, cx);
         let content = self.calibration.as_ref().unwrap_or(&self.view).clone();
-        let leave_prompt = self.pending_page.map(|_| self.leave_prompt(palette, cx));
+        let question = self.question.clone();
+        let question = question.map(|question| self.question(&question, palette, cx));
         let frame = div().flex_1().min_w_0().h_full();
         let body = div().id("page").size_full().child(content);
         div()
@@ -439,7 +515,7 @@ impl Render for Shell {
                 scroll_area("page-scroll", frame, body).into_any_element()
             })
             .child(self.unreadable.clone())
-            .children(leave_prompt)
+            .children(question)
             .children(self.already_open.then(|| Self::already_open_alert(palette)))
     }
 }
@@ -543,71 +619,28 @@ impl Shell {
     }
 }
 
-type Main = (gpui::AnyWindowHandle, Entity<Shell>);
-
-/// The main window while it is open. On Linux and macOS closing it drops the shell, which
-/// stops the background work its pages own.
-struct MainWindow {
-    open: Option<Main>,
-    opening: Option<Shared<Task<Option<Main>>>>,
-}
+/// The main window. Odyssey runs as long as it is open.
+#[derive(Clone)]
+struct MainWindow(gpui::AnyWindowHandle, Entity<Shell>);
 
 impl gpui::Global for MainWindow {}
 
-/// The dialog about unreadable settings outlives any one main window, so a report that arrives while
-/// the window is closed shows when it opens again.
-struct UnreadableDialog(Entity<UnreadableSettings>);
-
-impl gpui::Global for UnreadableDialog {}
-
-fn open_main_window(cx: &App) -> Option<Main> {
-    cx.try_global::<MainWindow>()?.open.clone()
+fn main_window(cx: &App) -> Option<MainWindow> {
+    cx.try_global::<MainWindow>().cloned()
 }
 
-/// Runs `f` on the main window and brings it forward, opening a new window on Home when the
-/// last one was closed. Requests that arrive while it opens share that one window.
+/// Runs `f` on the main window and brings it forward.
 fn with_main(cx: &mut App, f: impl FnOnce(&Entity<Shell>, &mut Window, &mut App) + 'static) {
-    let Some(main) = cx.try_global::<MainWindow>() else {
+    let Some(MainWindow(window, shell)) = main_window(cx) else {
         return;
-    };
-    let ready = match (main.open.clone(), main.opening.clone()) {
-        (Some(open), _) => Task::ready(Some(open)).shared(),
-        (None, Some(opening)) => opening,
-        (None, None) => {
-            let opening = open_main(cx);
-            let task = cx
-                .spawn(async move |cx| {
-                    let opened = opening.await;
-                    cx.update(|cx| {
-                        let main = cx.global_mut::<MainWindow>();
-                        main.opening = None;
-                        match opened {
-                            Ok(opened) => {
-                                main.open = Some(opened.clone());
-                                Some(opened)
-                            }
-                            Err(error) => {
-                                tracing::error!("Could not reopen the main window: {error:#}");
-                                None
-                            }
-                        }
-                    })
-                })
-                .shared();
-            cx.global_mut::<MainWindow>().opening = Some(task.clone());
-            task
-        }
     };
     cx.activate(true);
     // Deferred effects can flush inside an X11 platform borrow, so this waits for the next
     // executor turn.
     cx.spawn(async move |cx| {
-        let Some((window, shell)) = ready.await else {
-            return;
-        };
         let _ = window.update(cx, |_, window, cx| {
             f(&shell, window, cx);
-            window_visibility::raise(window);
+            window.activate_window();
         });
     })
     .detach();
@@ -621,20 +654,12 @@ pub(crate) fn show_home(cx: &mut App) {
 }
 
 pub(crate) fn calibrating(cx: &App) -> bool {
-    open_main_window(cx).is_some_and(|(_, shell)| shell.read(cx).calibration.is_some())
+    main_window(cx).is_some_and(|MainWindow(_, shell)| shell.read(cx).calibration.is_some())
 }
 
-/// Shows the main window, opening it again if it was closed. For requests the user makes.
+/// Brings the main window forward.
 pub(crate) fn activate_main(cx: &mut App) {
     with_main(cx, |_, _, _| {});
-}
-
-/// Brings the main window forward only if it is open, such as after Zero closes.
-pub(crate) fn raise_main(cx: &mut App) {
-    if let Some((window, _)) = open_main_window(cx) {
-        cx.activate(true);
-        let _ = window.update(cx, |_, window, _| window_visibility::raise(window));
-    }
 }
 
 pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
@@ -644,15 +669,15 @@ pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
 }
 
 pub(crate) fn finish_calibration(cx: &mut App) {
-    if let Some((window, shell)) = open_main_window(cx) {
-        let _ = window.update(cx, |_, window, cx| {
-            shell.update(cx, |shell, cx| shell.navigate(shell.page, window, cx));
-            window_visibility::raise(window);
-        });
-    }
+    with_main(cx, |shell, window, cx| {
+        shell.update(cx, |shell, cx| shell.navigate(shell.page, window, cx));
+    });
 }
 
-fn open_main(cx: &mut App) -> Task<gpui::Result<Main>> {
+fn open_main(
+    unreadable: Entity<UnreadableSettings>,
+    cx: &mut App,
+) -> Task<gpui::Result<(gpui::AnyWindowHandle, Entity<Shell>)>> {
     let options = WindowOptions {
         titlebar: Some(gpui::TitlebarOptions {
             title: Some("Odyssey".into()),
@@ -668,38 +693,19 @@ fn open_main(cx: &mut App) -> Task<gpui::Result<Main>> {
     };
     gpui::open_window(options, cx, |window, cx| {
         window.on_window_should_close(cx, should_close);
-        cx.new(|cx| Shell::new(window, cx))
+        cx.new(|cx| Shell::new(unreadable, window, cx))
     })
 }
 
-/// Closing keeps the app running in the tray. Windows hides the window; elsewhere the window
-/// closes, since GPUI cannot hide it and tiling compositors ignore minimize.
+/// Whether the window can close, which quits Odyssey. The shell asks first if the user would lose
+/// something.
 fn should_close(window: &mut Window, cx: &mut App) -> bool {
-    if open_main_window(cx).is_some_and(|(_, shell)| shell.read(cx).already_open) {
-        cx.quit();
+    let Some(MainWindow(_, shell)) = main_window(cx) else {
         return true;
-    }
-    #[cfg(windows)]
-    {
-        tray::hide_to_tray(window, cx);
-        false
-    }
-    #[cfg(not(windows))]
-    {
-        let Some((_, shell)) = open_main_window(cx) else {
-            return true;
-        };
-        shell.update(cx, |shell, cx| {
-            if shell.needs_leave_prompt(cx) {
-                shell.ask_to_leave(shell.page, window, cx);
-                shell.close_requested = true;
-                false
-            } else {
-                shell.finish_calibration(cx);
-                true
-            }
-        })
-    }
+    };
+    shell.update(cx, |shell, cx| {
+        shell.already_open || shell.can_quit(window, cx)
+    })
 }
 
 /// Opens the main window and starts the services behind it.
@@ -708,13 +714,13 @@ pub(crate) fn launch(cx: &mut App) {
     theme::apply(cx);
     cx.set_global(UiStateWriter::start());
     let unreadable = cx.new(|_| UnreadableSettings::default());
-    cx.set_global(UnreadableDialog(unreadable.clone()));
+    let dialog = unreadable.clone();
     cx.spawn(async move |cx| {
         let Ok(state) = runtime::spawn(config::ui_state_async()).await else {
             return;
         };
         if let Some(file) = state.unreadable(ConfigFile::UiState) {
-            show_unreadable(&unreadable, vec![file], cx);
+            show_unreadable(&dialog, vec![file], cx);
         }
         if let Some(preference) = state.into_value().reduce_motion {
             cx.update(|cx| cx.set_reduce_motion(preference));
@@ -722,16 +728,14 @@ pub(crate) fn launch(cx: &mut App) {
     })
     .detach();
 
-    let (server_ready_tx, server_ready) = watch::channel(false);
-    let hub = cx.new(|cx| Hub::new(server_ready, cx));
+    let (started, server) = watch::channel(None);
+    let hub = cx.new(|cx| Hub::new(server, cx));
     cx.set_global(HubHandle(hub));
     let workspace = cx.new(Workspace::new);
     cx.set_global(WorkspaceHandle(workspace));
-    #[cfg(not(windows))]
-    cx.set_quit_mode(gpui::QuitMode::Explicit);
-    let opening = open_main(cx);
+    let opening = open_main(unreadable, cx);
     cx.spawn(async move |cx| match opening.await {
-        Ok((window, shell)) => cx.update(|cx| start_services(window, shell, server_ready_tx, cx)),
+        Ok((window, shell)) => cx.update(|cx| start_services(window, shell, started, cx)),
         Err(error) => {
             tracing::error!("Could not open the main window: {error:#}");
             cx.update(|cx| cx.quit());
@@ -743,7 +747,7 @@ pub(crate) fn launch(cx: &mut App) {
 fn start_services(
     window: gpui::AnyWindowHandle,
     shell: Entity<Shell>,
-    server_ready_tx: watch::Sender<bool>,
+    started: watch::Sender<Option<HubService>>,
     cx: &mut App,
 ) {
     #[cfg(feature = "ui-automation")]
@@ -753,31 +757,29 @@ fn start_services(
         return;
     }
 
-    cx.set_global(MainWindow {
-        open: Some((window, shell)),
-        opening: None,
-    });
-    #[cfg(not(windows))]
-    cx.on_window_closed(|cx, id| {
-        let main = cx.global_mut::<MainWindow>();
-        if main
-            .open
-            .as_ref()
-            .is_some_and(|(window, _)| window.window_id() == id)
-        {
-            main.open = None;
-            // Without a tray icon nothing could bring the window back.
-            if !tray::shown() {
-                cx.quit();
+    let id = window.window_id();
+    cx.on_window_closed(move |cx, closed| {
+        if closed == id {
+            cx.quit();
+        }
+    })
+    .detach();
+    let unreadable = shell.read(cx).unreadable.clone();
+    cx.set_global(MainWindow(window, shell));
+    crate::remote::init(cx);
+    let cancel = CancellationToken::new();
+    let mut server = Some(start_server(unreadable, &cancel, started, cx));
+    // GPUI waits a moment for this, so that the hub can let go of its devices.
+    cx.on_app_quit(move |_| {
+        cancel.cancel();
+        let stopped = server.take();
+        async move {
+            if let Some(stopped) = stopped {
+                let _ = stopped.await;
             }
         }
     })
     .detach();
-    let unreadable = cx.global::<UnreadableDialog>().0.clone();
-    crate::remote::init(cx);
-    let cancel = CancellationToken::new();
-    tray::start(cancel.clone(), cx);
-    start_server(unreadable, &cancel, server_ready_tx, cx);
 
     if cli::has_pending_calibrate() {
         views::calibrate::automatic::open(cli::take_pending_calibrate(), cx);
@@ -785,27 +787,27 @@ fn start_services(
 }
 
 /// Runs the hub server for the life of the app and applies its status to the
-/// window. Another instance owning the hub closes this one.
+/// window. Another instance owning the hub closes this one. The result ends with the server.
 fn start_server(
     unreadable: Entity<UnreadableSettings>,
     cancel: &CancellationToken,
-    server_ready: watch::Sender<bool>,
+    started: watch::Sender<Option<HubService>>,
     cx: &mut App,
-) {
+) -> tokio::task::JoinHandle<()> {
     let (status_tx, status_rx) = mpsc::unbounded_channel();
     let (shell_tx, mut shell_rx) = mpsc::unbounded_channel::<ShellMessage>();
 
     // Cancelling must not detach a live hub server: the guard stops it when
     // the status task ends for any reason.
     let server_cancel = cancel.child_token();
-    runtime::spawn(async move {
+    let running = runtime::spawn(async move {
         let _stop_server = server_cancel.clone().drop_guard();
         let server = tokio::spawn(odyssey_hub_server::run_server(
             status_tx,
             server_cancel,
             cli::server_options(),
         ));
-        let exit = handle_server_status(status_rx, shell_tx.clone(), server_ready).await;
+        let exit = handle_server_status(status_rx, shell_tx.clone(), started).await;
         match server.await {
             Ok(Ok(())) => tracing::info!("Server task ended"),
             Ok(Err(error)) => tracing::error!("Hub server failed: {error}"),
@@ -827,8 +829,8 @@ fn start_server(
                     return;
                 }
                 ShellMessage::Exit(ServerExit::AnotherInstanceStuck) => {
-                    cx.update(|cx| match open_main_window(cx) {
-                        Some((_, shell)) => shell.update(cx, |shell, cx| {
+                    cx.update(|cx| match main_window(cx) {
+                        Some(MainWindow(_, shell)) => shell.update(cx, |shell, cx| {
                             shell.already_open = true;
                             cx.notify();
                         }),
@@ -840,6 +842,7 @@ fn start_server(
         }
     })
     .detach();
+    running
 }
 
 fn show_unreadable(
@@ -850,7 +853,7 @@ fn show_unreadable(
     dialog.update(cx, |dialog, cx| dialog.report(files, cx));
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -866,23 +869,15 @@ mod tests {
         page: impl FnOnce(&mut Context<Shell>) -> AnyView,
     ) -> (gpui::AnyWindowHandle, Entity<Shell>) {
         crate::test_app::start(cx);
-        cx.update(|cx| {
-            let unreadable = cx.new(|_| UnreadableSettings::default());
-            cx.set_global(UnreadableDialog(unreadable));
-        });
         let window = cx.add_window(|window, cx| {
             let page = page(cx);
-            Shell::around(page, window, cx)
+            let unreadable = cx.new(|_| UnreadableSettings::default());
+            Shell::around(page, unreadable, window, cx)
         });
         let shell = window
             .update(cx, |_, _, cx| cx.entity())
             .expect("test window open");
-        cx.update(|cx| {
-            cx.set_global(MainWindow {
-                open: Some((window.into(), shell.clone())),
-                opening: None,
-            });
-        });
+        cx.update(|cx| cx.set_global(MainWindow(window.into(), shell.clone())));
         (window.into(), shell)
     }
 
@@ -933,11 +928,7 @@ mod tests {
                 !should_close(window, cx),
                 "a save in progress keeps the window"
             );
-            assert!(shell.read(cx).close_requested);
-            assert!(
-                shell.read(cx).pending_page.is_some(),
-                "the leave prompt shows"
-            );
+            assert_eq!(shell.read(cx).question, Some(Question::Leave(Goal::Quit)));
             set_saving(&wizard, false, cx);
         })
         .expect("test window open");
@@ -949,25 +940,69 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quitting_with_an_unsaved_zero_asks_first(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx, empty_page);
+        let close = |cx: &mut TestAppContext| {
+            let closes = cx.update_window(window, |_, window, cx| should_close(window, cx));
+            closes.expect("test window open")
+        };
+        let asks = |cx: &mut TestAppContext| shell.read_with(cx, |shell, _| shell.question.clone());
+        assert!(close(cx), "there is nothing to lose");
+        assert_eq!(asks(cx), None);
+
+        views::zero::tests::leave_unsaved([7; 6], cx);
+        assert!(!close(cx));
+        let Some(Question::Quit(lost)) = asks(cx) else {
+            panic!("it doesn't ask");
+        };
+        assert_eq!(lost.len(), 1);
+        assert!(lost[0].contains("isn't saved"), "{lost:?}");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window, "escape");
+        assert_eq!(asks(cx), None, "Escape is Cancel");
+
+        cx.update_window(window, |_, window, cx| {
+            let wizard = calibrate(&shell, Stage::Review, window, cx);
+            set_saving(&wizard, true, cx);
+            assert!(!should_close(window, cx));
+            set_saving(&wizard, false, cx);
+        })
+        .expect("test window open");
+        cx.run_until_parked();
+        assert_eq!(
+            asks(cx),
+            Some(Question::Quit(lost)),
+            "after the calibration"
+        );
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.confirm(window, cx));
+        })
+        .expect("test window open");
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, _| ())
+            .expect_err("the window closes");
+    }
+
+    #[gpui::test]
     fn leaving_during_a_save_goes_there_once_it_is_saved(cx: &mut TestAppContext) {
         let (window, shell) = open_shell(cx, empty_page);
         cx.update_window(window, |_, window, cx| {
             let wizard = calibrate(&shell, Stage::Review, window, cx);
             set_saving(&wizard, true, cx);
             shell.update(cx, |shell, cx| shell.navigate(Page::Home, window, cx));
-            assert!(shell.read(cx).pending_page.is_some());
+            assert!(shell.read(cx).question.is_some());
             set_saving(&wizard, false, cx);
         })
         .expect("test window open");
         cx.run_until_parked();
         shell.read_with(cx, |shell, _| {
-            assert!(shell.pending_page.is_none(), "nothing is left to ask");
+            assert!(shell.question.is_none(), "nothing is left to ask");
             assert!(shell.calibration.is_none(), "the calibration is closed");
         });
     }
 
     #[gpui::test]
-    fn escape_closes_the_leave_prompt_and_keeps_the_calibration(cx: &mut TestAppContext) {
+    fn escape_closes_the_question_and_keeps_the_calibration(cx: &mut TestAppContext) {
         let (window, shell) = open_shell(cx, empty_page);
         let wizard = cx
             .update_window(window, |_, window, cx| {
@@ -982,7 +1017,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes(window, "escape");
         cx.run_until_parked();
-        assert!(shell.read_with(cx, |shell, _| shell.pending_page.is_none()));
+        assert!(shell.read_with(cx, |shell, _| shell.question.is_none()));
         assert_eq!(
             wizard.read_with(cx, |wizard, _| wizard.stage),
             Stage::Review
@@ -996,7 +1031,7 @@ mod tests {
             let wizard = calibrate(&shell, Stage::Setup, window, cx);
             wizard.update(cx, |wizard, _| wizard.saving = true);
             shell.update(cx, |shell, cx| shell.navigate(Page::Home, window, cx));
-            assert!(shell.read(cx).pending_page.is_some());
+            assert!(shell.read(cx).question.is_some());
             assert!(shell.read(cx).calibration.is_some());
             wizard.update(cx, |wizard, cx| {
                 wizard.saving = false;
@@ -1022,23 +1057,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_leave_prompt_keeps_clicks_from_the_page(cx: &mut TestAppContext) {
+    fn a_question_keeps_clicks_from_the_page(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));
         let counted = Rc::clone(&clicks);
         let (window, shell) = open_shell(cx, |cx| cx.new(|_| Clicks(counted)).into());
         let mut cx = gpui::VisualTestContext::from_window(window, cx);
         let size = cx.update(|window, _| window.viewport_size());
-        let below_the_prompt = gpui::point(size.width * 0.6, size.height - px(40.0));
+        let below_the_question = gpui::point(size.width * 0.6, size.height - px(40.0));
 
         cx.run_until_parked();
-        cx.simulate_click(below_the_prompt, gpui::Modifiers::default());
+        cx.simulate_click(below_the_question, gpui::Modifiers::default());
         assert_eq!(clicks.get(), 1, "the page takes clicks");
 
         cx.update(|window, cx| {
-            shell.update(cx, |shell, cx| shell.ask_to_leave(Page::Home, window, cx));
+            let question = Question::Leave(Goal::Page(Page::Home));
+            shell.update(cx, |shell, cx| shell.ask(question, window, cx));
         });
         cx.run_until_parked();
-        cx.simulate_click(below_the_prompt, gpui::Modifiers::default());
-        assert_eq!(clicks.get(), 1, "the prompt covers the page");
+        cx.simulate_click(below_the_question, gpui::Modifiers::default());
+        assert_eq!(clicks.get(), 1, "the question covers the page");
     }
 }

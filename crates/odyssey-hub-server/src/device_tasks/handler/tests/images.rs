@@ -1,8 +1,9 @@
 //! Camera pictures, and the reports before and after them.
 
-use odyssey_protocol::image::ImageCommand;
+use odyssey_protocol::image::{IMAGE_LEASE_RENEW_INTERVAL_MS, ImageCommand};
 use odyssey_protocol::v1::{Request, UnitMsg};
 use tokio::sync::oneshot;
+use tokio::time::Duration;
 
 use super::{
     FakeLink, Harness, Owner, WAIT, device, encode, over_cable, over_radio,
@@ -63,6 +64,26 @@ async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
     usb.report_impact(812).await;
     harness.expect_impact(812).await;
     drop(images);
+}
+
+/// A tracker stops sending pictures once nobody renews its lease.
+#[tokio::test(start_paused = true)]
+async fn a_tracker_hears_that_its_pictures_are_still_wanted_until_nobody_takes_them() {
+    let renews =
+        |request: &Request| matches!(request, Request::ImageCommand(ImageCommand::Renew { .. }));
+    let mut usb = FakeLink::with_images(true);
+    let harness = start_handler_with_links(over_cable(usb.device.clone()));
+    let images = request_images(&harness).await.expect("image stream starts");
+    for _ in 0..3 {
+        assert!(usb.receives(renews).await);
+    }
+    drop(images);
+    assert!(
+        usb.receives(|request| matches!(request, Request::ImageCommand(ImageCommand::Stop { .. })))
+            .await
+    );
+    tokio::time::sleep(Duration::from_millis(3 * IMAGE_LEASE_RENEW_INTERVAL_MS)).await;
+    assert!(!usb.requests().iter().any(renews));
 }
 
 /// An older tracker's sensor stays in image mode until it reboots, and can't answer until then.

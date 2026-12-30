@@ -1,11 +1,12 @@
 //! The PAG sensor's tunable registers: reading them, parsing the form's text, and writing them
 //! back. `tracker_exposure` reads and writes the exposure and gain.
 
-use odyssey_hub_client::client::DeviceClient;
+use odyssey_hub_server::HubDevice;
+use odyssey_protocol::Port;
 use odyssey_protocol::pag7665::{FrameRate, LargestArea, ObjectAreas};
 
 use super::field_issue::{FieldChecker, FieldIssue};
-use super::registers::{NEAR_FIELD_PORT, Register, RegisterRun, Registers};
+use super::registers::{Register, RegisterRun, Registers};
 
 // PAG7665 register map (used for product_id 0x5211).
 const FPS: Register = Register::new(0x00, 0x13);
@@ -21,8 +22,8 @@ pub(super) struct PagState {
     pub(super) area_upper: String,
 }
 
-pub(super) async fn pag_load_from_device(client: &DeviceClient) -> eros::Result<PagState> {
-    let registers = Registers::new(client, NEAR_FIELD_PORT);
+pub(super) async fn pag_load_from_device(device: &HubDevice) -> eros::Result<PagState> {
+    let registers = Registers::new(device, Port::Nf);
     let fps = registers.read(FPS).await?;
     let light_threshold = registers.read(LIGHT_THRESHOLD).await?;
     let area_lower = registers.read_u16(AREA_LOWER).await?;
@@ -76,10 +77,10 @@ pub(super) fn pag_parse(state: &PagState) -> Result<PagValues, Vec<FieldIssue>> 
 ///
 /// What the tracker holds is read each time. A save that failed halfway changed some of it.
 pub(super) async fn pag_apply_to_device(
-    client: &DeviceClient,
+    device: &HubDevice,
     values: &PagValues,
 ) -> eros::Result<()> {
-    let registers = Registers::new(client, NEAR_FIELD_PORT);
+    let registers = Registers::new(device, Port::Nf);
     let frame_rate = values.frame_rate.get();
     if registers.read(FPS).await? != frame_rate {
         registers.write(FPS, frame_rate).await?;

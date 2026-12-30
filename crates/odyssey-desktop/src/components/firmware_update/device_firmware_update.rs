@@ -9,8 +9,8 @@ use gpui::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _,
     TestSupportExt as _, div,
 };
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::{Device, DeviceGate};
+use odyssey_hub_server::HubService;
 use odyssey_hub_server::firmware::FirmwareManifest;
 
 use super::recover_device::recover_device;
@@ -82,7 +82,7 @@ pub(crate) fn device_firmware_update(
     device: &Device,
     manifest: Option<&FirmwareManifest>,
     manager: &FirmwareUpdateManager,
-    client: Option<Client>,
+    service: Option<HubService>,
     p: &Palette,
 ) -> AnyElement {
     if device.gate == DeviceGate::Unknown {
@@ -157,7 +157,7 @@ pub(crate) fn device_firmware_update(
             device,
             manifest,
             manager,
-            client,
+            service,
             &Offer {
                 current: *current,
                 available,
@@ -183,7 +183,7 @@ pub(crate) fn device_firmware_update(
             device,
             manifest,
             manager,
-            client,
+            service,
             &Offer {
                 current: *current,
                 available,

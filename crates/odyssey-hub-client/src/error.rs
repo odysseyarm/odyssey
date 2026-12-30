@@ -191,6 +191,14 @@ mod tests {
     }
 
     #[test]
+    fn a_hub_that_needs_a_sight_offset_is_too_old_to_keep_it() {
+        let reason = |status| ClientError::from(RpcError::from_rezero(status)).reason();
+        let refused = tonic::Status::invalid_argument("missing translation");
+        assert_eq!(reason(refused), Some(FailureReason::HubTooOld));
+        assert_eq!(reason(tonic::Status::internal("the flash is full")), None);
+    }
+
+    #[test]
     fn status_survives_the_round_trip() {
         let status = tonic::Status::permission_denied("no");
         let back = RpcError::from(status).into_status();

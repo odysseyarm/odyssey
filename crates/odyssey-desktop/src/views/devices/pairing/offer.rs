@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
-use odyssey_hub_client::client::{Bond, DongleInfo};
+use odyssey_hub_common::bond::Bond;
 use odyssey_hub_common::device::Device;
+use odyssey_hub_common::dongle::DongleInfo;
 
 use super::card::{PairingCard, PairingEvent, Picked, has_dongle, ready_trackers, unused_dongle};
 use super::{MAX_BONDS, on_runtime};
@@ -209,14 +210,15 @@ impl PairingOffer {
     /// Asks a tracker what it is paired with. The dongles that are plugged in don't know that it
     /// uses this computer's Bluetooth.
     fn ask(&mut self, device: Device, cx: &Context<'_, Self>) {
-        let Some(client) = self.hub.read(cx).client() else {
+        let Some(service) = self.hub.read(cx).service() else {
             // The hub tells when it is back, and then this asks again.
             self.rule.plugged.remove(&device.uuid);
             return;
         };
         let tracker = device.uuid;
+        let device = service.device(tracker);
         cx.spawn(async move |this, cx| {
-            let bonds = on_runtime(async move { client.device(device).list_bonds().await }).await;
+            let bonds = on_runtime(async move { device.bonds().await }).await;
             if let Err(error) = &bonds {
                 tracing::warn!("A tracker didn't say what it is paired with: {error}");
             }
@@ -242,8 +244,8 @@ impl PairingOffer {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_client::client::BondedTracker;
     use odyssey_hub_common::device::Transport;
+    use odyssey_hub_common::dongle::BondedTracker;
     use odyssey_protocol::control::ble_address;
     use proptest::prelude::*;
 

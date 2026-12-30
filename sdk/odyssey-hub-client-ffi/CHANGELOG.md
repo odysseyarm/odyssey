@@ -14,10 +14,10 @@ This release changes every callback. [What to change in your app](#what-to-chang
 - Every failed call says why in an `ohc_Error`: `kind` for your code, the gRPC `code`, and `message` for a log. New kinds tell you when your app can do something about it: `DESKTOP_TOO_OLD`, `DEVICE_GONE`, `DEVICE_NOT_CONNECTED`, `SHARED_EXPOSURE` and `INVALID_ARGUMENT`. The Errors page of the SDK docs says what to do about each.
 - `ohc_DeviceGate` has three new values. `NO_USB_PERMISSION` means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all. `DONGLE_UPDATE_REQUIRED` means that the dongle that the device uses needs a firmware update, not the device.
 - `client_save_zero` and `client_save_shot_delay` keep a zero and a shot delay after a restart of Odyssey Desktop.
-- `client_rezero` zeroes a device and keeps the sight offset that the user measured.
+- `client_rezero` zeroes a device and keeps the sight offset that the user measured. It needs an Odyssey Desktop newer than 0.7.5.
 - `client_close` ends every request and subscription of a client.
 - `client_get_accessory_map` and `client_subscribe_accessory_map` read the accessories that the user added. `client_assign_accessory` has one belong to a device or a screen, and `client_forget_accessory` forgets one. Both need an Odyssey Desktop newer than 0.7.5. `client_write_vendor` sends a vendor packet to a device.
-- `BATTERY_EVENT` has the battery level of a device. `PAIRING_RESULT` and `DONGLE_PAIRING_RESULT` say how a pairing ended.
+- `BATTERY_EVENT` has the battery level of a device.
 - `ohc_UserObj` has a `release` function. The SDK calls it exactly once, when it doesn't need your userdata anymore, so that you can free it there. It can be null.
 
 ### Changed

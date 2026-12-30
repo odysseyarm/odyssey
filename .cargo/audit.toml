@@ -9,6 +9,6 @@ ignore = [
     # ruzstd comes with Bevy, which unpacks only the textures that ship with the app.
     "RUSTSEC-2026-0344",
     # zbus comes with GPUI. Another program of the same user could cut Desktop off from D-Bus, and
-    # with it from the tray and the file dialogs.
+    # with it from the file dialogs.
     "RUSTSEC-2026-0724",
 ]
