@@ -11,10 +11,9 @@
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use donger_common::links;
 pub use donger_common::usb_device::UsbConfigHandle;
 use donger_common::usb_device::UsbTx;
-use donger_common::{usb_connection, usb_device};
+use donger_common::{links, usb_connection, usb_device};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::usb::{Endpoint, In, Out};
 use embassy_sync::blocking_mutex::Mutex;
