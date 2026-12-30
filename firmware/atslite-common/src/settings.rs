@@ -15,8 +15,13 @@ use embassy_nrf::nvmc::Nvmc;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_time::{Duration, Timer};
+use odyssey_cv::exposure::{Limits, Setting};
 use odyssey_protocol::defaults::{self, pag7665};
-use odyssey_protocol::pag7665::Exposure;
+use odyssey_protocol::pag7665::{
+    AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER,
+    GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
+};
+use pag7665qn::regs;
 
 mod bonds;
 
@@ -311,8 +316,12 @@ impl GeneralSettings {
     }
 }
 
-/// PAG7665QN register values kept across power cycles.
-#[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
+/// What the user configured on the PAG7665QN, as register values. They are kept across power cycles
+/// once they are saved.
+///
+/// This is the only place that knows them. The camera's own registers can differ while auto exposure
+/// or an image session is on, so nothing is saved from there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, CborLen, Format)]
 pub struct PagSettings {
     /// Exposure register (0x67): bits 6:0 are exposure time in 100 µs. Bit 7 is `LED_Always_ON`,
     /// which is on whatever is saved here.
@@ -389,13 +398,57 @@ impl PagSettings {
         }
         self
     }
+
+    /// Takes over what a host wrote to a register of bank 0. The others are not kept.
+    pub(crate) fn set_register(&mut self, address: u8, data: u8) {
+        let set_byte = |value: &mut u16, index: usize| {
+            let mut bytes = value.to_le_bytes();
+            bytes[index] = data;
+            *value = u16::from_le_bytes(bytes);
+        };
+        let [area_min_lo, area_min_hi] = AREA_MIN_REGISTERS;
+        let [area_max_lo, area_max_hi] = AREA_MAX_REGISTERS;
+        match address {
+            EXPOSURE_REGISTER => self.exposure = data,
+            GAIN_REGISTER => self.gain = data,
+            FRAME_RATE_REGISTER => self.frame_rate = data,
+            LIGHT_THRESHOLD_REGISTER => self.light_threshold = data,
+            regs::CIRCLE_R_LB => self.circle_r_min = data,
+            regs::CIRCLE_R_UB => self.circle_r_max = data,
+            regs::CIRCLE_K_LB => self.circle_k_min = data,
+            regs::CIRCLE_K_UB => self.circle_k_max = data,
+            _ if address == area_min_lo => set_byte(&mut self.area_min, 0),
+            _ if address == area_min_hi => set_byte(&mut self.area_min, 1),
+            _ if address == area_max_lo => set_byte(&mut self.area_max, 0),
+            _ if address == area_max_hi => set_byte(&mut self.area_max, 1),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn start(&self) -> Setting {
+        Setting {
+            exposure: Exposure::from_register(self.exposure).steps(),
+            gain: self.gain,
+        }
+    }
+
+    /// What the adaptive controller has to respect.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits::new(
+            self.start(),
+            self.frame_rate,
+            self.area_min,
+            self.area_max,
+            self.light_threshold,
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use cfg_noodle::minicbor;
 
-    use super::GeneralSettings;
+    use super::*;
 
     #[test]
     fn a_name_is_stored_as_plain_text() {
@@ -447,5 +500,43 @@ mod tests {
             (after.frame_rate, after.gain, after.exposure, after.area_max),
             (90, 2, 0x05, 40)
         );
+    }
+
+    #[test]
+    fn each_kept_register_changes_the_setting_that_is_saved() {
+        let mut settings = PagSettings::default();
+        for (address, data) in [
+            (EXPOSURE_REGISTER, 1),
+            (GAIN_REGISTER, 2),
+            (LIGHT_THRESHOLD_REGISTER, 3),
+            (AREA_MIN_REGISTERS[0], 4),
+            (AREA_MIN_REGISTERS[1], 5),
+            (AREA_MAX_REGISTERS[0], 6),
+            (AREA_MAX_REGISTERS[1], 7),
+            (regs::CIRCLE_R_LB, 8),
+            (regs::CIRCLE_R_UB, 9),
+            (regs::CIRCLE_K_LB, 10),
+            (regs::CIRCLE_K_UB, 11),
+            (FRAME_RATE_REGISTER, 12),
+        ] {
+            settings.set_register(address, data);
+        }
+        let expected = PagSettings {
+            exposure: 1,
+            gain: 2,
+            light_threshold: 3,
+            area_min: 0x0504,
+            area_max: 0x0706,
+            circle_r_min: 8,
+            circle_r_max: 9,
+            circle_k_min: 10,
+            circle_k_max: 11,
+            frame_rate: 12,
+            auto_exposure: None,
+        };
+        assert_eq!(settings, expected);
+
+        settings.set_register(regs::SENSOR_SIZE_SEL, 13);
+        assert_eq!(settings, expected);
     }
 }
