@@ -8,7 +8,7 @@ use odyssey_hub_common::config::screens_label;
 
 use super::DevicesView;
 use super::changes::Change;
-use crate::components::ui::{Button, ButtonKind, button};
+use crate::components::ui::{self, Button, ButtonKind, button};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::screen_label;
 
@@ -51,13 +51,7 @@ impl DevicesView {
             .or_else(|| current.map(|group| &*group.screens))
             .unwrap_or_default()
             .to_vec();
-        let kind = |selected| {
-            if selected {
-                ButtonKind::Selected
-            } else {
-                ButtonKind::Secondary
-            }
-        };
+        let kind = ButtonKind::choice;
         let automatic = places.is_empty().then(|| {
             button(
                 "screens-automatic",
@@ -84,13 +78,7 @@ impl DevicesView {
                 });
                 cx.notify();
             }));
-        let modes = div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .children(places)
-            .children(automatic)
-            .child(choose);
+        let modes = ui::choices(p, places.into_iter().chain(automatic).chain([choose]));
         let Some(picked) = picked else {
             let now = current.map(|group| format!("Uses {}.", group.name));
             return Some(

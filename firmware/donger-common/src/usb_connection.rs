@@ -4,7 +4,6 @@ use core::cell::RefCell;
 use core::future::poll_fn;
 use core::task::Poll;
 
-use defmt::info;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::waitqueue::MultiWakerRegistration;

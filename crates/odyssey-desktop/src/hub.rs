@@ -1,9 +1,9 @@
 //! The UI's connection to the hub server: the device, dongle, accessory and screen lists, battery
-//! states, and impact and pairing events.
+//! states, and impact events.
 //!
 //! A tokio follower dials the server once it listens, subscribes to every stream, and forwards
-//! changes to the [`Hub`] entity, dialling again whenever a session ends. Impact and pairing
-//! events go out on broadcast channels instead, so the UI is not woken for each one.
+//! changes to the [`Hub`] entity, dialling again whenever a session ends. Impact
+//! events go out on a broadcast channel instead, so the UI is not woken for each one.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -26,13 +26,13 @@ use odyssey_hub_common::screens::ScreenGroupList;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::runtime;
+use crate::views::{DongleTrackers, device_name_in, dongle_name};
 
 /// How long to wait before dialling the hub server again after a session ends
 /// or a connection attempt fails.
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 const IMPACT_CHANNEL_CAPACITY: usize = 64;
-const PAIRING_CHANNEL_CAPACITY: usize = 16;
 
 /// The hub connection as the UI sees it. One entity per app, reachable from any
 /// view through [`HubHandle`].
@@ -41,6 +41,9 @@ pub(crate) struct Hub {
     pub client: Option<Client>,
     pub devices: Vec<Device>,
     pub dongles: Vec<DongleInfo>,
+    dongle_trackers: DongleTrackers,
+    /// What every device that was connected since the app started was called.
+    names: HashMap<[u8; 6], String>,
     pub accessory_radios: Vec<AccessoryRadioInfo>,
     /// Configured accessories with their names and types.
     pub accessories: AccessoryMap,
@@ -53,8 +56,6 @@ pub(crate) struct Hub {
     /// started it closes.
     pub marker_update: Option<MarkerUpdate>,
     impact_events: broadcast::Sender<(Device, oe::ImpactEvent)>,
-    /// One-shot results a row has to observe exactly once.
-    pairing_events: broadcast::Sender<oe::Event>,
 }
 
 /// A Bluetooth firmware update of a marker board.
@@ -237,24 +238,11 @@ async fn connect() -> eros::Result<(Client, Subscriptions<impl Stream<Item = Hub
     ))
 }
 
-/// Whether `event` is a one-shot pairing outcome that row components wait for.
-fn is_pairing_result(event: &oe::Event) -> bool {
-    matches!(
-        event,
-        oe::Event::DonglePairingResult { .. }
-            | oe::Event::DeviceEvent(oe::DeviceEvent(
-                _,
-                oe::DeviceEventKind::PairingResult { .. }
-            ))
-    )
-}
-
 /// The tokio half: follows the server and forwards changes to the model.
 #[derive(Clone)]
 struct Follower {
     changes: mpsc::UnboundedSender<Change>,
     impact_events: broadcast::Sender<(Device, oe::ImpactEvent)>,
-    pairing_events: broadcast::Sender<oe::Event>,
 }
 
 impl Follower {
@@ -368,9 +356,6 @@ impl Follower {
                 _ => {}
             }
         }
-        if is_pairing_result(event) {
-            let _ = self.pairing_events.send(event.clone());
-        }
         if let oe::Event::DeviceEvent(oe::DeviceEvent(
             device,
             oe::DeviceEventKind::BatteryEvent(battery),
@@ -402,13 +387,11 @@ impl Hub {
     /// turns true. The follower task ends when the model is dropped.
     pub(crate) fn new(server_ready: watch::Receiver<bool>, cx: &mut Context<Self>) -> Self {
         let (impact_events, _) = broadcast::channel(IMPACT_CHANNEL_CAPACITY);
-        let (pairing_events, _) = broadcast::channel(PAIRING_CHANNEL_CAPACITY);
         let (changes, mut receiver) = mpsc::unbounded_channel();
 
         let follower = Follower {
             changes,
             impact_events: impact_events.clone(),
-            pairing_events: pairing_events.clone(),
         };
         let task = runtime::spawn(follower.run(server_ready));
 
@@ -428,6 +411,8 @@ impl Hub {
             client: None,
             devices: Vec::new(),
             dongles: Vec::new(),
+            dongle_trackers: DongleTrackers::default(),
+            names: HashMap::new(),
             accessory_radios: Vec::new(),
             accessories: AccessoryMap::new(),
             accessory_radio_error: None,
@@ -435,7 +420,6 @@ impl Hub {
             battery_states: HashMap::new(),
             marker_update: None,
             impact_events,
-            pairing_events,
         }
     }
 
@@ -492,8 +476,17 @@ impl Hub {
                 self.accessory_radio_error =
                     Some("Odyssey isn't ready yet. Wait a moment and try again.".into());
             }
-            Change::Devices(list) => self.devices = list,
-            Change::Dongles(list) => self.dongles = list,
+            Change::Devices(list) => {
+                for device in &list {
+                    self.names
+                        .insert(device.uuid, device_name_in(device, &list));
+                }
+                self.devices = list;
+            }
+            Change::Dongles(list) => {
+                self.dongle_trackers.note(&list);
+                self.dongles = list;
+            }
             Change::AccessoryRadios(list) => {
                 self.accessory_radios = list;
                 self.accessory_radio_error = None;
@@ -514,6 +507,26 @@ impl Hub {
         cx.notify();
     }
 
+    /// What a tracker is called, also while it isn't connected.
+    pub(crate) fn name_of(&self, uuid: [u8; 6]) -> String {
+        let known = self.names.get(&uuid).cloned();
+        known.unwrap_or_else(|| "Your tracker".into())
+    }
+
+    /// What a dongle is called among the ones that are plugged in.
+    pub(crate) fn dongle_name(&self, id: &str) -> String {
+        self.dongle_name_among(id, self.dongles.iter().map(|dongle| dongle.id.as_str()))
+    }
+
+    /// What a dongle is called in a list that shows the `listed` ids.
+    pub(crate) fn dongle_name_among<'a>(
+        &self,
+        id: &str,
+        listed: impl IntoIterator<Item = &'a str>,
+    ) -> String {
+        dongle_name(id, listed, &self.dongle_trackers, &self.devices)
+    }
+
     /// The connected client, or `None` before the hub server first answers.
     pub(crate) fn client(&self) -> Option<Client> {
         self.client.clone()
@@ -521,10 +534,6 @@ impl Hub {
 
     pub(crate) fn subscribe_impact(&self) -> broadcast::Receiver<(Device, oe::ImpactEvent)> {
         self.impact_events.subscribe()
-    }
-
-    pub(crate) fn subscribe_pairing(&self) -> broadcast::Receiver<oe::Event> {
-        self.pairing_events.subscribe()
     }
 }
 

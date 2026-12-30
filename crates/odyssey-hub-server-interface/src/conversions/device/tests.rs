@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// What every tracker says to released clients: it picks between USB and Bluetooth on its own.
+const PICKS_ITS_LINK: u32 = 0x10;
+
 #[test]
 fn unknown_transports_keep_the_device_and_round_trip() {
     let device = common::device::Device::try_from(Device {
@@ -95,6 +98,7 @@ fn hub_gates_round_trip() {
         let wire = Device {
             uuid: vec![0; 6],
             gate: wire_gate as i32,
+            capabilities: PICKS_ITS_LINK,
             ..Device::default()
         };
         let decoded = common::device::Device::try_from(wire.clone()).expect("valid device");
@@ -145,7 +149,7 @@ fn netcore_version_round_trips_with_the_legacy_counter_beside_it() {
             netcore_known: known,
             netcore_version: version.map(str::to_owned),
             netcore_release: release,
-            capabilities: if known { 0x08 } else { 0 },
+            capabilities: PICKS_ITS_LINK | if known { 0x08 } else { 0 },
             ..Device::default()
         };
         let decoded = common::device::Device::try_from(wire.clone()).expect("valid version");
@@ -201,6 +205,7 @@ fn bootloader_version_round_trips_as_text() {
     let wire = Device {
         uuid: vec![0; 6],
         bootloader_version: Some("0.2.1-dev+gabcdef012345".into()),
+        capabilities: PICKS_ITS_LINK,
         ..Device::default()
     };
     let decoded = common::device::Device::try_from(wire.clone()).expect("valid version");
@@ -232,7 +237,6 @@ fn released_clients_read_the_capability_bits() {
         events_connected: true,
         dfu: CommonDfuMode::Application,
         netcore_known: true,
-        auto_transport: true,
         ..common::device::Device::try_from(Device {
             uuid: vec![0; 6],
             ..Device::default()

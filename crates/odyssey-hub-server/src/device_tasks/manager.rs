@@ -304,8 +304,6 @@ impl UsbDeviceManager {
                 // Desktop's dongle updater looks for the bootloaders itself.
                 ProductId::Mux if device.kind() == Kind::Bootloader => {}
                 ProductId::Mux => self.on_hub_device(device),
-                // ATS Lites in BLE mode are enumerated too, for DFU/pairing support: a unit is
-                // connected with connect_usb_any_mode(), which works regardless of transport mode.
                 ProductId::AtsVm | ProductId::AtsLite | ProductId::AtsPro => {
                     found_new |= self.on_direct_usb_device(device, &mut present);
                 }

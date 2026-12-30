@@ -15,7 +15,7 @@ use eframe::egui;
 use eros::{Context as _, Result};
 use nusb::DeviceId;
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
-use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
+use odyssey_protocol::v1::{CameraConfig, ConfigValue};
 use odyssey_protocol::wire::CameraCalibrationParams;
 use odyssey_protocol::{AccelConfig, GyroConfig, NumericSetting, Port, defaults, paj7025};
 use odyssey_usb::device::{
@@ -1660,8 +1660,7 @@ async fn scan_devices(
 ) -> Result<ScannedDevices> {
     let usb_devices = find::list().await?;
 
-    // Muxes are collected separately. Direct vision modules are probed for
-    // their transport mode.
+    // Muxes are collected separately. A direct vision module is listed when it answers.
     let mut vm_connections: Vec<VmConnectionInfo> = Vec::new();
     let mut hub_devices: Vec<UsbDevice> = Vec::new();
 
@@ -1673,25 +1672,13 @@ async fn scan_devices(
             }
             Kind::Tracker => {
                 let info = device.into_info();
-                match VmDevice::probe_transport_mode(&info).await {
-                    Ok(TransportMode::Usb) => {
-                        vm_connections.push(VmConnectionInfo::DirectUsb(info));
-                    }
-                    Ok(mode) => {
-                        tracing::debug!(
-                            "Skipping {:04x}:{:04x} - transport mode {:?}",
-                            info.vendor_id(),
-                            info.product_id(),
-                            mode
-                        );
-                    }
-                    Err(e) => {
-                        tracing::debug!(
-                            "Skipping {:04x}:{:04x} - failed to probe mode: {e}",
-                            info.vendor_id(),
-                            info.product_id()
-                        );
-                    }
+                match VmDevice::probe_usb(&info).await {
+                    Ok(_) => vm_connections.push(VmConnectionInfo::DirectUsb(info)),
+                    Err(e) => tracing::debug!(
+                        "Skipping {:04x}:{:04x} - {e}",
+                        info.vendor_id(),
+                        info.product_id()
+                    ),
                 }
             }
             Kind::Dongle => hub_devices.push(device),
@@ -1700,7 +1687,7 @@ async fn scan_devices(
     }
 
     tracing::debug!(
-        "Found {} USB-mode devices, {} mux devices",
+        "Found {} USB devices, {} mux devices",
         vm_connections.len(),
         hub_devices.len()
     );

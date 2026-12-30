@@ -9,7 +9,6 @@ use eros::Context as _;
 use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageStatusCode, ImageStreamConfig};
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, HostHello, Prop, PropId,
-    TransportMode,
 };
 use odyssey_protocol::{Port, USB_INTERFACE_PROTOCOL};
 use odyssey_sim::{
@@ -34,11 +33,6 @@ async fn main() -> eros::Result<()> {
     assert!(!hello.capabilities.contains(Capabilities::OTA));
     let dongle = sim.connect_dongle(DONGLE_UUID).await?.into_device()?;
     assert_eq!(usb.read_uuid().await?, UNIT_UUID);
-    assert_eq!(usb.get_transport_mode().await?, TransportMode::Usb);
-    assert_eq!(
-        usb.set_transport_mode(TransportMode::Ble).await?,
-        TransportMode::Usb
-    );
     usb.write_config(ConfigValue::ImpactThreshold(73)).await?;
     assert_eq!(
         usb.read_config(ConfigId::ImpactThreshold).await?,

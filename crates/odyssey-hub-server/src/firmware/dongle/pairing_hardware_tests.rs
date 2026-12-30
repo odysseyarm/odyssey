@@ -15,9 +15,7 @@ async fn lite1_pairing_relay_and_dongle_update_preserve_bond() -> eros::Result<(
     let tracker_uuid = parse_uuid(&std::env::var("ODYSSEY_HIL_UUID")?)?;
     let tracker_address = control::ble_address(tracker_uuid);
     let tracker = tracker_info(&tracker_uuid).await?;
-    let tracker_device = VmDevice::connect_usb_any_mode(tracker)
-        .await?
-        .into_device()?;
+    let tracker_device = VmDevice::open_usb(tracker).await?.into_device()?;
     eros::ensure!(
         tracker_device.read_uuid().await? == tracker_uuid,
         "USB tracker UUID mismatch"

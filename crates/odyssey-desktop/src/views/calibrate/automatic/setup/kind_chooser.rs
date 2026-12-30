@@ -47,9 +47,9 @@ pub(super) fn kind_chooser(
     for (i, kind) in KINDS.into_iter().enumerate() {
         let selected = kind == chosen;
         let (border, bg) = if selected {
-            (p.accent_ink, p.accent_soft)
+            (p.accent, p.control)
         } else {
-            (p.line, p.surface)
+            (p.canvas, p.canvas)
         };
         let key_wizard = wizard.clone();
         let click_wizard = wizard.clone();

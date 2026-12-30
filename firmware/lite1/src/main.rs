@@ -38,7 +38,6 @@ use lite1::{
 };
 use lite1_boot_api::BootConfirmation;
 use npm1300_rs::NPM1300;
-use odyssey_protocol::control::device::TransportMode;
 use static_cell::StaticCell;
 
 const DEVICE_INTERFACE_GUID: &str = "{A4769731-EC56-49FF-9924-613E5B3D4D6C}";
@@ -298,12 +297,8 @@ async fn main(spawner: Spawner) {
     spawner.spawn(dfu_reset_task().unwrap());
 
     spawner.spawn(
-        lite1::device_control_task::device_control_task(
-            FIRMWARE_VERSION_STRING,
-            lite1::usb::PID,
-            active_transport,
-        )
-        .unwrap(),
+        lite1::device_control_task::device_control_task(FIRMWARE_VERSION_STRING, lite1::usb::PID)
+            .unwrap(),
     );
 
     // BLE advertises the configured device name when one is set.
@@ -404,10 +399,6 @@ async fn usb_pmic_config_task(
         || configured.wait_until_inactive(),
     )
     .await
-}
-
-fn active_transport() -> TransportMode {
-    atslite_transport::transport_mode(usb::is_active())
 }
 
 #[embassy_executor::task]

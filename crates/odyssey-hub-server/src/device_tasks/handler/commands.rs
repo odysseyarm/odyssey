@@ -1,33 +1,29 @@
 //! Control messages that make the unit do something: vendor packets, register and config
-//! access, flashing, pairing, bonds, naming and transport mode.
+//! access, flashing, pairing, bonds and naming.
 
-use std::ops::ControlFlow;
 use std::pin::pin;
-use std::time::Duration;
 
 use odyssey_hub_common::config::ScreenExposurePreset;
-use odyssey_hub_common::device::{Device, EventsTransport};
+use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_protocol::control::ble_address;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::pag7665::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER, GAIN_REGISTER,
 };
-use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError, TransportMode};
+use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError};
 use odyssey_protocol::{Port, ota};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
 use tracing::{Instrument as _, debug, info, warn};
 
-use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
+use super::{
+    CALL_TIMEOUT, DeviceHandler, Link, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout,
+};
 use crate::device_tasks::messages::{
     BondInfo, Message, Reply, SystemPairingOutcome, TaskError, pairing_failure,
 };
 use crate::device_tasks::native_ble;
-use crate::device_tasks::transport_selection::TransportSelection;
-
-/// Reboot is fire-and-forget: the unit disappears before it could acknowledge.
-const REBOOT_REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A setting that clients can read and write by number.
 #[derive(Clone, Copy)]
@@ -80,7 +76,7 @@ impl DeviceHandler {
             data.len(),
             self.device.uuid
         );
-        let links = self.packet_links();
+        let links = self.request_links();
         if links.is_empty() {
             warn!("Cannot write vendor packet: no events device available");
             return;
@@ -98,7 +94,7 @@ impl DeviceHandler {
     }
 
     pub(super) async fn on_marker_hint(&mut self, hint: MarkerHint) {
-        let Some(events) = self.connections.events_device.clone() else {
+        let Some(events) = self.links.in_use().map(|link| link.device.clone()) else {
             return;
         };
         // Older firmware cannot decode the packet.
@@ -120,27 +116,15 @@ impl DeviceHandler {
         &mut self,
         frame: &[u8],
     ) -> Result<[u8; ota::STATUS_LEN], TaskError> {
-        let mut links = self.ota_links();
-        if links.is_empty() {
-            return Err(TaskError::not_connected(
-                "No link to the unit for an update",
-            ));
-        }
-        links.retain(|link| link.hello().ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION);
-        if links.is_empty() {
+        let link = self
+            .links
+            .in_use()
+            .map(|link| &link.device)
+            .ok_or_else(|| TaskError::not_connected("No link to the unit for an update"))?;
+        if link.hello().ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
             return Err("The unit's firmware does not take updates from the app".into());
         }
-        let frame = frame.to_vec();
-        call_over_links(
-            &links,
-            SLOW_CALL_TIMEOUT,
-            "ota_exchange",
-            |device: VmDevice| {
-                let frame = frame.clone();
-                async move { device.ota_exchange(&frame).await }
-            },
-        )
-        .await
+        call_with_timeout(SLOW_CALL_TIMEOUT, "ota_exchange", link.ota_exchange(frame)).await
     }
 
     pub(super) async fn on_write_ota_object(
@@ -151,26 +135,21 @@ impl DeviceHandler {
         crc: u32,
     ) -> Result<(), TaskError> {
         let link = self
-            .connections
-            .events_device
-            .as_ref()
-            .filter(|_| self.device.events_transport == EventsTransport::Wired)
+            .links
+            .cable()
+            .map(|link| &link.device)
             .ok_or("Connect the tracker over USB to update it")?;
         crate::firmware::ota::write_ota_object(link, total, offset, bytes, crc).await?;
         Ok(())
     }
 
-    /// The links register access can go over. Register access is a packet-protocol
-    /// operation, so it needs a connected events device.
+    /// The links register access can go over.
     fn register_access_links(&self) -> Result<Vec<VmDevice>, TaskError> {
-        if !self.device.events_connected {
-            return Err(TaskError::not_connected("events transport not connected"));
+        if self.links.in_use().is_some_and(Link::can_stream) {
+            Ok(self.request_links())
+        } else {
+            Err(TaskError::not_connected("events transport not connected"))
         }
-        let links = self.packet_links();
-        if links.is_empty() {
-            return Err(TaskError::not_connected("events device not available"));
-        }
-        Ok(links)
     }
 
     pub(super) async fn on_read_register(
@@ -310,9 +289,7 @@ impl DeviceHandler {
                 return;
             }
         };
-        // read_config is a packet-protocol call and works over BLE and USB alike. Only
-        // read_all_config (bulk camera data) needs USB transport mode.
-        let links = self.packet_or_control_links();
+        let links = self.request_links();
         self.pause_sensor_streams(&links, "ReadConfig").await;
         let result = call_over_links(
             &links,
@@ -333,7 +310,7 @@ impl DeviceHandler {
                 return;
             }
         };
-        let links = self.packet_or_control_links();
+        let links = self.request_links();
         self.pause_sensor_streams(&links, "WriteConfig").await;
         let result = call_over_links(
             &links,
@@ -351,7 +328,7 @@ impl DeviceHandler {
             return;
         }
         let result = call_over_links(
-            &self.packet_or_control_links(),
+            &self.request_links(),
             SLOW_CALL_TIMEOUT,
             "flash_settings",
             |device: VmDevice| async move { device.flash_settings().await },
@@ -363,18 +340,13 @@ impl DeviceHandler {
 
     pub(super) async fn on_start_pairing(&mut self, timeout_ms: u32, reply: Reply<()>) {
         let uuid = self.device.uuid;
-        let Some(device) = self.connections.control_device.as_ref() else {
-            let _ = reply.send(Err(no_control_link()));
-            return;
+        let device = match self.pairing_link() {
+            Ok(device) => device,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
         };
-        // Pairing drops the unit's Bluetooth link, so its outcome would never get here. The next
-        // link to the bonded unit would then end the pairing.
-        if self.control_over_radio() {
-            let _ = reply.send(Err(TaskError::not_connected(
-                "the tracker is connected over Bluetooth, plug it in over USB to pair it",
-            )));
-            return;
-        }
         info!("StartPairing: sending start_pairing({timeout_ms}ms) to device {uuid:02x?}");
         let result = call_with_timeout(
             SLOW_CALL_TIMEOUT,
@@ -384,7 +356,7 @@ impl DeviceHandler {
         .await;
         info!("StartPairing result for {uuid:02x?}: {result:?}");
         if result.is_ok() {
-            self.spawn_pairing_result_watcher(device.clone());
+            self.spawn_pairing_result_watcher(device);
         }
         let _ = reply.send(result);
     }
@@ -425,7 +397,7 @@ impl DeviceHandler {
 
     pub(super) async fn on_cancel_pairing(&mut self, reply: Reply<()>) {
         let uuid = self.device.uuid;
-        let Some(device) = self.connections.control_device.as_ref() else {
+        let Some(device) = self.links.control().map(|link| &link.device) else {
             warn!("CancelPairing: no control device for {uuid:02x?}");
             let _ = reply.send(Err(no_control_link()));
             return;
@@ -437,13 +409,24 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
+    /// The unit's USB cable. Pairing drops its Bluetooth link, so the outcome would never get here
+    /// over that one, and the next link to the bonded unit would end the pairing.
+    pub(super) fn pairing_link(&self) -> Result<VmDevice, TaskError> {
+        if let Some(cable) = self.links.cable() {
+            Ok(cable.device.clone())
+        } else if self.links.is_empty() {
+            Err(no_control_link())
+        } else {
+            Err(TaskError::not_connected(
+                "the tracker is connected over Bluetooth, plug it in over USB to pair it",
+            ))
+        }
+    }
+
     /// The control link, once the unit lists `ListBonds` and `RemoveBond` support.
     fn bond_management_link(&mut self) -> Result<VmDevice, TaskError> {
-        let device = self
-            .connections
-            .control_device
-            .clone()
-            .ok_or_else(no_control_link)?;
+        let link = self.links.control().ok_or_else(no_control_link)?;
+        let device = link.device.clone();
         if !device
             .hello()
             .capabilities
@@ -501,18 +484,17 @@ impl DeviceHandler {
         timeout_ms: u32,
         reply: Reply<SystemPairingOutcome>,
     ) {
-        let Some(device) = self.connections.control_device.clone() else {
-            let _ = reply.send(Err(no_control_link()));
+        let Some(cable) = self.links.cable() else {
+            // The adapter is already linked to a unit that it controls, and a second link would
+            // end that one.
+            let _ = reply.send(Err(if self.links.control().is_some() {
+                "this computer is already linked to the unit over Bluetooth".into()
+            } else {
+                no_control_link()
+            }));
             return;
         };
-        // The adapter is already linked to a unit reached over Bluetooth, and a second
-        // link would end that one.
-        if self.control_over_radio() {
-            let _ = reply.send(Err(
-                "this computer is already linked to the unit over Bluetooth".into(),
-            ));
-            return;
-        }
+        let device = cable.device.clone();
         // `native_ble::pair` derives the unit's BLE address from its uuid.
         let unit = self.device.uuid;
         tokio::spawn(
@@ -525,7 +507,7 @@ impl DeviceHandler {
 
     pub(super) async fn on_clear_bond(&mut self, reply: Reply<()>) {
         let uuid = self.device.uuid;
-        let Some(device) = self.connections.control_device.as_ref() else {
+        let Some(device) = self.links.control().map(|link| &link.device) else {
             warn!("ClearBond: no control device for {uuid:02x?}");
             let _ = reply.send(Err(no_control_link()));
             return;
@@ -536,55 +518,6 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
-    /// With a manual transport, ends the handler whether or not the switch worked: the
-    /// unit is rebooted, and reconnects through the USB scan. Firmware that picks its
-    /// transport itself is not asked at all. The reply is the link in use.
-    pub(super) async fn on_set_transport_mode(
-        &mut self,
-        usb_mode: bool,
-        reply: Reply<bool>,
-    ) -> ControlFlow<()> {
-        let uuid = self.device.uuid;
-        if self.transport_selection() == TransportSelection::Automatic {
-            let usb_carries_events = self.device.events_transport == EventsTransport::Wired;
-            info!(
-                "SetTransportMode(usb_mode={usb_mode}) for {uuid:02x?} not sent: the firmware picks its transport, USB in use: {usb_carries_events}"
-            );
-            let _ = reply.send(Ok(usb_carries_events));
-            return ControlFlow::Continue(());
-        }
-        let Some(device) = self.connections.control_device.clone() else {
-            warn!("SetTransportMode: no control device for {uuid:02x?}");
-            let _ = reply.send(Err(no_control_link()));
-            return ControlFlow::Continue(());
-        };
-        info!("SetTransportMode: usb_mode={usb_mode} for device {uuid:02x?}");
-        let result = call_with_timeout(
-            CALL_TIMEOUT,
-            "set_transport_mode",
-            device.set_transport_mode(if usb_mode {
-                TransportMode::Usb
-            } else {
-                TransportMode::Ble
-            }),
-        )
-        .await
-        .map(|mode| matches!(mode, TransportMode::Usb));
-        info!("SetTransportMode result for {uuid:02x?}: {result:?}");
-        // The firmware's SetTransportMode handler persists the mode itself
-        // (persist_transport_mode), so no FlashSettings follows. Sending one would
-        // corrupt legacy board settings: atslite-common's GeneralSettings has a
-        // different CBOR field layout from common's (transport_mode is field #0 vs #7).
-        // The caller gets its reply before the reboot.
-        let _ = reply.send(result);
-        // The reboot brings the unit back in the new mode. Not waiting for the full ack
-        // timeout makes the device leave the UI before the reboot completes, so stale
-        // RPCs (e.g. ReadRegister) do not hit it while it resets.
-        info!("Rebooting device {uuid:02x?} to apply transport mode change");
-        let _ = tokio::time::timeout(REBOOT_REQUEST_TIMEOUT, device.reboot()).await;
-        ControlFlow::Break(())
-    }
-
     pub(super) async fn on_set_device_name(&mut self, name: String, reply: Reply<()>) {
         let uuid = self.device.uuid;
         info!("SetDeviceName: name={name:?} for device {uuid:02x?}");
@@ -592,7 +525,8 @@ impl DeviceHandler {
         info!("SetDeviceName result for {uuid:02x?}: {result:?}");
         if result.is_ok() {
             // Without a dongle to tell, firmware can advertise with either of the two.
-            let addresses = match &self.hub_device {
+            let dongle = self.links.radio().and_then(|radio| radio.dongle.as_ref());
+            let addresses = match dongle {
                 Some((_, address)) => vec![*address],
                 None => vec![uuid, ble_address(uuid)],
             };
@@ -602,7 +536,7 @@ impl DeviceHandler {
                 .lock()
                 .await
                 .extend(addresses.into_iter().map(|address| (address, name.clone())));
-            if let Some((hub, address)) = &self.hub_device {
+            if let Some((hub, address)) = dongle {
                 let bond_name = odyssey_protocol::DeviceName::from_str_lossy(&name);
                 if let Err(e) = hub.update_bond_name(*address, bond_name).await {
                     warn!("update_bond_name failed for {uuid:02x?}: {e}");
@@ -616,17 +550,7 @@ impl DeviceHandler {
     }
 
     async fn write_device_name(&mut self, name: &str) -> Result<(), TaskError> {
-        if let Some(device) = self.connections.control_device.as_ref() {
-            // The control device first. With a standby link, a failure falls back to the
-            // packet links.
-            let result =
-                call_with_timeout(SLOW_CALL_TIMEOUT, "set_device_name", device.set_name(name))
-                    .await;
-            if result.is_ok() || self.standby.is_none() {
-                return result;
-            }
-        }
-        let links = self.packet_links();
+        let links = self.request_links();
         if links.is_empty() {
             warn!("SetDeviceName: no device for {:02x?}", self.device.uuid);
             return Err("no device available".into());
@@ -646,7 +570,6 @@ fn pairing_outcome(error: &UsbError) -> Option<SystemPairingOutcome> {
         UsbError::Pairing(PairingError::BondsFull) => Some(SystemPairingOutcome::BondsFull),
         UsbError::Pairing(PairingError::Timeout) => Some(SystemPairingOutcome::Timeout),
         UsbError::Pairing(PairingError::Cancelled) => Some(SystemPairingOutcome::Cancelled),
-        UsbError::Pairing(PairingError::NotBleMode) => Some(SystemPairingOutcome::NotBleMode),
         _ => None,
     }
 }

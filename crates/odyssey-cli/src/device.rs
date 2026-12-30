@@ -2,7 +2,7 @@
 
 use clap::Subcommand;
 use eros::Context as _;
-use odyssey_protocol::v1::{Capabilities, TransportMode};
+use odyssey_protocol::v1::Capabilities;
 use odyssey_usb::device::VmDevice;
 use odyssey_usb::find::UsbDevice;
 
@@ -59,30 +59,17 @@ pub(crate) enum DeviceCommands {
     Stream,
 }
 
-// Firmware picks USB or BLE itself, so the reported mode never excludes a device.
 async fn list_devices() -> eros::Result<Vec<UsbDevice>> {
     let mut devices = Vec::new();
     for device in list_vm_usb_devices()? {
         let info = device.info();
-        match VmDevice::probe_transport_mode(info).await {
-            Ok(mode) => {
-                if !matches!(mode, TransportMode::Usb) {
-                    eprintln!(
-                        "Info: {:04X}:{:04X} is in {:?} mode",
-                        info.vendor_id(),
-                        info.product_id(),
-                        mode
-                    );
-                }
-                devices.push(device);
-            }
-            Err(e) => {
-                eprintln!(
-                    "Skipping device {:04X}:{:04X}: transport probe failed: {e}",
-                    info.vendor_id(),
-                    info.product_id()
-                );
-            }
+        match VmDevice::probe_usb(info).await {
+            Ok(_) => devices.push(device),
+            Err(e) => eprintln!(
+                "Skipping device {:04X}:{:04X}: probe failed: {e}",
+                info.vendor_id(),
+                info.product_id()
+            ),
         }
     }
     Ok(devices)
@@ -114,7 +101,7 @@ async fn connect_to_device(device_index: Option<usize>) -> eros::Result<VmDevice
         devices[0].clone()
     };
 
-    VmDevice::connect_usb_any_mode(device_info.into_info())
+    VmDevice::open_usb(device_info.into_info())
         .await
         .context("Failed to connect to device")?
         .into_device()
@@ -157,9 +144,9 @@ async fn cmd_list_devices() -> eros::Result<()> {
                 info.device_address()
             );
 
-            match VmDevice::probe_transport_mode(info).await {
-                Ok(mode) => println!("      Transport mode: {mode:?}"),
-                Err(e) => println!("      Transport mode: probe failed ({e})"),
+            match VmDevice::probe_usb(info).await {
+                Ok(hello) => println!("      Firmware version: {}", hello.firmware_version),
+                Err(e) => println!("      Firmware version: probe failed ({e})"),
             }
 
             println!("      Interfaces:");

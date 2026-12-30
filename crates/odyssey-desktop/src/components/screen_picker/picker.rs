@@ -3,21 +3,20 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    Window, div, px, relative,
+    App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, px, relative,
 };
 
 use super::identify_overlay::{IDENTIFY_DURATION, identify_monitors};
 use super::monitor_layout::{Detail, MonitorInfo, Tile, detail_for, layout};
 use super::monitor_selection::MonitorSelection;
 use crate::components::ui::{ButtonKind, button};
-use crate::theme::{Palette, RADIUS, palette};
+use crate::theme::{PALETTE, Palette, RADIUS};
 
 /// Widest and tallest the diagram grows, in pixels. The diagram shrinks below
 /// the width when its container is narrower.
-const DIAGRAM_MAX_WIDTH: f64 = 416.0;
-const DIAGRAM_MAX_HEIGHT: f64 = 200.0;
+const DIAGRAM_SIZE: [f64; 2] = [416.0, 200.0];
 
 /// Keeps the Identify button disabled a moment past the overlay, so overlays
 /// never stack.
@@ -66,12 +65,12 @@ impl ScreenPicker {
 
 impl Render for ScreenPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let (monitors, selected) = {
             let selection = self.selection.read(cx);
             (selection.monitors().to_vec(), selection.selected())
         };
-        let diagram = layout(&monitors, DIAGRAM_MAX_WIDTH, DIAGRAM_MAX_HEIGHT);
+        let diagram = layout(&monitors, DIAGRAM_SIZE[0], DIAGRAM_SIZE[1]);
 
         let header = div()
             .flex()
@@ -86,98 +85,110 @@ impl Render for ScreenPicker {
                     .on_click(cx.listener(|picker, _, _, cx| picker.identify(cx))),
             );
 
-        let body =
-            match diagram {
-                Some(diagram) => {
-                    let tiles = monitors.iter().zip(&diagram.tiles).enumerate().map(
-                        |(i, (monitor, tile))| {
-                            let selection = self.selection.clone();
-                            monitor_tile(
-                                i,
-                                monitor,
-                                tile,
-                                diagram.width,
-                                diagram.height,
-                                selected == Some(i),
-                                p,
-                                move |cx| {
-                                    selection.update(cx, |selection, cx| selection.select(i, cx));
-                                },
-                            )
-                        },
-                    );
-                    let diagram_box = div()
-                        .flex()
-                        .justify_center()
-                        .rounded(px(RADIUS))
-                        .bg(p.surface_alt)
-                        .p_3()
-                        .child(
-                            div()
-                                .relative()
-                                .w(px(diagram.width as f32))
-                                .max_w(relative(1.0))
-                                .aspect_ratio((diagram.width / diagram.height) as f32)
-                                .children(tiles),
-                        );
-
-                    // A tile too small for its name and resolution gets them spelled out here.
-                    let selected_detail = selected
-                        .filter(|&i| {
-                            diagram
-                                .tiles
-                                .get(i)
-                                .is_some_and(|tile| detail_for(tile) != Detail::Full)
-                        })
-                        .and_then(|i| monitors.get(i).map(|m| (i, m)))
-                        .map(|(i, monitor)| {
-                            let primary = if monitor.primary {
-                                " (main display)"
-                            } else {
-                                ""
-                            };
-                            div()
-                                .text_sm()
-                                .text_color(p.fg_muted)
-                                .text_center()
-                                .child(format!(
-                                    "{}. {}, {}{primary}",
-                                    i + 1,
-                                    monitor.display_name(),
-                                    monitor.resolution()
-                                ))
-                        });
-                    let primary_legend = monitors
-                        .iter()
-                        .zip(&diagram.tiles)
-                        .any(|(m, t)| m.primary && detail_for(t) != Detail::Full)
-                        .then(|| {
-                            div()
-                                .text_xs()
-                                .text_color(p.fg_muted)
-                                .text_center()
-                                .child("★ main display")
-                        });
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(diagram_box)
-                        .children(selected_detail)
-                        .children(primary_legend)
-                }
-                None => div()
+        let body = match diagram {
+            Some(diagram) => {
+                let diagram_box = div()
+                    .flex()
+                    .justify_center()
                     .rounded(px(RADIUS))
                     .bg(p.surface_alt)
-                    .p_6()
-                    .text_center()
-                    .text_sm()
-                    .text_color(p.fg_muted)
-                    .child("No displays found."),
-            };
+                    .p_3()
+                    .children(display_diagram(&self.selection, DIAGRAM_SIZE, None, cx));
+
+                // A tile too small for its name and resolution gets them spelled out here.
+                let selected_detail = selected
+                    .filter(|&i| {
+                        diagram
+                            .tiles
+                            .get(i)
+                            .is_some_and(|tile| detail_for(tile) != Detail::Full)
+                    })
+                    .and_then(|i| monitors.get(i).map(|m| (i, m)))
+                    .map(|(i, monitor)| {
+                        let primary = if monitor.primary {
+                            " (main display)"
+                        } else {
+                            ""
+                        };
+                        div()
+                            .text_sm()
+                            .text_color(p.fg_muted)
+                            .text_center()
+                            .child(format!(
+                                "{}. {}, {}{primary}",
+                                i + 1,
+                                monitor.display_name(),
+                                monitor.resolution()
+                            ))
+                    });
+                let primary_legend = monitors
+                    .iter()
+                    .zip(&diagram.tiles)
+                    .any(|(m, t)| m.primary && detail_for(t) != Detail::Full)
+                    .then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(p.fg_muted)
+                            .text_center()
+                            .child("★ main display")
+                    });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(diagram_box)
+                    .children(selected_detail)
+                    .children(primary_legend)
+            }
+            None => div()
+                .rounded(px(RADIUS))
+                .bg(p.surface_alt)
+                .p_6()
+                .text_center()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child("No displays found."),
+        };
 
         div().flex().flex_col().gap_3().child(header).child(body)
     }
+}
+
+/// The displays drawn to scale, each a button that chooses it. `note` says something about each
+/// display instead of its name and resolution. `None` without a display.
+pub(crate) fn display_diagram(
+    selection: &Entity<MonitorSelection>,
+    [width, height]: [f64; 2],
+    note: Option<&dyn Fn(&MonitorInfo) -> String>,
+    cx: &App,
+) -> Option<Div> {
+    let (monitors, selected) = {
+        let selection = selection.read(cx);
+        (selection.monitors(), selection.selected())
+    };
+    let diagram = layout(monitors, width, height)?;
+    let tiles = monitors.iter().zip(&diagram.tiles).enumerate();
+    let tiles = tiles.map(|(i, (monitor, tile))| {
+        let selection = selection.clone();
+        monitor_tile(
+            i,
+            monitor,
+            tile,
+            [diagram.width, diagram.height],
+            selected == Some(i),
+            note.map(|note| note(monitor)),
+            &PALETTE,
+            move |cx| selection.update(cx, |selection, cx| selection.select(i, cx)),
+        )
+    });
+    Some(
+        div()
+            .relative()
+            .w(px(diagram.width as f32))
+            .max_w(relative(1.0))
+            .aspect_ratio((diagram.width / diagram.height) as f32)
+            .children(tiles),
+    )
 }
 
 /// One clickable monitor in the diagram. `select` runs when it is clicked.
@@ -189,30 +200,24 @@ fn monitor_tile(
     index: usize,
     monitor: &MonitorInfo,
     tile: &Tile,
-    diagram_width: f64,
-    diagram_height: f64,
+    [diagram_width, diagram_height]: [f64; 2],
     selected: bool,
+    note: Option<String>,
     p: &Palette,
-    select: impl Fn(&mut gpui::App) + 'static,
+    select: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
     let detail = detail_for(tile);
     let number = index + 1;
     let (bg, border, fg, hover_bg, hover_border) = if selected {
         (
-            p.accent_soft,
+            p.control,
             p.accent,
-            p.accent_ink,
-            p.accent_soft,
+            p.fg_strong,
+            p.control_hover,
             p.accent_strong,
         )
     } else {
-        (
-            p.surface,
-            p.line_strong,
-            p.fg,
-            p.surface_hover,
-            p.accent_ink,
-        )
+        (p.surface, p.line_strong, p.fg, p.surface_hover, p.fg_muted)
     };
     let badge_bg: Hsla = if selected {
         p.accent.into()
@@ -222,6 +227,17 @@ fn monitor_tile(
     let badge_fg = if selected { p.on_accent } else { p.fg_strong };
     let fg_hsla: Hsla = fg.into();
 
+    // The wrapper's padding leaves a visible gap between touching monitors.
+    let placed = |content: Stateful<Div>| {
+        div()
+            .absolute()
+            .p_0p5()
+            .left(relative((tile.x / diagram_width) as f32))
+            .top(relative((tile.y / diagram_height) as f32))
+            .w(relative((tile.w / diagram_width) as f32))
+            .h(relative((tile.h / diagram_height) as f32))
+            .child(content)
+    };
     let mut content = div()
         .id(("monitor-tile", index))
         .relative()
@@ -261,6 +277,13 @@ fn monitor_tile(
     if selected {
         content = content.shadow_md();
     }
+    if let Some(note) = note {
+        let label = div().max_w_full().truncate().text_sm().child(note);
+        content = content
+            .aria_label(format!("Display {number}"))
+            .children((detail != Detail::Minimal).then_some(label));
+        return placed(content);
+    }
     if matches!(detail, Detail::Named | Detail::Full) {
         content = content.child(
             div()
@@ -297,13 +320,5 @@ fn monitor_tile(
         };
     }
 
-    // The wrapper's padding leaves a visible gap between touching monitors.
-    div()
-        .absolute()
-        .p_0p5()
-        .left(relative((tile.x / diagram_width) as f32))
-        .top(relative((tile.y / diagram_height) as f32))
-        .w(relative((tile.w / diagram_width) as f32))
-        .h(relative((tile.h / diagram_height) as f32))
-        .child(content)
+    placed(content)
 }

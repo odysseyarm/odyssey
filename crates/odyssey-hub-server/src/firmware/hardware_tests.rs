@@ -110,7 +110,7 @@ async fn removed_bond_stays_removed_after_reboot() -> eros::Result<()> {
     use std::io::Read as _;
 
     let unit = assigned_unit(PID, "ODYSSEY_HIL_UUID")?;
-    let mut device = VmDevice::connect_usb_any_mode(unit.find_application()?.into_info())
+    let mut device = VmDevice::open_usb(unit.find_application()?.into_info())
         .await?
         .into_device()?;
     let mut before: Vec<_> = device
@@ -146,7 +146,7 @@ async fn removed_bond_stays_removed_after_reboot() -> eros::Result<()> {
         tokio::time::timeout(Duration::from_secs(10), device.closed()).await?;
         wait_for_reboot_disconnect(&unit).await?;
         wait_for_application(&unit).await?;
-        device = VmDevice::connect_usb_any_mode(unit.find_application()?.into_info())
+        device = VmDevice::open_usb(unit.find_application()?.into_info())
             .await?
             .into_device()?;
         eros::ensure!(
@@ -164,7 +164,7 @@ async fn removed_bond_stays_removed_after_reboot() -> eros::Result<()> {
         tokio::time::timeout(Duration::from_secs(10), device.closed()).await?;
         wait_for_reboot_disconnect(&unit).await?;
         wait_for_application(&unit).await?;
-        device = VmDevice::connect_usb_any_mode(unit.find_application()?.into_info())
+        device = VmDevice::open_usb(unit.find_application()?.into_info())
             .await?
             .into_device()?;
         let mut after: Vec<_> = device
@@ -274,7 +274,7 @@ async fn interrupt_app_download(
 
 async fn application_version(unit: &UsbUnit) -> eros::Result<[u32; 3]> {
     let info = unit.find_application()?.into_info();
-    let device = VmDevice::connect_usb_any_mode(info).await?.into_device()?;
+    let device = VmDevice::open_usb(info).await?.into_device()?;
     let version = device.hello().firmware_core();
     ota::hardware_tests::wait_for_confirmation(unit.uuid, device).await?;
     Ok(version)

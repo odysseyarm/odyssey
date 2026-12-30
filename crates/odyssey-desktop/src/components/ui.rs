@@ -1,21 +1,32 @@
-//! Small shared GPUI building blocks: `card`, `button`, `badge`, `alert`, `progress`.
+//! Small shared GPUI building blocks: tiles, buttons, setting rows, badges and messages.
 
+use gpui::component::tooltip::Tooltip;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, CursorStyle, Div, ElementId, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, relative,
 };
 
 use super::wizard::{Icon, icon};
-use crate::theme::{Palette, RADIUS_LG};
+use crate::theme::{Palette, RADIUS, RADIUS_LG, RADIUS_SM};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonKind {
+    /// The one thing to do next. At most one in a view.
     Primary,
     Secondary,
+    /// The chosen option in [`choices`].
     Selected,
     Danger,
+    /// An option that isn't chosen, or an action beside something more important.
     Ghost,
+}
+
+impl ButtonKind {
+    /// One of [`choices`].
+    pub(crate) const fn choice(chosen: bool) -> Self {
+        if chosen { Self::Selected } else { Self::Ghost }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +39,7 @@ pub(crate) enum AlertKind {
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// A pill button (`btn`). Build it with [`button`].
+/// Build it with [`button`].
 #[derive(IntoElement)]
 pub(crate) struct Button {
     id: ElementId,
@@ -36,9 +47,18 @@ pub(crate) struct Button {
     kind: ButtonKind,
     palette: Palette,
     disabled: bool,
-    small: bool,
+    size: ButtonSize,
+    icon: Option<Icon>,
+    icon_only: bool,
     align_start: bool,
     on_click: Option<ClickHandler>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ButtonSize {
+    Small,
+    Normal,
+    Large,
 }
 
 pub(crate) fn button(
@@ -53,7 +73,9 @@ pub(crate) fn button(
         kind,
         palette: *palette,
         disabled: false,
-        small: false,
+        size: ButtonSize::Normal,
+        icon: None,
+        icon_only: false,
         align_start: false,
         on_click: None,
     }
@@ -65,9 +87,28 @@ impl Button {
         self
     }
 
-    /// The compact `btn-sm` size.
+    /// For dense lists and tables.
     pub(crate) fn small(mut self) -> Self {
-        self.small = true;
+        self.size = ButtonSize::Small;
+        self
+    }
+
+    /// For the next step of a page.
+    pub(crate) fn large(mut self) -> Self {
+        self.size = ButtonSize::Large;
+        self
+    }
+
+    /// Puts an icon before the label.
+    pub(crate) fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Shows only the icon. The label is what a screen reader says, and what shows on hover.
+    pub(crate) fn icon_only(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self.icon_only = true;
         self
     }
 
@@ -89,12 +130,18 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let p = self.palette;
-        let (bg, fg, border, hover) = match self.kind {
-            ButtonKind::Primary => (p.accent, p.on_accent, p.accent, p.accent_strong),
-            ButtonKind::Secondary => (p.surface, p.fg, p.line_strong, p.surface_hover),
-            ButtonKind::Selected => (p.accent_soft, p.accent_ink, p.accent_soft, p.surface_hover),
-            ButtonKind::Danger => (p.danger, p.on_danger, p.danger, p.danger),
-            ButtonKind::Ghost => (p.surface, p.fg_muted, p.surface, p.surface_hover),
+        let clear = gpui::transparent_black().into();
+        let (bg, fg, hover) = match self.kind {
+            ButtonKind::Primary => (p.accent, p.on_accent, p.accent_strong),
+            ButtonKind::Secondary => (p.control, p.fg_strong, p.control_hover),
+            ButtonKind::Selected => (p.control, p.fg_strong, p.control),
+            ButtonKind::Danger => (p.danger, p.on_danger, p.danger),
+            ButtonKind::Ghost => (clear, p.fg_muted, p.surface_hover),
+        };
+        let (height, pad, radius, glyph) = match self.size {
+            ButtonSize::Small => (32.0, 12.0, RADIUS_SM, 16.0),
+            ButtonSize::Normal => (40.0, 18.0, RADIUS, 18.0),
+            ButtonSize::Large => (52.0, 28.0, RADIUS, 20.0),
         };
         let mut el = div()
             .id(self.id)
@@ -104,24 +151,31 @@ impl RenderOnce for Button {
             .flex()
             .items_center()
             .justify_center()
+            .gap_2()
             .flex_shrink_0()
-            .rounded_full()
-            .border_1()
-            .border_color(border)
+            // A label that wraps makes the button taller.
+            .min_h(px(height))
+            .rounded(px(radius))
             .bg(bg)
             .text_color(fg)
             .font_weight(FontWeight::SEMIBOLD)
-            .child(div().min_w_0().text_center().child(self.label));
-        el = if self.small {
-            el.px_3().py_1().text_xs()
+            .children(self.icon.map(|name| icon(name, glyph, fg)));
+        el = if self.size == ButtonSize::Large {
+            el.text_base()
         } else {
-            el.px_5().py_2p5().text_sm()
+            el.text_sm()
+        };
+        el = if self.icon_only {
+            let label = self.label;
+            el.w(px(height))
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        } else {
+            el.px(px(pad))
+                .py_1()
+                .child(div().min_w_0().text_center().child(self.label))
         };
         if self.align_start {
             el = el.justify_start();
-        }
-        if self.kind == ButtonKind::Ghost {
-            el = el.border_0();
         }
         if self.disabled {
             return el.opacity(0.5).cursor(CursorStyle::OperationNotAllowed);
@@ -144,38 +198,195 @@ impl RenderOnce for Button {
     }
 }
 
-/// `card`: rounded-xl border bg-surface p-5.
+/// A tile: one thing and what belongs to it.
 pub(crate) fn card(p: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
         .rounded(px(RADIUS_LG))
-        .border_1()
-        .border_color(p.line)
         .bg(p.surface)
         .p_5()
 }
 
-/// `card-title`.
+/// The title of a [`card`].
 pub(crate) fn card_title(p: &Palette, text: impl Into<SharedString>) -> Div {
     div()
         .text_lg()
-        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(relative(1.25))
+        .font_weight(FontWeight::BOLD)
         .text_color(p.fg_strong)
         .child(text.into())
 }
 
+/// Options of which one is chosen, side by side. The chosen button is [`ButtonKind::Selected`]
+/// and the others are [`ButtonKind::Ghost`].
+pub(crate) fn choices(p: &Palette, buttons: impl IntoIterator<Item = Button>) -> Div {
+    div().flex().child(
+        div()
+            .flex()
+            .flex_wrap()
+            .min_w_0()
+            .gap_0p5()
+            .p(px(3.0))
+            .rounded(px(RADIUS))
+            .bg(p.canvas)
+            .children(buttons.into_iter().map(Button::small)),
+    )
+}
+
+/// Setting rows, with a thin line between them.
+pub(crate) fn rows(p: &Palette, rows: impl IntoIterator<Item = AnyElement>) -> Div {
+    let line = p.line;
+    div()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(RADIUS_LG))
+        .bg(p.surface)
+        .children(rows.into_iter().enumerate().map(move |(index, row)| {
+            let row = div().child(row);
+            if index == 0 {
+                row
+            } else {
+                row.border_t_1().border_color(line)
+            }
+        }))
+}
+
+/// One setting: what it is at the left, and its control at the right.
+pub(crate) fn row(
+    p: &Palette,
+    label: impl Into<SharedString>,
+    note: Option<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_x_4()
+        .gap_y_2()
+        .min_h(px(60.0))
+        .px_5()
+        .py_2p5()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(160.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.fg_strong)
+                        .child(label.into()),
+                )
+                .children(note.map(|note| div().text_sm().text_color(p.fg_muted).child(note))),
+        )
+        .child(control)
+}
+
+/// A [`row`] with more under it, such as what a change did.
+pub(crate) fn row_with(row: Div, more: Vec<AnyElement>) -> Div {
+    let more = (!more.is_empty()).then(|| {
+        div()
+            .px_5()
+            .pb_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_sm()
+            .children(more)
+    });
+    div().child(row).children(more)
+}
+
+/// A state in words, with its icon.
+pub(crate) fn status(glyph: Icon, ink: Rgba, text: impl Into<SharedString>, p: &Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_sm()
+        .text_color(p.fg_muted)
+        .child(icon(glyph, 18.0, ink))
+        .child(div().min_w_0().child(text.into()))
+}
+
+/// What is known about a device, one line each.
+pub(crate) fn facts(p: &Palette, facts: Vec<(&'static str, AnyElement)>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .text_sm()
+        .children(facts.into_iter().map(|(label, value)| {
+            div()
+                .flex()
+                .justify_between()
+                .gap_4()
+                .child(div().flex_none().text_color(p.fg_muted).child(label))
+                .child(div().min_w_0().text_right().text_color(p.fg).child(value))
+        }))
+}
+
+/// A battery at or below this many percent needs charging soon.
+pub(crate) const LOW_BATTERY: u8 = 15;
+
+/// How full a battery is, as a drawing and in percent.
+pub(crate) fn battery(percent: u8, charging: bool, p: &Palette) -> Div {
+    let percent = percent.min(100);
+    let ink = if charging || percent > LOW_BATTERY {
+        p.success_ink
+    } else {
+        p.warning_ink
+    };
+    let drawing = div()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w(px(20.0))
+                .h(px(11.0))
+                .p(px(1.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(p.fg_muted)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(f32::from(percent) / 100.0))
+                        .rounded(px(1.0))
+                        .bg(ink),
+                ),
+        )
+        .child(
+            div()
+                .w(px(2.0))
+                .h(px(5.0))
+                .rounded_r(px(1.0))
+                .bg(p.fg_muted),
+        );
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_sm()
+        .text_color(p.fg_muted)
+        .child(drawing)
+        .child(if charging {
+            format!("{percent}%, charging")
+        } else {
+            format!("{percent}%")
+        })
+}
+
 /// `badge badge-info`: a short fact about the thing beside it.
 pub(crate) fn badge(p: &Palette, text: impl Into<SharedString>) -> Div {
-    tinted_badge(p.info_soft, p.info_ink, text)
+    tinted_badge(p.control_hover, p.fg_strong, text)
 }
 
-/// `badge badge-warning`: marks something with a catch, such as an experimental feature.
-pub(crate) fn warning_badge(p: &Palette, text: impl Into<SharedString>) -> Div {
-    tinted_badge(p.warning_soft, p.warning_ink, text)
-}
-
-fn tinted_badge(bg: gpui::Rgba, ink: gpui::Rgba, text: impl Into<SharedString>) -> Div {
+fn tinted_badge(bg: Rgba, ink: Rgba, text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
         .rounded_full()
@@ -185,22 +396,6 @@ fn tinted_badge(bg: gpui::Rgba, ink: gpui::Rgba, text: impl Into<SharedString>) 
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
         .child(text.into())
-}
-
-/// The mark and warning for a feature that can change tracking in ways that are still being
-/// tested. It uses the warning colors, like the Experimental label in Vision Tool.
-pub(crate) fn experimental(p: &Palette, warning: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().flex().child(warning_badge(p, "Experimental")))
-        .child(
-            div()
-                .text_xs()
-                .text_color(p.warning_ink)
-                .child(warning.into()),
-        )
 }
 
 /// A message: an icon in the status colour beside the text. It has no box, because a bordered,
@@ -239,48 +434,75 @@ pub(crate) fn progress_bar(p: &Palette, percent: usize) -> impl IntoElement {
         )
 }
 
-/// Standard single-column sidebar page.
+/// A page of the menu: its title, and what is on it.
 pub(crate) fn page(
     p: &Palette,
     title: impl Into<SharedString>,
     description: Option<SharedString>,
     children: impl IntoIterator<Item = AnyElement>,
 ) -> Div {
-    page_with_width(p, title, description, children, 672.0)
+    page_with(p, title, description, None, children)
 }
 
-pub(crate) fn page_with_width(
+/// A [`page`] with its main action beside the title.
+pub(crate) fn page_with(
     p: &Palette,
     title: impl Into<SharedString>,
     description: Option<SharedString>,
+    action: Option<AnyElement>,
     children: impl IntoIterator<Item = AnyElement>,
-    max_width: f32,
 ) -> Div {
-    let mut header = div().flex().flex_col().gap_1().child(
-        div()
-            .text_2xl()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.fg_strong)
-            .child(title.into()),
-    );
-    if let Some(description) = description {
-        header = header.child(div().text_sm().text_color(p.fg_muted).child(description));
-    }
+    let header = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .min_h(px(40.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(page_title(p, title))
+                .children(
+                    description.map(|text| div().text_sm().text_color(p.fg_muted).child(text)),
+                ),
+        )
+        .children(action);
+    page_body(p, header, children)
+}
+
+/// A page under its own kind of header.
+pub(crate) fn page_body(
+    p: &Palette,
+    header: impl IntoElement,
+    children: impl IntoIterator<Item = AnyElement>,
+) -> Div {
     div()
         .w_full()
         .min_h_full()
         .bg(p.canvas)
-        .px_6()
-        .py_8()
+        .px_7()
+        .py_6()
         .child(
             div()
-                .mx_auto()
                 .w_full()
-                .max_w(px(max_width))
+                // Wider rows are hard to follow with the eyes.
+                .max_w(px(1280.0))
                 .flex()
                 .flex_col()
-                .gap_4()
+                .gap_5()
                 .child(header)
                 .children(children),
         )
+}
+
+/// The title of a page.
+pub(crate) fn page_title(p: &Palette, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(26.0))
+        .line_height(relative(1.2))
+        .font_weight(FontWeight::BOLD)
+        .text_color(p.fg_strong)
+        .child(text.into())
 }

@@ -33,10 +33,6 @@ pub struct Device {
     ///
     /// Since: UniFFI SDK 0.4.0.
     pub dfu: common::device::DfuMode,
-    /// Whether the device picks its event transport without host configuration.
-    ///
-    /// Since: UniFFI SDK 0.4.0.
-    pub auto_transport: bool,
     pub firmware_version: Option<Vec<u32>>,
     /// Since: UniFFI SDK 0.4.0.
     pub firmware_version_string: Option<String>,
@@ -451,7 +447,6 @@ impl From<common::device::Device> for Device {
             transport: device.transport,
             control: device.control,
             dfu: device.dfu,
-            auto_transport: device.auto_transport,
             firmware_version: if device.firmware_version == [0, 0, 0] {
                 None
             } else {
@@ -512,7 +507,6 @@ impl TryFrom<Device> for common::device::Device {
             transport: device.transport,
             control: device.control,
             dfu: device.dfu,
-            auto_transport: device.auto_transport,
             firmware_version,
             firmware_identity: device
                 .firmware_version_string
@@ -621,7 +615,6 @@ mod tests {
             transport: common::device::Transport::Usb,
             control: false,
             dfu: common::device::DfuMode::None,
-            auto_transport: false,
             firmware_version: Some(vec![1, 2, 3]),
             firmware_version_string: None,
             events_transport: common::device::EventsTransport::Wired,
@@ -641,7 +634,6 @@ mod tests {
         sdk_device.gate = common::device::DeviceGate::Unknown;
         sdk_device.control = true;
         sdk_device.dfu = common::device::DfuMode::Application;
-        sdk_device.auto_transport = true;
         sdk_device.netcore_known = true;
         sdk_device.netcore_version = Some("0.1.1-dev+gabcdef012345".to_owned());
         sdk_device.bootloader_version = Some("0.2.1".to_owned());
@@ -652,7 +644,6 @@ mod tests {
         assert_eq!(round_trip.gate, sdk_device.gate);
         assert_eq!(round_trip.control, sdk_device.control);
         assert_eq!(round_trip.dfu, sdk_device.dfu);
-        assert_eq!(round_trip.auto_transport, sdk_device.auto_transport);
         assert_eq!(round_trip.netcore_version, sdk_device.netcore_version);
         assert_eq!(round_trip.bootloader_version, sdk_device.bootloader_version);
         assert_eq!(round_trip.netcore_known, sdk_device.netcore_known);

@@ -1,24 +1,20 @@
 //! Pairing a tracker, and the computers it remembers.
 
-use odyssey_hub_common::device::{Device, Transport};
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_protocol::DeviceName;
 use odyssey_protocol::v1::{BondedDevice, Capabilities, PairingResult, Request, UnitMsg};
 use tokio::sync::oneshot;
 
 use super::{
-    FakeLink, Harness, WAIT, device, encode, fake_bonds, start_handler, start_handler_with_links,
+    FakeLink, Harness, Owner, WAIT, encode, fake_bonds, over_cable, over_dongle, over_radio,
+    start_handler_with_links,
 };
 use crate::device_tasks::messages::{DeviceTaskMessage, TaskError};
 
 #[tokio::test]
 async fn pairing_started_twice_reports_one_outcome() {
     let link = FakeLink::new();
-    let plugged_in = Device {
-        transport: Transport::Usb,
-        ..device(true)
-    };
-    let mut harness = start_handler_with_links(plugged_in, None, Some(link.device.clone()), None);
+    let mut harness = start_handler_with_links(over_cable(link.device.clone()));
     for _ in 0..2 {
         let (reply, started) = oneshot::channel();
         harness
@@ -56,57 +52,47 @@ async fn pairing_started_twice_reports_one_outcome() {
 
 #[tokio::test]
 async fn pairing_is_refused_over_the_bluetooth_link_that_it_would_end() {
-    let mut link = FakeLink::new();
-    let harness = start_handler_with_links(device(true), None, Some(link.device.clone()), None);
-    let (reply, started) = oneshot::channel();
-    harness
-        .send(DeviceTaskMessage::StartPairing {
-            timeout_ms: 1000,
-            reply,
-        })
-        .await;
-    let refused = started.await.unwrap();
-    assert!(matches!(refused, Err(TaskError::NotConnected(_))));
-    let mut requests = link.requests().into_iter();
-    assert!(!requests.any(|request| matches!(request, Request::StartPairing(_))));
+    for controls in [true, false] {
+        let mut link = FakeLink::new();
+        let links = over_radio(link.device.clone(), &Owner::default(), controls);
+        let harness = start_handler_with_links(links);
+        let refused = harness
+            .ask(|reply| DeviceTaskMessage::StartPairing {
+                timeout_ms: 1000,
+                reply,
+            })
+            .await;
+        let Err(TaskError::NotConnected(reason)) = refused else {
+            panic!("expected NotConnected, got {refused:?}");
+        };
+        assert!(reason.contains("plug it in"), "{reason}");
+        let mut requests = link.requests().into_iter();
+        assert!(!requests.any(|request| matches!(request, Request::StartPairing(_))));
+    }
 }
 
 #[tokio::test]
-async fn bond_requests_without_a_control_link_are_refused() {
-    let harness = start_handler(Device {
-        events_connected: true,
-        ..device(false)
-    });
-    let (reply, answer) = oneshot::channel();
-    harness.send(DeviceTaskMessage::ListBonds { reply }).await;
-    let refused = answer.await.unwrap();
-    assert!(matches!(refused, Err(TaskError::NotConnected(_))));
-    let (reply, answer) = oneshot::channel();
-    harness
-        .send(DeviceTaskMessage::RemoveBond {
-            bd_addr: [9; 6],
-            reply,
-        })
+async fn bond_requests_through_a_dongle_are_refused() {
+    let mut link = FakeLink::new();
+    let harness = start_handler_with_links(over_dongle(link.device.clone()));
+    let refused = harness
+        .ask(|reply| DeviceTaskMessage::ListBonds { reply })
         .await;
-    answer.await.unwrap().expect_err("no control link");
+    assert!(matches!(refused, Err(TaskError::NotConnected(_))));
+    let bd_addr = [9; 6];
+    harness
+        .ask(|reply| DeviceTaskMessage::RemoveBond { bd_addr, reply })
+        .await
+        .expect_err("no control link");
+    assert_eq!(bonds::bond_requests(&mut link).len(), 0);
 }
 
 mod bonds {
     use super::*;
     use crate::device_tasks::messages::BondInfo;
 
-    /// The events link keeps the handler's startup config read off the control link, which
-    /// lists only `capabilities`.
     fn handler_with(link: &FakeLink) -> Harness {
-        start_handler_with_links(
-            Device {
-                events_connected: true,
-                ..device(true)
-            },
-            None,
-            Some(link.device.clone()),
-            Some(FakeLink::new().device),
-        )
+        start_handler_with_links(over_cable(link.device.clone()))
     }
 
     async fn list(harness: &Harness) -> Result<Vec<BondInfo>, TaskError> {
@@ -129,12 +115,10 @@ mod bonds {
             .expect("handler replies")
     }
 
-    /// The requests the unit got that are not the handler's startup config reads.
-    fn bond_requests(link: &mut FakeLink) -> Vec<Request> {
-        link.requests()
-            .into_iter()
-            .filter(|request| !matches!(request, Request::ReadConfig(_)))
-            .collect()
+    pub(super) fn bond_requests(link: &mut FakeLink) -> Vec<Request> {
+        let is_about_bonds =
+            |request: &Request| matches!(request, Request::ListBonds | Request::RemoveBond(_));
+        link.requests().into_iter().filter(is_about_bonds).collect()
     }
 
     #[tokio::test]

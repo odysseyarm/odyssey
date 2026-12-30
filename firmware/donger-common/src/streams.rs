@@ -65,7 +65,7 @@ impl Streams {
     ///
     /// Returns [`Error::Unsupported`] for a stream or an action that this unit does not have.
     pub fn update(&self, link: Link, update: StreamUpdate) -> Result<(), Error> {
-        defmt::info!("StreamUpdate: {:?}", update);
+        info!("StreamUpdate: {:?}", update);
         let mut host = self.hosts.get(link);
         let enable = match update.action {
             StreamAction::DisableAll => None,

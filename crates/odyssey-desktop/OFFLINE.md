@@ -25,7 +25,7 @@ pages open in your browser. Offline mode hides these links.
 Any one of the settings below turns on offline mode, and none of them can turn it off. A stale
 policy file cannot undo the registry setting, and the registry cannot undo the policy file. A
 policy file that Odyssey cannot read or parse also turns on offline mode, and so does a registry
-value of the wrong type. The **Setup** page then says why.
+value of the wrong type. The **Home** page then says why.
 
 Changes take effect the next time Odyssey starts.
 
@@ -74,9 +74,9 @@ Set `ODYSSEY_OFFLINE=1`. The environment variable can only turn offline mode on.
 ## What the app shows
 
 When offline mode is on, **Settings** > **About** shows that it is on and which firmware pack
-folder Odyssey uses. The **Setup** page shows no banner for it. If the firmware pack is missing or
+folder Odyssey uses. The **Home** page shows no banner for it. If the firmware pack is missing or
 can't be read, the **Devices** page says why, because that is where firmware updates are offered.
-A policy file that Odyssey cannot read or parse turns on offline mode, so the **Setup** page still
+A policy file that Odyssey cannot read or parse turns on offline mode, so the **Home** page still
 shows a warning for it.
 
 The **Games** page says that offline mode is on. To add a game, download its zip file on a

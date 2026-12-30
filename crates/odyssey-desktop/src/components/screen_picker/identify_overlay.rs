@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::monitor_selection::{fullscreen_options, monitor_info};
-use crate::theme::palette;
+use crate::theme::PALETTE;
 
 /// How long the numbered overlay stays on each monitor.
 pub(super) const IDENTIFY_DURATION: Duration = Duration::from_millis(1800);
@@ -57,9 +57,9 @@ impl IdentifyOverlay {
 
 impl Render for IdentifyOverlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         div()
-            .font_family(gpui::component::Theme::global(cx).font_family.clone())
+            .font_family(crate::theme::font(cx))
             .size_full()
             .flex()
             .flex_col()

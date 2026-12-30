@@ -105,7 +105,6 @@ fn tracker(out: &mut String) {
             "Error",
             "PropId",
             "ConfigId",
-            "TransportMode",
             "PairingError",
             "Stream",
             "StreamAction",

@@ -13,6 +13,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::*;
 use crate::accessories::{AccessoryRadios, MarkerDemand, accessory_manager};
+use crate::device_tasks::messages::{DeviceTaskMessage, DongleTaskMessage};
 
 async fn next(messages: &mut mpsc::Receiver<Message>) -> Message {
     tokio::time::timeout(Duration::from_secs(5), messages.recv())
@@ -89,6 +90,79 @@ async fn every_simulated_unit_and_dongle_is_managed_without_usb_discovery() {
         }
     }
     manager.abort();
+}
+
+#[tokio::test]
+async fn a_tracker_and_a_dongle_that_are_plugged_in_pair_without_a_pairing_window() {
+    use odyssey_hub_server_interface::DonglePairing;
+    use odyssey_protocol::control::ble_address;
+
+    let simulator = Simulator::new();
+    let control = simulator.handle();
+    let (message_channel, mut messages) = mpsc::channel(64);
+    let _manager = AbortOnDropHandle::new(tokio::spawn(device_tasks(
+        message_channel,
+        broadcast::channel(16).0,
+        SavedSettings::default(),
+        Simulation {
+            simulator: Some(simulator),
+            discovery: false,
+        },
+    )));
+    for plug in [
+        Command::UnitUsb { plugged: true },
+        Command::DongleUsb { plugged: true },
+    ] {
+        control.execute(plug).await.unwrap();
+    }
+    let (mut unit, mut dongle) = (None, None);
+    while unit.is_none() || dongle.is_none() {
+        match next(&mut messages).await {
+            Message::Connect(_, commands) => unit = Some(commands),
+            Message::DongleConnect(_, commands) => dongle = Some(commands),
+            _ => {}
+        }
+    }
+    let (unit, dongle) = (unit.unwrap(), dongle.unwrap());
+    let link = async || {
+        let (reply, answer) = oneshot::channel();
+        unit.send(DeviceTaskMessage::PairingLink { reply })
+            .await
+            .unwrap();
+        answer.await.unwrap()
+    };
+
+    let (reply, answer) = oneshot::channel();
+    let tracker = link().await.unwrap();
+    dongle
+        .send(DongleTaskMessage::PairTracker { tracker, reply })
+        .await
+        .unwrap();
+    assert_eq!(answer.await.unwrap().unwrap(), DonglePairing::Paired);
+    let address = ble_address(UNIT_UUID);
+    loop {
+        if let Message::DongleUpdate(dongle) = next(&mut messages).await
+            && dongle.connected_devices == [address]
+        {
+            assert_eq!(dongle.bonded_trackers.len(), 1);
+            assert_eq!(dongle.bonded_trackers[0].address, address);
+            assert_eq!(dongle.bonded_trackers[0].name, "Odyssey Simulator");
+            break;
+        }
+    }
+
+    // The cable goes, and the tracker stays, through the dongle.
+    control
+        .execute(Command::UnitUsb { plugged: false })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while link().await.is_ok() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("without the cable there is nothing to pair over");
 }
 
 fn context(message_channel: mpsc::Sender<Message>) -> DeviceTaskContext {

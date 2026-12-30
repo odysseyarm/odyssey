@@ -138,7 +138,6 @@ dependencies = [
 name = "atslite-common"
 version = "0.1.0"
 dependencies = [
- "atslite-transport",
  "backon",
  "better-boot",
  "better-ota",
@@ -179,13 +178,6 @@ dependencies = [
  "static_cell",
  "tracker-link",
  "trouble-host",
-]
-
-[[package]]
-name = "atslite-transport"
-version = "0.1.0"
-dependencies = [
- "odyssey-protocol",
 ]
 
 [[package]]
@@ -1703,7 +1695,6 @@ name = "lite1"
 version = "0.1.24"
 dependencies = [
  "atslite-common",
- "atslite-transport",
  "better-dfu",
  "cortex-m",
  "cortex-m-rt",

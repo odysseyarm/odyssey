@@ -25,6 +25,27 @@ pub struct BondRecord {
     pub irk: Option<[u8; 16]>,
 }
 
+impl BondRecord {
+    /// The bond with `peer` for a key that a computer made and gives to both sides over USB.
+    ///
+    /// Nobody can listen in on a cable, so the bond counts as authenticated. There is no identity
+    /// resolving key because Odyssey devices never change their address.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub const fn with_key(peer: [u8; 6], ltk: [u8; 16]) -> Self {
+        /// LE security mode 1 level 3, as trouble-host counts it.
+        const ENCRYPTED_AUTHENTICATED: u8 = 2;
+        Self {
+            addr: peer,
+            ltk,
+            security_level: ENCRYPTED_AUTHENTICATED,
+            bonded: true,
+            irk: None,
+        }
+    }
+}
+
 /// Identity address of a bonded host, for `RemoveBond`.
 ///
 /// Since: Unreleased.

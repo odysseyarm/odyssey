@@ -16,7 +16,7 @@ use super::reference::{Method, Reference};
 use super::ui::{act, link_button};
 use super::wizard::Wizard;
 use crate::components::wizard::{Icon, icon, with_alpha};
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 
 pub(super) struct ReferenceHelper {
     wizard: Entity<Wizard>,
@@ -47,7 +47,7 @@ impl ReferenceHelper {
 
 impl Render for ReferenceHelper {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let (reference, key, finding, projected, panel) = {
             let wizard = self.wizard.read(cx);
             (

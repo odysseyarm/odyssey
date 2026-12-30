@@ -1,14 +1,13 @@
 //! Serves the `v1` requests that object mode forwards from USB bulk and the BLE L2CAP
-//! channels: identity, configuration, bonds, pairing, transport mode and reboot.
+//! channels: identity, configuration, bonds, pairing and reboot.
 
 use defmt::info;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant};
 use odyssey_protocol::control::BondEntry;
-use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::v1::{
     Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, Prop, PropId, Request, Response,
-    TransportMode as WireTransportMode, UnitMsg, WireKey, rpc,
+    UnitMsg, WireKey, rpc,
 };
 use odyssey_protocol::{DeviceName, FirmwareVersion, List};
 use tracker_link::pairing::{End, Opened};
@@ -20,7 +19,6 @@ use crate::{power, settings};
 /// Features this firmware implements.
 const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
     .union(Capabilities::NETCORE_VERSION)
-    .union(Capabilities::AUTO_TRANSPORT)
     .union(Capabilities::BOOTLOADER_VERSION)
     .union(Capabilities::BOND_MANAGEMENT)
     .union(Capabilities::DERIVED_BLE_ADDRESS)
@@ -29,29 +27,16 @@ const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
     .union(Capabilities::DEVICE_CONTROL)
     .union(Capabilities::FIRMWARE_IDENTITY);
 
-/// Serves device control commands forever. `GetTransportMode` and `SetTransportMode` both answer
-/// with `active_transport`.
+/// Serves device control commands forever.
 #[embassy_executor::task]
-pub async fn device_control_task(
-    firmware_version_string: &'static str,
-    product_id: u16,
-    active_transport: fn() -> TransportMode,
-) {
+pub async fn device_control_task(firmware_version_string: &'static str, product_id: u16) {
     info!("Device control task started");
 
     loop {
         match select(device_control::recv_cmd(), peripheral::pairing_ended()).await {
             Either::First((Command { id, request }, origin)) => {
                 info!("Received control request {=u16}", id);
-                handle_request(
-                    id,
-                    request,
-                    origin,
-                    firmware_version_string,
-                    product_id,
-                    active_transport,
-                )
-                .await;
+                handle_request(id, request, origin, firmware_version_string, product_id).await;
             }
             Either::Second(end) => report_pairing_end(end).await,
         }
@@ -123,7 +108,6 @@ async fn handle_request(
     origin: Origin,
     firmware_version_string: &'static str,
     product_id: u16,
-    active_transport: fn() -> TransportMode,
 ) {
     let key = request.key();
     match request {
@@ -314,28 +298,6 @@ async fn handle_request(
         Request::CancelPairing => {
             respond(origin, id, key, Ok(Response::Ok), false).await;
             report_pairing_end(peripheral::cancel_pairing(origin.into())).await;
-        }
-
-        // The transport follows the USB state and cannot be chosen. A set request only
-        // learns the current one.
-        Request::GetTransportMode | Request::SetTransportMode(_) => {
-            if matches!(
-                request,
-                Request::SetTransportMode(WireTransportMode::Unknown(_))
-            ) {
-                respond(origin, id, key, Err(Error::Unsupported), false).await;
-                return;
-            }
-            let mode = active_transport();
-            info!("Reporting transport mode: {:?}", mode);
-            respond(
-                origin,
-                id,
-                key,
-                Ok(Response::TransportMode(mode.into())),
-                false,
-            )
-            .await;
         }
 
         Request::Reboot | Request::PowerOff => {

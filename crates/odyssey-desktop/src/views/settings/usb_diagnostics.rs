@@ -5,8 +5,6 @@ use std::fmt::Write as _;
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use gpui::component::Disableable as _;
-use gpui::component::button::Button;
 use gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, div, px,
@@ -23,40 +21,35 @@ use tokio::time::timeout;
 
 use super::SettingsView;
 use crate::components::scroll::scroll_area;
-use crate::components::ui::{ButtonKind, button, card, card_title};
+use crate::components::ui::{self, ButtonKind, button};
 use crate::runtime;
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 use crate::views::device_label::{NO_USB_PERMISSION, USB_IN_USE};
 
 const USB_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl SettingsView {
-    pub(super) fn usb_diagnostics_card(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn usb_diagnostics_row(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let label = if self.usb_diagnostics.is_some() {
-            "Hide USB diagnostics"
+            "Hide"
         } else {
-            "Show USB diagnostics"
+            "Show"
         };
-        card(p)
-            .gap_2()
-            .child(card_title(p, "USB diagnostics"))
-            .child(div().text_sm().text_color(p.fg_muted).child(
-                "Check a tracker, dongle or marker board that doesn't show up or doesn't start.",
-            ))
-            .child(
-                div().flex().child(
-                    button("usb-diagnostics", label, ButtonKind::Secondary, p)
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.usb_diagnostics.take().is_none() {
-                                this.usb_diagnostics = Some(cx.new(UsbDiagnostics::new));
-                            }
-                            cx.notify();
-                        })),
-                ),
-            )
-            .children(self.usb_diagnostics.iter().cloned())
-            .into_any_element()
+        let toggle = button("usb-diagnostics", label, ButtonKind::Secondary, p)
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.usb_diagnostics.take().is_none() {
+                    this.usb_diagnostics = Some(cx.new(UsbDiagnostics::new));
+                }
+                cx.notify();
+            }));
+        let note = "For a tracker, dongle or marker board that doesn't show up or doesn't start.";
+        let report = self.usb_diagnostics.iter().cloned();
+        ui::row_with(
+            ui::row(p, "USB diagnostics", Some(note.into()), toggle),
+            report.map(IntoElement::into_any_element).collect(),
+        )
+        .into_any_element()
     }
 }
 
@@ -95,7 +88,7 @@ impl UsbDiagnostics {
 
 impl Render for UsbDiagnostics {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let loading = self.report.is_none();
         div()
             .id("usb-diagnostics-panel")
@@ -130,16 +123,19 @@ impl Render for UsbDiagnostics {
                     .flex_wrap()
                     .gap_3()
                     .child(
-                        Button::new("usb-diagnostics-refresh")
-                            .label("Refresh report")
-                            .outline()
+                        button("usb-diagnostics-refresh", "Refresh report", ButtonKind::Secondary, p)
+                            .small()
                             .disabled(loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
                     .child(
-                        Button::new("usb-diagnostics-copy")
-                            .label(if self.copied { "Report copied" } else { "Copy report" })
-                            .outline()
+                        button(
+                            "usb-diagnostics-copy",
+                            if self.copied { "Report copied" } else { "Copy report" },
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                            .small()
                             .disabled(loading)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(report) = &this.report {

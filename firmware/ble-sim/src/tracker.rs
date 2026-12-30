@@ -13,8 +13,8 @@ use trouble_host::prelude::BondInformation;
 
 use crate::bsim::unix::UnixTransport;
 use crate::netcore::Link;
-use crate::steps::{LEAD, PATIENCE, STEPS, Side, Step};
-use crate::{TRACKER_SERIAL, controller};
+use crate::steps::{LEAD, PATIENCE, SHARED_KEY_SECS, STEPS, Side, Step, shared_key};
+use crate::{DONGLE_ADDRESS, TRACKER_SERIAL, controller};
 
 /// How long device control waits before it answers a request to start pairing.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -86,7 +86,34 @@ async fn person(settings: &Settings) -> Result<(), String> {
             .map_err(|problem| format!("{}: {problem}", step.name))?;
         log::info!("[tracker] {}: done", step.name);
     }
+    take_shared_key(settings)
+        .await
+        .map_err(|problem| format!("a key from USB: {problem}"))?;
+    log::info!("[tracker] a key from USB: done");
     Ok(())
+}
+
+/// Stores the key as device control does, and waits until the dongle is connected with it.
+async fn take_shared_key(settings: &Settings) -> Result<(), String> {
+    Timer::at(Instant::from_secs(SHARED_KEY_SECS) - LEAD).await;
+    settings.0.borrow_mut().clear();
+    peripheral::request_disconnect();
+    Timer::at(Instant::from_secs(SHARED_KEY_SECS)).await;
+    require(!peripheral::is_connected(), "is still connected")?;
+    let start = Instant::now();
+    let bond = marker_link::bond_information(&shared_key(DONGLE_ADDRESS));
+    settings.0.borrow_mut().push(bond);
+    peripheral::reload_bonds();
+    while !peripheral::is_connected() {
+        require(start.elapsed() < PATIENCE, "is not connected")?;
+        Timer::after_millis(10).await;
+    }
+    log::info!(
+        "[tracker] connected after {} ms",
+        start.elapsed().as_millis()
+    );
+    require(!peripheral::is_pairing_active(), "pairs")?;
+    require(settings.0.borrow().len() == 1, "has not exactly one bond")
 }
 
 /// Starts pairing as device control does, and waits until the dongle is connected.

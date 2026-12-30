@@ -9,10 +9,10 @@ use tracing::Instrument as _;
 
 use super::{DeviceSnapshot, HubManager, HubUnit, MAX_HUB_CONNECT_ATTEMPTS};
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, keeps_streams_per_link, radio_device, unserved_radio_device,
+    Connection, Unserved, classify, radio_device, unserved_radio_device,
 };
 use crate::device_tasks::context::DeviceAddress;
-use crate::device_tasks::handler::DeviceConnections;
+use crate::device_tasks::handler::Links;
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::log_spans;
 
@@ -69,7 +69,7 @@ impl HubManager {
         // Dongle list subscribers see the changed set of connected devices.
         self.refresh_bonded_devices().await;
         self.context
-            .send_message(Message::DongleUpdate(self.dongle_info()))
+            .send_message(Message::DongleUpdate(self.dongle_info().await))
             .await;
     }
 
@@ -102,17 +102,11 @@ impl HubManager {
             availability,
         );
 
-        // The handler gets the link with AddEventsDevice, whether it was just started or a cable
-        // created it. Starting with the events device races: startup reads config before
-        // streaming and leaves the vm_device stale.
-        let connections = DeviceConnections {
-            control_device: None,
-            events_device: None,
-        };
-        let hub_device = Some((self.hub.clone(), address));
+        // The handler gets the link with AddRadio, whether it was just started or a cable created
+        // it.
         let commands = match self
             .device_handles
-            .start(&self.context, device, connections, hub_device)
+            .start(&self.context, device, Links::default())
             .await
         {
             Ok(commands) => {
@@ -125,14 +119,14 @@ impl HubManager {
             }
         };
         let result = commands
-            .send(DeviceTaskMessage::AddEventsDevice {
+            .send(DeviceTaskMessage::AddRadio {
                 device: vm_device,
                 hub: self.hub.clone(),
                 address,
                 owner: Arc::clone(&self.events_owner),
             })
             .await;
-        tracing::info!("AddEventsDevice message sent for {uuid:02x?}, result: {result:?}");
+        tracing::info!("AddRadio message sent for {uuid:02x?}, result: {result:?}");
         if result.is_err() {
             return;
         }
@@ -153,17 +147,7 @@ impl HubManager {
             mux: self.hub.clone(),
             device_addr: address,
         };
-        let connected = async {
-            let connection = classify(route.open(None).await)?;
-            if let Connection::Ready { device, hello } = &connection
-                && self.speaks_our_protocol(hello)
-                && keeps_streams_per_link(hello)
-            {
-                device.clear_all_streams().await?;
-            }
-            Ok::<_, odyssey_usb::Error>(connection)
-        };
-        match connected.await {
+        match classify(route.open(None).await) {
             Ok(Connection::Ready { device, hello }) => {
                 self.failed_adds.remove(&address);
                 Some((device, hello))
@@ -203,7 +187,11 @@ impl HubManager {
 
     /// Reads the name from the unit and pushes it to the dongle so its bond cache is always
     /// fresh. Falls back to the name remembered for the address.
-    async fn device_name(&self, vm_device: &VmDevice, address: DeviceAddress) -> [u8; 33] {
+    pub(super) async fn device_name(
+        &self,
+        vm_device: &VmDevice,
+        address: DeviceAddress,
+    ) -> [u8; 33] {
         if let Some(name) = self.context.reported_name(vm_device, address).await
             && let Err(e) = self.hub.update_bond_name(address, name).await
         {

@@ -2,50 +2,11 @@
 //!
 //! Everything is in millimeters from the sights: x to the right, y down and z toward the screen.
 
-use super::mesh::Vec3;
-use super::model::{MEASURE_Z, Part, ats, measures};
-use super::render::{Camera, Color, Inks, render};
-
-/// Farthest a dragged view tips up or down, short of looking straight along the vertical.
-const MAX_PITCH: f32 = 1.4;
-
-/// The way the drawing is turned, in radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct View {
-    yaw: f32,
-    pitch: f32,
-}
-
-impl Default for View {
-    /// From the shooter's left, a little ahead and above, where the window of the ATS shows.
-    fn default() -> Self {
-        Self {
-            yaw: 2.05,
-            pitch: 0.24,
-        }
-    }
-}
-
-impl View {
-    /// Turns the view with a drag of `dx`, `dy` pixels, as if it held the drawing.
-    pub(super) fn turned(self, dx: f32, dy: f32) -> Self {
-        const RADIANS_PER_PX: f32 = 0.012;
-        Self {
-            yaw: (self.yaw + dx * RADIANS_PER_PX).rem_euclid(std::f32::consts::TAU),
-            pitch: (self.pitch + dy * RADIANS_PER_PX).clamp(-MAX_PITCH, MAX_PITCH),
-        }
-    }
-
-    fn axes(self) -> [Vec3; 3] {
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        [
-            [cy, 0.0, -sy],
-            [-sp * sy, cp, -sp * cy],
-            [cp * sy, sp, cp * cy],
-        ]
-    }
-}
+use super::model::{ATS_FRONT, MEASURE_Z, measures, mount};
+use crate::components::art::devices::{Part, ats};
+use crate::components::art::mesh::Vec3;
+use crate::components::art::render::{Camera, Inks, Pixel, render};
+use crate::components::art::view::{View, bounds};
 
 /// Everything a picture depends on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,14 +21,15 @@ pub(super) struct Shot {
 }
 
 pub(super) struct Picture {
-    pub(super) pixels: Vec<Color>,
+    pub(super) pixels: Vec<Pixel>,
     /// Where to write the distances across and down.
     pub(super) labels: [[f32; 2]; 2],
 }
 
 impl Shot {
     pub(super) fn take(&self, pistol: &[Part], samples: usize) -> Picture {
-        let mut rest = ats(self.tracker);
+        let mut rest = ats(self.tracker, ATS_FRONT);
+        rest.extend(mount(self.tracker));
         rest.extend(measures(self.tracker));
         let camera = self.camera(pistol.iter().chain(&rest));
         let [x, y] = self.tracker;
@@ -136,20 +98,11 @@ impl Shot {
     }
 }
 
-fn bounds(points: impl Iterator<Item = Vec3>) -> [[f32; 2]; 3] {
-    points.fold([[f32::MAX, f32::MIN]; 3], |bounds, point| {
-        std::array::from_fn(|axis| {
-            [
-                bounds[axis][0].min(point[axis]),
-                bounds[axis][1].max(point[axis]),
-            ]
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::art::render::Color;
+    use crate::components::art::view::MAX_PITCH;
     use crate::components::sight_offset::model::pistol;
 
     const RED: Color = [1.0, 0.0, 0.0];
@@ -162,8 +115,11 @@ mod tests {
             tracker,
             view: View { yaw, pitch },
             inks: Inks {
-                background: [1.0; 3],
+                background: Some([1.0; 3]),
                 outline: dark,
+                line: 1.0,
+                rim: 0.0,
+                sheen: 0.12,
                 slide: dark,
                 frame: dark,
                 grip: dark,
@@ -219,7 +175,7 @@ mod tests {
                         .flat_map(|x| [x, x + (height - 1) * width])
                         .chain((0..height).flat_map(|y| [y * width, y * width + width - 1]));
                     for at in edge {
-                        assert_eq!(pixels[at], [1.0; 3], "{tracker:?} {step} {pitch}");
+                        assert_eq!(pixels[at], [1.0; 4], "{tracker:?} {step} {pitch}");
                     }
                 }
             }

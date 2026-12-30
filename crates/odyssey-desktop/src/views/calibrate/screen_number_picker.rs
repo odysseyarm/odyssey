@@ -24,12 +24,12 @@ pub(super) fn screen_number_picker(
     let mut grid = div().grid().grid_cols(6).gap_2();
     for (id, taken) in ScreenId::all().zip(saved) {
         let selected = id == chosen;
-        let (bg, border, fg, sub) = if selected {
-            (p.accent, p.accent, p.on_accent, p.on_accent)
+        let (bg, border) = if selected {
+            (p.control, p.accent)
         } else {
-            (p.surface, p.line, p.fg, p.fg_muted)
+            (p.canvas, p.canvas)
         };
-        let accent_ink = p.accent_ink;
+        let hover = p.surface_hover;
         let on_pick = Rc::clone(&on_pick);
         let mut cell = div()
             .id(("screen-number", id.index()))
@@ -42,7 +42,7 @@ pub(super) fn screen_number_picker(
             .border_2()
             .border_color(border)
             .bg(bg)
-            .text_color(fg)
+            .text_color(p.fg_strong)
             .cursor_pointer()
             .child(
                 div()
@@ -50,14 +50,14 @@ pub(super) fn screen_number_picker(
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(screen_label(id)),
             )
-            .child(div().text_xs().text_color(sub).child(if taken {
+            .child(div().text_xs().text_color(p.fg_muted).child(if taken {
                 "Calibrated"
             } else {
                 "Empty"
             }))
             .on_click(move |_, _, cx| on_pick(id, cx));
         if !selected {
-            cell = cell.hover(move |s| s.border_color(accent_ink));
+            cell = cell.hover(move |s| s.bg(hover).border_color(hover));
         }
         grid = grid.child(cell);
     }

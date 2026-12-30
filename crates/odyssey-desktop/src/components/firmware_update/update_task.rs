@@ -869,7 +869,6 @@ mod tests {
             transport,
             control,
             dfu,
-            auto_transport: false,
             availability: odyssey_hub_common::device::DeviceAvailability {
                 firmware_update: Availability::Available,
                 ..Default::default()

@@ -16,11 +16,11 @@ use tokio::sync::watch;
 
 use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
-    ScreenGroupStore, WAIT, WireError, device, hello, oneshot, start_handler_with_screens,
+    ScreenGroupStore, WAIT, WireError, device, hello, oneshot, over_dongle,
+    start_handler_with_screens,
 };
 use crate::device_tasks::handler::check_exposure;
 use crate::device_tasks::messages::TaskError;
-use crate::device_tasks::transport_selection::TransportSelection;
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::wire_list;
 
@@ -110,13 +110,9 @@ impl Room {
             screen(MarkerPower::Low),
             screen(MarkerPower::High),
         ];
-        let mut connected = device(false);
-        connected.events_connected = true;
         let harness = start_handler_with_screens(
-            connected,
-            None,
-            None,
-            Some(link.device.clone()),
+            device(),
+            over_dongle(link.device.clone()),
             ScreenId::all().zip(screens).collect(),
             store.clone(),
         );
@@ -669,9 +665,7 @@ async fn a_cable_that_goes_in_gets_the_groups_exposure() {
             ..still_dark()
         };
         let mut cable = FakeLink::spawn(tracker, hello(ALL_CAPABILITIES, IDENTITY));
-        room.harness
-            .plug_usb(&cable, TransportSelection::Automatic)
-            .await;
+        room.harness.plug_usb(&cable).await;
         room.sync().await;
         let sent = cable.requests().into_iter();
         let exposures: Vec<_> = sent

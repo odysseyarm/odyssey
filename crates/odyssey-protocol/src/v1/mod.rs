@@ -62,9 +62,7 @@ pub type WireKey = [u8; 4];
 
 pub use bonds::{BondRecord, BondRef, BondSlot, BondedDevice, PairingResult, PairingStart};
 pub use capabilities::Capabilities;
-pub use codes::{
-    ConfigId, DeviceKind, Error, PairingError, PropId, Stream, StreamAction, TransportMode,
-};
+pub use codes::{ConfigId, DeviceKind, Error, PairingError, PropId, Stream, StreamAction};
 pub use config::{AccelConfig, CameraConfig, ConfigValue, GyroConfig, StereoConfig};
 pub use dongle::{
     Channel, DongleRequest, DongleResponse, DongleToHost, HostToDongle, MAX_DEVICES,

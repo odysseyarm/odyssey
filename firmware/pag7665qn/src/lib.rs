@@ -13,6 +13,8 @@ use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital;
 use embedded_hal_async::spi::SpiDevice;
 
+#[macro_use]
+mod fmt;
 pub mod mode;
 pub mod spi;
 pub mod types;
@@ -133,7 +135,7 @@ impl<S: SpiDevice, D: DelayNs, M: ModeT> Pag7665Qn<Pag7665QnSpi<S>, D, M> {
         int_o: O,
         initial_mode: M,
     ) -> Result<(Self, Pag7665QnInterrupt<O>), InitError<S::Error>> {
-        defmt::trace!("Pag7665QnSpi::new");
+        trace!("Pag7665QnSpi::new");
         let mut bus = Pag7665QnSpi::new(spi);
 
         initialize(&mut bus, &mut timer, initial_mode.mode()).await?;
@@ -161,18 +163,16 @@ async fn initialize<I: Interface, D: DelayNs>(
     let mut part_id = [0; 2];
     bus.read(regs::PART_ID_LO, &mut part_id).await?;
     if part_id != [0x60, 0x76] {
-        defmt::info!(
+        info!(
             "Part ID check failed, got 0x{=u8:X}{=u8:X}, retrying",
-            part_id[1],
-            part_id[0]
+            part_id[1], part_id[0]
         );
         timer.delay_ms(30).await;
         bus.read(regs::PART_ID_LO, &mut part_id).await?;
         if part_id != [0x60, 0x76] {
-            defmt::error!(
+            error!(
                 "Part ID check failed, got 0x{=u8:X}{=u8:X}",
-                part_id[1],
-                part_id[0]
+                part_id[1], part_id[0]
             );
             return Err(InitError::FailedPartIdCheck);
         }
@@ -197,12 +197,9 @@ async fn initialize<I: Interface, D: DelayNs>(
     let mut fw_ver = [0; 4];
     bus.read(regs::FW_MAJOR_VERSION, &mut fw_ver[..1]).await?;
     bus.read(regs::FW_MINOR_VERSION, &mut fw_ver[1..]).await?;
-    defmt::info!(
+    info!(
         "PAG7665QN firmware version {=u8}.{=u8}.{=u8}.{=u8}",
-        fw_ver[0],
-        fw_ver[1],
-        fw_ver[2],
-        fw_ver[3]
+        fw_ver[0], fw_ver[1], fw_ver[2], fw_ver[3]
     );
 
     Ok(())
@@ -701,7 +698,7 @@ pub trait Interface {
         let value = self.read_byte(regs::INTO_STATUS).await?;
         let status = IntOStatus::new_with_raw_value(value);
         if status.error() {
-            defmt::error!("INTO_Error");
+            error!("INTO_Error");
         }
         Ok(status)
     }

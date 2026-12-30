@@ -27,6 +27,15 @@ pixels.
 Give each player a crosshair with a dark ring behind the color, so that it reads
 over bright and dark scenes.
 
+## Look
+
+- Games are dark, because play usually happens in a dim room. Use the color roles of the
+  [style guide](./README.md#color). In Unity, put them in one USS file.
+- Put text over the scene on `canvas` at 80% opacity, or give it a dark outline, so that it
+  reads over any background.
+- Keep one primary button on each screen of the menu.
+- Status colors keep their meaning: `success` for a hit, `danger` for a miss.
+
 ## Input
 
 - Every button accepts a shot, a click, and the keyboard. A player never has to

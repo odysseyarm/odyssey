@@ -22,7 +22,7 @@ use crate::components::wizard::{
     FrameSlot, Icon, Tone, overlay_image, overlay_label, slider, status_banner,
 };
 use crate::hub::{Hub, HubHandle};
-use crate::theme::{Palette, palette};
+use crate::theme::{PALETTE, Palette};
 
 /// Where the marker board assigned to the screen being calibrated stands.
 enum Board {
@@ -97,7 +97,7 @@ impl MarkersStep {
 
 impl Render for MarkersStep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &palette(cx);
+        let p = &PALETTE;
         let wizard = self.wizard.clone();
         let details_open = open_state("marker-details", window, cx);
         let rules_open = open_state("marker-rules", window, cx);

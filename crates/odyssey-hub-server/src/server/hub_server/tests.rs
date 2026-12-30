@@ -559,7 +559,7 @@ fn unreported_versions_are_left_out_of_the_dongle_reply() {
         firmware_version: [0, 4, 0],
         firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
         connected_devices: vec![[1; 6]],
-        bonded_devices: Vec::new(),
+        bonded_trackers: Vec::new(),
         state: DongleState::Ready,
     };
 
@@ -582,7 +582,7 @@ fn a_dongle_outside_the_protocol_range_reports_its_state() {
         firmware_version: [0, 0, 0],
         firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
         connected_devices: Vec::new(),
-        bonded_devices: Vec::new(),
+        bonded_trackers: Vec::new(),
         state,
     };
 

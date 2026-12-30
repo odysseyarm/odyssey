@@ -16,8 +16,7 @@ Affects trackers, apps and dongles. See docs/development/protocol.md
   codes of Error: 0 Unsupported, 1 InvalidArgument, 2 Busy, 3 Failed
   codes of PropId: 0 Uuid, 1 ProductId, 2 Name, 3 NetCoreVersion, 4 BootloaderVersion, 5 FirmwareVersion
   codes of ConfigId: 0 ImpactThreshold, 1 SuppressMs, 2 Accel, 3 Gyro, 4 CameraNf, 5 CameraWf, 6 StereoIso
-  codes of TransportMode: 0 Usb, 1 Ble
-  codes of PairingError: 0 Timeout, 1 Cancelled, 2 NotBleMode, 3 BondsFull
+  codes of PairingError: 0 Timeout, 1 Cancelled, 3 BondsFull
   codes of Stream: 0 Markers, 1 Imu, 2 Impact, 3 Battery, 4 Spots
   codes of StreamAction: 0 Enable, 1 Disable, 2 DisableAll
   a request and its answers
@@ -86,12 +85,6 @@ Affects trackers, apps and dongles. See docs/development/protocol.md
   odyssey/Request/CancelPairing, key 33526bbd
     takes () = []
     answers () = []
-  odyssey/Request/GetTransportMode, key 006c79a4
-    takes () = []
-    answers Ble = [01]
-  odyssey/Request/SetTransportMode, key 4b5cc02c
-    takes Ble = [01]
-    answers Ble = [01]
   odyssey/Request/Reboot, key ca40660b
     takes () = []
     answers () = []
@@ -206,7 +199,7 @@ Affects dongles and apps. See docs/development/protocol.md
   USB_INTERFACE_PROTOCOL = 1
   codes of DeviceKind: 0 Tracker, 1 Dongle, 2 MarkerBoard
   codes of Error: 0 Unsupported, 1 InvalidArgument, 2 Busy, 3 Failed
-  codes of PairingError: 0 Timeout, 1 Cancelled, 2 NotBleMode, 3 BondsFull
+  codes of PairingError: 0 Timeout, 1 Cancelled, 3 BondsFull
   odyssey/DongleRequest/SupportedEndpoints, key 8f6974ac, peers of every version use it to update
     takes () = []
     answers List([[1, 2, 3, 4], [5, 6, 7, 8]]) = [020102030405060708], items up to 32

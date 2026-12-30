@@ -7,6 +7,7 @@ use odyssey_hub_client::client::{Client, DeviceClient};
 use odyssey_hub_common::config::{ExposureMode, ScreenExposurePreset, ScreenGroupId};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::screens::{ScreenGroupInfo, ScreensInUse, TrackerScreens};
+use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::pag7665::{EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain};
 
 use super::registers::{NEAR_FIELD_PORT, Register, Registers};
@@ -25,8 +26,16 @@ pub(crate) struct ExposureGain {
 }
 
 impl ExposureGain {
+    /// What a new tracker uses.
+    pub(crate) fn shipped() -> Self {
+        Self {
+            exposure: Exposure::from_register(pag7665::EXPOSURE),
+            gain: Gain::new(pag7665::GAIN).expect("trackers ship with a gain they take"),
+        }
+    }
+
     /// `None` if no tracker can use what the hub sent.
-    fn from_preset(preset: ScreenExposurePreset) -> Option<Self> {
+    pub(crate) fn from_preset(preset: ScreenExposurePreset) -> Option<Self> {
         Some(Self {
             exposure: Exposure::from_exact_micros(preset.exposure_us)?,
             gain: Gain::new(preset.gain)?,

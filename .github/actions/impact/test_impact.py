@@ -291,6 +291,32 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(crate=crate):
                 self.assertTrue(any(impact.inside(crate, path) for path in listed))
 
+    def test_a_change_to_a_tested_firmware_crate_runs_its_tests(self) -> None:
+        workflow = (ROOT / ".github/workflows/host-ci.yml").read_text()
+        firmware = (ROOT / "nix/firmware.nix").read_text()
+        tested = {
+            name: directory
+            for name, directory in re.findall(
+                r'^    ([\w-]+-tests) = testArgs \{\n      dir = "([\w/-]+)";',
+                firmware,
+                re.M,
+            )
+            if f"checks.x86_64-linux.{name}\n" in workflow
+        }
+        self.assertIn("tracker-link-tests", tested)
+        manifests = [
+            path.relative_to(ROOT).as_posix()
+            for folder in ("crates", "firmware", "sdk")
+            for path in (ROOT / folder).glob("*/Cargo.toml")
+        ]
+        graph, workspace = impact.load_graph(ROOT, ["Cargo.toml", *manifests])
+        rules = impact.build_rules(graph, workspace)
+        for name, directory in tested.items():
+            for crate in impact.closure(graph, [directory]):
+                with self.subTest(check=name, crate=crate):
+                    changed = f"{crate}/src/lib.rs"
+                    self.assertTrue(impact.affected([changed], rules)["protocols"])
+
     def test_a_manifest_with_a_byte_order_mark_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "Cargo.toml").write_bytes(b"\xef\xbb\xbf[workspace]\n")

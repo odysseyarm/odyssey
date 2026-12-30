@@ -1,29 +1,42 @@
 //! Paints the model into a picture: soft light from the upper left, and an ink outline.
 
+use super::devices::{Finish, Part};
 use super::mesh::{Vec3, add, dot, normalize, sub};
-use super::model::{Finish, Part};
 
 /// How far the viewer is from the middle of the model, in millimeters.
 const DISTANCE: f32 = 900.0;
 const NOTHING: u8 = u8::MAX;
 
-pub(super) type Color = [f32; 3];
+pub(in crate::components) type Color = [f32; 3];
+/// A color and how much it covers.
+pub(in crate::components) type Pixel = [f32; 4];
 
 /// Colors of the drawing, from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Inks {
-    pub(super) background: Color,
-    pub(super) outline: Color,
-    pub(super) slide: Color,
-    pub(super) frame: Color,
-    pub(super) grip: Color,
-    pub(super) recess: Color,
-    pub(super) tracker: Color,
-    pub(super) screw: Color,
-    pub(super) glass: Color,
-    pub(super) sight_line: Color,
-    pub(super) measure: Color,
+pub(in crate::components) struct Inks {
+    /// Nothing behind the model leaves the picture clear there.
+    pub(in crate::components) background: Option<Color>,
+    pub(in crate::components) outline: Color,
+    /// How much of the outline shows, from 0 to 1.
+    pub(in crate::components) line: f32,
+    /// How strong the light from behind is, from 0 to 1.
+    pub(in crate::components) rim: f32,
+    /// How much a housing shines, from 0 to 1.
+    pub(in crate::components) sheen: f32,
+    pub(in crate::components) slide: Color,
+    pub(in crate::components) frame: Color,
+    pub(in crate::components) grip: Color,
+    pub(in crate::components) recess: Color,
+    pub(in crate::components) tracker: Color,
+    pub(in crate::components) screw: Color,
+    pub(in crate::components) glass: Color,
+    pub(in crate::components) sight_line: Color,
+    pub(in crate::components) measure: Color,
 }
+
+const METAL: Color = [0.72, 0.70, 0.68];
+/// Marks printed on a housing.
+const PRINT: Color = [0.62, 0.59, 0.57];
 
 impl Inks {
     fn of(&self, finish: Finish) -> Color {
@@ -37,20 +50,23 @@ impl Inks {
             Finish::Glass => self.glass,
             Finish::SightLine => self.sight_line,
             Finish::Measure => self.measure,
+            Finish::Metal => METAL,
+            Finish::Print => PRINT,
+            Finish::Light(color) => color,
         }
     }
 }
 
 /// Where the model lands in the picture.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Camera {
+pub(in crate::components) struct Camera {
     /// Turns a direction so x points right, y down and z away from the viewer.
-    pub(super) axes: [Vec3; 3],
-    pub(super) middle: Vec3,
+    pub(in crate::components) axes: [Vec3; 3],
+    pub(in crate::components) middle: Vec3,
     /// Pixels to a millimeter at the middle.
-    pub(super) scale: f32,
+    pub(in crate::components) scale: f32,
     /// Where the middle lands.
-    pub(super) center: [f32; 2],
+    pub(in crate::components) center: [f32; 2],
 }
 
 impl Camera {
@@ -59,7 +75,7 @@ impl Camera {
     }
 
     /// Right and down in pixels, then the nearness: larger is nearer.
-    pub(super) fn project(&self, point: Vec3) -> Vec3 {
+    pub(in crate::components) fn project(&self, point: Vec3) -> Vec3 {
         let [x, y, z] = self.turn(sub(point, self.middle));
         let near = DISTANCE / (DISTANCE + z);
         [
@@ -79,21 +95,29 @@ struct Sample {
     normal: Vec3,
 }
 
+fn solid([r, g, b]: Color) -> Pixel {
+    [r, g, b, 1.0]
+}
+
 fn mix(a: Color, b: Color, t: f32) -> Color {
     std::array::from_fn(|part| a[part] + (b[part] - a[part]) * t)
 }
 
-/// Light on a side that faces `normal`, seen from the viewer.
-fn shade(base: Color, normal: Vec3, finish: Finish) -> Color {
+/// Light on a side that faces `normal`, seen from the viewer. `rim` is light from behind, which
+/// keeps black devices apart from a dark page.
+fn shade(base: Color, normal: Vec3, finish: Finish, rim: f32, sheen: f32) -> Color {
     let key = normalize([-0.45, -0.85, -0.55]);
     let half = normalize(add(key, [0.0, 0.0, -1.0]));
     let lit = (dot(normal, key) * 0.5 + 0.5).powf(1.4);
     let color = base.map(|part| part * (0.5 + 0.72 * lit));
     // A little sky from above, so the tops read as tops.
     let color = mix(color, [1.0, 0.98, 0.96], 0.10 * (-normal[1]).max(0.0));
+    let edge = (1.0 - normal[2].abs()).powi(3) * (0.6 - 0.4 * normal[1]);
+    let color = mix(color, [1.0, 0.95, 0.9], rim * edge);
     let (sharp, gloss) = match finish {
         Finish::Glass => (60.0, 0.9),
-        _ => (18.0, 0.12),
+        Finish::Metal => (30.0, 0.5),
+        _ => (18.0, sheen),
     };
     mix(
         color,
@@ -104,14 +128,14 @@ fn shade(base: Color, normal: Vec3, finish: Finish) -> Color {
 
 /// Renders `parts` as rows of pixels in a picture of `size`. `density` is pixels to each unit of
 /// the size, and `samples` how many samples across and down each averages.
-pub(super) fn render<'a>(
+pub(in crate::components) fn render<'a>(
     parts: impl IntoIterator<Item = &'a Part>,
     camera: &Camera,
     inks: &Inks,
     size: [f32; 2],
     density: f32,
     samples: usize,
-) -> Vec<Color> {
+) -> Vec<Pixel> {
     let [width, height] = size.map(|side| (side * density).round() as usize * samples);
     let fine = density * samples as f32;
     let mut seen = vec![
@@ -145,12 +169,15 @@ pub(super) fn render<'a>(
         }
     }
     let ink = outline(&seen, width, height, fine);
-    let color = |at: usize| {
+    let color = |at: usize| -> Pixel {
         let sample = &seen[at];
         let base = if sample.body == NOTHING {
-            inks.background
+            let Some(background) = inks.background else {
+                return [0.0; 4];
+            };
+            background
         } else if sample.finish.is_line() {
-            return inks.of(sample.finish);
+            return solid(inks.of(sample.finish));
         } else {
             // Only sides that face the viewer show, so the ones that don't are bent past the
             // edge by smoothing.
@@ -159,20 +186,33 @@ pub(super) fn render<'a>(
                 inks.of(sample.finish),
                 normalize([x, y, -z.abs()]),
                 sample.finish,
+                inks.rim,
+                inks.sheen,
             )
         };
-        mix(base, inks.outline, ink[at])
+        solid(mix(base, inks.outline, ink[at] * inks.line))
     };
     let mut picture = Vec::with_capacity(seen.len() / (samples * samples));
     for y in (0..height).step_by(samples) {
         for x in (0..width).step_by(samples) {
-            let mut sum = [0.0; 3];
+            let mut sum = [0.0; 4];
             for down in 0..samples {
                 for right in 0..samples {
-                    sum = add(sum, color((y + down) * width + x + right));
+                    let [r, g, b, cover] = color((y + down) * width + x + right);
+                    for (sum, part) in sum.iter_mut().zip([r * cover, g * cover, b * cover, cover])
+                    {
+                        *sum += part;
+                    }
                 }
             }
-            picture.push(sum.map(|part| part / (samples * samples) as f32));
+            let [r, g, b, cover] = sum;
+            let own = cover.max(1e-6);
+            picture.push([
+                r / own,
+                g / own,
+                b / own,
+                cover / (samples * samples) as f32,
+            ]);
         }
     }
     picture

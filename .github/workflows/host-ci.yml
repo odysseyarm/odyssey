@@ -53,6 +53,10 @@ jobs:
               .#checks.x86_64-linux.ota-channel-tests
               .#checks.x86_64-linux.dongle-link-tests
               .#checks.x86_64-linux.hci-commands-tests
+              .#checks.x86_64-linux.ble-crypto-tests
+              .#checks.x86_64-linux.donger-common-tests
+              .#checks.x86_64-linux.paj7025-tests
+              .#checks.x86_64-linux.pag7665qn-tests
               .#checks.x86_64-linux.report-queue-tests
               .#checks.x86_64-linux.tracker-link-tests
               .#checks.x86_64-linux.firmware-image-tests
