@@ -120,6 +120,15 @@ def select(*changed: str) -> set[str]:
     return {suite for suite, reason in result.items() if reason}
 
 
+def playground_paths() -> list[str]:
+    """What runs the Playground's workflow. It has no suite here, so it lists its paths by hand."""
+    workflow = (ROOT / ".github/workflows/playground.yml").read_text()
+    return [
+        path.removesuffix("/**")
+        for path in re.findall(r"^      - (\S+)$", workflow, re.M)
+    ]
+
+
 class SelectionTests(unittest.TestCase):
     def test_documentation_affects_nothing(self) -> None:
         self.assertEqual(select("docs/index.md", "README.md"), set())
@@ -240,7 +249,8 @@ class SelectionTests(unittest.TestCase):
                     # default.nix only puts the parts together, so each part has suites of
                     # its own. `format` and `desktop` build nothing.
                     elif path not in DESKTOP_NIX:
-                        self.assertTrue(select(path) - {"desktop", "format"})
+                        if path not in playground_paths():
+                            self.assertTrue(select(path) - {"desktop", "format"})
 
     def test_the_host_crate_graph_reaches_everything_built_from_it(self) -> None:
         for path in ("nix/drowse.nix", "nix/host-overrides.nix", "nix/native.nix"):
@@ -284,12 +294,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(select("docs/sdk/shots.md"), set())
 
     def test_the_playground_workflow_lists_every_crate_it_builds(self) -> None:
-        # The Playground has no suite here, so its workflow lists its paths by hand.
-        workflow = (ROOT / ".github/workflows/playground.yml").read_text()
-        listed = [
-            path.removesuffix("/**")
-            for path in re.findall(r"^      - (\S+)$", workflow, re.M)
-        ]
+        listed = playground_paths()
         manifests = [
             path.relative_to(ROOT).as_posix()
             for folder in ("crates", "games")
