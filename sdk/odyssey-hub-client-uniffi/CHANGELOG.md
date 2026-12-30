@@ -11,13 +11,14 @@ This file records user-visible changes in each release. The format follows [Keep
 - `get_screen_list` (`GetScreenList` in C#) returns every calibrated screen with its corners, and `subscribe_screen_list` (`SubscribeScreenList` in C#) also tells your app when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. With an older one the calls fail, so call `get_screen_info_by_id` for each screen instead.
 - `DeviceGate` has three new values. `NO_USB_PERMISSION` (`NoUsbPermission` in C#) means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` (`UsbInUse` in C#) that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all. `DONGLE_UPDATE_REQUIRED` (`DongleUpdateRequired` in C#) means that the dongle that the device uses needs a firmware update, not the device.
 - `RpcFailure` has `reason` (`Reason` in C#), which returns a `FailureReason` when your app can do something about the failure: `DesktopNotRunning`, `DesktopTooOld`, `DeviceGone`, `DeviceNotConnected` or `SharedExposure`. Before, your app had to know that gRPC status 12 means that Odyssey Desktop is too old, and the others only had a text. The Errors page of the SDK docs says what to do about each.
-- `zero`, `rezero`, `save_zero` and `reset_zero` (`Zero`, `Rezero`, `SaveZero` and `ResetZero` in C#) return a `ZeroOutcome`: `Done`, `NoAim` when the device can't see a calibrated screen, or `NotSaved` with the reason. Before, they returned nothing, and your app had to wait for the `ZeroResult` or `SaveZeroResult` event. The events still arrive. Odyssey Desktop 0.7.5 and earlier only send the event, and the calls return `Unknown` with them.
+- `zero`, `save_zero` and `reset_zero` (`Zero`, `SaveZero` and `ResetZero` in C#) return a `ZeroOutcome`: `Done`, `NoAim` when the device can't see a calibrated screen, or `NotSaved` with the reason. Before, they returned nothing, and your app had to wait for the `ZeroResult` or `SaveZeroResult` event. The events still arrive. Odyssey Desktop 0.7.5 and earlier only send the event, and the calls return `Unknown` with them.
+- `zero` (`Zero` in C#) can take the tracking event your app aimed with, also when it sets a sight offset.
 - `assign_accessory` (`AssignAccessory` in C#) has an accessory belong to a device or a screen, and `forget_accessory` (`ForgetAccessory` in C#) forgets one. They need an Odyssey Desktop newer than 0.7.5.
 
 ### Changed
 
 - **Breaking:** `Device` has no `auto_transport` anymore. It was true for every tracker that Odyssey Desktop can use, because each one picks between USB and Bluetooth on its own. `transport` still says which one it uses.
-- `rezero` (`Rezero` in C#) is now one of the calls that a new Odyssey Desktop keeps. Before, a release could have removed it. It still needs an Odyssey Desktop newer than 0.7.5.
+- **Breaking:** `rezero` (`Rezero` in C#) is gone, because `zero` (`Zero` in C#) does both now. Call `zero` with `None` (`null` in C#) as `translation` to keep the sight offset, and pass your tracking event last. As before, this needs an Odyssey Desktop newer than 0.7.5.
 
 ### Deprecated
 

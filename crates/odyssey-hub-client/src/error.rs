@@ -69,7 +69,7 @@ impl RpcError {
 
     /// The answer to a request to zero without a sight offset, which an older hub calls invalid.
     /// Nothing else about such a request can be.
-    pub(crate) fn from_rezero(status: tonic::Status) -> Self {
+    pub(crate) fn without_sight_offset(status: tonic::Status) -> Self {
         Self(if status.code() == tonic::Code::InvalidArgument {
             tonic::Status::unimplemented("Odyssey Desktop is too old to keep the sight offset")
         } else {
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_hub_that_needs_a_sight_offset_is_too_old_to_keep_it() {
-        let reason = |status| ClientError::from(RpcError::from_rezero(status)).reason();
+        let reason = |status| ClientError::from(RpcError::without_sight_offset(status)).reason();
         let refused = tonic::Status::invalid_argument("missing translation");
         assert_eq!(reason(refused), Some(FailureReason::HubTooOld));
         assert_eq!(reason(tonic::Status::internal("the flash is full")), None);

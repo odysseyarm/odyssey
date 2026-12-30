@@ -46,8 +46,7 @@ calls:
 
 | Call | Effect |
 |---|---|
-| `zero(device, translation, target)` | Zero `device` against `target`, using its current tracking. |
-| `rezero(device, target, tracking_event)` | Zero `device` against `target` and keep its sight offset. |
+| `zero(device, translation, target, tracking_event)` | Zero `device` against `target`. |
 | `save_zero(device)` | Save the device's zero so that it survives restarts. |
 | `reset_zero(device)` | Undo any zero set since the last save: restore the device's saved zero, or remove its zero if none is saved. |
 
@@ -64,8 +63,12 @@ calls:
 
   For example, a bore 6.35 cm above the tracker is `(0, -0.0635, 0)`. That is
   Odyssey Desktop's default, for a tracker on a handgun's Picatinny rail. Users
-  can choose or measure another offset there. If the offset doesn't matter for
-  your setup, pass `(0, 0, 0)`.
+  can choose or measure another offset there. Without a `translation`, the
+  device [keeps the offset it has](#keep-the-sight-offset). If the offset
+  doesn't matter for your setup, pass `(0, 0, 0)`.
+- `tracking_event` is the event your app checked the aim with, so that the hub
+  zeroes on that exact pose. Without one, the hub uses the device's current
+  tracking.
 
 Each call returns a `ZeroOutcome` once the hub has made the change:
 
@@ -118,18 +121,18 @@ static void on_zeroed(void *userdata, const struct ohc_Error *error, enum ohc_Ze
 
 /* Zero against the center of the screen, with Odyssey Desktop's offset. */
 client_zero(handle, client, (struct ohc_UserObj){NULL, NULL}, device,
-            (struct ohc_Vector3f32){0.0f, -0.0635f, 0.0f},
+            &(struct ohc_Vector3f32){0.0f, -0.0635f, 0.0f},
             (struct ohc_Vector2f32){0.5f, 0.5f},
-            on_zeroed);
+            NULL, on_zeroed);
 ```
 
 **C++**
 
 ```cpp
 // Zero against the center of the screen, with Odyssey Desktop's offset.
+const ohc::Vector3f32 translation{0.0f, -0.0635f, 0.0f};
 ohc::client_zero(handle, client, ohc::UserObj{nullptr, nullptr}, device,
-                 ohc::Vector3f32{0.0f, -0.0635f, 0.0f},
-                 ohc::Vector2f32{0.5f, 0.5f},
+                 &translation, ohc::Vector2f32{0.5f, 0.5f}, nullptr,
                  [](void *, const ohc::Error *error, ohc::ZeroOutcome outcome) {
                      if (error) {
                          std::printf("Could not zero: %s\n", error->message);
@@ -146,10 +149,9 @@ use odyssey_hub_client::client::ZeroOutcome;
 use odyssey_hub_server_interface::{Vector2, Vector3};
 
 // Zero against the center of the screen, with Odyssey Desktop's offset.
-// None zeroes with the device's current tracking.
 let outcome = client
     .device(device.clone())
-    .zero(Vector3 { x: 0.0, y: -0.0635, z: 0.0 }, Vector2 { x: 0.5, y: 0.5 }, None)
+    .zero(Some(Vector3 { x: 0.0, y: -0.0635, z: 0.0 }), Vector2 { x: 0.5, y: 0.5 }, None)
     .await?;
 if outcome == ZeroOutcome::NoAim {
     println!("Aim at the screen, then zero again");
@@ -165,21 +167,21 @@ if outcome == ZeroOutcome::NoAim {
 ### Keep the sight offset
 
 `zero` replaces the sight offset with `translation`, including an offset the
-user measured. `rezero` changes only the angle. It also accepts the tracking
-event your app aimed with, so that the hub zeroes on that exact pose.
+user measured. Leave `translation` out to change only the angle: pass `null` in
+C#, C++ and C, or `None` in Python and Rust.
 
-Odyssey Desktop 0.7.5 and older can't keep the sight offset. With them,
-`rezero` fails with `DesktopTooOld` as the [reason](./errors.md). Fall back to
-`zero` in that case:
+Odyssey Desktop 0.7.5 and older can't keep the sight offset. With them, such a
+call fails with `DesktopTooOld` as the [reason](./errors.md). Pass an offset in
+that case:
 
 ```csharp
 try
 {
-    await client.Rezero(device, target, trackingEvent);
+    await client.Zero(device, null, target, trackingEvent);
 }
 catch (Ohc.uniffi.ClientException.RpcFailure error)
     when (error.source.Reason() == Ohc.uniffi.FailureReason.DesktopTooOld)
 {
-    await client.Zero(device, translation, target);
+    await client.Zero(device, translation, target, trackingEvent);
 }
 ```

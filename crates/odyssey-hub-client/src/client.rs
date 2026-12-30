@@ -666,7 +666,10 @@ impl DeviceClient {
         Ok(reply.into_inner().into())
     }
 
-    /// Zeroes the device on `target` and keeps its sight offset, which the user may have measured.
+    /// Zeroes the device so that its aimpoint lands on `target`.
+    ///
+    /// `translation` is where the sight line starts relative to the tracker, in meters. With `None`,
+    /// the device keeps its sight offset, which the user may have measured.
     ///
     /// With `tracking_event`, the hub uses that event's pose. With `None`, it uses the device's
     /// current tracking. Every client also gets a `ZeroResult` event.
@@ -674,52 +677,26 @@ impl DeviceClient {
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails. Odyssey Desktop 0.7.5 and older can't keep the sight
-    /// offset, and fail it with [`FailureReason::HubTooOld`].
-    ///
-    /// Since: Unreleased.
-    pub async fn rezero(
-        &self,
-        target: proto::Vector2,
-        tracking_event: Option<common::events::TrackingEvent>,
-    ) -> Result<ZeroOutcome, ClientError> {
-        let answer = self.send_zero(None, target, tracking_event).await;
-        Ok(answer.map_err(RpcError::from_rezero)?)
-    }
-
-    /// Zeroes the device so that its aimpoint lands on `target`.
-    ///
-    /// `translation` is where the sight line starts relative to the tracker, in meters. With
-    /// `tracking_event`, the hub uses that event's pose. With `None`, it uses the device's current
-    /// tracking. Every client also gets a `ZeroResult` event.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
+    /// offset, and fail a call without `translation` with [`FailureReason::HubTooOld`].
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn zero(
         &self,
-        translation: proto::Vector3,
-        target: proto::Vector2,
-        tracking_event: Option<common::events::TrackingEvent>,
-    ) -> Result<ZeroOutcome, ClientError> {
-        let answer = self.send_zero(Some(translation), target, tracking_event);
-        Ok(answer.await?)
-    }
-
-    async fn send_zero(
-        &self,
         translation: Option<proto::Vector3>,
         target: proto::Vector2,
         tracking_event: Option<common::events::TrackingEvent>,
-    ) -> Result<ZeroOutcome, tonic::Status> {
+    ) -> Result<ZeroOutcome, ClientError> {
         let request = proto::ZeroRequest {
             device: Some(self.device.clone()),
             translation,
             target: Some(target),
             tracking_event: tracking_event.map(Into::into),
         };
-        let reply = self.rpc.clone().zero(request).await?;
+        let answer = self.rpc.clone().zero(request).await;
+        let reply = answer.map_err(|status| match translation {
+            Some(_) => RpcError::from(status),
+            None => RpcError::without_sight_offset(status),
+        })?;
         Ok(reply.into_inner().into())
     }
 
