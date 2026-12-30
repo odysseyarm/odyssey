@@ -5,7 +5,7 @@ use eros::Context as _;
 use futures::StreamExt as _;
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::accessory::{
-    AccessoryInfo, AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType,
+    AccessoryMap, AccessoryRadio, AccessoryRadioInfo, AccessoryType, NewAccessory,
 };
 
 use crate::usb_discovery::format_bd_addr;
@@ -45,10 +45,13 @@ pub(crate) async fn handle_command(command: AccessoryCommands) -> eros::Result<(
             radio,
             name,
         } => {
-            let mut info = AccessoryInfo::with_defaults(name, AccessoryType::MarkerControlBoard);
-            info.radio = parse_radio(&radio)?;
+            let board = NewAccessory {
+                name,
+                ty: AccessoryType::MarkerControlBoard,
+                radio: parse_radio(&radio)?,
+            };
             client
-                .enroll_accessory(parse_address(&address)?, info)
+                .enroll_accessory(parse_address(&address)?, board)
                 .await
                 .context("enrolling")?;
             println!("Enrolled {address}");
@@ -62,16 +65,10 @@ pub(crate) async fn handle_command(command: AccessoryCommands) -> eros::Result<(
         }
         AccessoryCommands::Forget { address } => {
             let address = parse_address(&address)?;
-            let mut map: std::collections::HashMap<_, _> = client
-                .get_accessory_map()
-                .await?
-                .into_iter()
-                .map(|(address, (info, _))| (address, info))
-                .collect();
-            if map.remove(&address).is_none() {
-                eros::bail!("{} is not configured", format_bd_addr(address));
-            }
-            client.update_accessory_info_map(map).await?;
+            client
+                .forget_accessory(address)
+                .await
+                .with_context(|| format!("forgetting {}", format_bd_addr(address)))?;
             println!("Forgot {}", format_bd_addr(address));
         }
     }

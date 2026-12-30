@@ -12,10 +12,15 @@ This file records user-visible changes in each release. The format follows [Keep
 - `DeviceGate` has two new values. `NO_USB_PERMISSION` (`NoUsbPermission` in C#) means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` (`UsbInUse` in C#) that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all.
 - `RpcFailure` has `reason` (`Reason` in C#), which returns a `FailureReason` when your app can do something about the failure: `DesktopNotRunning`, `DesktopTooOld`, `DeviceGone`, `DeviceNotConnected` or `SharedExposure`. Before, your app had to know that gRPC status 12 means that Odyssey Desktop is too old, and the others only had a text. The Errors page of the SDK docs says what to do about each.
 - `zero`, `rezero`, `save_zero` and `reset_zero` (`Zero`, `Rezero`, `SaveZero` and `ResetZero` in C#) return a `ZeroOutcome`: `Done`, `NoAim` when the device can't see a calibrated screen, or `NotSaved` with the reason. Before, they returned nothing, and your app had to wait for the `ZeroResult` or `SaveZeroResult` event. The events still arrive. Odyssey Desktop 0.7.5 and earlier only send the event, and the calls return `Unknown` with them.
+- `assign_accessory` (`AssignAccessory` in C#) has an accessory belong to a device or a screen, and `forget_accessory` (`ForgetAccessory` in C#) forgets one. They need an Odyssey Desktop newer than 0.7.5.
 
 ### Changed
 
 - **Breaking:** `Device` has no `auto_transport` anymore. It was true for every tracker that Odyssey Desktop can use, because each one picks between USB and Bluetooth on its own. `transport` still says which one it uses.
+
+### Deprecated
+
+- `update_accessory_info_map` (`UpdateAccessoryInfoMap` in C#) replaces every accessory at once, so it can undo a change that the user makes at the same time. Call `assign_accessory` or `forget_accessory` instead.
 
 ### Fixed
 

@@ -95,15 +95,8 @@ pub async fn run_server(
         None => None,
     };
 
-    let (accessory_info_sender, accessory_info_receiver) =
-        watch::channel(config.accessory_info.clone());
-    let accessory_map = watch::Sender::new(
-        config
-            .accessory_info
-            .into_iter()
-            .map(|(id, info)| (id, (info, false)))
-            .collect(),
-    );
+    let accessory_connections = watch::Sender::default();
+    let accessory_info = config.accessories.subscribe();
 
     let marker_demand = crate::accessories::MarkerDemand::default();
     let marker_demand_watch = marker_demand.subscribe();
@@ -116,13 +109,12 @@ pub async fn run_server(
         screen_calibrations: config.screen_calibrations.clone(),
         screen_groups: config.screen_groups.clone(),
         shot_delays: ShotDelays::new(config.device_shot_delays),
-        accessory_map: accessory_map.clone(),
+        accessories: config.accessories,
+        accessory_connections: accessory_connections.clone(),
         accessory_radios: accessory_radios.clone(),
-        accessory_config_lock: Arc::default(),
         dongle_list: crate::dongle_list::DongleList::default(),
         dongle_list_change_sender: dongle_list_change_sender.clone(),
         app_message_sender: sender.clone(),
-        accessory_info_sender,
     };
 
     // Writes the lists the server reads. The one other change to them is a new name, which
@@ -151,8 +143,8 @@ pub async fn run_server(
         let native_enabled = true;
         accessory_manager(
             event_sender,
-            accessory_info_receiver,
-            accessory_map,
+            accessory_info,
+            accessory_connections,
             device_list,
             marker_demand_watch,
             accessory_dongles,

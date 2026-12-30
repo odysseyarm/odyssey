@@ -8,7 +8,13 @@ service Service {
 
   rpc GetAccessoryMap(AccessoryMapRequest) returns (AccessoryMapReply) {}
   rpc SubscribeAccessoryMap(SubscribeAccessoryMapRequest) returns (stream AccessoryMapReply) {}
+  // Deprecated: replaces every accessory, so a change that another app made in between is lost. Use the
+  // calls below, which change one.
   rpc UpdateAccessoryInfoMap(AccessoryInfoMap) returns (EmptyReply) {}
+  // Forgets an accessory. NOT_FOUND if it isn't in the map.
+  rpc ForgetAccessory(ForgetAccessoryRequest) returns (EmptyReply) {}
+  // Has an accessory belong to a device, a screen or nothing. NOT_FOUND if it isn't in the map.
+  rpc AssignAccessory(AssignAccessoryRequest) returns (EmptyReply) {}
 
   rpc GetScreenInfoById(ScreenInfoByIdRequest) returns (ScreenInfoReply) {}
   rpc GetScreenList(ScreenListRequest) returns (ScreenListReply) {}
@@ -487,6 +493,8 @@ enum AccessoryFeature {
 
 // A client that does not recognize the `ty` or `radio.kind` it read sends -1 for it in
 // UpdateAccessoryInfoMap, and the hub keeps the saved value.
+//
+// One without a `radio` is from a client that doesn't know the field, so the hub keeps the saved one.
 message AccessoryInfo {
   string name = 1;
   AccessoryType ty = 2;
@@ -508,6 +516,17 @@ message AccessoryMapReply {
 }
 message AccessoryInfoMap {
   map<uint64, AccessoryInfo> accessory_info_map = 1;
+}
+message ForgetAccessoryRequest {
+  uint64 address = 1; // Its key in the accessory map.
+}
+message AssignAccessoryRequest {
+  uint64 address = 1; // Its key in the accessory map.
+  // Without one, the accessory belongs to nothing.
+  oneof assignment {
+    bytes device_uuid = 2; // For a shot sensor. 6 bytes.
+    uint32 screen_id = 3; // For a marker board.
+  }
 }
 
 enum AccessoryRadioKind {
@@ -556,9 +575,12 @@ message AccessoryRadioInfo {
 message AccessoryRadiosReply {
   repeated AccessoryRadioInfo radios = 1;
 }
+// An accessory that is paired again keeps what it belongs to.
 message EnrollAccessoryRequest {
   uint64 address = 1;
-  AccessoryInfo info = 2;
+  string name = 2;
+  AccessoryType ty = 3;
+  AccessoryRadio radio = 4;
 }
 message ResetMarkerModeRequest {
   uint64 address = 1;

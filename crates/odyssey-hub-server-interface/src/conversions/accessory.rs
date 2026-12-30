@@ -322,26 +322,94 @@ impl TryFrom<crate::AccessoryRadiosReply> for Vec<common::accessory::AccessoryRa
     }
 }
 
-impl From<([u8; 6], common::accessory::AccessoryInfo)> for crate::EnrollAccessoryRequest {
-    fn from((address, info): ([u8; 6], common::accessory::AccessoryInfo)) -> Self {
+impl From<([u8; 6], common::accessory::NewAccessory)> for crate::EnrollAccessoryRequest {
+    fn from((address, accessory): ([u8; 6], common::accessory::NewAccessory)) -> Self {
         Self {
             address: address_to_key(address),
-            info: Some(info.into()),
+            name: accessory.name,
+            ty: type_to_wire(accessory.ty),
+            radio: Some(accessory.radio.into()),
         }
     }
 }
 
-impl TryFrom<crate::EnrollAccessoryRequest> for ([u8; 6], common::accessory::AccessoryInfo) {
+impl TryFrom<crate::EnrollAccessoryRequest> for ([u8; 6], common::accessory::NewAccessory) {
     type Error = &'static str;
 
     fn try_from(value: crate::EnrollAccessoryRequest) -> Result<Self, Self::Error> {
-        Ok((
-            address_from_key(value.address)?,
-            value
-                .info
-                .ok_or("enrollment missing accessory info")?
-                .try_into()?,
-        ))
+        let radio = value.radio.ok_or("enrollment missing accessory radio")?;
+        let radio = common::accessory::AccessoryRadio::try_from(radio)?;
+        if radio == common::accessory::AccessoryRadio::Unknown {
+            return Err("unknown accessory radio kind");
+        }
+        let accessory = common::accessory::NewAccessory {
+            name: value.name,
+            ty: AccessoryType::try_from(value.ty)
+                .map_err(|_conversion_error| "unknown accessory type")?
+                .into(),
+            radio,
+        };
+        Ok((address_from_key(value.address)?, accessory))
+    }
+}
+
+impl From<[u8; 6]> for crate::ForgetAccessoryRequest {
+    fn from(address: [u8; 6]) -> Self {
+        Self {
+            address: address_to_key(address),
+        }
+    }
+}
+
+impl TryFrom<crate::ForgetAccessoryRequest> for [u8; 6] {
+    type Error = &'static str;
+
+    fn try_from(value: crate::ForgetAccessoryRequest) -> Result<Self, Self::Error> {
+        address_from_key(value.address)
+    }
+}
+
+impl From<([u8; 6], Option<common::accessory::AccessoryAssignment>)>
+    for crate::AssignAccessoryRequest
+{
+    fn from(
+        (address, assignment): ([u8; 6], Option<common::accessory::AccessoryAssignment>),
+    ) -> Self {
+        use crate::assign_accessory_request::Assignment;
+        Self {
+            address: address_to_key(address),
+            assignment: assignment.map(|assignment| match assignment {
+                common::accessory::AccessoryAssignment::Device(uuid) => {
+                    Assignment::DeviceUuid(uuid.to_vec())
+                }
+                common::accessory::AccessoryAssignment::Screen(id) => {
+                    Assignment::ScreenId(id.into())
+                }
+            }),
+        }
+    }
+}
+
+impl TryFrom<crate::AssignAccessoryRequest>
+    for ([u8; 6], Option<common::accessory::AccessoryAssignment>)
+{
+    type Error = &'static str;
+
+    fn try_from(value: crate::AssignAccessoryRequest) -> Result<Self, Self::Error> {
+        use crate::assign_accessory_request::Assignment;
+        let assignment = value.assignment.map(|assignment| match assignment {
+            Assignment::DeviceUuid(uuid) => <[u8; 6]>::try_from(uuid)
+                .ok()
+                .filter(|uuid| *uuid != [0; 6])
+                .map(common::accessory::AccessoryAssignment::Device)
+                .ok_or("device uuid must be the 6 bytes of a device"),
+            Assignment::ScreenId(id) => common::config::ScreenId::try_from(id)
+                .ok()
+                .filter(|id| id.is_tracked())
+                .map(common::accessory::AccessoryAssignment::Screen)
+                .ok_or("screen id out of range"),
+        });
+        Ok((address_from_key(value.address)?, assignment.transpose()?))
     }
 }
 
@@ -388,8 +456,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_assignment_names_a_device_or_a_screen() {
+        use common::accessory::AccessoryAssignment;
+
+        use crate::AssignAccessoryRequest;
+        use crate::assign_accessory_request::Assignment;
+
+        type Read = ([u8; 6], Option<AccessoryAssignment>);
+        let address = [1, 2, 3, 4, 5, 0xff];
+        for assignment in [
+            None,
+            Some(AccessoryAssignment::Device([6; 6])),
+            Some(AccessoryAssignment::Screen(ScreenId::new(2))),
+        ] {
+            let request = AssignAccessoryRequest::from((address, assignment));
+            assert_eq!(Read::try_from(request), Ok((address, assignment)));
+        }
+        for assignment in [
+            Assignment::DeviceUuid(vec![1; 5]),
+            Assignment::DeviceUuid(vec![0; 6]),
+            Assignment::ScreenId(ScreenId::COUNT as u32),
+            Assignment::ScreenId(256),
+        ] {
+            let request = AssignAccessoryRequest {
+                address: 1,
+                assignment: Some(assignment.clone()),
+            };
+            assert!(Read::try_from(request).is_err(), "{assignment:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_accessory_needs_a_type_and_a_radio_that_the_hub_knows() {
+        use common::accessory::{AccessoryRadio, NewAccessory};
+
+        use crate::EnrollAccessoryRequest;
+
+        type Read = ([u8; 6], NewAccessory);
+        let accessory = NewAccessory {
+            name: "markers".to_owned(),
+            ty: common::accessory::AccessoryType::MarkerControlBoard,
+            radio: AccessoryRadio::Dongle { id: "A".to_owned() },
+        };
+        let request = EnrollAccessoryRequest::from(([1; 6], accessory.clone()));
+        assert_eq!(Read::try_from(request.clone()), Ok(([1; 6], accessory)));
+        for wrong in [
+            EnrollAccessoryRequest {
+                ty: UNRECOGNIZED,
+                ..request.clone()
+            },
+            EnrollAccessoryRequest {
+                radio: None,
+                ..request.clone()
+            },
+            EnrollAccessoryRequest {
+                radio: Some(AccessoryRadio::Unknown.into()),
+                ..request
+            },
+        ] {
+            Read::try_from(wrong).expect_err("there is nothing saved to keep");
+        }
+    }
+
+    #[test]
     fn requests_for_one_accessory_carry_its_whole_address() {
         let address = [1, 2, 3, 4, 5, 0xff];
+        let forget = crate::ForgetAccessoryRequest::from(address);
+        assert_eq!(<[u8; 6]>::try_from(forget), Ok(address));
         let reset = crate::ResetMarkerModeRequest::from(address);
         assert_eq!(<[u8; 6]>::try_from(reset), Ok(address));
         let update = crate::MarkerOtaRequest::from((address, "1.2.3".to_owned()));

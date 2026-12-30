@@ -9,20 +9,21 @@ use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
-    AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, Device, DeviceListReply,
-    DeviceListRequest, EmptyReply, Event, FlashSettingsRequest, GetShotDelayReply,
-    HoldMarkersRequest, ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply,
-    ScreenInfoByIdRequest, ScreenInfoReply, ScreenListReply, ScreenListRequest,
-    SetShotDelayRequest, SubscribeAccessoryMapRequest, SubscribeDeviceListRequest,
-    SubscribeEventsRequest, SubscribeScreenListRequest, SubscribeShotDelayRequest,
-    WriteRegisterRequest, WriteVendorRequest, ZeroReply, ZeroRequest, camera_from_wire,
+    AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, AssignAccessoryRequest, Device,
+    DeviceListReply, DeviceListRequest, EmptyReply, Event, FlashSettingsRequest,
+    ForgetAccessoryRequest, GetShotDelayReply, HoldMarkersRequest, ReadRegisterReply,
+    ReadRegisterRequest, ResetShotDelayReply, ScreenInfoByIdRequest, ScreenInfoReply,
+    ScreenListReply, ScreenListRequest, SetShotDelayRequest, SubscribeAccessoryMapRequest,
+    SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeScreenListRequest,
+    SubscribeShotDelayRequest, WriteRegisterRequest, WriteVendorRequest, ZeroReply, ZeroRequest,
+    camera_from_wire,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Response, Status};
 
 use super::HubServer;
-use super::accessory_info::accept_map;
+use super::accessory_info::{assign, forget, replace};
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
 use super::hub_server::reply_stream;
 use super::rpc_error::RpcError;
@@ -121,9 +122,7 @@ impl Service for HubServer {
         request: tonic::Request<AccessoryMapRequest>,
     ) -> Result<Response<AccessoryMapReply>, Status> {
         let _ = request;
-        Ok(Response::new(AccessoryMapReply::from(
-            self.accessory_map.borrow().clone(),
-        )))
+        Ok(Response::new(AccessoryMapReply::from(self.accessory_map())))
     }
 
     async fn subscribe_accessory_map(
@@ -131,24 +130,40 @@ impl Service for HubServer {
         request: tonic::Request<SubscribeAccessoryMapRequest>,
     ) -> Result<Response<Self::SubscribeAccessoryMapStream>, Status> {
         let _ = request;
-        Ok(Response::new(reply_stream(
-            self.accessory_map.subscribe(),
-            AccessoryMapReply::from,
-        )))
+        Ok(Response::new(self.accessory_map_updates()))
     }
 
     async fn update_accessory_info_map(
         &self,
         request: tonic::Request<AccessoryInfoMap>,
     ) -> Result<Response<EmptyReply>, Status> {
-        let mut incoming: common::accessory::AccessoryInfoMap = request
+        let incoming = request.into_inner();
+        let edit = |accessories: &mut _| replace(accessories, incoming);
+        self.accessories.edit(edit).await.map_err(RpcError::from)?;
+        Ok(ok_empty())
+    }
+
+    async fn forget_accessory(
+        &self,
+        request: tonic::Request<ForgetAccessoryRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let address =
+            <[u8; 6]>::try_from(request.into_inner()).map_err(Status::invalid_argument)?;
+        let edit = |accessories: &mut _| forget(accessories, address);
+        self.accessories.edit(edit).await.map_err(RpcError::from)?;
+        Ok(ok_empty())
+    }
+
+    async fn assign_accessory(
+        &self,
+        request: tonic::Request<AssignAccessoryRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let (address, assignment) = request
             .into_inner()
             .try_into()
             .map_err(Status::invalid_argument)?;
-        let editing = self.accessory_config_lock.lock().await;
-        accept_map(&mut incoming, &self.accessory_info_sender.borrow())
-            .map_err(Status::invalid_argument)?;
-        self.store_accessory_info(&editing, incoming).await?;
+        let edit = |accessories: &mut _| assign(accessories, address, assignment);
+        self.accessories.edit(edit).await.map_err(RpcError::from)?;
         Ok(ok_empty())
     }
 

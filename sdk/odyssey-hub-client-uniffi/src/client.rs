@@ -885,7 +885,48 @@ impl Client {
             .await
     }
 
-    /// Replaces the saved accessory settings with `entries` and applies them.
+    /// Has the accessory with `key` in the accessory map belong to `assignment`, or to nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidArgument` if `key` or `assignment` is invalid, `NotConnected` if the client
+    /// is closed, or a typed RPC or connection failure. The gRPC status is 5 (`NOT_FOUND`) if the
+    /// accessory isn't in the map, and 3 (`INVALID_ARGUMENT`) if its type doesn't go with
+    /// `assignment`.
+    ///
+    /// Since: Unreleased.
+    #[uniffi::method]
+    pub async fn assign_accessory(
+        &self,
+        key: u64,
+        assignment: Option<crate::ffi_common::AccessoryAssignment>,
+    ) -> Result<(), ClientError> {
+        let address = accessory_address(key)?;
+        let assignment = assignment.map(TryInto::try_into).transpose()?;
+        self.until_closed(self.client().await?.assign_accessory(address, assignment))
+            .await
+    }
+
+    /// Forgets the accessory with `key` in the accessory map. To use it again, the user has to add
+    /// it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidArgument` if `key` is invalid, `NotConnected` if the client is closed, or a
+    /// typed RPC or connection failure. The gRPC status is 5 (`NOT_FOUND`) if the accessory isn't
+    /// in the map.
+    ///
+    /// Since: Unreleased.
+    #[uniffi::method]
+    pub async fn forget_accessory(&self, key: u64) -> Result<(), ClientError> {
+        let address = accessory_address(key)?;
+        self.until_closed(self.client().await?.forget_accessory(address))
+            .await
+    }
+
+    /// Deprecated: replaces the saved settings of every accessory with `entries`. A change that
+    /// another app or the user made since you read the map is lost, and accessories that aren't in
+    /// `entries` are forgotten. Call `assign_accessory` or `forget_accessory` instead.
     ///
     /// # Errors
     ///
@@ -898,16 +939,7 @@ impl Client {
     ) -> Result<(), ClientError> {
         let map: odyssey_hub_common::accessory::AccessoryInfoMap = entries
             .into_iter()
-            .map(|entry| {
-                if entry.key >> 48 != 0 {
-                    return Err(ClientError::InvalidArgument {
-                        message: "accessory key must fit in 48 bits".to_string(),
-                    });
-                }
-                let bytes = entry.key.to_le_bytes();
-                let key = [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]];
-                Ok((key, entry.info.try_into()?))
-            })
+            .map(|entry| Ok((accessory_address(entry.key)?, entry.info.try_into()?)))
             .collect::<Result<_, ClientError>>()?;
 
         self.until_closed(self.client().await?.update_accessory_info_map(map))
@@ -915,10 +947,22 @@ impl Client {
     }
 }
 
+/// The address behind a key of the accessory map.
+fn accessory_address(key: u64) -> Result<[u8; 6], ClientError> {
+    match key.to_le_bytes() {
+        [a, b, c, d, e, f, 0, 0] => Ok([a, b, c, d, e, f]),
+        _ => Err(ClientError::InvalidArgument {
+            message: "accessory key must fit in 48 bits".to_string(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ffi_common::{AccessoryInfo, AccessoryInfoMapEntry, AccessoryType};
+    use crate::ffi_common::{
+        AccessoryAssignment, AccessoryInfo, AccessoryInfoMapEntry, AccessoryType,
+    };
 
     #[test]
     fn stream_errors_preserve_status_and_differ_from_eof() {
@@ -977,6 +1021,11 @@ mod tests {
                 },
             },
         ]));
+        assert!(matches!(result, Err(ClientError::InvalidArgument { .. })));
+        let result = runtime.block_on(Client::new().forget_accessory(1 << 48));
+        assert!(matches!(result, Err(ClientError::InvalidArgument { .. })));
+        let five_bytes = AccessoryAssignment::Device { uuid: vec![1; 5] };
+        let result = runtime.block_on(Client::new().assign_accessory(1, Some(five_bytes)));
         assert!(matches!(result, Err(ClientError::InvalidArgument { .. })));
     }
 

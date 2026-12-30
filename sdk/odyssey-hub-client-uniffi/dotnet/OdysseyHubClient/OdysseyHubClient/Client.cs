@@ -294,9 +294,32 @@ namespace OdysseyArm.HubClient
         }
 
         /// <summary>
-        /// Update AccessoryInfo map entries on the server.
+        /// Has the accessory with this key in the accessory map belong to a device or a screen, or
+        /// to nothing if assignment is null.
+        /// </summary>
+        /// <since>Unreleased.</since>
+        public Task AssignAccessory(ulong key, uniffi.AccessoryAssignment? assignment)
+        {
+            return _inner.AssignAccessory(key, assignment);
+        }
+
+        /// <summary>
+        /// Forgets the accessory with this key in the accessory map. To use it again, the user has
+        /// to add it again.
+        /// </summary>
+        /// <since>Unreleased.</since>
+        public Task ForgetAccessory(ulong key)
+        {
+            return _inner.ForgetAccessory(key);
+        }
+
+        /// <summary>
+        /// Replaces the saved settings of every accessory. A change that another app or the user
+        /// made since you read the map is lost, and accessories that aren't in entries are
+        /// forgotten.
         /// </summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
+        [Obsolete("Call AssignAccessory or ForgetAccessory, which change one accessory.")]
         public Task UpdateAccessoryInfoMap(uniffi.AccessoryInfoMapEntry[] entries)
         {
             return _inner.UpdateAccessoryInfoMap(entries);

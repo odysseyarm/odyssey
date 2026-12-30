@@ -3,7 +3,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nalgebra::{Isometry3, Translation3};
-use odyssey_hub_common::accessory::AccessoryInfoMap;
 use odyssey_hub_common::config::{
     ConfigCorruptionEvent, ConfigFileType, ConfigLoadResult, accessory_map_async,
     device_offsets_async, device_shot_delays_async, screen_calibrations_async, screens_dir,
@@ -12,6 +11,7 @@ use odyssey_hub_common::config::{
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::accessory_store::AccessoryStore;
 use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::ScreenGroupStore;
 use crate::screen_watch::{ScreenCalibrationWatcher, ScreenCalibrations};
@@ -26,7 +26,7 @@ pub(crate) struct StartupConfig {
     pub device_offsets: Arc<Mutex<HashMap<[u8; 6], Isometry3<f32>>>>,
     pub sight_offsets: Arc<Mutex<HashMap<[u8; 6], Translation3<f32>>>>,
     pub device_shot_delays: HashMap<[u8; 6], u16>,
-    pub accessory_info: AccessoryInfoMap,
+    pub accessories: AccessoryStore,
     pub corruptions: Vec<ConfigCorruptionEvent>,
 }
 
@@ -101,7 +101,7 @@ impl StartupConfig {
             "Device shot delays",
             &mut corruptions,
         );
-        let accessory_info = take_value(
+        let accessories = take_value(
             accessory_map_async().await,
             ConfigFileType::AccessoryMap,
             "Accessory map",
@@ -114,7 +114,7 @@ impl StartupConfig {
             device_offsets: Arc::new(Mutex::new(device_offsets)),
             sight_offsets: Arc::new(Mutex::new(sight_offsets)),
             device_shot_delays,
-            accessory_info,
+            accessories: AccessoryStore::saved(accessories),
             corruptions,
         }
     }

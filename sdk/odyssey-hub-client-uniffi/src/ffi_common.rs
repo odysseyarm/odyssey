@@ -270,6 +270,17 @@ pub enum AccessoryRadio {
     Unknown,
 }
 
+/// What `assign_accessory` has an accessory belong to.
+///
+/// Since: Unreleased.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum AccessoryAssignment {
+    /// The device with this `Device.uuid`, for a shot sensor such as a dry fire magazine.
+    Device { uuid: Vec<u8> },
+    /// The screen with this ID, for a marker board.
+    Screen { id: u8 },
+}
+
 /// An accessory's settings.
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
@@ -329,6 +340,22 @@ impl From<common::accessory::AccessoryType> for AccessoryType {
             common::accessory::AccessoryType::MantisX => Self::MantisX,
             common::accessory::AccessoryType::MarkerControlBoard => Self::MarkerControlBoard,
             common::accessory::AccessoryType::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl TryFrom<AccessoryAssignment> for common::accessory::AccessoryAssignment {
+    type Error = crate::client::ClientError;
+
+    fn try_from(assignment: AccessoryAssignment) -> Result<Self, Self::Error> {
+        match assignment {
+            AccessoryAssignment::Device { uuid } => match uuid.try_into() {
+                Ok(uuid) => Ok(Self::Device(uuid)),
+                Err(_wrong_length) => Err(Self::Error::InvalidArgument {
+                    message: "device uuid must have 6 bytes".to_string(),
+                }),
+            },
+            AccessoryAssignment::Screen { id } => Ok(Self::Screen(id.into())),
         }
     }
 }
